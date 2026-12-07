@@ -23,12 +23,12 @@ Programmatic configuration overrides env vars.
 
 ## 30.3 Token management
 
-Fetch a token at startup; refresh at 2/3 of its lifetime (federation: re-read the projected token file each time); push `ReAuth` on open Sessions after refresh; on `UNAUTHENTICATED` from an RPC start, refresh once and retry the RPC start once.
+Fetch a token at startup; refresh at 2/3 of its lifetime (federation: re-read the projected token file each time); push `ReAuth` on open Sessions after refresh; on `UNAUTHENTICATED` from an RPC start, refresh once and retry the RPC start once. A token response always carries `expires_in` (seconds, positive): the node sends it and an SDK refuses a response without it.
 
 ## 30.4 Reliability behaviour
 
 - Reconnect with exponential backoff (100 ms → 10 s, full jitter).
-- **Unary calls**: if the `Invoke` stream breaks (or `Moved` is received) after `Accepted`, the SDK attaches (`Attach`) on a new stream with the same call_id and the remaining time to the original deadline, transparently to the application. If it breaks before `Accepted`: resubmit only if the call has an idempotency key (field or SDK-generated header key) — the resubmission attaches via dedup; otherwise surface an `UNAVAILABLE`-class error (`executed` unknown) [SD].
+- **Unary calls**: if the `Invoke` stream breaks (or `Moved` is received) after `Accepted`, the SDK attaches (`Attach`) on a new stream with the same call_id and the remaining time to the original deadline, transparently to the application. If it breaks before `Accepted` (or `Moved` is received before it): resubmit only if the call has an idempotency key (field or SDK-generated header key) — the resubmission attaches via dedup; otherwise surface an `UNAVAILABLE`-class error (`executed` unknown) [SD].
 - **Streams**: no transparent recovery; surface `STREAM_INTERRUPTED`.
 - **Sessions**: reconnect and resume ([§18.2](18-responders.md)); keep running in-flight unary handlers; abort streaming handlers; re-send pending results (`ResultAck{retry:true}` handling).
 - The SDK never retries calls on its own beyond the above; retries are Ostrel's job (policy-driven).
@@ -38,7 +38,7 @@ Fetch a token at startup; refresh at 2/3 of its lifetime (federation: re-read th
 Rust:
 ```rust
 let ostrel = ostrel_sdk::Client::from_env().await?;
-let orders = OrdersClient::new(&ostrel);
+let orders = OrdersClient::new(&ostrel);                 // infallible: the op ids and content hash are checked when the generated code is compiled
 
 // request-response
 let res: Result<CreateOrderResponse, CallError<CreateError>> = orders
@@ -76,6 +76,8 @@ TypeScript (Node 20+): `await orders.create(req, { onBehalfOf, timeoutMs })`; re
 Python 3.10+: asyncio API (`await orders.create(req, on_behalf_of=…)`), async iterators for streams, typed errors as exception subclasses per declared error; a thin sync wrapper (`ostrel.sync`) running an event loop in a background thread.
 
 ## 30.6 Generated client stubs
+
+Generated clients build their op ids and content hashes with `ostrel_proto::op_id!` and `ostrel_proto::content_hash!` (Rust), which refuse an invalid literal at build time.
 
 - One method per op; request-response methods return the typed response or `CallError<OpError>` where `OpError` is the union of declared errors.
 - **Idempotency**: for `key_field` ops, the stub validates the field is present/non-empty before sending (local `INVALID_ARGUMENT` otherwise). For `key_header` ops with `AT_LEAST_ONCE`, the stub requires either an explicit `.idempotency_key(..)` or auto-generates a UUIDv4 per logical call (reused on SDK resubmission).
@@ -138,7 +140,7 @@ ostrel.serve(MyOrders { db })
 
 - Ostrel binary and all SDKs share one semver version line.
 - Gateway protocol: `ostrel.gateway.v1`; only compatible changes within v1; a breaking change introduces `ostrel.gateway.v2` served side by side during a deprecation period.
-- **Capability negotiation**: `Hello.capabilities` / `Welcome.capabilities`, and the `ostrel-sdk` / `ostrel-capabilities` metadata headers on every RPC ([§23.1](23-edge-grpc.md)), list optional features; a feature is used only if both sides list it. v1 capability names: `resume`, `progress`, `broadcast`, `streams`, `stream_bytes_credits`, `cancel_by_key`, `moved`, `attach`. Older SDKs keep working without newer features.
+- **Capability negotiation**: `Hello.capabilities` / `Welcome.capabilities`, and the `ostrel-sdk` / `ostrel-capabilities` metadata headers on every RPC ([§23.1](23-edge-grpc.md)), list optional features; a feature is used only if both sides list it. v1 capability names: `resume`, `progress`, `broadcast`, `streams`, `stream_bytes_credits`, `cancel_by_key`, `moved`, `attach`, `drain_ack`. Older SDKs keep working without newer features.
 - **Support window**: an Ostrel release with minor `M` (same major) treats SDK minors `≥ M−4` as `SUPPORTED`; `M−6 ≤ minor < M−4` as `DEPRECATED` (works, `Welcome.sdk_status = DEPRECATED`, logged, shown in UI) [SD tiering]; older as unsupported → rejected with `REJECTED/SDK_UNSUPPORTED`. SDK versions per client are visible in the Control plane (registrations list, nodes' connection stats).
 - Generated code declares its required runtime range and fails fast on mismatch.
 

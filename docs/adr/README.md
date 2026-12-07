@@ -155,3 +155,7 @@ File names are `NNNN-kebab-case-title.md`.
 | [0131](0131-a-node-moves-its-own-clock-before-the-time-its-scripts-hand-the-backend.md) | A node moves its own clock before the time its scripts hand the Backend | Accepted. Amends [0110](0110-an-advance-of-the-manual-clock-reaches-every-node-before-the-harness-returns.md) |
 | [0132](0132-under-an-injected-clock-a-script-runs-at-the-latest-time-any-script-of-its-prefix-was-given.md) | Under an injected clock a script runs at the latest time any script of its prefix was given | Accepted. Amends [0096](0096-the-end-to-end-harness-a-manual-clock-typed-config-and-the-frames-a-scenario-writes.md) |
 | [0133](0133-the-roadmap-after-m2-rescoped.md) | The roadmap after M2, rescoped | Accepted. Amends [0019](0019-milestones.md) and [0026](0026-workspace-build-and-toolchain.md) |
+| [0134](0134-the-wire-changes-of-the-reliability-milestone-are-made-once.md) | The wire changes of the reliability milestone are made once | Accepted |
+| [0135](0135-a-drain-is-answered-by-a-drained-frame-on-a-session-that-lists-drain_ack.md) | A Drain is answered by a Drained frame on a Session that lists drain_ack | Accepted |
+| [0136](0136-a-cancel-by-key-that-finds-no-call-means-no-call-holds-the-key-now.md) | A cancel by key that finds no call means no call holds the key now | Accepted |
+| [0137](0137-the-detail-codes-live-in-ostrel-proto-and-an-op-id-or-content-hash-literal-is-checked-at-build-time.md) | The detail codes live in ostrel-proto, and an op id or content hash literal is checked at build time | Accepted |

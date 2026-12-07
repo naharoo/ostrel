@@ -10,7 +10,7 @@
 6. Every `heartbeat_interval`: client → `Heartbeat{in_flight[] {attempt_ref, progress?}}`; node → `HeartbeatAck{registrations[] state, attempts[] state}` where attempt state ∈ `RUNNING` (live, not stopping — current or not), `CANCEL_REQUESTED{reason}` (the attempt is **stopping**, for any reason: cancel, deadline, attempt/progress timeout, collect satisfied), `GONE` (the attempt has ended: its result was accepted or another attempt won, its lease expired, `StopGrace` expired, or the call is terminal).
 7. Before token expiry: client → `ReAuth{access_token}`; node validates (incl. client registry check) → `ReAuthOk{expires_at}` or closes the Session with `UNAUTHENTICATED`. Tokens not renewed by expiry → Session closed (attempts keep running until their lease ends; the SDK reconnects with a fresh token and resumes).
 8. Node → `GoAway{reason, reconnect_after}` (drain); the SDK reconnects elsewhere and resumes.
-9. Graceful SDK shutdown: client → `Drain` (stop credits), wait for in-flight handlers up to the responder's `drain_timeout`, then `Deregister` all and close. Handlers still running at drain timeout are cancelled and reported `RESPONDER_FAILED/DRAIN_TIMEOUT`.
+9. Graceful SDK shutdown: client → `Drain` (stop credits; a node answers `Drained` on a Session whose `Hello` lists `drain_ack`, after which no invocation arrives on it, and a responder that lists `drain_ack` finishes what it holds only after `Drained`), wait for in-flight handlers up to the responder's `drain_timeout`, then `Deregister` all and close. Handlers still running at drain timeout are cancelled and reported `RESPONDER_FAILED/DRAIN_TIMEOUT`.
 
 ## 18.2 Resume after reconnect
 

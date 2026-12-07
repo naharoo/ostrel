@@ -100,8 +100,9 @@ message InvokeServerFrame {
     Accepted accepted = 1;       // first server frame after admission (absent when the call ends at admission: REJECTED/THROTTLED/IDEMPOTENCY_CONFLICT/RESULT_EXPIRED/UNAVAILABLE/INTERNAL → Final directly)
     Item item = 2;               // responder → caller items
     Credits credits = 3;         // grants for caller → responder items
-    Progress progress = 4;
-    BranchResult branch = 5;     // broadcast, one per branch as it completes
+    Progress progress = 4;       // the call's last reported progress; only to a caller that lists the progress capability
+    BranchResult branch = 5;     // broadcast, one per branch as it becomes terminal, before Final; only to a caller that lists the
+                                 // broadcast capability
     Final final = 6;             // last frame
     Moved moved = 7;             // node draining: re-attach elsewhere (request-response only)
     Keepalive keepalive = 8;     // every invoke_keepalive_interval (§6.6)
@@ -110,13 +111,15 @@ message InvokeServerFrame {
 message Keepalive {}
 message Accepted {
   string call_id = 1;
-  bool attached = 2;                                  // joined an existing call (dedup)
+  bool attached = 2;                                  // joined an existing call by its idempotency key (dedup), or by Attach
   bool deprecated = 3;
   uint32 revision = 4;
   google.protobuf.Timestamp deadline = 5;             // this attachment's deadline
   google.protobuf.Duration effective_timeout = 6;
   uint32 effective_max_attempts = 7;
   google.protobuf.Duration effective_wait_for_responder = 8;
+  google.protobuf.Duration keepalive_interval = 9;    // the invoke_keepalive_interval of the node: the caller reads a silent stream as broken after
+                                                      // a small multiple of it; unset = the SDK default
 }
 message Final { Outcome outcome = 1; bytes payload = 2; repeated BranchResult branches = 3; }
 message Moved { string reason = 1; }
@@ -136,6 +139,9 @@ message CancelRequest {
   string reason = 3;
   string on_behalf_of = 4;
 }
+// Cancels the call the live Dedup Record of (op, the caller's scope, key) names. NOT_FOUND in the answer means that no call holds
+// the key now: a cancel of an unclaimed call completes it and releases its record, so the same cancel sent again finds none. The
+// call this caller cancelled is read by the call_id its first answer carried (CancelResponse.status.call_id), never by the key again.
 message KeySelector { string op = 1; string idempotency_key = 2; }
 message CancelResponse { CallStatus status = 1; }
 
@@ -187,9 +193,12 @@ message Register {
 }
 message Deregister { string reg_id = 1; }
 message GrantInvocations { string reg_id = 1; uint32 n = 2; }   // additive
-message Heartbeat { repeated AttemptHeartbeat in_flight = 1; repeated RegCredits regs = 2; }
+message Heartbeat {
+  reserved 2;
+  reserved "regs";
+  repeated AttemptHeartbeat in_flight = 1;
+}
 message AttemptHeartbeat { AttemptRef ref = 1; Progress progress = 2; }   // progress optional (set only on ctx.progress)
-message RegCredits { string reg_id = 1; uint32 free_credits = 2; }
 message Result {
   AttemptRef ref = 1;
   oneof result { bytes payload = 2; AppError app_error = 3; Failure failure = 4; CancelAck cancelled = 5; }
@@ -200,7 +209,10 @@ message SessionItem { AttemptRef ref = 1; uint64 seq = 2; bytes payload = 3; }
 message SessionCredits { AttemptRef ref = 1; uint32 items = 2; uint64 bytes = 3; }
 message SessionHalfClose { AttemptRef ref = 1; }
 message ReAuth { string access_token = 1; }
-message Drain {}
+message Drain {}                           // the responder takes no more invocations from this Session, once the node answers Drained
+// The node's answer to Drain, sent only to a Session whose Hello lists the drain_ack capability: every invocation the node
+// sent before it is on the Session and no invocation follows it, so the responder may finish what it holds and close.
+message Drained {}
 
 message SessionServerFrame {
   oneof frame {
@@ -217,6 +229,7 @@ message SessionServerFrame {
     StreamEnd stream_end = 11;             // stream terminated by Ostrel (cancel, interrupt, deadline, idle)
     ReAuthOk reauth_ok = 12;
     GoAway go_away = 13;
+    Drained drained = 14;                  // answers Drain
   }
 }
 message Welcome {
@@ -252,6 +265,7 @@ message Invocation {
   string request_type = 20;                          // fully-qualified request message type
   string response_type = 21;                         // fully-qualified response message type
   StreamLimits stream = 22;                          // streaming ops only
+  string reg_id = 23;                                // the registration the attempt was claimed through
 }
 message StreamLimits { uint32 window_items = 1; uint64 window_bytes = 2; uint64 max_item_bytes = 3; uint64 max_items = 4; }
 message Identity { string id = 1; google.protobuf.Struct attributes = 2; map<string, string> labels = 3; }
@@ -276,7 +290,7 @@ message GoAway { string reason = 1; google.protobuf.Duration reconnect_after = 2
 3. Credits are additive. The node never sends more items than granted (items and bytes). Initial grants: caller → node via `CallHeader.initial_credits` (default policy `window_items`/`window_bytes`); node → caller (`Credits`) mirrors the responder's grants.
 4. `Final` is always the last server frame; the server then completes the RPC with status OK.
 5. Custom metadata (`CallHeader.metadata`): keys lowercase, MUST start with one of `metadata.allowed_prefixes`, ≤ `metadata.max_entries`, total ≤ `metadata.max_total_bytes`; forwarded unchanged to responders in `Invocation.metadata`. Ostrel-reserved names never forwarded: `authorization`, `ostrel-*`, `grpc-*`, `traceparent`, `tracestate`, `baggage`.
-6. `Session`: first client frame MUST be `hello`; until `welcome`, no other frames. Multiple `register` frames allowed. The node sends `invocation` only for registrations with credits. `result` for an attempt not owned by this session's registrations (and not resumed) → `ResultAck{accepted:false}`.
+6. `Session`: first client frame MUST be `hello`; until `welcome`, no other frames. Multiple `register` frames allowed. The node sends `invocation` only for registrations with credits. `result` for an attempt not owned by this session's registrations (and not resumed) → `ResultAck{accepted:false}`. Each `invocation` names the registration it was claimed through in `reg_id`, and the contract's own request and response message types in `request_type` and `response_type`. A node answers `drain` with `drained` only on a Session whose `hello` lists `drain_ack`: every invocation the node sent is then ahead of `drained` on the Session and none follows it. A node sends `branch` frames only to a caller that lists `broadcast`, and `progress` frames only to one that lists `progress`.
 7. Keepalive: HTTP/2 PING both ways ([§6.6](06-deployment-runtime.md)). Session heartbeats are independent of PINGs.
 8. Max message size: listener default 32 MiB [SD] (≥ caps + framing).
 
