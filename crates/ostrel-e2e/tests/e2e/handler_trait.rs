@@ -1,0 +1,201 @@
+//! What the generated handler trait lets a handler say: an error that is retryable or carries a message, its
+//! cancellation, and what it reads of its attempt; and an integer key of 0 that is a key. A scenario scripts the
+//! handler through the order id, and counts what ran by what the responder recorded.
+
+use std::error::Error;
+use std::time::Duration;
+
+use ostrel_backend::types::ExpiryKind;
+use ostrel_e2e::cluster::ClusterOptions;
+use ostrel_e2e::config_options::ConfigOptions;
+use ostrel_e2e::node_config::Extra;
+use ostrel_e2e::wait::{GRACE, bounded};
+use ostrel_e2e::warehouse::Behaviour;
+use ostrel_proto::ostrel::gateway::v1::{
+    CancelRequest, Executed as WireExecuted, OutcomeCode as WireCode, cancel_request,
+};
+use ostrel_sdk::{Completion, OutcomeCode};
+use ostrel_testkit::example_contract::{OrdersClient, pb};
+use prost::Message as _;
+
+use crate::support::{
+    LONG_CALL, LONGEST_CALL, Test, accepted, cluster_serving_contracts, cluster_with, create_call,
+    options, outcome_of, recorded, retry_policy, retrying, triple, watching_reapers,
+};
+
+/// How far the first advance goes: under the least the first retry waits.
+const UNDER_THE_LOWER_BOUND: Duration = Duration::from_secs(270);
+/// How far the second advance goes, which leaves the clock at the backoff and so at the upper bound.
+const TO_THE_UPPER_BOUND: Duration = Duration::from_secs(330);
+const THE_STOCK_MESSAGE: &str = "the shelf is empty";
+const DECLARED_BY_CREATE: &str =
+    "acme.orders.v1.InsufficientStock,acme.orders.v1.OrderAlreadyExists";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retryable_declared_error_is_retried_and_the_call_ends_with_the_later_attempts_result()
+-> Test {
+    let cluster = cluster_with(watching_reapers(retrying(3, retry_policy()))).await?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::RetryableOnFirstAttempt.order_id("retry");
+    let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
+    let call_id = handle.call_id();
+    responder
+        .event("the first attempt", &format!("started {order}"), GRACE)
+        .await?;
+
+    cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
+    cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
+    cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
+
+    assert_eq!(
+        completion,
+        Completion::Response(
+            pb::CreateOrderResponse {
+                order_id: order.clone()
+            }
+            .encode_to_vec()
+        )
+    );
+    let status = recorded(&cluster, 2, call_id).await?;
+    let ended = outcome_of(&status)?;
+    assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
+    assert_eq!(ended.attempts, 2);
+    assert_eq!(responder.count(&format!("started {order}")), 2);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_declared_error_that_is_not_retryable_is_final_at_once_and_its_message_reaches_the_caller()
+-> Test {
+    let cluster = cluster_with(watching_reapers(retrying(3, retry_policy()))).await?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::Refuse.order_id("refused");
+    let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
+    let call_id = handle.call_id();
+
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
+
+    let Completion::Declared(error) = &completion else {
+        return Err(format!("the call ended {completion:?}").into());
+    };
+    assert_eq!(error.type_name(), "acme.orders.v1.InsufficientStock");
+    assert!(!error.is_retryable());
+    assert_eq!(error.message(), THE_STOCK_MESSAGE);
+    let status = recorded(&cluster, 2, call_id).await?;
+    let ended = outcome_of(&status)?;
+    assert_eq!(triple(ended), (WireCode::AppError, WireExecuted::Yes, ""));
+    assert_eq!(ended.attempts, 1);
+    assert_eq!(responder.count(&format!("started {order}")), 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handler_that_returns_its_cancellation_after_a_cancel_ends_the_call_cancelled() -> Test {
+    let cluster = cluster_serving_contracts(3).await?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::ReturnCancelled.order_id("cancelled");
+    let handle = accepted(&caller, create_call(&order, LONG_CALL)?).await?;
+    let call_id = handle.call_id();
+    responder
+        .event("the handler running", &format!("started {order}"), GRACE)
+        .await?;
+
+    cluster
+        .raw_client(2)
+        .await?
+        .cancel(CancelRequest {
+            selector: Some(cancel_request::Selector::CallId(call_id.to_string())),
+            reason: "no longer wanted".to_owned(),
+            on_behalf_of: String::new(),
+        })
+        .await?;
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
+
+    let Completion::Failed(failure) = &completion else {
+        return Err(format!("the call ended {completion:?}").into());
+    };
+    assert_eq!(failure.code(), OutcomeCode::Cancelled);
+    assert_eq!(responder.count(&format!("returned cancelled {order}")), 1);
+    let status = recorded(&cluster, 2, call_id).await?;
+    let ended = outcome_of(&status)?;
+    assert_eq!(
+        triple(ended),
+        (WireCode::Cancelled, WireExecuted::Unknown, "")
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handler_reads_its_attempt_deadline_and_the_errors_its_op_declares() -> Test {
+    let cluster = cluster_with(ClusterOptions {
+        extra: Extra {
+            options: ConfigOptions {
+                attempt_timeout: Some(Duration::from_mins(2)),
+                ..ConfigOptions::default()
+            },
+            ..Extra::default()
+        },
+        ..options(3)
+    })
+    .await?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::ReadContext.order_id("context");
+    let handle = accepted(&caller, create_call(&order, LONG_CALL)?).await?;
+
+    bounded("the call ending", GRACE, handle.result()).await?;
+
+    assert_eq!(
+        responder.count(&format!(
+            "context {order}: errors={DECLARED_BY_CREATE} attempt_deadline=set is_the_deadline=true"
+        )),
+        1
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handler_of_an_op_with_no_attempt_timeout_reads_no_attempt_deadline() -> Test {
+    let cluster = cluster_with(options(3)).await?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::ReadContext.order_id("untimed");
+    let handle = accepted(&caller, create_call(&order, LONG_CALL)?).await?;
+
+    bounded("the call ending", GRACE, handle.result()).await?;
+
+    assert_eq!(
+        responder.count(&format!(
+            "context {order}: errors={DECLARED_BY_CREATE} attempt_deadline=none is_the_deadline=false"
+        )),
+        1
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_op_keyed_by_an_integer_field_accepts_key_zero_and_deduplicates_two_calls_with_it()
+-> Result<(), Box<dyn Error>> {
+    let cluster = cluster_serving_contracts(3).await?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let orders = OrdersClient::new(&caller);
+
+    let first = orders.track(pb::TrackRequest { sequence: 0 }).await;
+    let second = orders.track(pb::TrackRequest { sequence: 0 }).await;
+
+    assert!(first.is_ok(), "{first:?}");
+    assert!(second.is_ok(), "{second:?}");
+    assert_eq!(responder.count("started sequence:0"), 1);
+    Ok(())
+}

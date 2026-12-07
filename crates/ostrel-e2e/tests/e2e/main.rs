@@ -23,6 +23,7 @@ mod dev_node;
 mod dispatch;
 mod drain;
 mod handler_errors;
+mod handler_trait;
 mod key_rotation;
 mod observability;
 mod operations;

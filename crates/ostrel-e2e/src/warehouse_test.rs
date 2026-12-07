@@ -26,8 +26,32 @@ fn every_behaviour_reads_back_from_the_order_id_that_scripts_it() {
         Behaviour::UndeclaredError,
         Behaviour::UndecodableReply,
         Behaviour::Fail,
+        Behaviour::RetryableOnFirstAttempt,
+        Behaviour::Refuse,
+        Behaviour::ReturnCancelled,
+        Behaviour::ReadContext,
     ] {
         assert_eq!(Behaviour::of(&behaviour.order_id("o-1")), behaviour);
+    }
+}
+
+#[test]
+fn a_handler_that_returns_its_cancellation_waits_for_the_cancel_on_every_attempt() {
+    let behaviour = Behaviour::ReturnCancelled;
+
+    assert!(behaviour.waits_for_cancel_on_attempt(1));
+    assert!(behaviour.waits_for_cancel_on_attempt(2));
+}
+
+#[test]
+fn the_handlers_that_say_something_with_their_error_wait_for_nothing_and_panic_on_no_attempt() {
+    for behaviour in [
+        Behaviour::RetryableOnFirstAttempt,
+        Behaviour::Refuse,
+        Behaviour::ReadContext,
+    ] {
+        assert!(!behaviour.waits_for_cancel_on_attempt(1), "{behaviour:?}");
+        assert!(!behaviour.panics_on_attempt(1), "{behaviour:?}");
     }
 }
 
