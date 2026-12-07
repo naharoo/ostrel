@@ -18,8 +18,9 @@
 //!
 //! A Broadcast is modelled as far as its branches' dispatch, queue expiry and pre-claim failures go: one branch
 //! per group, each backing off, retrying and ending alone. A claimed attempt of a branch, a result, a lease, a
-//! timeout, a cancel and the collect decision are not modelled, and the call keeps no decided outcome, so
-//! `branch_results` answers the branches that ended as they stand and never a decided snapshot.
+//! timeout and a cancel are not modelled, and nor is the collect rule: a test decides a Broadcast with
+//! `decide`, after which `branch_results` answers the decided snapshot, and before it the branches that ended
+//! as they stand, each in the order of the dispatch.
 //!
 //! It can drift from the real Backends; the conformance suite is what keeps those honest.
 
@@ -34,12 +35,13 @@ use ostrel_backend::types::{
     AuditEvent, AuditFilter, BranchRecord, CallFilter, CallMove, CallRecord, CallSelector,
     CallState, CallSummary, CancelMark, CancelReason, CancelRequest, CancelResult, Capabilities,
     Channel, ClaimId, ClaimRequest, CollectRule, Completion, ContractChange, ContractChanges,
-    Cursor, DedupRecord, DedupRecordState, DedupTerms, DispatchSpec, Event, EventStream, Expired,
-    ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState, Made, Moved, NewCall,
-    Next, NodeInfo, Page, Paged, PutRevision, RecordEffect, RegFilter, RegRenewal, Registration,
-    RegistrationInfo, Resolve, ResolveReason, ResolveTarget, Revision, RevisionMeta,
-    RevisionNumber, RevisionWrite, Seq, SessionId, StoppingMark, StoredResult, StreamItem,
-    StreamRef, StreamState, SweepKind, Target, Transition, WrappedDek, dedup_hash, expires_at,
+    Cursor, DecidedOutcome, DedupRecord, DedupRecordState, DedupTerms, DispatchSpec, Event,
+    EventStream, Expired, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState,
+    Made, Moved, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RecordEffect, RegFilter,
+    RegRenewal, Registration, RegistrationInfo, Resolve, ResolveReason, ResolveTarget, Revision,
+    RevisionMeta, RevisionNumber, RevisionWrite, Seq, SessionId, StoppingMark, StoredResult,
+    StreamItem, StreamRef, StreamState, SweepKind, Target, Transition, WrappedDek, dedup_hash,
+    expires_at,
 };
 use ostrel_backend::{Backend, BackendError, Clock, ManualClock, Result};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -290,8 +292,11 @@ struct StoredCall {
     wait_until: Option<Ts>,
     /// The rule a Broadcast was dispatched with; `None` for a unicast call.
     collect: Option<CollectRule>,
+    /// The outcome the collect rule decided for a Broadcast with the branches as they stood, fixed from then
+    /// on; the call itself ends only when its stopping branches have.
+    decided: Option<DecidedOutcome>,
     /// The branches of a Broadcast, one per group of its membership snapshot; empty for a unicast call.
-    branches: BTreeMap<GroupName, StoredBranch>,
+    branches: Branches,
 }
 
 /// A branch of a Broadcast. The fake models its dispatch, its queue expiry, its pre-claim failures and the
@@ -312,6 +317,44 @@ struct StoredBranch {
     attempt: Option<StoredAttempt>,
     /// The response of the attempt that won the branch; empty for a branch that did not answer.
     response: Bytes,
+}
+
+/// The branches of a Broadcast in the order of its dispatch, as every Backend keeps and reports them.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Branches(Vec<(GroupName, StoredBranch)>);
+
+impl Branches {
+    fn get(&self, group: &GroupName) -> Option<&StoredBranch> {
+        self.0
+            .iter()
+            .find(|(named, _)| named == group)
+            .map(|(_, branch)| branch)
+    }
+
+    fn get_mut(&mut self, group: &GroupName) -> Option<&mut StoredBranch> {
+        self.0
+            .iter_mut()
+            .find(|(named, _)| named == group)
+            .map(|(_, branch)| branch)
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&GroupName, &StoredBranch)> {
+        self.0.iter().map(|(group, branch)| (group, branch))
+    }
+
+    fn values(&self) -> impl Iterator<Item = &StoredBranch> {
+        self.0.iter().map(|(_, branch)| branch)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl FromIterator<(GroupName, StoredBranch)> for Branches {
+    fn from_iter<I: IntoIterator<Item = (GroupName, StoredBranch)>>(branches: I) -> Self {
+        Self(branches.into_iter().collect())
+    }
 }
 
 impl StoredBranch {
@@ -742,6 +785,27 @@ impl FakeBackend {
             .map(|stored| stored.call.clone())
     }
 
+    /// The collect rule decides the Broadcast now, as a Backend does when the rule holds, the deadline passes
+    /// or a cancel stands: the snapshot fixes `outcome` and the branches in the order of the dispatch, a branch
+    /// that has not ended with `stopping`. Nothing is announced and no branch ends.
+    pub(crate) fn decide(&self, call_id: CallId, outcome: Outcome, stopping: &Outcome) {
+        let mut state = self.state();
+        let stored = state
+            .admitted
+            .get_mut(&call_id)
+            .expect("a call that is decided was admitted");
+        let branches = stored
+            .branches
+            .iter()
+            .map(|(group, branch)| BranchResult {
+                group: group.to_string(),
+                outcome: branch.outcome.clone().or_else(|| Some(stopping.clone())),
+                payload: branch.response.to_vec(),
+            })
+            .collect();
+        stored.decided = Some(DecidedOutcome { outcome, branches });
+    }
+
     /// From now `call` finds no record of the call, though the call is still listed.
     pub(crate) fn lose_record(&self, call_id: CallId) {
         self.state().lost_records.insert(call_id);
@@ -902,7 +966,8 @@ impl FakeBackend {
                 retries: 0,
                 wait_until: None,
                 collect: None,
-                branches: BTreeMap::new(),
+                decided: None,
+                branches: Branches::default(),
             },
         );
         schedule_call_entry(
@@ -1755,7 +1820,7 @@ impl FakeBackend {
                     })
                     .collect()
             },
-            decided_outcome: None,
+            decided_outcome: stored.decided.clone(),
             progress: None,
             outcome: stored.outcome.clone(),
             expires_at: stored.expires_at(),
@@ -2440,7 +2505,7 @@ fn branch_attempt_ref(call_id: CallId, group: &GroupName, attempt: AttemptNumber
 
 /// The state a Broadcast shows while its branches wait or run, as the Backend derives it; `kept` while none of
 /// them is queued or backing off.
-fn derived_state(branches: &BTreeMap<GroupName, StoredBranch>, kept: CallState) -> CallState {
+fn derived_state(branches: &Branches, kept: CallState) -> CallState {
     let any = |wanted| branches.values().any(|branch| branch.state == wanted);
     if any(CallState::Running) {
         CallState::Running
@@ -3687,6 +3752,9 @@ impl Backend for FakeBackend {
             return scripted(|source| BackendError::NotExecuted { source });
         }
         Ok(self.state().admitted.get(id).map(|stored| {
+            if let Some(decided) = &stored.decided {
+                return decided.branches.clone();
+            }
             stored
                 .branches
                 .iter()

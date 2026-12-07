@@ -5354,3 +5354,134 @@ async fn the_fake_reads_the_branch_that_ended_before_any_claim_without_response(
     );
     assert_eq!(read, Some(vec![branch_result("eu", outcome, b"")]));
 }
+
+mod broadcast_decision {
+    use ostrel_backend::types::{AttemptResult, DecidedOutcome, Next};
+    use ostrel_backend::{Backend, BackendError};
+    use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode};
+
+    use crate::test_support::{BroadcastFixture, CallSettings};
+
+    fn outcome(code: OutcomeCode) -> Outcome {
+        Outcome {
+            code: code.into(),
+            executed: Executed::Unknown.into(),
+            ..Outcome::default()
+        }
+    }
+
+    async fn answer(fleet: &BroadcastFixture, group: &str, response: &'static [u8]) {
+        fleet
+            .backend
+            .complete(
+                &fleet.attempt(group, 1),
+                AttemptResult::Ok {
+                    result: bytes::Bytes::from_static(response),
+                },
+                Next::Final,
+            )
+            .await
+            .expect("the branch accepts its result");
+    }
+
+    #[tokio::test]
+    async fn the_fake_reads_the_branches_in_the_order_they_were_dispatched_not_in_the_order_of_their_names()
+     {
+        let fleet = BroadcastFixture::running_in(
+            &["us", "eu", "ap"],
+            CallSettings::default(),
+            |_policy| {},
+        )
+        .await;
+        answer(&fleet, "ap", b"a").await;
+        answer(&fleet, "eu", b"e").await;
+        answer(&fleet, "us", b"u").await;
+
+        let read = fleet
+            .backend
+            .branch_results(&fleet.call_id)
+            .await
+            .unwrap()
+            .expect("the call is held");
+
+        assert_eq!(
+            read.iter()
+                .map(|result| result.group.as_str())
+                .collect::<Vec<_>>(),
+            vec!["us", "eu", "ap"]
+        );
+        let record = fleet.record().await;
+        assert_eq!(
+            record
+                .branches
+                .iter()
+                .map(|branch| branch.branch.to_string())
+                .collect::<Vec<_>>(),
+            vec!["us", "eu", "ap"],
+            "the record lists them in the same order"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_decided_broadcast_reads_its_snapshot_with_every_branch_and_the_record_carries_the_decision()
+     {
+        let fleet =
+            BroadcastFixture::running_in(&["us", "eu"], CallSettings::default(), |_policy| {})
+                .await;
+        answer(&fleet, "eu", b"e").await;
+        let eu = fleet.branch("eu").await.outcome;
+        let stopping = outcome(OutcomeCode::Cancelled);
+
+        fleet
+            .backend
+            .decide(fleet.call_id, outcome(OutcomeCode::Ok), &stopping);
+
+        let snapshot = vec![
+            BranchResult {
+                group: "us".to_owned(),
+                outcome: Some(stopping),
+                payload: Vec::new(),
+            },
+            BranchResult {
+                group: "eu".to_owned(),
+                outcome: eu,
+                payload: b"e".to_vec(),
+            },
+        ];
+        assert_eq!(
+            fleet.backend.branch_results(&fleet.call_id).await.unwrap(),
+            Some(snapshot.clone())
+        );
+        assert_eq!(
+            fleet.record().await.decided_outcome,
+            Some(DecidedOutcome {
+                outcome: outcome(OutcomeCode::Ok),
+                branches: snapshot,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_of_the_branches_of_a_decided_broadcast_is_the_scripted_failure() {
+        let fleet = BroadcastFixture::running(CallSettings::default(), |_policy| {}).await;
+        fleet.backend.decide(
+            fleet.call_id,
+            outcome(OutcomeCode::Ok),
+            &outcome(OutcomeCode::Cancelled),
+        );
+        fleet
+            .backend
+            .fail(crate::test_backend::FailingMethod::BranchResults, 1);
+
+        let error = fleet
+            .backend
+            .branch_results(&fleet.call_id)
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(error, BackendError::NotExecuted { .. }),
+            "{error:?}"
+        );
+    }
+}

@@ -887,6 +887,15 @@ impl BroadcastFixture {
         settings: CallSettings,
         tweak: impl FnOnce(&mut PolicySnapshot),
     ) -> Self {
+        Self::running_in(&["eu", "us"], settings, tweak).await
+    }
+
+    /// Every branch running, one per group in the order given, which is the order of the dispatch.
+    pub(crate) async fn running_in(
+        groups: &[&str],
+        settings: CallSettings,
+        tweak: impl FnOnce(&mut PolicySnapshot),
+    ) -> Self {
         let clock = backend_clock();
         let backend = FakeBackend::new(Arc::clone(&clock));
         backend.store_revision(orders_revision(ORDERS_CONTRACT, 1));
@@ -907,7 +916,7 @@ impl BroadcastFixture {
                 &call_id,
                 DispatchSpec {
                     target: Target::Broadcast {
-                        groups: vec![group_named("eu"), group_named("us")],
+                        groups: groups.iter().map(|name| group_named(name)).collect(),
                     },
                     attempt: AttemptNumber::FIRST,
                     queue_expires_at: deadline,
@@ -917,7 +926,7 @@ impl BroadcastFixture {
             )
             .await
             .expect("the test Broadcast is queued");
-        for name in ["eu", "us"] {
+        for name in groups.iter().copied() {
             let session = Self::session(name);
             let reg_id = RegId::generate();
             backend
