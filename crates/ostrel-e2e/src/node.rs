@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, BufReader};
 use tokio::process::{Child, Command};
+use tokio::task::JoinHandle;
 
 use crate::node_config::{Extra, NodeConfig, REDIS_URL_VAR, SIGNING_KEYS_VAR, Timing};
 use crate::ports::Ports;
@@ -49,9 +50,23 @@ pub enum StartError {
 #[derive(Debug, Clone, Default)]
 pub struct Logs {
     lines: Arc<Mutex<Vec<String>>>,
+    readers: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
 
 impl Logs {
+    /// Returns once every collected stream reached its end, so that the lines hold all the process printed. The
+    /// streams of a process end when it exits.
+    pub async fn completed(&self, within: Duration) -> Result<(), Stalled> {
+        let readers =
+            std::mem::take(&mut *self.readers.lock().unwrap_or_else(PoisonError::into_inner));
+        bounded("the output of the process ending", within, async {
+            for reader in readers {
+                drop(reader.await);
+            }
+        })
+        .await
+    }
+
     pub fn lines(&self) -> Vec<String> {
         self.lines
             .lock()
@@ -68,12 +83,16 @@ impl Logs {
 
     pub(crate) fn collect_from(&self, stream: impl AsyncRead + Unpin + Send + 'static) {
         let logs = self.clone();
-        tokio::spawn(async move {
+        let reader = tokio::spawn(async move {
             let mut lines = BufReader::new(stream).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 logs.push(line);
             }
         });
+        self.readers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(reader);
     }
 }
 
@@ -151,11 +170,8 @@ impl Node {
         let within = GRACE * 3;
         let deadline = tokio::time::Instant::now() + within;
         loop {
-            if let Some(status) = self.child().try_wait().map_err(StartError::Spawn)? {
-                return Err(StartError::Exited {
-                    status,
-                    output: self.logs.lines().join("\n"),
-                });
+            if let Some(exited) = self.exited_while_starting().await? {
+                return Err(exited);
             }
             if let Some(bound) = Ports::bound_in(&self.logs.lines(), DATA_LISTENER) {
                 self.ports = bound;
@@ -171,6 +187,18 @@ impl Node {
             }
             tokio::time::sleep(POLL_INTERVAL).await;
         }
+    }
+
+    /// The exit of the node, with everything it printed, or none while it runs.
+    async fn exited_while_starting(&mut self) -> Result<Option<StartError>, StartError> {
+        let Some(status) = self.child().try_wait().map_err(StartError::Spawn)? else {
+            return Ok(None);
+        };
+        self.logs.completed(GRACE).await?;
+        Ok(Some(StartError::Exited {
+            status,
+            output: self.logs.lines().join("\n"),
+        }))
     }
 
     /// Whether the node said it is ready on its own streams and its ops port answers `/readyz` with 200.
@@ -236,7 +264,12 @@ impl Node {
     pub async fn kill(&mut self) -> std::io::Result<ExitStatus> {
         let child = self.child();
         child.kill().await?;
-        child.wait().await
+        let status = child.wait().await?;
+        self.logs
+            .completed(GRACE)
+            .await
+            .map_err(std::io::Error::other)?;
+        Ok(status)
     }
 
     /// Asks the node to drain, as an orchestrator does: `SIGTERM`.
@@ -265,10 +298,12 @@ impl Node {
     /// The exit of a node that was asked to drain, within `within`.
     pub async fn exited_within(&mut self, within: Duration) -> Result<ExitStatus, Stalled> {
         let ended = bounded("the node exiting", within, self.child().wait()).await?;
-        ended.map_err(|_unwaitable| Stalled {
+        let status = ended.map_err(|_unwaitable| Stalled {
             what: "the node exiting",
             within,
-        })
+        })?;
+        self.logs.completed(GRACE).await?;
+        Ok(status)
     }
 
     /// The process id of the node, until it has exited: a process that exited and was not yet waited for has

@@ -9,7 +9,7 @@ use tokio::process::{Child, ChildStdin, Command};
 
 use crate::node::Logs;
 use crate::responder_args::ResponderArgs;
-use crate::wait::{Stalled, bounded, until};
+use crate::wait::{GRACE, Stalled, bounded, until};
 
 /// A responder process, killed when this value is dropped.
 pub struct ResponderProcess {
@@ -82,7 +82,12 @@ impl ResponderProcess {
     /// Ends the responder with `SIGKILL`.
     pub async fn kill(&mut self) -> std::io::Result<ExitStatus> {
         self.child.kill().await?;
-        self.child.wait().await
+        let status = self.child.wait().await?;
+        self.events
+            .completed(GRACE)
+            .await
+            .map_err(std::io::Error::other)?;
+        Ok(status)
     }
 
     /// Asks the responder to drain: `SIGTERM`.
@@ -102,9 +107,11 @@ impl ResponderProcess {
 
     pub async fn exited_within(&mut self, within: Duration) -> Result<ExitStatus, Stalled> {
         let ended = bounded("the responder exiting", within, self.child.wait()).await?;
-        ended.map_err(|_unwaitable| Stalled {
+        let status = ended.map_err(|_unwaitable| Stalled {
             what: "the responder exiting",
             within,
-        })
+        })?;
+        self.events.completed(GRACE).await?;
+        Ok(status)
     }
 }
