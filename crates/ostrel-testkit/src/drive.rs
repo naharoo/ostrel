@@ -9,7 +9,7 @@ use ostrel_backend::ManualClockError;
 use crate::stall::Stalled;
 
 /// How much real time passes between two steps of the clock.
-const TICK: Duration = Duration::from_millis(250);
+pub(crate) const TICK: Duration = Duration::from_millis(250);
 
 /// Why a drive of the clock ended without an answer.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

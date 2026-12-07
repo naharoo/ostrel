@@ -105,6 +105,7 @@ async fn a_generated_call_reaches_the_handler_served_on_a_node_with_a_manual_clo
     reason = "Cancel is the only op of the example contract that takes no idempotency key and is not the one under test"
 )]
 async fn until_served(client: &ostrel_sdk::Client) -> Result<(), Box<dyn Error>> {
+    let deadline = tokio::time::Instant::now() + PATIENCE;
     loop {
         let probe = OrdersClient::new(client)?
             .cancel(pb::CancelOrderRequest {
@@ -115,6 +116,12 @@ async fn until_served(client: &ostrel_sdk::Client) -> Result<(), Box<dyn Error>>
         match probe {
             Ok(_) => return Ok(()),
             Err(CallError::Ostrel(failure)) if failure.code() == OutcomeCode::NoResponders => {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(format!(
+                        "no responder was served within {PATIENCE:?}, the last answer was {failure:?}"
+                    )
+                    .into());
+                }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             Err(other) => return Err(other.into()),

@@ -33,6 +33,7 @@ type TestResult = Result<(), Box<dyn Error>>;
     reason = "Cancel is the only op of the example contract that takes no idempotency key and is not the one under test"
 )]
 async fn until_served(client: &Client) -> TestResult {
+    let deadline = tokio::time::Instant::now() + PATIENCE;
     loop {
         let probe = OrdersClient::new(client)?
             .cancel(pb::CancelOrderRequest {
@@ -43,6 +44,12 @@ async fn until_served(client: &Client) -> TestResult {
         match probe {
             Ok(_) => return Ok(()),
             Err(CallError::Ostrel(failure)) if failure.code() == OutcomeCode::NoResponders => {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(format!(
+                        "no responder was served within {PATIENCE:?}, the last answer was {failure:?}"
+                    )
+                    .into());
+                }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             Err(other) => return Err(other.into()),
@@ -56,6 +63,17 @@ const DRIVEN_PATIENCE: Duration = Duration::from_secs(40);
 /// last 50 s of real time for its handler to start, and the heartbeats that renew a responder's 30 s lease,
 /// every 10 s of real time, come well before the lease passes.
 const SLOW_STEP: Duration = Duration::from_millis(100);
+
+/// The time a call of the deadline test is given on the clock.
+const CALL_TIME: Duration = Duration::from_secs(20);
+
+/// The clock that moves while the drive waits for the handler never reaches the deadline of the call: the
+/// drive gives up after `DRIVEN_PATIENCE`, having moved the clock one step every tick, which is less than the
+/// time the call is given. So no slow machine can end the call before its handler starts.
+const _: () = assert!(
+    DRIVEN_PATIENCE.as_millis() / crate::drive::TICK.as_millis() * SLOW_STEP.as_millis()
+        < CALL_TIME.as_millis()
+);
 
 /// A warehouse whose `move` starts and never finishes, so that only the node ends the call.
 struct Stuck {
@@ -144,7 +162,7 @@ async fn a_running_call_ends_deadline_exceeded_when_the_manual_clock_passes_its_
             .r#move(pb::CancelOrderRequest {
                 order_id: "o-1".to_owned(),
             })
-            .timeout(CallTimeout::try_from(Duration::from_secs(20))?)
+            .timeout(CallTimeout::try_from(CALL_TIME)?)
             .into_future(),
     );
     advancing(
