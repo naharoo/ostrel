@@ -515,3 +515,31 @@ async fn what_an_attach_logs_is_in_the_context_of_the_call_it_waits_on() {
         assert!(line.contains(&field), "{field} is not in {line}");
     }
 }
+
+#[tokio::test]
+async fn an_attachment_is_accepted_with_the_keepalive_interval_the_node_keeps() {
+    let call_id = CallId::generate();
+    let node = FakeNode::keeping_alive_every(Duration::from_millis(7_500));
+    node.will_attach(Ok(Attached::Waiting(Attachment::new(call_id, deadline()))))
+        .will_poll(Ok(Waiting::Answered(Finished {
+            outcome: ok_outcome(),
+            response: "the response".into(),
+            branches: Vec::new(),
+        })));
+
+    let mut attach = attach(&node, header(to_call(call_id))).await;
+
+    match attach.next_frame().await.frame {
+        Some(Frame::Accepted(accepted)) => {
+            assert!(accepted.attached, "an attachment joins a call by its id");
+            assert_eq!(
+                accepted.keepalive_interval,
+                Some(prost_types::Duration {
+                    seconds: 7,
+                    nanos: 500_000_000
+                })
+            );
+        }
+        other => panic!("expected an accepted frame, got {other:?}"),
+    }
+}

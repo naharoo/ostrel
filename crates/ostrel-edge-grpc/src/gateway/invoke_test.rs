@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
+use ostrel_core::admission::AdmittedCall;
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::attachments::{CallRefused, Finished, Waiting};
 use ostrel_proto::identifiers::CallId;
@@ -537,4 +538,71 @@ async fn what_an_invoke_logs_is_in_the_context_of_its_call_and_holds_neither_its
         !everything.contains(&access_token().await),
         "the token of a call is never logged: {everything}"
     );
+}
+
+fn accepted_of(frame: InvokeServerFrame) -> ostrel_proto::ostrel::gateway::v1::Accepted {
+    match frame.frame {
+        Some(Frame::Accepted(accepted)) => accepted,
+        other => panic!("expected an accepted frame, got {other:?}"),
+    }
+}
+
+fn finished_ok() -> Waiting {
+    Waiting::Answered(Finished {
+        outcome: ok_outcome(),
+        response: "the response".into(),
+        branches: Vec::new(),
+    })
+}
+
+#[tokio::test]
+async fn accepted_tells_the_caller_the_keepalive_interval_the_node_keeps() {
+    let node = FakeNode::keeping_alive_every(Duration::from_millis(7_500));
+    node.will_admit(Ok(admitted_call(CallId::generate())))
+        .will_poll(Ok(finished_ok()));
+
+    let mut invoke = invoke(&node, header(create())).await;
+
+    assert_eq!(
+        accepted_of(invoke.next_frame().await).keepalive_interval,
+        Some(prost_types::Duration {
+            seconds: 7,
+            nanos: 500_000_000
+        })
+    );
+}
+
+#[tokio::test]
+async fn accepted_names_the_interval_of_the_node_that_admitted_not_a_constant() {
+    let node = FakeNode::keeping_alive_every(Duration::from_secs(3));
+    node.will_admit(Ok(admitted_call(CallId::generate())))
+        .will_poll(Ok(finished_ok()));
+
+    let mut invoke = invoke(&node, header(create())).await;
+
+    assert_eq!(
+        accepted_of(invoke.next_frame().await).keepalive_interval,
+        Some(prost_types::Duration {
+            seconds: 3,
+            nanos: 0
+        })
+    );
+}
+
+#[tokio::test]
+async fn accepted_says_attached_for_a_duplicate_and_not_for_a_new_call() {
+    let node = FakeNode::new();
+    node.will_admit(Ok(AdmittedCall {
+        attached: true,
+        ..admitted_call(CallId::generate())
+    }))
+    .will_poll(Ok(finished_ok()))
+    .will_admit(Ok(admitted_call(CallId::generate())))
+    .will_poll(Ok(finished_ok()));
+
+    let mut duplicate = invoke(&node, header(create())).await;
+    let mut original = invoke(&node, header(create())).await;
+
+    assert!(accepted_of(duplicate.next_frame().await).attached);
+    assert!(!accepted_of(original.next_frame().await).attached);
 }
