@@ -366,18 +366,15 @@ async fn served_with_headers(values: &[&[u8]]) -> bool {
         .await
         .expect_err("no call holds the key, or the capability is not listed");
 
-    match refusal.code() {
-        Code::NotFound => {
-            assert_eq!(refusal.message(), "unknown call");
-            assert_eq!(node.asked().cancelled_by_key.len(), 1);
-            true
-        }
-        Code::Unimplemented => {
-            assert_eq!(node.asked().cancelled_by_key, Vec::new());
-            false
-        }
-        other => panic!("answered {other:?}: {}", refusal.message()),
+    let served = refusal.code() == Code::NotFound;
+    if served {
+        assert_eq!(refusal.message(), "unknown call");
+        assert_eq!(node.asked().cancelled_by_key.len(), 1);
+    } else {
+        assert_eq!(refusal.code(), Code::Unimplemented, "{}", refusal.message());
+        assert_eq!(node.asked().cancelled_by_key, Vec::new());
     }
+    served
 }
 
 #[tokio::test]
