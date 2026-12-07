@@ -59,7 +59,9 @@ use crate::gateway::session::use_cases::{
     NameInstance, RebindAttempts, Register as RegisterUseCase, RenewRegistrations,
     RenewSessionToken, ResponderUseCases, Resume as ResumeUseCase, Session, StoppedAttempt,
 };
-use crate::gateway::use_cases::{CallUseCases, RequestCancelOnListener, WatchCall};
+use crate::gateway::use_cases::{
+    CallUseCases, PollAttachmentWithProgress, RequestCancelOnListener, WatchCall,
+};
 use crate::oauth::test_support::{NOW, at, client_auth};
 
 /// The Client every fixture authenticates as.
@@ -821,6 +823,25 @@ impl FakeNode {
         })
     }
 
+    fn polling_progress(&self) -> PollAttachmentWithProgress {
+        let node = self.clone();
+        Arc::new(move |attachment| {
+            let node = node.clone();
+            Box::pin(async move {
+                node.asked().progress_polled.push(attachment);
+                let mut programmed = node.programmed();
+                match programmed.progress_polls.pop_front() {
+                    Some(answer) => answer,
+                    None => programmed
+                        .polls
+                        .pop_front()
+                        .expect("the test programmed a poll")
+                        .map(waiting_only),
+                }
+            })
+        })
+    }
+
     fn watching(&self) -> WatchCall {
         let node = self.clone();
         Arc::new(move |call_id| {
@@ -908,7 +929,6 @@ impl FakeNode {
         let attaching = self.clone();
         let polling = self.clone();
         let reading_branches = self.clone();
-        let reading_progress = self.clone();
         let looking_up = self.clone();
         let cancelling = self.clone();
         let cancelling_by_key = self.clone();
@@ -963,21 +983,7 @@ impl FakeNode {
                     }
                 })
             }),
-            poll_progress: Arc::new(move |attachment| {
-                let node = reading_progress.clone();
-                Box::pin(async move {
-                    node.asked().progress_polled.push(attachment);
-                    let mut programmed = node.programmed();
-                    match programmed.progress_polls.pop_front() {
-                        Some(answer) => answer,
-                        None => programmed
-                            .polls
-                            .pop_front()
-                            .expect("the test programmed a poll")
-                            .map(waiting_only),
-                    }
-                })
-            }),
+            poll_progress: self.polling_progress(),
             look_up: Arc::new(move |party, call_id, listener| {
                 let node = looking_up.clone();
                 Box::pin(async move {

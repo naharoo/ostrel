@@ -204,7 +204,7 @@ struct Node {
 }
 
 /// `answer`, or while `report` is unsent a wake that polls again and carries it.
-fn reporting_first(report: &Option<(Reported, Arc<AtomicBool>)>, answer: Polled) -> Polled {
+fn reporting_first(report: Option<&(Reported, Arc<AtomicBool>)>, answer: Polled) -> Polled {
     match report {
         Some((report, sent)) if !sent.swap(true, Ordering::SeqCst) => Polled {
             branches: Vec::new(),
@@ -258,7 +258,7 @@ impl Node {
                     let report = branch_report.clone();
                     Box::pin(async move {
                         Ok(reporting_first(
-                            &report,
+                            report.as_ref(),
                             answer.unwrap_or(Polled {
                                 branches: Vec::new(),
                                 waiting: Waiting::Poll {
@@ -274,7 +274,7 @@ impl Node {
                     let report = report.clone();
                     Box::pin(async move {
                         Ok(reporting_first(
-                            &report,
+                            report.as_ref(),
                             answer.map_or_else(
                                 || Polled {
                                     branches: Vec::new(),
@@ -1093,13 +1093,13 @@ async fn an_attach_to_a_finished_broadcast_sends_every_branch_only_to_a_caller_t
     Ok(())
 }
 
-fn a_call_that_reported_and_ended() -> Node {
+fn a_call_that_reported_and_ended() -> Fixture<Node> {
     let ended = || Finished {
         outcome: ok_outcome(),
         response: Vec::new().into(),
         branches: Vec::new(),
     };
-    Node {
+    Ok(Node {
         poll: Some(Waiting::Answered(ended())),
         branch_poll: Some(Polled {
             branches: Vec::new(),
@@ -1112,10 +1112,10 @@ fn a_call_that_reported_and_ended() -> Node {
                 message: "exporting".to_owned(),
                 at: None,
             },
-            read_at: Ts::try_from(10_000_000_i64).expect("an instant"),
+            read_at: Ts::try_from(10_000_000_i64)?,
         }),
         ..Node::default()
-    }
+    })
 }
 
 const CAPABILITIES_AND_THE_FRAMES_THEY_ARE_SENT: [(&str, [&str; 3]); 6] = [
@@ -1145,7 +1145,7 @@ async fn an_invoke_whose_capabilities_name_progress_is_sent_the_report_of_its_ca
     for (capabilities, expected) in CAPABILITIES_AND_THE_FRAMES_THEY_ARE_SENT {
         let node = Node {
             admit: Some(Ok(admitted_call(call_id)?)),
-            ..a_call_that_reported_and_ended()
+            ..a_call_that_reported_and_ended()?
         };
         let answer = listing(
             node.service()?,
@@ -1177,7 +1177,7 @@ async fn an_attach_whose_capabilities_name_progress_is_sent_the_report_of_its_ca
                 call_id,
                 Ts::try_from(1_800_000_030_000_000_i64).expect("an instant"),
             ))),
-            ..a_call_that_reported_and_ended()
+            ..a_call_that_reported_and_ended()?
         };
         let answer = listing(
             node.service()?,

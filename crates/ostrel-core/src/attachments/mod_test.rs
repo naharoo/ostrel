@@ -1522,11 +1522,11 @@ impl Node {
             .expect("the responder's heartbeat is accepted");
     }
 
-    fn reported_now(&self) -> Option<Reported> {
-        Some(Reported {
+    fn reported_now(&self) -> Reported {
+        Reported {
             report: half_done(),
             read_at: self.clock.backend_now().expect("backend time is in range"),
-        })
+        }
     }
 }
 
@@ -1581,7 +1581,7 @@ async fn a_wake_that_made_the_deadline_transition_and_still_waits_carries_the_re
             Waiting::Poll {
                 after: POLL_INTERVAL
             },
-            node.reported_now()
+            Some(node.reported_now())
         ),
         "a party that waits past the call's deadline waits for the stopping attempt, and is sent its last report"
     );
@@ -1653,7 +1653,7 @@ async fn a_call_whose_attempt_is_stopping_without_an_answer_for_the_party_carrie
             Waiting::Poll {
                 after: POLL_INTERVAL
             },
-            node.reported_now()
+            Some(node.reported_now())
         ),
         "the stopping attempt's party waits for its result and is sent the report the record holds"
     );
@@ -1727,7 +1727,7 @@ async fn the_report_of_an_attempt_a_retry_replaced_stays_on_the_record_and_is_ca
             Waiting::Poll {
                 after: POLL_INTERVAL
             },
-            node.reported_now()
+            Some(node.reported_now())
         ),
         "the record keeps the old attempt's report until a new one replaces it"
     );

@@ -1190,7 +1190,7 @@ async fn a_held_report_wakes_the_stream_at_its_poll_when_the_poll_comes_before_t
     );
     assert_eq!(
         started.elapsed(),
-        Duration::from_millis(100 + 200 + 700),
+        Duration::from_secs(1),
         "the stream woke at its own poll 200 ms after the hold, then at the window's end 700 ms later"
     );
     assert_eq!(node.asked().progress_polled.len(), 5);
