@@ -131,8 +131,7 @@ impl Given {
     pub(crate) fn owed_by(&self, finished: &Finished) -> Vec<BranchResult> {
         self.0
             .as_ref()
-            .map(|sent| finished.unsent_branches(sent))
-            .unwrap_or_default()
+            .map_or_else(Vec::new, |sent| finished.unsent_branches(sent))
     }
 }
 

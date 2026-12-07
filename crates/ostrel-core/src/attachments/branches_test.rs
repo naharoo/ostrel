@@ -340,17 +340,20 @@ async fn a_decision_that_lands_between_the_read_of_the_branches_and_the_read_of_
     let gate = fleet.backend.hold_next_branch_read();
     let attachment = the_broadcast(&fleet);
     let attachments = attachments(&node, &fleet.backend, &fleet.latest);
-    let none = given(&[]);
+    let nothing_given = given(&[]);
 
-    let (polled, ()) = tokio::join!(attachments.poll_with_branches(&attachment, &none), async {
-        gate.entered().await;
-        fleet.backend.decide(
-            fleet.call_id,
-            ok_outcome(fleet.call_id),
-            &cancelled(fleet.call_id),
-        );
-        gate.release();
-    });
+    let (polled, ()) = tokio::join!(
+        attachments.poll_with_branches(&attachment, &nothing_given),
+        async {
+            gate.entered().await;
+            fleet.backend.decide(
+                fleet.call_id,
+                ok_outcome(fleet.call_id),
+                &cancelled(fleet.call_id),
+            );
+            gate.release();
+        }
+    );
 
     let polled = polled.expect("the wake is answered");
     let Waiting::Answered(finished) = polled.waiting else {
@@ -372,13 +375,16 @@ async fn a_call_that_vanishes_between_the_two_reads_is_refused_with_no_branch() 
     let gate = fleet.backend.hold_next_branch_read();
     let attachment = the_broadcast(&fleet);
     let attachments = attachments(&node, &fleet.backend, &fleet.latest);
-    let none = given(&[]);
+    let nothing_given = given(&[]);
 
-    let (polled, ()) = tokio::join!(attachments.poll_with_branches(&attachment, &none), async {
-        gate.entered().await;
-        fleet.backend.lose_record(fleet.call_id);
-        gate.release();
-    });
+    let (polled, ()) = tokio::join!(
+        attachments.poll_with_branches(&attachment, &nothing_given),
+        async {
+            gate.entered().await;
+            fleet.backend.lose_record(fleet.call_id);
+            gate.release();
+        }
+    );
 
     assert_eq!(
         polled,
@@ -516,7 +522,7 @@ fn the_branches_of_a_finished_call_the_party_was_not_given_keep_the_order_they_c
     };
     let finished = Finished {
         outcome: Outcome::default(),
-        response: bytes::Bytes::new(),
+        response: Bytes::new(),
         branches: vec![branch("us"), branch("eu"), branch("ap")],
     };
 

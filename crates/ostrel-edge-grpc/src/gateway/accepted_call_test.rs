@@ -512,8 +512,8 @@ fn polling(after: Duration) -> Waiting {
     Waiting::Poll { after }
 }
 
-fn polled(branches: Vec<BranchResult>, waiting: Waiting) -> Result<Polled, CallRefused> {
-    Ok(Polled { branches, waiting })
+fn polled(branches: Vec<BranchResult>, waiting: Waiting) -> Polled {
+    Polled { branches, waiting }
 }
 
 fn final_with(branches: Vec<BranchResult>) -> InvokeServerFrame {
@@ -536,18 +536,18 @@ async fn a_caller_that_lists_broadcast_is_sent_each_branch_as_it_ends_the_rest_a
  {
     let call_id = CallId::generate();
     let node = FakeNode::new();
-    node.will_poll_with_branches(polled(
+    node.will_poll_with_branches(Ok(polled(
         vec![ended("eu", b"e")],
         polling(Duration::from_secs(1)),
-    ))
-    .will_poll_with_branches(polled(
+    )))
+    .will_poll_with_branches(Ok(polled(
         vec![ended("us", b"u"), ended("ap", b"a")],
         answered_with(vec![
             ended("eu", b"e"),
             ended("us", b"u"),
             ended("ap", b"a"),
         ]),
-    ));
+    )));
 
     let (mut call, _conversation) = start_call_sending(&node, call_id, BranchFrames::Wanted);
 
@@ -587,7 +587,7 @@ async fn a_caller_that_lists_broadcast_is_sent_each_branch_as_it_ends_the_rest_a
 async fn a_broadcast_with_no_branch_gets_its_final_alone() {
     let call_id = CallId::generate();
     let node = FakeNode::new();
-    node.will_poll_with_branches(polled(Vec::new(), answered_with(Vec::new())));
+    node.will_poll_with_branches(Ok(polled(Vec::new(), answered_with(Vec::new()))));
 
     let (mut call, _conversation) = start_call_sending(&node, call_id, BranchFrames::Wanted);
 
@@ -618,10 +618,10 @@ async fn a_refused_wake_ends_the_stream_with_a_final_that_carries_no_branch_afte
  {
     let call_id = CallId::generate();
     let node = FakeNode::new();
-    node.will_poll_with_branches(polled(
+    node.will_poll_with_branches(Ok(polled(
         vec![ended("eu", b"e")],
         polling(Duration::from_secs(1)),
-    ))
+    )))
     .will_poll_with_branches(Err(CallRefused::NotFound { call_id }));
 
     let (mut call, _conversation) = start_call_sending(&node, call_id, BranchFrames::Wanted);
@@ -651,7 +651,7 @@ async fn a_refused_wake_ends_the_stream_with_a_final_that_carries_no_branch_afte
 async fn a_give_up_final_is_the_last_frame_with_no_frame_before_it_in_its_wake() {
     let call_id = CallId::generate();
     let node = FakeNode::new();
-    node.will_poll_with_branches(polled(
+    node.will_poll_with_branches(Ok(polled(
         Vec::new(),
         Waiting::Answered(Finished {
             outcome: Outcome {
@@ -662,7 +662,7 @@ async fn a_give_up_final_is_the_last_frame_with_no_frame_before_it_in_its_wake()
             response: Vec::new().into(),
             branches: Vec::new(),
         }),
-    ));
+    )));
 
     let (mut call, _conversation) = start_call_sending(&node, call_id, BranchFrames::Wanted);
 
@@ -683,10 +683,10 @@ async fn a_stream_the_party_stopped_reading_ends_at_the_failed_frame_and_nothing
 {
     let call_id = CallId::generate();
     let node = FakeNode::new();
-    node.will_poll_with_branches(polled(
+    node.will_poll_with_branches(Ok(polled(
         vec![ended("eu", b"e"), ended("us", b"u")],
         polling(Duration::from_secs(1)),
-    ));
+    )));
 
     let (call, conversation) = start_call_sending(&node, call_id, BranchFrames::Wanted);
     drop(call.server);
@@ -703,11 +703,11 @@ async fn a_stream_the_party_stopped_reading_ends_at_the_failed_frame_and_nothing
 async fn a_draining_node_ends_a_stream_that_was_sent_branches_with_the_moved_frame() {
     let call_id = CallId::generate();
     let node = FakeNode::new();
-    node.will_poll_with_branches(polled(
+    node.will_poll_with_branches(Ok(polled(
         vec![ended("eu", b"e")],
         polling(Duration::from_hours(1)),
-    ))
-    .will_poll_with_branches(polled(Vec::new(), polling(Duration::from_hours(1))));
+    )))
+    .will_poll_with_branches(Ok(polled(Vec::new(), polling(Duration::from_hours(1)))));
 
     let (mut call, _conversation) = start_call_sending(&node, call_id, BranchFrames::Wanted);
     assert_eq!(call.next_frame().await, branch_frame(ended("eu", b"e")));
@@ -721,13 +721,13 @@ async fn a_draining_node_ends_a_stream_that_was_sent_branches_with_the_moved_fra
 async fn a_wake_by_keepalive_or_by_a_client_frame_resends_no_branch() {
     let call_id = CallId::generate();
     let node = FakeNode::keeping_alive_every(Duration::from_secs(10));
-    node.will_poll_with_branches(polled(
+    node.will_poll_with_branches(Ok(polled(
         vec![ended("eu", b"e")],
         polling(Duration::from_hours(1)),
-    ))
-    .will_poll_with_branches(polled(Vec::new(), polling(Duration::from_hours(1))))
-    .will_poll_with_branches(polled(Vec::new(), polling(Duration::from_hours(1))))
-    .will_poll_with_branches(polled(Vec::new(), polling(Duration::from_hours(1))))
+    )))
+    .will_poll_with_branches(Ok(polled(Vec::new(), polling(Duration::from_hours(1)))))
+    .will_poll_with_branches(Ok(polled(Vec::new(), polling(Duration::from_hours(1)))))
+    .will_poll_with_branches(Ok(polled(Vec::new(), polling(Duration::from_hours(1)))))
     .will_cancel(Ok(cancel_finished(call_id, ok_outcome())));
 
     let (mut call, _conversation) = start_call_sending(&node, call_id, BranchFrames::Wanted);
@@ -767,10 +767,10 @@ async fn a_wake_by_keepalive_or_by_a_client_frame_resends_no_branch() {
 async fn a_branch_found_by_the_first_read_is_sent_while_the_watch_is_still_opening() {
     let call_id = CallId::generate();
     let node = FakeNode::keeping_alive_every(Duration::from_hours(24));
-    node.will_poll_with_branches(polled(
+    node.will_poll_with_branches(Ok(polled(
         vec![ended("eu", b"e")],
         polling(Duration::from_hours(1)),
-    ));
+    )));
     let _held = node.will_hold_the_watch();
 
     let (mut call, _conversation) = start_call_sending(&node, call_id, BranchFrames::Wanted);
