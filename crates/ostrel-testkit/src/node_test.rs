@@ -67,6 +67,14 @@ const SLOW_STEP: Duration = Duration::from_millis(100);
 /// The time a call of the deadline test is given on the clock.
 const CALL_TIME: Duration = Duration::from_secs(20);
 
+/// The time the deadline test moves the clock past the deadline of its call, which is all that clock moves.
+const PAST_THE_DEADLINE: Duration = Duration::from_secs(21);
+
+/// A responder lease and an attempt lease longer than every move of the deadline test's clock together (the
+/// drive's steps and the jump), so that the deadline is the only thing the clock crosses and no heartbeat,
+/// which runs on real time, decides which of two reapers ends the call.
+const LEASE_OUTLASTING_THE_CLOCK: &str = "3h";
+
 /// The clock that moves while the drive waits for the handler never reaches the deadline of the call: the
 /// drive gives up after `DRIVEN_PATIENCE`, having moved the clock one step every tick, which is less than the
 /// time the call is given. So no slow machine can end the call before its handler starts.
@@ -140,7 +148,10 @@ fn every_port(node: &Node) -> Result<[SocketAddr; 3], Box<dyn Error>> {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_running_call_ends_deadline_exceeded_when_the_manual_clock_passes_its_deadline()
 -> TestResult {
-    let (node, clock) = Node::start_with_manual_clock().await?;
+    let clock = Arc::new(ManualClock::new(SystemClock.now()));
+    let mut settings = DevSettings::built_in().on_free_ports();
+    settings.config.responders.lease_ttl = LEASE_OUTLASTING_THE_CLOCK.parse()?;
+    let node = Node::start_on(settings, Arc::clone(&clock) as Arc<dyn Clock>).await?;
     node.push(PACKAGE, DESCRIPTOR_SET).await?;
     let client = node.client().await?;
     let started = CallLog::new();
@@ -174,7 +185,7 @@ async fn a_running_call_ends_deadline_exceeded_when_the_manual_clock_passes_its_
     )
     .await?;
 
-    clock.advance(Duration::from_secs(21))?;
+    clock.advance(PAST_THE_DEADLINE)?;
 
     let ended = within("the call ending", PATIENCE, call).await??;
     let Err(CallError::Ostrel(failure)) = ended else {
