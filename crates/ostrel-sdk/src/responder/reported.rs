@@ -20,6 +20,7 @@ const DRAIN_TIMEOUT: &str = "DRAIN_TIMEOUT";
 pub(crate) enum Reported {
     Response(Vec<u8>),
     Declared(DeclaredReply),
+    Cancelled,
     Failed(Failed),
 }
 
@@ -59,6 +60,7 @@ impl Reported {
             Handled::Response(payload) => Self::Response(payload),
             Handled::Declared(reply) => Self::Declared(reply),
             Handled::Undeclared { description: _ } => Self::Failed(Failed::Undeclared),
+            Handled::Cancelled => Self::Cancelled,
         }
     }
 
@@ -71,6 +73,7 @@ impl Reported {
                 retryable: reply.is_retryable(),
                 message: reply.message().to_owned(),
             }),
+            Self::Cancelled => Answer::Cancelled(wire::CancelAck {}),
             Self::Failed(failed) => Answer::Failure(wire::Failure {
                 detail: failed.detail().to_owned(),
                 detail_code: failed.detail_code().to_owned(),

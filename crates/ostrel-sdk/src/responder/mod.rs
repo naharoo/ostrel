@@ -2,6 +2,7 @@ mod attempts;
 pub mod credits;
 pub mod ctx;
 pub mod frames;
+pub mod handler_error;
 pub mod handlers;
 pub mod labels;
 pub mod registration;

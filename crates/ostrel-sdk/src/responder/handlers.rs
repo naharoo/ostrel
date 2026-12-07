@@ -29,6 +29,8 @@ pub enum Handled {
     /// responder's own log: the node is told only that the handler failed with an error the op does not
     /// declare.
     Undeclared { description: String },
+    /// The handler stopped because its call was cancelled, which the node is told as it is.
+    Cancelled,
 }
 
 /// An error an op declares, as a handler reports it.

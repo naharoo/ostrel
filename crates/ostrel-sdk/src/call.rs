@@ -27,6 +27,7 @@ pub struct Call {
     timeout: Option<CallTimeout>,
     target_group: Option<GroupName>,
     metadata: BTreeMap<MetadataName, String>,
+    idempotency_key: String,
     client_request_id: ClientRequestId,
 }
 
@@ -42,6 +43,7 @@ impl Call {
             timeout: None,
             target_group: None,
             metadata: BTreeMap::new(),
+            idempotency_key: String::new(),
             client_request_id: ClientRequestId::generate(),
         }
     }
@@ -76,6 +78,14 @@ impl Call {
         self
     }
 
+    /// The idempotency key of a call whose op takes its key from the call's header. A node ignores it on an
+    /// op whose key is a request field.
+    #[must_use]
+    pub fn idempotency_key(mut self, key: String) -> Self {
+        self.idempotency_key = key;
+        self
+    }
+
     /// One custom metadata entry, which reaches the responder unchanged.
     #[must_use]
     pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
@@ -105,7 +115,7 @@ impl Call {
             op: self.op.to_string(),
             payload: Some(self.request),
             on_behalf_of: self.on_behalf_of.map_or_default(|user| user.0),
-            idempotency_key: String::new(),
+            idempotency_key: self.idempotency_key,
             timeout: self.timeout.map(CallTimeout::into_wire),
             wait_for_responder: None,
             max_attempts: 0,

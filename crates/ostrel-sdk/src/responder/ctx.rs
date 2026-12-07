@@ -8,6 +8,8 @@ use std::time::SystemTime;
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, CallId};
 use tokio::sync::{Notify, watch};
 
+use crate::responder::handler_error::HandlerError;
+
 /// The longest progress message, in characters.
 const MAX_PROGRESS_MESSAGE_CHARACTERS: usize = 256;
 const MAX_PERCENT: u8 = 100;
@@ -17,6 +19,8 @@ const MAX_PERCENT: u8 = 100;
 pub(crate) struct CallDetails {
     pub(crate) attempt: AttemptRef,
     pub(crate) deadline: SystemTime,
+    pub(crate) attempt_deadline: Option<SystemTime>,
+    pub(crate) declared_errors: Vec<String>,
     pub(crate) idempotency_key: Option<String>,
     pub(crate) metadata: BTreeMap<String, String>,
     pub(crate) client: Identity,
@@ -201,6 +205,17 @@ impl Ctx {
         self.details.deadline
     }
 
+    /// When this attempt ends if the op's attempt timeout is what ends it, whether or not the call's own
+    /// deadline comes first; none where the op has no attempt timeout.
+    pub fn attempt_deadline(&self) -> Option<SystemTime> {
+        self.details.attempt_deadline
+    }
+
+    /// The fully-qualified protobuf names of the errors the op declares, in the order the contract lists them.
+    pub fn declared_errors(&self) -> &[String] {
+        &self.details.declared_errors
+    }
+
     pub fn client(&self) -> &Identity {
         &self.details.client
     }
@@ -228,8 +243,16 @@ impl Ctx {
     }
 
     /// Why the attempt is being stopped, once it is.
-    pub fn cancelled_error(&self) -> Option<Cancelled> {
+    pub fn cancellation(&self) -> Option<Cancelled> {
         self.stopped.borrow().clone()
+    }
+
+    /// The error a handler returns to report that it stopped because the call was cancelled, whatever the
+    /// op declares. It is sent as it is, also when nothing cancelled the attempt: the node decides what a
+    /// cancellation nobody asked for ends the call with.
+    #[must_use]
+    pub fn cancelled_error<E>(&self) -> HandlerError<E> {
+        HandlerError::cancelled()
     }
 
     /// Waits until the attempt is stopped, whether by a cancel, by its deadline, because the node no longer

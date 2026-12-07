@@ -121,6 +121,8 @@ pub(crate) fn details() -> CallDetails {
     CallDetails {
         attempt: attempt(CALL, 1),
         deadline: at(DEADLINE),
+        attempt_deadline: None,
+        declared_errors: Vec::new(),
         idempotency_key: None,
         metadata: BTreeMap::new(),
         client: identity("billing-worker"),

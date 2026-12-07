@@ -61,6 +61,7 @@ pub use crate::outcome::{
 };
 pub use crate::responder::ctx::{Cancelled, Ctx, ForwardedToken, Identity, ProgressError};
 pub use crate::responder::frames::SessionViolation;
+pub use crate::responder::handler_error::HandlerError;
 pub use crate::responder::handlers::{
     DeclaredReply, Handled, Handler, HandlerFuture, Handlers, HandlersError,
 };
@@ -73,6 +74,8 @@ pub use crate::transport::ConnectError;
 
 /// Identifies the calls, ops and groups a caller names.
 pub use ostrel_proto::identifiers;
+/// The checked literals a generated stub builds its op ids with.
+pub use ostrel_proto::{content_hash, op_id};
 
 #[cfg(test)]
 mod test_support;

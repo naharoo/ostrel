@@ -451,9 +451,13 @@ fn invoked(invocation: wire::Invocation) -> Served {
     let Some(mut deadline) = time_of(deadline) else {
         return unreadable(Some(attempt), InvocationFault::DeadlineNotATime);
     };
-    if let Some(attempt_deadline) = invocation.attempt_deadline {
-        match time_of(attempt_deadline) {
-            Some(earlier) => deadline = deadline.min(earlier),
+    let mut attempt_deadline = None;
+    if let Some(timestamp) = invocation.attempt_deadline {
+        match time_of(timestamp) {
+            Some(own) => {
+                deadline = deadline.min(own);
+                attempt_deadline = Some(own);
+            }
             None => return unreadable(Some(attempt), InvocationFault::DeadlineNotATime),
         }
     }
@@ -467,6 +471,8 @@ fn invoked(invocation: wire::Invocation) -> Served {
         details: CallDetails {
             attempt,
             deadline,
+            attempt_deadline,
+            declared_errors: invocation.declared_errors,
             idempotency_key: non_empty(invocation.idempotency_key),
             metadata: invocation.metadata.into_iter().collect::<BTreeMap<_, _>>(),
             client: identity_of(client),
