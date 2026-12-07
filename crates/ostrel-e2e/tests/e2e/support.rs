@@ -61,6 +61,15 @@ pub(crate) async fn cluster_with(options: ClusterOptions) -> Result<Cluster, Box
     Ok(cluster)
 }
 
+/// A cluster of three nodes serving the example contracts, and the index of a fourth whose data listener
+/// exposes only a label no op carries, so that it hides every op the other three serve.
+pub(crate) async fn cluster_with_a_listener_that_hides_every_op()
+-> Result<(Cluster, usize), Box<dyn Error>> {
+    let mut cluster = cluster_serving_contracts(3).await?;
+    let hiding = cluster.spawn_node_exposing(&["elsewhere"]).await?;
+    Ok((cluster, hiding))
+}
+
 /// A cluster of `nodes` nodes with the shipping contract pushed too, on every node.
 pub(crate) async fn cluster_serving_shipping(nodes: usize) -> Result<Cluster, Box<dyn Error>> {
     cluster_serving_shipping_with(options(nodes)).await

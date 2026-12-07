@@ -20,8 +20,8 @@ use tonic::Code;
 
 use crate::support::{
     LONG_CALL, Test, accepted, accepted_call_id, attach_header_frame, cluster_serving_contracts,
-    cluster_with, final_of, invoice_of, issue_call, issue_header_frame, options, outcome_of,
-    recorded, triple,
+    cluster_with, cluster_with_a_listener_that_hides_every_op, final_of, invoice_of, issue_call,
+    issue_header_frame, options, outcome_of, recorded, triple,
 };
 
 const OTHER_CLIENT: &str = "e2e-other";
@@ -311,5 +311,80 @@ async fn a_call_id_the_client_never_was_given_reads_not_found_and_so_does_one_th
         (Code::NotFound, "unknown call")
     );
     assert_eq!(malformed.code(), Code::InvalidArgument);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listener_that_hides_an_op_neither_reads_nor_attaches_to_its_call_and_the_call_runs_to_its_end()
+-> Test {
+    let (cluster, hiding) = cluster_with_a_listener_that_hides_every_op().await?;
+    let mut responder = cluster.responder(1, "warehouse", 2)?;
+    let owner = cluster.client(0).await?;
+    cluster.until_serving(&owner).await?;
+    let order = Behaviour::Gate("hidden".to_owned()).order_id("hidden-attach");
+    let handle = accepted(&owner, issue_call(&order, LONG_CALL)?).await?;
+    let call_id = handle.call_id();
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+    let hides = cluster.raw_client(hiding).await?;
+    let get = |call_id: CallId| GetCallRequest {
+        call_id: call_id.to_string(),
+        include_result: true,
+        on_behalf_of: String::new(),
+    };
+
+    let read = hides.get_call(get(call_id)).await;
+    let read_unknown = hides.get_call(get(CallId::generate())).await;
+    let mut attaching = hides.attach();
+    attaching.send(attach_header_frame(call_id)).await?;
+    let attached = final_of(&mut attaching).await?;
+    let mut unknown = hides.attach();
+    unknown
+        .send(attach_header_frame(CallId::generate()))
+        .await?;
+    let unattached = final_of(&mut unknown).await?;
+    let status = recorded(&cluster, 2, call_id).await?;
+    responder.release("hidden").await?;
+
+    let refused = |answer: Result<_, RawError>| match answer {
+        Err(RawError::Status(status)) => Ok((status.code(), status.message().to_owned())),
+        other => Err(format!("the listener that hides the op answered {other:?}")),
+    };
+    assert_eq!(
+        refused(read)?,
+        (Code::NotFound, "unknown call".to_owned()),
+        "the call of a hidden op is read as a call that does not exist"
+    );
+    assert_eq!(
+        refused(read_unknown)?,
+        (Code::NotFound, "unknown call".to_owned())
+    );
+    let rejection = |done: &ostrel_proto::ostrel::gateway::v1::Final| {
+        done.outcome.as_ref().map(|outcome| {
+            (
+                outcome.code(),
+                outcome.executed(),
+                outcome.reject_reason(),
+                outcome.detail.clone(),
+                outcome.call_id.clone(),
+                done.payload.clone(),
+            )
+        })
+    };
+    assert_eq!(
+        rejection(&attached),
+        Some((
+            WireCode::Rejected,
+            WireExecuted::No,
+            WireReason::NotFound,
+            "unknown call".to_owned(),
+            String::new(),
+            Vec::new()
+        ))
+    );
+    assert_eq!(rejection(&attached), rejection(&unattached));
+    assert_eq!(status.state(), WireState::Running);
+    assert_eq!(invoice_of(handle.result().await)?, invoice_number(&order));
     Ok(())
 }

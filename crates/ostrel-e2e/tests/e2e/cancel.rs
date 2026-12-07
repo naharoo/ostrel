@@ -21,8 +21,9 @@ use tonic::Code;
 
 use crate::support::{
     LONG_CALL, Test, accepted, accepted_call_id, accepted_frame, busy_responder_cluster,
-    cancel_frame, cluster_serving_contracts, cluster_with, create_header_frame, failed, final_of,
-    invoice_of, issue_call, issue_header_frame, options, outcome_of, recorded, triple, written,
+    cancel_frame, cluster_serving_contracts, cluster_with,
+    cluster_with_a_listener_that_hides_every_op, create_header_frame, failed, final_of, invoice_of,
+    issue_call, issue_header_frame, options, outcome_of, recorded, triple, written,
 };
 
 const OTHER_CLIENT: &str = "e2e-other";
@@ -537,6 +538,77 @@ async fn a_cancel_by_key_cannot_name_another_scopes_call_and_that_call_runs_to_i
     );
     assert_eq!(status.state(), WireState::Running);
     assert!(!status.cancel_requested);
+    assert_eq!(
+        triple(
+            ended
+                .outcome
+                .as_ref()
+                .ok_or("the final frame has no outcome")?
+        ),
+        (WireCode::Ok, WireExecuted::Yes, "")
+    );
+    assert_eq!(responder.count(&format!("started {order}")), 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listener_that_hides_an_op_neither_cancels_its_call_by_key_nor_by_id_and_the_call_runs_to_its_end()
+-> Test {
+    let (cluster, hiding) = cluster_with_a_listener_that_hides_every_op().await?;
+    let mut responder = cluster.responder(1, "warehouse", 2)?;
+    let sdk = cluster.client(0).await?;
+    cluster.until_serving(&sdk).await?;
+    let serving = cluster.raw_client(0).await?;
+    let hides = cluster.raw_client(hiding).await?;
+    let order = Behaviour::Gate("hidden".to_owned()).order_id("hidden-cancel");
+    let mut running = serving.invoke();
+    running.send(create_header_frame(&order)).await?;
+    let accepted = accepted_frame(&mut running).await?;
+    let call_id: CallId = accepted.call_id.parse()?;
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+
+    let by_key = hides
+        .cancel(cancel_by_key_of(Orders::CREATE, &order, "by key"))
+        .await;
+    let by_missing_key = hides
+        .cancel(cancel_by_key_of(
+            "acme.orders.v1.Orders/Missing",
+            &order,
+            "by key",
+        ))
+        .await;
+    let by_id = hides.cancel(cancel_of(call_id, "by id")).await;
+    let by_unknown_id = hides.cancel(cancel_of(CallId::generate(), "by id")).await;
+    let status = recorded(&cluster, 2, call_id).await?;
+    responder.release("hidden").await?;
+    let ended = final_of(&mut running).await?;
+
+    let refused = |answer: Result<_, RawError>| match answer {
+        Err(RawError::Status(status)) => Ok((status.code(), status.message().to_owned())),
+        other => Err(format!("the listener that hides the op answered {other:?}")),
+    };
+    assert_eq!(
+        refused(by_key)?,
+        (Code::NotFound, "unknown op".to_owned()),
+        "a key of a hidden op is answered as a key of an op nobody knows"
+    );
+    assert_eq!(
+        refused(by_missing_key)?,
+        (Code::NotFound, "unknown op".to_owned())
+    );
+    assert_eq!(
+        refused(by_id)?,
+        (Code::NotFound, "unknown call".to_owned()),
+        "the call id of a hidden op's call is answered as an id no call has"
+    );
+    assert_eq!(
+        refused(by_unknown_id)?,
+        (Code::NotFound, "unknown call".to_owned())
+    );
+    assert_eq!(status.state(), WireState::Running);
+    assert!(!status.cancel_requested, "no cancel reached the call");
     assert_eq!(
         triple(
             ended
