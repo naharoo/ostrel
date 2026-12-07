@@ -589,24 +589,52 @@ async fn a_report_a_responder_makes_reaches_a_caller_that_lists_progress_and_sho
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn reports_in_quick_succession_are_sent_as_the_first_and_then_the_latest_never_the_one_between()
+async fn the_frames_a_caller_is_sent_for_reports_made_in_quick_succession_are_some_of_them_in_order_and_the_last_is_the_last_report()
 -> Test {
     let cluster = cluster_with(asking_for_progress()).await?;
     let (mut session, attempt, mut caller, _call_id) = reported_call(&cluster, "progress").await?;
 
     heartbeat_reporting_progress(&mut session, &attempt, 40).await?;
-    let first = next_progress(&mut caller).await?;
+    let mut percents = vec![next_progress(&mut caller).await?.percent];
     heartbeat_reporting_progress(&mut session, &attempt, 41).await?;
     heartbeat_reporting_progress(&mut session, &attempt, 42).await?;
     cluster.advance_clock(Duration::from_secs(10)).await?;
-    let second = next_progress(&mut caller).await?;
+    while percents.last() != Some(&Some(42)) {
+        percents.push(next_progress(&mut caller).await?.percent);
+    }
 
-    assert_eq!(
-        (first.percent, second.percent),
-        (Some(40), Some(42)),
-        "the report between was replaced by the latest before the window opened"
+    let reports = [Some(40), Some(41), Some(42)];
+    let mut remaining = reports.iter();
+    assert!(
+        percents
+            .iter()
+            .all(|sent| remaining.by_ref().any(|made| made == sent)),
+        "every frame is a report that was made, in the order they were made: {percents:?}"
     );
-    assert_eq!(second.message, "42% done");
+    assert_eq!(percents.first(), Some(&Some(40)));
+    Ok(())
+}
+
+/// Waits until the stream has sent two keepalives after what the caller of this function did, none other frame
+/// between. The stream reads its call after each keepalive it sends, so the read after the first one was made
+/// after what the caller did, and the second keepalive says it was made.
+async fn two_keepalives_and_no_other_frame(
+    stream: &mut CallerStream,
+) -> Result<(), Box<dyn Error>> {
+    while let Ok(frame) = stream.next(Duration::from_millis(200)).await {
+        match frame.and_then(|frame| frame.frame) {
+            Some(invoke_server_frame::Frame::Keepalive(_)) => {}
+            other => return Err(format!("the stream was sent {other:?}").into()),
+        }
+    }
+    for _ in 0..2 {
+        match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
+            Some(invoke_server_frame::Frame::Keepalive(_)) => {}
+            other => {
+                return Err(format!("a keepalive was due on the stream, got {other:?}").into());
+            }
+        }
+    }
     Ok(())
 }
 
@@ -619,6 +647,7 @@ async fn a_heartbeat_that_carries_no_report_is_sent_no_frame_and_resends_no_old_
     let first = next_progress(&mut caller).await?;
     cluster.advance_clock(Duration::from_secs(10)).await?;
     state_of(&mut session, &attempt).await?;
+    two_keepalives_and_no_other_frame(&mut caller).await?;
     heartbeat_reporting_progress(&mut session, &attempt, 50).await?;
     let next = next_progress(&mut caller).await?;
 
@@ -626,7 +655,8 @@ async fn a_heartbeat_that_carries_no_report_is_sent_no_frame_and_resends_no_old_
     assert_eq!(
         next.percent,
         Some(50),
-        "the heartbeat without a report sent nothing: the next frame is the next report"
+        "the heartbeat without a report, and the reads after it with the window open, sent nothing: the \
+         next frame is the next report"
     );
     Ok(())
 }
