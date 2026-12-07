@@ -94,23 +94,22 @@ Rust:
 ```rust
 struct MyOrders { db: Db }
 
-#[async_trait]
 impl OrdersHandler for MyOrders {
-    async fn create(&self, ctx: Ctx, req: CreateOrderRequest) -> Result<CreateOrderResponse, CreateError> {
+    async fn create(&self, ctx: Ctx, req: CreateOrderRequest) -> Result<CreateOrderResponse, HandlerError<CreateError>> {
         // ctx.call_id(), ctx.attempt(), ctx.idempotency_key(), ctx.deadline(),
         // ctx.client(), ctx.user(), ctx.tenant(), ctx.metadata(), ctx.forwarded_token(),
         // ctx.attempt_deadline(), ctx.declared_errors()
-        if self.db.exists(&req.order_id).await? { return Err(CreateError::OrderAlreadyExists(..)); }
+        if self.db.exists(&req.order_id).await? { return Err(CreateError::OrderAlreadyExists(..).into()); }
         …
     }
-    async fn export(&self, ctx: Ctx, req: ExportRequest) -> Result<ExportResponse, ExportError> {
+    async fn export(&self, ctx: Ctx, req: ExportRequest) -> Result<ExportResponse, HandlerError<ExportError>> {
         for (i, chunk) in work.enumerate() {
-            if ctx.is_cancelled() { return Err(ctx.cancelled_error()); }   // reports CANCELLED
+            if ctx.is_cancelled() { return Err(ctx.cancelled_error()); }   // reports CANCELLED when the node asked for the cancel
             ctx.progress(Some(pct(i)), "exporting");                       // counts for progress_interval
             …
         }
     }
-    async fn watch(&self, ctx: Ctx, req: WatchRequest, out: Sender<OrderEvent>) -> Result<(), WatchError> {
+    async fn watch(&self, ctx: Ctx, req: WatchRequest, out: Sender<OrderEvent>) -> Result<(), HandlerError<WatchError>> {
         while let Some(ev) = feed.next().await { out.send(ev).await?; }    // send awaits credits
         Ok(())
     }
@@ -126,7 +125,7 @@ ostrel.serve(MyOrders { db })
 ```
 
 - Errors: returning a declared error → `APP_ERROR`; `.retryable()` on the error value marks it retryable and `.with_message(..)` carries a message the caller reads; panics/exceptions/undeclared errors → `RESPONDER_FAILED` (stack trace logged locally, sanitized detail sent).
-- Cancellation: `ctx.cancelled()` (future/token/`CancellationToken`/`AbortSignal`/`asyncio.Event`) fires on `CancelInvocation`, `StreamEnd`, deadline, or `GONE`.
+- Cancellation: `ctx.cancelled()` (future/token/`CancellationToken`/`AbortSignal`/`asyncio.Event`) fires on `CancelInvocation`, `StreamEnd`, deadline, or `GONE`. A handler that stops returns `ctx.cancelled_error()`: sent as a cancel ack when the node asked for the cancel, not sent at all when the runtime stopped the handler for the deadline (the node's own deadline then ends the call `DEADLINE_EXCEEDED`), and sent as it is when nothing stopped the attempt (the node ends that call `RESPONDER_FAILED/UNREQUESTED_CANCEL`) [SD].
 - Heartbeats are automatic; `ctx.progress` is explicit.
 - A program that serves several contracts declares one registration per contract on the same builder (`.and_serve(handlers)`); the settings that follow narrow that registration, and all of them share the one Session [SD].
 - Java handlers run on virtual threads; TS handlers are async functions; Python handlers are coroutines.
