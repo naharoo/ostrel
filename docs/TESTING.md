@@ -77,6 +77,7 @@ Test names state the behaviour and the condition, in glossary terms: `admit_reje
 
 - One behaviour per test; arrange, act, assert, readable top to bottom. Some duplicated setup is fine; shared builders and fixtures go to `ostrel-testkit` (or a `test_support` module in the crate) once three tests need them. No helper may hide the assertion that the test is about.
 - Assert exact values: the specific error variant, outcome code, reject reason and detail code, not "is an error".
+- Ports: a test that starts a node binds port zero and reads the ports from the `this node bound a port` lines the node logs. It never binds a port and releases it for a node to take; another test process can take it in between. A port a test needs a node not to get is held by a listener for the whole test.
 - Deterministic time: inject the `Clock` port and use `ManualClock`, or tokio's paused time. Never `sleep` to wait for something; await a condition or advance the clock.
 - Deterministic randomness: seed every random source used in a test.
 - Prefer fakes (the in-memory Backend, a fake `KeyProvider`) to mocks. Never mock what you do not own; wrap it behind a port first.

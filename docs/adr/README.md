@@ -168,3 +168,6 @@ File names are `NNNN-kebab-case-title.md`.
 | [0145](0145-a-caller-that-lists-progress-is-sent-the-latest-report-of-its-call-at-most-one-a-second-on-every-stream-of-it.md) | A caller that lists `progress` is sent the latest report of its call, at most one a second on every stream of it | Accepted |
 | [0146](0146-a-report-held-back-by-the-window-is-sent-by-waking-the-stream-when-the-window-opens-which-reads-the-call-once.md) | A report held back by the window is sent by waking the stream when the window opens, which reads the call once | Accepted |
 | [0165](0165-every-path-that-names-a-call-by-its-id-applies-the-listeners-expose-to-the-calls-op.md) | Every path that names a call by its id applies the listener's expose to the call's op | Accepted |
+| [0166](0166-a-node-hears-sigterm-and-sigint-from-before-its-first-startup-step-and-a-signal-during-the-start-stops-it-at-the-next-step.md) | A node hears SIGTERM and SIGINT from before its first startup step, and a signal during the start stops it at the next step | Accepted |
+| [0167](0167-a-node-that-does-not-run-gives-back-the-lease-it-took.md) | A node that does not run gives back the lease it took | Accepted |
+| [0168](0168-a-node-logs-each-address-it-bound-and-the-tests-bind-port-zero-and-read-them.md) | A node logs each address it bound, and the tests bind port zero and read them | Accepted |

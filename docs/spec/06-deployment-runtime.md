@@ -48,6 +48,8 @@ Listener ports are fully configurable ([§7.4](07-configuration.md)); these are 
 9. Start ops port, control port, data listeners.
 10. Mark ready.
 
+A node installs its `SIGTERM` and `SIGINT` handlers before step 1 [SD]. A signal received before the node is ready stops the start at its next step: the node gives up what it took (its lease, step 5), logs that it was stopped while it started, and exits 0 [SD]. A start that aborts gives its lease up too, best effort, and exits 1 [SD]. A node logs each address it binds in step 9 (`this node bound a port`: `port`, `listener`, `address`), so a node configured on port 0 says which port it got [SD].
+
 ## 6.5 Graceful shutdown (drain)
 
 On SIGTERM (or SIGINT):
