@@ -437,3 +437,141 @@ async fn an_address_that_cannot_be_taken_is_a_bind_that_failed_for_every_kind_of
         Some(address.to_string())
     );
 }
+
+#[derive(Clone, Default)]
+struct Logs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl tracing_subscriber::fmt::MakeWriter<'_> for Logs {
+    type Writer = Self;
+
+    fn make_writer(&self) -> Self {
+        self.clone()
+    }
+}
+
+impl Logs {
+    fn lines(&self) -> Vec<serde_json::Value> {
+        let bytes = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        String::from_utf8_lossy(&bytes)
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    }
+}
+
+/// What the node logs while it binds `ports`, each on port zero, of every start there is.
+async fn logged_binding(ports: &[Port<'_>]) -> (Vec<std::net::SocketAddr>, Vec<serde_json::Value>) {
+    use tracing::instrument::WithSubscriber as _;
+
+    let logs = Logs::default();
+    let logger = crate::telemetry::json_subscriber(
+        tracing_subscriber::filter::LevelFilter::INFO,
+        logs.clone(),
+    );
+    let cli = serve_cli("/nonexistent/ostrel.yaml");
+    let mut start = Start::Serve { cli: &cli };
+    let any = "127.0.0.1:0".parse().expect("an address");
+    let mut taken = Vec::new();
+    let mut held = Vec::new();
+    async {
+        for port in ports {
+            let listener = start.bind(*port, &any).await.expect("a port is taken");
+            taken.push(listener.local_addr().expect("an address"));
+            held.push(listener);
+        }
+    }
+    .with_subscriber(logger)
+    .await;
+    (taken, logs.lines())
+}
+
+#[tokio::test]
+async fn a_node_logs_each_address_it_bound_once_with_the_port_it_is() {
+    let (taken, lines) = logged_binding(&[
+        Port::Ops,
+        Port::Control,
+        Port::Listener("internal"),
+        Port::Listener("second"),
+    ])
+    .await;
+
+    let bound: Vec<_> = lines
+        .iter()
+        .map(|line| {
+            (
+                line["msg"].as_str().unwrap_or_default(),
+                line["port"].as_str().unwrap_or_default(),
+                line["listener"].as_str(),
+                line["address"].as_str().unwrap_or_default(),
+            )
+        })
+        .collect();
+    let (ops, control, internal, second) = (
+        taken[0].to_string(),
+        taken[1].to_string(),
+        taken[2].to_string(),
+        taken[3].to_string(),
+    );
+    assert_eq!(
+        bound,
+        vec![
+            ("this node bound a port", "ops", None, ops.as_str()),
+            ("this node bound a port", "control", None, control.as_str()),
+            (
+                "this node bound a port",
+                "listener",
+                Some("internal"),
+                internal.as_str()
+            ),
+            (
+                "this node bound a port",
+                "listener",
+                Some("second"),
+                second.as_str()
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_address_that_cannot_be_taken_is_not_logged_as_bound() {
+    use tracing::instrument::WithSubscriber as _;
+
+    let logs = Logs::default();
+    let logger = crate::telemetry::json_subscriber(
+        tracing_subscriber::filter::LevelFilter::INFO,
+        logs.clone(),
+    );
+    let cli = serve_cli("/nonexistent/ostrel.yaml");
+    let mut start = Start::Serve { cli: &cli };
+    let held = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port is taken");
+    let busy = held.local_addr().expect("an address");
+
+    let failed = start
+        .bind(Port::Ops, &busy.to_string().parse().expect("an address"))
+        .with_subscriber(logger)
+        .await;
+
+    assert!(failed.is_err());
+    assert_eq!(logs.lines(), Vec::<serde_json::Value>::new());
+}
