@@ -17,9 +17,9 @@ use tonic::Code;
 use super::*;
 use crate::gateway::session::frames::wire_attempt;
 use crate::gateway::test_support::{
-    FakeNode, ResponderSession, attempt_of, capturing_logs, deadline, hello, invocation as claimed,
-    open_session, refused, reg_id, register, registered as registration, session_frame,
-    session_frame_of_result, session_token, spent_token,
+    FakeNode, ResponderSession, attempt_of, capturing_logs, deadline, hello, hello_listing,
+    invocation as claimed, open_session, refused, reg_id, register, registered as registration,
+    session_frame, session_frame_of_result, session_token, spent_token,
 };
 
 /// Long enough for the claims of a Session to come due several times over.
@@ -1037,4 +1037,418 @@ async fn the_stop_arm_waits_for_ever_once_the_node_publishes_no_more_and_gives_t
         after_the_end.is_err(),
         "an ended publisher leaves the arm pending, not ready with nothing: {after_the_end:?}"
     );
+}
+
+const AUDIT_GROUP: &str = "audit";
+
+fn audit_reg_id() -> RegId {
+    "r_0192f8a4-7b3c-7d2e-9f10-112233445566"
+        .parse()
+        .expect("a registration id")
+}
+
+/// The registration of the fixtures' op in a second group.
+fn audit_registered() -> ostrel_core::responders::Registered {
+    ostrel_core::responders::Registered {
+        reg_id: audit_reg_id(),
+        group: AUDIT_GROUP.parse().expect("a group name"),
+        ..registration()
+    }
+}
+
+fn audit_register() -> wire::Register {
+    wire::Register {
+        reg_ref: "the-audit".to_owned(),
+        group: AUDIT_GROUP.to_owned(),
+        ..register()
+    }
+}
+
+/// A Session that holds the fixtures' op in two registrations, the orders group's and the audit group's, each
+/// answered with its own `Registered`.
+async fn session_of_one_op_in_two_registrations(node: &FakeNode) -> ResponderSession {
+    node.will_register(Ok(registration()))
+        .will_register(Ok(audit_registered()));
+    let mut session = open_session(node, hello(), &[]).await;
+    session.welcome().await;
+    session
+        .send(session_frame(Client::Register(register())))
+        .await;
+    session
+        .send(session_frame(Client::Register(audit_register())))
+        .await;
+    for _answered in 0..2 {
+        assert!(matches!(
+            session.next_frame().await.frame,
+            Some(Server::Registered(_))
+        ));
+    }
+    session
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invocation_names_the_registration_it_was_claimed_through() {
+    let node = FakeNode::new();
+    node.will_claim(Ok(vec![claimed(attempt_of(CallId::generate()))]));
+    let mut session = registered_session(&node).await;
+
+    session.send(grant(1)).await;
+
+    let invocation = invocation_of(session.next_frame().await);
+    assert_eq!(invocation.reg_id, reg_id().to_string());
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_op_in_two_registrations_is_sent_each_invocation_naming_the_registration_that_claimed_it()
+ {
+    let node = FakeNode::new();
+    let for_orders = attempt_of(CallId::generate());
+    let for_audit = attempt_of(CallId::generate());
+    node.will_claim(Ok(vec![claimed(for_orders.clone())]))
+        .will_claim(Ok(vec![claimed(for_audit.clone())]));
+    let mut session = session_of_one_op_in_two_registrations(&node).await;
+
+    session.send(grant_of(&reg_id(), 1)).await;
+    let first = invocation_of(session.next_frame().await);
+    assert_eq!(
+        (first.r#ref, first.op, first.reg_id),
+        (
+            Some(wire_attempt(&for_orders)),
+            claimed_op(),
+            reg_id().to_string()
+        )
+    );
+    assert_eq!(
+        node.asked().claimed,
+        vec![reg_id()],
+        "the credits of the orders registration claim for the orders registration alone"
+    );
+
+    session.send(grant_of(&audit_reg_id(), 1)).await;
+    let second = invocation_of(session.next_frame().await);
+    assert_eq!(
+        (second.r#ref, second.op, second.reg_id),
+        (
+            Some(wire_attempt(&for_audit)),
+            claimed_op(),
+            audit_reg_id().to_string()
+        )
+    );
+    assert_eq!(node.asked().claimed, vec![reg_id(), audit_reg_id()]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_registration_without_credits_claims_nothing_while_the_other_of_the_same_op_has_them() {
+    let node = FakeNode::new();
+    node.will_claim(Ok(vec![claimed(attempt_of(CallId::generate()))]));
+    let mut session = session_of_one_op_in_two_registrations(&node).await;
+
+    session.send(grant_of(&audit_reg_id(), 1)).await;
+    let invocation = invocation_of(session.next_frame().await);
+    session.send(grant_of(&reg_id(), 0)).await;
+    session.hang_up();
+
+    assert_eq!(invocation.reg_id, audit_reg_id().to_string());
+    assert!(
+        session.ended().await,
+        "the orders registration holds no credit, so no invocation is sent against it"
+    );
+    assert_eq!(node.asked().claimed, vec![audit_reg_id(), reg_id()]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn deregistering_one_registration_of_an_op_leaves_the_other_serving_it() {
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_claim(Ok(vec![claimed(attempt.clone())]));
+    let mut session = session_of_one_op_in_two_registrations(&node).await;
+
+    session
+        .send(session_frame(Client::Deregister(Deregister {
+            reg_id: reg_id().to_string(),
+        })))
+        .await;
+    session.send(grant_of(&audit_reg_id(), 1)).await;
+
+    let invocation = invocation_of(session.next_frame().await);
+    assert_eq!(
+        (invocation.r#ref, invocation.reg_id),
+        (Some(wire_attempt(&attempt)), audit_reg_id().to_string())
+    );
+    assert_eq!(node.asked().deregistered, vec![reg_id()]);
+    assert_eq!(node.asked().claimed, vec![audit_reg_id()]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_result_is_accepted_for_the_invocation_of_either_registration_by_its_ref() {
+    let node = FakeNode::new();
+    let for_orders = attempt_of(CallId::generate());
+    let for_audit = attempt_of(CallId::generate());
+    node.will_claim(Ok(vec![claimed(for_orders.clone())]))
+        .will_claim(Ok(vec![claimed(for_audit.clone())]))
+        .will_complete(Ok(()))
+        .will_complete(Ok(()));
+    let mut session = session_of_one_op_in_two_registrations(&node).await;
+    session.send(grant_of(&reg_id(), 1)).await;
+    session.next_frame().await;
+    session.send(grant_of(&audit_reg_id(), 1)).await;
+    session.next_frame().await;
+
+    session
+        .send(session_frame_of_result(&for_audit, b"audited".to_vec()))
+        .await;
+    session
+        .send(session_frame_of_result(&for_orders, b"ordered".to_vec()))
+        .await;
+
+    for acknowledged in [&for_audit, &for_orders] {
+        assert_eq!(
+            session.next_frame().await.frame,
+            Some(Server::ResultAck(ResultAck {
+                r#ref: Some(wire_attempt(acknowledged)),
+                accepted: true,
+                retry: false,
+            }))
+        );
+    }
+    assert_eq!(
+        node.asked().completed,
+        vec![
+            (for_audit, ReportedResult::Response(b"audited".to_vec())),
+            (for_orders, ReportedResult::Response(b"ordered".to_vec())),
+        ]
+    );
+}
+
+fn drain() -> wire::SessionClientFrame {
+    session_frame(Client::Drain(wire::Drain {}))
+}
+
+fn drained() -> wire::SessionServerFrame {
+    wire::SessionServerFrame {
+        frame: Some(Server::Drained(wire::Drained {})),
+    }
+}
+
+/// A Session that lists `drain_ack`, has read its `Welcome` and holds one registration.
+async fn acknowledged_session(node: &FakeNode) -> ResponderSession {
+    node.will_register(Ok(registration()));
+    let mut session = open_session(node, hello_listing(&["drain_ack", "resume"]), &[]).await;
+    session.welcome().await;
+    session
+        .send(session_frame(Client::Register(register())))
+        .await;
+    assert!(matches!(
+        session.next_frame().await.frame,
+        Some(Server::Registered(_))
+    ));
+    session
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_drain_of_a_session_that_lists_drain_ack_is_answered_with_drained() {
+    let node = FakeNode::new();
+    let mut session = acknowledged_session(&node).await;
+
+    session.send(drain()).await;
+
+    assert_eq!(session.next_frame().await, drained());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_drain_before_any_registration_is_answered_with_drained() {
+    let node = FakeNode::new();
+    let mut session = open_session(&node, hello_listing(&["drain_ack"]), &[]).await;
+    session.welcome().await;
+
+    session.send(drain()).await;
+
+    assert_eq!(session.next_frame().await, drained());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_drain_of_a_session_that_does_not_list_drain_ack_is_not_answered() {
+    let node = FakeNode::new();
+    let mut session = registered_session(&node).await;
+
+    session.send(drain()).await;
+    session.hang_up();
+
+    assert!(
+        session.ended().await,
+        "a Session whose Hello lists no drain_ack is sent no Drained"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_capability_that_only_resembles_drain_ack_does_not_ask_for_drained() {
+    let node = FakeNode::new();
+    let mut session = open_session(&node, hello_listing(&["drain", "drain_ack_v2"]), &[]).await;
+    session.welcome().await;
+
+    session.send(drain()).await;
+    session.hang_up();
+
+    assert!(
+        session.ended().await,
+        "no capability of that name was listed"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_invocation_claimed_before_a_drain_is_sent_before_drained() {
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_claim(Ok(vec![claimed(attempt.clone())]));
+    let mut session = acknowledged_session(&node).await;
+
+    session.send(grant(1)).await;
+    session.send(drain()).await;
+
+    let invocation = invocation_of(session.next_frame().await);
+    assert_eq!(invocation.r#ref, Some(wire_attempt(&attempt)));
+    assert_eq!(session.next_frame().await, drained());
+    assert_eq!(node.asked().claimed, vec![reg_id()]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_invocation_a_claim_returned_is_sent_before_drained() {
+    let node = FakeNode::new();
+    let first = attempt_of(CallId::generate());
+    let second = attempt_of(CallId::generate());
+    node.will_claim(Ok(vec![claimed(first.clone()), claimed(second.clone())]));
+    let mut session = acknowledged_session(&node).await;
+
+    session.send(grant(2)).await;
+    session.send(drain()).await;
+
+    assert_eq!(
+        invocation_of(session.next_frame().await).r#ref,
+        Some(wire_attempt(&first))
+    );
+    assert_eq!(
+        invocation_of(session.next_frame().await).r#ref,
+        Some(wire_attempt(&second))
+    );
+    assert_eq!(session.next_frame().await, drained());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_claim_that_failed_before_a_drain_leaves_drained_as_the_only_frame() {
+    let node = FakeNode::new();
+    node.will_claim(Err(RegistrationError::Backend(BackendError::Conflict {
+        detail: "the backend is out of step".to_owned(),
+    })));
+    let mut session = acknowledged_session(&node).await;
+
+    session.send(grant(1)).await;
+    session.send(drain()).await;
+
+    assert_eq!(session.next_frame().await, drained());
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_is_claimed_for_a_session_after_it_drained() {
+    let node = FakeNode::new();
+    node.will_claim(Ok(vec![claimed(attempt_of(CallId::generate()))]));
+    let mut session = acknowledged_session(&node).await;
+    session.send(drain()).await;
+    assert_eq!(session.next_frame().await, drained());
+
+    session.send(grant(1)).await;
+    tokio::time::sleep(FOUR_CLAIM_INTERVALS).await;
+    session.hang_up();
+
+    assert!(
+        session.ended().await,
+        "no invocation follows Drained, neither for a later grant nor for a later claim"
+    );
+    assert_eq!(node.asked().claimed, Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_drain_is_answered_by_nothing_and_is_no_error() {
+    let node = FakeNode::new();
+    let mut session = acknowledged_session(&node).await;
+    session.send(drain()).await;
+    assert_eq!(session.next_frame().await, drained());
+
+    session.send(drain()).await;
+    session
+        .send(session_frame(Client::Heartbeat(Heartbeat {
+            in_flight: Vec::new(),
+        })))
+        .await;
+
+    assert!(
+        matches!(
+            session.next_frame().await.frame,
+            Some(Server::HeartbeatAck(_))
+        ),
+        "the frame after the second Drain is the heartbeat's ack, not a second Drained"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn results_and_heartbeats_are_read_after_drained_until_the_responder_closes() {
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_claim(Ok(vec![claimed(attempt.clone())]))
+        .will_complete(Ok(()));
+    let mut session = acknowledged_session(&node).await;
+    session.send(grant(1)).await;
+    session.next_frame().await;
+    session.send(drain()).await;
+    assert_eq!(session.next_frame().await, drained());
+
+    session
+        .send(session_frame(Client::Heartbeat(Heartbeat {
+            in_flight: Vec::new(),
+        })))
+        .await;
+    session
+        .send(session_frame_of_result(&attempt, b"done".to_vec()))
+        .await;
+
+    assert!(matches!(
+        session.next_frame().await.frame,
+        Some(Server::HeartbeatAck(_))
+    ));
+    assert_eq!(
+        session.next_frame().await.frame,
+        Some(Server::ResultAck(ResultAck {
+            r#ref: Some(wire_attempt(&attempt)),
+            accepted: true,
+            retry: false,
+        }))
+    );
+    session.hang_up();
+    assert!(session.ended().await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_drain_of_the_node_after_drained_still_tells_the_session_to_go_elsewhere() {
+    let node = FakeNode::new();
+    let mut session = acknowledged_session(&node).await;
+    session.send(drain()).await;
+    assert_eq!(session.next_frame().await, drained());
+
+    node.drain();
+
+    assert_eq!(session.next_frame().await, go_away());
+    assert!(session.ended().await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_without_drain_ack_is_still_claimed_for_by_a_grant_that_follows_its_drain() {
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_claim(Ok(vec![claimed(attempt.clone())]));
+    let mut session = registered_session(&node).await;
+
+    session.send(drain()).await;
+    session.send(grant(1)).await;
+
+    let invocation = invocation_of(session.next_frame().await);
+    assert_eq!(invocation.r#ref, Some(wire_attempt(&attempt)));
 }

@@ -46,6 +46,16 @@ fn a_welcome_carries_the_session_the_node_and_the_terms_of_its_leases() {
 }
 
 #[test]
+fn a_welcome_lists_drain_ack_among_the_capabilities_the_node_serves() {
+    let listed = welcomed(SdkSupport::Supported, &[]).capabilities;
+
+    assert!(
+        listed.iter().any(|name| name == "drain_ack"),
+        "the node answers a Drain with Drained, so it lists drain_ack: {listed:?}"
+    );
+}
+
+#[test]
 fn a_welcome_of_a_deprecated_sdk_says_so() {
     assert_eq!(
         welcomed(SdkSupport::Deprecated, &[]).sdk_status,

@@ -316,6 +316,17 @@ pub(crate) fn hello_resuming(resume: Resume) -> SessionClientFrame {
     hello_of(Some(resume))
 }
 
+/// A `Hello` of the fixtures' SDK that lists exactly `capabilities`.
+pub(crate) fn hello_listing(capabilities: &[&str]) -> SessionClientFrame {
+    let session_client_frame::Frame::Hello(hello) = hello_of(None).frame.expect("a frame") else {
+        unreachable!("hello_of builds a Hello");
+    };
+    session_frame(session_client_frame::Frame::Hello(Hello {
+        capabilities: capabilities.iter().map(|&name| name.to_owned()).collect(),
+        ..hello
+    }))
+}
+
 fn hello_of(resume: Option<Resume>) -> SessionClientFrame {
     session_frame(session_client_frame::Frame::Hello(Hello {
         sdk: "ostrel-rust".to_owned(),
@@ -1139,9 +1150,11 @@ impl ResponderSession {
         self.server.as_mut().expect("the session was opened")
     }
 
+    /// The next frame, which the node writes within the five minutes the paused clock lets pass.
     pub(crate) async fn next_frame(&mut self) -> SessionServerFrame {
-        next_frame(self.stream())
+        tokio::time::timeout(Duration::from_mins(5), next_frame(self.stream()))
             .await
+            .expect("the node wrote a frame")
             .expect("a server frame")
             .expect("a frame, not a status")
     }
