@@ -9,6 +9,7 @@ pub mod completion;
 pub mod credits;
 pub mod detail;
 pub mod heartbeat;
+pub mod invocation_types;
 pub mod registration;
 pub mod responder_contract;
 pub mod result;
@@ -34,6 +35,7 @@ use tokio::sync::mpsc;
 pub use self::completion::{ResultAck, ResultRefused, UnreadableRecord, complete_attempt};
 pub use self::credits::{Granted, SessionRegistrations, UnknownRegistration};
 pub use self::heartbeat::{AttemptHeartbeat, InvalidProgressReport, ProgressReport};
+pub use self::invocation_types::InvocationTypes;
 pub use self::registration::{
     AcceptedRegistration, RegisterRefused, RegistrationRequest, RegistrationRules,
     accept_registration,
@@ -526,6 +528,12 @@ impl<'a> ResponderSessions<'a> {
         )
         .map_err(RegistrationError::UnknownRegistration)?;
         Ok(invocations)
+    }
+
+    /// The message types of an op, as the revision a call was admitted under declares them. Empty where this
+    /// node cannot read them, which never keeps an invocation from its responder.
+    pub async fn invocation_types(&self, op: &OpId, revision: RevisionNumber) -> InvocationTypes {
+        invocation_types::invocation_types(self.backend, self.latest, op, revision).await
     }
 
     /// Records the result the Session reported for one of its attempts, freeing the capacity the attempt held.
