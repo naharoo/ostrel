@@ -30,6 +30,7 @@ fn every_behaviour_reads_back_from_the_order_id_that_scripts_it() {
         Behaviour::Refuse,
         Behaviour::ReturnCancelled,
         Behaviour::ReadContext,
+        Behaviour::CancelsUnasked,
     ] {
         assert_eq!(Behaviour::of(&behaviour.order_id("o-1")), behaviour);
     }
@@ -49,6 +50,7 @@ fn the_handlers_that_say_something_with_their_error_wait_for_nothing_and_panic_o
         Behaviour::RetryableOnFirstAttempt,
         Behaviour::Refuse,
         Behaviour::ReadContext,
+        Behaviour::CancelsUnasked,
     ] {
         assert!(!behaviour.waits_for_cancel_on_attempt(1), "{behaviour:?}");
         assert!(!behaviour.panics_on_attempt(1), "{behaviour:?}");

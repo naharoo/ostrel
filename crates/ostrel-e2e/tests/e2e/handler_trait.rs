@@ -132,6 +132,37 @@ async fn a_handler_that_returns_its_cancellation_after_a_cancel_ends_the_call_ca
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_cancellation_a_handler_returns_though_nothing_cancelled_the_call_is_a_failed_attempt_the_node_does_not_take_for_a_cancel()
+-> Test {
+    let cluster = cluster_serving_contracts(3).await?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::CancelsUnasked.order_id("unasked");
+    let handle = accepted(&caller, create_call(&order, LONG_CALL)?).await?;
+    let call_id = handle.call_id();
+
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
+
+    let Completion::Failed(failure) = &completion else {
+        return Err(format!("the call ended {completion:?}").into());
+    };
+    assert_eq!(failure.code(), OutcomeCode::ResponderFailed);
+    assert_eq!(responder.count(&format!("started {order}")), 1);
+    let status = recorded(&cluster, 2, call_id).await?;
+    let ended = outcome_of(&status)?;
+    assert_eq!(
+        triple(ended),
+        (
+            WireCode::ResponderFailed,
+            WireExecuted::Unknown,
+            "UNREQUESTED_CANCEL"
+        )
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_handler_reads_its_attempt_deadline_and_the_errors_its_op_declares() -> Test {
     let cluster = cluster_with(ClusterOptions {
         extra: Extra {

@@ -77,6 +77,9 @@ pub enum Behaviour {
     ReturnCancelled,
     /// Reports what it reads of its context, then answers.
     ReadContext,
+    /// Returns its cancellation at once, though nothing cancelled the call. Only `Orders/Create` can reply this
+    /// way; any other op answers.
+    CancelsUnasked,
 }
 
 impl Behaviour {
@@ -105,6 +108,7 @@ impl Behaviour {
             Self::Refuse => format!("refuse:{tag}"),
             Self::ReturnCancelled => format!("returns-cancelled:{tag}"),
             Self::ReadContext => format!("reads-context:{tag}"),
+            Self::CancelsUnasked => format!("cancels-unasked:{tag}"),
         }
     }
 
@@ -147,6 +151,7 @@ impl Behaviour {
             (Some("refuse"), _) => Self::Refuse,
             (Some("returns-cancelled"), _) => Self::ReturnCancelled,
             (Some("reads-context"), _) => Self::ReadContext,
+            (Some("cancels-unasked"), _) => Self::CancelsUnasked,
             _other => Self::Answer,
         }
     }
@@ -203,7 +208,8 @@ impl Behaviour {
             | Self::RetryableOnFirstAttempt
             | Self::Refuse
             | Self::ReturnCancelled
-            | Self::ReadContext => false,
+            | Self::ReadContext
+            | Self::CancelsUnasked => false,
         }
     }
 }
@@ -229,7 +235,8 @@ impl Behaviour {
             | Self::Fail
             | Self::RetryableOnFirstAttempt
             | Self::Refuse
-            | Self::ReadContext => false,
+            | Self::ReadContext
+            | Self::CancelsUnasked => false,
         }
     }
 }
@@ -310,7 +317,8 @@ impl Warehouse {
             | Behaviour::UndecodableReply
             | Behaviour::Fail
             | Behaviour::RetryableOnFirstAttempt
-            | Behaviour::Refuse => {}
+            | Behaviour::Refuse
+            | Behaviour::CancelsUnasked => {}
         }
         (self.report)("finished", order_id);
     }
@@ -355,7 +363,7 @@ fn create_failure(ctx: &Ctx, order_id: &str) -> Option<HandlerError<OrdersCreate
                 .with_message(RETRY_MESSAGE.to_owned()),
         ),
         Behaviour::Refuse => Some(out_of_stock().with_message(REFUSAL_MESSAGE.to_owned())),
-        Behaviour::ReturnCancelled => Some(ctx.cancelled_error()),
+        Behaviour::ReturnCancelled | Behaviour::CancelsUnasked => Some(ctx.cancelled_error()),
         _other => None,
     }
 }
@@ -396,7 +404,8 @@ pub fn shipping_reply(parcel_id: &str) -> Handled {
         | Behaviour::RetryableOnFirstAttempt
         | Behaviour::Refuse
         | Behaviour::ReturnCancelled
-        | Behaviour::ReadContext => Handled::Response(
+        | Behaviour::ReadContext
+        | Behaviour::CancelsUnasked => Handled::Response(
             shipping::Label {
                 number: label_number(parcel_id),
             }
