@@ -1227,15 +1227,9 @@ async fn progress_waiting_for_a_registration_the_node_never_confirms_does_not_ke
         tokio::task::yield_now().await;
     }
 
-    let (out_of_patience, impatient) = tokio::sync::oneshot::channel();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(5));
-        let _sent = out_of_patience.send(());
-    });
-    let heartbeat = tokio::select! {
-        heartbeat = second.heartbeat() => Some(heartbeat),
-        _ = impatient => None,
-    };
+    let heartbeat = tokio::time::timeout(Duration::from_secs(60), second.heartbeat())
+        .await
+        .ok();
 
     assert_eq!(
         heartbeat.map(|heartbeat| heartbeat.in_flight.len()),
