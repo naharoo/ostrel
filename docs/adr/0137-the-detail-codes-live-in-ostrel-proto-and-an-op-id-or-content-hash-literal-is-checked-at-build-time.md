@@ -1,6 +1,6 @@
 # 0137. The detail codes live in ostrel-proto, and an op id or content hash literal is checked at build time
 
-- Status: Accepted
+- Status: Accepted. Amends [0081](0081-rust-codegen-protoc-gen-ostrel.md)
 - Date: 2026-12-07
 
 ## Context
@@ -15,4 +15,4 @@ The two codes are constants of `ostrel_proto::detail_code`, and both crates use 
 
 ## Consequences
 
-Code generation uses the macros so that a generated client's `new` needs no `Result`; that change belongs to the handler-trait stage. A rule of `OpId` or `ContentHash` changed in one place and not the other fails the agreement test.
+Code generation uses the macros so that a generated client's `new` needs no `Result`; that change belongs to the handler-trait stage. This amends [0081](0081-rust-codegen-protoc-gen-ostrel.md), where `OrdersClient::new` returns `Result<Self, OpIdError>`. A rule of `OpId` or `ContentHash` changed in one place and not the other fails the agreement test.
