@@ -821,3 +821,17 @@ fn a_first_frame_that_carries_no_frame_is_a_violation() {
 
     assert_eq!(violation, SessionViolation::EmptyFrame);
 }
+
+#[test]
+fn a_drained_is_a_violation_until_a_responder_waits_for_one() {
+    let violation = served(Frame::Drained(wire::Drained {})).expect_err("nothing awaits a Drained");
+
+    assert_eq!(
+        violation,
+        SessionViolation::UnexpectedFrame { frame: "a Drained" }
+    );
+    assert_eq!(
+        violation.to_string(),
+        "the session carried a Drained, which a responder of unary ops never receives"
+    );
+}
