@@ -11,8 +11,8 @@ use ostrel_e2e::wait::{GRACE, until};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
-    CallState as WireState, Executed as WireExecuted, GetCallRequest, OutcomeCode as WireCode,
-    RejectReason as WireReason,
+    CallState as WireState, CancelRequest, Executed as WireExecuted, GetCallRequest,
+    OutcomeCode as WireCode, RejectReason as WireReason, cancel_request,
 };
 use ostrel_testkit::billing_contract::pb as billing;
 use prost::Message as _;
@@ -386,5 +386,80 @@ async fn a_listener_that_hides_an_op_neither_reads_nor_attaches_to_its_call_and_
     assert_eq!(rejection(&attached), rejection(&unattached));
     assert_eq!(status.state(), WireState::Running);
     assert_eq!(invoice_of(handle.result().await)?, invoice_number(&order));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listener_that_hides_an_op_still_neither_reads_attaches_to_nor_cancels_its_call_after_the_call_ended_ok()
+-> Test {
+    let (cluster, hiding) = cluster_with_a_listener_that_hides_every_op().await?;
+    let _responder = cluster.responder(1, "warehouse", 2)?;
+    let owner = cluster.client(0).await?;
+    cluster.until_serving(&owner).await?;
+    let order = Behaviour::Answer.order_id("hidden-finished");
+    let handle = accepted(&owner, issue_call(&order, LONG_CALL)?).await?;
+    let call_id = handle.call_id();
+    assert_eq!(invoice_of(handle.result().await)?, invoice_number(&order));
+    let before = recorded(&cluster, 2, call_id).await?;
+    let hides = cluster.raw_client(hiding).await?;
+
+    let read = hides
+        .get_call(GetCallRequest {
+            call_id: call_id.to_string(),
+            include_result: true,
+            on_behalf_of: String::new(),
+        })
+        .await;
+    let mut attaching = hides.attach();
+    attaching.send(attach_header_frame(call_id)).await?;
+    let attached = final_of(&mut attaching).await?;
+    let cancelled = hides
+        .cancel(CancelRequest {
+            selector: Some(cancel_request::Selector::CallId(call_id.to_string())),
+            reason: "by id".to_owned(),
+            on_behalf_of: String::new(),
+        })
+        .await;
+    let after = recorded(&cluster, 2, call_id).await?;
+
+    assert_eq!(before.state(), WireState::Completed);
+    let Err(RawError::Status(read)) = read else {
+        return Err("a finished call of a hidden op was read".into());
+    };
+    assert_eq!(
+        (read.code(), read.message()),
+        (Code::NotFound, "unknown call")
+    );
+    let outcome = attached
+        .outcome
+        .as_ref()
+        .ok_or("the final has no outcome")?;
+    assert_eq!(
+        (
+            outcome.code(),
+            outcome.executed(),
+            outcome.reject_reason(),
+            outcome.detail.as_str(),
+            outcome.call_id.as_str(),
+            attached.payload.as_slice()
+        ),
+        (
+            WireCode::Rejected,
+            WireExecuted::No,
+            WireReason::NotFound,
+            "unknown call",
+            "",
+            &[][..]
+        ),
+        "the attach to a finished call of a hidden op hands out no result"
+    );
+    let Err(RawError::Status(cancelled)) = cancelled else {
+        return Err("a finished call of a hidden op was cancelled".into());
+    };
+    assert_eq!(
+        (cancelled.code(), cancelled.message()),
+        (Code::NotFound, "unknown call")
+    );
+    assert_eq!(after, before, "the call is as the cancel found it");
     Ok(())
 }
