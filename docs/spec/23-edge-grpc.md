@@ -142,6 +142,7 @@ message CancelRequest {
 // Cancels the call the live Dedup Record of (op, the caller's scope, key) names. NOT_FOUND in the answer means that no call holds
 // the key now: a cancel of an unclaimed call completes it and releases its record, so the same cancel sent again finds none. The
 // call this caller cancelled is read by the call_id its first answer carried (CancelResponse.status.call_id), never by the key again.
+// Served to a caller that lists the cancel_by_key capability; any other is answered UNIMPLEMENTED (ADR 0142).
 message KeySelector { string op = 1; string idempotency_key = 2; }
 message CancelResponse { CallStatus status = 1; }
 
