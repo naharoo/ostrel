@@ -352,7 +352,11 @@ async fn a_dev_node_that_cannot_show_its_banner_binds_no_port() -> Ok {
                 .to_owned()
         )
     );
-    assert_eq!(bound_count(&logs), 0, "the node bound no port");
+    assert_eq!(
+        bound_count(&logs),
+        0,
+        "the node bound no port before it ended: a start that refused has no port to probe, and every bind goes through the one place that logs it"
+    );
     Ok(())
 }
 
@@ -378,7 +382,11 @@ async fn a_dev_node_refuses_a_bind_that_is_not_loopback_before_it_prints_or_bind
         )
     );
     assert_eq!(banner, Vec::<u8>::new());
-    assert_eq!(bound_count(&logs), 0, "the node bound no port");
+    assert_eq!(
+        bound_count(&logs),
+        0,
+        "the node bound no port before it ended: a start that refused has no port to probe, and every bind goes through the one place that logs it"
+    );
     Ok(())
 }
 
@@ -779,5 +787,83 @@ fn no_crate_names_a_permissive_constructor_or_the_embedded_entry_point_where_it_
         "the scan reaches the dev module"
     );
     assert_eq!(offenders_of(&files), Vec::<String>::new());
+    Ok(())
+}
+
+/// The one function that takes a socket address for a node's port, and the one that logs what it took.
+const SOCKET_OWNER: &str = "ostrel/src/node/serving.rs";
+const BIND_LOGGER: &str = "ostrel/src/node/start.rs";
+
+/// Whether `text` imports `bound` from the module that holds it, however the `use` is written.
+fn imports_bound(text: &str) -> bool {
+    text.lines().any(|line| {
+        line.contains("serving::")
+            && line
+                .split(|character: char| !character.is_alphanumeric() && character != '_')
+                .any(|word| word == "bound")
+    })
+}
+
+/// Every file of `files` that takes a socket address where the node's ports are not taken, or reaches the
+/// function that takes one without the code that logs the address.
+fn unlogged_binds_of(files: &[(String, String)]) -> Vec<String> {
+    let mut offenders = Vec::new();
+    for (relative, text) in files {
+        if is_test_code(relative) || relative.starts_with("ostrel-e2e/") {
+            continue;
+        }
+        if relative != SOCKET_OWNER && text.contains("Listener::bind") {
+            offenders.push(format!("{relative}: binds a socket"));
+        }
+        if relative != SOCKET_OWNER && relative != BIND_LOGGER && imports_bound(text) {
+            offenders.push(format!("{relative}: takes a port without logging it"));
+        }
+    }
+    offenders
+}
+
+#[test]
+fn a_file_that_binds_a_socket_outside_the_one_that_logs_it_is_an_offender() {
+    let files = [
+        file("ostrel/src/node/serving.rs", "TcpListener::bind(&address)"),
+        file("ostrel/src/node/start.rs", "use super::serving::{bound}"),
+        file("ostrel/src/node/mod.rs", "tokio::net::TcpListener::bind(x)"),
+        file("ostrel-core/src/lib.rs", "use ostrel::node::serving::bound"),
+        file(
+            "ostrel-edge-grpc/src/lib.rs",
+            "use ostrel::node::serving::{BindFailed, bound};",
+        ),
+        file("ostrel-core/src/lib_test.rs", "TcpListener::bind(x)"),
+        file("ostrel-e2e/src/proxy.rs", "TcpListener::bind(x)"),
+    ];
+
+    assert_eq!(
+        unlogged_binds_of(&files),
+        vec![
+            "ostrel/src/node/mod.rs: binds a socket".to_owned(),
+            "ostrel-core/src/lib.rs: takes a port without logging it".to_owned(),
+            "ostrel-edge-grpc/src/lib.rs: takes a port without logging it".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn every_port_a_node_binds_goes_through_the_one_place_that_logs_it() -> Ok {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut files = Vec::new();
+    for member in std::fs::read_dir(&crates)? {
+        let sources = member?.path().join("src");
+        if sources.is_dir() {
+            collect_sources(&crates, &sources, &mut files)?;
+        }
+    }
+
+    for owner in [SOCKET_OWNER, BIND_LOGGER] {
+        assert!(
+            files.iter().any(|(relative, _)| relative == owner),
+            "the scan reaches {owner}"
+        );
+    }
+    assert_eq!(unlogged_binds_of(&files), Vec::<String>::new());
     Ok(())
 }
