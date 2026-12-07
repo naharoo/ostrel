@@ -3000,3 +3000,115 @@ async fn a_unicast_call_is_stored_with_no_field_of_a_broadcast_and_is_read_whole
         (None, None, 1)
     );
 }
+
+#[cfg(feature = "test-clock")]
+mod injected_time_of_several_clocks {
+    use std::sync::Arc;
+
+    use ostrel_backend::{Backend as _, ManualClock};
+    use ostrel_proto::identifiers::Ts;
+
+    use super::PREFIX;
+    use crate::RedisBackend;
+    use crate::test_support::TestRedis;
+
+    fn ts(unix_micros: i64) -> Ts {
+        Ts::try_from(unix_micros).unwrap()
+    }
+
+    async fn backend_at(
+        redis: &TestRedis,
+        prefix: &str,
+        unix_micros: i64,
+    ) -> (RedisBackend, Arc<ManualClock>) {
+        let clock = Arc::new(ManualClock::new(ts(unix_micros)));
+        let backend = RedisBackend::connect_with_clock(redis.settings(prefix), Arc::clone(&clock))
+            .await
+            .unwrap();
+        (backend, clock)
+    }
+
+    #[tokio::test]
+    async fn a_script_given_a_time_behind_the_latest_one_given_runs_at_the_latest() {
+        let redis = TestRedis::start().await;
+        let (ahead, _ahead_clock) = backend_at(&redis, PREFIX, 9_000_000).await;
+        let (behind, _behind_clock) = backend_at(&redis, PREFIX, 5_000_000).await;
+
+        let first = ahead.now().await.unwrap();
+        let second = behind.now().await.unwrap();
+
+        assert_eq!((first, second), (ts(9_000_000), ts(9_000_000)));
+    }
+
+    #[tokio::test]
+    async fn a_script_given_a_time_beyond_the_latest_one_given_runs_at_its_own() {
+        let redis = TestRedis::start().await;
+        let (ahead, _ahead_clock) = backend_at(&redis, PREFIX, 9_000_000).await;
+        let (behind, behind_clock) = backend_at(&redis, PREFIX, 5_000_000).await;
+        ahead.now().await.unwrap();
+
+        behind_clock.set(ts(12_000_000)).unwrap();
+        let overtaking = behind.now().await.unwrap();
+        let overtaken = ahead.now().await.unwrap();
+
+        assert_eq!((overtaking, overtaken), (ts(12_000_000), ts(12_000_000)));
+    }
+
+    #[tokio::test]
+    async fn the_latest_time_given_is_kept_apart_for_each_key_prefix() {
+        let redis = TestRedis::start().await;
+        let (ahead, _ahead_clock) = backend_at(&redis, PREFIX, 9_000_000).await;
+        let (elsewhere, _elsewhere_clock) = backend_at(&redis, "other:", 5_000_000).await;
+        ahead.now().await.unwrap();
+
+        assert_eq!(elsewhere.now().await.unwrap(), ts(5_000_000));
+    }
+
+    /// The burst of a rate quota is spent in the order the Backend applies the calls, whatever time each caller
+    /// read before: a call that read an earlier time and is applied later is told to wait as long as one that
+    /// read the latest.
+    #[tokio::test]
+    async fn a_throttled_call_that_read_an_earlier_time_is_told_the_wait_of_the_latest_time() {
+        use ostrel_backend::types::{Admission, NewCall};
+
+        use crate::test_support::sample_call;
+
+        let redis = TestRedis::start().await;
+        let (ahead, _ahead_clock) = backend_at(&redis, PREFIX, 9_000_000).await;
+        let (behind, _behind_clock) = backend_at(&redis, PREFIX, 8_999_900).await;
+        let spending = NewCall {
+            quotas: vec![one_per_second()],
+            ..sample_call()
+        };
+        let refused = NewCall {
+            quotas: vec![one_per_second()],
+            ..sample_call()
+        };
+        assert!(matches!(
+            ahead.admit(spending).await.unwrap(),
+            Admission::Admitted { .. }
+        ));
+
+        let throttled = behind.admit(refused).await.unwrap();
+
+        assert!(
+            matches!(
+                throttled,
+                Admission::Throttled { retry_after, .. }
+                    if retry_after == std::time::Duration::from_secs(1)
+            ),
+            "{throttled:?}"
+        );
+    }
+
+    fn one_per_second() -> ostrel_backend::types::QuotaCheck {
+        use ostrel_backend::types::QuotaCheck;
+
+        QuotaCheck::Rate {
+            name: "one-per-second".to_owned(),
+            key_hash: [7; 32],
+            rate_per_second: 1.0,
+            burst: 1,
+        }
+    }
+}
