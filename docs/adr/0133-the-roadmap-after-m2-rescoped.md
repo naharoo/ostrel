@@ -31,6 +31,7 @@ The maintainer approved the scope of each remaining milestone in turn. M2 keeps 
 ## Consequences
 
 - The roadmap is M1 to M8: core loop, reliability, streaming, users and tenancy, the HTTP edge, operations, security and the UI, polyglot SDKs.
+- An ADR written before this one names the milestones of [ADR 0019](0019-milestones.md): its "M3" for the other SDKs is M8, its "M4" is M4 for users and tenancy and M5 for HTTP, and its "M5" is M6 for the control plane, the audit log and the metrics and M7 for payload encryption, `private_key_jwt`, the UI and MCP.
 - Only the Rust SDK exists until M8, so goal G6 is met last.
 - A second runtime no longer tests the protocol early; until then the raw-frame client and the relay of `ostrel-e2e` are the only readers of the wire that are not the Rust SDK.
 - The mixed-version matrix waits for a second SDK version to exist.
