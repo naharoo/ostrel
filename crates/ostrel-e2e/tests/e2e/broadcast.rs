@@ -26,7 +26,8 @@ use prost::Message as _;
 
 use crate::support::{
     Test, accepted_frame, cancel_frame, cluster_serving_broadcast_with, final_of, options,
-    outcome_of, recorded, retry_policy, retrying, triple, until_groups_serve, watching_reapers,
+    outcome_of, recorded, retry_policy, retrying, summed, triple, until_groups_serve,
+    watching_reapers,
 };
 use crate::waiting::until_in;
 
@@ -68,6 +69,15 @@ async fn sent_notice(
 ) -> Result<(RawClient, NoticeStream), Box<dyn Error>> {
     let client = cluster.raw_client(0).await?;
     let stream = client.invoke();
+    stream.send(notice_header(op, notice_id, timeout)?).await?;
+    Ok((client, stream))
+}
+
+fn notice_header(
+    op: &str,
+    notice_id: &str,
+    timeout: Duration,
+) -> Result<InvokeClientFrame, Box<dyn Error>> {
     let request = pb::Notice {
         notice_id: notice_id.to_owned(),
     };
@@ -76,12 +86,9 @@ async fn sent_notice(
         type_name: "acme.broadcast.v1.Notice".to_owned(),
         ..call_header(op, request.encode_to_vec())
     };
-    stream
-        .send(InvokeClientFrame {
-            frame: Some(invoke_client_frame::Frame::Header(header)),
-        })
-        .await?;
-    Ok((client, stream))
+    Ok(InvokeClientFrame {
+        frame: Some(invoke_client_frame::Frame::Header(header)),
+    })
 }
 
 /// The group, the code, what was executed, the detail code and the attempts of each branch, in the order of the
@@ -1128,7 +1135,8 @@ async fn a_broadcast_that_finds_no_group_again_when_it_retries_ends_no_responder
 }
 
 /// A rate of one admission every two seconds with a burst of one, which the node waits out on its own clock:
-/// the manual clock moves only when a scenario says so.
+/// the manual clock moves only when a scenario says so. Two calls sent together find the burst spent by one of
+/// them, whichever the node admits first.
 fn throttling_alerts(nodes: usize) -> ClusterOptions {
     ClusterOptions {
         extra: Extra {
@@ -1155,42 +1163,61 @@ fn throttling_alerts(nodes: usize) -> ClusterOptions {
     }
 }
 
+/// How many times the nodes of the cluster have asked the Backend to admit a call.
+async fn admits(cluster: &Cluster) -> Result<f64, Box<dyn Error>> {
+    summed(
+        cluster,
+        "ostrel_backend_requests_seconds_count",
+        &[("method", "admit")],
+    )
+    .await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_broadcast_throttled_at_admission_is_waited_out_and_runs_every_branch_once() -> Test {
     let (cluster, responders) =
         cluster_of_groups_with(throttling_alerts(3), &["east", "north"], Notices::ALERT).await?;
-    let spending = Behaviour::Answer.order_id("alert-0");
-    let waited = Behaviour::Answer.order_id("alert-1");
-    let mut first = raw_notice(&cluster, Notices::ALERT, &spending, CALL_TIMEOUT).await?;
+    let notices = [0, 1].map(|index| Behaviour::Answer.order_id(&format!("alert-{index}")));
+    let clients = [cluster.raw_client(0).await?, cluster.raw_client(0).await?];
+    let mut streams = [clients[0].invoke(), clients[1].invoke()];
+    let admits_before = admits(&cluster).await?;
 
-    let mut second = raw_notice(&cluster, Notices::ALERT, &waited, CALL_TIMEOUT).await?;
-    let done = bounded("the Final frame", GRACE, final_of(&mut second.stream)).await??;
-    final_of(&mut first.stream).await?;
+    for (stream, notice) in streams.iter_mut().zip(&notices) {
+        stream
+            .send(notice_header(Notices::ALERT, notice, CALL_TIMEOUT)?)
+            .await?;
+    }
+    let mut finals = Vec::new();
+    for stream in &mut streams {
+        accepted_frame(stream).await?;
+        finals.push(bounded("the Final frame", GRACE, final_of(stream)).await??);
+    }
 
-    let outcome = done.outcome.as_ref().ok_or("no outcome")?;
+    for done in &finals {
+        let outcome = done.outcome.as_ref().ok_or("no outcome")?;
+        assert_eq!(
+            triple(outcome),
+            (WireCode::Ok, WireExecuted::Yes, ""),
+            "{done:?}"
+        );
+        assert_eq!(
+            sorted(branches_of(&done.branches)?),
+            vec![
+                seen("east", WireCode::Ok, WireExecuted::Yes, "", 1),
+                seen("north", WireCode::Ok, WireExecuted::Yes, "", 1),
+            ]
+        );
+    }
     assert_eq!(
-        triple(outcome),
-        (WireCode::Ok, WireExecuted::Yes, ""),
-        "{done:?}"
+        admits(&cluster).await? - admits_before,
+        3.0,
+        "the call that found the burst spent was throttled at admission and tried once more"
     );
-    assert_eq!(
-        sorted(branches_of(&done.branches)?),
-        vec![
-            seen("east", WireCode::Ok, WireExecuted::Yes, "", 1),
-            seen("north", WireCode::Ok, WireExecuted::Yes, "", 1),
-        ]
-    );
-    assert!(
-        cluster.nodes.iter().any(|node| node
-            .logs
-            .lines()
-            .iter()
-            .any(|line| line.contains("the admission was throttled; it is tried again"))),
-        "the second call was throttled at admission and tried again"
-    );
-    assert_eq!(
-        [0, 1].map(|index| responders[index].count(&format!("started {waited}"))),
-        [1, 1]
-    );
+    for notice in &notices {
+        assert_eq!(
+            [0, 1].map(|index| responders[index].count(&format!("started {notice}"))),
+            [1, 1]
+        );
+    }
     Ok(())
 }

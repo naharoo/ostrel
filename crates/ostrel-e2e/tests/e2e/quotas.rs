@@ -323,20 +323,25 @@ async fn a_policy_that_retries_throttled_waits_the_throttle_out_at_admission_and
     let responder = cluster.responder(0, "warehouse", 4)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
-    let spending = accepted(&caller, moved("w0")?).await?;
+    let tries_before = admit_tries(&cluster).await?;
 
-    let waited = ended(&caller, moved("w1")?, WHOLE).await?;
-
-    assert_eq!(waited, ok());
-    assert!(
-        a_node_waited_a_throttle_out(&cluster),
-        "the second call was throttled and tried again"
+    let together = tokio::join!(
+        ended(&caller, moved("w0")?, WHOLE),
+        ended(&caller, moved("w1")?, WHOLE)
     );
+
+    assert_eq!((together.0?, together.1?), (ok(), ok()));
     assert_eq!(
-        responder.count(&format!("started {}", Behaviour::Answer.order_id("w1"))),
-        1
+        admit_tries(&cluster).await? - tries_before,
+        3.0,
+        "the call that found the burst spent was throttled and tried once more"
     );
-    bounded("the first call ending", GRACE, spending.result()).await?;
+    for tag in ["w0", "w1"] {
+        assert_eq!(
+            responder.count(&format!("started {}", Behaviour::Answer.order_id(tag))),
+            1
+        );
+    }
     Ok(())
 }
 
