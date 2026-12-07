@@ -40,7 +40,7 @@ fn outcome() -> Outcome {
 fn accepted_carries_what_the_admission_decided() {
     let admitted = admitted();
 
-    let frame = accepted(&admitted);
+    let frame = accepted(&admitted, Duration::from_millis(2_500));
 
     assert_eq!(
         frame,
@@ -63,7 +63,10 @@ fn accepted_carries_what_the_admission_decided() {
                     seconds: 0,
                     nanos: 0
                 }),
-                keepalive_interval: None,
+                keepalive_interval: Some(prost_types::Duration {
+                    seconds: 2,
+                    nanos: 500_000_000
+                }),
             }))
         }
     );
@@ -77,7 +80,7 @@ fn accepted_says_when_a_call_joined_an_existing_one() {
         ..admitted()
     };
 
-    let frame = accepted(&joined);
+    let frame = accepted(&joined, Duration::from_millis(2_500));
 
     assert_eq!(
         frame.frame,
@@ -99,7 +102,10 @@ fn accepted_says_when_a_call_joined_an_existing_one() {
                 seconds: 0,
                 nanos: 0
             }),
-            keepalive_interval: None,
+            keepalive_interval: Some(prost_types::Duration {
+                seconds: 2,
+                nanos: 500_000_000
+            }),
         }))
     );
 }
@@ -112,7 +118,7 @@ fn an_attachment_joins_an_existing_call_with_its_own_deadline() {
         Ts::try_from(1_800_000_012_500_000).expect("an instant"),
     );
 
-    let frame = attached(&attachment);
+    let frame = attached(&attachment, Duration::from_millis(2_500));
 
     assert_eq!(
         frame,
@@ -129,7 +135,10 @@ fn an_attachment_joins_an_existing_call_with_its_own_deadline() {
                 effective_timeout: None,
                 effective_max_attempts: 0,
                 effective_wait_for_responder: None,
-                keepalive_interval: None,
+                keepalive_interval: Some(prost_types::Duration {
+                    seconds: 2,
+                    nanos: 500_000_000
+                }),
             }))
         }
     );

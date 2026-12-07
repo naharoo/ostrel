@@ -102,7 +102,11 @@ async fn wait(
             sink.end_with(finished_frame(finished)).await;
         }
         Ok(Attached::Waiting(attachment)) => {
-            if sink.send(attached(&attachment)).await.is_err() {
+            if sink
+                .send(attached(&attachment, service.keepalive_interval))
+                .await
+                .is_err()
+            {
                 return;
             }
             accepted_call::serve(service, &party, attachment, frames, asked_of_attach, sink)

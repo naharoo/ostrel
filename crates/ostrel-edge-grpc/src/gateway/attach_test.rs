@@ -199,7 +199,10 @@ async fn an_attachment_to_a_running_call_is_accepted_and_then_final() {
 
     assert_eq!(
         attach.next_frame().await,
-        attached(&Attachment::new(call_id, deadline()))
+        attached(
+            &Attachment::new(call_id, deadline()),
+            node.keepalive_interval()
+        )
     );
     assert_eq!(
         attach.next_frame().await,

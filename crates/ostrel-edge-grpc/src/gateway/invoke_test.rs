@@ -324,7 +324,10 @@ async fn an_admitted_call_is_accepted_and_then_final() {
 
     let mut invoke = invoke(&node, header(create())).await;
 
-    assert_eq!(invoke.next_frame().await, accepted(&admitted_call(call_id)));
+    assert_eq!(
+        invoke.next_frame().await,
+        accepted(&admitted_call(call_id), node.keepalive_interval())
+    );
     assert_eq!(
         invoke.next_frame().await,
         final_outcome(ok_outcome(), b"the response")

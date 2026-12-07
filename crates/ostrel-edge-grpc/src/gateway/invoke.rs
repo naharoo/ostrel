@@ -82,7 +82,11 @@ async fn converse(
         Ok(admitted) => admitted,
         Err(refused) => return sink.end_with(final_outcome(refused.outcome(), &[])).await,
     };
-    if sink.send(accepted(&admitted)).await.is_err() {
+    if sink
+        .send(accepted(&admitted, service.keepalive_interval))
+        .await
+        .is_err()
+    {
         return;
     }
     let party = authenticated.caller();

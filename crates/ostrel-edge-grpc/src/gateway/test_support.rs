@@ -495,6 +495,11 @@ impl FakeNode {
         }
     }
 
+    /// The interval at which this node's open call streams carry a `Keepalive`.
+    pub(crate) fn keepalive_interval(&self) -> Duration {
+        self.keepalive_interval
+    }
+
     pub(crate) fn will_admit(&self, answer: Result<AdmittedCall, AdmissionError>) -> &Self {
         self.programmed().admits.push_back(answer);
         self

@@ -21,8 +21,9 @@ const LONGEST_DURATION: prost_types::Duration = prost_types::Duration {
     nanos: 999_999_999,
 };
 
-/// The first frame of a call this node admitted, with the policy the admission decided.
-pub fn accepted(admitted: &AdmittedCall) -> InvokeServerFrame {
+/// The first frame of a call this node admitted, with the policy the admission decided and the interval at
+/// which this node keeps a call stream alive.
+pub fn accepted(admitted: &AdmittedCall, keepalive_interval: Duration) -> InvokeServerFrame {
     frame(Frame::Accepted(Accepted {
         call_id: admitted.call_id.to_string(),
         attached: admitted.attached,
@@ -32,17 +33,18 @@ pub fn accepted(admitted: &AdmittedCall) -> InvokeServerFrame {
         effective_timeout: Some(wire_duration(admitted.effective_timeout)),
         effective_max_attempts: admitted.effective_max_attempts,
         effective_wait_for_responder: Some(wire_duration(admitted.effective_wait_for_responder)),
-        keepalive_interval: None,
+        keepalive_interval: Some(wire_duration(keepalive_interval)),
     }))
 }
 
 /// The first frame of an attachment to a call that is already running: it joined an existing call, and the
 /// deadline is the attachment's own. The call's policy is the one its own `Accepted` carried.
-pub fn attached(attachment: &Attachment) -> InvokeServerFrame {
+pub fn attached(attachment: &Attachment, keepalive_interval: Duration) -> InvokeServerFrame {
     frame(Frame::Accepted(Accepted {
         call_id: attachment.call_id().to_string(),
         attached: true,
         deadline: Some(timestamp(attachment.deadline())),
+        keepalive_interval: Some(wire_duration(keepalive_interval)),
         ..Accepted::default()
     }))
 }
