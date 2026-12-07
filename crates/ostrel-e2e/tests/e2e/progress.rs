@@ -14,24 +14,29 @@ use ostrel_backend::types::ExpiryKind;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::node_config::{Extra, Timing};
+use ostrel_e2e::raw_client::{RawStream, call_header};
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
-    AttemptRef, CallState as WireState, CancelAck, Executed as WireExecuted, Invocation,
-    OutcomeCode as WireCode, Result as WireResult, attempt_state, result as wire_result,
-    session_client_frame, session_server_frame,
+    AttemptRef, CallHeader, CallState as WireState, CancelAck, Executed as WireExecuted,
+    Invocation, InvokeClientFrame, InvokeServerFrame, OutcomeCode as WireCode,
+    Progress as WireProgress, Result as WireResult, attempt_state, invoke_client_frame,
+    invoke_server_frame, result as wire_result, session_client_frame, session_server_frame,
 };
 use ostrel_sdk::{CallHandle, Completion};
+use ostrel_testkit::billing_contract::{self, Invoices};
 use ostrel_testkit::example_contract::Orders;
+use prost::Message as _;
 
 use crate::session::{
     Answer, Session, billing_registration, frame, grant_credits, heartbeat_reporting,
     heartbeat_reporting_progress, next_frame, open_with_welcome, register, result_frame,
 };
 use crate::support::{
-    FIRST_BACKOFF, LEASE_TTL, LONGEST_CALL, Test, accepted, cluster_with, create_call, issue_call,
-    options, outcome_of, recorded, retry_policy, retrying, triple, watching_reapers,
+    FIRST_BACKOFF, LEASE_TTL, LONGEST_CALL, Test, accepted, accepted_call_id, attach_header_frame,
+    cluster_with, create_call, issue_call, options, outcome_of, recorded, retry_policy, retrying,
+    triple, watching_reapers,
 };
 
 const PROGRESS_INTERVAL: Duration = Duration::from_mins(10);
@@ -498,5 +503,163 @@ async fn a_responder_that_reports_no_progress_is_stopped_and_its_call_ends_progr
         )
     );
     assert_eq!(ended.attempts, 1);
+    Ok(())
+}
+
+type CallerStream = RawStream<InvokeClientFrame, InvokeServerFrame>;
+
+/// A call of `Invoices/Issue` made on a raw stream of a caller that lists `capabilities`, with the Session that
+/// holds its attempt.
+async fn reported_call(
+    cluster: &Cluster,
+    capabilities: &str,
+) -> Result<(Session, AttemptRef, CallerStream, CallId), Box<dyn Error>> {
+    let (mut session, _welcome) = open_with_welcome(&cluster.raw_client(0).await?).await?;
+    let Answer::Registered(registered) =
+        register(&mut session, billing_registration("raw", "raw")).await?
+    else {
+        return Err("the registration was refused".into());
+    };
+    grant_credits(&mut session, &registered.reg_id, 1).await?;
+    let request = billing_contract::pb::IssueRequest {
+        order_id: "ORD-reported".to_owned(),
+    };
+    let header = CallHeader {
+        timeout: Some(prost_types::Duration::try_from(LONGEST_CALL)?),
+        type_name: "acme.billing.v1.IssueRequest".to_owned(),
+        ..call_header(Invoices::ISSUE, request.encode_to_vec())
+    };
+    let mut caller = cluster.raw_client(0).await?.invoke_listing(capabilities);
+    caller
+        .send(InvokeClientFrame {
+            frame: Some(invoke_client_frame::Frame::Header(header)),
+        })
+        .await?;
+    let call_id = accepted_call_id(&mut caller).await?;
+    let session_server_frame::Frame::Invocation(invocation) = next_frame(&mut session).await?
+    else {
+        return Err("the session was given no invocation".into());
+    };
+    let attempt = invocation
+        .r#ref
+        .ok_or("the invocation has no attempt reference")?;
+    Ok((session, attempt, caller, call_id))
+}
+
+/// The next progress frame of a call stream, which only keepalives may precede.
+async fn next_progress<Out>(
+    stream: &mut RawStream<Out, InvokeServerFrame>,
+) -> Result<WireProgress, Box<dyn Error>> {
+    loop {
+        match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
+            Some(invoke_server_frame::Frame::Progress(progress)) => return Ok(progress),
+            Some(invoke_server_frame::Frame::Keepalive(_)) => {}
+            other => return Err(format!("a progress frame was due, got {other:?}").into()),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_report_a_responder_makes_reaches_a_caller_that_lists_progress_and_shows_in_get_call()
+-> Test {
+    let cluster = cluster_with(asking_for_progress()).await?;
+    let (mut session, attempt, mut caller, call_id) = reported_call(&cluster, "progress").await?;
+
+    heartbeat_reporting_progress(&mut session, &attempt, 40).await?;
+    let frame = next_progress(&mut caller).await?;
+    let status = recorded(&cluster, 0, call_id).await?;
+
+    assert_eq!(
+        (frame.percent, frame.message.as_str()),
+        (Some(40), "40% done")
+    );
+    let held = status.progress.ok_or("GetCall shows no progress")?;
+    assert_eq!(
+        (held.percent, held.message.as_str()),
+        (Some(40), "40% done")
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reports_in_quick_succession_are_sent_as_the_first_and_then_the_latest_never_the_one_between()
+-> Test {
+    let cluster = cluster_with(asking_for_progress()).await?;
+    let (mut session, attempt, mut caller, _call_id) = reported_call(&cluster, "progress").await?;
+
+    heartbeat_reporting_progress(&mut session, &attempt, 40).await?;
+    let first = next_progress(&mut caller).await?;
+    heartbeat_reporting_progress(&mut session, &attempt, 41).await?;
+    heartbeat_reporting_progress(&mut session, &attempt, 42).await?;
+    cluster.advance_clock(Duration::from_secs(10)).await?;
+    let second = next_progress(&mut caller).await?;
+
+    assert_eq!(
+        (first.percent, second.percent),
+        (Some(40), Some(42)),
+        "the report between was replaced by the latest before the window opened"
+    );
+    assert_eq!(second.message, "42% done");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_heartbeat_that_carries_no_report_is_sent_no_frame_and_resends_no_old_one() -> Test {
+    let cluster = cluster_with(asking_for_progress()).await?;
+    let (mut session, attempt, mut caller, _call_id) = reported_call(&cluster, "progress").await?;
+
+    heartbeat_reporting_progress(&mut session, &attempt, 40).await?;
+    let first = next_progress(&mut caller).await?;
+    cluster.advance_clock(Duration::from_secs(10)).await?;
+    state_of(&mut session, &attempt).await?;
+    heartbeat_reporting_progress(&mut session, &attempt, 50).await?;
+    let next = next_progress(&mut caller).await?;
+
+    assert_eq!(first.percent, Some(40));
+    assert_eq!(
+        next.percent,
+        Some(50),
+        "the heartbeat without a report sent nothing: the next frame is the next report"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_that_does_not_list_progress_is_sent_none_while_one_that_lists_it_is_sent_every_report()
+-> Test {
+    let cluster = cluster_with(asking_for_progress()).await?;
+    let (mut session, attempt, mut declining, call_id) =
+        reported_call(&cluster, "attach,moved").await?;
+    let mut listing = cluster.raw_client(0).await?.attach();
+    listing.send(attach_header_frame(call_id)).await?;
+    accepted_call_id(&mut listing).await?;
+
+    heartbeat_reporting_progress(&mut session, &attempt, 40).await?;
+    let first = next_progress(&mut listing).await?;
+    cluster.advance_clock(Duration::from_secs(10)).await?;
+    heartbeat_reporting_progress(&mut session, &attempt, 41).await?;
+    let second = next_progress(&mut listing).await?;
+    session.send(result_frame(&attempt, "INV-declined")).await?;
+    let mut declined = Vec::new();
+    loop {
+        let frame = declining
+            .next(GRACE)
+            .await?
+            .and_then(|frame| frame.frame)
+            .ok_or("the declining stream ended without a final frame")?;
+        match frame {
+            invoke_server_frame::Frame::Keepalive(_) => {}
+            invoke_server_frame::Frame::Final(_) => break,
+            other => declined.push(other),
+        }
+    }
+
+    assert_eq!((first.percent, second.percent), (Some(40), Some(41)));
+    assert_eq!(
+        declined,
+        Vec::new(),
+        "every report was read by the stream that lists progress, and the caller that does not got only \
+         keepalives before its final frame"
+    );
     Ok(())
 }
