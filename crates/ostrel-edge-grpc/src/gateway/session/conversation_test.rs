@@ -3,7 +3,7 @@ use std::time::Duration;
 use ostrel_core::responders::{
     AttemptHeartbeat as ReportedAttempt, AttemptState, BackendError, Invocation, LeaseState,
     ProgressReport, RegisterError, RegisterRefused, RegistrationError, ReportedResult,
-    ResultRefused, Unauthenticated, UnknownRegistration,
+    ResultRefused, RevisionNumber, Unauthenticated, UnknownRegistration,
 };
 use ostrel_proto::identifiers::{AttemptRef, CallId, RegId};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -1451,4 +1451,103 @@ async fn a_session_without_drain_ack_is_still_claimed_for_by_a_grant_that_follow
 
     let invocation = invocation_of(session.next_frame().await);
     assert_eq!(invocation.r#ref, Some(wire_attempt(&attempt)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invocation_carries_the_types_the_node_declares_for_its_op_and_revision() {
+    let node = FakeNode::new();
+    node.will_declare_types(
+        "acme.orders.v1.Orders/Create",
+        "acme.orders.v1.CreateOrder",
+        "acme.orders.v1.Order",
+    )
+    .will_claim(Ok(vec![claimed(attempt_of(CallId::generate()))]));
+    let mut session = registered_session(&node).await;
+
+    session.send(grant(1)).await;
+
+    let invocation = invocation_of(session.next_frame().await);
+    assert_eq!(
+        (invocation.request_type, invocation.response_type),
+        (
+            "acme.orders.v1.CreateOrder".to_owned(),
+            "acme.orders.v1.Order".to_owned()
+        )
+    );
+    assert_eq!(
+        node.asked().typed,
+        vec![(
+            "acme.orders.v1.Orders/Create".parse().expect("an op id"),
+            RevisionNumber::try_from(3).expect("a revision number")
+        )]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invocation_whose_types_the_node_cannot_read_is_delivered_with_empty_ones() {
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_claim(Ok(vec![claimed(attempt.clone())]));
+    let mut session = registered_session(&node).await;
+
+    session.send(grant(1)).await;
+
+    let invocation = invocation_of(session.next_frame().await);
+    assert_eq!(
+        (
+            invocation.r#ref,
+            invocation.request_type,
+            invocation.response_type
+        ),
+        (Some(wire_attempt(&attempt)), String::new(), String::new())
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_invocations_of_two_contracts_each_carry_the_types_of_their_own_op() {
+    let node = FakeNode::new();
+    node.will_declare_types(
+        "acme.orders.v1.Orders/Create",
+        "acme.orders.v1.CreateOrder",
+        "acme.orders.v1.Order",
+    )
+    .will_declare_types(
+        BILLING_OP,
+        "acme.billing.v1.IssueRequest",
+        "acme.billing.v1.Invoice",
+    )
+    .will_register(Ok(registration()))
+    .will_register(Ok(billing_registered()))
+    .will_claim(Ok(vec![claimed(attempt_of(CallId::generate()))]))
+    .will_claim(Ok(vec![billing_invocation(attempt_of(CallId::generate()))]));
+    let mut session = open_session(&node, hello(), &[]).await;
+    session.welcome().await;
+    session
+        .send(session_frame(Client::Register(register())))
+        .await;
+    session
+        .send(session_frame(Client::Register(billing_register())))
+        .await;
+    session.next_frame().await;
+    session.next_frame().await;
+
+    session.send(grant_of(&reg_id(), 1)).await;
+    let orders = invocation_of(session.next_frame().await);
+    session.send(grant_of(&billing_reg_id(), 1)).await;
+    let billing = invocation_of(session.next_frame().await);
+
+    assert_eq!(
+        (orders.request_type, orders.response_type),
+        (
+            "acme.orders.v1.CreateOrder".to_owned(),
+            "acme.orders.v1.Order".to_owned()
+        )
+    );
+    assert_eq!(
+        (billing.request_type, billing.response_type),
+        (
+            "acme.billing.v1.IssueRequest".to_owned(),
+            "acme.billing.v1.Invoice".to_owned()
+        )
+    );
 }

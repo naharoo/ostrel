@@ -27,9 +27,9 @@ use ostrel_core::cancellation::{
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_core::responders::{
     AttemptHeartbeat, AttemptState, BackendError, Capacity, InstanceLabelsError, Invocation,
-    LeaseState, RegisterError, Registered, RegistrationError, RegistrationRequest, ReportedResult,
-    ResponderInstance, ResultRefused, ResumeRequest, Resumed, RevisionNumber, SessionId,
-    SessionTerms, SessionToken, Unauthenticated,
+    InvocationTypes, LeaseState, RegisterError, Registered, RegistrationError, RegistrationRequest,
+    ReportedResult, ResponderInstance, ResultRefused, ResumeRequest, Resumed, RevisionNumber,
+    SessionId, SessionTerms, SessionToken, Unauthenticated,
 };
 use ostrel_core::sdk_support::{SdkSupport, SupportWindow};
 use ostrel_core::stop_notices::StopNotices;
@@ -55,9 +55,10 @@ use crate::gateway::frame_stream::{FrameSink, FrameStream, frame_channel, next_f
 use crate::gateway::session::frames::wire_attempt;
 use crate::gateway::session::hello::MetadataSdk;
 use crate::gateway::session::use_cases::{
-    AuthenticateSession, ClaimInvocations, CompleteAttempt, Deregister as DeregisterUseCase,
-    NameInstance, RebindAttempts, Register as RegisterUseCase, RenewRegistrations,
-    RenewSessionToken, ResponderUseCases, Resume as ResumeUseCase, Session, StoppedAttempt,
+    AuthenticateSession, ClaimInvocations, CompleteAttempt, DeclareInvocationTypes,
+    Deregister as DeregisterUseCase, NameInstance, RebindAttempts, Register as RegisterUseCase,
+    RenewRegistrations, RenewSessionToken, ResponderUseCases, Resume as ResumeUseCase, Session,
+    StoppedAttempt,
 };
 use crate::gateway::use_cases::{
     CallUseCases, PollAttachmentWithProgress, RequestCancelOnListener, WatchCall,
@@ -429,6 +430,7 @@ struct Programmed {
     rebindings: VecDeque<Result<Vec<(AttemptRef, AttemptState)>, BackendError>>,
     claims: VecDeque<Result<Vec<Invocation>, RegistrationError>>,
     completions: VecDeque<Result<(), ResultRefused>>,
+    type_names: BTreeMap<OpId, InvocationTypes>,
     stops: VecDeque<Result<Option<(AttemptRef, AttemptState)>, BackendError>>,
     watches: VecDeque<CallWatch>,
     watch_gate: Option<Arc<tokio::sync::Semaphore>>,
@@ -459,6 +461,8 @@ pub(crate) struct Asked {
     pub(crate) renewed: usize,
     pub(crate) rebound: Vec<Vec<AttemptHeartbeat>>,
     pub(crate) claimed: Vec<RegId>,
+    /// The op and revision of each invocation the node was asked the types of, in order.
+    pub(crate) typed: Vec<(OpId, RevisionNumber)>,
     pub(crate) completed: Vec<(AttemptRef, ReportedResult)>,
     pub(crate) stopped: Vec<AttemptRef>,
     pub(crate) watched: Vec<CallId>,
@@ -660,6 +664,19 @@ impl FakeNode {
         self
     }
 
+    /// The node declares `request` and `response` as the message types of `op`; an op it was told nothing of has
+    /// none.
+    pub(crate) fn will_declare_types(&self, op: &str, request: &str, response: &str) -> &Self {
+        self.programmed().type_names.insert(
+            op.parse().expect("an op id"),
+            InvocationTypes {
+                request: request.to_owned(),
+                response: response.to_owned(),
+            },
+        );
+        self
+    }
+
     pub(crate) fn will_complete(&self, answer: Result<(), ResultRefused>) -> &Self {
         self.programmed().completions.push_back(answer);
         self
@@ -715,6 +732,7 @@ impl FakeNode {
             rebind: self.rebinding(),
             stopped: self.stopping(),
             claim: self.claiming(),
+            types: self.declaring_types(),
             complete: self.completing(),
         }
     }
@@ -895,6 +913,21 @@ impl FakeNode {
                     .pop_front()
                     .unwrap_or_else(|| Ok(Vec::new()));
                 claimed(session, reg_id, answer)
+            })
+        })
+    }
+
+    fn declaring_types(&self) -> DeclareInvocationTypes {
+        let node = self.clone();
+        Arc::new(move |op, revision| {
+            let node = node.clone();
+            Box::pin(async move {
+                node.asked().typed.push((op.clone(), revision));
+                node.programmed()
+                    .type_names
+                    .get(&op)
+                    .cloned()
+                    .unwrap_or_default()
             })
         })
     }

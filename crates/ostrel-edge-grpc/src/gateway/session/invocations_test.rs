@@ -1,3 +1,4 @@
+use ostrel_core::responders::InvocationTypes;
 use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
     ExchangePattern, Identity, TraceContext, session_server_frame::Frame,
@@ -202,4 +203,46 @@ fn an_invocation_delivers_the_tenant_of_its_call() {
     };
 
     assert_eq!(delivered(&claimed).tenant, "acme");
+}
+
+#[test]
+fn an_invocation_delivers_the_request_and_response_types_it_is_given() {
+    let types = InvocationTypes {
+        request: "acme.orders.v1.CreateOrder".to_owned(),
+        response: "acme.orders.v1.Order".to_owned(),
+    };
+    let Some(Frame::Invocation(delivered)) =
+        invocation(&claimed(attempt_of(CallId::generate())), reg_id(), &types)
+            .expect("the call's own data decodes")
+            .frame
+    else {
+        panic!("an invocation frame");
+    };
+
+    assert_eq!(
+        (delivered.request_type, delivered.response_type),
+        (
+            "acme.orders.v1.CreateOrder".to_owned(),
+            "acme.orders.v1.Order".to_owned()
+        )
+    );
+}
+
+#[test]
+fn an_invocation_given_no_types_delivers_empty_ones() {
+    let Some(Frame::Invocation(delivered)) = invocation(
+        &claimed(attempt_of(CallId::generate())),
+        reg_id(),
+        &InvocationTypes::default(),
+    )
+    .expect("the call's own data decodes")
+    .frame
+    else {
+        panic!("an invocation frame");
+    };
+
+    assert_eq!(
+        (delivered.request_type, delivered.response_type),
+        (String::new(), String::new())
+    );
 }
