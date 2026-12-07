@@ -585,6 +585,79 @@ service Orders {
 }
 
 #[test]
+fn an_op_takes_its_key_from_the_header_only_when_its_idempotency_says_so() {
+    let contract = contract_of(
+        r#"
+message M { string order_id = 1; }
+service Orders {
+  rpc Header(M) returns (M) {
+    option (ostrel.op) = { idempotency: { key_header: true } };
+  }
+  rpc Field(M) returns (M) {
+    option (ostrel.op) = { idempotency: { key_field: "order_id" } };
+  }
+  rpc Neither(M) returns (M);
+}
+"#,
+    );
+
+    let takes: Vec<(&str, bool)> = contract.services()[0]
+        .ops()
+        .iter()
+        .map(|op| (op.method(), op.takes_key_from_header()))
+        .collect();
+    assert_eq!(
+        takes,
+        [("Header", true), ("Field", false), ("Neither", false)]
+    );
+}
+
+#[test]
+fn an_op_inherits_the_header_key_of_its_service_defaults() {
+    let contract = contract_of(
+        r"
+message M {}
+service Orders {
+  option (ostrel.service_defaults) = { idempotency: { key_header: true } };
+  rpc Create(M) returns (M);
+}
+",
+    );
+
+    assert!(contract.services()[0].ops()[0].takes_key_from_header());
+}
+
+#[test]
+fn a_key_field_can_be_empty_unless_it_is_an_integer_with_no_presence_to_lose() {
+    for (declaration, path, can_be_empty) in [
+        ("string key = 1;", "key", true),
+        ("bytes key = 1;", "key", true),
+        ("optional string key = 1;", "key", true),
+        ("uint64 key = 1;", "key", false),
+        ("sfixed64 key = 1;", "key", false),
+        ("optional uint32 key = 1;", "key", true),
+        ("Inner inner = 2;", "inner.key", true),
+    ] {
+        let contract = contract_of(&format!(
+            r#"
+message Inner {{ uint64 key = 1; }}
+message M {{ {declaration} }}
+service Orders {{
+  rpc Create(M) returns (M) {{
+    option (ostrel.op) = {{ idempotency: {{ key_field: "{path}" }} }};
+  }}
+}}
+"#
+        ));
+
+        let key = contract.services()[0].ops()[0]
+            .key_field()
+            .expect("the op has a key field");
+        assert_eq!(key.can_be_empty(), can_be_empty, "{declaration} at {path}");
+    }
+}
+
+#[test]
 fn an_op_inherits_the_key_field_of_its_service_defaults() {
     let contract = contract_of(
         r#"

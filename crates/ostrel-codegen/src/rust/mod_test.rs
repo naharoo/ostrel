@@ -790,7 +790,7 @@ service CallOptions {
 }
 
 #[test]
-fn an_integer_key_field_with_explicit_presence_is_empty_when_it_is_absent() {
+fn an_integer_key_field_with_explicit_presence_is_empty_when_it_is_absent_and_a_key_at_zero() {
     assert_declares(
         &orders_stub(
             r#"
@@ -803,7 +803,7 @@ service Orders {
 }
 "#,
         ),
-        "            if self.request.sequence.unwrap_or_default() == 0 {",
+        "            if self.request.sequence.is_none() {",
     );
 }
 
