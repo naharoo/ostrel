@@ -2,6 +2,7 @@
 //! that decides the call from the ends of its branches, in the step that ends the branch that decides it.
 
 mod branch_results;
+mod progress;
 
 pub use self::branch_results::{
     f232_the_results_of_the_branches_that_ended_are_readable_while_the_broadcast_runs_in_the_order_of_the_dispatch,
@@ -12,6 +13,7 @@ pub use self::branch_results::{
     f237_the_step_that_decides_a_broadcast_announces_the_call_once_whether_or_not_a_branch_ended,
     f238_a_branch_read_before_the_decision_has_the_outcome_and_the_response_the_decision_and_the_stored_result_carry,
 };
+pub use self::progress::f239_the_progress_a_broadcast_records_is_the_latest_report_of_any_of_its_branches;
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;

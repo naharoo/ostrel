@@ -85,6 +85,7 @@ pub use broadcast::{
     f236_a_response_over_the_cached_result_limit_is_read_whole_and_a_branch_end_announces_itself_on_the_call_channel,
     f237_the_step_that_decides_a_broadcast_announces_the_call_once_whether_or_not_a_branch_ended,
     f238_a_branch_read_before_the_decision_has_the_outcome_and_the_response_the_decision_and_the_stored_result_carry,
+    f239_the_progress_a_broadcast_records_is_the_latest_report_of_any_of_its_branches,
 };
 pub use call_listing::{
     f129_calls_lists_the_calls_matching_every_field_of_its_filter_by_call_id,
@@ -567,6 +568,7 @@ macro_rules! run_conformance {
             f236_a_response_over_the_cached_result_limit_is_read_whole_and_a_branch_end_announces_itself_on_the_call_channel,
             f237_the_step_that_decides_a_broadcast_announces_the_call_once_whether_or_not_a_branch_ended,
             f238_a_branch_read_before_the_decision_has_the_outcome_and_the_response_the_decision_and_the_stored_result_carry,
+            f239_the_progress_a_broadcast_records_is_the_latest_report_of_any_of_its_branches,
             f48_cancel_by_key_cancels_the_call_its_record_names_within_its_scope,
             f182_a_cancel_by_key_executed_twice_or_whose_answer_was_lost_takes_effect_once,
             f183_every_cause_that_stops_an_attempt_tells_the_node_holding_it_its_reason,
