@@ -277,10 +277,11 @@ pub async fn f236_a_response_over_the_cached_result_limit_is_read_whole_and_a_br
 >(
     factory: &F,
 ) -> Result<(), ConformanceError> {
-    let limit =
-        usize::try_from(TERMS.max_cached_result_bytes).map_err(|_| ConformanceError::Setup {
+    let limit = usize::try_from(TERMS.max_cached_result_bytes).map_err(
+        |_too_large: std::num::TryFromIntError| ConformanceError::Setup {
             what: "the cache limit of the terms fits in memory",
-        })?;
+        },
+    )?;
     for length in [limit, limit + 1] {
         let fixture = ConformanceFixture::new(factory).await?;
         let backend = fixture.backend();
