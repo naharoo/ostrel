@@ -142,7 +142,6 @@ async fn heartbeat_carrying(
                     progress: progress.clone(),
                 })
                 .collect(),
-            regs: Vec::new(),
         })))
         .await?;
     loop {

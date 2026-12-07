@@ -61,7 +61,6 @@ pub(crate) fn heartbeat(in_flight: &[AttemptRef]) -> wire::SessionClientFrame {
                 progress: None,
             })
             .collect(),
-        regs: Vec::new(),
     }))
 }
 
@@ -79,7 +78,6 @@ pub(crate) fn progress_heartbeat(
                 at: None,
             }),
         }],
-        regs: Vec::new(),
     }))
 }
 
@@ -273,6 +271,7 @@ pub(crate) fn kind(frame: &Frame) -> &'static str {
         Frame::StreamEnd(_) => "a stream end",
         Frame::ReauthOk(_) => "a ReAuthOk",
         Frame::GoAway(_) => "a GoAway",
+        Frame::Drained(_) => "a Drained",
     }
 }
 
@@ -309,7 +308,8 @@ impl Served {
             streaming @ (Frame::Item(_)
             | Frame::StreamCredits(_)
             | Frame::HalfClose(_)
-            | Frame::StreamEnd(_)) => Err(SessionViolation::UnexpectedFrame {
+            | Frame::StreamEnd(_)
+            | Frame::Drained(_)) => Err(SessionViolation::UnexpectedFrame {
                 frame: kind(&streaming),
             }),
         }

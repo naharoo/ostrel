@@ -280,7 +280,6 @@ async fn a_heartbeat_is_acknowledged_with_the_leases_and_the_attempt_states_it_r
                 r#ref: Some(wire_attempt(&attempt)),
                 progress: None,
             }],
-            regs: Vec::new(),
         })))
         .await;
 
@@ -330,7 +329,6 @@ async fn a_heartbeat_hands_the_progress_it_carries_to_the_node_with_its_attempt(
                     at: None,
                 }),
             }],
-            regs: Vec::new(),
         })))
         .await;
     let Some(Server::HeartbeatAck(_)) = session.next_frame().await.frame else {
@@ -359,7 +357,6 @@ async fn a_heartbeat_the_node_could_not_carry_out_is_not_acknowledged() {
     session
         .send(session_frame(Client::Heartbeat(Heartbeat {
             in_flight: Vec::new(),
-            regs: Vec::new(),
         })))
         .await;
     session.hang_up();
@@ -969,7 +966,6 @@ async fn the_cancel_of_an_attempt_another_session_holds_sends_this_session_nothi
     session
         .send(session_frame(Client::Heartbeat(Heartbeat {
             in_flight: Vec::new(),
-            regs: Vec::new(),
         })))
         .await;
 
@@ -1015,7 +1011,6 @@ async fn a_cancel_the_node_could_not_read_the_attempt_for_sends_nothing_and_the_
     session
         .send(session_frame(Client::Heartbeat(Heartbeat {
             in_flight: Vec::new(),
-            regs: Vec::new(),
         })))
         .await;
 

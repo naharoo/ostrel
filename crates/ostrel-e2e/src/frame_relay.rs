@@ -164,6 +164,7 @@ impl Kinded for SessionServerFrame {
             Some(Frame::StreamEnd(_)) => "StreamEnd",
             Some(Frame::ReauthOk(_)) => "ReauthOk",
             Some(Frame::GoAway(_)) => "GoAway",
+            Some(Frame::Drained(_)) => "Drained",
             None => EMPTY,
         }
     }
@@ -233,6 +234,7 @@ pub fn kinds(rpc: Rpc, direction: Direction) -> &'static [&'static str] {
             "StreamEnd",
             "ReauthOk",
             "GoAway",
+            "Drained",
             EMPTY,
         ],
         (Rpc::Cancel | Rpc::GetCall, Direction::ToNode) => &["Request"],

@@ -63,6 +63,7 @@ fn accepted_carries_what_the_admission_decided() {
                     seconds: 0,
                     nanos: 0
                 }),
+                keepalive_interval: None,
             }))
         }
     );
@@ -98,6 +99,7 @@ fn accepted_says_when_a_call_joined_an_existing_one() {
                 seconds: 0,
                 nanos: 0
             }),
+            keepalive_interval: None,
         }))
     );
 }
@@ -127,6 +129,7 @@ fn an_attachment_joins_an_existing_call_with_its_own_deadline() {
                 effective_timeout: None,
                 effective_max_attempts: 0,
                 effective_wait_for_responder: None,
+                keepalive_interval: None,
             }))
         }
     );

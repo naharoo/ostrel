@@ -160,7 +160,6 @@ async fn a_result_that_comes_after_the_reaper_ended_the_lease_is_refused_gone_an
                 r#ref: Some(attempt.clone()),
                 progress: None,
             }],
-            regs: Vec::new(),
         })))
         .await?;
     let heartbeat_ack = session

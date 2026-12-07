@@ -1001,7 +1001,11 @@ fn a_cancel_request_selects_a_call_by_id_or_by_idempotency_key() {
         selector,
         [
             ("call_id", 1, "singular TYPE_STRING".to_owned()),
-            ("key", 2, "singular .ostrel.gateway.v1.KeySelector".to_owned()),
+            (
+                "key",
+                2,
+                "singular .ostrel.gateway.v1.KeySelector".to_owned()
+            ),
         ]
     );
     assert_eq!(

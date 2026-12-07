@@ -32,6 +32,7 @@ pub fn accepted(admitted: &AdmittedCall) -> InvokeServerFrame {
         effective_timeout: Some(wire_duration(admitted.effective_timeout)),
         effective_max_attempts: admitted.effective_max_attempts,
         effective_wait_for_responder: Some(wire_duration(admitted.effective_wait_for_responder)),
+        keepalive_interval: None,
     }))
 }
 

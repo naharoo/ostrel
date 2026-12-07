@@ -222,7 +222,6 @@ async fn the_responder_heartbeats_every_interval_the_node_named_and_lists_the_at
                 r#ref: Some(wire_attempt(&attempt(CALL, 1))),
                 progress: None
             }],
-            regs: Vec::new(),
         }
     );
     session.send(heartbeat_ack(vec![])).await;
@@ -686,7 +685,6 @@ async fn the_first_progress_of_an_attempt_is_sent_at_once_as_a_heartbeat_of_that
                     at: None,
                 }),
             }],
-            regs: Vec::new(),
         }
     );
 }

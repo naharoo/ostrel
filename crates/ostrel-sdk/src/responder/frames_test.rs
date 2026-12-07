@@ -110,7 +110,6 @@ fn a_heartbeat_lists_the_attempts_in_flight_without_progress() {
                     progress: None
                 },
             ],
-            regs: Vec::new(),
         })
     );
 }
@@ -135,7 +134,6 @@ fn a_progress_heartbeat_carries_only_the_attempt_that_made_progress() {
                     at: None,
                 }),
             }],
-            regs: Vec::new(),
         })
     );
 }
@@ -736,6 +734,7 @@ fn every_server_frame_has_the_name_a_violation_calls_it_by() {
         ),
         (Frame::ReauthOk(wire::ReAuthOk::default()), "a ReAuthOk"),
         (Frame::GoAway(wire::GoAway::default()), "a GoAway"),
+        (Frame::Drained(wire::Drained {}), "a Drained"),
         (Frame::Item(wire::SessionItem::default()), "an item"),
     ];
 

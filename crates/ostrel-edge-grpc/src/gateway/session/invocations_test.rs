@@ -62,6 +62,7 @@ fn an_invocation_delivers_the_attempt_the_op_and_the_request_of_the_call_it_clai
             request_type: String::new(),
             response_type: String::new(),
             stream: None,
+            reg_id: String::new(),
         }
     );
 }
