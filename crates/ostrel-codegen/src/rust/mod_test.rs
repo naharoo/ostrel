@@ -1228,3 +1228,27 @@ fn a_call_of_an_op_whose_key_is_optional_or_not_in_the_header_generates_no_key()
     assert!(!note.contains("generating_a_missing_key"), "{note}");
     assert!(!peek.contains("generating_a_missing_key"), "{peek}");
 }
+
+#[test]
+fn a_call_of_an_op_with_a_key_field_says_its_request_carries_the_key_and_a_call_of_any_other_does_not()
+ {
+    let stub = orders_stub(
+        r#"
+message M { string id = 1; }
+service Orders {
+  rpc Create(M) returns (M) {
+    option (ostrel.op) = { idempotency: { key_field: "id" } };
+  }
+  rpc Peek(M) returns (M);
+}
+"#,
+    );
+
+    let create = call_of(&stub, "OrdersCreateCall", "fn orders_create_reply");
+    let peek = call_of(&stub, "OrdersPeekCall", "fn orders_peek_reply");
+    assert!(
+        create.contains("self.options.apply(call).keyed_by_its_request()"),
+        "{create}"
+    );
+    assert!(!peek.contains("keyed_by_its_request"), "{peek}");
+}

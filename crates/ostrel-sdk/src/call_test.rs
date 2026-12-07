@@ -384,3 +384,12 @@ fn a_call_whose_caller_named_an_empty_key_generates_none_for_it() {
 
     assert!(call.names_an_empty_key());
 }
+
+#[test]
+fn a_call_is_keyed_by_a_key_the_caller_named_a_generated_one_or_its_request() {
+    assert!(!create().is_keyed());
+    assert!(create().idempotency_key("order-17".to_owned()).is_keyed());
+    assert!(create().generating_a_missing_key().is_keyed());
+    assert!(create().keyed_by_its_request().is_keyed());
+    assert!(!create().idempotency_key(String::new()).is_keyed());
+}

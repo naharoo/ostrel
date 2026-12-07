@@ -14,7 +14,8 @@ use crate::gateway::Gateway;
 use crate::outcome::{Completion, Interruption, ProtocolViolation, ServerFrameKind, StreamBroken};
 use crate::snapshot::CallState;
 use crate::test_support::{
-    Answer, FakeGateway, NOW, accepted, at, failed, moved, no_assertion, progress, responded,
+    Answer, FakeGateway, NOW, accepted, accepted_attaching, at, failed, moved, no_assertion,
+    progress, responded,
 };
 use crate::token::{ClientTokens, EndpointAnswer, TokenError, TokenSource};
 
@@ -696,4 +697,306 @@ async fn a_call_that_names_no_key_is_sent_with_none_and_a_generated_one_is_sent_
     let headers = fake.headers();
     assert_eq!(headers[0].idempotency_key, "");
     assert_eq!(headers[1].idempotency_key, key);
+}
+
+fn keyed() -> Call {
+    create().idempotency_key("order-17".to_owned())
+}
+
+/// A client whose wall clock follows the paused time of the test, and whose backoff waits `wait`.
+fn client_waiting(fake: &Arc<FakeGateway>, wait: Duration) -> Client {
+    let credentials = Credentials::ClientSecret {
+        client_id: "legacy-batch".parse::<ClientId>().expect("a client id"),
+        secret: ClientSecret::try_from("s3cr3t".to_owned()).expect("a secret"),
+    };
+    let started = tokio::time::Instant::now();
+    Client::over(Arc::new(Gateway::new(
+        fake.rpcs(),
+        ClientTokens::new(credentials, issuing()),
+        ReconnectBackoff::drawn_by(Arc::new(move |_window| wait)),
+        Arc::new(move || at(NOW) + started.elapsed()),
+    )))
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_keyed_call_whose_stream_closed_before_accepted_is_submitted_again_with_its_key_and_attaches()
+ {
+    let fake = FakeGateway::answering(vec![
+        Answer::Closing(Vec::new()),
+        Answer::Closing(vec![
+            accepted_attaching(call_id(), at(DEADLINE)),
+            responded(b"once"),
+        ]),
+    ]);
+    let client = client(&fake, issuing());
+
+    let attachment = client
+        .start(keyed())
+        .await
+        .expect("the resubmission is accepted");
+
+    let Attachment::Running(handle) = attachment else {
+        panic!("the call was still running");
+    };
+    assert!(
+        handle.attached(),
+        "the resubmission joined the call by its key"
+    );
+    assert_eq!(handle.call_id(), call_id());
+    let keys: Vec<String> = fake
+        .headers()
+        .into_iter()
+        .map(|header| header.idempotency_key)
+        .collect();
+    assert_eq!(keys, vec!["order-17", "order-17"]);
+    assert_eq!(fake.attachments().len(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_keyed_call_a_draining_node_moved_before_accepting_it_is_submitted_again() {
+    let fake = FakeGateway::answering(vec![
+        Answer::Closing(vec![moved("DRAINING")]),
+        Answer::Closing(vec![
+            accepted_attaching(call_id(), at(DEADLINE)),
+            responded(b"once"),
+        ]),
+    ]);
+    let client = client(&fake, issuing());
+
+    let completion = client.call(keyed()).await;
+
+    assert_eq!(completion, Completion::Response(b"once".to_vec()));
+    assert_eq!(fake.headers().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_keyed_call_whose_stream_went_silent_before_accepted_is_submitted_again() {
+    let fake = FakeGateway::answering(vec![
+        Answer::Silent(Vec::new()),
+        Answer::Closing(vec![
+            accepted_attaching(call_id(), at(DEADLINE)),
+            responded(b"once"),
+        ]),
+    ]);
+    let client = client(&fake, issuing());
+
+    let completion = client.call(keyed()).await;
+
+    assert_eq!(completion, Completion::Response(b"once".to_vec()));
+    assert_eq!(fake.headers().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_keyed_call_whose_rpc_the_gateway_refuses_transiently_is_submitted_again_and_one_refused_for_good_is_not()
+ {
+    let transient = FakeGateway::answering(vec![
+        Answer::Refused(Code::Unavailable, "restarting"),
+        Answer::Closing(vec![
+            accepted_attaching(call_id(), at(DEADLINE)),
+            responded(b"once"),
+        ]),
+    ]);
+    let refused = FakeGateway::answering(vec![
+        Answer::Refused(Code::PermissionDenied, "no"),
+        Answer::Closing(vec![
+            accepted(call_id(), at(DEADLINE)),
+            responded(b"twice!"),
+        ]),
+    ]);
+
+    let completed = client(&transient, issuing()).call(keyed()).await;
+    let failure = client(&refused, issuing())
+        .start(keyed())
+        .await
+        .expect_err("the refusal is final");
+
+    assert_eq!(completed, Completion::Response(b"once".to_vec()));
+    assert_eq!(transient.headers().len(), 2);
+    assert_eq!(
+        failure.interruption(),
+        Some(&Interruption::BeforeAccepted {
+            cause: StreamBroken::Rpc {
+                code: Code::PermissionDenied,
+                message: "no".to_owned()
+            }
+        })
+    );
+    assert_eq!(refused.headers().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_keyed_call_is_submitted_four_times_at_most_and_then_reports_the_last_break() {
+    let fake = FakeGateway::answering(vec![
+        Answer::Closing(Vec::new()),
+        Answer::Closing(Vec::new()),
+        Answer::Closing(Vec::new()),
+        Answer::Closing(vec![moved("DRAINING")]),
+        Answer::Closing(vec![accepted(call_id(), at(DEADLINE)), responded(b"fifth")]),
+    ]);
+    let client = client(&fake, issuing());
+
+    let failure = client
+        .start(keyed())
+        .await
+        .expect_err("every submission broke");
+
+    assert_eq!(fake.headers().len(), 4, "the call and three resubmissions");
+    assert_eq!(failure.code(), OutcomeCode::Unavailable);
+    assert_eq!(failure.executed(), Executed::Unknown);
+    assert_eq!(
+        failure.interruption(),
+        Some(&Interruption::BeforeAccepted {
+            cause: StreamBroken::Moved {
+                reason: "DRAINING".to_owned()
+            }
+        })
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resubmission_that_was_cut_too_is_submitted_once_more() {
+    let fake = FakeGateway::answering(vec![
+        Answer::Closing(Vec::new()),
+        Answer::Closing(Vec::new()),
+        Answer::Closing(vec![
+            accepted_attaching(call_id(), at(DEADLINE)),
+            responded(b"once"),
+        ]),
+    ]);
+    let client = client(&fake, issuing());
+
+    let completion = client.call(keyed()).await;
+
+    assert_eq!(completion, Completion::Response(b"once".to_vec()));
+    assert_eq!(fake.headers().len(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_without_a_key_that_moved_or_closed_is_never_submitted_a_second_time() {
+    let fake = FakeGateway::answering(vec![
+        Answer::Closing(vec![moved("DRAINING")]),
+        Answer::Closing(vec![
+            accepted(call_id(), at(DEADLINE)),
+            responded(b"twice!"),
+        ]),
+    ]);
+    let client = client(&fake, issuing());
+
+    let failure = client
+        .start(create())
+        .await
+        .expect_err("no key, no resubmission");
+
+    assert_eq!(failure.executed(), Executed::Unknown);
+    assert_eq!(fake.headers().len(), 1, "one CallHeader was ever written");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_keyed_by_its_request_is_submitted_again_and_one_whose_empty_key_was_named_is_not() {
+    let fake = FakeGateway::answering(vec![
+        Answer::Closing(Vec::new()),
+        Answer::Closing(vec![
+            accepted_attaching(call_id(), at(DEADLINE)),
+            responded(b"once"),
+        ]),
+    ]);
+    let client = client(&fake, issuing());
+
+    let completion = client.call(create().keyed_by_its_request()).await;
+
+    assert_eq!(completion, Completion::Response(b"once".to_vec()));
+    assert_eq!(fake.headers().len(), 2);
+    assert_eq!(fake.headers()[1].idempotency_key, "");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resubmission_the_node_answers_with_a_conflict_or_an_expired_result_reaches_the_caller_as_it_is()
+ {
+    for code in [OutcomeCode::IdempotencyConflict, OutcomeCode::ResultExpired] {
+        let fake = FakeGateway::answering(vec![
+            Answer::Closing(Vec::new()),
+            Answer::Closing(vec![failed(code, Executed::No)]),
+        ]);
+
+        let attachment = client(&fake, issuing())
+            .start(keyed())
+            .await
+            .expect("the node answered the resubmission");
+
+        let Attachment::Ended(Completion::Failed(failure)) = attachment else {
+            panic!("the call ended with the node's answer");
+        };
+        assert_eq!(failure.code(), code);
+        assert_eq!(fake.headers().len(), 2, "{code:?} is not resubmitted again");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resubmission_waits_the_backoff_and_asks_for_what_is_left_of_the_callers_timeout() {
+    let fake = FakeGateway::answering(vec![
+        Answer::Closing(Vec::new()),
+        Answer::Closing(vec![
+            accepted_attaching(call_id(), at(DEADLINE)),
+            responded(b"once"),
+        ]),
+    ]);
+    let client = client_waiting(&fake, Duration::from_secs(3));
+    let timeout = CallTimeout::try_from(Duration::from_secs(10)).expect("positive");
+
+    client
+        .start(keyed().timeout(timeout))
+        .await
+        .expect("accepted");
+
+    let timeouts: Vec<_> = fake
+        .headers()
+        .into_iter()
+        .map(|header| header.timeout)
+        .collect();
+    assert_eq!(
+        timeouts,
+        vec![
+            Some(prost_types::Duration {
+                seconds: 10,
+                nanos: 0
+            }),
+            Some(prost_types::Duration {
+                seconds: 7,
+                nanos: 0
+            })
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_keyed_call_whose_timeout_passes_while_it_waits_to_be_submitted_again_is_not() {
+    let fake = FakeGateway::answering(vec![
+        Answer::Closing(Vec::new()),
+        Answer::Closing(vec![accepted(call_id(), at(DEADLINE)), responded(b"late")]),
+    ]);
+    let client = client_waiting(&fake, Duration::from_secs(20));
+    let timeout = CallTimeout::try_from(Duration::from_secs(10)).expect("positive");
+
+    let failure = client
+        .start(keyed().timeout(timeout))
+        .await
+        .expect_err("the deadline passed");
+
+    assert_eq!(failure.interruption(), Some(&Interruption::DeadlinePassed));
+    assert_eq!(fake.headers().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_keyed_call_whose_resubmission_is_never_answered_ends_with_its_timeout() {
+    let fake = FakeGateway::answering(vec![Answer::Closing(Vec::new()), Answer::NeverAnswers]);
+    let client = client_waiting(&fake, Duration::from_secs(3));
+    let timeout = CallTimeout::try_from(Duration::from_secs(10)).expect("positive");
+
+    let failure = client
+        .start(keyed().timeout(timeout))
+        .await
+        .expect_err("the deadline passed");
+
+    assert_eq!(failure.interruption(), Some(&Interruption::DeadlinePassed));
+    assert_eq!(fake.headers().len(), 2);
 }

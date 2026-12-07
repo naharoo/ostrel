@@ -285,6 +285,17 @@ pub(crate) fn accepted(call_id: CallId, deadline: SystemTime) -> invoke_server_f
     invoke_server_frame::Frame::Accepted(accepted_frame(call_id, deadline))
 }
 
+/// The frame a node answers a resubmission of a call with when it joined the call an earlier submission made.
+pub(crate) fn accepted_attaching(
+    call_id: CallId,
+    deadline: SystemTime,
+) -> invoke_server_frame::Frame {
+    invoke_server_frame::Frame::Accepted(Accepted {
+        attached: true,
+        ..accepted_frame(call_id, deadline)
+    })
+}
+
 /// The call a test's own handle waits on, read from the frame a gateway would have sent.
 pub(crate) fn accepted_call(call_id: CallId, deadline: SystemTime) -> AcceptedCall {
     AcceptedCall::of(&accepted_frame(call_id, deadline)).expect("the test's own accepted call")
