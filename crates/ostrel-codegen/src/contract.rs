@@ -50,9 +50,15 @@ pub struct Op {
     declared_errors: Vec<MessageType>,
     deprecated: bool,
     key_field: Option<KeyField>,
-    key_header: bool,
-    key_required: bool,
+    key_header: Option<HeaderKey>,
     caller_targets_group: bool,
+}
+
+/// Whether an op that reads its key from the call's header requires one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeaderKey {
+    Required,
+    Optional,
 }
 
 /// A message type of a contract, named both as protobuf knows it and as the messages it is nested in
@@ -269,13 +275,13 @@ impl Op {
 
     /// Whether the op reads its idempotency key from the call's header, which a caller may set.
     pub fn takes_key_from_header(&self) -> bool {
-        self.key_header
+        self.key_header.is_some()
     }
 
     /// Whether the op requires a key and reads it from the call's header, so a call that names none is given
     /// one.
     pub fn requires_a_generated_key_in_header(&self) -> bool {
-        self.key_header && self.key_required
+        self.key_header == Some(HeaderKey::Required)
     }
 
     /// Whether the caller names the group: `TARGETED` without a target in the op's own policy.
@@ -456,8 +462,13 @@ fn op_of(
         declared_errors: declared_errors(&options, method, &id, package)?,
         deprecated: is_deprecated(method),
         key_field: key_field(&options, method, &id)?,
-        key_header: takes_key_from_header(&options),
-        key_required: options.delivery() == Delivery::AtLeastOnce,
+        key_header: takes_key_from_header(&options).then(|| {
+            if options.delivery() == Delivery::AtLeastOnce {
+                HeaderKey::Required
+            } else {
+                HeaderKey::Optional
+            }
+        }),
         caller_targets_group: caller_targets_group(&options),
         method: method.name().to_owned(),
         id,

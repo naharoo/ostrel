@@ -834,6 +834,18 @@ fn key_setter() -> Vec<String> {
     ]
 }
 
+/// What the stub tells the sdk about the key of a call before it is made, so the sdk knows whether the node
+/// can recognise a second submission of it.
+fn key_marking(op: &Op) -> &'static str {
+    if op.requires_a_generated_key_in_header() {
+        ".generating_a_missing_key()"
+    } else if op.key_field().is_some() {
+        ".keyed_by_its_request()"
+    } else {
+        ""
+    }
+}
+
 fn call(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
     let call = call_of(service, op);
     let mut lines = vec![format!(
@@ -923,13 +935,7 @@ fn call(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
         "            completed(".to_owned(),
         format!(
             "                self.ostrel.call(self.options.apply(call){}).await,",
-            if op.requires_a_generated_key_in_header() {
-                ".generating_a_missing_key()"
-            } else if op.key_field().is_some() {
-                ".keyed_by_its_request()"
-            } else {
-                ""
-            }
+            key_marking(op)
         ),
         format!("                {},", decoder_of(service, op)),
         "            )".to_owned(),

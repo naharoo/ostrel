@@ -355,11 +355,11 @@ async fn an_interval_of_zero_or_below_zero_is_read_as_none_and_the_floor_is_one_
 async fn an_interval_of_a_day_is_read_as_an_hour_so_no_stream_waits_for_days() {
     assert_eq!(
         silence_after_accepted(Some(every(3_600, 0))).await,
-        Duration::from_secs(3 * 3_600)
+        Duration::from_hours(3)
     );
     assert_eq!(
         silence_after_accepted(Some(every(86_400, 0))).await,
-        Duration::from_secs(3 * 3_600)
+        Duration::from_hours(3)
     );
 }
 
