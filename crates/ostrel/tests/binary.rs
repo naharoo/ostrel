@@ -96,7 +96,9 @@ fn secret_hash_reads_the_secret_from_the_process_stdin() -> Ok {
 }
 
 /// The signal a node is told to stop with before it is ready, as an orchestrator that stops a pod during its
-/// start does.
+/// start does, once the node took its lease and bound its first port. Whether the signal then ends the start
+/// or drains a node that became ready meanwhile depends on the schedule; what holds on every schedule is that
+/// the node exits zero and says once that it gave its lease up, after it said it listens for the signal.
 fn terminated_before_ready(subcommand: &str, name: &str, yaml: &str) -> Ok {
     let path = config_file(name, yaml)?;
     let mut node = RunningNode(
@@ -110,12 +112,14 @@ fn terminated_before_ready(subcommand: &str, name: &str, yaml: &str) -> Ok {
     let logged = logged_lines(node.0.stdout.take().ok_or("the node's stdout was piped")?);
 
     let listening = logged_within(&logged, "this node listens for SIGTERM and SIGINT");
+    let bound = logged_within(&logged, "this node bound a port");
     let signalled = Command::new("kill")
         .args(["-TERM", &node.0.id().to_string()])
         .status()?;
     let exit = exit_within(&mut node.0, Duration::from_secs(60))?;
 
     assert!(listening, "the node never said it listens for SIGTERM");
+    assert!(bound, "the node never bound a port");
     assert!(signalled.success(), "the node was sent SIGTERM");
     assert_eq!(
         exit.map(|status| status.code()),
@@ -124,21 +128,21 @@ fn terminated_before_ready(subcommand: &str, name: &str, yaml: &str) -> Ok {
     );
     let rest = rest_of(&logged);
     assert_eq!(
-        saying(&rest, "this node was stopped while it started")
-            + saying(&rest, "this node drained"),
+        saying(&rest, "this node gave its lease up"),
         1,
-        "the signal ended the start or drained a ready node, and the node says which: {rest:?}"
+        "a node that was stopped says once that it gave its lease up, whether the signal ended its start or drained it: {rest:?}"
     );
     Ok(())
 }
 
 #[test]
-fn a_node_that_is_sent_sigterm_as_soon_as_it_listens_exits_zero() -> Ok {
+fn a_node_that_is_sent_sigterm_once_it_bound_a_port_exits_zero_having_given_its_lease_up() -> Ok {
     terminated_before_ready("serve", "binary-serve-early", &serve_yaml())
 }
 
 #[test]
-fn a_dev_node_that_is_sent_sigterm_as_soon_as_it_listens_exits_zero() -> Ok {
+fn a_dev_node_that_is_sent_sigterm_once_it_bound_a_port_exits_zero_having_given_its_lease_up() -> Ok
+{
     terminated_before_ready("dev", "binary-dev-early", &dev_yaml())
 }
 

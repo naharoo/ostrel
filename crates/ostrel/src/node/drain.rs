@@ -12,6 +12,7 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use super::readiness::{Readiness, ReadinessCheck};
+use super::startup::leave;
 
 /// One group of a node's tasks, with the switch that asks them all to stop.
 pub struct Switch {
@@ -264,13 +265,7 @@ pub async fn drain<L: Future<Output = ()>>(node: DrainOf<'_, '_, L>) -> Vec<Drai
         tracing::warn!("the housekeeping of a draining node did not stop in time");
         steps.push(DrainStep::AbandonedHousekeeping);
     }
-    let given_up = match lease.leave().await {
-        Ok(()) => true,
-        Err(error) => {
-            tracing::warn!(%error, "a draining node could not give its lease up");
-            false
-        }
-    };
+    let given_up = leave(lease).await;
     steps.push(DrainStep::LeftTheCluster { given_up });
     steps
 }

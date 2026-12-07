@@ -140,11 +140,17 @@ impl Drop for Taken {
     }
 }
 
-async fn leave(lease: &NodeLease<'_>) {
+/// Gives the lease up, and says in the log whether the node did, in the same words for a start that did not
+/// run and for a drain.
+pub(super) async fn leave(lease: &NodeLease<'_>) -> bool {
     match lease.leave().await {
-        Ok(()) => tracing::info!("this node gave its lease up"),
+        Ok(()) => {
+            tracing::info!("this node gave its lease up");
+            true
+        }
         Err(error) => {
-            tracing::warn!(%error, "a node that did not run could not give its lease up");
+            tracing::warn!(%error, "this node could not give its lease up");
+            false
         }
     }
 }
