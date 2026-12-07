@@ -95,7 +95,8 @@ struct MyOrders { db: Db }
 impl OrdersHandler for MyOrders {
     async fn create(&self, ctx: Ctx, req: CreateOrderRequest) -> Result<CreateOrderResponse, CreateError> {
         // ctx.call_id(), ctx.attempt(), ctx.idempotency_key(), ctx.deadline(),
-        // ctx.client(), ctx.user(), ctx.tenant(), ctx.metadata(), ctx.forwarded_token()
+        // ctx.client(), ctx.user(), ctx.tenant(), ctx.metadata(), ctx.forwarded_token(),
+        // ctx.attempt_deadline(), ctx.declared_errors()
         if self.db.exists(&req.order_id).await? { return Err(CreateError::OrderAlreadyExists(..)); }
         …
     }
@@ -121,7 +122,7 @@ ostrel.serve(MyOrders { db })
     .run().await?;
 ```
 
-- Errors: returning a declared error → `APP_ERROR`; `.retryable()` on the error value marks it retryable; panics/exceptions/undeclared errors → `RESPONDER_FAILED` (stack trace logged locally, sanitized detail sent).
+- Errors: returning a declared error → `APP_ERROR`; `.retryable()` on the error value marks it retryable and `.with_message(..)` carries a message the caller reads; panics/exceptions/undeclared errors → `RESPONDER_FAILED` (stack trace logged locally, sanitized detail sent).
 - Cancellation: `ctx.cancelled()` (future/token/`CancellationToken`/`AbortSignal`/`asyncio.Event`) fires on `CancelInvocation`, `StreamEnd`, deadline, or `GONE`.
 - Heartbeats are automatic; `ctx.progress` is explicit.
 - A program that serves several contracts declares one registration per contract on the same builder (`.and_serve(handlers)`); the settings that follow narrow that registration, and all of them share the one Session [SD].

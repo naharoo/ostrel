@@ -1,6 +1,6 @@
 # 0081. Rust codegen: what `protoc-gen-ostrel` writes, and what it refuses
 
-- Status: Accepted. Amended by [0137](0137-the-detail-codes-live-in-ostrel-proto-and-an-op-id-or-content-hash-literal-is-checked-at-build-time.md)
+- Status: Accepted. Amended by [0137](0137-the-detail-codes-live-in-ostrel-proto-and-an-op-id-or-content-hash-literal-is-checked-at-build-time.md) Amended by [0149](0149-a-generated-client-is-built-infallibly-from-checked-literals.md).
 - Date: 2026-12-04
 
 ## Context
