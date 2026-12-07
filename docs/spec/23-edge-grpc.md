@@ -103,7 +103,7 @@ message InvokeServerFrame {
     Item item = 2;               // responder → caller items
     Credits credits = 3;         // grants for caller → responder items
     Progress progress = 4;       // the call's last reported progress; only to a caller that lists the progress capability
-    BranchResult branch = 5;     // broadcast, one per branch as it becomes terminal, before Final; only to a caller that lists the
+    BranchResult branch = 5;     // broadcast, one per branch of Final (as it ends, the rest at the decision), before Final; only to a caller that lists the
                                  // broadcast capability
     Final final = 6;             // last frame
     Moved moved = 7;             // node draining (request-response only): after Accepted, re-attach elsewhere; before Accepted it is a

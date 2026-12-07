@@ -30,7 +30,7 @@ At the call deadline, non-terminal branches get `DEADLINE_EXCEEDED` and cancel r
 
 ## 15.5 Delivery to callers
 
-- gRPC: the caller receives one `BranchResult{group, outcome, payload}` frame per branch as it becomes terminal (while the call is not done), then a `Final` frame with the call-level outcome and **all** branch outcomes. A branch frame is sent for a branch that became terminal before the call-level outcome was decided, and only to a caller that lists `broadcast`; once the outcome is decided, `Final` follows and nothing else ([ADR 0144](../adr/0144-a-caller-is-sent-a-branch-frame-for-each-branch-that-ends-before-the-outcome-is-decided-and-the-final-frame-alone-after.md)). SDKs expose a stream of branch results and `collect()` ([§30.5](30-sdks-codegen.md)).
+- gRPC: the caller receives one `BranchResult{group, outcome, payload}` frame per branch, then a `Final` frame with the call-level outcome and **all** branch outcomes. Exactly one frame is sent for every branch `Final` carries, and only to a caller that lists `broadcast`: a branch that became terminal before the call-level outcome was decided is sent as it ends, and once the outcome is decided every branch of the decided snapshot not yet sent follows, in the order of the dispatch and equal to its entry in `Final`, immediately before `Final` ([ADR 0144](../adr/0144-a-caller-is-sent-one-branch-frame-for-every-branch-of-a-broadcast-and-then-the-final-frame.md)). SDKs expose a stream of branch results and `collect()` ([§30.5](30-sdks-codegen.md)).
 - HTTP: SSE (`event: branch` per branch, `event: final`) or, with `Accept: application/json`, one JSON document with the call outcome and the branch array ([§24.4](24-edge-http.md)).
 
 ## 15.6 Dedup
