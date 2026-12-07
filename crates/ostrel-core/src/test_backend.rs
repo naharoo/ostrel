@@ -3073,9 +3073,6 @@ fn renew_attempt(
     now: Ts,
 ) -> AttemptState {
     let attempt_ref = &entry.attempt_ref;
-    if attempt_ref.branch != Branch::Unicast {
-        return AttemptState::Gone;
-    }
     let interval = state
         .admitted
         .get(&attempt_ref.call_id)
@@ -3083,7 +3080,13 @@ fn renew_attempt(
     let live = state
         .admitted
         .get_mut(&attempt_ref.call_id)
-        .and_then(|stored| stored.attempt.as_mut())
+        .and_then(|stored| match &attempt_ref.branch {
+            Branch::Unicast => stored.attempt.as_mut(),
+            Branch::Group(group) => stored
+                .branches
+                .get_mut(group)
+                .and_then(|branch| branch.attempt.as_mut()),
+        })
         .filter(|attempt| attempt.record.attempt == attempt_ref.attempt)
         .filter(|attempt| attempt.record.ended_at.is_none())
         .filter(|attempt| attempt.record.lease_expires_at > now);
