@@ -10,6 +10,25 @@ fn ports() -> Ports {
     }
 }
 
+#[tokio::test]
+async fn a_dev_node_that_exits_while_it_starts_is_reported_at_once_with_what_it_printed() {
+    let started = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        DevNode::start(Path::new("false")),
+    )
+    .await
+    .expect("an exit is noticed long before the node is given up on");
+
+    let Err(DevNodeError::Exited { status, output }) = started else {
+        panic!(
+            "a node that exited was not reported as such: {:?}",
+            started.err()
+        );
+    };
+    assert_eq!(status.code(), Some(1));
+    assert_eq!(output, "");
+}
+
 #[test]
 fn the_config_of_a_dev_node_binds_loopback_ports_and_names_the_memory_backend() {
     let yaml = config(ports());
