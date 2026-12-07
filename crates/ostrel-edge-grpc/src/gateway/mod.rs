@@ -34,7 +34,7 @@ use ostrel_proto::ostrel::gateway::v1::{
 use tonic::metadata::MetadataMap;
 use tonic::{Request, Response, Status, Streaming};
 
-use self::accepted_call::BranchFrames;
+use self::accepted_call::{BranchFrames, ProgressFrames};
 use self::authentication::{AuthenticatedCaller, CallerAuthentication};
 use self::call_status::call_status;
 use self::drain::DrainSignal;
@@ -83,6 +83,9 @@ pub fn server(service: GatewayService) -> GatewayServer<GatewayService> {
 
 /// The capability a caller lists to be sent a frame per branch of a Broadcast.
 const BROADCAST_CAPABILITY: &str = "broadcast";
+
+/// The capability a caller lists to be sent the latest progress report of its call.
+const PROGRESS_CAPABILITY: &str = "progress";
 
 /// The metadata every RPC names the SDK it comes from in.
 const SDK: &str = "ostrel-sdk";
@@ -154,6 +157,15 @@ impl GatewayService {
         }
     }
 
+    /// Whether the caller of the RPC is sent the latest progress report of its call.
+    fn progress_frames(metadata: &MetadataMap) -> ProgressFrames {
+        if Self::lists(metadata, PROGRESS_CAPABILITY) {
+            ProgressFrames::Wanted
+        } else {
+            ProgressFrames::Declined
+        }
+    }
+
     /// Whether the metadata of an RPC lists the capability, the way a caller states what it can read.
     fn lists(metadata: &MetadataMap, capability: &str) -> bool {
         metadata
@@ -181,7 +193,14 @@ impl Gateway for GatewayService {
             return Ok(Response::new(refused_call(rejection).await));
         }
         let branches = Self::branch_frames(&metadata);
-        let stream = invoke::serve(self, authenticated, branches, Box::pin(frames)).await?;
+        let stream = invoke::serve(
+            self,
+            authenticated,
+            branches,
+            Self::progress_frames(&metadata),
+            Box::pin(frames),
+        )
+        .await?;
         Ok(Response::new(stream))
     }
 
@@ -195,7 +214,14 @@ impl Gateway for GatewayService {
             return Ok(Response::new(refused_call(rejection).await));
         }
         let branches = Self::branch_frames(&metadata);
-        let stream = attach::serve(self, authenticated, branches, Box::pin(frames)).await?;
+        let stream = attach::serve(
+            self,
+            authenticated,
+            branches,
+            Self::progress_frames(&metadata),
+            Box::pin(frames),
+        )
+        .await?;
         Ok(Response::new(stream))
     }
 

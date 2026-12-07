@@ -11,7 +11,7 @@ use tonic::Status;
 use tracing::Instrument as _;
 
 use crate::gateway::GatewayService;
-use crate::gateway::accepted_call::{self, BranchFrames, Request};
+use crate::gateway::accepted_call::{self, BranchFrames, ProgressFrames, Request};
 use crate::gateway::authentication::AuthenticatedCaller;
 use crate::gateway::frame_stream::{
     ClientFrames, FrameSink, FrameStream, frame_channel, next_frame,
@@ -26,13 +26,22 @@ pub(crate) async fn serve(
     service: &GatewayService,
     authenticated: AuthenticatedCaller,
     branches: BranchFrames,
+    progress: ProgressFrames,
     mut frames: ClientFrames<InvokeClientFrame>,
 ) -> Result<FrameStream<InvokeServerFrame>, Status> {
     let header = first_header(&mut frames).await?;
     let (sink, stream) = frame_channel();
     let service = service.clone();
     tokio::spawn(async move {
-        converse(&service, &authenticated, header, branches, frames, &sink).await;
+        converse(
+            &service,
+            &authenticated,
+            header,
+            (branches, progress),
+            frames,
+            &sink,
+        )
+        .await;
     });
     Ok(stream)
 }
@@ -77,7 +86,7 @@ async fn converse(
     service: &GatewayService,
     authenticated: &AuthenticatedCaller,
     header: CallHeader,
-    branches: BranchFrames,
+    (branches, progress): (BranchFrames, ProgressFrames),
     frames: ClientFrames<InvokeClientFrame>,
     sink: &FrameSink<InvokeServerFrame>,
 ) {
@@ -105,6 +114,7 @@ async fn converse(
         frames,
         asked_of_invoke,
         branches,
+        progress,
         sink,
     )
     .instrument(context.span())

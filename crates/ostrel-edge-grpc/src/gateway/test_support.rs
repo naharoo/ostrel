@@ -942,6 +942,7 @@ impl FakeNode {
                             .map(|waiting| Polled {
                                 branches: Vec::new(),
                                 waiting,
+                                progress: None,
                             }),
                     }
                 })

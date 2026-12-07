@@ -30,6 +30,14 @@ pub(crate) enum BranchFrames {
     Declined,
 }
 
+/// Whether the caller lists the `progress` capability, which is what it takes to be sent the call's latest
+/// progress report. A caller that does not is never sent one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProgressFrames {
+    Wanted,
+    Declined,
+}
+
 /// Reads the call for the party waiting on it until it has its outcome, serving the frames of its stream
 /// meanwhile: a cancel or a detach from the caller, a `Keepalive` every interval, and a `Moved` when the
 /// node starts draining. The `Final` frame is the last one in every case, after which the RPC completes
@@ -41,6 +49,7 @@ pub(crate) async fn serve<F>(
     mut frames: ClientFrames<F>,
     asked: fn(F) -> Result<Request, ProtocolViolation>,
     branches: BranchFrames,
+    _progress: ProgressFrames,
     sink: &FrameSink<InvokeServerFrame>,
 ) {
     let mut keepalives = interval_at(
@@ -151,9 +160,12 @@ async fn read(
             .map(|waiting| Polled {
                 branches: Vec::new(),
                 waiting,
+                progress: None,
             }),
     };
-    let Polled { branches, waiting } = match polled {
+    let Polled {
+        branches, waiting, ..
+    } = match polled {
         Ok(polled) => polled,
         Err(refused) => {
             sink.end_with(final_outcome(refused.outcome(), &[])).await;

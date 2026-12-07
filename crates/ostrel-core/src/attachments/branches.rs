@@ -2,7 +2,8 @@
 
 use std::collections::BTreeSet;
 
-use ostrel_proto::ostrel::gateway::v1::BranchResult;
+use ostrel_proto::identifiers::Ts;
+use ostrel_proto::ostrel::gateway::v1::{BranchResult, Progress};
 
 use super::{Attachment, Attachments, CallRefused, Waiting};
 
@@ -12,6 +13,14 @@ use super::{Attachment, Attachments, CallRefused, Waiting};
 pub struct Polled {
     pub branches: Vec<BranchResult>,
     pub waiting: Waiting,
+    pub progress: Option<Reported>,
+}
+
+/// The latest progress report a call's record holds, with Backend time of the read that found it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reported {
+    pub report: Progress,
+    pub read_at: Ts,
 }
 
 impl Attachments<'_> {
@@ -36,6 +45,7 @@ impl Attachments<'_> {
             return Ok(Polled {
                 branches: Vec::new(),
                 waiting: self.poll(attachment).await?,
+                progress: None,
             });
         }
         let ended = self
@@ -52,7 +62,11 @@ impl Attachments<'_> {
                 .filter(|result| !given.contains(&result.group))
                 .collect(),
         };
-        Ok(Polled { branches, waiting })
+        Ok(Polled {
+            branches,
+            waiting,
+            progress: None,
+        })
     }
 }
 

@@ -5,11 +5,12 @@ use std::time::Duration;
 use bytes::Bytes;
 use ostrel_auth::authz::AuthzDefaultRules;
 use ostrel_auth::cel::CelCompiler;
+use ostrel_backend::types::AttemptProgress;
 use ostrel_backend::types::{AttemptResult, CallState, Next};
 use ostrel_backend::{Backend, BackendError, Clock, ManualClock};
 use ostrel_config::{ConfigDuration, HousekeepingConfig};
 use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode, Progress};
 use ostrel_registry::latest_revisions::LatestRevisions;
 
 use super::*;
@@ -156,7 +157,8 @@ async fn a_wake_of_a_unicast_call_reads_the_call_alone_and_reports_no_branch() {
         polled,
         Polled {
             branches: Vec::new(),
-            waiting: polling_after_a_second()
+            waiting: polling_after_a_second(),
+            progress: None,
         }
     );
     assert_eq!(
@@ -181,7 +183,8 @@ async fn a_wake_of_a_broadcast_reads_the_branches_and_then_the_call_once_and_rep
         polled,
         Polled {
             branches: Vec::new(),
-            waiting: polling_after_a_second()
+            waiting: polling_after_a_second(),
+            progress: None,
         }
     );
     assert_eq!(
@@ -412,6 +415,7 @@ async fn a_party_past_its_own_deadline_gets_no_branch_though_branches_ended() {
         Polled {
             branches: Vec::new(),
             waiting: Waiting::Answered(Finished::of_outcome(gave_up(fleet.call_id))),
+            progress: None,
         },
         "the give-up is the whole answer: no frame precedes its `Final`"
     );
@@ -577,5 +581,199 @@ async fn an_attach_to_a_call_in_progress_knows_whether_it_is_a_broadcast_from_th
             call_id: fixture.call_id
         }],
         "knowing the dispatch costs no read"
+    );
+}
+
+fn a_report(percent: Option<u32>, message: &str) -> Progress {
+    Progress {
+        percent,
+        message: message.to_owned(),
+        at: None,
+    }
+}
+
+async fn report_of_unicast(fixture: &CallFixture, progress: Option<Progress>) {
+    fixture
+        .backend
+        .progress(&[AttemptProgress {
+            attempt_ref: fixture.attempt.clone(),
+            session_id: fixture.session.clone(),
+            node_id: fixture.node_id,
+            lease_ttl: Duration::from_secs(60),
+            progress,
+        }])
+        .await
+        .expect("the responder's heartbeat is accepted");
+}
+
+async fn report_of_branch(fleet: &BroadcastFixture, group: &str, progress: Option<Progress>) {
+    fleet
+        .backend
+        .progress(&[AttemptProgress {
+            attempt_ref: fleet.attempt(group, 1),
+            session_id: BroadcastFixture::session(group),
+            node_id: ostrel_proto::identifiers::NodeId::generate(),
+            lease_ttl: Duration::from_secs(60),
+            progress,
+        }])
+        .await
+        .expect("the responder's heartbeat is accepted");
+}
+
+#[tokio::test]
+async fn a_wake_of_a_unicast_call_carries_the_report_its_record_holds_with_the_time_of_the_read_and_costs_no_read_more()
+ {
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    report_of_unicast(&fixture, Some(a_report(Some(40), "exporting"))).await;
+    let node = Node::of(&fixture.backend).await;
+    fixture.backend.take_calls();
+
+    let polled = attachments(&node, &fixture.backend, &fixture.latest)
+        .poll_with_branches(
+            &Attachment::new(fixture.call_id, fixture.deadline),
+            &given(&[]),
+        )
+        .await
+        .expect("a unicast call answers");
+
+    assert_eq!(
+        polled,
+        Polled {
+            branches: Vec::new(),
+            waiting: polling_after_a_second(),
+            progress: Some(Reported {
+                report: a_report(Some(40), "exporting"),
+                read_at: node.clock.backend_now().expect("backend time is in range"),
+            }),
+        }
+    );
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![FakeCall::Call {
+            call_id: fixture.call_id
+        }],
+        "the report comes from the read of the call the wake already makes"
+    );
+}
+
+#[tokio::test]
+async fn a_wake_of_a_broadcast_carries_the_latest_report_of_its_call_from_the_same_two_reads() {
+    let fleet = BroadcastFixture::running(CallSettings::default(), |_policy| {}).await;
+    report_of_branch(&fleet, "eu", Some(a_report(Some(10), "eu"))).await;
+    report_of_branch(&fleet, "us", Some(a_report(Some(20), "us"))).await;
+
+    let polled = wake(&fleet, &the_broadcast(&fleet), &given(&[]))
+        .await
+        .expect("the wake is answered");
+
+    assert_eq!(
+        polled.progress.map(|reported| reported.report),
+        Some(a_report(Some(20), "us")),
+        "the record holds one latest report for the call, whichever branch sent it"
+    );
+    assert_eq!(
+        the_calls(&fleet),
+        vec![
+            FakeCall::BranchResults {
+                call_id: fleet.call_id
+            },
+            FakeCall::Call {
+                call_id: fleet.call_id
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_wake_carries_no_report_for_a_call_that_reported_none_or_whose_heartbeats_carried_none() {
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let node = Node::of(&fixture.backend).await;
+    let unicast = Attachment::new(fixture.call_id, fixture.deadline);
+    let before = attachments(&node, &fixture.backend, &fixture.latest)
+        .poll_with_branches(&unicast, &given(&[]))
+        .await
+        .expect("a unicast call answers");
+    report_of_unicast(&fixture, None).await;
+    let after_a_heartbeat = attachments(&node, &fixture.backend, &fixture.latest)
+        .poll_with_branches(&unicast, &given(&[]))
+        .await
+        .expect("a unicast call answers");
+
+    assert_eq!(before.progress, None);
+    assert_eq!(after_a_heartbeat.progress, None);
+}
+
+#[tokio::test]
+async fn a_report_with_no_percent_with_zero_with_one_hundred_and_with_an_empty_message_is_carried_unchanged()
+ {
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let node = Node::of(&fixture.backend).await;
+    let unicast = Attachment::new(fixture.call_id, fixture.deadline);
+
+    for sent in [
+        a_report(None, "no percent"),
+        a_report(Some(0), ""),
+        a_report(Some(100), "done"),
+    ] {
+        report_of_unicast(&fixture, Some(sent.clone())).await;
+        let polled = attachments(&node, &fixture.backend, &fixture.latest)
+            .poll_with_branches(&unicast, &given(&[]))
+            .await
+            .expect("a unicast call answers");
+        assert_eq!(polled.progress.map(|reported| reported.report), Some(sent));
+    }
+}
+
+#[tokio::test]
+async fn a_wake_that_the_call_answers_carries_no_report_though_its_record_keeps_one() {
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    report_of_unicast(&fixture, Some(a_report(Some(90), "almost"))).await;
+    fixture
+        .backend
+        .complete(
+            &fixture.attempt,
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"done"),
+            },
+            Next::Final,
+        )
+        .await
+        .expect("the attempt accepts its result");
+    let node = Node::of(&fixture.backend).await;
+
+    let polled = attachments(&node, &fixture.backend, &fixture.latest)
+        .poll_with_branches(
+            &Attachment::new(fixture.call_id, fixture.deadline),
+            &given(&[]),
+        )
+        .await
+        .expect("the call answers");
+
+    assert!(matches!(polled.waiting, Waiting::Answered(_)), "{polled:?}");
+    assert_eq!(polled.progress, None, "the `Final` frame follows no report");
+}
+
+#[tokio::test]
+async fn a_party_past_its_own_deadline_gets_no_report_though_its_record_holds_one() {
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    report_of_unicast(&fixture, Some(a_report(Some(50), "half"))).await;
+    let node = Node::of(&fixture.backend).await;
+    let impatient = Attachment::new(
+        fixture.call_id,
+        ostrel_proto::identifiers::Ts::try_from(1_i64).expect("a microsecond is an instant"),
+    );
+
+    let polled = attachments(&node, &fixture.backend, &fixture.latest)
+        .poll_with_branches(&impatient, &given(&[]))
+        .await
+        .expect("the wake is answered");
+
+    assert_eq!(
+        polled,
+        Polled {
+            branches: Vec::new(),
+            waiting: Waiting::Answered(Finished::of_outcome(gave_up(fixture.call_id))),
+            progress: None,
+        }
     );
 }

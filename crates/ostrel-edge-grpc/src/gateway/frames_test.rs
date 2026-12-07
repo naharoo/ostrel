@@ -295,3 +295,29 @@ fn a_branch_frame_carries_the_result_of_the_branch_unchanged() {
         }
     );
 }
+
+#[test]
+fn a_progress_frame_carries_the_report_unchanged() {
+    for report in [
+        Progress {
+            percent: Some(40),
+            message: "exporting".to_owned(),
+            at: Some(prost_types::Timestamp {
+                seconds: 3,
+                nanos: 0,
+            }),
+        },
+        Progress {
+            percent: None,
+            message: String::new(),
+            at: None,
+        },
+    ] {
+        assert_eq!(
+            progress_frame(report.clone()),
+            InvokeServerFrame {
+                frame: Some(Frame::Progress(report)),
+            }
+        );
+    }
+}

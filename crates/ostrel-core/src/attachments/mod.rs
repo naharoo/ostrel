@@ -9,6 +9,7 @@ pub mod attachment;
 mod branches;
 mod call_watch;
 pub mod lookup;
+mod progress_feed;
 mod waiting;
 
 use std::time::Duration;
@@ -19,11 +20,12 @@ use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::Outcome;
 
 pub use self::attachment::{Attachment, attachment_deadline, gave_up};
-pub use self::branches::Polled;
+pub use self::branches::{Polled, Reported};
 pub use self::call_watch::CallWatch;
 use self::lookup::Found;
 pub(crate) use self::lookup::result_expired_outcome;
 pub use self::lookup::{CallLookup, CallRefused, CallState, Finished, InProgress, TtlError};
+pub use self::progress_feed::{Offer, PROGRESS_WINDOW, ProgressFeed};
 use self::waiting::{Step, step};
 use crate::admission::caller::Caller;
 use crate::call_authz::{CallAuthz, NotAuthorized, log_refusal};

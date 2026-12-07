@@ -238,6 +238,7 @@ impl Node {
                             waiting: Waiting::Poll {
                                 after: Duration::from_secs(1),
                             },
+                            progress: None,
                         }))
                     })
                 }),
@@ -901,6 +902,7 @@ fn a_broadcast_that_ended() -> Node {
         branch_poll: Some(Polled {
             branches: vec![east()],
             waiting: Waiting::Answered(finished_with_east()),
+            progress: None,
         }),
         ..Node::default()
     }

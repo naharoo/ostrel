@@ -32,12 +32,23 @@ async fn attach_sending(
     first: AttachClientFrame,
     branches: BranchFrames,
 ) -> Attach {
+    attach_listing(node, first, branches, ProgressFrames::Declined).await
+}
+
+/// A call whose caller lists, or not, the capabilities that make it a frame per branch and its progress.
+async fn attach_listing(
+    node: &FakeNode,
+    first: AttachClientFrame,
+    branches: BranchFrames,
+    progress: ProgressFrames,
+) -> Attach {
     let (client, frames) = frame_channel::<AttachClientFrame>();
     client.send(first).await.expect("the conversation reads");
     let server = serve(
         &node.service(),
         authenticated_client().await,
         branches,
+        progress,
         Box::pin(frames),
     )
     .await;
@@ -52,6 +63,7 @@ async fn attach_without_frames(node: &FakeNode) -> Status {
         &node.service(),
         authenticated_client().await,
         BranchFrames::Declined,
+        ProgressFrames::Declined,
         Box::pin(frames),
     )
     .await
@@ -141,6 +153,7 @@ async fn an_attach_whose_client_stream_fails_carries_the_failure() {
         &node.service(),
         authenticated_client().await,
         BranchFrames::Declined,
+        ProgressFrames::Declined,
         Box::pin(frames),
     )
     .await
@@ -245,6 +258,7 @@ async fn an_attachment_that_lists_broadcast_is_sent_the_branches_that_ended_firs
         deadline(),
     ))))
     .will_poll_with_branches(Ok(Polled {
+        progress: None,
         branches: vec![ended_branch("eu", b"e"), ended_branch("us", b"u")],
         waiting: Waiting::Answered(Finished {
             outcome: ok_outcome(),
@@ -699,4 +713,71 @@ async fn an_attachment_that_lists_broadcast_to_a_finished_call_with_no_branch_is
         final_outcome(ok_outcome(), b"the response")
     );
     assert!(attach.ended().await);
+}
+
+fn reported(percent: u32, message: &str) -> ostrel_core::attachments::Reported {
+    ostrel_core::attachments::Reported {
+        report: ostrel_proto::ostrel::gateway::v1::Progress {
+            percent: Some(percent),
+            message: message.to_owned(),
+            at: None,
+        },
+        read_at: ostrel_proto::identifiers::Ts::try_from(10_000_000_i64).expect("an instant"),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_attachment_that_lists_progress_is_sent_the_latest_report_once_the_first_read_finds_it()
+{
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_attach(Ok(Attached::Waiting(Attachment::new(call_id, deadline()))))
+        .will_poll_with_branches(Ok(Polled {
+            branches: Vec::new(),
+            waiting: Waiting::Poll {
+                after: std::time::Duration::from_secs(1),
+            },
+            progress: Some(reported(70, "joined mid-call")),
+        }))
+        .will_poll_with_branches(Ok(Polled {
+            branches: Vec::new(),
+            waiting: Waiting::Poll {
+                after: std::time::Duration::from_secs(1),
+            },
+            progress: Some(reported(70, "joined mid-call")),
+        }))
+        .will_poll_with_branches(Ok(Polled {
+            branches: Vec::new(),
+            waiting: Waiting::Answered(Finished {
+                outcome: ok_outcome(),
+                response: Vec::new().into(),
+                branches: Vec::new(),
+            }),
+            progress: None,
+        }));
+
+    let mut attach = attach_listing(
+        &node,
+        header(to_call(call_id)),
+        BranchFrames::Declined,
+        ProgressFrames::Wanted,
+    )
+    .await;
+
+    assert_eq!(
+        attach.next_frame().await,
+        attached(
+            &Attachment::new(call_id, deadline()),
+            node.keepalive_interval()
+        )
+    );
+    assert_eq!(
+        attach.next_frame().await,
+        crate::gateway::frames::progress_frame(reported(70, "joined mid-call").report)
+    );
+    let last = attach.next_frame().await;
+    assert!(
+        matches!(last.frame, Some(Frame::Final(_))),
+        "the same report is sent once, not again by the wake that reads it again: {last:?}"
+    );
 }

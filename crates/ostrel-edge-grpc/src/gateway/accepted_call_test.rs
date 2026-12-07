@@ -1,12 +1,12 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use ostrel_core::attachments::{Attachment, CallRefused, Finished, Polled, Waiting};
+use ostrel_core::attachments::{Attachment, CallRefused, Finished, Polled, Reported, Waiting};
 use ostrel_core::cancellation::CancelReason;
-use ostrel_proto::identifiers::CallId;
+use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
     BranchResult, CallHeader, CancelCall, Credits, Detach, Executed, HalfClose, InvokeClientFrame,
-    InvokeServerFrame, Item, Outcome, OutcomeCode, RejectReason, invoke_client_frame,
+    InvokeServerFrame, Item, Outcome, OutcomeCode, Progress, RejectReason, invoke_client_frame,
     invoke_server_frame::Frame,
 };
 use tokio::task::JoinHandle;
@@ -14,7 +14,7 @@ use tonic::Code;
 
 use super::*;
 use crate::gateway::frame_stream::{FrameSink, FrameStream, frame_channel};
-use crate::gateway::frames::{branch_frame, finished_frame};
+use crate::gateway::frames::{branch_frame, finished_frame, progress_frame};
 use crate::gateway::invoke::asked_of_invoke;
 use crate::gateway::test_support::{
     CLIENT, FakeNode, calling_client, cancel_finished, deadline, ok_outcome,
@@ -48,6 +48,17 @@ fn start_call_sending(
     call_id: CallId,
     branches: BranchFrames,
 ) -> (Call, JoinHandle<()>) {
+    start_call_listing(node, call_id, branches, ProgressFrames::Declined)
+}
+
+/// Serves an accepted call of a caller that lists, or not, the capabilities of a frame per branch and of
+/// progress frames.
+fn start_call_listing(
+    node: &FakeNode,
+    call_id: CallId,
+    branches: BranchFrames,
+    progress: ProgressFrames,
+) -> (Call, JoinHandle<()>) {
     let (client, frames) = frame_channel::<InvokeClientFrame>();
     let (sink, server) = frame_channel::<InvokeServerFrame>();
     let service = node.service();
@@ -62,6 +73,7 @@ fn start_call_sending(
             Box::pin(frames),
             asked_of_invoke,
             branches,
+            progress,
             &sink,
         )
         .await;
@@ -513,7 +525,11 @@ fn polling(after: Duration) -> Waiting {
 }
 
 fn polled(branches: Vec<BranchResult>, waiting: Waiting) -> Polled {
-    Polled { branches, waiting }
+    Polled {
+        branches,
+        waiting,
+        progress: None,
+    }
 }
 
 fn final_with(branches: Vec<BranchResult>) -> InvokeServerFrame {
@@ -780,4 +796,293 @@ async fn a_branch_found_by_the_first_read_is_sent_while_the_watch_is_still_openi
         sent.expect("sent with the watch still held"),
         branch_frame(ended("eu", b"e"))
     );
+}
+
+const SECOND: i64 = 1_000_000;
+
+fn report(percent: Option<u32>, message: &str) -> Progress {
+    Progress {
+        percent,
+        message: message.to_owned(),
+        at: None,
+    }
+}
+
+/// The report a read found at the Backend time `micros`.
+fn found(percent: Option<u32>, message: &str, micros: i64) -> Option<Reported> {
+    Some(Reported {
+        report: report(percent, message),
+        read_at: Ts::try_from(micros).expect("an instant"),
+    })
+}
+
+fn polled_with(waiting: Waiting, progress: Option<Reported>) -> Polled {
+    Polled {
+        branches: Vec::new(),
+        waiting,
+        progress,
+    }
+}
+
+fn start_reporting(node: &FakeNode, call_id: CallId) -> (Call, JoinHandle<()>) {
+    start_call_listing(
+        node,
+        call_id,
+        BranchFrames::Declined,
+        ProgressFrames::Wanted,
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_caller_that_lists_progress_is_sent_the_report_a_read_found_and_is_read_by_the_wake_that_reads_it()
+ {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_poll_with_branches(Ok(polled_with(
+        polling(Duration::from_secs(1)),
+        found(Some(40), "exporting", 10 * SECOND),
+    )))
+    .will_poll_with_branches(Ok(polled_with(answered_with(Vec::new()), None)));
+
+    let (mut call, _conversation) = start_reporting(&node, call_id);
+
+    assert_eq!(
+        call.next_frame().await,
+        progress_frame(report(Some(40), "exporting"))
+    );
+    assert_eq!(call.next_frame().await, final_with(Vec::new()));
+    assert_eq!(
+        node.asked().polled,
+        Vec::new(),
+        "the plain poll reads no report"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_caller_that_does_not_list_progress_is_sent_none_though_every_read_found_one() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_poll_with_branches(Ok(polled_with(
+        polling(Duration::from_secs(1)),
+        found(Some(40), "exporting", 10 * SECOND),
+    )))
+    .will_poll_with_branches(Ok(polled_with(
+        answered_with(Vec::new()),
+        found(Some(41), "exporting", 20 * SECOND),
+    )));
+
+    let (mut call, _conversation) = start_call_listing(
+        &node,
+        call_id,
+        BranchFrames::Wanted,
+        ProgressFrames::Declined,
+    );
+
+    assert_eq!(call.next_frame().await, final_with(Vec::new()));
+    assert!(call.next().await.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_report_is_sent_after_the_branches_of_its_wake_and_before_the_next_read() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_poll_with_branches(Ok(Polled {
+        branches: vec![ended("eu", b"e")],
+        waiting: polling(Duration::from_secs(1)),
+        progress: found(Some(10), "a", 10 * SECOND),
+    }))
+    .will_poll_with_branches(Ok(polled_with(
+        answered_with(vec![ended("eu", b"e")]),
+        None,
+    )));
+
+    let (mut call, _conversation) =
+        start_call_listing(&node, call_id, BranchFrames::Wanted, ProgressFrames::Wanted);
+
+    assert_eq!(call.next_frame().await, branch_frame(ended("eu", b"e")));
+    assert_eq!(
+        call.next_frame().await,
+        progress_frame(report(Some(10), "a"))
+    );
+    assert_eq!(call.next_frame().await, final_with(vec![ended("eu", b"e")]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_report_a_stream_already_sent_is_not_sent_again_by_a_later_wake() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    for micros in [10 * SECOND, 12 * SECOND, 40 * SECOND] {
+        node.will_poll_with_branches(Ok(polled_with(
+            polling(Duration::from_secs(1)),
+            found(Some(40), "exporting", micros),
+        )));
+    }
+    node.will_poll_with_branches(Ok(polled_with(answered_with(Vec::new()), None)));
+
+    let (mut call, _conversation) = start_reporting(&node, call_id);
+
+    assert_eq!(
+        call.next_frame().await,
+        progress_frame(report(Some(40), "exporting"))
+    );
+    assert_eq!(call.next_frame().await, final_with(Vec::new()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_report_that_changed_after_the_window_is_sent_by_the_wake_that_finds_it() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_poll_with_branches(Ok(polled_with(
+        polling(Duration::from_secs(1)),
+        found(Some(40), "a", 10 * SECOND),
+    )))
+    .will_poll_with_branches(Ok(polled_with(
+        polling(Duration::from_secs(1)),
+        found(Some(41), "a", 11 * SECOND),
+    )))
+    .will_poll_with_branches(Ok(polled_with(answered_with(Vec::new()), None)));
+
+    let (mut call, _conversation) = start_reporting(&node, call_id);
+
+    assert_eq!(
+        call.next_frame().await,
+        progress_frame(report(Some(40), "a"))
+    );
+    assert_eq!(
+        call.next_frame().await,
+        progress_frame(report(Some(41), "a"))
+    );
+    assert_eq!(call.next_frame().await, final_with(Vec::new()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_report_that_changed_inside_the_window_is_held_and_read_again_when_the_window_opens_not_at_the_poll_interval()
+ {
+    let call_id = CallId::generate();
+    let poll_interval = Duration::from_hours(1);
+    let node = FakeNode::new();
+    node.will_poll_with_branches(Ok(polled_with(
+        polling(Duration::from_millis(100)),
+        found(Some(10), "a", 10 * SECOND),
+    )))
+    .will_poll_with_branches(Ok(polled_with(
+        polling(poll_interval),
+        found(Some(20), "a", 10 * SECOND + 100_000),
+    )))
+    .will_poll_with_branches(Ok(polled_with(
+        polling(poll_interval),
+        found(Some(30), "a", 11 * SECOND),
+    )))
+    .will_poll_with_branches(Ok(polled_with(answered_with(Vec::new()), None)));
+    let started = Instant::now();
+
+    let (mut call, _conversation) = start_reporting(&node, call_id);
+
+    assert_eq!(
+        call.next_frame().await,
+        progress_frame(report(Some(10), "a"))
+    );
+    assert_eq!(
+        call.next_frame().await,
+        progress_frame(report(Some(30), "a")),
+        "the report the read at the window's end found wins over the one held before it"
+    );
+    assert_eq!(
+        started.elapsed(),
+        Duration::from_millis(100) + Duration::from_millis(900),
+        "the stream woke when the window opened, not at its poll interval"
+    );
+    assert_eq!(node.asked().branch_polled.len(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_is_followed_by_no_report_even_one_the_read_carries() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_poll_with_branches(Ok(polled_with(
+        answered_with(Vec::new()),
+        found(Some(99), "late", 10 * SECOND),
+    )));
+
+    let (mut call, _conversation) = start_reporting(&node, call_id);
+
+    assert_eq!(call.next_frame().await, final_with(Vec::new()));
+    assert!(call.next().await.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_wake_ends_with_its_final_and_no_report() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_poll_with_branches(Err(CallRefused::NotFound { call_id }));
+
+    let (mut call, _conversation) = start_reporting(&node, call_id);
+
+    let last = call.next_frame().await;
+    assert!(matches!(last.frame, Some(Frame::Final(_))), "{last:?}");
+    assert!(call.next().await.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_report_whose_frame_could_not_be_sent_ends_the_stream_and_nothing_is_read_after_it() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_poll_with_branches(Ok(polled_with(
+        polling(Duration::from_secs(1)),
+        found(Some(10), "a", 10 * SECOND),
+    )));
+
+    let (call, conversation) = start_reporting(&node, call_id);
+    drop(call.server);
+    closed(conversation).await;
+
+    assert_eq!(node.asked().branch_polled.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_keepalive_resends_no_report() {
+    let call_id = CallId::generate();
+    let keepalive_every = Duration::from_secs(5);
+    let node = FakeNode::keeping_alive_every(keepalive_every);
+    node.will_poll_with_branches(Ok(polled_with(
+        polling(Duration::from_hours(1)),
+        found(Some(10), "a", 10 * SECOND),
+    )));
+
+    let (mut call, _conversation) = start_reporting(&node, call_id);
+
+    assert_eq!(
+        call.next_frame().await,
+        progress_frame(report(Some(10), "a"))
+    );
+    assert_eq!(call.next_frame().await, keepalive());
+    assert_eq!(call.next_frame().await, keepalive());
+    assert_eq!(node.asked().branch_polled.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_report_with_no_percent_with_zero_and_with_an_empty_message_is_sent_as_it_is() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    for (percent, message, micros) in [
+        (None, "", 10 * SECOND),
+        (Some(0), "", 12 * SECOND),
+        (Some(100), "done", 14 * SECOND),
+    ] {
+        node.will_poll_with_branches(Ok(polled_with(
+            polling(Duration::from_secs(1)),
+            found(percent, message, micros),
+        )));
+    }
+    node.will_poll_with_branches(Ok(polled_with(answered_with(Vec::new()), None)));
+
+    let (mut call, _conversation) = start_reporting(&node, call_id);
+
+    assert_eq!(call.next_frame().await, progress_frame(report(None, "")));
+    assert_eq!(call.next_frame().await, progress_frame(report(Some(0), "")));
+    assert_eq!(
+        call.next_frame().await,
+        progress_frame(report(Some(100), "done"))
+    );
+    assert_eq!(call.next_frame().await, final_with(Vec::new()));
 }

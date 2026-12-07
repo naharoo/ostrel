@@ -557,3 +557,48 @@ async fn a_cancel_by_call_id_and_the_status_read_after_it_name_the_listener_it_a
         ["internal", "internal"]
     );
 }
+
+fn metadata_listing(values: &[&str]) -> MetadataMap {
+    let mut metadata = MetadataMap::new();
+    for value in values {
+        metadata.append(
+            "ostrel-capabilities",
+            value.parse().expect("a header value"),
+        );
+    }
+    metadata
+}
+
+#[test]
+fn a_caller_is_sent_progress_only_if_a_capabilities_header_lists_it_whole() {
+    for (listed, expected) in [
+        (vec!["progress"], ProgressFrames::Wanted),
+        (vec!["attach, progress"], ProgressFrames::Wanted),
+        (vec!["attach", "progress"], ProgressFrames::Wanted),
+        (vec!["broadcast"], ProgressFrames::Declined),
+        (vec!["progressive"], ProgressFrames::Declined),
+        (vec![""], ProgressFrames::Declined),
+        (vec![], ProgressFrames::Declined),
+    ] {
+        assert_eq!(
+            GatewayService::progress_frames(&metadata_listing(&listed)),
+            expected,
+            "{listed:?}"
+        );
+    }
+}
+
+#[test]
+fn listing_progress_does_not_list_broadcast_and_the_other_way_round() {
+    let progress = metadata_listing(&["progress"]);
+    let broadcast = metadata_listing(&["broadcast"]);
+
+    assert_eq!(
+        GatewayService::branch_frames(&progress),
+        BranchFrames::Declined
+    );
+    assert_eq!(
+        GatewayService::progress_frames(&broadcast),
+        ProgressFrames::Declined
+    );
+}

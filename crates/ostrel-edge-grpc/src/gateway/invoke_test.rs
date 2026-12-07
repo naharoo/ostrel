@@ -34,12 +34,23 @@ async fn invoke_sending(
     first: InvokeClientFrame,
     branches: BranchFrames,
 ) -> Invoke {
+    invoke_listing(node, first, branches, ProgressFrames::Declined).await
+}
+
+/// A call whose caller lists, or not, the capabilities that make it a frame per branch and its progress.
+async fn invoke_listing(
+    node: &FakeNode,
+    first: InvokeClientFrame,
+    branches: BranchFrames,
+    progress: ProgressFrames,
+) -> Invoke {
     let (client, frames) = frame_channel::<InvokeClientFrame>();
     client.send(first).await.expect("the conversation reads");
     let server = serve(
         &node.service(),
         authenticated_client().await,
         branches,
+        progress,
         Box::pin(frames),
     )
     .await;
@@ -54,6 +65,7 @@ async fn invoke_without_frames(node: &FakeNode) -> Status {
         &node.service(),
         authenticated_client().await,
         BranchFrames::Declined,
+        ProgressFrames::Declined,
         Box::pin(frames),
     )
     .await
@@ -169,6 +181,7 @@ async fn an_invoke_whose_client_stream_fails_carries_the_failure() {
         &node.service(),
         authenticated_client().await,
         BranchFrames::Declined,
+        ProgressFrames::Declined,
         Box::pin(frames),
     )
     .await
@@ -360,6 +373,7 @@ async fn a_caller_that_lists_broadcast_is_sent_a_branch_between_its_accepted_and
     let node = FakeNode::new();
     node.will_admit(Ok(admitted_call(call_id)))
         .will_poll_with_branches(Ok(Polled {
+            progress: None,
             branches: vec![branch_of("eu", b"e")],
             waiting: Waiting::Answered(Finished {
                 outcome: ok_outcome(),
@@ -686,4 +700,58 @@ async fn accepted_says_attached_for_a_duplicate_and_not_for_a_new_call() {
 
     assert!(accepted_of(duplicate.next_frame().await).attached);
     assert!(!accepted_of(original.next_frame().await).attached);
+}
+
+fn reported(percent: u32, message: &str) -> ostrel_core::attachments::Reported {
+    ostrel_core::attachments::Reported {
+        report: ostrel_proto::ostrel::gateway::v1::Progress {
+            percent: Some(percent),
+            message: message.to_owned(),
+            at: None,
+        },
+        read_at: ostrel_proto::identifiers::Ts::try_from(10_000_000_i64).expect("an instant"),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_caller_that_lists_progress_is_sent_the_report_of_its_call_between_its_accepted_and_its_final()
+ {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_admit(Ok(admitted_call(call_id)))
+        .will_poll_with_branches(Ok(Polled {
+            branches: Vec::new(),
+            waiting: Waiting::Poll {
+                after: std::time::Duration::from_secs(1),
+            },
+            progress: Some(reported(40, "exporting")),
+        }))
+        .will_poll_with_branches(Ok(Polled {
+            branches: Vec::new(),
+            waiting: Waiting::Answered(Finished {
+                outcome: ok_outcome(),
+                response: Vec::new().into(),
+                branches: Vec::new(),
+            }),
+            progress: None,
+        }));
+
+    let mut invoke = invoke_listing(
+        &node,
+        header(create()),
+        BranchFrames::Declined,
+        ProgressFrames::Wanted,
+    )
+    .await;
+
+    assert_eq!(
+        invoke.next_frame().await,
+        accepted(&admitted_call(call_id), node.keepalive_interval())
+    );
+    assert_eq!(
+        invoke.next_frame().await,
+        crate::gateway::frames::progress_frame(reported(40, "exporting").report)
+    );
+    let last = invoke.next_frame().await;
+    assert!(matches!(last.frame, Some(Frame::Final(_))), "{last:?}");
 }

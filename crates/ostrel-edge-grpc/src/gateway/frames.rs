@@ -7,7 +7,7 @@ use ostrel_core::attachments::{Attachment, Finished};
 use ostrel_core::node_clock::system_time;
 use ostrel_proto::identifiers::Ts;
 use ostrel_proto::ostrel::gateway::v1::{
-    Accepted, BranchResult, Final, InvokeServerFrame, Keepalive, Moved, Outcome,
+    Accepted, BranchResult, Final, InvokeServerFrame, Keepalive, Moved, Outcome, Progress,
     invoke_server_frame::Frame,
 };
 use prost_types::Timestamp;
@@ -71,6 +71,12 @@ pub fn finished_frame(finished: Finished) -> InvokeServerFrame {
 /// A frame for a branch of a Broadcast that ended while the call goes on.
 pub fn branch_frame(result: BranchResult) -> InvokeServerFrame {
     frame(Frame::Branch(result))
+}
+
+/// A frame for the latest progress report of the call.
+pub fn progress_frame(report: Progress) -> InvokeServerFrame {
+    let _ = report;
+    keepalive()
 }
 
 pub fn moved() -> InvokeServerFrame {
