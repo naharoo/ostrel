@@ -371,6 +371,51 @@ async fn a_decision_that_lands_between_the_read_of_the_branches_and_the_read_of_
 }
 
 #[tokio::test]
+async fn the_frames_owed_at_the_decision_follow_the_dispatch_and_not_the_order_the_branches_ended_in()
+ {
+    let fleet = BroadcastFixture::running_in(
+        &["us", "eu", "ap", "jp"],
+        CallSettings::default(),
+        |_policy| {},
+    )
+    .await;
+    answer(&fleet, "ap", b"a").await;
+    answer(&fleet, "us", b"u").await;
+    fleet.backend.decide(
+        fleet.call_id,
+        ok_outcome(fleet.call_id),
+        &cancelled(fleet.call_id),
+    );
+
+    let polled = wake(&fleet, &the_broadcast(&fleet), &given(&["ap"]))
+        .await
+        .expect("the wake is answered");
+
+    let Waiting::Answered(finished) = polled.waiting else {
+        panic!("the decided call answers at once: {polled:?}");
+    };
+    assert_eq!(
+        finished
+            .branches
+            .iter()
+            .map(|branch| branch.group.as_str())
+            .collect::<Vec<_>>(),
+        ["us", "eu", "ap", "jp"],
+        "the snapshot Final carries is in the order of the dispatch"
+    );
+    assert_eq!(
+        polled
+            .branches
+            .iter()
+            .map(|branch| branch.group.as_str())
+            .collect::<Vec<_>>(),
+        ["us", "eu", "jp"],
+        "the branches not yet given follow in that order, the one that ended before the decision once, and \
+         neither alphabetically nor in the order of the ends"
+    );
+}
+
+#[tokio::test]
 async fn a_call_that_vanishes_between_the_two_reads_is_refused_with_no_branch() {
     let fleet = BroadcastFixture::running(CallSettings::default(), |_policy| {}).await;
     answer(&fleet, "eu", b"e").await;
