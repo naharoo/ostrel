@@ -8,16 +8,22 @@ use ostrel_backend::Clock;
 use ostrel_proto::identifiers::Ts;
 
 use crate::error::RedisBackendError;
+use crate::keys::KeyPrefix;
 
 /// Where scripts take Backend time from. Every script starts with the source's prelude, which defines
 /// `backend_now()` in microseconds.
 pub(crate) enum TimeSource {
     /// Redis `TIME`, never a node's clock, so all nodes compare against one time.
     Redis,
-    /// The conformance suite's clock, passed by the node as each script's last argument.
+    /// The conformance suite's clock, passed by the node as each script's last argument. A script runs at the
+    /// latest time any script of its key prefix was given, so several clocks on one Redis never take time back.
     #[cfg(feature = "test-clock")]
     Injected(Arc<dyn Clock>),
 }
+
+/// The key, under the prefix, of the latest time a script was given by an injected clock.
+#[cfg(feature = "test-clock")]
+pub(crate) const INJECTED_TIME_KEY: &str = "time:injected";
 
 /// The clock a binary installed for its process, which every connection made after reads instead of Redis `TIME`.
 #[cfg(feature = "test-clock")]
@@ -50,11 +56,24 @@ impl TimeSource {
         Self::Redis
     }
 
-    pub(crate) fn prelude(&self) -> &'static str {
+    /// The prelude of a script under `prefix`. The injected one starts with the key that holds the latest time
+    /// any script of the prefix was given.
+    #[cfg_attr(
+        not(feature = "test-clock"),
+        expect(
+            unused_variables,
+            reason = "only the injected prelude, which the feature adds, names a key"
+        )
+    )]
+    pub(crate) fn prelude(&self, prefix: &KeyPrefix) -> String {
         match self {
-            Self::Redis => include_str!("scripts/time_redis.lua"),
+            Self::Redis => include_str!("scripts/time_redis.lua").to_owned(),
             #[cfg(feature = "test-clock")]
-            Self::Injected(_) => include_str!("scripts/time_injected.lua"),
+            Self::Injected(_) => format!(
+                "local INJECTED_TIME_KEY = {}\n{}",
+                crate::scripts::lua_string_literal(&format!("{prefix}{INJECTED_TIME_KEY}")),
+                include_str!("scripts/time_injected.lua")
+            ),
         }
     }
 

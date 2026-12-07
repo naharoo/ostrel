@@ -39,8 +39,11 @@ fn internal_source(error: &BackendError) -> &RedisBackendError {
     source.downcast_ref::<RedisBackendError>().unwrap()
 }
 
+/// Every key the Backend stores, less the one in which an injected clock keeps the latest time its scripts were
+/// given, which is the clock's and not the Backend's.
 async fn stored_keys(redis: &TestRedis) -> Vec<String> {
     let mut keys: Vec<String> = redis.admin().await.keys("*").await.unwrap();
+    keys.retain(|key| !key.ends_with(":time:injected"));
     keys.sort();
     keys
 }

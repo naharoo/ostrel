@@ -206,7 +206,7 @@ impl Script {
     fn new(name: ScriptName, time: &TimeSource, prefix: &KeyPrefix) -> Self {
         let source = format!(
             "{}\n{}\n{}\n{}",
-            time.prelude(),
+            time.prelude(prefix),
             constants_prelude(prefix),
             include_str!("scripts/shared.lua"),
             name.body()
