@@ -925,6 +925,8 @@ fn call(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
             "                self.ostrel.call(self.options.apply(call){}).await,",
             if op.requires_a_generated_key_in_header() {
                 ".generating_a_missing_key()"
+            } else if op.key_field().is_some() {
+                ".keyed_by_its_request()"
             } else {
                 ""
             }

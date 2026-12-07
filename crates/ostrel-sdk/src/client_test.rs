@@ -932,7 +932,8 @@ async fn a_resubmission_the_node_answers_with_a_conflict_or_an_expired_result_re
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_resubmission_waits_the_backoff_and_asks_for_what_is_left_of_the_callers_timeout() {
+async fn a_resubmission_waits_the_backoff_window_and_asks_for_what_is_left_of_the_callers_timeout()
+{
     let fake = FakeGateway::answering(vec![
         Answer::Closing(Vec::new()),
         Answer::Closing(vec![
@@ -961,8 +962,8 @@ async fn a_resubmission_waits_the_backoff_and_asks_for_what_is_left_of_the_calle
                 nanos: 0
             }),
             Some(prost_types::Duration {
-                seconds: 7,
-                nanos: 0
+                seconds: 9,
+                nanos: 900_000_000
             })
         ]
     );
@@ -975,7 +976,7 @@ async fn a_keyed_call_whose_timeout_passes_while_it_waits_to_be_submitted_again_
         Answer::Closing(vec![accepted(call_id(), at(DEADLINE)), responded(b"late")]),
     ]);
     let client = client_waiting(&fake, Duration::from_secs(20));
-    let timeout = CallTimeout::try_from(Duration::from_secs(10)).expect("positive");
+    let timeout = CallTimeout::try_from(Duration::from_millis(100)).expect("positive");
 
     let failure = client
         .start(keyed().timeout(timeout))

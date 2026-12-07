@@ -390,7 +390,7 @@ impl IntoFuture for OrdersCreateCall {
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.CreateOrderRequest".to_owned());
             completed(
-                self.ostrel.call(self.options.apply(call)).await,
+                self.ostrel.call(self.options.apply(call).keyed_by_its_request()).await,
                 orders_create_error,
             )
         })
@@ -527,7 +527,7 @@ impl IntoFuture for OrdersAmendCall {
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.CreateOrderRequest".to_owned());
             completed(
-                self.ostrel.call(self.options.apply(call)).await,
+                self.ostrel.call(self.options.apply(call).keyed_by_its_request()).await,
                 orders_amend_error,
             )
         })
@@ -661,7 +661,7 @@ impl IntoFuture for OrdersRestockCall {
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.CreateOrderRequest".to_owned());
             completed(
-                self.ostrel.call(self.options.apply(call)).await,
+                self.ostrel.call(self.options.apply(call).keyed_by_its_request()).await,
                 orders_restock_error,
             )
         })
@@ -885,7 +885,7 @@ impl IntoFuture for OrdersReserveCall {
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.ReserveRequest".to_owned());
             completed(
-                self.ostrel.call(self.options.apply(call)).await,
+                self.ostrel.call(self.options.apply(call).keyed_by_its_request()).await,
                 orders_reserve_error,
             )
         })
@@ -992,7 +992,7 @@ impl IntoFuture for OrdersTrackCall {
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.TrackRequest".to_owned());
             completed(
-                self.ostrel.call(self.options.apply(call)).await,
+                self.ostrel.call(self.options.apply(call).keyed_by_its_request()).await,
                 orders_track_error,
             )
         })
@@ -1319,7 +1319,7 @@ impl IntoFuture for QuotesCreateCall {
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.Quote".to_owned());
             completed(
-                self.ostrel.call(self.options.apply(call)).await,
+                self.ostrel.call(self.options.apply(call).keyed_by_its_request()).await,
                 quotes_create_error,
             )
         })
@@ -1812,7 +1812,7 @@ impl IntoFuture for LedgerCountCall {
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.Tally".to_owned());
             completed(
-                self.ostrel.call(self.options.apply(call)).await,
+                self.ostrel.call(self.options.apply(call).keyed_by_its_request()).await,
                 ledger_count_error,
             )
         })
@@ -1925,7 +1925,7 @@ impl IntoFuture for LedgerSettleCall {
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.Receipt".to_owned());
             completed(
-                self.ostrel.call(self.options.apply(call)).await,
+                self.ostrel.call(self.options.apply(call).keyed_by_its_request()).await,
                 ledger_settle_error,
             )
         })
@@ -2043,7 +2043,7 @@ impl IntoFuture for LedgerCloseCall {
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.Batch".to_owned());
             completed(
-                self.ostrel.call(self.options.apply(call)).await,
+                self.ostrel.call(self.options.apply(call).keyed_by_its_request()).await,
                 ledger_close_error,
             )
         })

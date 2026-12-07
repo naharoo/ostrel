@@ -2,6 +2,7 @@
 //! tokens, and the calls made over them.
 
 use std::fmt;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -14,14 +15,22 @@ use crate::backoff::ReconnectBackoff;
 use crate::call::{Call, CallTimeout, CancelReason};
 use crate::config::{Config, ConfigError};
 use crate::conversation::{Conversation, Ended, Read};
-use crate::gateway::{Gateway, RpcFailed};
+use crate::gateway::{Gateway, RpcFailed, is_transient, remaining};
 use crate::handle::CallHandle;
-use crate::outcome::{Completion, Failure, Interruption, ProtocolViolation, ServerFrameKind};
+use crate::handle::whole_microseconds;
+use crate::outcome::{
+    Completion, Failure, Interruption, ProtocolViolation, ServerFrameKind, StreamBroken,
+};
 use crate::responder::handlers::Handlers;
 use crate::responder::serve::Serve;
 use crate::snapshot::CallSnapshot;
 use crate::token::{ClientTokens, TokenError};
 use crate::transport::{ConnectError, Connection};
+use tokio::time::{Duration, sleep, timeout};
+
+/// How many times a call with a key is submitted in all, the first time and every one after a break before
+/// acceptance.
+const SUBMISSIONS: u32 = 4;
 
 /// What every rpc of this runtime names itself with in the `ostrel-sdk` metadata.
 pub const SDK_NAME: &str = "ostrel-rust";
@@ -108,21 +117,68 @@ impl Client {
 
     /// Submits the call and answers once Ostrel accepted it, or with how it ended before that.
     ///
-    /// A call whose stream broke before Ostrel accepted it is **never submitted again**: the node may have
-    /// admitted it, so a second submission could run the caller's op twice. The failure says
-    /// `UNAVAILABLE` with an execution of `UNKNOWN`, and the caller decides.
+    /// A call whose stream broke before Ostrel accepted it, or that a draining node moved, is submitted again
+    /// with the same key if it has one, so the node attaches the submission to the call it may have admitted:
+    /// at most `SUBMISSIONS` submissions in all, and only while the caller's timeout leaves room. A call
+    /// without a key is **never submitted again**: a second submission could run the caller's op twice. The
+    /// failure says `UNAVAILABLE` with an execution of `UNKNOWN`, and the caller decides.
     pub async fn start(&self, call: Call) -> Result<Attachment, Failure> {
         if call.names_an_empty_key() {
             return Err(Failure::interrupted(Interruption::InvalidRequest {
                 detail: format!("the idempotency key of `{}` is empty", call.op()),
             }));
         }
+        if call.is_keyed() {
+            self.start_keyed(call).await
+        } else {
+            self.submit(call).await
+        }
+    }
+
+    async fn submit(&self, call: Call) -> Result<Attachment, Failure> {
         let stream = self
             .gateway
             .invoke(call.header())
             .await
             .map_err(|failed| Failure::interrupted(failed.before_accepted()))?;
         self.joined(stream, None).await
+    }
+
+    /// Submits a call the node can recognise, again while it broke before acceptance.
+    async fn start_keyed(&self, call: Call) -> Result<Attachment, Failure> {
+        let deadline = call.timeout_limit().map(|limit| self.gateway.now() + limit);
+        let mut failures = 0_u32;
+        loop {
+            let (next, left) = match deadline {
+                None => (call.clone(), None),
+                Some(deadline) => {
+                    let left = remaining(deadline, &self.gateway.now())
+                        .and_then(whole_microseconds)
+                        .ok_or_else(|| Failure::interrupted(Interruption::DeadlinePassed))?;
+                    let tightened = match CallTimeout::try_from(left) {
+                        Ok(timeout) if failures > 0 => call.clone().timeout(timeout),
+                        _first_or_unrepresentable => call.clone(),
+                    };
+                    (tightened, Some(left))
+                }
+            };
+            let answered = match left {
+                None => self.submit(next).await,
+                Some(left) => timeout(left, self.submit(next))
+                    .await
+                    .map_err(|_elapsed| Failure::interrupted(Interruption::DeadlinePassed))?,
+            };
+            failures = failures.saturating_add(1);
+            match answered {
+                Err(failure) if failures < SUBMISSIONS && broke_before_acceptance(&failure) => {
+                    let wait = NonZeroU32::new(failures).map_or(Duration::ZERO, |failures| {
+                        self.gateway.backoff().after(failures)
+                    });
+                    sleep(wait.min(left.unwrap_or(wait))).await;
+                }
+                answered => return answered,
+            }
+        }
     }
 
     /// Submits the call and waits for how it ends, re-attaching through whatever breaks for as long as the
@@ -228,6 +284,18 @@ impl Client {
                 Err(Failure::interrupted(Interruption::Protocol(violation)))
             }
         }
+    }
+}
+
+/// Whether a failure says the node may have admitted the call without telling the caller, in a way another
+/// submission may not meet again: a stream that closed, went silent or moved, or an rpc a later try may pass.
+fn broke_before_acceptance(failure: &Failure) -> bool {
+    match failure.interruption() {
+        Some(Interruption::BeforeAccepted { cause }) => match cause {
+            StreamBroken::Closed | StreamBroken::Silent { .. } | StreamBroken::Moved { .. } => true,
+            StreamBroken::Rpc { code, .. } => is_transient(*code),
+        },
+        _other => false,
     }
 }
 

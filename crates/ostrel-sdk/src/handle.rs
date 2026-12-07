@@ -171,7 +171,7 @@ fn left_of(gateway: &Gateway, call: &AcceptedCall) -> Result<Duration, Retry> {
 }
 
 /// `left` without its sub-microsecond digits, or nothing if less than a microsecond is left.
-fn whole_microseconds(left: Duration) -> Option<Duration> {
+pub(crate) fn whole_microseconds(left: Duration) -> Option<Duration> {
     u64::try_from(left.as_micros())
         .ok()
         .filter(|micros| *micros > 0)

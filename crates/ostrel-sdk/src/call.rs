@@ -28,6 +28,7 @@ pub struct Call {
     target_group: Option<GroupName>,
     metadata: BTreeMap<MetadataName, String>,
     idempotency_key: Option<String>,
+    keyed_by_request: bool,
     client_request_id: ClientRequestId,
 }
 
@@ -44,6 +45,7 @@ impl Call {
             target_group: None,
             metadata: BTreeMap::new(),
             idempotency_key: None,
+            keyed_by_request: false,
             client_request_id: ClientRequestId::generate(),
         }
     }
@@ -93,6 +95,30 @@ impl Call {
         self.idempotency_key
             .get_or_insert_with(|| Uuid::new_v4().as_hyphenated().to_string());
         self
+    }
+
+    /// Says the op reads the call's key from the request, which the stub checked is there. The sdk cannot read
+    /// the key itself, and only a call that has one may be submitted again.
+    #[must_use]
+    pub fn keyed_by_its_request(mut self) -> Self {
+        self.keyed_by_request = true;
+        self
+    }
+
+    /// Whether the node can tell a second submission of this call from a new one, which is the only kind of
+    /// call the sdk submits again.
+    pub(crate) fn is_keyed(&self) -> bool {
+        self.keyed_by_request
+            || self
+                .idempotency_key
+                .as_deref()
+                .is_some_and(|key| !key.is_empty())
+    }
+
+    /// How long the caller gave the call, if it tightened that.
+    pub(crate) fn timeout_limit(&self) -> Option<Duration> {
+        self.timeout
+            .and_then(|timeout| Duration::try_from(timeout.into_wire()).ok())
     }
 
     /// Whether the caller named a key and named it empty, which no node reads as a key.
