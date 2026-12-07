@@ -103,8 +103,8 @@ fn content_hash_macro_is_usable_in_a_const_context() {
 #[test]
 fn content_hash_literal_refuses_what_the_parser_refuses() {
     let upper = DIGEST.to_uppercase();
-    let non_hex = digest_with("g", &DIGEST[1..]);
-    let short = &DIGEST[..63];
+    let non_hex = format!("g{}", DIGEST.chars().skip(1).collect::<String>());
+    let short: String = DIGEST.chars().take(63).collect();
     let long = digest_with(DIGEST, "0");
     let cases = [
         String::new(),
@@ -112,7 +112,7 @@ fn content_hash_literal_refuses_what_the_parser_refuses() {
         digest_with("", DIGEST),
         digest_with("sha512:", DIGEST),
         digest_with("SHA256:", DIGEST),
-        digest_with("sha256:", short),
+        digest_with("sha256:", &short),
         digest_with("sha256:", &long),
         digest_with("sha256:", &upper),
         digest_with("sha256:", &non_hex),

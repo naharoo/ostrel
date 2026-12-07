@@ -63,22 +63,11 @@ impl<'text> ContentHashLiteral<'text> {
     /// `text` itself, or `None` where `ContentHash::from_str` refuses it.
     #[must_use]
     pub const fn of(text: &'text str) -> Option<Self> {
-        let bytes = text.as_bytes();
-        if bytes.len() != HASH_PREFIX.len() + DIGEST_LENGTH {
+        let Some(digest) = strip_prefix(text.as_bytes(), HASH_PREFIX) else {
             return None;
-        }
-        let mut index = 0;
-        while index < bytes.len() {
-            let byte = bytes[index];
-            let wanted = if index < HASH_PREFIX.len() {
-                byte == HASH_PREFIX[index]
-            } else {
-                byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')
-            };
-            if !wanted {
-                return None;
-            }
-            index += 1;
+        };
+        if digest.len() != DIGEST_LENGTH || !is_lowercase_hex(digest) {
+            return None;
         }
         Some(Self { text })
     }
@@ -135,68 +124,83 @@ macro_rules! content_hash {
 }
 
 const fn first_index_of(bytes: &[u8], wanted: u8) -> Option<usize> {
+    let mut rest = bytes;
     let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == wanted {
+    while let Some((byte, tail)) = rest.split_first() {
+        if *byte == wanted {
             return Some(index);
         }
+        rest = tail;
         index += 1;
     }
     None
 }
 
 const fn last_index_of(bytes: &[u8], wanted: u8) -> Option<usize> {
-    let mut index = bytes.len();
-    while index > 0 {
-        index -= 1;
-        if bytes[index] == wanted {
-            return Some(index);
+    let mut rest = bytes;
+    while let Some((byte, head)) = rest.split_last() {
+        if *byte == wanted {
+            return Some(head.len());
         }
+        rest = head;
     }
     None
 }
 
 const fn is_identifier(bytes: &[u8]) -> bool {
-    if bytes.is_empty() || !(bytes[0].is_ascii_alphabetic() || bytes[0] == b'_') {
+    let Some((first, mut rest)) = bytes.split_first() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || *first == b'_') {
         return false;
     }
-    let mut index = 1;
-    while index < bytes.len() {
-        if !(bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_') {
+    while let Some((byte, tail)) = rest.split_first() {
+        if !(byte.is_ascii_alphanumeric() || *byte == b'_') {
             return false;
         }
-        index += 1;
+        rest = tail;
+    }
+    true
+}
+
+const fn is_lowercase_hex(bytes: &[u8]) -> bool {
+    let mut rest = bytes;
+    while let Some((byte, tail)) = rest.split_first() {
+        if !(byte.is_ascii_digit() || matches!(*byte, b'a'..=b'f')) {
+            return false;
+        }
+        rest = tail;
     }
     true
 }
 
 const fn is_contract_package(bytes: &[u8]) -> bool {
-    let mut segment_start = 0;
-    let mut index = 0;
-    while index <= bytes.len() {
-        if index == bytes.len() || bytes[index] == b'.' {
-            let (_, rest) = bytes.split_at(segment_start);
-            let (segment, _) = rest.split_at(index - segment_start);
-            if !is_identifier(segment) {
-                return false;
-            }
-            if index == bytes.len() {
-                return is_major_version(segment);
-            }
-            segment_start = index + 1;
+    let mut rest = bytes;
+    loop {
+        let Some(dot) = first_index_of(rest, b'.') else {
+            return is_identifier(rest) && is_major_version(rest);
+        };
+        let Some((segment, after)) = rest.split_at_checked(dot) else {
+            return false;
+        };
+        let Some((_, tail)) = after.split_first() else {
+            return false;
+        };
+        if !is_identifier(segment) {
+            return false;
         }
-        index += 1;
+        rest = tail;
     }
-    false
 }
 
 const fn is_major_version(segment: &[u8]) -> bool {
-    if segment.is_empty() || segment[0] != b'v' {
+    let Some((b'v', numbered)) = segment.split_first() else {
         return false;
-    }
-    let (_, numbered) = segment.split_at(1);
+    };
     let digits = leading_digits(numbered);
-    let (major, pre_release) = numbered.split_at(digits);
+    let Some((major, pre_release)) = numbered.split_at_checked(digits) else {
+        return false;
+    };
     if !is_positive_number_without_leading_zero(major) {
         return false;
     }
@@ -213,33 +217,39 @@ const fn is_major_version(segment: &[u8]) -> bool {
 }
 
 const fn strip_prefix<'bytes>(bytes: &'bytes [u8], prefix: &[u8]) -> Option<&'bytes [u8]> {
-    if bytes.len() < prefix.len() {
-        return None;
-    }
-    let (head, tail) = bytes.split_at(prefix.len());
-    let mut index = 0;
-    while index < prefix.len() {
-        if head[index] != prefix[index] {
+    let mut rest = bytes;
+    let mut wanted = prefix;
+    while let Some((expected, wanted_tail)) = wanted.split_first() {
+        let Some((byte, tail)) = rest.split_first() else {
+            return None;
+        };
+        if *byte != *expected {
             return None;
         }
-        index += 1;
+        rest = tail;
+        wanted = wanted_tail;
     }
-    Some(tail)
+    Some(rest)
 }
 
 const fn leading_digits(bytes: &[u8]) -> usize {
+    let mut rest = bytes;
     let mut count = 0;
-    while count < bytes.len() && bytes[count].is_ascii_digit() {
+    while let Some((byte, tail)) = rest.split_first() {
+        if !byte.is_ascii_digit() {
+            break;
+        }
+        rest = tail;
         count += 1;
     }
     count
 }
 
 const fn is_positive_number_without_leading_zero(bytes: &[u8]) -> bool {
-    if bytes.is_empty() || !matches!(bytes[0], b'1'..=b'9') {
+    let Some((first, _)) = bytes.split_first() else {
         return false;
-    }
-    leading_digits(bytes) == bytes.len()
+    };
+    matches!(*first, b'1'..=b'9') && leading_digits(bytes) == bytes.len()
 }
 
 #[cfg(test)]

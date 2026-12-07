@@ -927,7 +927,10 @@ fn the_node_answers_a_drain_with_a_drained_frame_in_field_14_of_the_session_serv
         (14, "singular .ostrel.gateway.v1.Drained".to_owned())
     );
     let drained = gateway_message("Drained").expect("Drained is declared");
-    assert!(drained.field.is_empty());
+    assert_eq!(
+        drained.field,
+        Vec::<prost_types::FieldDescriptorProto>::new()
+    );
 }
 
 #[test]
