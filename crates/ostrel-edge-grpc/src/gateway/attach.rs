@@ -14,7 +14,7 @@ use tonic::Status;
 use tracing::Instrument as _;
 
 use crate::gateway::GatewayService;
-use crate::gateway::accepted_call::{self, BranchFrames, Request};
+use crate::gateway::accepted_call::{self, BranchFrames, Given, Open, Request};
 use crate::gateway::authentication::AuthenticatedCaller;
 use crate::gateway::frame_stream::{
     ClientFrames, FrameSink, FrameStream, frame_channel, next_frame,
@@ -118,6 +118,11 @@ async fn wait(
     .await
     {
         Ok(Attached::Finished(finished)) => {
+            let mut given = Given::of(branches);
+            let owed = given.owed_by(&finished);
+            if let Open::No = accepted_call::send_branches(&mut given, owed, sink).await {
+                return;
+            }
             sink.end_with(finished_frame(finished)).await;
         }
         Ok(Attached::Waiting(attachment)) => {

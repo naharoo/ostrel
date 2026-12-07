@@ -3,10 +3,10 @@
 use std::collections::BTreeSet;
 
 use ostrel_core::admission::caller::Caller;
-use ostrel_core::attachments::{Attachment, CallWatch, Waiting};
+use ostrel_core::attachments::{Attachment, CallWatch, Finished, Polled, Waiting};
 use ostrel_core::cancellation::CancelReason;
 use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::InvokeServerFrame;
+use ostrel_proto::ostrel::gateway::v1::{BranchResult, InvokeServerFrame};
 use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep};
 use tonic::Status;
 
@@ -116,71 +116,85 @@ enum Read {
 /// The groups of the branches this stream was sent, kept for as long as the stream lives and so lost with it:
 /// an attachment that moves to another node, or attaches again, is sent the ended branches from the start.
 /// `None` for a caller that is not sent branches.
-struct Given(Option<BTreeSet<String>>);
+pub(crate) struct Given(Option<BTreeSet<String>>);
 
 impl Given {
-    fn of(branches: BranchFrames) -> Self {
+    pub(crate) fn of(branches: BranchFrames) -> Self {
         Self(match branches {
             BranchFrames::Wanted => Some(BTreeSet::new()),
             BranchFrames::Declined => None,
         })
     }
-}
 
-/// Sends the branches that ended since the last read, before the call is read again, so that a branch is
-/// never sent after the `Final` frame. Whether the stream is still open to the party.
-async fn send_ended_branches(
-    service: &GatewayService,
-    attachment: &Attachment,
-    given: &mut Given,
-    sink: &FrameSink<InvokeServerFrame>,
-) -> Open {
-    let Some(sent) = given.0.as_mut() else {
-        return Open::Yes;
-    };
-    match (service.calls.ended_branches)(attachment.clone(), sent.clone()).await {
-        Ok(ended) => {
-            for result in ended {
-                if sent.insert(result.group.clone())
-                    && sink.send(branch_frame(result)).await.is_err()
-                {
-                    return Open::No;
-                }
-            }
-            Open::Yes
-        }
-        Err(refused) => {
-            sink.end_with(final_outcome(refused.outcome(), &[])).await;
-            Open::No
-        }
+    /// The branches of a finished call this stream owes its party before the `Final` frame: every one for a
+    /// party that is sent branches, as it was given none, and none for one that is not.
+    pub(crate) fn owed_by(&self, finished: &Finished) -> Vec<BranchResult> {
+        self.0
+            .as_ref()
+            .map(|sent| finished.unsent_branches(sent))
+            .unwrap_or_default()
     }
 }
 
-enum Open {
-    Yes,
-    No,
-}
-
+/// Reads the call once for the party, and sends it the branches the read says it is owed before anything the
+/// read answers with, so that no branch is sent after the `Final` frame and every branch the `Final` frame
+/// carries was sent before it.
 async fn read(
     service: &GatewayService,
     attachment: &Attachment,
     given: &mut Given,
     sink: &FrameSink<InvokeServerFrame>,
 ) -> Read {
-    if let Open::No = send_ended_branches(service, attachment, given, sink).await {
+    let polled = match given.0.as_ref() {
+        Some(sent) => (service.calls.poll_branches)(attachment.clone(), sent.clone()).await,
+        None => (service.calls.poll)(attachment.clone())
+            .await
+            .map(|waiting| Polled {
+                branches: Vec::new(),
+                waiting,
+            }),
+    };
+    let Polled { branches, waiting } = match polled {
+        Ok(polled) => polled,
+        Err(refused) => {
+            sink.end_with(final_outcome(refused.outcome(), &[])).await;
+            return Read::Answered;
+        }
+    };
+    if let Open::No = send_branches(given, branches, sink).await {
         return Read::Answered;
     }
-    match (service.calls.poll)(attachment.clone()).await {
-        Ok(Waiting::Answered(finished)) => {
+    match waiting {
+        Waiting::Answered(finished) => {
             sink.end_with(finished_frame(finished)).await;
             Read::Answered
         }
-        Ok(Waiting::Poll { after }) => Read::Again { after },
-        Err(refused) => {
-            sink.end_with(final_outcome(refused.outcome(), &[])).await;
-            Read::Answered
+        Waiting::Poll { after } => Read::Again { after },
+    }
+}
+
+/// Sends the branches in the order given, each marked as given once its frame was sent. Whether the stream is
+/// still open to the party.
+pub(crate) async fn send_branches(
+    given: &mut Given,
+    branches: Vec<BranchResult>,
+    sink: &FrameSink<InvokeServerFrame>,
+) -> Open {
+    for result in branches {
+        let group = result.group.clone();
+        if sink.send(branch_frame(result)).await.is_err() {
+            return Open::No;
+        }
+        if let Some(sent) = given.0.as_mut() {
+            sent.insert(group);
         }
     }
+    Open::Yes
+}
+
+pub(crate) enum Open {
+    Yes,
+    No,
 }
 
 /// What the client of an accepted call did with its stream.
