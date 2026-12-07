@@ -2,7 +2,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ostrel_proto::ostrel::gateway::v1::{
-    CallStatus, Credits, Executed, OutcomeCode, cancel_request, invoke_server_frame::Frame,
+    CallStatus, Credits, Executed, KeySelector, OutcomeCode, cancel_request,
+    invoke_server_frame::Frame,
 };
 use tonic::Code;
 
@@ -558,7 +559,7 @@ async fn a_call_a_draining_node_moves_before_accepting_it_is_never_sent_again() 
 async fn a_client_names_itself_and_the_features_it_uses_on_every_rpc() {
     assert_eq!(SDK_NAME, "ostrel-rust");
     assert_eq!(SDK_VERSION, env!("CARGO_PKG_VERSION"));
-    assert_eq!(CAPABILITIES, "attach,moved,progress");
+    assert_eq!(CAPABILITIES, "attach,cancel_by_key,moved,progress");
 }
 
 #[tokio::test(start_paused = true)]
@@ -1000,4 +1001,97 @@ async fn a_keyed_call_whose_resubmission_is_never_answered_ends_with_its_timeout
 
     assert_eq!(failure.interruption(), Some(&Interruption::DeadlinePassed));
     assert_eq!(fake.headers().len(), 2);
+}
+
+fn reason() -> CancelReason {
+    CancelReason::try_from("the user aborted".to_owned()).expect("a reason")
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_a_call_by_its_op_and_key_names_both_and_answers_the_call_id_the_gateway_found()
+-> Result<(), RpcFailed> {
+    let fake = FakeGateway::answering(Vec::new()).reporting(vec![Ok(CallStatus {
+        call_id: CALL.to_owned(),
+        op: OP.to_owned(),
+        state: CallState::Completed.into(),
+        cancel_requested: true,
+        ..CallStatus::default()
+    })]);
+    let client = client(&fake, issuing());
+
+    let snapshot = client
+        .cancel_by_key(
+            OP.parse().expect("an op id"),
+            "order-17".to_owned(),
+            reason(),
+        )
+        .await?;
+
+    assert_eq!(snapshot.call_id(), call_id());
+    assert!(snapshot.cancel_requested());
+    assert_eq!(
+        fake.cancels(),
+        vec![CancelRequest {
+            selector: Some(cancel_request::Selector::Key(KeySelector {
+                op: OP.to_owned(),
+                idempotency_key: "order-17".to_owned(),
+            })),
+            reason: "the user aborted".to_owned(),
+            on_behalf_of: String::new(),
+        }]
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancel_by_key_that_finds_no_call_the_caller_may_cancel_answers_not_found_and_asks_once()
+{
+    let fake =
+        FakeGateway::answering(Vec::new()).reporting(vec![Err((Code::NotFound, "unknown call"))]);
+    let client = client(&fake, issuing());
+
+    let failed = client
+        .cancel_by_key(
+            OP.parse().expect("an op id"),
+            "order-17".to_owned(),
+            reason(),
+        )
+        .await
+        .expect_err("no call holds the key for this caller");
+
+    assert_eq!(
+        failed,
+        RpcFailed::Refused {
+            code: Code::NotFound,
+            message: "unknown call".to_owned()
+        }
+    );
+    assert_eq!(fake.cancels().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancel_by_key_a_node_does_not_serve_answers_unimplemented_and_is_not_asked_another_way()
+{
+    let fake = FakeGateway::answering(Vec::new())
+        .reporting(vec![Err((Code::Unimplemented, "cancel by key"))]);
+    let client = client(&fake, issuing());
+
+    let failed = client
+        .cancel_by_key(
+            OP.parse().expect("an op id"),
+            "order-17".to_owned(),
+            reason(),
+        )
+        .await
+        .expect_err("the node lists no such capability");
+
+    assert_eq!(
+        failed,
+        RpcFailed::Refused {
+            code: Code::Unimplemented,
+            message: "cancel by key".to_owned()
+        }
+    );
+    assert_eq!(fake.cancels().len(), 1, "no fallback to a call id");
+    assert_eq!(fake.reads.lock().expect("reads").len(), 0);
 }
