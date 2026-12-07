@@ -376,7 +376,9 @@ pub(crate) async fn final_of<Out>(
         match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
             Some(invoke_server_frame::Frame::Final(done)) => return Ok(done),
             Some(
-                invoke_server_frame::Frame::Keepalive(_) | invoke_server_frame::Frame::Accepted(_),
+                invoke_server_frame::Frame::Keepalive(_)
+                | invoke_server_frame::Frame::Accepted(_)
+                | invoke_server_frame::Frame::Branch(_),
             ) => {}
             other => return Err(format!("the stream answered {other:?} before Final").into()),
         }

@@ -20,6 +20,7 @@ use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
     BranchResult, CallHeader, CallState as WireState, Executed as WireExecuted, Final,
     InvokeClientFrame, InvokeServerFrame, OutcomeCode as WireCode, invoke_client_frame,
+    invoke_server_frame,
 };
 use ostrel_testkit::broadcast_contract::{Notices, pb};
 use prost::Message as _;
@@ -1219,5 +1220,295 @@ async fn a_broadcast_throttled_at_admission_is_waited_out_and_runs_every_branch_
             [1, 1]
         );
     }
+    Ok(())
+}
+
+/// The next frame of the stream that is not a keepalive.
+async fn next_content<Out>(
+    stream: &mut RawStream<Out, InvokeServerFrame>,
+) -> Result<invoke_server_frame::Frame, Box<dyn Error>> {
+    loop {
+        match stream
+            .next(GRACE)
+            .await?
+            .and_then(|frame| frame.frame)
+            .ok_or("the stream ended")?
+        {
+            invoke_server_frame::Frame::Keepalive(_) => {}
+            frame => return Ok(frame),
+        }
+    }
+}
+
+/// The next frame, which must be a `branch`.
+async fn next_branch<Out>(
+    stream: &mut RawStream<Out, InvokeServerFrame>,
+) -> Result<BranchResult, Box<dyn Error>> {
+    match next_content(stream).await? {
+        invoke_server_frame::Frame::Branch(branch) => Ok(branch),
+        other => Err(format!("the stream answered {other:?} where a branch was due").into()),
+    }
+}
+
+/// Every frame up to the `Final` one, keepalives left out, and what follows the `Final`: nothing.
+async fn frames_to_the_end<Out>(
+    stream: &mut RawStream<Out, InvokeServerFrame>,
+) -> Result<Vec<invoke_server_frame::Frame>, Box<dyn Error>> {
+    let frames = stream
+        .collect_until(GRACE, |frame| {
+            matches!(frame.frame, Some(invoke_server_frame::Frame::Final(_)))
+        })
+        .await?;
+    assert!(
+        stream.next(GRACE).await?.is_none(),
+        "nothing follows the Final frame"
+    );
+    Ok(frames
+        .into_iter()
+        .filter_map(|frame| frame.frame)
+        .filter(|frame| !matches!(frame, invoke_server_frame::Frame::Keepalive(_)))
+        .collect())
+}
+
+fn the_final(frame: Option<&invoke_server_frame::Frame>) -> Result<&Final, Box<dyn Error>> {
+    match frame {
+        Some(invoke_server_frame::Frame::Final(done)) => Ok(done),
+        other => Err(format!("a Final frame was due, got {other:?}").into()),
+    }
+}
+
+/// `east` answers at once; `north` and `south` are held until the scenario releases them.
+fn two_held(tag: &str) -> String {
+    Behaviour::by_group(
+        tag,
+        &[
+            ("north", &Behaviour::Gate("north-held".to_owned())),
+            ("south", &Behaviour::Gate("south-held".to_owned())),
+        ],
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_of_a_broadcast_is_sent_a_branch_frame_as_each_branch_ends_before_the_one_that_ends_it()
+-> Test {
+    let (cluster, mut responders) =
+        cluster_of_groups(&["east", "north", "south"], Notices::ANNOUNCE).await?;
+    let notice = two_held("branch-frames");
+
+    let mut call = raw_notice(&cluster, Notices::ANNOUNCE, &notice, CALL_TIMEOUT).await?;
+    let east = next_branch(&mut call.stream).await?;
+    responders[1].release("north-held").await?;
+    let north = next_branch(&mut call.stream).await?;
+    responders[2].release("south-held").await?;
+    let rest = frames_to_the_end(&mut call.stream).await?;
+
+    assert_eq!(
+        branches_of(&[east.clone()])?,
+        vec![seen("east", WireCode::Ok, WireExecuted::Yes, "", 1)],
+        "the first branch to end, while the other two are held"
+    );
+    assert_eq!(receipt_of(&east)?, receipt_number(&notice));
+    assert_eq!(
+        branches_of(&[north.clone()])?,
+        vec![seen("north", WireCode::Ok, WireExecuted::Yes, "", 1)],
+        "the second, while the last is held"
+    );
+    assert_eq!(receipt_of(&north)?, receipt_number(&notice));
+    assert_eq!(
+        rest.len(),
+        1,
+        "the branch whose end completes the call is in the Final frame alone: {rest:?}"
+    );
+    let done = the_final(rest.first())?;
+    assert_eq!(
+        sorted(branches_of(&done.branches)?),
+        vec![
+            seen("east", WireCode::Ok, WireExecuted::Yes, "", 1),
+            seen("north", WireCode::Ok, WireExecuted::Yes, "", 1),
+            seen("south", WireCode::Ok, WireExecuted::Yes, "", 1),
+        ],
+        "the Final frame carries every branch"
+    );
+    assert_eq!(done.branches.first(), Some(&east));
+    assert_eq!(done.branches.get(1), Some(&north));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_attached_to_a_broadcast_in_flight_is_sent_the_branch_that_ended_and_then_the_rest()
+-> Test {
+    let (cluster, mut responders) =
+        cluster_of_groups(&["east", "north", "south"], Notices::ANNOUNCE).await?;
+    let notice = two_held("branch-frames-attached");
+    let mut call = raw_notice(&cluster, Notices::ANNOUNCE, &notice, CALL_TIMEOUT).await?;
+    let east = next_branch(&mut call.stream).await?;
+
+    let latecomer = cluster.raw_client(1).await?;
+    let mut attaching = latecomer.attach();
+    attaching
+        .send(crate::support::attach_header_frame(call.call_id))
+        .await?;
+    crate::support::accepted_call_id(&mut attaching).await?;
+    let joined_east = next_branch(&mut attaching).await?;
+    responders[1].release("north-held").await?;
+    let joined_north = next_branch(&mut attaching).await?;
+    responders[2].release("south-held").await?;
+    let rest = frames_to_the_end(&mut attaching).await?;
+
+    assert_eq!(
+        joined_east, east,
+        "the branch that ended before the attach comes first"
+    );
+    assert_eq!(joined_north.group, "north");
+    assert_eq!(rest.len(), 1, "only the Final frame follows: {rest:?}");
+    assert_eq!(
+        the_final(rest.first())?.branches.len(),
+        3,
+        "the Final frame still carries every branch"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_that_does_not_list_broadcast_is_sent_the_final_frame_alone_with_every_branch()
+-> Test {
+    let (cluster, mut responders) =
+        cluster_of_groups(&["east", "north"], Notices::ANNOUNCE).await?;
+    let notice = Behaviour::by_group(
+        "branch-frames-declined",
+        &[("north", &Behaviour::Gate("north-held".to_owned()))],
+    );
+    let plain = cluster.raw_client(0).await?;
+    let mut declining = plain.invoke_listing("attach,moved");
+    declining
+        .send(notice_header(Notices::ANNOUNCE, &notice, CALL_TIMEOUT)?)
+        .await?;
+    let accepted = accepted_frame(&mut declining).await?;
+
+    let observer = cluster.raw_client(1).await?;
+    let mut observing = observer.attach();
+    observing
+        .send(crate::support::attach_header_frame(
+            accepted.call_id.parse()?,
+        ))
+        .await?;
+    crate::support::accepted_call_id(&mut observing).await?;
+    let observed = next_branch(&mut observing).await?;
+    responders[1].release("north-held").await?;
+    let frames = frames_to_the_end(&mut declining).await?;
+
+    assert_eq!(
+        observed.group, "east",
+        "the branch had ended, and a caller that lists broadcast was sent it"
+    );
+    assert_eq!(frames.len(), 1, "the Final frame alone: {frames:?}");
+    let done = the_final(frames.first())?;
+    assert_eq!(
+        sorted(branches_of(&done.branches)?),
+        vec![
+            seen("east", WireCode::Ok, WireExecuted::Yes, "", 1),
+            seen("north", WireCode::Ok, WireExecuted::Yes, "", 1),
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_branch_that_failed_is_sent_with_its_failure_and_no_response() -> Test {
+    let (cluster, mut responders) =
+        cluster_of_groups(&["east", "south", "west"], Notices::ANNOUNCE).await?;
+    let notice = Behaviour::by_group(
+        "branch-frames-failed",
+        &[
+            ("south", &Behaviour::Panic("south-broke".to_owned())),
+            ("west", &Behaviour::Gate("west-held".to_owned())),
+        ],
+    );
+
+    let mut call = raw_notice(&cluster, Notices::ANNOUNCE, &notice, CALL_TIMEOUT).await?;
+    let first = next_branch(&mut call.stream).await?;
+    let second = next_branch(&mut call.stream).await?;
+    responders[2].release("west-held").await?;
+    let rest = frames_to_the_end(&mut call.stream).await?;
+
+    assert_eq!(
+        sorted(branches_of(&[first.clone(), second.clone()])?),
+        vec![
+            seen("east", WireCode::Ok, WireExecuted::Yes, "", 1),
+            seen(
+                "south",
+                WireCode::ResponderFailed,
+                WireExecuted::Unknown,
+                "",
+                1
+            ),
+        ],
+        "one frame for each branch that ended while west was held"
+    );
+    let south = [&first, &second]
+        .into_iter()
+        .find(|branch| branch.group == "south")
+        .ok_or("no frame for south")?;
+    assert_eq!(
+        south.payload,
+        Vec::<u8>::new(),
+        "a failed branch carries no response"
+    );
+    assert_eq!(rest.len(), 1, "only the Final frame follows: {rest:?}");
+    assert_eq!(the_final(rest.first())?.branches.len(), 3);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_branch_that_retries_is_sent_once_at_its_end_and_not_for_the_attempt_that_failed() -> Test
+{
+    let (cluster, mut responders) = cluster_of_groups_with(
+        watching_reapers(retrying(4, retry_policy())),
+        &["east", "south", "west"],
+        Notices::REPLICATE,
+    )
+    .await?;
+    let notice = Behaviour::by_group(
+        "branch-frames-retry",
+        &[
+            (
+                "south",
+                &Behaviour::PanicOnFirstAttempt("south-broke".to_owned()),
+            ),
+            ("west", &Behaviour::Gate("west-held".to_owned())),
+        ],
+    );
+
+    let mut call = raw_notice(
+        &cluster,
+        Notices::REPLICATE,
+        &notice,
+        LONGEST_CALL_ON_THE_CLOCK,
+    )
+    .await?;
+    until_started(&responders, &notice).await?;
+    let east = next_branch(&mut call.stream).await?;
+    cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
+    cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
+    let started_before = responders[1].count(&format!("started {notice}"));
+    cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
+    let south = bounded("the branch frame", GRACE, next_branch(&mut call.stream)).await??;
+    responders[2].release("west-held").await?;
+    let rest = frames_to_the_end(&mut call.stream).await?;
+
+    assert_eq!(
+        started_before, 1,
+        "the first attempt of south failed and the retry waits"
+    );
+    assert_eq!(
+        branches_of(&[east, south])?,
+        vec![
+            seen("east", WireCode::Ok, WireExecuted::Yes, "", 1),
+            seen("south", WireCode::Ok, WireExecuted::Yes, "", 2),
+        ],
+        "east when it ended, and south once, at the end of the attempt that answered"
+    );
+    assert_eq!(rest.len(), 1, "only the Final frame follows: {rest:?}");
+    assert_eq!(the_final(rest.first())?.branches.len(), 3);
     Ok(())
 }

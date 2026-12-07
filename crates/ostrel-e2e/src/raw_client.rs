@@ -101,6 +101,17 @@ impl RawClient {
         })
     }
 
+    /// The caller stream of a new call whose rpc lists only `capabilities`, for a caller that cannot read
+    /// everything a node can send.
+    pub fn invoke_listing(
+        &self,
+        capabilities: &str,
+    ) -> RawStream<InvokeClientFrame, InvokeServerFrame> {
+        self.open(capabilities, |mut client, request| async move {
+            client.invoke(request).await
+        })
+    }
+
     /// The stream that joins a running call.
     pub fn attach(&self) -> RawStream<AttachClientFrame, InvokeServerFrame> {
         self.open(CAPABILITIES, |mut client, request| async move {
