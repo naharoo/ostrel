@@ -19,6 +19,12 @@ use crate::outcome::{Completion, ProtocolViolation, ServerFrameKind, StreamBroke
 /// How often a gateway carries a `Keepalive` on an open call stream
 /// (`housekeeping.invoke_keepalive_interval`).
 pub const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
+/// The shortest keepalive interval a caller believes: a node that names less is read as naming this, so no
+/// caller spins on a silence of no time.
+const SHORTEST_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(1);
+/// The longest keepalive interval a caller believes: a node that names more is read as naming this, so no
+/// caller waits days on a stream whose node is gone.
+const LONGEST_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(3_600);
 /// How many keepalives in a row may be missed before the stream counts as broken.
 pub const MISSED_KEEPALIVES: u32 = 3;
 /// How long a detaching caller waits for the gateway to close the stream after the detach.
@@ -32,6 +38,7 @@ pub type ServerFrames = Pin<Box<dyn Stream<Item = Result<InvokeServerFrame, Stat
 pub(crate) struct Conversation {
     frames: ServerFrames,
     detach: Sender<()>,
+    keepalive_interval: Duration,
 }
 
 /// What one frame of a call stream told a request-response caller.
@@ -61,14 +68,18 @@ impl fmt::Debug for Conversation {
 
 impl Conversation {
     pub(crate) fn new(frames: ServerFrames, detach: Sender<()>) -> Self {
-        Self { frames, detach }
+        Self {
+            frames,
+            detach,
+            keepalive_interval: KEEPALIVE_INTERVAL,
+        }
     }
 
     /// The next frame a request-response caller acts on. A keepalive is read and dropped: it says only that
     /// the gateway is alive, which every other frame says too.
     pub(crate) async fn read(&mut self) -> Result<Read, Ended> {
-        let silence = KEEPALIVE_INTERVAL * MISSED_KEEPALIVES;
         loop {
+            let silence = self.keepalive_interval * MISSED_KEEPALIVES;
             let next = poll_fn(|context| self.frames.as_mut().poll_next(context));
             let frame = match timeout(silence, next).await {
                 Err(_elapsed) => {
@@ -89,9 +100,9 @@ impl Conversation {
                 None => return Err(Ended::Violated(ProtocolViolation::EmptyFrame)),
                 Some(Frame::Keepalive(_alive)) => {}
                 Some(Frame::Accepted(accepted)) => {
-                    return AcceptedCall::of(&accepted)
-                        .map(Read::Accepted)
-                        .map_err(Ended::Violated);
+                    let call = AcceptedCall::of(&accepted).map_err(Ended::Violated)?;
+                    self.keepalive_interval = call.keepalive_interval();
+                    return Ok(Read::Accepted(call));
                 }
                 Some(Frame::Progress(_progress)) => return Ok(Read::Progress),
                 Some(Frame::Final(ending)) => {
@@ -141,6 +152,7 @@ pub struct AcceptedCall {
     deadline: SystemTime,
     attached: bool,
     deprecated: bool,
+    keepalive_interval: Duration,
 }
 
 impl AcceptedCall {
@@ -157,6 +169,12 @@ impl AcceptedCall {
     /// Whether the call joined one an earlier caller had already made.
     pub fn attached(&self) -> bool {
         self.attached
+    }
+
+    /// How often the node serving the call sends a keepalive on its stream, as the node said, kept between
+    /// the shortest and the longest interval a caller believes; the default of an older node that said none.
+    pub(crate) fn keepalive_interval(&self) -> Duration {
+        self.keepalive_interval
     }
 
     /// Whether the contract marks the op deprecated.
@@ -182,6 +200,13 @@ impl AcceptedCall {
             deadline,
             attached: frame.attached,
             deprecated: frame.deprecated,
+            keepalive_interval: frame
+                .keepalive_interval
+                .and_then(|named| Duration::try_from(named).ok())
+                .filter(|named| !named.is_zero())
+                .map_or(KEEPALIVE_INTERVAL, |named| {
+                    named.clamp(SHORTEST_KEEPALIVE_INTERVAL, LONGEST_KEEPALIVE_INTERVAL)
+                }),
         })
     }
 }
