@@ -2,6 +2,7 @@
 
 mod accepted_call;
 mod attach;
+mod cancel_by_key;
 mod invoke;
 
 pub mod authentication;

@@ -1,0 +1,287 @@
+use std::time::Duration;
+
+use ostrel_core::admission::idempotency_key::{IdempotencyKey, KeyError};
+use ostrel_core::attachments::{CallLookup, CallState, InProgress};
+use ostrel_core::cancellation::{CancelReason, CancelResult, KeyCancelRefused};
+use ostrel_proto::identifiers::{CallId, OpId};
+use ostrel_proto::ostrel::gateway::v1::{
+    CallState as WireState, CancelRequest, KeySelector, OutcomeCode, cancel_request,
+};
+use tonic::{Code, Request, Status};
+
+use super::super::*;
+use crate::gateway::test_support::{
+    CLIENT, FakeNode, bearer_metadata, cancel_finished, cancel_stopping, deadline, ok_outcome,
+};
+
+const OP: &str = "acme.orders.v1.Orders/Create";
+const KEY: &str = "order-17";
+
+fn op() -> OpId {
+    OP.parse().expect("an op id")
+}
+
+fn running() -> CallLookup {
+    CallLookup::InProgress {
+        op: op(),
+        progress: InProgress {
+            state: CallState::Running,
+            deadline: deadline(),
+            timeout: Duration::from_secs(30),
+            cancel_requested: true,
+            progress: None,
+            pending_outcome: None,
+            pending_branches: Vec::new(),
+        },
+    }
+}
+
+fn reason() -> CancelReason {
+    CancelReason::try_from("no longer needed").expect("a reason")
+}
+
+fn by_key(op: &str, key: &str) -> CancelRequest {
+    CancelRequest {
+        selector: Some(cancel_request::Selector::Key(KeySelector {
+            op: op.to_owned(),
+            idempotency_key: key.to_owned(),
+        })),
+        reason: "no longer needed".to_owned(),
+        on_behalf_of: String::new(),
+    }
+}
+
+async fn asking(message: CancelRequest, capabilities: &str) -> Request<CancelRequest> {
+    let mut request = Request::new(message);
+    *request.metadata_mut() = bearer_metadata().await;
+    request.metadata_mut().insert(
+        "ostrel-capabilities",
+        capabilities.parse().expect("a metadata value"),
+    );
+    request
+}
+
+async fn cancel_by_key(node: &FakeNode, message: CancelRequest) -> Result<CallStatus, Status> {
+    node.service()
+        .cancel(asking(message, "attach,cancel_by_key,moved").await)
+        .await
+        .map(|answer| answer.into_inner().status.expect("a status"))
+}
+
+#[tokio::test]
+async fn a_cancel_by_key_stops_the_call_the_key_names_and_answers_with_its_call_id() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_cancel_by_key(Ok(cancel_stopping(call_id)))
+        .will_look_up(Ok(running()));
+
+    let status = cancel_by_key(&node, by_key(OP, KEY))
+        .await
+        .expect("the call was cancelled");
+
+    assert_eq!(status.call_id, call_id.to_string());
+    assert_eq!(status.op, OP);
+    assert_eq!(status.state, i32::from(WireState::Running));
+    assert!(status.cancel_requested);
+    assert_eq!(
+        node.asked().cancelled_by_key,
+        vec![(CLIENT.to_owned(), op(), KEY.to_owned(), reason())]
+    );
+    assert!(
+        node.asked().cancelled.is_empty(),
+        "a key selector never cancels by call id"
+    );
+    assert_eq!(
+        node.asked().looked_up,
+        vec![(CLIENT.to_owned(), call_id)],
+        "the status is read by the call id the key named, for the party that asked"
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_by_key_of_a_call_that_finished_answers_its_outcome() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_cancel_by_key(Ok(cancel_finished(call_id, ok_outcome())))
+        .will_look_up(Ok(CallLookup::Finished {
+            op: op(),
+            cancel_requested: false,
+            finished: ostrel_core::attachments::Finished {
+                outcome: ok_outcome(),
+                response: "the response".into(),
+                branches: Vec::new(),
+            },
+        }));
+
+    let status = cancel_by_key(&node, by_key(OP, KEY))
+        .await
+        .expect("a finished call has a status");
+
+    assert_eq!(status.call_id, call_id.to_string());
+    assert_eq!(status.state, i32::from(WireState::Completed));
+    assert_eq!(
+        status.outcome.expect("an outcome").code,
+        i32::from(OutcomeCode::Ok)
+    );
+}
+
+#[tokio::test]
+async fn no_call_under_the_key_is_not_found_and_says_nothing_of_other_scopes() {
+    let node = FakeNode::new();
+    node.will_cancel_by_key(Ok(CancelResult::NotFound));
+
+    let refusal = cancel_by_key(&node, by_key(OP, KEY))
+        .await
+        .expect_err("no call holds the key");
+
+    assert_eq!(refusal.code(), Code::NotFound);
+    assert_eq!(refusal.message(), "unknown call");
+    assert!(
+        node.asked().looked_up.is_empty(),
+        "no call id is known to read"
+    );
+}
+
+#[tokio::test]
+async fn every_refusal_of_the_core_has_the_status_the_spec_gives_it() {
+    let key_error = IdempotencyKey::parse("").expect_err("an empty key");
+    assert_eq!(key_error, KeyError::Empty);
+    let cases = [
+        (
+            KeyCancelRefused::InvalidKey(KeyError::Empty),
+            Code::InvalidArgument,
+            "the idempotency key is empty",
+        ),
+        (
+            KeyCancelRefused::AnonymousParty,
+            Code::PermissionDenied,
+            "permission denied",
+        ),
+        (KeyCancelRefused::UnknownOp, Code::NotFound, "unknown op"),
+        (
+            KeyCancelRefused::ScopeUnresolved,
+            Code::InvalidArgument,
+            "the party's dedup scope could not be resolved",
+        ),
+    ];
+    for (refused, code, message) in cases {
+        let node = FakeNode::new();
+        node.will_cancel_by_key(Err(refused));
+
+        let refusal = cancel_by_key(&node, by_key(OP, KEY))
+            .await
+            .expect_err("the core refused");
+
+        assert_eq!((refusal.code(), refusal.message()), (code, message));
+    }
+}
+
+#[tokio::test]
+async fn a_backend_that_failed_answers_internal_without_its_cause() {
+    let node = FakeNode::new();
+    node.will_cancel_by_key(Err(KeyCancelRefused::Backend(
+        ostrel_core::responders::BackendError::Internal {
+            source: "secret cause".into(),
+        },
+    )));
+
+    let refusal = cancel_by_key(&node, by_key(OP, KEY))
+        .await
+        .expect_err("the backend failed");
+
+    assert_eq!(refusal.code(), Code::Internal);
+    assert_eq!(refusal.message(), "internal error");
+}
+
+#[tokio::test]
+async fn an_empty_op_or_an_op_that_is_not_an_op_id_is_refused_before_the_core_is_asked() {
+    for op in ["", "not an op"] {
+        let node = FakeNode::new();
+
+        let refusal = cancel_by_key(&node, by_key(op, KEY))
+            .await
+            .expect_err("no op names no call");
+
+        assert_eq!(refusal.code(), Code::InvalidArgument, "op {op:?}");
+        assert!(
+            refusal
+                .message()
+                .starts_with("the op of a key selector is not an op id: "),
+            "op {op:?}: {}",
+            refusal.message()
+        );
+        assert!(node.asked().cancelled_by_key.is_empty(), "op {op:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_empty_key_is_the_cores_to_refuse() {
+    let node = FakeNode::new();
+    node.will_cancel_by_key(Err(KeyCancelRefused::InvalidKey(KeyError::Empty)));
+
+    let refusal = cancel_by_key(&node, by_key(OP, ""))
+        .await
+        .expect_err("an empty key names no call");
+
+    assert_eq!(refusal.code(), Code::InvalidArgument);
+    assert_eq!(
+        node.asked().cancelled_by_key,
+        vec![(CLIENT.to_owned(), op(), String::new(), reason())]
+    );
+}
+
+#[tokio::test]
+async fn a_reason_that_is_not_one_is_refused_before_the_core_is_asked() {
+    let node = FakeNode::new();
+    let mut message = by_key(OP, KEY);
+    message.reason = "x".repeat(257);
+
+    let refusal = cancel_by_key(&node, message)
+        .await
+        .expect_err("the reason is too long");
+
+    assert_eq!(refusal.code(), Code::InvalidArgument);
+    assert!(node.asked().cancelled_by_key.is_empty());
+}
+
+#[tokio::test]
+async fn a_caller_that_does_not_list_cancel_by_key_is_not_served_it() {
+    for capabilities in ["", "attach,moved,progress"] {
+        let node = FakeNode::new();
+
+        let refusal = node
+            .service()
+            .cancel(asking(by_key(OP, KEY), capabilities).await)
+            .await
+            .expect_err("the capability is not listed");
+
+        assert_eq!(refusal.code(), Code::Unimplemented, "{capabilities:?}");
+        assert_eq!(
+            refusal.message(),
+            "a cancel by idempotency key needs the cancel_by_key capability",
+            "{capabilities:?}"
+        );
+        assert!(node.asked().cancelled_by_key.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_call_id_selector_needs_no_capability() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_cancel(Ok(cancel_stopping(call_id)))
+        .will_look_up(Ok(running()));
+    let message = CancelRequest {
+        selector: Some(cancel_request::Selector::CallId(call_id.to_string())),
+        reason: String::new(),
+        on_behalf_of: String::new(),
+    };
+
+    node.service()
+        .cancel(asking(message, "").await)
+        .await
+        .expect("a cancel by call id is served");
+
+    assert_eq!(node.asked().cancelled.len(), 1);
+    assert!(node.asked().cancelled_by_key.is_empty());
+}
