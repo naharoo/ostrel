@@ -12,7 +12,7 @@ use ostrel_config::{BackendConfig, ClusterConfig, SecretSource};
 use super::StartupAbort;
 use super::auth::{ClientAuthentication, client_auth};
 use super::embedding::{Embedding, Port};
-use super::serving::{BindFailed, bound};
+use super::serving::{BindFailed, Bound, bound};
 use crate::backend::{self, BackendOpenError, OpenedBackend};
 use crate::cli::Cli;
 use crate::config_check::{self, CheckedConfig, Secrets};
@@ -87,17 +87,15 @@ impl Start<'_> {
         }
     }
 
-    /// Takes the address of `port`, says in the log which one it got, and tells an embedding.
+    /// Takes the address of `port` without listening on it, says in the log which one it got, and tells an
+    /// embedding.
     pub(super) async fn bind(
         &mut self,
         port: Port<'_>,
         address: &ostrel_config::HostPort,
-    ) -> Result<tokio::net::TcpListener, BindFailed> {
+    ) -> Result<Bound, BindFailed> {
         let listener = bound(address).await?;
-        let taken = listener.local_addr().map_err(|source| BindFailed {
-            address: address.to_string(),
-            source,
-        })?;
+        let taken = listener.local_addr();
         match port {
             Port::Ops => tracing::info!(port = "ops", address = %taken, "this node bound a port"),
             Port::Control => {

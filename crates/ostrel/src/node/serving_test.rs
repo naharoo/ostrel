@@ -14,11 +14,11 @@ use super::*;
 const PATIENCE: Duration = Duration::from_secs(20);
 
 async fn on_loopback() -> (tokio::net::TcpListener, SocketAddr) {
-    let listener = bound(&"127.0.0.1:0".parse().expect("an address"))
+    let taken = bound(&"127.0.0.1:0".parse().expect("an address"))
         .await
         .expect("a free port is taken");
-    let address = listener.local_addr().expect("the listener has an address");
-    (listener, address)
+    let address = taken.local_addr();
+    (taken.listen().expect("the port listens"), address)
 }
 
 fn peer_router() -> Router {
@@ -47,13 +47,43 @@ async fn a_port_that_is_bound_refuses_every_connection_until_it_listens() {
     let taken = bound(&"127.0.0.1:0".parse().expect("an address"))
         .await
         .expect("a free port is taken");
-    let address = taken.local_addr().expect("the port has an address");
+    let address = taken.local_addr();
 
     let refused = TcpStream::connect(address)
         .await
         .expect_err("a port that is bound and does not listen refuses");
 
     assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused);
+}
+
+#[tokio::test]
+async fn a_port_that_listens_accepts_connections_into_its_backlog_before_it_is_served() {
+    let (listener, address) = on_loopback().await;
+
+    let connection = TcpStream::connect(address).await;
+
+    assert!(connection.is_ok(), "a port that listens accepts");
+    drop(listener);
+}
+
+#[tokio::test]
+async fn an_address_bound_twice_fails_the_second_listen_naming_the_address() {
+    let first = bound(&"127.0.0.1:0".parse().expect("an address"))
+        .await
+        .expect("a free port is taken");
+    let address = first.local_addr();
+    let second = bound(&address.to_string().parse().expect("an address"))
+        .await
+        .expect("an address nobody listens on is bound");
+    let _listening = first.listen().expect("the first port listens");
+
+    let failed = second
+        .listen()
+        .err()
+        .expect("the second port cannot listen");
+
+    assert_eq!(failed.address, address.to_string());
+    assert_eq!(failed.source.kind(), std::io::ErrorKind::AddrInUse);
 }
 
 #[tokio::test]

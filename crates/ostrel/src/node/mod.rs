@@ -296,7 +296,7 @@ async fn starting(
 
     unless_asked_to_stop!(shutdown);
     start.announce()?;
-    let ops_listener = start.bind(Port::Ops, &config.ops.bind).await?;
+    let ops_listener = start.bind(Port::Ops, &config.ops.bind).await?.listen()?;
     serve_port(
         &mut ops,
         "the ops port",
@@ -430,11 +430,20 @@ async fn starting(
     }
 
     unless_asked_to_stop!(shutdown);
+    let control_port = control_port
+        .map(|(bound_control, admin_api)| {
+            bound_control.listen().map(|listener| (listener, admin_api))
+        })
+        .transpose()?;
+    let data_ports = data_ports
+        .into_iter()
+        .map(|(bound_listener, router)| bound_listener.listen().map(|listener| (listener, router)))
+        .collect::<Result<Vec<_>, _>>()?;
     if let Some((control_listener, admin_api)) = control_port {
         serve_port(&mut ports, "the control port", control_listener, admin_api);
     }
-    for (bound_listener, router) in data_ports {
-        serve_port(&mut ports, "a data listener", bound_listener, router);
+    for (listener, router) in data_ports {
+        serve_port(&mut ports, "a data listener", listener, router);
     }
 
     taken.handed_to_drain();

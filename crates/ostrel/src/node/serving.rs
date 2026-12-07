@@ -17,13 +17,76 @@ pub struct BindFailed {
     pub source: std::io::Error,
 }
 
-/// Takes the address, so that a port a node cannot have is a start that fails rather than a node that
-/// answers on some of its ports.
-pub async fn bound(address: &HostPort) -> Result<tokio::net::TcpListener, BindFailed> {
-    let address = format!("{}:{}", address.host(), address.port());
-    tokio::net::TcpListener::bind(&address)
-        .await
-        .map_err(|source| BindFailed { address, source })
+/// An address a node has taken and does not yet listen on: a client that connects to it is refused, as it is
+/// to an address nobody has, until the node listens.
+pub struct Bound {
+    socket: tokio::net::TcpSocket,
+    address: SocketAddr,
+    requested: String,
+}
+
+impl Bound {
+    /// The address the node took, which differs from the requested one wherever that asked for port zero.
+    pub fn local_addr(&self) -> SocketAddr {
+        self.address
+    }
+
+    /// Starts to listen on the address, so that connections to it are accepted into its backlog until it is
+    /// served.
+    pub fn listen(self) -> Result<tokio::net::TcpListener, BindFailed> {
+        let listener = self.socket.listen(LISTEN_BACKLOG);
+        let listener = listener.map_err(|source| BindFailed {
+            address: self.requested,
+            source,
+        })?;
+        tracing::info!(address = %self.address, "this node listens on a port");
+        Ok(listener)
+    }
+}
+
+const LISTEN_BACKLOG: u32 = 1024;
+
+/// Takes the address without listening on it, so that a port a node cannot have is a start that fails rather
+/// than a node that answers on some of its ports, and no client can connect before every port is taken.
+pub async fn bound(address: &HostPort) -> Result<Bound, BindFailed> {
+    let requested = format!("{}:{}", address.host(), address.port());
+    let failed = |source| BindFailed {
+        address: requested.clone(),
+        source,
+    };
+    let candidates = tokio::net::lookup_host(&requested).await.map_err(failed)?;
+    let mut last_failure = None;
+    for candidate in candidates {
+        match bind_socket(candidate) {
+            Ok((socket, address)) => {
+                return Ok(Bound {
+                    socket,
+                    address,
+                    requested: requested.clone(),
+                });
+            }
+            Err(source) => last_failure = Some(source),
+        }
+    }
+    Err(failed(last_failure.unwrap_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the address resolves to nothing",
+        )
+    })))
+}
+
+fn bind_socket(address: SocketAddr) -> std::io::Result<(tokio::net::TcpSocket, SocketAddr)> {
+    let socket = if address.is_ipv4() {
+        tokio::net::TcpSocket::new_v4()?
+    } else {
+        tokio::net::TcpSocket::new_v6()?
+    };
+    #[cfg(unix)]
+    socket.set_reuseaddr(true)?;
+    socket.bind(address)?;
+    let taken = socket.local_addr()?;
+    Ok((socket, taken))
 }
 
 /// Says in the log, from the node's own task, that `listener` starts to be served, and serves `router` on it as

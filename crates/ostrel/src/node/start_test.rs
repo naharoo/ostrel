@@ -393,15 +393,9 @@ async fn an_embedded_start_tells_its_embedding_the_ports_it_took_once_it_is_read
     start.ready();
 
     let ports = bound.await.expect("the ports are reported");
-    assert_eq!(ports.ops, ops.local_addr().expect("an address"));
-    assert_eq!(
-        ports.control,
-        Some(control.local_addr().expect("an address"))
-    );
-    assert_eq!(
-        ports.listener("dev"),
-        Some(data.local_addr().expect("an address"))
-    );
+    assert_eq!(ports.ops, ops.local_addr());
+    assert_eq!(ports.control, Some(control.local_addr()));
+    assert_eq!(ports.listener("dev"), Some(data.local_addr()));
 }
 
 #[tokio::test]
@@ -422,7 +416,8 @@ async fn an_address_that_cannot_be_taken_is_a_bind_that_failed_for_every_kind_of
         .bind(Port::Ops, &"127.0.0.1:0".parse().expect("an address"))
         .await
         .expect("a port is taken");
-    let address = taken.local_addr().expect("an address");
+    let address = taken.local_addr();
+    let _listening = taken.listen().expect("the port listens");
 
     let failed = start
         .bind(
@@ -494,7 +489,7 @@ async fn logged_binding(ports: &[Port<'_>]) -> (Vec<std::net::SocketAddr>, Vec<s
     async {
         for port in ports {
             let listener = start.bind(*port, &any).await.expect("a port is taken");
-            taken.push(listener.local_addr().expect("an address"));
+            taken.push(listener.local_addr());
             held.push(listener);
         }
     }
