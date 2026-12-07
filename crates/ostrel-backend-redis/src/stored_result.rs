@@ -1,6 +1,7 @@
 use ostrel_backend::Result;
 use ostrel_backend::types::StoredResult;
 use ostrel_proto::identifiers::CallId;
+use ostrel_proto::ostrel::gateway::v1::BranchResult;
 use redis::Value;
 
 use crate::call_record::branch_results;
@@ -28,6 +29,27 @@ pub(crate) fn stored_result(call_id: &CallId, reply: Value) -> Result<Option<Sto
                 payload,
                 branches,
             }))
+        }
+        _ => Err(reply.unknown_tag(&tag)),
+    }
+}
+
+/// Reads the `branch_results` script's reply: `absent`, or `branches, [[group, outcome, payload]]`.
+pub(crate) fn stored_branch_results(
+    call_id: &CallId,
+    reply: Value,
+) -> Result<Option<Vec<BranchResult>>> {
+    let mut reply = Fields::new(ScriptName::BranchResults, reply)?;
+    let tag = reply.text()?;
+    match tag.as_str() {
+        "absent" => {
+            reply.finish()?;
+            Ok(None)
+        }
+        "branches" => {
+            let branches = branch_results(reply.nested()?, &call_id.to_string())?;
+            reply.finish()?;
+            Ok(Some(branches))
         }
         _ => Err(reply.unknown_tag(&tag)),
     }

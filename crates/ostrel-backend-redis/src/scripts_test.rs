@@ -79,6 +79,7 @@ fn every_script_has_a_distinct_name() {
             "cancel",
             "claim_expired",
             "result",
+            "branch_results",
             "ack_expired",
             "sweep_calls",
             "sweep_results",

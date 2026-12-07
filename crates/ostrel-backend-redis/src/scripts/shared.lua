@@ -567,6 +567,10 @@ local function supersede_live_attempts(call, attempts, now)
   end
 end
 
+-- Whether this run of the script ended a branch of a Broadcast: the call's watchers read each branch's end, even
+-- when the end leaves the call's own state as it was.
+local ended_a_branch = false
+
 -- Ends the branch with `source` as its outcome, deleting its queued invocation and its retry entry. A winning
 -- result ends the attempts still live. A Broadcast's branch keeps the response of its winning result and what it
 -- counts against the cache limit. Returns the outcome.
@@ -582,6 +586,7 @@ local function complete_branch(call, attempts, source, won, now, payload, result
   if call.dispatched then
     redis.call('HSET', call.key, branch_field(call.branch, 'payload'), payload or '', branch_field(call.branch, 'size'),
       digits(result_size or 0))
+    ended_a_branch = true
   end
   redis.call('HDEL', call.key, branch_field(call.branch, 'pending'))
   call.state = 'COMPLETED'
@@ -992,7 +997,7 @@ local function conclude_broadcast(call, views, decided, now, before_state, moves
     outcome = decided.outcome
     local completes = outcome.code == 'OK' or outcome.code == 'INCOMPLETE'
     finish_call(call, outcome, completes, now, '', tonumber(decided.size))
-  elseif state ~= before_state then
+  elseif state ~= before_state or ended_a_branch then
     redis.call('HSET', call.key, 'state', state)
     publish_call_changed(call.id, state)
   end

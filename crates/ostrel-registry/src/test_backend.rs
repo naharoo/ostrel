@@ -27,6 +27,7 @@ use ostrel_proto::canonical_descriptor_set::canonicalize;
 use ostrel_proto::identifiers::{
     AttemptRef, CallId, ContractPackage, DekId, GroupName, NodeId, OpId, RegId, Ts,
 };
+use ostrel_proto::ostrel::gateway::v1::BranchResult;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 const CAPABILITIES: Capabilities = Capabilities {
@@ -508,6 +509,10 @@ impl Backend for FakeBackend {
 
     async fn result(&self, _id: &CallId) -> Result<Option<StoredResult>> {
         refused("result")
+    }
+
+    async fn branch_results(&self, _id: &CallId) -> Result<Option<Vec<BranchResult>>> {
+        refused("branch_results")
     }
 
     async fn dedup_record(

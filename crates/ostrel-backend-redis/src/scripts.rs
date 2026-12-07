@@ -37,6 +37,7 @@ pub(crate) enum ScriptName {
     Cancel,
     ClaimExpired,
     Result,
+    BranchResults,
     AckExpired,
     SweepCalls,
     SweepResults,
@@ -51,7 +52,7 @@ pub(crate) enum ScriptName {
 
 impl ScriptName {
     /// Every script, in declaration order.
-    pub(crate) const ALL: [Self; 35] = [
+    pub(crate) const ALL: [Self; 36] = [
         Self::Now,
         Self::Migrate,
         Self::PutRevision,
@@ -77,6 +78,7 @@ impl ScriptName {
         Self::Cancel,
         Self::ClaimExpired,
         Self::Result,
+        Self::BranchResults,
         Self::AckExpired,
         Self::SweepCalls,
         Self::SweepResults,
@@ -116,6 +118,7 @@ impl ScriptName {
             Self::Cancel => "cancel",
             Self::ClaimExpired => "claim_expired",
             Self::Result => "result",
+            Self::BranchResults => "branch_results",
             Self::AckExpired => "ack_expired",
             Self::SweepCalls => "sweep_calls",
             Self::SweepResults => "sweep_results",
@@ -156,6 +159,7 @@ impl ScriptName {
             Self::Cancel => include_str!("scripts/cancel.lua"),
             Self::ClaimExpired => include_str!("scripts/claim_expired.lua"),
             Self::Result => include_str!("scripts/result.lua"),
+            Self::BranchResults => include_str!("scripts/branch_results.lua"),
             Self::AckExpired => include_str!("scripts/ack_expired.lua"),
             Self::SweepCalls => include_str!("scripts/sweep_calls.lua"),
             Self::SweepResults => include_str!("scripts/sweep_results.lua"),

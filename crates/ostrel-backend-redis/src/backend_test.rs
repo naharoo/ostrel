@@ -364,6 +364,7 @@ async fn every_method_not_implemented_yet_fails_as_an_internal_error_naming_it()
         "call",
         "calls",
         "result",
+        "branch_results",
         "dedup_record",
         "claim_expired",
         "ack_expired",

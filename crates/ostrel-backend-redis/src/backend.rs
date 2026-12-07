@@ -17,6 +17,7 @@ use ostrel_backend::{Backend, Result};
 use ostrel_proto::identifiers::{
     AttemptRef, CallId, ContractPackage, DekId, NodeId, OpId, RegId, Ts,
 };
+use ostrel_proto::ostrel::gateway::v1::BranchResult;
 
 use redis::Value;
 
@@ -45,7 +46,7 @@ use crate::notifications::{Notifications, published};
 use crate::resolution::Resolving;
 use crate::scripts::{ScriptArgs, ScriptName, Scripts};
 use crate::settings::RedisSettings;
-use crate::stored_result::stored_result;
+use crate::stored_result::{stored_branch_results, stored_result};
 use crate::sweeping::Sweeping;
 use crate::time::{NonDecreasing, TimeSource, ts_from_reply};
 use crate::waiting::Waiting;
@@ -348,6 +349,14 @@ impl Backend for RedisBackend {
         stored_result(
             id,
             self.run(ScriptName::Result, &ScriptArgs::new().text(id))
+                .await?,
+        )
+    }
+
+    async fn branch_results(&self, id: &CallId) -> Result<Option<Vec<BranchResult>>> {
+        stored_branch_results(
+            id,
+            self.run(ScriptName::BranchResults, &ScriptArgs::new().text(id))
                 .await?,
         )
     }
