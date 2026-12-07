@@ -115,7 +115,7 @@ impl<'a> Attachments<'a> {
         &self,
         party: &Caller,
         call_id: CallId,
-        _listener: &ListenerConfig,
+        listener: &ListenerConfig,
     ) -> Result<CallLookup, CallRefused> {
         let record = self
             .backend
@@ -123,6 +123,9 @@ impl<'a> Attachments<'a> {
             .await
             .map_err(CallRefused::Backend)?
             .ok_or(CallRefused::NotFound { call_id })?;
+        self.authz
+            .ensure_seen_on(listener, call_id, &record)
+            .map_err(|not_authorized| refusing(call_id, &not_authorized))?;
         self.authz
             .authorize_attach(party, call_id, &record)
             .map_err(|not_authorized| refusing(call_id, &not_authorized))?;

@@ -31,6 +31,9 @@ pub enum NotAuthorized {
         named: String,
         error: OpIdError,
     },
+    /// The listener the party is on does not show the call's op.
+    #[error("the listener does not show the op of call {call_id}")]
+    OpHidden { call_id: CallId },
     /// The node holds no valid policy for the call's op, so it can evaluate no rule and compute no scope.
     #[error("this node holds no policy for the op of call {call_id}")]
     NoPolicy { call_id: CallId },
@@ -72,6 +75,28 @@ impl<'a> CallAuthz<'a> {
             cel,
             defaults,
         }
+    }
+
+    /// Whether a party on `listener` may be shown the call at all: the listener shows the call's op, as it
+    /// would for an `Invoke` of it, and an op that can no longer be called is still shown. It comes before
+    /// either rule, so a party the rules would allow is refused alike. An op this node does not know is left
+    /// to the rules, which refuse it for want of a policy.
+    pub fn ensure_seen_on(
+        &self,
+        listener: &ListenerConfig,
+        call_id: CallId,
+        record: &CallRecord,
+    ) -> Result<(), NotAuthorized> {
+        let Ok(op) = record.init.op_id.parse::<OpId>() else {
+            return Ok(());
+        };
+        let Some(revision) = self.latest.contract(op.package()) else {
+            return Ok(());
+        };
+        let Some(loaded) = revision.op(&op) else {
+            return Ok(());
+        };
+        ensure_visible_on(loaded, listener).map_err(|_hidden| NotAuthorized::OpHidden { call_id })
     }
 
     /// The fixed rule for attaching to a call and for reading where it stands: the Client that made it, or a

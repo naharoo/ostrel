@@ -2,7 +2,7 @@
 
 use std::time::SystemTime;
 
-use ostrel_backend::types::{CallSelector, CancelRequest};
+use ostrel_backend::types::{CallRecord, CallSelector, CancelRequest};
 use ostrel_backend::{Backend, BackendError};
 use ostrel_config::ListenerConfig;
 use ostrel_proto::identifiers::{CallId, OpId};
@@ -105,9 +105,45 @@ impl<'a> Cancellations<'a> {
         else {
             return Ok(CancelResult::NotFound);
         };
+        self.cancel_read(party, call_id, &record, reason).await
+    }
+
+    /// A standalone cancel by call id of a party on `listener`: a call whose op the listener does not show is
+    /// answered `NotFound` as a call that does not exist is, and nothing is cancelled. A cancel sent on a
+    /// call's own stream needs no such check, the stream having been opened through the listener's.
+    pub async fn cancel_on(
+        &self,
+        party: &Caller,
+        call_id: CallId,
+        reason: &CancelReason,
+        listener: &ListenerConfig,
+    ) -> Result<CancelResult, CallRefused> {
+        let Some(record) = self
+            .backend
+            .call(&call_id)
+            .await
+            .map_err(CallRefused::Backend)?
+        else {
+            return Ok(CancelResult::NotFound);
+        };
+        if let Err(hidden) = self.authz.ensure_seen_on(listener, call_id, &record) {
+            log_refusal(&hidden);
+            return Ok(CancelResult::NotFound);
+        }
+        self.cancel_read(party, call_id, &record, reason).await
+    }
+
+    /// Cancels the call whose record was read, if the op's cancel rule lets `party` cancel it.
+    async fn cancel_read(
+        &self,
+        party: &Caller,
+        call_id: CallId,
+        record: &CallRecord,
+        reason: &CancelReason,
+    ) -> Result<CancelResult, CallRefused> {
         if let Err(not_authorized) =
             self.authz
-                .authorize_cancel(party, call_id, &record, SystemTime::now())
+                .authorize_cancel(party, call_id, record, SystemTime::now())
         {
             log_refusal(&not_authorized);
             return Ok(CancelResult::NotFound);
@@ -122,17 +158,6 @@ impl<'a> Cancellations<'a> {
             )
             .await
             .map_err(CallRefused::Backend)
-    }
-
-    /// A cancel by call id of a party on `listener`.
-    pub async fn cancel_on(
-        &self,
-        party: &Caller,
-        call_id: CallId,
-        reason: &CancelReason,
-        _listener: &ListenerConfig,
-    ) -> Result<CancelResult, CallRefused> {
-        self.cancel(party, call_id, reason).await
     }
 
     /// Requests on `party`'s behalf that the call its dedup scope holds under `key` for `op` stop. The scope is
