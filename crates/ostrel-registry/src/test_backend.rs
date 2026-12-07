@@ -64,6 +64,8 @@ struct FakeState {
     put_revision_calls: u32,
     calls_queries: Vec<(CallFilter, Page)>,
     contracts_calls: u32,
+    revision_reads: u32,
+    failing_revision_reads: u32,
 }
 
 impl FakeBackend {
@@ -150,6 +152,23 @@ impl FakeBackend {
             })
             .expect("the fake corrupts only stored revisions");
         stored.descriptor_set = Bytes::from_static(b"garbage");
+    }
+
+    /// The Backend no longer holds the stored revision `revision` of `package`.
+    pub(crate) fn forget(&self, package: &ContractPackage, revision: RevisionNumber) {
+        if let Some(revisions) = self.state.lock().unwrap().revisions.get_mut(package) {
+            revisions.retain(|stored| stored.meta.revision != revision);
+        }
+    }
+
+    /// How many times a revision was read.
+    pub(crate) fn revision_reads(&self) -> u32 {
+        self.state.lock().unwrap().revision_reads
+    }
+
+    /// The next `count` reads of a revision fail as a Backend outage would.
+    pub(crate) fn fail_revision_reads(&self, count: u32) {
+        self.state.lock().unwrap().failing_revision_reads = count;
     }
 
     /// The next `count` reads of `contracts` fail as a Backend outage would.
@@ -378,18 +397,20 @@ impl Backend for FakeBackend {
         package: &ContractPackage,
         rev: RevisionNumber,
     ) -> Result<Option<Revision>> {
-        Ok(self
-            .state
-            .lock()
-            .unwrap()
-            .revisions
-            .get(package)
-            .and_then(|revisions| {
-                revisions
-                    .iter()
-                    .find(|revision| revision.meta.revision == rev)
-                    .cloned()
-            }))
+        let mut state = self.state.lock().unwrap();
+        state.revision_reads += 1;
+        if state.failing_revision_reads > 0 {
+            state.failing_revision_reads -= 1;
+            return Err(BackendError::NotExecuted {
+                source: "the fake Backend is unavailable".into(),
+            });
+        }
+        Ok(state.revisions.get(package).and_then(|revisions| {
+            revisions
+                .iter()
+                .find(|revision| revision.meta.revision == rev)
+                .cloned()
+        }))
     }
 
     async fn revisions(&self, package: &ContractPackage) -> Result<Vec<RevisionMeta>> {

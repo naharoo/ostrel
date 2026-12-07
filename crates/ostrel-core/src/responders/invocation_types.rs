@@ -14,11 +14,11 @@ pub struct InvocationTypes {
 }
 
 /// The types `op` declares in `revision`, the one its call was admitted under. A revision other than the latest
-/// is read from the Backend once and kept; one the Backend no longer holds is served by the latest, which is
-/// compatible within the major version.
+/// is read from the Backend once and kept, and so is the finding that the node cannot read it.
 ///
-/// A revision that cannot be read, an op it does not have and an op that is invalid give empty types and
-/// never an error: the attempt is claimed already, and a missing name must not lose it.
+/// A revision that cannot be read (never another revision's types: a wrong name is worse than none), an op it
+/// does not have, an op that is invalid and a Backend that could not be read give empty types and never an
+/// error: the attempt is claimed already, and a missing name must not lose it.
 pub async fn invocation_types(
     backend: &dyn Backend,
     latest: &LatestRevisions,
@@ -26,7 +26,7 @@ pub async fn invocation_types(
     revision: RevisionNumber,
 ) -> InvocationTypes {
     let revision = match latest
-        .revision_for_call(backend, op.package(), revision)
+        .admitted_revision(backend, op.package(), revision)
         .await
     {
         Ok(Some(revision)) => revision,
