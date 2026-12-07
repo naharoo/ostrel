@@ -87,18 +87,30 @@ impl Start<'_> {
         }
     }
 
-    /// Takes the address of `port`, and tells an embedding which one it got.
+    /// Takes the address of `port`, says in the log which one it got, and tells an embedding.
     pub(super) async fn bind(
         &mut self,
         port: Port<'_>,
         address: &ostrel_config::HostPort,
     ) -> Result<tokio::net::TcpListener, BindFailed> {
         let listener = bound(address).await?;
+        let taken = listener.local_addr().map_err(|source| BindFailed {
+            address: address.to_string(),
+            source,
+        })?;
+        match port {
+            Port::Ops => tracing::info!(port = "ops", address = %taken, "this node bound a port"),
+            Port::Control => {
+                tracing::info!(port = "control", address = %taken, "this node bound a port");
+            }
+            Port::Listener(name) => tracing::info!(
+                port = "listener",
+                listener = name,
+                address = %taken,
+                "this node bound a port"
+            ),
+        }
         if let Self::Embedded { embedding, .. } = self {
-            let taken = listener.local_addr().map_err(|source| BindFailed {
-                address: address.to_string(),
-                source,
-            })?;
             embedding.note(port, taken);
         }
         Ok(listener)
