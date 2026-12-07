@@ -177,9 +177,10 @@ async fn read(
     sent: &mut Sent,
     sink: &FrameSink<InvokeServerFrame>,
 ) -> Read {
-    let polled = if sent.given.0.is_some() || sent.feed.0.is_some() {
-        let given = sent.given.0.clone().unwrap_or_default();
-        (service.calls.poll_branches)(attachment.clone(), given).await
+    let polled = if let Some(given) = &sent.given.0 {
+        (service.calls.poll_branches)(attachment.clone(), given.clone()).await
+    } else if sent.feed.0.is_some() {
+        (service.calls.poll_progress)(attachment.clone()).await
     } else {
         (service.calls.poll)(attachment.clone())
             .await
@@ -199,11 +200,6 @@ async fn read(
             sink.end_with(final_outcome(refused.outcome(), &[])).await;
             return Read::Answered;
         }
-    };
-    let branches = if sent.given.0.is_some() {
-        branches
-    } else {
-        Vec::new()
     };
     if let Open::No = send_branches(&mut sent.given, branches, sink).await {
         return Read::Answered;

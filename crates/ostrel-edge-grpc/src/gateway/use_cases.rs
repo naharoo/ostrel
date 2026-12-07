@@ -40,6 +40,9 @@ pub type PollAttachment =
 /// the groups it was already sent.
 pub type PollAttachmentWithBranches =
     Arc<dyn Fn(Attachment, BTreeSet<String>) -> Answer<Result<Polled, CallRefused>> + Send + Sync>;
+/// A read of the attachment's call that also carries the call's latest progress report, and no branch.
+pub type PollAttachmentWithProgress =
+    Arc<dyn Fn(Attachment) -> Answer<Result<Polled, CallRefused>> + Send + Sync>;
 /// Where a call stands for a party on a listener, which only shows it the calls of the ops that listener
 /// exposes.
 pub type LookUpCall = Arc<
@@ -84,6 +87,7 @@ pub struct CallUseCases {
     pub watch: WatchCall,
     pub poll: PollAttachment,
     pub poll_branches: PollAttachmentWithBranches,
+    pub poll_progress: PollAttachmentWithProgress,
     pub look_up: LookUpCall,
     pub cancel: RequestCancel,
     pub cancel_on: RequestCancelOnListener,

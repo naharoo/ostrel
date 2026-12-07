@@ -732,21 +732,21 @@ async fn an_attachment_that_lists_progress_is_sent_the_latest_report_once_the_fi
     let call_id = CallId::generate();
     let node = FakeNode::new();
     node.will_attach(Ok(Attached::Waiting(Attachment::new(call_id, deadline()))))
-        .will_poll_with_branches(Ok(Polled {
+        .will_poll_with_progress(Ok(Polled {
             branches: Vec::new(),
             waiting: Waiting::Poll {
                 after: Duration::from_secs(1),
             },
             progress: Some(reported(70, "joined mid-call")),
         }))
-        .will_poll_with_branches(Ok(Polled {
+        .will_poll_with_progress(Ok(Polled {
             branches: Vec::new(),
             waiting: Waiting::Poll {
                 after: Duration::from_secs(1),
             },
             progress: Some(reported(70, "joined mid-call")),
         }))
-        .will_poll_with_branches(Ok(Polled {
+        .will_poll_with_progress(Ok(Polled {
             branches: Vec::new(),
             waiting: Waiting::Answered(Finished {
                 outcome: ok_outcome(),

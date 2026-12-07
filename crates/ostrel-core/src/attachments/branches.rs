@@ -24,6 +24,18 @@ pub struct Reported {
 }
 
 impl Attachments<'_> {
+    /// Reads the attachment's call once, as [`Self::poll`] does, and with it the latest progress report its
+    /// record holds, for a party that is sent progress and no branch. The read of a Broadcast's branches is
+    /// not made: the cost is the one read of the call, whatever the call is.
+    pub async fn poll_with_progress(&self, attachment: &Attachment) -> Result<Polled, CallRefused> {
+        let (waiting, progress) = self.poll_reporting(attachment).await?;
+        Ok(Polled {
+            branches: Vec::new(),
+            waiting,
+            progress,
+        })
+    }
+
     /// Reads the attachment's call once, as [`Self::poll`] does, and with it the branches of a Broadcast the
     /// party is to be sent: one frame per branch its answer carries, so that a party that is not yet given a
     /// branch gets it before the answer.

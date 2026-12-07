@@ -719,14 +719,14 @@ async fn a_caller_that_lists_progress_is_sent_the_report_of_its_call_between_its
     let call_id = CallId::generate();
     let node = FakeNode::new();
     node.will_admit(Ok(admitted_call(call_id)))
-        .will_poll_with_branches(Ok(Polled {
+        .will_poll_with_progress(Ok(Polled {
             branches: Vec::new(),
             waiting: Waiting::Poll {
                 after: Duration::from_secs(1),
             },
             progress: Some(reported(40, "exporting")),
         }))
-        .will_poll_with_branches(Ok(Polled {
+        .will_poll_with_progress(Ok(Polled {
             branches: Vec::new(),
             waiting: Waiting::Answered(Finished {
                 outcome: ok_outcome(),

@@ -837,11 +837,11 @@ async fn a_caller_that_lists_progress_is_sent_the_report_a_read_found_and_is_rea
  {
     let call_id = CallId::generate();
     let node = FakeNode::new();
-    node.will_poll_with_branches(Ok(polled_with(
+    node.will_poll_with_progress(Ok(polled_with(
         polling(Duration::from_secs(1)),
         Some(found(Some(40), "exporting", 10 * SECOND)),
     )))
-    .will_poll_with_branches(Ok(polled_with(answered_with(Vec::new()), None)));
+    .will_poll_with_progress(Ok(polled_with(answered_with(Vec::new()), None)));
 
     let (mut call, _conversation) = start_reporting(&node, call_id);
 
@@ -911,12 +911,12 @@ async fn the_report_a_stream_already_sent_is_not_sent_again_by_a_later_wake() {
     let call_id = CallId::generate();
     let node = FakeNode::new();
     for micros in [10 * SECOND, 12 * SECOND, 40 * SECOND] {
-        node.will_poll_with_branches(Ok(polled_with(
+        node.will_poll_with_progress(Ok(polled_with(
             polling(Duration::from_secs(1)),
             Some(found(Some(40), "exporting", micros)),
         )));
     }
-    node.will_poll_with_branches(Ok(polled_with(answered_with(Vec::new()), None)));
+    node.will_poll_with_progress(Ok(polled_with(answered_with(Vec::new()), None)));
 
     let (mut call, _conversation) = start_reporting(&node, call_id);
 
@@ -931,15 +931,15 @@ async fn the_report_a_stream_already_sent_is_not_sent_again_by_a_later_wake() {
 async fn a_report_that_changed_after_the_window_is_sent_by_the_wake_that_finds_it() {
     let call_id = CallId::generate();
     let node = FakeNode::new();
-    node.will_poll_with_branches(Ok(polled_with(
+    node.will_poll_with_progress(Ok(polled_with(
         polling(Duration::from_secs(1)),
         Some(found(Some(40), "a", 10 * SECOND)),
     )))
-    .will_poll_with_branches(Ok(polled_with(
+    .will_poll_with_progress(Ok(polled_with(
         polling(Duration::from_secs(1)),
         Some(found(Some(41), "a", 11 * SECOND)),
     )))
-    .will_poll_with_branches(Ok(polled_with(answered_with(Vec::new()), None)));
+    .will_poll_with_progress(Ok(polled_with(answered_with(Vec::new()), None)));
 
     let (mut call, _conversation) = start_reporting(&node, call_id);
 
@@ -961,23 +961,23 @@ async fn a_report_that_changed_inside_the_window_is_held_and_read_again_when_the
     let poll_interval = Duration::from_hours(1);
     let node = FakeNode::new();
     // The first read opens the stream and the loop reads once more, so the report A is found twice.
-    node.will_poll_with_branches(Ok(polled_with(
+    node.will_poll_with_progress(Ok(polled_with(
         polling(poll_interval),
         Some(found(Some(10), "a", 10 * SECOND)),
     )))
-    .will_poll_with_branches(Ok(polled_with(
+    .will_poll_with_progress(Ok(polled_with(
         polling(Duration::from_millis(100)),
         Some(found(Some(10), "a", 10 * SECOND)),
     )))
-    .will_poll_with_branches(Ok(polled_with(
+    .will_poll_with_progress(Ok(polled_with(
         polling(poll_interval),
         Some(found(Some(20), "a", 10 * SECOND + 100_000)),
     )))
-    .will_poll_with_branches(Ok(polled_with(
+    .will_poll_with_progress(Ok(polled_with(
         polling(poll_interval),
         Some(found(Some(30), "a", 11 * SECOND)),
     )))
-    .will_poll_with_branches(Ok(polled_with(answered_with(Vec::new()), None)));
+    .will_poll_with_progress(Ok(polled_with(answered_with(Vec::new()), None)));
     let started = Instant::now();
 
     let (mut call, _conversation) = start_reporting(&node, call_id);
@@ -996,14 +996,14 @@ async fn a_report_that_changed_inside_the_window_is_held_and_read_again_when_the
         Duration::from_millis(100) + Duration::from_millis(900),
         "the stream woke when the window opened, not at its poll interval"
     );
-    assert_eq!(node.asked().branch_polled.len(), 4);
+    assert_eq!(node.asked().progress_polled.len(), 4);
 }
 
 #[tokio::test(start_paused = true)]
 async fn an_answer_is_followed_by_no_report_even_one_the_read_carries() {
     let call_id = CallId::generate();
     let node = FakeNode::new();
-    node.will_poll_with_branches(Ok(polled_with(
+    node.will_poll_with_progress(Ok(polled_with(
         answered_with(Vec::new()),
         Some(found(Some(99), "late", 10 * SECOND)),
     )));
@@ -1018,7 +1018,7 @@ async fn an_answer_is_followed_by_no_report_even_one_the_read_carries() {
 async fn a_refused_wake_ends_with_its_final_and_no_report() {
     let call_id = CallId::generate();
     let node = FakeNode::new();
-    node.will_poll_with_branches(Err(CallRefused::NotFound { call_id }));
+    node.will_poll_with_progress(Err(CallRefused::NotFound { call_id }));
 
     let (mut call, _conversation) = start_reporting(&node, call_id);
 
@@ -1031,7 +1031,7 @@ async fn a_refused_wake_ends_with_its_final_and_no_report() {
 async fn a_report_whose_frame_could_not_be_sent_ends_the_stream_and_nothing_is_read_after_it() {
     let call_id = CallId::generate();
     let node = FakeNode::new();
-    node.will_poll_with_branches(Ok(polled_with(
+    node.will_poll_with_progress(Ok(polled_with(
         polling(Duration::from_secs(1)),
         Some(found(Some(10), "a", 10 * SECOND)),
     )));
@@ -1040,7 +1040,7 @@ async fn a_report_whose_frame_could_not_be_sent_ends_the_stream_and_nothing_is_r
     drop(call.server);
     closed(conversation).await;
 
-    assert_eq!(node.asked().branch_polled.len(), 1);
+    assert_eq!(node.asked().progress_polled.len(), 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1049,7 +1049,7 @@ async fn a_keepalive_resends_no_report() {
     let keepalive_every = Duration::from_secs(5);
     let node = FakeNode::keeping_alive_every(keepalive_every);
     for micros in [10 * SECOND, 10 * SECOND, 15 * SECOND, 20 * SECOND] {
-        node.will_poll_with_branches(Ok(polled_with(
+        node.will_poll_with_progress(Ok(polled_with(
             polling(Duration::from_hours(1)),
             Some(found(Some(10), "a", micros)),
         )));
@@ -1064,7 +1064,7 @@ async fn a_keepalive_resends_no_report() {
     assert_eq!(call.next_frame().await, keepalive());
     assert_eq!(call.next_frame().await, keepalive());
     assert_eq!(
-        node.asked().branch_polled.len(),
+        node.asked().progress_polled.len(),
         4,
         "each keepalive wake reads the call, and the report found again is not sent again"
     );
@@ -1079,12 +1079,12 @@ async fn a_report_with_no_percent_with_zero_and_with_an_empty_message_is_sent_as
         (Some(0), "", 12 * SECOND),
         (Some(100), "done", 14 * SECOND),
     ] {
-        node.will_poll_with_branches(Ok(polled_with(
+        node.will_poll_with_progress(Ok(polled_with(
             polling(Duration::from_secs(1)),
             Some(found(percent, message, micros)),
         )));
     }
-    node.will_poll_with_branches(Ok(polled_with(answered_with(Vec::new()), None)));
+    node.will_poll_with_progress(Ok(polled_with(answered_with(Vec::new()), None)));
 
     let (mut call, _conversation) = start_reporting(&node, call_id);
 

@@ -206,6 +206,7 @@ impl Node {
         let look_up = self.look_up;
         let attach = self.attach;
         let branch_poll = self.branch_poll;
+        let progress_poll = branch_poll.clone();
         Ok(GatewayService {
             calls: CallUseCases {
                 admit: Arc::new(move |_request: AdmissionRequest| {
@@ -243,15 +244,21 @@ impl Node {
                     })
                 }),
                 poll_progress: Arc::new(move |_attachment| {
-                    let answer = branch_poll.clone();
+                    let answer = progress_poll.clone();
                     Box::pin(async move {
-                        Ok(answer.unwrap_or(Polled {
-                            branches: Vec::new(),
-                            waiting: Waiting::Poll {
-                                after: Duration::from_secs(1),
+                        Ok(answer.map_or_else(
+                            || Polled {
+                                branches: Vec::new(),
+                                waiting: Waiting::Poll {
+                                    after: Duration::from_secs(1),
+                                },
+                                progress: None,
                             },
-                            progress: None,
-                        }))
+                            |answered| Polled {
+                                branches: Vec::new(),
+                                ..answered
+                            },
+                        ))
                     })
                 }),
                 look_up: Arc::new(move |_party, call_id, _listener| {
