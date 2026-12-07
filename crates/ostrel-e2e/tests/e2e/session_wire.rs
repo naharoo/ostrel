@@ -203,7 +203,43 @@ async fn a_session_that_lists_drain_ack_is_sent_the_invocation_it_claimed_and_th
         (WireCode::Ok, WireExecuted::Yes, "")
     );
     assert_eq!(outcome_of(&status)?.attempts, 1);
-    for (outcome, expected) in [("OK", 1.0), ("RESPONDER_LOST", 0.0)] {
+
+    let caller = queued.cluster.client(0).await?;
+    let second = accepted(&caller, issue_call("after-drained", LONG_CALL)?).await?;
+    grant_credits(&mut queued.session, &queued.reg_id, 1).await?;
+    assert_eq!(
+        heartbeat_acked(&mut queued.session).await?,
+        Vec::new(),
+        "the grant came after Drained, and the frames of a Session are served in order: a node that still \
+         claimed for it would have sent the queued call before this ack"
+    );
+    let (mut serving, _welcome) = open_with_welcome(&queued.cluster.raw_client(0).await?).await?;
+    let serving_reg = registered(
+        &mut serving,
+        Register {
+            capacity: 1,
+            ..billing_registration("serving", "draining")
+        },
+    )
+    .await?;
+    grant_credits(&mut serving, &serving_reg, 1).await?;
+    let delivered = invocation_of(&mut serving).await?;
+    assert_eq!(delivered.reg_id, serving_reg);
+    let attempt = delivered
+        .r#ref
+        .ok_or("the invocation has no attempt reference")?;
+    serving.send(result_frame(&attempt, "answered")).await?;
+    let completion = bounded("the second call ending", GRACE, second.result()).await?;
+    assert!(
+        matches!(completion, Completion::Response(_)),
+        "{completion:?}"
+    );
+    assert_eq!(
+        heartbeat_acked(&mut queued.session).await?,
+        Vec::new(),
+        "the second call ended OK on the Session that registered after, and the drained one was sent nothing"
+    );
+    for (outcome, expected) in [("OK", 2.0), ("RESPONDER_LOST", 0.0)] {
         assert_eq!(
             summed(
                 &queued.cluster,
