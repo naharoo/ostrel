@@ -26,9 +26,11 @@ use ostrel_proto::ostrel::gateway::v1::{
 };
 use ostrel_sdk::{CallHandle, Completion};
 use ostrel_testkit::billing_contract::{self, Invoices};
+use ostrel_testkit::broadcast_contract::Notices;
 use ostrel_testkit::example_contract::Orders;
 use prost::Message as _;
 
+use crate::broadcast::{cluster_of_groups_with, notice_header, until_started};
 use crate::session::{
     Answer, Session, billing_registration, frame, grant_credits, heartbeat_reporting,
     heartbeat_reporting_progress, next_frame, open_with_welcome, register, result_frame,
@@ -46,8 +48,13 @@ const UNDER_THE_INTERVAL: Duration = Duration::from_mins(8);
 const PAST_THE_INTERVAL: Duration = Duration::from_mins(11);
 const NINE_MINUTES: Duration = Duration::from_mins(9);
 const TWO_MINUTES: Duration = Duration::from_mins(2);
+const BROADCAST_CALL: Duration = Duration::from_secs(30);
 
 fn asking_for_progress() -> ClusterOptions {
+    asking_for_progress_on(1)
+}
+
+fn asking_for_progress_on(nodes: usize) -> ClusterOptions {
     ClusterOptions {
         extra: Extra {
             options: ConfigOptions {
@@ -62,7 +69,7 @@ fn asking_for_progress() -> ClusterOptions {
             lease_ttl: LEASE_TTL,
             ..Timing::default()
         },
-        ..options(1)
+        ..options(nodes)
     }
 }
 
@@ -661,6 +668,57 @@ async fn a_caller_that_does_not_list_progress_is_sent_none_while_one_that_lists_
         Vec::new(),
         "every report was read by the stream that lists progress, and the caller that does not got only \
          keepalives before its final frame"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_that_lists_progress_is_sent_the_reports_of_two_groups_of_a_broadcast_in_the_order_they_were_made()
+-> Test {
+    let (cluster, mut responders) = cluster_of_groups_with(
+        asking_for_progress_on(3),
+        &["east", "north"],
+        Notices::ANNOUNCE,
+    )
+    .await?;
+    let notice = Behaviour::by_group(
+        "progress-of-two-groups",
+        &[
+            (
+                "east",
+                &Behaviour::ReportsProgress {
+                    report: "east-report".to_owned(),
+                    finish: "east-finish".to_owned(),
+                },
+            ),
+            (
+                "north",
+                &Behaviour::ReportsProgress {
+                    report: "north-report".to_owned(),
+                    finish: "north-finish".to_owned(),
+                },
+            ),
+        ],
+    );
+    let client = cluster.raw_client(0).await?;
+    let mut caller = client.invoke_listing("progress");
+    caller
+        .send(notice_header(Notices::ANNOUNCE, &notice, BROADCAST_CALL)?)
+        .await?;
+    accepted_call_id(&mut caller).await?;
+    until_started(&responders, &notice).await?;
+
+    responders[0].release("east-report").await?;
+    let first = next_progress(&mut caller).await?;
+    responders[1].release("north-report").await?;
+    let second = next_progress(&mut caller).await?;
+    responders[0].release("east-finish").await?;
+    responders[1].release("north-finish").await?;
+
+    assert_eq!(
+        [first.message.as_str(), second.message.as_str()],
+        ["half way in east", "half way in north"],
+        "the report of each group's branch reaches the caller, the second replacing the first on the call"
     );
     Ok(())
 }

@@ -74,7 +74,7 @@ async fn sent_notice(
     Ok((client, stream))
 }
 
-fn notice_header(
+pub(crate) fn notice_header(
     op: &str,
     notice_id: &str,
     timeout: Duration,
@@ -114,9 +114,9 @@ fn receipt_of(branch: &BranchResult) -> Result<String, Box<dyn Error>> {
     Ok(pb::Receipt::decode(branch.payload.as_slice())?.number)
 }
 
-type Responders = Vec<ResponderProcess>;
+pub(crate) type Responders = Vec<ResponderProcess>;
 
-async fn cluster_of_groups_with(
+pub(crate) async fn cluster_of_groups_with(
     options: ClusterOptions,
     groups: &[&str],
     op: &str,
@@ -130,7 +130,7 @@ async fn cluster_of_groups_with(
     Ok((cluster, responders))
 }
 
-async fn cluster_of_groups(
+pub(crate) async fn cluster_of_groups(
     groups: &[&str],
     op: &str,
 ) -> Result<(Cluster, Responders), Box<dyn Error>> {
@@ -139,7 +139,10 @@ async fn cluster_of_groups(
 
 /// Waits until the handler of every responder has started on `notice`, so that no branch is queued when the
 /// scenario goes on.
-async fn until_started(responders: &Responders, notice: &str) -> Result<(), Box<dyn Error>> {
+pub(crate) async fn until_started(
+    responders: &Responders,
+    notice: &str,
+) -> Result<(), Box<dyn Error>> {
     for responder in responders {
         responder
             .event("the branch starting", &format!("started {notice}"), GRACE)
