@@ -996,6 +996,68 @@ async fn a_claim_the_node_repeats_after_a_failure_carries_the_same_claim_id() {
 }
 
 #[tokio::test]
+async fn a_claim_whose_answer_was_lost_is_repeated_as_the_same_claim_whatever_the_credits_became() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+    held.grant_more(&registered.reg_id, 2)
+        .expect("the Session holds it");
+    let call_id = queued_call(&fixture).await;
+    fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
+    fixture.backend.take_calls();
+
+    let lost = with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &registered.reg_id)
+            .await
+            .expect_err("the answer of the claim was lost")
+    });
+    held.grant_more(&registered.reg_id, 1)
+        .expect("the Session holds it");
+    let replayed = with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &registered.reg_id)
+            .await
+            .expect("the repeated claim is answered")
+    });
+
+    assert!(
+        matches!(lost, RegistrationError::Backend(BackendError::Ambiguous { .. })),
+        "{lost:?}"
+    );
+    assert_eq!(
+        replayed
+            .iter()
+            .map(|invocation| invocation.attempt_ref.call_id)
+            .collect::<Vec<_>>(),
+        vec![call_id],
+        "the claim the Backend made is the one that is answered"
+    );
+    let claims: Vec<(String, u32)> = fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| {
+            if let FakeCall::ClaimInvocations(request) = call {
+                Some((request.claim_id.to_string(), request.max))
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(claims.len(), 2);
+    assert_eq!(
+        claims[0], claims[1],
+        "a replay is the claim it repeats, down to the invocations it may take"
+    );
+}
+
+#[tokio::test]
 async fn a_heartbeat_renews_the_leases_of_the_sessions_registrations_with_the_credits_they_advertise()
  {
     let fixture = fixture().await;

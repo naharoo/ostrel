@@ -168,6 +168,8 @@ pub(crate) enum FailingMethod {
     Register,
     Renew,
     ClaimInvocations,
+    /// The claim is made and its answer is lost: the call answers `Ambiguous`.
+    ClaimAnswerLost,
     Progress,
     Cancel,
     Call,
@@ -1234,7 +1236,11 @@ impl FakeBackend {
                 detail: "a claim needs a max of at least one invocation".to_owned(),
             });
         }
+        let answer_lost = failing(&mut state, FailingMethod::ClaimAnswerLost);
         if let Some(replayed) = state.claim_replays.get(&request.claim_id) {
+            if answer_lost {
+                return scripted(|source| BackendError::Ambiguous { source });
+            }
             return Ok(replayed.clone());
         }
         let held = state
@@ -1267,6 +1273,9 @@ impl FakeBackend {
         state
             .claim_replays
             .insert(request.claim_id.clone(), invocations.clone());
+        if answer_lost {
+            return scripted(|source| BackendError::Ambiguous { source });
+        }
         Ok(invocations)
     }
 

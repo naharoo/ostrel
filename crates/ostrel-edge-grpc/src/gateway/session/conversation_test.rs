@@ -1347,6 +1347,74 @@ async fn a_claim_that_failed_before_a_drain_leaves_drained_as_the_only_frame() {
     assert_eq!(session.next_frame().await, drained());
 }
 
+fn answer_lost() -> RegistrationError {
+    RegistrationError::Backend(BackendError::Ambiguous {
+        source: "the connection dropped after the claim was sent".into(),
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_claim_whose_answer_was_lost_is_repeated_after_a_drain_and_its_invocation_sent_before_drained()
+ {
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_claim(Err(answer_lost()))
+        .will_claim(Ok(vec![claimed(attempt.clone())]));
+    let mut session = acknowledged_session(&node).await;
+
+    session.send(grant(1)).await;
+    session.send(drain()).await;
+
+    let invocation = invocation_of(session.next_frame().await);
+    assert_eq!(invocation.r#ref, Some(wire_attempt(&attempt)));
+    assert_eq!(session.next_frame().await, drained());
+    assert_eq!(node.asked().claimed, vec![reg_id(), reg_id()]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_claim_whose_answer_was_lost_and_is_repeated_empty_after_a_drain_leaves_drained_the_only_frame()
+ {
+    let node = FakeNode::new();
+    node.will_claim(Err(answer_lost()))
+        .will_claim(Ok(Vec::new()));
+    let mut session = acknowledged_session(&node).await;
+
+    session.send(grant(1)).await;
+    session.send(drain()).await;
+
+    assert_eq!(session.next_frame().await, drained());
+    assert_eq!(
+        node.asked().claimed,
+        vec![reg_id(), reg_id()],
+        "Drained waited for the repeated claim"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_claim_whose_answer_stays_lost_is_repeated_once_a_tick_and_drained_is_not_sent() {
+    let node = FakeNode::new();
+    node.will_claim(Err(answer_lost()))
+        .will_claim(Err(answer_lost()))
+        .will_claim(Err(answer_lost()))
+        .will_claim(Err(answer_lost()));
+    let mut session = acknowledged_session(&node).await;
+    session.send(grant(1)).await;
+    session.send(drain()).await;
+
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    session.hang_up();
+
+    assert!(
+        session.ended().await,
+        "Drained promises every claimed invocation was sent, which the node does not know"
+    );
+    assert_eq!(
+        node.asked().claimed,
+        vec![reg_id(), reg_id(), reg_id()],
+        "the claim and one repeat for each of the two ticks"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn nothing_is_claimed_for_a_session_after_it_drained() {
     let node = FakeNode::new();
