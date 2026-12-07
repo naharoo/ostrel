@@ -3,6 +3,10 @@ use ostrel_backend::BackendError;
 use super::*;
 use crate::error::RedisBackendError;
 
+fn prefix() -> KeyPrefix {
+    KeyPrefix::new("a:").unwrap()
+}
+
 fn ts(unix_micros: i64) -> Ts {
     Ts::try_from(unix_micros).unwrap()
 }
@@ -53,7 +57,10 @@ fn a_redis_time_reply_before_the_epoch_is_an_internal_error() {
 fn scripts_read_redis_time_and_get_no_time_argument() {
     let source = TimeSource::Redis;
 
-    assert_eq!(source.prelude(), include_str!("scripts/time_redis.lua"));
+    assert_eq!(
+        source.prelude(&prefix()),
+        include_str!("scripts/time_redis.lua")
+    );
     assert_eq!(source.script_time_arg(), None);
 }
 
@@ -70,7 +77,13 @@ mod test_clock {
     fn under_an_injected_clock_scripts_read_the_time_argument() {
         let source = TimeSource::Injected(Arc::new(ManualClock::new(ts(1_000))));
 
-        assert_eq!(source.prelude(), include_str!("scripts/time_injected.lua"));
+        assert_eq!(
+            source.prelude(&prefix()),
+            format!(
+                "local INJECTED_TIME_KEY = \"\\97\\58\\116\\105\\109\\101\\58\\105\\110\\106\\101\\99\\116\\101\\100\"\n{}",
+                include_str!("scripts/time_injected.lua")
+            )
+        );
     }
 
     #[test]
@@ -92,7 +105,10 @@ mod test_clock {
 
         let source = TimeSource::for_connection();
 
-        assert_eq!(source.prelude(), include_str!("scripts/time_redis.lua"));
+        assert_eq!(
+            source.prelude(&prefix()),
+            include_str!("scripts/time_redis.lua")
+        );
     }
 
     #[test]
@@ -103,7 +119,13 @@ mod test_clock {
         let source = TimeSource::for_connection();
         remove_process_clock();
 
-        assert_eq!(source.prelude(), include_str!("scripts/time_injected.lua"));
+        assert_eq!(
+            source.prelude(&prefix()),
+            format!(
+                "local INJECTED_TIME_KEY = \"\\97\\58\\116\\105\\109\\101\\58\\105\\110\\106\\101\\99\\116\\101\\100\"\n{}",
+                include_str!("scripts/time_injected.lua")
+            )
+        );
         assert_eq!(source.script_time_arg(), Some("1000".to_owned()));
     }
 
