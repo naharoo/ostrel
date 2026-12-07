@@ -16,6 +16,7 @@ use ostrel_config::{AuthzDefaults, CelExpression};
 use super::*;
 use crate::admission::caller::Caller;
 use crate::admission::idempotency_key::KeyError;
+use crate::admission::rejection::Rejection;
 use crate::attachments::CallRefused;
 use crate::call_authz::CallAuthz;
 use crate::call_deadline::reach_deadline;
@@ -726,7 +727,7 @@ async fn a_cancel_by_key_of_an_op_nobody_knows_is_refused() {
         )
         .await;
 
-    assert_eq!(refused, Err(KeyCancelRefused::UnknownOp));
+    assert_eq!(refused, Err(KeyCancelRefused::Op(Rejection::UnknownOp)));
     assert_eq!(fixture.backend.take_calls(), Vec::new());
 }
 
@@ -963,7 +964,7 @@ fn every_refusal_of_a_cancel_by_key_has_the_outcome_the_spec_gives_it() {
         )
     );
     assert_eq!(
-        KeyCancelRefused::UnknownOp.outcome(),
+        KeyCancelRefused::Op(Rejection::UnknownOp).outcome(),
         rejected(RejectReason::NotFound, "unknown op")
     );
     assert_eq!(
@@ -1053,15 +1054,12 @@ fn two_refusals_of_a_cancel_by_key_are_equal_when_they_say_the_same_and_a_backen
         })
     };
 
-    assert_eq!(KeyCancelRefused::UnknownOp, KeyCancelRefused::UnknownOp);
-    assert_ne!(
-        KeyCancelRefused::UnknownOp,
-        KeyCancelRefused::AnonymousParty
-    );
-    assert_ne!(
-        KeyCancelRefused::ScopeUnresolved,
-        KeyCancelRefused::UnknownOp
-    );
+    let unknown = || KeyCancelRefused::Op(Rejection::UnknownOp);
+
+    assert_eq!(unknown(), unknown());
+    assert_ne!(unknown(), KeyCancelRefused::Op(Rejection::OpNotExposed));
+    assert_ne!(unknown(), KeyCancelRefused::AnonymousParty);
+    assert_ne!(KeyCancelRefused::ScopeUnresolved, unknown());
     assert_ne!(backend_error(), backend_error());
 }
 

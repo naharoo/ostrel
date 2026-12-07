@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use ostrel_core::admission::idempotency_key::{IdempotencyKey, KeyError};
+use ostrel_core::admission::rejection::Rejection;
 use ostrel_core::attachments::{CallLookup, CallState, InProgress};
 use ostrel_core::cancellation::{CancelReason, CancelResult, KeyCancelRefused};
 use ostrel_proto::identifiers::{CallId, OpId};
@@ -165,7 +166,16 @@ async fn every_refusal_of_the_core_has_the_status_the_spec_gives_it() {
             Code::PermissionDenied,
             "permission denied",
         ),
-        (KeyCancelRefused::UnknownOp, Code::NotFound, "unknown op"),
+        (
+            KeyCancelRefused::Op(Rejection::UnknownOp),
+            Code::NotFound,
+            "unknown op",
+        ),
+        (
+            KeyCancelRefused::Op(Rejection::OpNotExposed),
+            Code::NotFound,
+            "unknown op",
+        ),
         (
             KeyCancelRefused::ScopeUnresolved,
             Code::InvalidArgument,

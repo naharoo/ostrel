@@ -6,12 +6,15 @@ use std::time::SystemTime;
 use ostrel_auth::authz::{AuthzDecision, AuthzDefaultRules, CancelRule, Denial, authorize_attach};
 use ostrel_auth::cel::{CallIdentity, CallerIdentity, CelCompiler, CompileError};
 use ostrel_backend::types::CallRecord;
+use ostrel_config::ListenerConfig;
 use ostrel_proto::identifiers::{CallId, OpId, OpIdError};
 use ostrel_registry::latest_revisions::{LatestRevisions, LoadedOp, LoadedRevision};
 use ostrel_registry::op_policy::{EffectiveOpPolicy, SourceLayer};
 
 use crate::admission::caller::Caller;
 use crate::admission::op_expressions::resolve_scope;
+use crate::admission::op_resolution::resolve_op;
+use crate::admission::rejection::Rejection;
 
 /// Why a party may not touch the call it named.
 ///
@@ -42,10 +45,11 @@ pub enum NotAuthorized {
 }
 
 /// Why a party has no dedup scope for an op.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ScopeRefused {
-    /// The node holds no valid policy for the op.
-    UnknownOp,
+    /// The listener does not serve the op as an `Invoke` on it would: the party is refused as that `Invoke`
+    /// is.
+    Op(Rejection),
     /// The op's scope expression failed for the party.
     Unresolved,
 }
@@ -118,14 +122,19 @@ impl<'a> CallAuthz<'a> {
         )
     }
 
-    /// The dedup scope `party` has for the calls of `op`, which is also the scope it names a key in.
-    pub fn dedup_scope(&self, party: &Caller, op: &OpId) -> Result<String, ScopeRefused> {
-        let revision = self
-            .latest
-            .contract(op.package())
-            .ok_or(ScopeRefused::UnknownOp)?;
-        let policy = Reading::policy_of(&revision, op).ok_or(ScopeRefused::UnknownOp)?;
-        resolve_scope(policy, party, op, self.cel).map_err(|_unresolved| ScopeRefused::Unresolved)
+    /// The dedup scope `party` has for the calls of `op` on `listener`, which is also the scope it names a key
+    /// in. The op is resolved as an `Invoke` on the listener resolves it, so an op the listener does not
+    /// serve is refused as one nobody knows.
+    pub fn dedup_scope(
+        &self,
+        party: &Caller,
+        op: &OpId,
+        listener: &ListenerConfig,
+    ) -> Result<String, ScopeRefused> {
+        let resolved =
+            resolve_op(self.latest, &op.to_string(), listener).map_err(ScopeRefused::Op)?;
+        resolve_scope(&resolved.policy, party, op, self.cel)
+            .map_err(|_unresolved| ScopeRefused::Unresolved)
     }
 
     /// What either rule needs of the call and of the party asking about it.
