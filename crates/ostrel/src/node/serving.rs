@@ -82,6 +82,8 @@ fn bind_socket(address: SocketAddr) -> std::io::Result<(tokio::net::TcpSocket, S
     } else {
         tokio::net::TcpSocket::new_v6()?
     };
+    // A node that restarts must not be refused by the connections its previous run left in TIME_WAIT. On
+    // Linux this also lets two sockets that do not listen share an address, so a duplicate surfaces at listen.
     #[cfg(unix)]
     socket.set_reuseaddr(true)?;
     socket.bind(address)?;

@@ -6,6 +6,8 @@ use std::pin::Pin;
 use std::task::{Context, Waker};
 
 use ostrel_core::node_lease::NodeLease;
+use tracing::Instrument as _;
+use tracing::instrument::WithSubscriber as _;
 
 use super::StartupAbort;
 
@@ -28,8 +30,9 @@ pub(super) fn asked_for(shutdown: &mut Pin<&mut impl Future<Output = ()>>) -> bo
 }
 
 /// What a starting node has taken from its cluster and must give back unless it ran. A start that is dropped
-/// or panics before it ended gives it back on the runtime it runs on, best effort: where no runtime is
-/// running, or the runtime ends first, the lease expires instead.
+/// or panics before it ended gives it back on the runtime it runs on, best effort, logging to the logger of
+/// the code that dropped it: where no runtime is running, where the runtime ends before the leave ran, or
+/// where the process dies, the lease expires instead.
 #[derive(Default)]
 pub(super) struct Taken {
     lease: Option<&'static NodeLease<'static>>,
@@ -51,9 +54,12 @@ impl Taken {
         self.lease = None;
     }
 
+    /// Gives the lease back. The guard stays armed until the leave has answered, so that a start dropped
+    /// during it gives the lease back from its drop.
     async fn give_back(mut self) {
-        if let Some(lease) = self.lease.take() {
+        if let Some(lease) = self.lease {
             leave(lease).await;
+            self.lease = None;
         }
     }
 }
@@ -64,7 +70,9 @@ impl Drop for Taken {
             return;
         };
         match tokio::runtime::Handle::try_current() {
-            Ok(runtime) => drop(runtime.spawn(leave(lease))),
+            Ok(runtime) => {
+                drop(runtime.spawn(leave(lease).in_current_span().with_current_subscriber()))
+            }
             Err(_no_runtime) => {
                 tracing::warn!(
                     "a start ended where no runtime runs, so its lease is left to expire"

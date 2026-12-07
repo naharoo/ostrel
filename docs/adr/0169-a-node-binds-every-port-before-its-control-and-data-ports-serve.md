@@ -9,9 +9,10 @@ The control port and each data listener started to serve as soon as they were bo
 
 ## Decision
 
-- The ops port is bound and served first, because it only answers the probes, which say the node is not ready. The control port and every data listener are then bound, and none of them serves until the last bind succeeded. Serving then starts for the control port, then each data listener, in the order of the config.
-- Each port logs `this node serves a port` with its `address`, from the node's own task, when it starts to be served. The line after the last `this node bound a port` is what lets a test see the order.
+- The ops port is bound, listening and served first, because it only answers the probes, which say the node is not ready. The control port and every data listener are then *bound without listening*: a client that connects to one of them is refused, as it is to an address nobody holds. Only when the last bind succeeded does each of them start to listen, and then to serve, for the control port first, then each data listener in the order of the config. Port zero reads its port back from the bound socket.
+- Each of them logs `this node listens on a port` and then `this node serves a port` with its `address`, from the node's own task. The listens come after the last `this node bound a port`, which is what lets a test see the order.
+- No stop check follows the first of these ports starting to serve: from then on a shutdown is a drain. The last check is immediately before the ports start to listen.
 
 ## Consequences
 
-A start that aborts on a bind has served on no control or data port, which `serving` shows from the log. A node's ports are served within one scheduling round of each other instead of interleaved with the binds, which no client can tell.
+A start that aborts on a bind has served on no control or data port, which `serving` shows from the log. A node's ports are served within one scheduling round of each other instead of interleaved with the binds, which no client can tell: a connect before every port is bound is refused, and none is accepted into a backlog that a later failed bind would reset.
