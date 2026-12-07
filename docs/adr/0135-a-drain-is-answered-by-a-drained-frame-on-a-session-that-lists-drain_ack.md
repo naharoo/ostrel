@@ -9,7 +9,7 @@ A responder that drains sends `Drain` and then closes. An invocation the node cl
 
 ## Decision
 
-`SessionServerFrame` gains `Drained drained = 14`, an empty message. A node answers every `Drain` with exactly one `Drained`, after the last invocation it sent on that Session, and sends no invocation on it afterwards. A responder that waits for `Drained` before it closes loses no claimed attempt.
+`SessionServerFrame` gains `Drained drained = 14`, an empty message. A node answers every `Drain` with exactly one `Drained`, after the last invocation it sent on that Session, and sends no invocation on it afterwards. The rule binds the node's claims, not only its frames: once the node reads `Drain` it claims no further invocation for that Session, and it sends every invocation it had claimed for the Session before it sends `Drained`. A responder that waits for `Drained` before it closes loses no claimed attempt.
 
 A responder written before this frame cannot read it, so `Drained` is used only when both sides list the new capability `drain_ack`, added to [§30.9](../spec/30-sdks-codegen.md): the node sends it only to a Session whose `Hello.capabilities` lists it, and a responder waits for it only on a Session whose `Welcome.capabilities` lists it. On any other Session the drain behaves as before this frame. The SDK as it stands treats a `Drained` it did not ask for as a frame a responder of unary ops never receives.
 

@@ -197,7 +197,9 @@ message ReAuth { string access_token = 1; }
 // the responder still accepts and runs any Invocation it is sent.
 message Drain {}
 // The node's answer to Drain, sent only to a Session whose Hello and Welcome both list the drain_ack capability: every invocation the
-// node sent before it is on the Session and no invocation follows it, so the responder may finish what it holds and close.
+// node sent before it is on the Session and no invocation follows it, so the responder may finish what it holds and close. Once a node
+// reads Drain it claims no further invocation for that Session, and it sends every invocation it had claimed for the Session before
+// it sends Drained.
 message Drained {}
 
 message SessionServerFrame {
