@@ -8,9 +8,9 @@ use ostrel_proto::identifiers::AttemptRef;
 use ostrel_proto::ostrel::gateway::v1 as wire;
 use ostrel_proto::ostrel::gateway::v1::result::Result as Answer;
 
-use crate::outcome::UNDECLARED_ERROR;
 use crate::responder::frames::wire_attempt;
 use crate::responder::handlers::{DeclaredReply, Handled};
+use ostrel_proto::detail_code::UNDECLARED_ERROR;
 
 /// The detail code of an attempt the responder stopped for outliving its drain timeout.
 const DRAIN_TIMEOUT: &str = "DRAIN_TIMEOUT";

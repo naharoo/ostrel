@@ -3,6 +3,8 @@ use std::str::FromStr;
 
 use sha2::{Digest as _, Sha256};
 
+use crate::literals::ContentHashLiteral;
+
 /// The content hash of a canonical descriptor set: `sha256:` followed by the lowercase hex SHA-256 digest of the
 /// canonical bytes. Two hashes are equal exactly when their text forms are.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -57,6 +59,12 @@ impl FromStr for ContentHash {
             });
         }
         Ok(Self(text.to_owned()))
+    }
+}
+
+impl From<ContentHashLiteral<'_>> for ContentHash {
+    fn from(literal: ContentHashLiteral<'_>) -> Self {
+        Self(literal.text.to_owned())
     }
 }
 

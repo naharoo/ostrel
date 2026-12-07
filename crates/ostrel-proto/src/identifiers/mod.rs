@@ -7,6 +7,7 @@ mod op_id;
 mod prefixed_id;
 mod ts;
 
+pub use crate::literals::OpIdLiteral;
 pub use attempt::{AttemptNumber, AttemptNumberError, AttemptRef};
 pub use group::{Branch, GroupName, GroupNameError};
 pub use op_id::{ContractPackage, ContractPackageError, OpId, OpIdError};

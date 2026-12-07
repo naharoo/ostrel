@@ -4,12 +4,10 @@
 use std::fmt;
 use std::time::Duration;
 
+use ostrel_proto::detail_code::{INVALID_RESPONSE, UNDECLARED_ERROR};
 use ostrel_proto::ostrel::gateway::v1::{AppError, Final, Outcome};
 
 use crate::token::TokenError;
-
-const INVALID_RESPONSE: &str = "INVALID_RESPONSE";
-pub(crate) const UNDECLARED_ERROR: &str = "UNDECLARED_ERROR";
 
 pub use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode, RejectReason};
 pub use tonic::Code;

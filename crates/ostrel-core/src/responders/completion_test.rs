@@ -17,13 +17,13 @@ use prost_reflect::{DescriptorPool, DynamicMessage, Value};
 use ostrel_backend::{BackendError, ManualClock};
 
 use super::*;
-use crate::responders::result::{INVALID_RESPONSE, UNDECLARED_ERROR};
 use crate::test_backend::{CompleteReply, FailingMethod, FakeBackend, FakeCall};
 use crate::test_support::{
     BroadcastFixture, CallSettings, LOCAL_START_MICROS, SERVED_CONTRACT, UNTOUCHED_BRANCH,
     backend_clock, orders_revision, synced_revisions,
 };
 use ostrel_backend::types::CallState;
+use ostrel_proto::detail_code::{INVALID_RESPONSE, UNDECLARED_ERROR};
 use ostrel_proto::ostrel::{Delivery, Jitter, RetryOn};
 
 const CREATE: &str = "acme.orders.v1.Orders/Create";

@@ -1,8 +1,8 @@
 use proptest::prelude::*;
 
 use crate::canonical_descriptor_set::{ContentHash, ContentHashLiteral};
+use crate::detail_code;
 use crate::identifiers::{OpId, OpIdLiteral};
-use crate::{content_hash, detail_code, op_id};
 
 const DIGEST: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
@@ -49,17 +49,17 @@ fn digest_with(prefix: &str, digest: &str) -> String {
 fn op_id_macro_builds_the_op_id_its_text_parses_to() {
     let built: OpId = op_id!("acme.orders.v1.Orders/Create");
 
-    assert_eq!(
-        Ok(built),
-        "acme.orders.v1.Orders/Create".parse::<OpId>()
-    );
+    assert_eq!(Ok(built), "acme.orders.v1.Orders/Create".parse::<OpId>());
 }
 
 #[test]
 fn op_id_macro_is_usable_in_a_const_context() {
     const LITERAL: OpIdLiteral<'static> = op_id!(literal "acme.orders.v1.Orders/Create");
 
-    assert_eq!(OpId::from(LITERAL).to_string(), "acme.orders.v1.Orders/Create");
+    assert_eq!(
+        OpId::from(LITERAL).to_string(),
+        "acme.orders.v1.Orders/Create"
+    );
 }
 
 #[test]
@@ -81,7 +81,8 @@ fn op_id_literal_refuses_each_invalid_text_the_parser_refuses() {
 
 #[test]
 fn content_hash_macro_builds_the_hash_its_text_parses_to() {
-    let built: ContentHash = content_hash!("sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    let built: ContentHash =
+        content_hash!("sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
 
     assert_eq!(
         Ok(built),
