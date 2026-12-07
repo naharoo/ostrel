@@ -4,7 +4,7 @@ use ostrel_core::attachments::{CallLookup, CallRefused, CallState, Finished, InP
 use ostrel_core::cancellation::{CancelReason, CancelResult};
 use ostrel_proto::identifiers::{CallId, OpId};
 use ostrel_proto::ostrel::gateway::v1::{
-    CallState as WireState, CancelRequest, GetCallRequest, KeySelector, cancel_request,
+    CallState as WireState, CancelRequest, GetCallRequest, cancel_request,
 };
 use tonic::{Code, Request};
 
@@ -405,37 +405,6 @@ async fn a_cancel_of_a_call_no_party_may_have_is_not_found() {
 
     assert_eq!(refusal.code(), Code::NotFound);
     assert_eq!(refusal.message(), "unknown call");
-}
-
-#[tokio::test]
-async fn a_cancel_by_idempotency_key_needs_deduplication() {
-    let node = FakeNode::new();
-
-    let refusal = node
-        .service()
-        .cancel(
-            authenticated(CancelRequest {
-                selector: Some(cancel_request::Selector::Key(KeySelector {
-                    op: "acme.orders.v1.Orders/Create".to_owned(),
-                    idempotency_key: "order-17".to_owned(),
-                })),
-                reason: String::new(),
-                on_behalf_of: String::new(),
-            })
-            .await,
-        )
-        .await
-        .expect_err("cancelling by key is refused");
-
-    assert_eq!(refusal.code(), Code::Unimplemented);
-    assert_eq!(
-        refusal.message(),
-        "cancelling by idempotency key needs deduplication, which the core loop does not support yet"
-    );
-    assert!(
-        node.asked().cancelled.is_empty(),
-        "a refused request cancels nothing"
-    );
 }
 
 #[tokio::test]

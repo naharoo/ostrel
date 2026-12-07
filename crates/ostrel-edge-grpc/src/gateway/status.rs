@@ -7,7 +7,7 @@ use ostrel_core::admission::rejection::Rejection;
 use ostrel_core::cancellation::{CancelReason, CancelReasonError};
 use ostrel_core::responders::{InstanceLabelsError, InvalidProgressReport};
 use ostrel_core::sdk_support::SdkError;
-use ostrel_proto::identifiers::{AttemptNumberError, CallId, GroupNameError, IdError};
+use ostrel_proto::identifiers::{AttemptNumberError, CallId, GroupNameError, IdError, OpIdError};
 use ostrel_proto::ostrel::gateway::v1::RejectReason;
 use tonic::{Code, Status};
 
@@ -25,6 +25,7 @@ pub enum ProtocolViolation {
     NotACallId(IdError),
     ReasonNotAReason(CancelReasonError),
     NoSelector,
+    NotAnOpId(OpIdError),
     FirstFrameNotHello,
     NoHello,
     FrameBeforeWelcome,
@@ -76,6 +77,9 @@ impl fmt::Display for ProtocolViolation {
             ),
             Self::NotACallId(error) => write!(f, "the frame names no call: {error}"),
             Self::NoSelector => f.write_str("the cancel request names no call"),
+            Self::NotAnOpId(error) => {
+                write!(f, "the op of a key selector is not an op id: {error}")
+            }
             Self::ReasonNotAReason(error) => {
                 write!(f, "the cancel reason is not one a call keeps: {error}")
             }
