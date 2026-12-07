@@ -8,15 +8,16 @@ use std::future::{Future, IntoFuture};
 use std::pin::Pin;
 use std::sync::Arc;
 
-use ostrel_sdk::identifiers::{GroupName, OpId, OpIdError};
+use ostrel_sdk::identifiers::{GroupName, OpId};
 use ostrel_sdk::{
     Call, CallError, CallTimeout, Client, Completion, Ctx, DeclaredError, DeclaredReply, Failure,
-    Handled, Handler, Handlers, HandlersError, Interruption, MetadataName, UserToken,
+    Handled, Handler, HandlerError, Handlers, HandlersError, Interruption, MetadataName, UserToken,
 };
 use prost::Message as _;
 
 /// The content hash of `DESCRIPTOR_SET`, which a responder registers this contract by.
-pub const CONTENT_HASH: &str = "sha256:b7aae53efe168ed6907576ce797b040e612ddfce19b704ac27e99a5d4fca6c05";
+pub const CONTENT_HASH: &str =
+    "sha256:b7aae53efe168ed6907576ce797b040e612ddfce19b704ac27e99a5d4fca6c05";
 
 /// The versions of `ostrel-sdk` that read the gateway protocol the way this stub expects.
 pub const REQUIRED_RUNTIME: &str = "^0.1.0";
@@ -27,12 +28,16 @@ struct CallOptions {
     on_behalf_of: Option<UserToken>,
     timeout: Option<CallTimeout>,
     target_group: Option<GroupName>,
+    idempotency_key: Option<String>,
     metadata: Vec<(MetadataName, String)>,
 }
 
 impl CallOptions {
     fn apply(self, call: Call) -> Call {
         let mut call = call;
+        if let Some(key) = self.idempotency_key {
+            call = call.idempotency_key(key);
+        }
         if let Some(user) = self.on_behalf_of {
             call = call.on_behalf_of(user);
         }
@@ -106,19 +111,15 @@ pub struct OrdersClient {
 }
 
 impl OrdersClient {
-    /// # Errors
-    ///
-    /// Returns the error of the first op id that does not parse, which only a defect of
-    /// `protoc-gen-ostrel` produces.
-    pub fn new(ostrel: &Client) -> Result<Self, OpIdError> {
-        Ok(Self {
+    pub fn new(ostrel: &Client) -> Self {
+        Self {
             ostrel: ostrel.clone(),
-            create: Orders::CREATE.parse()?,
-            cancel: Orders::CANCEL.parse()?,
-            reserve: Orders::RESERVE.parse()?,
-            track: Orders::TRACK.parse()?,
-            r#move: Orders::MOVE.parse()?,
-        })
+            create: ostrel_sdk::op_id!("acme.orders.v1.Orders/Create"),
+            cancel: ostrel_sdk::op_id!("acme.orders.v1.Orders/Cancel"),
+            reserve: ostrel_sdk::op_id!("acme.orders.v1.Orders/Reserve"),
+            track: ostrel_sdk::op_id!("acme.orders.v1.Orders/Track"),
+            r#move: ostrel_sdk::op_id!("acme.orders.v1.Orders/Move"),
+        }
     }
 
     pub fn create(&self, request: crate::pb::CreateOrderRequest) -> OrdersCreateCall {
@@ -261,15 +262,13 @@ impl std::error::Error for OrdersCreateError {}
 
 fn orders_create_error(error: &DeclaredError) -> Result<OrdersCreateError, Interruption> {
     match error.type_name() {
-        "acme.orders.v1.InsufficientStock" => {
-            crate::pb::InsufficientStock::decode(error.payload())
-                .map(OrdersCreateError::InsufficientStock)
-                .map_err(|source| Interruption::UnreadableResponse {
-                    reason: format!(
-                        "the error `acme.orders.v1.InsufficientStock` does not decode: {source}"
-                    ),
-                })
-        }
+        "acme.orders.v1.InsufficientStock" => crate::pb::InsufficientStock::decode(error.payload())
+            .map(OrdersCreateError::InsufficientStock)
+            .map_err(|source| Interruption::UnreadableResponse {
+                reason: format!(
+                    "the error `acme.orders.v1.InsufficientStock` does not decode: {source}"
+                ),
+            }),
         "acme.orders.v1.OrderAlreadyExists" => {
             crate::pb::OrderAlreadyExists::decode(error.payload())
                 .map(OrdersCreateError::OrderAlreadyExists)
@@ -525,7 +524,13 @@ impl IntoFuture for OrdersReserveCall {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            if self.request.reservation_id.as_deref().unwrap_or_default().is_empty() {
+            if self
+                .request
+                .reservation_id
+                .as_deref()
+                .unwrap_or_default()
+                .is_empty()
+            {
                 return Err(missing_idempotency_key(Orders::RESERVE, "reservation_id"));
             }
             let call = Call::of(self.op, self.request.encode_to_vec())
@@ -864,15 +869,13 @@ impl std::error::Error for QuotesCreateError {}
 
 fn quotes_create_error(error: &DeclaredError) -> Result<QuotesCreateError, Interruption> {
     match error.type_name() {
-        "acme.orders.v1.InsufficientStock" => {
-            crate::pb::InsufficientStock::decode(error.payload())
-                .map(QuotesCreateError::InsufficientStock)
-                .map_err(|source| Interruption::UnreadableResponse {
-                    reason: format!(
-                        "the error `acme.orders.v1.InsufficientStock` does not decode: {source}"
-                    ),
-                })
-        }
+        "acme.orders.v1.InsufficientStock" => crate::pb::InsufficientStock::decode(error.payload())
+            .map(QuotesCreateError::InsufficientStock)
+            .map_err(|source| Interruption::UnreadableResponse {
+                reason: format!(
+                    "the error `acme.orders.v1.InsufficientStock` does not decode: {source}"
+                ),
+            }),
         type_name => Err(Interruption::UndeclaredError {
             type_name: type_name.to_owned(),
         }),
@@ -927,7 +930,12 @@ impl IntoFuture for QuotesCreateCall {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            if self.request.line.as_ref().is_none_or(|line| line.sku.is_empty()) {
+            if self
+                .request
+                .line
+                .as_ref()
+                .is_none_or(|line| line.sku.is_empty())
+            {
                 return Err(missing_idempotency_key(Quotes::CREATE, "line.sku"));
             }
             let call = Call::of(self.op, self.request.encode_to_vec())
@@ -991,15 +999,13 @@ impl std::error::Error for QuotesPriceError {}
 
 fn quotes_price_error(error: &DeclaredError) -> Result<QuotesPriceError, Interruption> {
     match error.type_name() {
-        "acme.orders.v1.InsufficientStock" => {
-            crate::pb::InsufficientStock::decode(error.payload())
-                .map(QuotesPriceError::InsufficientStock)
-                .map_err(|source| Interruption::UnreadableResponse {
-                    reason: format!(
-                        "the error `acme.orders.v1.InsufficientStock` does not decode: {source}"
-                    ),
-                })
-        }
+        "acme.orders.v1.InsufficientStock" => crate::pb::InsufficientStock::decode(error.payload())
+            .map(QuotesPriceError::InsufficientStock)
+            .map_err(|source| Interruption::UnreadableResponse {
+                reason: format!(
+                    "the error `acme.orders.v1.InsufficientStock` does not decode: {source}"
+                ),
+            }),
         type_name => Err(Interruption::UndeclaredError {
             type_name: type_name.to_owned(),
         }),

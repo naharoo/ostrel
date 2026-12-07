@@ -94,7 +94,7 @@ service Orders {
 }
 
 #[test]
-fn a_client_parses_every_op_id_of_its_service_once() {
+fn a_client_builds_every_op_id_of_its_service_from_a_literal_checked_when_the_stub_is_compiled() {
     let stub = orders_stub(ONE_OP);
 
     assert_declares(
@@ -103,10 +103,12 @@ fn a_client_parses_every_op_id_of_its_service_once() {
     );
     assert_declares(
         &stub,
-        "    pub fn new(ostrel: &Client) -> Result<Self, OpIdError> {\n        \
-         Ok(Self {\n            ostrel: ostrel.clone(),\n            \
-         create: Orders::CREATE.parse()?,\n        })\n    }",
+        "    pub fn new(ostrel: &Client) -> Self {\n        \
+         Self {\n            ostrel: ostrel.clone(),\n            \
+         create: ostrel_sdk::op_id!(\"acme.orders.v1.Orders/Create\"),\n        }\n    }",
     );
+    assert_does_not_declare(&stub, "OpIdError");
+    assert_does_not_declare(&stub, ".parse()");
 }
 
 #[test]
@@ -263,7 +265,7 @@ fn awaiting_a_call_reads_the_result_or_stands_in_for_it_with_an_interruption() {
     assert_declares(
         &stub,
         "use ostrel_sdk::{\n    Call, CallError, CallTimeout, Client, Completion, Ctx, DeclaredError, DeclaredReply, \
-         Failure,\n    Handled, Handler, Handlers, HandlersError, Interruption, MetadataName, UserToken,\n};",
+         Failure,\n    Handled, Handler, HandlerError, Handlers, HandlersError, Interruption, MetadataName, UserToken,\n};",
     );
 }
 
@@ -389,10 +391,9 @@ service Orders {
 }
 
 #[test]
-fn an_integer_key_field_is_empty_when_it_is_zero() {
-    assert_declares(
-        &orders_stub(
-            r#"
+fn an_integer_key_field_of_zero_is_a_key_so_its_call_is_never_refused_for_the_key() {
+    let stub = orders_stub(
+        r#"
 message CreateOrderRequest { uint64 sequence = 1; }
 message M {}
 service Orders {
@@ -401,9 +402,116 @@ service Orders {
   }
 }
 "#,
-        ),
-        "            if self.request.sequence == 0 {",
     );
+
+    assert_does_not_declare(&stub, "sequence == 0");
+    assert_does_not_declare(&stub, "missing_idempotency_key");
+    assert_does_not_declare(&stub, "idempotency key field, is empty");
+}
+
+#[test]
+fn an_integer_key_field_beside_a_text_key_field_leaves_the_text_key_refused_when_empty() {
+    let stub = orders_stub(
+        r#"
+message CreateOrderRequest { uint64 sequence = 1; }
+message TrackRequest { string order_id = 1; }
+message M {}
+service Orders {
+  rpc Create(CreateOrderRequest) returns (M) {
+    option (ostrel.op) = { idempotency: { key_field: "sequence" } };
+  }
+  rpc Track(TrackRequest) returns (M) {
+    option (ostrel.op) = { idempotency: { key_field: "order_id" } };
+  }
+}
+"#,
+    );
+
+    assert_does_not_declare(&stub, "sequence == 0");
+    assert_declares(&stub, "            if self.request.order_id.is_empty() {");
+    assert_declares(
+        &stub,
+        "fn missing_idempotency_key<E>(op: &str, field: &str) -> CallError<E> {",
+    );
+}
+
+#[test]
+fn an_integer_key_field_nested_in_a_message_is_a_key_at_zero_when_the_message_is_there() {
+    let stub = orders_stub(
+        r#"
+message Header { uint64 sequence = 1; }
+message CreateOrderRequest { Header header = 1; }
+message M {}
+service Orders {
+  rpc Create(CreateOrderRequest) returns (M) {
+    option (ostrel.op) = { idempotency: { key_field: "header.sequence" } };
+  }
+}
+"#,
+    );
+
+    assert_declares(&stub, "            if self.request.header.is_none() {");
+    assert_does_not_declare(&stub, "sequence == 0");
+}
+
+#[test]
+fn an_op_that_takes_its_key_from_the_header_lets_its_call_carry_one() {
+    let stub = orders_stub(
+        r#"
+message M {}
+service Orders {
+  rpc Create(M) returns (M) {
+    option (ostrel.op) = { idempotency: { key_header: true } };
+  }
+  rpc Cancel(M) returns (M);
+}
+"#,
+    );
+
+    assert_declares(&stub, "    idempotency_key: Option<String>,\n");
+    assert_declares(
+        &stub,
+        "        if let Some(key) = self.idempotency_key {\n            call = call.idempotency_key(key);\n        }",
+    );
+    let create = stub
+        .split("pub struct OrdersCreateCall")
+        .nth(1)
+        .and_then(|rest| rest.split("pub struct OrdersCancelCall").next())
+        .expect("the stub declares both calls");
+    assert!(
+        create.contains(
+            "    /// The idempotency key of the call, which the op reads from the call's header.\n    \
+             #[must_use]\n    pub fn idempotency_key(mut self, key: String) -> Self {\n        \
+             self.options.idempotency_key = Some(key);\n        self\n    }"
+        ),
+        "the call of a key_header op has no key setter: {create}"
+    );
+    let cancel = stub
+        .split("pub struct OrdersCancelCall")
+        .nth(1)
+        .and_then(|rest| rest.split("fn orders_cancel_reply").next())
+        .expect("the stub declares the cancel call");
+    assert!(
+        !cancel.contains("pub fn idempotency_key"),
+        "an op without a header key has a key setter: {cancel}"
+    );
+}
+
+#[test]
+fn a_key_field_op_has_no_key_setter_because_the_node_ignores_a_key_sent_beside_its_field() {
+    let stub = orders_stub(
+        r#"
+message CreateOrderRequest { string order_id = 1; }
+message M {}
+service Orders {
+  rpc Create(CreateOrderRequest) returns (M) {
+    option (ostrel.op) = { idempotency: { key_field: "order_id" } };
+  }
+}
+"#,
+    );
+
+    assert_does_not_declare(&stub, "pub fn idempotency_key");
 }
 
 #[test]
@@ -776,12 +884,12 @@ fn a_service_has_a_handler_trait_with_one_method_per_op_that_answers_with_the_op
     assert_declares(
         &stub,
         "    fn create(\n        &self,\n        ctx: Ctx,\n        request: crate::pb::CreateOrderRequest,\n    \
-         ) -> impl Future<Output = Result<crate::pb::CreateOrderResponse, OrdersCreateError>> + Send;",
+         ) -> impl Future<Output = Result<crate::pb::CreateOrderResponse, HandlerError<OrdersCreateError>>> + Send;",
     );
     assert_declares(
         &stub,
         "    fn cancel(\n        &self,\n        ctx: Ctx,\n        request: crate::pb::CreateOrderRequest,\n    \
-         ) -> impl Future<Output = Result<crate::pb::CreateOrderResponse, OrdersCancelError>> + Send;",
+         ) -> impl Future<Output = Result<crate::pb::CreateOrderResponse, HandlerError<OrdersCancelError>>> + Send;",
     );
 }
 
@@ -794,7 +902,25 @@ fn the_handler_trait_adds_no_error_union_of_its_own() {
         2,
         "one union per op, which a caller and a handler share"
     );
-    assert_does_not_declare(&stub, "HandlerError");
+    assert_does_not_declare(&stub, "pub enum HandlerError");
+    assert_does_not_declare(&stub, "pub struct HandlerError");
+}
+
+#[test]
+fn a_declared_error_marks_itself_retryable_or_carries_a_message_as_the_error_a_handler_returns() {
+    let stub = orders_stub(TWO_OPS_ONE_ERROR);
+
+    assert_declares(
+        &stub,
+        "impl OrdersCreateError {\n    \
+         /// Marks the error as one the handler vouches the call may try again after.\n    \
+         #[must_use]\n    pub fn retryable(self) -> HandlerError<Self> {\n        \
+         HandlerError::from(self).retryable()\n    }\n\n    \
+         /// A human-readable message the caller can read, which the node sanitizes first.\n    \
+         #[must_use]\n    pub fn with_message(self, message: String) -> HandlerError<Self> {\n        \
+         HandlerError::from(self).with_message(message)\n    }\n}",
+    );
+    assert_declares(&stub, "impl OrdersCancelError {\n    /// Marks the error");
 }
 
 #[test]
@@ -829,7 +955,7 @@ fn an_invocation_is_decoded_handled_and_encoded_by_the_dispatch_of_its_op() {
          ),\n                };\n            }\n        };\n        \
          match handler.create(ctx, request).await {\n            \
          Ok(response) => Handled::Response(response.encode_to_vec()),\n            \
-         Err(error) => Handled::Declared(orders_create_reply(&error)),\n        }\n    })\n}",
+         Err(error) => error.into_handled(orders_create_reply),\n        }\n    })\n}",
     );
 }
 
@@ -921,7 +1047,7 @@ fn the_stub_imports_what_its_handler_trait_is_made_of() {
     assert_declares(
         &stub,
         "use ostrel_sdk::{\n    Call, CallError, CallTimeout, Client, Completion, Ctx, DeclaredError, DeclaredReply, Failure,\n    \
-         Handled, Handler, Handlers, HandlersError, Interruption, MetadataName, UserToken,\n};",
+         Handled, Handler, HandlerError, Handlers, HandlersError, Interruption, MetadataName, UserToken,\n};",
     );
 }
 
