@@ -85,11 +85,22 @@ impl NodeClock {
     }
 
     fn offset(&self) -> i64 {
-        *self
+        let read = *self
             .offset_micros
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner);
+        at_least_the_floor(read)
     }
+}
+
+#[cfg(not(feature = "test-clock"))]
+fn at_least_the_floor(offset_micros: i64) -> i64 {
+    offset_micros
+}
+
+#[cfg(feature = "test-clock")]
+fn at_least_the_floor(offset_micros: i64) -> i64 {
+    offset_micros.max(forced_refresh::offset_floor())
 }
 
 /// What a refresh answers: the request it covers, which only a build with `test-clock` ever makes.
@@ -131,7 +142,7 @@ async fn next_refresh(ticks: &mut tokio::time::Interval, follower: &Follower) ->
 /// node before the scenario that moved it goes on; `ostrel serve` never calls it.
 #[cfg(feature = "test-clock")]
 pub mod forced_refresh {
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex, PoisonError};
 
     use std::time::Duration;
@@ -146,6 +157,20 @@ pub mod forced_refresh {
     static REQUESTED: AtomicU64 = AtomicU64::new(0);
     static WAKE: Notify = Notify::const_new();
     static FOLLOWERS: Mutex<Vec<Arc<AtomicU64>>> = Mutex::new(Vec::new());
+    static OFFSET_FLOOR: AtomicI64 = AtomicI64::new(i64::MIN);
+
+    /// Makes every node clock of this process read Backend time at least `offset_micros` ahead of its local
+    /// time from this call on, whatever offset it last read. A process that is about to move the time its
+    /// scripts hand the Backend raises the floor first, so that no instant a node computes itself (the queue
+    /// expiry of a dispatch, the deadline of a call) is in the time before the move while the Backend already
+    /// compares it against the time after. The floor is never lowered.
+    pub fn raise_offset_floor(offset_micros: i64) {
+        OFFSET_FLOOR.fetch_max(offset_micros, Ordering::SeqCst);
+    }
+
+    pub(super) fn offset_floor() -> i64 {
+        OFFSET_FLOOR.load(Ordering::SeqCst)
+    }
 
     /// A node clock that follows Backend time, with the last request a read of its own covered.
     pub(super) struct Follower {
