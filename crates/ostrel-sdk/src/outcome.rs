@@ -30,10 +30,11 @@ impl Completion {
         let Some(outcome) = frame.outcome else {
             return Self::violated(ProtocolViolation::FinalWithoutOutcome);
         };
+        let executed = outcome.executed();
         match outcome.code() {
             OutcomeCode::Ok => Self::Response(frame.payload),
             OutcomeCode::AppError => match outcome.app_error {
-                Some(declared) => Self::Declared(DeclaredError::of(declared)),
+                Some(declared) => Self::Declared(DeclaredError::of(declared, executed)),
                 None => Self::violated(ProtocolViolation::AppErrorWithoutError),
             },
             OutcomeCode::Unspecified => Self::violated(ProtocolViolation::OutcomeUnreadable),
@@ -66,6 +67,7 @@ pub struct DeclaredError {
     payload: Vec<u8>,
     retryable: bool,
     message: String,
+    executed: Executed,
 }
 
 impl DeclaredError {
@@ -87,13 +89,75 @@ impl DeclaredError {
         &self.message
     }
 
-    fn of(error: AppError) -> Self {
+    /// Whether the op's handler ran, as the outcome of the call said: a retryable error the handler vouched
+    /// committed nothing is not executed.
+    pub fn executed(&self) -> Executed {
+        self.executed
+    }
+
+    /// The op's own error type `error`, decoded from this one, with what the wire carried beside it.
+    pub fn declared<E>(&self, error: E) -> Declared<E> {
+        Declared::new(error, self.retryable, self.message.clone(), self.executed)
+    }
+
+    fn of(error: AppError, executed: Executed) -> Self {
         Self {
             type_name: error.r#type,
             payload: error.payload,
             retryable: error.retryable,
             message: error.message,
+            executed,
         }
+    }
+}
+
+/// An error an op declares, decoded into the op's own error type `E`, with what the wire carried beside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Declared<E> {
+    error: E,
+    retryable: bool,
+    message: String,
+    executed: Executed,
+}
+
+impl<E> Declared<E> {
+    pub fn new(error: E, retryable: bool, message: String, executed: Executed) -> Self {
+        Self {
+            error,
+            retryable,
+            message,
+            executed,
+        }
+    }
+
+    /// The op's own error, the union of the errors it declares.
+    pub fn error(&self) -> &E {
+        &self.error
+    }
+
+    pub fn into_error(self) -> E {
+        self.error
+    }
+
+    /// Whether the responder marked the error worth another attempt.
+    pub fn is_retryable(&self) -> bool {
+        self.retryable
+    }
+
+    /// The message the responder gave the error, after the node sanitized it; empty when it gave none.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// Whether the op's handler ran, as the outcome of the call said.
+    pub fn executed(&self) -> Executed {
+        self.executed
+    }
+}
+
+impl<E: fmt::Display> fmt::Display for Declared<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.error.fmt(f)
     }
 }
 
@@ -366,16 +430,16 @@ impl fmt::Display for ServerFrameKind {
 #[derive(Debug, thiserror::Error)]
 pub enum CallError<E> {
     #[error("the op reported an error it declares: {0}")]
-    App(E),
+    App(Declared<E>),
     #[error(transparent)]
     Ostrel(Failure),
 }
 
 impl<E> CallError<E> {
-    /// Whether the op's handler ran. An error the op declares is one its handler decided, so it ran.
+    /// Whether the op's handler ran, as the outcome of the call said.
     pub fn executed(&self) -> Executed {
         match self {
-            Self::App(_) => Executed::Yes,
+            Self::App(declared) => declared.executed(),
             Self::Ostrel(failure) => failure.executed(),
         }
     }
