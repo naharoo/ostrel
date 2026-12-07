@@ -435,6 +435,87 @@ fn a_registration_the_session_does_not_hold_has_no_claim_to_settle() {
 }
 
 #[test]
+fn a_session_that_stopped_its_credits_advertises_none_for_any_registration() {
+    let mut held = SessionRegistrations::default();
+    let first = RegId::generate();
+    let second = RegId::generate();
+    held.hold(first, capacity(4));
+    held.hold(second, capacity(4));
+    held.grant_more(&first, 3).expect("the Session holds it");
+    held.grant_more(&second, 1).expect("the Session holds it");
+    assert!(!held.credits_stopped());
+
+    held.stop_credits();
+
+    assert!(held.credits_stopped());
+    assert_eq!(
+        held.renewals(),
+        vec![
+            RegRenewal {
+                reg_id: first,
+                advertised_credits: 0
+            },
+            RegRenewal {
+                reg_id: second,
+                advertised_credits: 0
+            }
+        ]
+    );
+    assert_eq!(claimable(&held, &first), 0);
+}
+
+#[test]
+fn a_grant_after_the_credits_stopped_adds_nothing_and_is_all_refused() {
+    let (mut held, reg_id) = holding(4);
+    held.stop_credits();
+
+    assert_eq!(
+        held.grant_more(&reg_id, 3),
+        Ok(Granted {
+            credits: 0,
+            refused: 3
+        })
+    );
+    assert_eq!(claimable(&held, &reg_id), 0);
+}
+
+#[test]
+fn a_grant_for_a_registration_the_session_does_not_hold_is_unknown_even_after_the_credits_stopped()
+{
+    let mut held = SessionRegistrations::default();
+    let reg_id = RegId::generate();
+    held.stop_credits();
+
+    assert_eq!(
+        held.grant_more(&reg_id, 1),
+        Err(UnknownRegistration { reg_id })
+    );
+}
+
+#[test]
+fn a_claim_whose_answer_was_lost_is_repeated_after_the_credits_stopped() {
+    let (mut held, reg_id) = holding(4);
+    held.grant_more(&reg_id, 2).expect("the Session holds it");
+    let first = pending(&held, &reg_id).expect("it has credits");
+    held.claim_failed(&reg_id, &answer_lost())
+        .expect("the Session holds it");
+
+    held.stop_credits();
+
+    assert_eq!(pending(&held, &reg_id), Some(first));
+}
+
+#[test]
+fn a_claim_that_was_never_made_is_not_made_once_the_credits_stopped() {
+    let (mut held, reg_id) = holding(4);
+    held.grant_more(&reg_id, 2).expect("the Session holds it");
+
+    held.stop_credits();
+
+    assert_eq!(pending(&held, &reg_id), None);
+}
+
+#[test]
 fn the_claim_ids_of_two_registrations_never_meet() {
     let mut held = SessionRegistrations::default();
     let first = RegId::generate();

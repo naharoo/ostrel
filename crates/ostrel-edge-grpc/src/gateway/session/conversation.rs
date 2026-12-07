@@ -22,7 +22,7 @@ use crate::gateway::session::frames::{
 };
 use crate::gateway::session::invocations::invocation;
 use crate::gateway::session::use_cases::Session;
-use crate::gateway::status::INTERNAL_DETAIL;
+use crate::gateway::status::{INTERNAL_DETAIL, ProtocolViolation};
 
 /// What a responder is told when its Session is no longer authenticated. Which way it failed reaches the
 /// node's log alone: a refusal describes no credential.
@@ -156,15 +156,20 @@ async fn exchange(
                 Ok(Asked::Drain) => {
                     drained_owed |= drain_ack && !draining_responder;
                     draining_responder = true;
+                    session.registrations.stop_credits();
                     settle_drain(session, &mut drained_owed, sink).await
+                }
+                Ok(Asked::Register { .. }) if draining_responder => {
+                    return sink
+                        .fail(ProtocolViolation::RegisterAfterDrain.status())
+                        .await;
                 }
                 Ok(Asked::Register { reg_ref, request }) => {
                     register(service, session, reg_ref, request, sink).await
                 }
                 Ok(Asked::Deregister(reg_id)) => deregister(service, session, reg_id).await,
                 Ok(Asked::Grant { reg_id, credits }) => {
-                    let claiming = !(drain_ack && draining_responder);
-                    grant(service, session, reg_id, credits, claiming, sink).await
+                    grant(service, session, reg_id, credits, sink).await
                 }
                 Ok(Asked::Heartbeat(attempts)) => heartbeat(service, session, attempts, sink).await,
                 Ok(Asked::Reported { attempt, result }) => {
@@ -268,9 +273,12 @@ async fn grant(
     mut session: Session,
     reg_id: RegId,
     credits: u32,
-    claiming: bool,
     sink: &FrameSink<wire::SessionServerFrame>,
 ) -> Step {
+    if session.registrations.credits_stopped() {
+        tracing::debug!(%reg_id, credits, "a responder that drains granted credits, which a draining session takes none of");
+        return Step::Go(session);
+    }
     match session.registrations.grant_more(&reg_id, credits) {
         Ok(granted) if granted.refused > 0 => {
             tracing::debug!(
@@ -285,11 +293,7 @@ async fn grant(
             return Step::Go(session);
         }
     }
-    if claiming {
-        claim(service, session, reg_id, sink).await
-    } else {
-        Step::Go(session)
-    }
+    claim(service, session, reg_id, sink).await
 }
 
 /// Claims for every registration the Session holds, which is what the poll interval is for: a responder with

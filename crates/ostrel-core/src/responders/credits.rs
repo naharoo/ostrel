@@ -18,6 +18,8 @@ pub struct SessionRegistrations {
     /// The attempts the Backend re-homed to this Session by a resume or a heartbeat, which no claim of its own
     /// booked.
     rebound: Vec<AttemptRef>,
+    /// Whether the responder said it takes no more invocations: no registration holds a credit from then on.
+    credits_stopped: bool,
 }
 
 #[derive(Debug)]
@@ -96,7 +98,14 @@ impl SessionRegistrations {
         reg_id: &RegId,
         credits: u32,
     ) -> Result<Granted, UnknownRegistration> {
+        let stopped = self.credits_stopped;
         let held = self.entry_mut(reg_id)?;
+        if stopped {
+            return Ok(Granted {
+                credits: 0,
+                refused: credits,
+            });
+        }
         let free = held.free();
         let wanted = held.credits.saturating_add(credits);
         held.credits = wanted.min(free);
@@ -104,6 +113,20 @@ impl SessionRegistrations {
             credits: held.credits,
             refused: wanted - held.credits,
         })
+    }
+
+    /// Takes every credit back and refuses the grants that follow, as a responder that drains asks: the
+    /// registrations advertise none from the next renewal on, and what a claim whose answer is unknown asks
+    /// for is not affected.
+    pub fn stop_credits(&mut self) {
+        self.credits_stopped = true;
+        for held in self.held.values_mut() {
+            held.credits = 0;
+        }
+    }
+
+    pub fn credits_stopped(&self) -> bool {
+        self.credits_stopped
     }
 
     /// How many invocations the registration may claim now; none while it has no credits.

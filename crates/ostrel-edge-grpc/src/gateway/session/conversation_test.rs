@@ -1508,17 +1508,21 @@ async fn a_drain_of_the_node_after_drained_still_tells_the_session_to_go_elsewhe
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_session_without_drain_ack_is_still_claimed_for_by_a_grant_that_follows_its_drain() {
+async fn a_session_without_drain_ack_is_claimed_for_nothing_by_a_grant_that_follows_its_drain() {
     let node = FakeNode::new();
-    let attempt = attempt_of(CallId::generate());
-    node.will_claim(Ok(vec![claimed(attempt.clone())]));
+    node.will_claim(Ok(vec![claimed(attempt_of(CallId::generate()))]));
     let mut session = registered_session(&node).await;
 
     session.send(drain()).await;
     session.send(grant(1)).await;
+    tokio::time::sleep(FOUR_CLAIM_INTERVALS).await;
+    session.hang_up();
 
-    let invocation = invocation_of(session.next_frame().await);
-    assert_eq!(invocation.r#ref, Some(wire_attempt(&attempt)));
+    assert!(
+        session.ended().await,
+        "the responder asked for no more invocations"
+    );
+    assert_eq!(node.asked().claimed, Vec::new());
 }
 
 fn heartbeat() -> wire::SessionClientFrame {
