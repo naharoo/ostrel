@@ -159,7 +159,7 @@ fn logged_within(logged: &std::sync::mpsc::Receiver<serde_json::Value>, msg: &st
     let deadline = Instant::now() + Duration::from_secs(60);
     while let Some(left) = deadline.checked_duration_since(Instant::now()) {
         match logged.recv_timeout(left) {
-            Ok(line) if line["msg"] == msg => return true,
+            Ok(line) if ports::says(&line, msg) => return true,
             Ok(_other) => {}
             Err(_ended_or_timed_out) => return false,
         }
@@ -298,7 +298,7 @@ fn bound_when_ready(logged: &std::sync::mpsc::Receiver<serde_json::Value>) -> Op
         let line = logged.recv_timeout(left).ok()?;
         ops = ops.or_else(|| ports::port_bound(&line, "ops"));
         control = control.or_else(|| ports::port_bound(&line, "control"));
-        if line["msg"] == "this node is ready" {
+        if ports::says(&line, "this node is ready") {
             return Some(BoundPorts { ops: ops?, control });
         }
     }

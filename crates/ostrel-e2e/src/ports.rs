@@ -50,13 +50,16 @@ struct Bound {
 impl Bound {
     fn of(line: &str) -> Option<Self> {
         let line: serde_json::Value = serde_json::from_str(line).ok()?;
-        if line["msg"] != "this node bound a port" {
+        if line.get("msg")?.as_str()? != "this node bound a port" {
             return None;
         }
-        let address: std::net::SocketAddr = line["address"].as_str()?.parse().ok()?;
+        let address: std::net::SocketAddr = line.get("address")?.as_str()?.parse().ok()?;
         Some(Self {
-            kind: line["port"].as_str()?.to_owned(),
-            listener: line["listener"].as_str().map(str::to_owned),
+            kind: line.get("port")?.as_str()?.to_owned(),
+            listener: line
+                .get("listener")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
             port: address.port(),
         })
     }

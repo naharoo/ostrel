@@ -163,7 +163,7 @@ async fn run(
 ) -> Result<(), StartupAbort> {
     let mut shutdown = std::pin::pin!(shutdown);
     let mut taken = Taken::nothing();
-    let outcome = starting(&mut start, secrets, shutdown.as_mut(), &mut taken).await;
+    let outcome = Box::pin(starting(&mut start, secrets, shutdown.as_mut(), &mut taken)).await;
     ended(taken, outcome).await
 }
 

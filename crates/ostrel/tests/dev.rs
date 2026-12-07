@@ -35,7 +35,7 @@ use tracing::instrument::WithSubscriber as _;
 fn bound_count(logs: &Captured) -> usize {
     logs.lines()
         .iter()
-        .filter(|line| line["msg"] == "this node bound a port")
+        .filter(|line| ports::says(line, "this node bound a port"))
         .count()
 }
 

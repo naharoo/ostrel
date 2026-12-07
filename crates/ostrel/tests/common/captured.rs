@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::ports::port_bound;
+use super::ports::{port_bound, says};
 
 #[derive(Clone, Default)]
 pub(crate) struct Captured(Arc<Mutex<Vec<u8>>>);
@@ -55,7 +55,7 @@ impl Captured {
     pub(crate) async fn until_logged(&self, msg: &str) -> Result<(), String> {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         loop {
-            if self.lines().iter().any(|line| line["msg"] == msg) {
+            if self.lines().iter().any(|line| says(line, msg)) {
                 return Ok(());
             }
             if tokio::time::Instant::now() >= deadline {
