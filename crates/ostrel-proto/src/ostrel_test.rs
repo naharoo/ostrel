@@ -1086,3 +1086,25 @@ fn the_frames_added_to_the_streams_are_members_of_the_oneof_of_their_message() {
         );
     }
 }
+
+const REMOVED_REGS_FIELD: [u8; 9] = [0x12, 0x07, 0x0a, 0x03, b'a', b'b', b'c', 0x10, 0x02];
+
+#[test]
+fn a_heartbeat_that_still_carries_the_removed_regs_is_read_as_one_without_them() {
+    let without = gateway::v1::Heartbeat {
+        in_flight: vec![gateway::v1::AttemptHeartbeat {
+            r#ref: Some(gateway::v1::AttemptRef {
+                call_id: "the-call".to_owned(),
+                branch: String::new(),
+                attempt: 1,
+            }),
+            progress: None,
+        }],
+    };
+    let mut bytes = without.encode_to_vec();
+    bytes.extend_from_slice(&REMOVED_REGS_FIELD);
+
+    let decoded = gateway::v1::Heartbeat::decode(bytes.as_slice()).expect("regs is skipped");
+
+    assert_eq!(decoded, without);
+}
