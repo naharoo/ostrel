@@ -79,3 +79,5 @@ F239 the progress report a Broadcast's record holds is the latest one made by an
 F240 a branch that retries keeps the report it made on the call's record while it backs off and while its retry runs without a report, until the retry's own report replaces it
 F241 a stopping attempt and a branch the decision of a Broadcast stopped still report, and are answered with their stop; the report of an attempt whose branch ended is refused (the heartbeat is answered `Gone`) and the call keeps the report it had
 F242 a read of a Broadcast's branches leaves out the groups it names, ignores a group the call lacks, keeps the order of the rest, and the excluded groups added back make the decided snapshot
+F243 one `progress` call announces a call once however many of its branches reported, and one that reports nothing announces nothing
+F244 the events of a channel are delivered in the order of the calls that published them, and a `notify` made after those calls returned comes after every event they published

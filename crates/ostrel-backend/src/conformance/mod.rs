@@ -90,6 +90,7 @@ pub use broadcast::{
     f241_a_stopping_attempt_and_a_branch_the_decision_stopped_still_report_and_an_ended_attempt_does_not,
     f242_the_groups_a_reader_already_has_are_not_read_again_and_the_rest_keep_their_order,
     f243_one_progress_call_announces_a_call_once_however_many_of_its_branches_reported,
+    f244_the_events_of_a_channel_arrive_in_the_order_their_publishing_calls_returned,
 };
 pub use call_listing::{
     f129_calls_lists_the_calls_matching_every_field_of_its_filter_by_call_id,
@@ -576,6 +577,7 @@ macro_rules! run_conformance {
             f240_a_branch_that_retries_keeps_the_report_it_made_until_its_new_attempt_reports,
             f241_a_stopping_attempt_and_a_branch_the_decision_stopped_still_report_and_an_ended_attempt_does_not,
             f243_one_progress_call_announces_a_call_once_however_many_of_its_branches_reported,
+            f244_the_events_of_a_channel_arrive_in_the_order_their_publishing_calls_returned,
             f242_the_groups_a_reader_already_has_are_not_read_again_and_the_rest_keep_their_order,
             f48_cancel_by_key_cancels_the_call_its_record_names_within_its_scope,
             f182_a_cancel_by_key_executed_twice_or_whose_answer_was_lost_takes_effect_once,

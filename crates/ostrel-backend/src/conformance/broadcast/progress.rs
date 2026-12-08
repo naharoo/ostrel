@@ -12,7 +12,10 @@ use crate::Backend;
 use crate::conformance::samples::ATTEMPT_LEASE_TTL;
 use crate::conformance::scenarios::ok_result;
 use crate::conformance::{BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend};
-use crate::types::{AttemptProgress, AttemptState, CallState, Channel, CollectRule, Event, Next};
+use crate::types::{
+    AttemptProgress, AttemptState, CallState, Channel, CollectRule, Event, Next, StreamDirection,
+    StreamRef,
+};
 
 fn report_of(percent: u32) -> Progress {
     Progress {
@@ -299,5 +302,56 @@ pub async fn f243_one_progress_call_announces_a_call_once_however_many_of_its_br
         "one report among entries without one announces the call"
     );
     assert_silent(backend, Channel::Call(id), &mut events, "and once").await?;
+    Ok(())
+}
+
+pub async fn f244_the_events_of_a_channel_arrive_in_the_order_their_publishing_calls_returned<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let fleet = start(&fixture, &["eu"], CollectRule::All).await?;
+    fleet.claim_all(backend, &["eu"]).await?;
+    let id = fleet.call_id();
+    let mut events = backend.subscribe(&[Channel::Call(id)]).await?;
+
+    for percent in [10, 20, 30] {
+        heartbeat_of(backend, &fleet, "eu", Some(report_of(percent))).await?;
+    }
+    fleet.finish(backend, "eu", ok_result("e")).await?;
+    let sentinel = Event::StreamActivity {
+        stream: StreamRef {
+            call_id: id,
+            direction: StreamDirection::Up,
+        },
+    };
+    backend.notify(Channel::Call(id), sentinel.clone()).await?;
+
+    let running = Event::CallChanged {
+        call_id: id,
+        state: CallState::Running,
+    };
+    let completed = Event::CallChanged {
+        call_id: id,
+        state: CallState::Completed,
+    };
+    let mut received = Vec::new();
+    for _ in 0..5 {
+        received.push(next_event(&mut events).await?);
+    }
+    assert_eq!(
+        received,
+        vec![
+            running.clone(),
+            running.clone(),
+            running,
+            completed,
+            sentinel
+        ],
+        "the events of a channel are delivered in the order of the calls that published them, and a notify made \
+         after those calls returned comes after every event they published"
+    );
     Ok(())
 }
