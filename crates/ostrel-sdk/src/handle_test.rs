@@ -818,6 +818,79 @@ async fn a_broadcast_decided_with_no_branch_collects_none() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_final_frame_without_branches_ends_the_call_and_leaves_the_branches_received_with_the_caller()
+ {
+    let fake = FakeGateway::answering(Vec::new());
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, _signals) = broadcasting_on(
+        gateway,
+        carrying(vec![
+            branch(branch_result("east", b"one")),
+            branch(branch_result("west", b"two")),
+            failed(OutcomeCode::DeadlineExceeded, Executed::Unknown),
+        ]),
+    );
+
+    let collected = handle.collect().await;
+
+    assert_eq!(
+        collected.branches(),
+        &[won("east", b"one"), won("west", b"two")]
+    );
+    assert!(
+        matches!(
+            collected.outcome(),
+            Completion::Failed(failure)
+                if failure.code() == OutcomeCode::DeadlineExceeded && failure.interruption().is_none()
+        ),
+        "the call's own outcome stands, got {:?}",
+        collected.outcome()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_branchless_final_frame_leaves_the_branches_a_caller_read_one_by_one_as_they_were_yielded()
+ {
+    let fake = FakeGateway::answering(Vec::new());
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (mut handle, _signals) = broadcasting_on(
+        gateway,
+        carrying(vec![
+            branch(branch_result("east", b"one")),
+            failed(OutcomeCode::DeadlineExceeded, Executed::Unknown),
+        ]),
+    );
+
+    assert_eq!(handle.next_branch().await, Some(won("east", b"one")));
+    assert_eq!(handle.next_branch().await, None);
+    let collected = handle.collect().await;
+
+    assert_eq!(collected.branches(), &[won("east", b"one")]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_branchless_final_frame_after_no_frame_ends_the_call_with_no_branch() {
+    let fake = FakeGateway::answering(Vec::new());
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, _signals) = broadcasting_on(
+        gateway,
+        carrying(vec![failed(
+            OutcomeCode::DeadlineExceeded,
+            Executed::Unknown,
+        )]),
+    );
+
+    let collected = handle.collect().await;
+
+    assert_eq!(collected.branches(), &[]);
+    assert!(matches!(
+        collected.outcome(),
+        Completion::Failed(failure)
+            if failure.code() == OutcomeCode::DeadlineExceeded && failure.interruption().is_none()
+    ));
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_dropped_broadcast_handle_reads_and_writes_nothing_more() {
     let fake = FakeGateway::answering(Vec::new());
     let gateway = gateway(&fake, no_wait(), tokens());
