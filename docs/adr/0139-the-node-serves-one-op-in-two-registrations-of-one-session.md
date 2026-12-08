@@ -17,4 +17,6 @@ What the SDK does with the field, and when it lifts its own build-time refusal o
 
 ## Consequences
 
+An `Invocation` can name a `reg_id` the responder has already given up: a claim whose answer was lost and that the Backend still holds for a registration the responder deregistered is repeated, and what the repeat returns is sent ([ADR 0140](0140-a-drain-claims-nothing-more-for-the-session-and-is-answered-once.md)). The node may send such an invocation, and the responder answers it as an invocation it cannot serve: the SDK fails that attempt with an error that names the `reg_id`, so the attempt ends through its result and not through its lease.
+
 The edge's own tests pin each of these on the Session. The SDK keeps refusing the program until its responder reads `reg_id`.
