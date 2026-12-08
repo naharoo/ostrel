@@ -156,10 +156,13 @@ async fn a_clock_moved_while_every_node_waits_on_the_backend_is_moved_at_once_an
         .collect();
     assert_eq!(relays.len(), cluster.nodes.len());
     for relay in &relays {
-        relay.hold();
+        relay.hold().await;
     }
     ostrel_e2e::wait::until("every node's Backend command held", GRACE, || async {
-        relays.iter().all(|relay| relay.held() >= 1).then_some(())
+        relays
+            .iter()
+            .all(|relay| relay.held_commands() >= 1)
+            .then_some(())
     })
     .await?;
 

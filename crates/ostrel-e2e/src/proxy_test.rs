@@ -199,7 +199,7 @@ async fn echo_backend() -> SocketAddr {
 
 async fn until_held(proxy: &Proxy, count: usize) {
     until("the relay holding chunks", GRACE, || async {
-        (proxy.held() == count).then_some(())
+        (proxy.held_commands() == count).then_some(())
     })
     .await
     .expect("the relay holds exactly what was sent");
@@ -228,7 +228,7 @@ async fn what_is_held_is_delivered_in_order_after_the_release_and_not_before() {
     stream.write_all(b"0").await.expect("the relay takes bytes");
     assert_eq!(read_exactly(&mut stream, 1).await, b"0");
 
-    proxy.hold();
+    proxy.hold().await;
     stream.write_all(b"a").await.expect("the relay takes bytes");
     until_held(&proxy, 1).await;
     stream.write_all(b"b").await.expect("the relay takes bytes");
@@ -247,9 +247,9 @@ async fn the_count_is_the_chunks_held_one_per_connection_and_falls_to_zero_when_
         .expect("the proxy starts");
     let mut first = TcpStream::connect(proxy.address()).await.expect("accepted");
     let mut second = TcpStream::connect(proxy.address()).await.expect("accepted");
-    assert_eq!(proxy.held(), 0);
+    assert_eq!(proxy.held_commands(), 0);
 
-    proxy.hold();
+    proxy.hold().await;
     first.write_all(b"x").await.expect("the relay takes bytes");
     until_held(&proxy, 1).await;
     second.write_all(b"y").await.expect("the relay takes bytes");
@@ -275,9 +275,13 @@ async fn a_chunk_on_its_way_back_is_held_and_counted_as_well() {
     let mut question = [0_u8; 1];
     server.read_exact(&mut question).await.expect("it arrives");
 
-    proxy.hold();
+    proxy.hold().await;
     server.write_all(b"r").await.expect("the relay takes bytes");
-    until_held(&proxy, 1).await;
+    until("the relay holding the answer", GRACE, || async {
+        (proxy.held_replies() == 1).then_some(())
+    })
+    .await
+    .expect("the answer is held");
     assert!(would_block(&client), "a held answer came through");
 
     proxy.release();
@@ -289,7 +293,7 @@ async fn a_connection_made_while_the_relay_holds_is_held_too() {
     let proxy = Proxy::start(vec![echo_backend().await])
         .await
         .expect("the proxy starts");
-    proxy.hold();
+    proxy.hold().await;
 
     let mut stream = TcpStream::connect(proxy.address()).await.expect("accepted");
     stream.write_all(b"z").await.expect("the relay takes bytes");
@@ -311,7 +315,7 @@ async fn a_held_answer_is_not_counted_as_a_held_command_and_a_held_command_is_no
     let mut client = TcpStream::connect(proxy.address()).await.expect("accepted");
     let (mut server, _peer) = backend.accept().await.expect("the relay connects");
 
-    proxy.hold();
+    proxy.hold().await;
     server.write_all(b"r").await.expect("the relay takes bytes");
     until("the relay holding the answer", GRACE, || async {
         (proxy.held_replies() == 1).then_some(())

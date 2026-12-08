@@ -135,10 +135,13 @@ async fn a_call_survives_a_redis_that_stops_answering_for_less_than_a_lease_and_
     assert_eq!(relays.len(), cluster.nodes.len());
 
     for relay in &relays {
-        relay.hold();
+        relay.hold().await;
     }
     until("every node's Backend command held", GRACE, || async {
-        relays.iter().all(|relay| relay.held() >= 1).then_some(())
+        relays
+            .iter()
+            .all(|relay| relay.held_commands() >= 1)
+            .then_some(())
     })
     .await?;
     let leased_until = cluster
@@ -207,10 +210,13 @@ async fn outage_longer_than_a_lease(
         .collect();
     assert_eq!(relays.len(), cluster.nodes.len());
     for relay in &relays {
-        relay.hold();
+        relay.hold().await;
     }
     until("every node's Backend command held", GRACE, || async {
-        relays.iter().all(|relay| relay.held() >= 1).then_some(())
+        relays
+            .iter()
+            .all(|relay| relay.held_commands() >= 1)
+            .then_some(())
     })
     .await?;
     until_every_node_is(cluster, false).await?;

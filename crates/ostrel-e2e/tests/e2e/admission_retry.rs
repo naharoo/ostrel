@@ -79,7 +79,7 @@ async fn a_call_sent_while_redis_does_not_answer_is_admitted_once_when_it_answer
     let order = "o-admission-retried";
     let relays = relays(&cluster);
     for relay in &relays {
-        relay.hold();
+        relay.hold().await;
     }
 
     let resume = async {
@@ -120,7 +120,7 @@ async fn a_redis_that_does_not_answer_until_after_the_deadline_ends_the_call_int
     cluster.until_serving(&caller).await?;
     let relays = relays(&cluster);
     for relay in &relays {
-        relay.hold();
+        relay.hold().await;
     }
 
     let (completion, tried) = tokio::join!(
