@@ -16,6 +16,7 @@ use ostrel_sdk::{
     Attachment, CallState, CancelReason, Completion, Executed, OutcomeCode, StatusRead,
 };
 use ostrel_testkit::billing_contract::{self, Invoices};
+use ostrel_testkit::example_contract;
 use prost::Message as _;
 
 use crate::support::{
@@ -369,7 +370,14 @@ async fn one_responder_session_serves_two_contracts_and_each_call_reaches_the_ha
     );
 
     started_together?;
-    assert!(matches!(orders, Completion::Response(_)), "{orders:?}");
+    let Completion::Response(acknowledged) = orders else {
+        return Err(format!("the Orders call did not answer: {orders:?}").into());
+    };
+    assert_eq!(
+        acknowledged,
+        example_contract::pb::Acknowledgement {}.encode_to_vec(),
+        "the Orders handler answers an Acknowledgement, which the Invoices handler never does"
+    );
     assert_eq!(invoice_of(billing)?, invoice_number(&billing_order));
     responder
         .exactly(&format!("started {orders_order}"), 1)
