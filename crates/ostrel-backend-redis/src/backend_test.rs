@@ -6,11 +6,11 @@ use ostrel_backend::conformance::call_every_method;
 use ostrel_backend::types::{
     Admission, AppErrorBlob, AttemptProgress, AttemptState, CallFilter, CallSelector, CallState,
     CallSummary, CancelRequest, CancelResult, Capabilities, Made, NewCall, Page, Paged,
-    ResolveReason, ResolveTarget, StateFilter,
+    ResolveReason, ResolveTarget, StateFilter, Transition,
 };
 use ostrel_backend::{BackendError, LAYOUT_VERSION, LayoutCheckError, check_layout};
 use ostrel_proto::identifiers::{AttemptNumber, CallId, GroupName, NodeId};
-use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
 use redis::AsyncCommands;
 
 use super::*;
@@ -945,6 +945,76 @@ async fn key_exists(redis: &TestRedis, key: &str) -> bool {
 }
 
 const QUEUE: &str = "test:q:acme.orders.v1.Orders/Create:default";
+
+/// A call admitted by a build that did not write the `pattern` field of the call hash.
+async fn admit_as_an_earlier_build_did(
+    redis: &TestRedis,
+    backend: &RedisBackend,
+    pattern: ExchangePattern,
+) -> NewCall {
+    let mut call = sample_call();
+    call.record.exchange_pattern = pattern.into();
+    backend.admit(call.clone()).await.unwrap();
+    let removed: i64 = redis
+        .admin()
+        .await
+        .hdel(format!("test:call:{}", call.call_id), "pattern")
+        .await
+        .unwrap();
+    assert_eq!(removed, 1);
+    call
+}
+
+#[tokio::test]
+async fn a_call_admitted_without_a_stored_pattern_dispatches_naming_the_pattern_of_its_record() {
+    for pattern in [
+        ExchangePattern::RequestResponse,
+        ExchangePattern::RequestStream,
+        ExchangePattern::StreamRequest,
+        ExchangePattern::Channel,
+    ] {
+        let redis = TestRedis::start().await;
+        let backend = connect(&redis).await;
+        let call = admit_as_an_earlier_build_did(&redis, &backend, pattern).await;
+        let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+
+        let dispatched = backend
+            .dispatch(&call.call_id, to_default(queue_expires_at))
+            .await
+            .unwrap();
+
+        let Transition::Applied(moved) = dispatched else {
+            panic!("expected the dispatch to apply, got {dispatched:?}");
+        };
+        assert_eq!(moved.call.exchange_pattern, pattern);
+        assert_eq!(moved.call.op, call.op);
+    }
+}
+
+#[tokio::test]
+async fn a_call_admitted_without_a_stored_pattern_cancels_naming_the_pattern_of_its_record() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let call =
+        admit_as_an_earlier_build_did(&redis, &backend, ExchangePattern::RequestStream).await;
+
+    let cancelled = backend
+        .cancel(
+            CallSelector::CallId(call.call_id),
+            CancelRequest {
+                reason: "no".to_owned(),
+                by: "client".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let CancelResult::Finished { moved, .. } = cancelled else {
+        panic!("expected the cancel to finish the call, got {cancelled:?}");
+    };
+    assert_eq!(moved.call.exchange_pattern, ExchangePattern::RequestStream);
+    assert_eq!(moved.call.op, call.op);
+}
 
 #[tokio::test]
 async fn admit_stores_the_call_its_watchdog_and_deadline_entries_and_lists_it_active() {

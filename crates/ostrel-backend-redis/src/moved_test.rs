@@ -2,6 +2,8 @@ use ostrel_backend::BackendError;
 use ostrel_backend::types::{AttemptMove, AttemptPhase, CallMove, CallState, Made};
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, Outcome, OutcomeCode};
+use ostrel_proto::ostrel::internal::v1::CallRecordInit;
+use prost::Message;
 use redis::Value;
 
 use super::*;
@@ -368,6 +370,85 @@ fn an_exchange_pattern_no_call_has_is_unexpected() {
             "exchange pattern {code}"
         );
     }
+}
+
+fn row_of_a_call_without_a_stored_pattern(record: Value) -> Value {
+    row(vec![
+        text("new"),
+        text(OP),
+        record,
+        Value::Int(ADMITTED_AT),
+        text("RUNNING"),
+        text("RUNNING"),
+        row(Vec::new()),
+        row(Vec::new()),
+    ])
+}
+
+fn stored_record(exchange_pattern: i32) -> Vec<u8> {
+    CallRecordInit {
+        exchange_pattern,
+        ..CallRecordInit::default()
+    }
+    .encode_to_vec()
+}
+
+#[test]
+fn a_call_stored_without_its_pattern_names_the_pattern_of_its_record() {
+    for pattern in [
+        ExchangePattern::RequestResponse,
+        ExchangePattern::RequestStream,
+        ExchangePattern::StreamRequest,
+        ExchangePattern::Channel,
+    ] {
+        let mut reply = reply_of(row_of_a_call_without_a_stored_pattern(Value::BulkString(
+            stored_record(pattern.into()),
+        )));
+
+        let moved = moved(&mut reply, call_id()).unwrap();
+
+        assert_eq!(moved.call.exchange_pattern, pattern);
+    }
+}
+
+#[test]
+fn a_call_stored_without_its_pattern_whose_record_names_none_is_unexpected() {
+    for code in [0, 9] {
+        let mut reply = reply_of(row_of_a_call_without_a_stored_pattern(Value::BulkString(
+            stored_record(code),
+        )));
+
+        let error = moved(&mut reply, call_id()).unwrap_err();
+
+        assert_eq!(
+            unexpected(&error),
+            &RedisBackendError::UnexpectedReply {
+                script: "complete",
+                expected: "an exchange pattern",
+                found: format!("int({code})"),
+            },
+            "exchange pattern {code}"
+        );
+    }
+}
+
+#[test]
+fn a_call_stored_without_its_pattern_whose_record_is_not_a_record_is_unexpected() {
+    let garbage = vec![0xff, 0xff, 0xff];
+    let mut reply = reply_of(row_of_a_call_without_a_stored_pattern(Value::BulkString(
+        garbage.clone(),
+    )));
+
+    let error = moved(&mut reply, call_id()).unwrap_err();
+
+    assert_eq!(
+        unexpected(&error),
+        &RedisBackendError::UnexpectedReply {
+            script: "complete",
+            expected: "an encoded ostrel.internal.v1.CallRecordInit",
+            found: format!("{:?}", Value::BulkString(garbage)),
+        }
+    );
 }
 
 #[test]
