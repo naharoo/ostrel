@@ -11,24 +11,31 @@ use std::time::Duration;
 use ostrel_backend::types::ExpiryKind;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::{ConfigOptions, RetrySpec};
+use ostrel_e2e::frame_relay::{Direction, FrameRelay, Rpc};
 use ostrel_e2e::node_config::{Extra, Timing};
+use ostrel_e2e::proxy::Proxy;
 use ostrel_e2e::raw_client::{RawClient, RawStream, call_header};
 use ostrel_e2e::responder_process::ResponderProcess;
 use ostrel_e2e::wait::{GRACE, bounded};
-use ostrel_e2e::warehouse::{Behaviour, receipt_number};
+use ostrel_e2e::warehouse::{Behaviour, notice_gate, notice_order, receipt_number};
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
     BranchResult, CallHeader, CallState as WireState, Executed as WireExecuted, Final,
     InvokeClientFrame, InvokeServerFrame, OutcomeCode as WireCode, invoke_client_frame,
     invoke_server_frame,
 };
+use ostrel_sdk::CallTimeout;
 use ostrel_testkit::broadcast_contract::{Notices, pb};
+use ostrel_testkit::example_contract::{
+    Notices as OrdersNotices, NoticesAnnounceBranch, NoticesClient, pb as orders_pb,
+};
 use prost::Message as _;
 
 use crate::support::{
-    Test, accepted_frame, assert_frames_are_the_branches_of, broadcast_final_of, cancel_frame,
-    cluster_serving_broadcast_with, options, outcome_of, recorded, retry_policy, retrying, summed,
-    triple, until_attempts_ended, until_groups_serve, watching_reapers,
+    LONG_CALL, Test, accepted_frame, assert_frames_are_the_branches_of, broadcast_final_of,
+    cancel_frame, cluster_serving_broadcast_with, cluster_serving_contracts, options, outcome_of,
+    recorded, retry_policy, retrying, summed, triple, until_attempts_ended, until_groups_serve,
+    watching_reapers,
 };
 use crate::waiting::until_in;
 
@@ -1674,5 +1681,149 @@ async fn a_caller_that_attaches_after_the_decision_is_sent_every_branch_and_then
     assert_eq!(the_final(frames.get(3))?.branches, decided.branches);
     responders[1].release("north-held").await?;
     responders[2].release("south-held").await?;
+    Ok(())
+}
+
+/// A cluster of three nodes with a responder of each of `groups` that serves the `Notices` ops of the orders
+/// contract, which a generated client calls.
+async fn cluster_of_groups_serving_notices(
+    groups: &[&str],
+) -> Result<(Cluster, Responders), Box<dyn Error>> {
+    let cluster = cluster_serving_contracts(groups.len() + 1).await?;
+    let mut responders = Vec::new();
+    for (index, group) in groups.iter().enumerate() {
+        responders.push(cluster.notices_responder(index + 1, group, 2)?);
+    }
+    until_groups_serve(&cluster, OrdersNotices::ANNOUNCE, groups).await?;
+    Ok((cluster, responders))
+}
+
+fn total(value: u32) -> orders_pb::Total {
+    orders_pb::Total { value }
+}
+
+/// The group of a branch and what it answered, which is what the stub of a Broadcast shows of it.
+fn shown(branch: &NoticesAnnounceBranch) -> Result<(String, u32), Box<dyn Error>> {
+    match branch.result() {
+        Ok(answered) => Ok((branch.group().to_owned(), answered.value)),
+        Err(failure) => Err(format!("the branch of {} failed: {failure:?}", branch.group()).into()),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_generated_client_is_handed_one_result_per_group_and_collects_what_the_final_frame_carries()
+-> Test {
+    let (cluster, _responders) = cluster_of_groups_serving_notices(&["east", "north"]).await?;
+    let caller = cluster.client(0).await?;
+
+    let mut branches = NoticesClient::new(&caller)
+        .announce(total(0))
+        .timeout(CallTimeout::try_from(LONG_CALL)?)
+        .branches()
+        .await
+        .map_err(|failure| format!("{failure:?}"))?;
+    let call_id = branches.call_id();
+    let mut handed = Vec::new();
+    while let Some(branch) = bounded("a branch", GRACE, branches.next_branch()).await? {
+        handed.push(shown(&branch)?);
+    }
+    let collected = bounded("the call decided", GRACE, branches.collect()).await?;
+    let status = recorded(&cluster, 0, call_id).await?;
+
+    handed.sort();
+    assert_eq!(
+        handed,
+        [("east".to_owned(), 0), ("north".to_owned(), 0)],
+        "one result for each group, as the group's responder answered"
+    );
+    let mut collected_branches = collected
+        .branches()
+        .iter()
+        .map(shown)
+        .collect::<Result<Vec<_>, _>>()?;
+    collected_branches.sort();
+    assert_eq!(collected_branches, handed);
+    let mut carried: Vec<(String, u32)> = status
+        .branches
+        .iter()
+        .map(|branch| {
+            Ok((
+                branch.group.clone(),
+                orders_pb::Total::decode(branch.payload.as_slice())?.value,
+            ))
+        })
+        .collect::<Result<_, prost::DecodeError>>()?;
+    carried.sort();
+    assert_eq!(
+        carried, handed,
+        "the branches the Final frame of the call carries"
+    );
+    let outcome = collected
+        .outcome()
+        .as_ref()
+        .map_err(|failure| format!("{failure:?}"))?;
+    assert_eq!(
+        outcome.encode_to_vec(),
+        status.payload,
+        "the response the call was decided with"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_generated_client_that_attached_again_midway_is_handed_no_branch_twice() -> Test {
+    let (cluster, mut responders) = cluster_of_groups_serving_notices(&["east", "north"]).await?;
+    let relay = FrameRelay::start(vec![cluster.data_address(0)]).await?;
+    let cutter = Proxy::start(vec![relay.address()]).await?;
+    let caller = cluster.client_through(&cutter.endpoint(), 0).await?;
+    let held = notice_order(7);
+
+    let mut branches = NoticesClient::new(&caller)
+        .announce(total(7))
+        .timeout(CallTimeout::try_from(LONG_CALL)?)
+        .branches()
+        .await
+        .map_err(|failure| format!("{failure:?}"))?;
+    until_started(&responders, &held).await?;
+    responders[0].release(&notice_gate(7)).await?;
+    let first = bounded("the first branch", GRACE, branches.next_branch())
+        .await?
+        .ok_or("the call was decided before its first branch")?;
+    let before_the_cut = relay.count(Rpc::Invoke, Direction::ToClient, "Branch")?;
+
+    let second = {
+        let (second, driven) = tokio::join!(branches.next_branch(), async {
+            cutter.cut_connections();
+            let attached = relay
+                .until_count(
+                    "the branch that ended, sent again on the attached stream",
+                    Rpc::Attach,
+                    Direction::ToClient,
+                    "Branch",
+                    1,
+                    GRACE,
+                )
+                .await;
+            drop(responders[1].release(&notice_gate(7)).await);
+            attached
+        });
+        driven?;
+        second.ok_or("the call was decided before its second branch")?
+    };
+    let decided = bounded("the call decided", GRACE, branches.next_branch()).await?;
+    let collected = bounded("the call collected", GRACE, branches.collect()).await?;
+
+    assert_eq!(shown(&first)?, ("east".to_owned(), 7));
+    assert_eq!(shown(&second)?, ("north".to_owned(), 7));
+    assert!(decided.is_none(), "no third branch");
+    assert_eq!(before_the_cut, 1);
+    assert_eq!(relay.count(Rpc::Invoke, Direction::ToNode, "Header")?, 1);
+    assert_eq!(relay.count(Rpc::Attach, Direction::ToNode, "Header")?, 1);
+    assert_eq!(
+        relay.count(Rpc::Attach, Direction::ToClient, "Branch")?,
+        2,
+        "the attached stream carried the branch the caller had, and the one it had not"
+    );
+    assert_eq!(collected.branches().len(), 2);
     Ok(())
 }
