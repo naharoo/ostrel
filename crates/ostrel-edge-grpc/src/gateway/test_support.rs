@@ -60,7 +60,7 @@ use crate::gateway::session::use_cases::{
     StoppedAttempt,
 };
 use crate::gateway::use_cases::{
-    CallUseCases, PollAttachmentWithProgress, RequestCancelOnListener, WatchCall,
+    CallUseCases, LookUpAfterCancel, PollAttachmentWithProgress, RequestCancelOnListener, WatchCall,
 };
 use crate::oauth::test_support::{NOW, at, client_auth};
 
@@ -418,6 +418,7 @@ struct Programmed {
     branch_polls: VecDeque<Result<Polled, CallRefused>>,
     progress_polls: VecDeque<Result<Polled, CallRefused>>,
     look_ups: VecDeque<Result<CallLookup, CallRefused>>,
+    look_ups_after_cancel: VecDeque<Result<CallLookup, CallRefused>>,
     cancels: VecDeque<Result<CancelResult, CallRefused>>,
     key_cancels: VecDeque<Result<CancelResult, KeyCancelRefused>>,
     authentications: VecDeque<Result<SessionToken, Rejection>>,
@@ -449,6 +450,7 @@ pub(crate) struct Asked {
     /// The attachment of each poll that reads the report alone, in order.
     pub(crate) progress_polled: Vec<Attachment>,
     pub(crate) looked_up: Vec<(String, CallId)>,
+    pub(crate) looked_up_after_cancel: Vec<CallId>,
     pub(crate) cancelled: Vec<(String, CallId, CancelReason)>,
     /// The party, the name of the listener, the op, the key and the reason of each cancel by key.
     pub(crate) cancelled_by_key: Vec<(Caller, String, OpId, String, CancelReason)>,
@@ -513,8 +515,6 @@ pub(crate) struct FakeNode {
     stops: StopNotices,
     keepalive_interval: Duration,
     claim_interval: Duration,
-    /// When the node began, on the clock of the test: what the node reads as its local time counts from it.
-    started: tokio::time::Instant,
 }
 
 impl Default for FakeNode {
@@ -528,7 +528,6 @@ impl Default for FakeNode {
                 .invoke_keepalive_interval
                 .as_duration(),
             claim_interval: HousekeepingConfig::default().poll_interval.as_duration(),
-            started: tokio::time::Instant::now(),
         }
     }
 }
@@ -585,6 +584,14 @@ impl FakeNode {
         answer: Result<CancelResult, KeyCancelRefused>,
     ) -> &Self {
         self.programmed().key_cancels.push_back(answer);
+        self
+    }
+
+    pub(crate) fn will_look_up_after_cancel(
+        &self,
+        answer: Result<CallLookup, CallRefused>,
+    ) -> &Self {
+        self.programmed().look_ups_after_cancel.push_back(answer);
         self
     }
 
@@ -926,21 +933,15 @@ impl FakeNode {
         })
     }
 
-    /// The node's local time, which moves with the clock of the test.
-    fn local_now(&self) -> Ts {
-        const START_MICROS: i64 = 1_800_000_000_000_000;
-        let elapsed = i64::try_from(self.started.elapsed().as_micros()).unwrap_or(i64::MAX);
-        Ts::try_from(START_MICROS.saturating_add(elapsed)).expect("the test instant is valid")
-    }
-
     fn claiming(&self) -> ClaimInvocations {
         let node = self.clone();
         Arc::new(move |mut session, reg_id| {
             let node = node.clone();
             Box::pin(async move {
-                let given_up = session
-                    .registrations
-                    .give_up_stale_claims(&session.instance.session_id, node.local_now());
+                let given_up = session.registrations.give_up_stale_claims(
+                    &session.instance.session_id,
+                    tokio::time::Instant::now(),
+                );
                 node.asked().given_up.extend(given_up);
                 let claim = session
                     .registrations
@@ -958,7 +959,7 @@ impl FakeNode {
                     .claims
                     .pop_front()
                     .unwrap_or_else(|| Ok(Vec::new()));
-                claimed(session, reg_id, answer, node.local_now())
+                claimed(session, reg_id, answer, tokio::time::Instant::now())
             })
         })
     }
@@ -1010,6 +1011,21 @@ impl FakeNode {
                     .cancels
                     .pop_front()
                     .expect("the test programmed a cancel")
+            })
+        })
+    }
+
+    fn looking_up_after_cancel(&self) -> LookUpAfterCancel {
+        let node = self.clone();
+        Arc::new(move |call_id, listener| {
+            let node = node.clone();
+            Box::pin(async move {
+                node.asked().listeners_of_named_calls.push(listener.name);
+                node.asked().looked_up_after_cancel.push(call_id);
+                node.programmed()
+                    .look_ups_after_cancel
+                    .pop_front()
+                    .expect("the test programmed a lookup after a cancel")
             })
         })
     }
@@ -1087,6 +1103,7 @@ impl FakeNode {
                         .expect("the test programmed a lookup")
                 })
             }),
+            look_up_after_cancel: self.looking_up_after_cancel(),
             cancel: Arc::new(move |party, call_id, reason| {
                 let node = cancelling.clone();
                 Box::pin(async move {
@@ -1144,7 +1161,7 @@ fn claimed(
     mut session: Session,
     reg_id: RegId,
     answer: Result<Vec<Invocation>, RegistrationError>,
-    now: Ts,
+    now: tokio::time::Instant,
 ) -> (Session, Result<Vec<Invocation>, RegistrationError>) {
     let allowed = session
         .registrations

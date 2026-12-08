@@ -328,7 +328,7 @@ async fn a_cancel_answers_where_the_call_stands_after_it() {
     let call_id = CallId::generate();
     let node = FakeNode::new();
     node.will_cancel(Ok(cancel_stopping(call_id)))
-        .will_look_up(Ok(running()));
+        .will_look_up_after_cancel(Ok(running()));
 
     let answer = node
         .service()
@@ -359,11 +359,70 @@ async fn a_cancel_answers_where_the_call_stands_after_it() {
 }
 
 #[tokio::test]
+async fn a_cancel_a_party_was_allowed_is_answered_with_the_status_of_the_call_where_a_status_read_of_it_is_not_found()
+ {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_cancel(Ok(cancel_stopping(call_id)))
+        .will_look_up(Err(CallRefused::NotFound { call_id }))
+        .will_look_up_after_cancel(Ok(running()));
+
+    let answer = node
+        .service()
+        .cancel(
+            authenticated(CancelRequest {
+                selector: Some(cancel_request::Selector::CallId(call_id.to_string())),
+                reason: "no longer needed".to_owned(),
+                on_behalf_of: String::new(),
+            })
+            .await,
+        )
+        .await
+        .expect("a cancel the party was allowed to make is answered with the call's status")
+        .into_inner();
+
+    assert_eq!(
+        answer.status.expect("a status").state,
+        i32::from(WireState::Running)
+    );
+    assert_eq!(
+        node.asked().looked_up,
+        Vec::new(),
+        "the attach rule is not applied"
+    );
+    assert_eq!(node.asked().looked_up_after_cancel, vec![call_id]);
+}
+
+#[tokio::test]
+async fn a_cancel_of_a_call_the_listener_hides_is_still_answered_not_found_after_the_cancel() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_cancel(Ok(cancel_stopping(call_id)))
+        .will_look_up_after_cancel(Err(CallRefused::NotFound { call_id }));
+
+    let refusal = node
+        .service()
+        .cancel(
+            authenticated(CancelRequest {
+                selector: Some(cancel_request::Selector::CallId(call_id.to_string())),
+                reason: "no longer needed".to_owned(),
+                on_behalf_of: String::new(),
+            })
+            .await,
+        )
+        .await
+        .expect_err("the listener does not expose the call");
+
+    assert_eq!(refusal.code(), Code::NotFound);
+    assert_eq!(refusal.message(), "unknown call");
+}
+
+#[tokio::test]
 async fn a_cancel_of_a_finished_call_answers_the_outcome_it_kept() {
     let call_id = CallId::generate();
     let node = FakeNode::new();
     node.will_cancel(Ok(cancel_finished(call_id, ok_outcome())))
-        .will_look_up(Ok(finished()));
+        .will_look_up_after_cancel(Ok(finished()));
 
     let answer = node
         .service()
@@ -538,7 +597,7 @@ async fn a_cancel_by_call_id_and_the_status_read_after_it_name_the_listener_it_a
     let call_id = CallId::generate();
     let node = FakeNode::new();
     node.will_cancel(Ok(cancel_stopping(call_id)))
-        .will_look_up(Ok(running()));
+        .will_look_up_after_cancel(Ok(running()));
 
     node.service()
         .cancel(

@@ -1112,10 +1112,10 @@ async fn holding_a_call_to_claim() -> (
     (fixture, local, held, registered.reg_id, call_id)
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_claim_whose_answer_was_lost_is_repeated_as_the_same_claim_up_to_the_edge_of_the_replay_window()
  {
-    let (fixture, local, mut held, reg_id, call_id) = holding_a_call_to_claim().await;
+    let (fixture, _local, mut held, reg_id, call_id) = holding_a_call_to_claim().await;
     fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
     with_sessions!(&fixture, |sessions| {
         sessions
@@ -1123,13 +1123,12 @@ async fn a_claim_whose_answer_was_lost_is_repeated_as_the_same_claim_up_to_the_e
             .await
             .expect_err("the answer of the claim was lost");
     });
-    local
-        .advance(
-            ostrel_backend::CLAIM_REPLAY_WINDOW
-                .checked_sub(Duration::from_micros(1))
-                .expect("the window is longer than a microsecond"),
-        )
-        .expect("the local clock stays in range");
+    tokio::time::advance(
+        ostrel_backend::CLAIM_REPLAY_WINDOW
+            .checked_sub(Duration::from_micros(1))
+            .expect("the window is longer than a microsecond"),
+    )
+    .await;
 
     let replayed = with_sessions!(&fixture, |sessions| {
         sessions
@@ -1150,10 +1149,10 @@ async fn a_claim_whose_answer_was_lost_is_repeated_as_the_same_claim_up_to_the_e
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_claim_whose_answer_was_lost_is_given_up_once_the_replay_window_has_passed_and_the_registration_claims_afresh()
  {
-    let (fixture, local, mut held, reg_id, _call_id) = holding_a_call_to_claim().await;
+    let (fixture, _local, mut held, reg_id, _call_id) = holding_a_call_to_claim().await;
     fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
     with_sessions!(&fixture, |sessions| {
         sessions
@@ -1161,9 +1160,7 @@ async fn a_claim_whose_answer_was_lost_is_given_up_once_the_replay_window_has_pa
             .await
             .expect_err("the answer of the claim was lost");
     });
-    local
-        .advance(ostrel_backend::CLAIM_REPLAY_WINDOW)
-        .expect("the local clock stays in range");
+    tokio::time::advance(ostrel_backend::CLAIM_REPLAY_WINDOW).await;
 
     let afresh = with_sessions!(&fixture, |sessions| {
         sessions
@@ -1180,6 +1177,69 @@ async fn a_claim_whose_answer_was_lost_is_given_up_once_the_replay_window_has_pa
         Vec::new(),
         "what the lost claim took is not repeated"
     );
+    assert_eq!(held.unanswered_claims(), Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_replay_window_of_a_lost_claim_runs_on_monotonic_time_and_not_on_the_local_clock() {
+    let (fixture, local, mut held, reg_id, call_id) = holding_a_call_to_claim().await;
+    fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
+    with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &reg_id)
+            .await
+            .expect_err("the answer of the claim was lost");
+    });
+    local
+        .advance(ostrel_backend::CLAIM_REPLAY_WINDOW)
+        .expect("the local clock stays in range");
+
+    let replayed = with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &reg_id)
+            .await
+            .expect("the repeat is answered")
+    });
+
+    let claim_ids = claim_ids_of(&fixture);
+    assert_eq!(claim_ids.len(), 2);
+    assert_eq!(
+        claim_ids[0], claim_ids[1],
+        "a local clock that jumped a whole window ahead does not end the window of the claim"
+    );
+    assert_eq!(
+        replayed
+            .iter()
+            .map(|invocation| invocation.attempt_ref.call_id)
+            .collect::<Vec<_>>(),
+        vec![call_id]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lost_claim_is_given_up_when_a_window_of_monotonic_time_has_passed_whatever_the_local_clock_says()
+ {
+    let (fixture, _local, mut held, reg_id, _call_id) = holding_a_call_to_claim().await;
+    fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
+    with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &reg_id)
+            .await
+            .expect_err("the answer of the claim was lost");
+    });
+    tokio::time::advance(ostrel_backend::CLAIM_REPLAY_WINDOW).await;
+
+    let afresh = with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &reg_id)
+            .await
+            .expect("a new claim is answered")
+    });
+
+    let claim_ids = claim_ids_of(&fixture);
+    assert_eq!(claim_ids.len(), 2, "the old claim is not sent again");
+    assert_ne!(claim_ids[0], claim_ids[1]);
+    assert_eq!(afresh, Vec::new());
     assert_eq!(held.unanswered_claims(), Vec::new());
 }
 
@@ -1912,6 +1972,81 @@ async fn a_result_the_node_could_not_record_keeps_the_capacity_its_attempt_holds
             refused: 4
         }),
         "the attempt is still in flight, so its capacity stays held"
+    );
+}
+
+#[tokio::test]
+async fn a_result_for_an_attempt_the_backend_does_not_hold_ends_the_attempt_the_session_re_homed() {
+    let mut running = running().await;
+    let call_id = CallId::generate();
+    let rebound = AttemptRef {
+        call_id,
+        branch: Branch::Unicast,
+        attempt: AttemptNumber::FIRST,
+    };
+    running.held.rebind(&rebound);
+    assert!(running.held.holds_attempt(&rebound));
+
+    let refused = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .complete(
+                &running.fixture.instance,
+                &mut running.held,
+                &rebound,
+                ReportedResult::Cancelled,
+            )
+            .await
+            .expect_err("no call holds the attempt")
+    });
+
+    assert!(
+        matches!(refused, ResultRefused::UnknownAttempt),
+        "{refused:?}"
+    );
+    assert!(
+        !running.held.holds_attempt(&rebound),
+        "the Backend says the attempt is not the Session's, so the Session stops holding it"
+    );
+}
+
+#[tokio::test]
+async fn a_result_the_backend_refuses_as_unknown_frees_the_capacity_an_attempt_the_session_claimed_held()
+ {
+    let mut running = running().await;
+    let gone = AttemptRef {
+        call_id: CallId::generate(),
+        branch: Branch::Unicast,
+        attempt: AttemptNumber::FIRST,
+    };
+    running
+        .held
+        .claimed(&running.reg_id, [gone.clone()])
+        .expect("the Session holds the registration");
+
+    let refused = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .complete(
+                &running.fixture.instance,
+                &mut running.held,
+                &gone,
+                ReportedResult::Cancelled,
+            )
+            .await
+            .expect_err("the call is gone")
+    });
+
+    assert!(
+        matches!(refused, ResultRefused::UnknownAttempt),
+        "{refused:?}"
+    );
+    assert!(!running.held.holds_attempt(&gone));
+    assert_eq!(
+        running.held.grant_more(&running.reg_id, 4),
+        Ok(Granted {
+            credits: 3,
+            refused: 3
+        }),
+        "the capacity the attempt held is free again"
     );
 }
 

@@ -32,6 +32,7 @@ pub(crate) enum Failed {
     DrainTimeout,
     NoHandler,
     UnreadableInvocation,
+    UnknownRegistration,
 }
 
 impl Failed {
@@ -42,6 +43,7 @@ impl Failed {
             Self::DrainTimeout => "the responder stopped before the handler finished",
             Self::NoHandler => "the responder serves no handler for the op",
             Self::UnreadableInvocation => "the responder cannot read the invocation",
+            Self::UnknownRegistration => "the responder holds no registration of the invocation",
         }
     }
 
@@ -49,7 +51,10 @@ impl Failed {
         match self {
             Self::Undeclared => UNDECLARED_ERROR,
             Self::DrainTimeout => DRAIN_TIMEOUT,
-            Self::Panicked | Self::NoHandler | Self::UnreadableInvocation => "",
+            Self::Panicked
+            | Self::NoHandler
+            | Self::UnreadableInvocation
+            | Self::UnknownRegistration => "",
         }
     }
 }

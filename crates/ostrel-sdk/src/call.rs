@@ -92,7 +92,9 @@ impl Call {
     }
 
     /// Gives the call a random key unless the caller named one, for an op that requires a key in its header.
-    /// The key is generated here, once, so every submission of this call carries the same one.
+    /// The key is generated here, once, so every submission of this call carries the same one. Setting it
+    /// marks the call as one the op deduplicates on that key, which a hand-built call asserts itself.
+    #[doc(hidden)]
     #[must_use]
     pub fn generating_a_missing_key(self) -> Self {
         self.generating_a_missing_key_from(Uuid::new_v4().into_bytes())
@@ -111,7 +113,9 @@ impl Call {
     }
 
     /// Says the contract has the op deduplicate on the key in the call's header. It holds only together with
-    /// a non-empty key, named or generated; a hand-built call that sets it asserts the contract itself.
+    /// a non-empty key, named or generated. Generated code reaches the same marking through
+    /// `generating_a_missing_key`; a hand-built call that sets it asserts the contract itself.
+    #[doc(hidden)]
     #[must_use]
     pub fn deduplicating_on_its_key(mut self) -> Self {
         self.deduplicates_on_header_key = true;
@@ -119,7 +123,9 @@ impl Call {
     }
 
     /// Says the op reads the call's key from the request, which the stub checked is there. The sdk cannot read
-    /// the key itself, and only a call that has one may be submitted again.
+    /// the key itself, and only a call that has one may be submitted again. A hand-built call that sets it
+    /// asserts the contract itself.
+    #[doc(hidden)]
     #[must_use]
     pub fn keyed_by_its_request(mut self) -> Self {
         self.keyed_by_request = true;

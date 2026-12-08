@@ -191,7 +191,8 @@ async fn a_wake_of_a_broadcast_reads_the_branches_and_then_the_call_once_and_rep
         the_calls(&fleet),
         vec![
             FakeCall::BranchResults {
-                call_id: fleet.call_id
+                call_id: fleet.call_id,
+                excluded: given(&[]),
             },
             FakeCall::Call {
                 call_id: fleet.call_id
@@ -270,7 +271,7 @@ async fn a_decided_broadcast_answers_with_every_branch_the_party_was_not_given_i
     );
     let snapshot = fleet
         .backend
-        .branch_results(&fleet.call_id)
+        .branch_results(&fleet.call_id, &given(&[]))
         .await
         .expect("the snapshot is read")
         .expect("the call is held");
@@ -304,7 +305,8 @@ async fn a_decided_broadcast_answers_with_every_branch_the_party_was_not_given_i
         the_calls(&fleet),
         vec![
             FakeCall::BranchResults {
-                call_id: fleet.call_id
+                call_id: fleet.call_id,
+                excluded: given(&["eu"]),
             },
             FakeCall::Call {
                 call_id: fleet.call_id
@@ -527,7 +529,8 @@ async fn a_failed_read_of_the_branches_is_a_refusal_and_the_call_is_not_read() {
     assert_eq!(
         the_calls(&fleet),
         vec![FakeCall::BranchResults {
-            call_id: fleet.call_id
+            call_id: fleet.call_id,
+            excluded: given(&[]),
         }]
     );
     assert_eq!(
@@ -666,6 +669,47 @@ async fn report_of_branch(fleet: &BroadcastFixture, group: &str, progress: Optio
 }
 
 #[tokio::test]
+async fn a_wake_names_the_groups_the_party_has_and_is_sent_only_the_branches_that_ended_since() {
+    let fleet = BroadcastFixture::running(CallSettings::default(), |_policy| {}).await;
+    answer(&fleet, "eu", b"e").await;
+    answer(&fleet, "us", b"u").await;
+    let after_eu = vec![
+        fleet
+            .backend
+            .branch_results(&fleet.call_id, &given(&["eu"]))
+            .await
+            .expect("the read is answered")
+            .expect("the call is held")
+            .remove(0),
+    ];
+
+    let polled = wake(&fleet, &the_broadcast(&fleet), &given(&["eu"]))
+        .await
+        .expect("the wake is answered");
+
+    assert_eq!(
+        polled.branches, after_eu,
+        "the party that has eu is sent us and nothing it has"
+    );
+    assert_eq!(
+        polled
+            .branches
+            .iter()
+            .map(|b| b.group.as_str())
+            .collect::<Vec<_>>(),
+        vec!["us"]
+    );
+    assert_eq!(
+        the_calls(&fleet).first(),
+        Some(&FakeCall::BranchResults {
+            call_id: fleet.call_id,
+            excluded: given(&["eu"]),
+        }),
+        "the read names the groups the party has, so the Backend returns no payload of them"
+    );
+}
+
+#[tokio::test]
 async fn a_wake_of_a_broadcast_carries_the_latest_report_of_its_call_from_the_same_two_reads() {
     let fleet = BroadcastFixture::running(CallSettings::default(), |_policy| {}).await;
     report_of_branch(&fleet, "eu", Some(a_report(Some(10), "eu"))).await;
@@ -684,7 +728,8 @@ async fn a_wake_of_a_broadcast_carries_the_latest_report_of_its_call_from_the_sa
         the_calls(&fleet),
         vec![
             FakeCall::BranchResults {
-                call_id: fleet.call_id
+                call_id: fleet.call_id,
+                excluded: given(&[]),
             },
             FakeCall::Call {
                 call_id: fleet.call_id
@@ -907,7 +952,7 @@ async fn a_wake_for_progress_of_a_decided_broadcast_answers_with_the_decided_sna
     );
     let snapshot = fleet
         .backend
-        .branch_results(&fleet.call_id)
+        .branch_results(&fleet.call_id, &given(&[]))
         .await
         .expect("the snapshot is read")
         .expect("the call is held");

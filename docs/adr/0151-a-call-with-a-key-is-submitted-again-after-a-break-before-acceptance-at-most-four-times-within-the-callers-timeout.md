@@ -9,7 +9,7 @@
 deduplication. The node has it now, and the spec ([§17.4](../spec/17-cancellation-detach-attach.md),
 [§30.4](../spec/30-sdks-codegen.md), [ADR 0134](0134-the-wire-changes-of-the-reliability-milestone-are-made-once.md))
 says a call with an idempotency key is submitted again after a break before `Accepted` (a stream that
-closed or went silent, or a `Moved`), and attaches through its dedup record, while a call without one never
+closed, or a `Moved`), and attaches through its dedup record, while a call without one never
 is. The spec gives no bound, and the SDK cannot read a key that is a request field.
 
 ## Decision
@@ -46,10 +46,10 @@ is. The spec gives no bound, and the SDK cannot read a key that is a request fie
 - When the caller gave a timeout, every resubmission carries what is left of it, in whole microseconds, and
   waiting for the rpc is bounded by it: past it the call ends with the interruption `DeadlinePassed`. A
   timeout too long to add to the clock is treated as none: nothing panics, the window bounds the call.
-- Only a break the node may have admitted the call through is resubmitted: a closed or silent stream, a
+- Only a break the node may have admitted the call through is resubmitted: a closed stream, a
   `Moved`, and an rpc refused with `UNAVAILABLE`. A stream that ends with a status carrying the error of the
   connection under it (a transport reports a cut connection as `UNKNOWN` or `CANCELLED`, with its own error as
-  the status's source) is a closed stream, not an answer of the gateway. Every other status (including `CANCELLED`, `UNKNOWN`,
+  the status's source) is a closed stream, not an answer of the gateway: an rpc that fails to open the stream that way is read as refused `UNAVAILABLE`, and is resubmitted like one. A node never writes `CANCELLED` itself, so a `CANCELLED` without a transport error was written by something between the caller and the node and reaches the caller. Every other status (including `CANCELLED`, `UNKNOWN`,
   `DEADLINE_EXCEEDED`, `RESOURCE_EXHAUSTED`, `ABORTED` and `INTERNAL`) and every answer of the node
   (including `IDEMPOTENCY_CONFLICT` and `RESULT_EXPIRED`) reaches the caller as it is.
 - After the last submission the caller gets the last break, `UNAVAILABLE` with `executed: UNKNOWN`. A
@@ -61,4 +61,4 @@ is. The spec gives no bound, and the SDK cannot read a key that is a request fie
 ## Consequences
 
 A resubmission with the same key cannot run the op twice, so no safety guarantee weakens. A node that keeps
-breaking costs a caller four submissions rather than one. A caller that wants no resubmission names no key.
+breaking costs a caller four submissions rather than one. A caller that wants no resubmission makes a call the contract does not mark as keyed: naming a key does not mark it.

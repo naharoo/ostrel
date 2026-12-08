@@ -13,6 +13,7 @@ fn args() -> ResponderArgs {
         notices: true,
         token_endpoint: None,
         clock_ahead_ms: 0,
+        second_group: None,
     }
 }
 
@@ -39,6 +40,21 @@ fn a_clock_that_runs_ahead_reads_back_from_the_command_line() {
     };
 
     assert_eq!(ResponderArgs::parse(ahead.to_args()), Ok(ahead));
+}
+
+#[test]
+fn a_second_group_reads_back_from_the_command_line() {
+    let twice = ResponderArgs {
+        second_group: Some("cold-store".to_owned()),
+        ..args()
+    };
+
+    assert_eq!(ResponderArgs::parse(twice.to_args()), Ok(twice));
+}
+
+#[test]
+fn a_responder_serves_one_group_when_the_command_line_names_no_second_group() {
+    assert!(!args().to_args().contains(&"--second-group".to_owned()));
 }
 
 #[test]

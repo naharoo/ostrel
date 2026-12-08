@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -228,8 +229,13 @@ impl<B: Backend> Backend for FaultyBackend<B> {
         self.deliver(|| self.inner.result(id)).await
     }
 
-    async fn branch_results(&self, id: &CallId) -> Result<Option<Vec<BranchResult>>> {
-        self.deliver(|| self.inner.branch_results(id)).await
+    async fn branch_results(
+        &self,
+        id: &CallId,
+        excluded: &BTreeSet<String>,
+    ) -> Result<Option<Vec<BranchResult>>> {
+        self.deliver(|| self.inner.branch_results(id, excluded))
+            .await
     }
 
     async fn dedup_record(&self, op: &OpId, scope: &str, key: &str) -> Result<Option<DedupRecord>> {

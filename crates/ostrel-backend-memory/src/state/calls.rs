@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::ops::Bound;
 use std::time::Duration;
@@ -212,8 +212,14 @@ impl CallsState {
         self.live(call_id, now).and_then(Stored::result)
     }
 
-    pub(crate) fn branch_results(&self, call_id: &CallId, now: Ts) -> Option<Vec<BranchResult>> {
-        self.live(call_id, now).map(Stored::branch_results)
+    pub(crate) fn branch_results(
+        &self,
+        call_id: &CallId,
+        excluded: &BTreeSet<String>,
+        now: Ts,
+    ) -> Option<Vec<BranchResult>> {
+        self.live(call_id, now)
+            .map(|stored| stored.branch_results(excluded))
     }
 
     /// The calls matching every field of `filter`, by call id, skipping expired ones. A page's cursor is the call

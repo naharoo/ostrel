@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use ostrel_proto::identifiers::{
@@ -6,7 +7,6 @@ use ostrel_proto::identifiers::{
 
 use ostrel_proto::ostrel::gateway::v1::BranchResult;
 
-use crate::BackendError;
 use crate::Result;
 use crate::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
@@ -36,7 +36,7 @@ pub const CLAIM_REPLAY_WINDOW: Duration = Duration::from_secs(60);
 /// earlier send of the same request ([`Made`]), and the states the call and its attempts left and entered
 /// ([`Moved`]), so an observer counts outcomes without reading the call back.
 ///
-/// A failed call returns a [`BackendError`]; results the spec defines, such as `SeqMismatch` or `Stale`, are
+/// A failed call returns a [`crate::BackendError`]; results the spec defines, such as `SeqMismatch` or `Stale`, are
 /// values, not errors.
 #[async_trait::async_trait]
 pub trait Backend: Send + Sync + 'static {
@@ -69,8 +69,8 @@ pub trait Backend: Send + Sync + 'static {
     async fn nodes(&self) -> Result<Vec<NodeInfo>>;
 
     /// Idempotent by `r.reg_id`; registering again re-binds the registration to its new Session and node. A live
-    /// registration belongs to `r.client_id`: another client naming its `reg_id` is a [`BackendError::Conflict`],
-    /// and an empty `client_id` is [`BackendError::Invalid`].
+    /// registration belongs to `r.client_id`: another client naming its `reg_id` is a [`crate::BackendError::Conflict`],
+    /// and an empty `client_id` is [`crate::BackendError::Invalid`].
     async fn register(&self, r: Registration) -> Result<RegId>;
     /// One lease state per renewal, in order.
     async fn renew(&self, session: &SessionId, regs: &[RegRenewal]) -> Result<Vec<LeaseState>>;
@@ -104,11 +104,15 @@ pub trait Backend: Send + Sync + 'static {
     /// dispatch; once the outcome is decided the snapshot it fixed, with every branch, which a branch result that
     /// arrives later does not change. Empty for a call that is not a dispatched Broadcast; `None` for a call that
     /// is unknown or has expired.
-    async fn branch_results(&self, _id: &CallId) -> Result<Option<Vec<BranchResult>>> {
-        Err(BackendError::Invalid {
-            detail: "branch_results is not implemented".to_owned(),
-        })
-    }
+    ///
+    /// The groups in `excluded` are left out of the answer, whatever their state: a reader names the groups it
+    /// already has so that a read on which nothing new ended returns no response. A group the call does not
+    /// have is ignored, and the groups left keep their order, so the excluded ones added back make the whole.
+    async fn branch_results(
+        &self,
+        id: &CallId,
+        excluded: &BTreeSet<String>,
+    ) -> Result<Option<Vec<BranchResult>>>;
     async fn dedup_record(&self, op: &OpId, scope: &str, key: &str) -> Result<Option<DedupRecord>>;
 
     /// Raises the grant to the given cumulative values; never lowers it.

@@ -660,6 +660,7 @@ impl Cluster {
             notices: false,
             token_endpoint: None,
             clock_ahead_ms: 0,
+            second_group: None,
         }
     }
 

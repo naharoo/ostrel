@@ -1,6 +1,7 @@
 //! The results of a Broadcast's branches as they stand while the call runs: the branches that ended, with the
 //! response of each `OK`, in the order of the dispatch, until the decision fixes the snapshot `Final` carries.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use ostrel_proto::identifiers::{CallId, NodeId};
@@ -32,7 +33,16 @@ async fn read<B: Backend>(
     backend: &B,
     call_id: &CallId,
 ) -> Result<Option<Vec<BranchResult>>, BackendError> {
-    backend.branch_results(call_id).await
+    read_excluding(backend, call_id, &[]).await
+}
+
+async fn read_excluding<B: Backend>(
+    backend: &B,
+    call_id: &CallId,
+    excluded: &[&str],
+) -> Result<Option<Vec<BranchResult>>, BackendError> {
+    let excluded: BTreeSet<String> = excluded.iter().map(|group| (*group).to_owned()).collect();
+    backend.branch_results(call_id, &excluded).await
 }
 
 fn ended(fleet_id: CallId, name: &str, payload: &str) -> BranchResult {
@@ -1026,6 +1036,102 @@ async fn f238_an_older_attempts_late_ok_that_won_the_branch<F: BackendFactory>(
     assert_eq!(
         stored, decided,
         "and so does the stored result, with the response of the older attempt"
+    );
+    Ok(())
+}
+
+pub async fn f242_the_groups_a_reader_already_has_are_not_read_again_and_the_rest_keep_their_order<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let fleet = start(&fixture, &["eu", "us", "ap"], CollectRule::All).await?;
+    let id = fleet.call_id();
+    fleet.claim_all(backend, &["eu", "us", "ap"]).await?;
+    fleet.finish(backend, "ap", ok_result("a")).await?;
+    fleet.finish(backend, "eu", ok_result("e")).await?;
+    let eu = ended(id, "eu", "e");
+    let ap = ended(id, "ap", "a");
+
+    assert_eq!(
+        read_excluding(backend, &id, &[]).await?,
+        Some(vec![eu.clone(), ap.clone()]),
+        "with nothing excluded every ended branch is read, in the order of the dispatch"
+    );
+    assert_eq!(
+        read_excluding(backend, &id, &["eu"]).await?,
+        Some(vec![ap.clone()]),
+        "an excluded group is not returned, with its response"
+    );
+    assert_eq!(
+        read_excluding(backend, &id, &["ap"]).await?,
+        Some(vec![eu.clone()]),
+        "the other group is the one left"
+    );
+    assert_eq!(
+        read_excluding(backend, &id, &["ap", "eu"]).await?,
+        Some(Vec::new()),
+        "a read that has every ended group returns none, and the call still exists"
+    );
+    assert_eq!(
+        read_excluding(backend, &id, &["us"]).await?,
+        Some(vec![eu.clone(), ap.clone()]),
+        "excluding a group that has not ended hides nothing that ended"
+    );
+    assert_eq!(
+        read_excluding(backend, &id, &["nowhere", "eu"]).await?,
+        Some(vec![ap]),
+        "a group the call does not have is ignored"
+    );
+    assert_eq!(
+        read_excluding(backend, &CallId::generate(), &["eu"]).await?,
+        None,
+        "an unknown call has no record whatever is excluded"
+    );
+    f242_the_decided_snapshot_is_complete_as_a_set_when_the_excluded_groups_are_added_back(factory)
+        .await
+}
+
+async fn f242_the_decided_snapshot_is_complete_as_a_set_when_the_excluded_groups_are_added_back<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let fleet = start(&fixture, &["eu", "us", "ap"], CollectRule::FirstOk).await?;
+    let id = fleet.call_id();
+    fleet.claim_all(backend, &["eu", "us"]).await?;
+    fleet.finish(backend, "eu", ok_result("e")).await?;
+    let decided = fleet
+        .record(backend)
+        .await?
+        .decided_outcome
+        .ok_or(ConformanceError::Setup {
+            what: "the first OK decides a FIRST_OK Broadcast",
+        })?
+        .branches;
+
+    let rest = read_excluding(backend, &id, &["eu"])
+        .await?
+        .unwrap_or_default();
+    assert_eq!(
+        rest,
+        decided.iter().skip(1).cloned().collect::<Vec<_>>(),
+        "after the decision the excluded group is left out and the others keep the order of the snapshot"
+    );
+    let mut added_back = rest;
+    added_back.insert(0, ended(id, "eu", "e"));
+    assert_eq!(
+        added_back, decided,
+        "the excluded groups added back make the whole decided snapshot"
+    );
+    assert_eq!(
+        read_excluding(backend, &id, &["eu", "us", "ap"]).await?,
+        Some(Vec::new()),
+        "a read that has every group of the snapshot returns none"
     );
     Ok(())
 }

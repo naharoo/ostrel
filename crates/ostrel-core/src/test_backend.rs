@@ -135,6 +135,7 @@ pub(crate) enum FakeCall {
     },
     BranchResults {
         call_id: CallId,
+        excluded: BTreeSet<String>,
     },
     ClaimExpired {
         kind: ExpiryKind,
@@ -566,6 +567,7 @@ struct FakeState {
     /// How many of the next calls of each method fail as never sent.
     failures: BTreeMap<FailingMethod, u32>,
     dispatch_replies: VecDeque<TransitionReply>,
+    wait_replies: VecDeque<TransitionReply>,
     resolve_replies: VecDeque<TransitionReply>,
     complete_replies: VecDeque<CompleteReply>,
     /// The claimable expiry index: the entry of each kind about each subject, and when it is due.
@@ -658,7 +660,7 @@ pub(crate) struct FakeBackend {
     clock: Arc<ManualClock>,
     state: Mutex<FakeState>,
     /// While set, `calls` answers only once the gate is released.
-    calls_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    calls_gate: Mutex<Option<Arc<tokio::sync::watch::Sender<bool>>>>,
 }
 
 impl FakeBackend {
@@ -694,12 +696,14 @@ impl FakeBackend {
         }
     }
 
-    /// From now every `calls` waits, after it was recorded, until `release_calls`.
+    /// From now every `calls` waits, after it was recorded, until `release_calls`; a release that comes before
+    /// the wait begins is not lost, because the gate holds its state.
     pub(crate) fn hold_calls(&self) {
         *self
             .calls_gate
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(tokio::sync::Notify::new()));
+            .unwrap_or_else(PoisonError::into_inner) =
+            Some(Arc::new(tokio::sync::watch::channel(false).0));
     }
 
     /// Answers the `calls` held so far and every later one at once.
@@ -710,7 +714,7 @@ impl FakeBackend {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some(gate) = gate {
-            gate.notify_waiters();
+            gate.send_replace(true);
         }
     }
 
@@ -787,6 +791,11 @@ impl FakeBackend {
     /// The next `dispatch` calls are answered by `replies`, in order; later calls behave normally.
     pub(crate) fn script_dispatches(&self, replies: impl IntoIterator<Item = TransitionReply>) {
         self.state().dispatch_replies.extend(replies);
+    }
+
+    /// The next `wait` calls are answered by `replies`, in order; later calls behave normally.
+    pub(crate) fn script_waits(&self, replies: impl IntoIterator<Item = TransitionReply>) {
+        self.state().wait_replies.extend(replies);
     }
 
     /// The next `resolve` calls are answered by `replies`, in order; later calls behave normally.
@@ -3638,6 +3647,13 @@ impl Backend for FakeBackend {
             recheck_at,
         });
         let mut state = self.state();
+        match state.wait_replies.pop_front() {
+            Some(TransitionReply::NotExecuted) => {
+                return scripted(|source| BackendError::NotExecuted { source });
+            }
+            Some(TransitionReply::Stale) => return Ok(Transition::Stale),
+            None => {}
+        }
         let Some(stored) = state
             .admitted
             .get_mut(call)
@@ -3748,7 +3764,10 @@ impl Backend for FakeBackend {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         if let Some(gate) = gate {
-            gate.notified().await;
+            let mut receiver = gate.subscribe();
+            if receiver.wait_for(|released| *released).await.is_err() {
+                return scripted(|source| BackendError::NotExecuted { source });
+            }
         }
         if failing(&mut self.state(), FailingMethod::Calls) {
             return scripted(|source| BackendError::NotExecuted { source });
@@ -3808,19 +3827,32 @@ impl Backend for FakeBackend {
             .and_then(|stored| stored.result.clone()))
     }
 
-    async fn branch_results(&self, id: &CallId) -> Result<Option<Vec<BranchResult>>> {
-        self.record(FakeCall::BranchResults { call_id: *id });
+    async fn branch_results(
+        &self,
+        id: &CallId,
+        excluded: &BTreeSet<String>,
+    ) -> Result<Option<Vec<BranchResult>>> {
+        self.record(FakeCall::BranchResults {
+            call_id: *id,
+            excluded: excluded.clone(),
+        });
         if failing(&mut self.state(), FailingMethod::BranchResults) {
             return scripted(|source| BackendError::NotExecuted { source });
         }
         let read = self.state().admitted.get(id).map(|stored| {
             if let Some(decided) = &stored.decided {
-                return decided.branches.clone();
+                return decided
+                    .branches
+                    .iter()
+                    .filter(|result| !excluded.contains(&result.group))
+                    .cloned()
+                    .collect();
             }
             stored
                 .branches
                 .iter()
                 .filter(|(_, branch)| branch.state == CallState::Completed)
+                .filter(|(group, _)| !excluded.contains(&group.to_string()))
                 .map(|(group, branch)| BranchResult {
                     group: group.to_string(),
                     outcome: branch.outcome.clone(),

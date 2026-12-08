@@ -17,6 +17,7 @@ use tokio::sync::mpsc::Sender;
 use tokio::time::{Duration, timeout};
 use tonic::Status;
 
+use crate::gateway::carries_transport_error;
 use crate::outcome::{Completion, ProtocolViolation, ServerFrameKind, StreamBroken};
 
 /// How often a gateway carries a `Keepalive` on an open call stream
@@ -77,7 +78,7 @@ impl fmt::Debug for Conversation {
 /// transport reports as `UNKNOWN` or `CANCELLED` whatever broke, is a stream that closed: the gateway answered
 /// nothing. Only a status the gateway wrote is its answer.
 fn broken_by(status: &Status) -> StreamBroken {
-    if std::error::Error::source(status).is_some() {
+    if carries_transport_error(status) {
         StreamBroken::Closed
     } else {
         StreamBroken::Rpc {

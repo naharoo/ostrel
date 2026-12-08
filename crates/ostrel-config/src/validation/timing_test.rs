@@ -119,6 +119,46 @@ fn rejects_each_zero_housekeeping_interval_and_batch() {
     }
 }
 
+fn keepalive_interval_of(interval: ConfigDuration) -> ClusterConfig {
+    let mut config = valid_config();
+    config.housekeeping.invoke_keepalive_interval = interval;
+    config
+}
+
+#[test]
+fn an_invoke_keepalive_interval_of_exactly_the_ceiling_is_allowed() {
+    assert_eq!(
+        violations(&keepalive_interval_of(ConfigDuration::from_hours(1))),
+        []
+    );
+}
+
+#[test]
+fn an_invoke_keepalive_interval_above_the_ceiling_is_refused_by_the_millisecond() {
+    let interval = ConfigDuration::from_millis(3_600_001);
+    assert_eq!(
+        violations(&keepalive_interval_of(interval)),
+        violation(
+            "housekeeping.invoke_keepalive_interval",
+            ViolationKind::KeepaliveTooLong {
+                interval,
+                ceiling: ConfigDuration::from_hours(1),
+            }
+        )
+    );
+}
+
+#[test]
+fn a_zero_invoke_keepalive_interval_is_not_positive_and_not_too_long() {
+    assert_eq!(
+        violations(&keepalive_interval_of(ConfigDuration::ZERO)),
+        violation(
+            "housekeeping.invoke_keepalive_interval",
+            ViolationKind::NotPositive
+        )
+    );
+}
+
 #[test]
 fn zero_graces_are_allowed() {
     let mut config = valid_config();

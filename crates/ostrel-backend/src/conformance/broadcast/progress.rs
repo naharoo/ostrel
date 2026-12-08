@@ -2,6 +2,8 @@
 
 use ostrel_proto::ostrel::gateway::v1::Progress;
 
+use super::super::event_stream::assert_silent;
+use super::super::events::next_event;
 use super::{
     BACKOFF, Fleet, app_error, by_id, cancel_request, claim_one, conformance_start, later,
     retry_branch, start,
@@ -10,7 +12,10 @@ use crate::Backend;
 use crate::conformance::samples::ATTEMPT_LEASE_TTL;
 use crate::conformance::scenarios::ok_result;
 use crate::conformance::{BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend};
-use crate::types::{AttemptProgress, AttemptState, CollectRule, Next};
+use crate::types::{
+    AttemptProgress, AttemptState, CallState, Channel, CollectRule, Event, Next, StreamDirection,
+    StreamRef,
+};
 
 fn report_of(percent: u32) -> Progress {
     Progress {
@@ -216,6 +221,137 @@ pub async fn f241_a_stopping_attempt_and_a_branch_the_decision_stopped_still_rep
         fleet.record(backend).await?.progress,
         Some(report_of(20)),
         "a report of an attempt whose branch ended is refused: the call keeps the one it had"
+    );
+    Ok(())
+}
+
+/// One heartbeat entry of `group`'s first attempt.
+fn entry_of(
+    fleet: &Fleet,
+    group: &str,
+    progress: Option<Progress>,
+) -> Result<AttemptProgress, ConformanceError> {
+    let responder = fleet.responder(group)?;
+    Ok(AttemptProgress {
+        attempt_ref: fleet.attempt(group, 1),
+        session_id: responder.session_id.clone(),
+        node_id: responder.node_id,
+        lease_ttl: ATTEMPT_LEASE_TTL,
+        progress,
+    })
+}
+
+pub async fn f243_one_progress_call_announces_a_call_once_however_many_of_its_branches_reported<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let fleet = start(&fixture, &["eu", "us", "ap"], CollectRule::All).await?;
+    fleet.claim_all(backend, &["eu", "us", "ap"]).await?;
+    let id = fleet.call_id();
+    let mut events = backend.subscribe(&[Channel::Call(id)]).await?;
+
+    backend
+        .progress(&[
+            entry_of(&fleet, "eu", Some(report_of(10)))?,
+            entry_of(&fleet, "us", Some(report_of(20)))?,
+            entry_of(&fleet, "ap", None)?,
+        ])
+        .await?;
+    assert_eq!(
+        next_event(&mut events).await?,
+        Event::CallChanged {
+            call_id: id,
+            state: CallState::Running,
+        },
+        "the reports of one heartbeat announce the call"
+    );
+    assert_silent(
+        backend,
+        Channel::Call(id),
+        &mut events,
+        "two branches reporting in one progress call announce the call once, not once per report",
+    )
+    .await?;
+
+    backend
+        .progress(&[entry_of(&fleet, "eu", None)?, entry_of(&fleet, "us", None)?])
+        .await?;
+    assert_silent(
+        backend,
+        Channel::Call(id),
+        &mut events,
+        "a heartbeat that reports nothing announces nothing",
+    )
+    .await?;
+
+    backend
+        .progress(&[
+            entry_of(&fleet, "ap", Some(report_of(30)))?,
+            entry_of(&fleet, "eu", None)?,
+        ])
+        .await?;
+    assert_eq!(
+        next_event(&mut events).await?,
+        Event::CallChanged {
+            call_id: id,
+            state: CallState::Running,
+        },
+        "one report among entries without one announces the call"
+    );
+    assert_silent(backend, Channel::Call(id), &mut events, "and once").await?;
+    Ok(())
+}
+
+pub async fn f244_the_events_of_a_channel_arrive_in_the_order_their_publishing_calls_returned<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let fleet = start(&fixture, &["eu"], CollectRule::All).await?;
+    fleet.claim_all(backend, &["eu"]).await?;
+    let id = fleet.call_id();
+    let mut events = backend.subscribe(&[Channel::Call(id)]).await?;
+
+    for percent in [10, 20, 30] {
+        heartbeat_of(backend, &fleet, "eu", Some(report_of(percent))).await?;
+    }
+    fleet.finish(backend, "eu", ok_result("e")).await?;
+    let sentinel = Event::StreamActivity {
+        stream: StreamRef {
+            call_id: id,
+            direction: StreamDirection::Up,
+        },
+    };
+    backend.notify(Channel::Call(id), sentinel.clone()).await?;
+
+    let running = Event::CallChanged {
+        call_id: id,
+        state: CallState::Running,
+    };
+    let completed = Event::CallChanged {
+        call_id: id,
+        state: CallState::Completed,
+    };
+    let mut received = Vec::new();
+    for _ in 0..5 {
+        received.push(next_event(&mut events).await?);
+    }
+    assert_eq!(
+        received,
+        vec![
+            running.clone(),
+            running.clone(),
+            running,
+            completed,
+            sentinel
+        ],
+        "the events of a channel are delivered in the order of the calls that published them, and a notify made \
+         after those calls returned comes after every event they published"
     );
     Ok(())
 }

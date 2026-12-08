@@ -504,7 +504,7 @@ impl<'a> ResponderSessions<'a> {
         held: &mut SessionRegistrations,
         reg_id: &RegId,
     ) -> Result<Vec<Invocation>, RegistrationError> {
-        let now = self.clock.local_now();
+        let now = tokio::time::Instant::now();
         for given_up in held.give_up_stale_claims(&instance.session_id, now) {
             tracing::error!(
                 claim_id = %given_up.claim_id,
@@ -574,7 +574,7 @@ impl<'a> ResponderSessions<'a> {
             reported,
         )
         .await;
-        if recorded.is_ok() {
+        if matches!(recorded, Ok(()) | Err(ResultRefused::UnknownAttempt)) {
             held.ended(attempt);
         }
         recorded

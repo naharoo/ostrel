@@ -27,14 +27,14 @@ use crate::support::{
 const MOVE: &str = "acme.orders.v1.Orders/Move";
 const CREATE: &str = "acme.orders.v1.Orders/Create";
 const OTHER_CLIENT: &str = "e2e-other";
-const CALL_TIMEOUT: Duration = Duration::from_mins(30);
+pub(crate) const CALL_TIMEOUT: Duration = Duration::from_mins(30);
 /// A rate so slow that what the real time of a scenario refills of it is nothing: a token takes this long.
 const TOKEN: Duration = Duration::from_secs(1000);
 const SLOW_RATE: f64 = 0.001;
-const WHOLE: Duration = TOKEN;
+pub(crate) const WHOLE: Duration = TOKEN;
 /// How far the clock goes to leave a throttled call a hundred seconds to wait, and what is left of the token.
-const EARLY: Duration = Duration::from_mins(15);
-const REST: Duration = Duration::from_secs(100);
+pub(crate) const EARLY: Duration = Duration::from_mins(15);
+pub(crate) const REST: Duration = Duration::from_secs(100);
 /// How far the clock goes to leave a quota's state with a minute before it could not throttle any more.
 const NEARLY: Duration = Duration::from_secs(940);
 /// How far the clock goes from there to pass the token, with a margin for the real time a scenario takes.
@@ -50,7 +50,7 @@ const LOCAL_SHARE: Duration = Duration::from_secs(200);
 /// was written, which is at most the time since this instant: the boot of the cluster is not in it.
 static FIRST_CALL: OnceLock<Instant> = OnceLock::new();
 
-fn first_call_made() {
+pub(crate) fn first_call_made() {
     FIRST_CALL.get_or_init(Instant::now);
 }
 
@@ -64,7 +64,7 @@ fn dispatch_call(parcel_id: &str, timeout: Duration) -> Result<Call, Box<dyn std
     crate::support::dispatch_call(parcel_id, timeout)
 }
 
-fn since_the_first_call() -> Duration {
+pub(crate) fn since_the_first_call() -> Duration {
     FIRST_CALL.get().map_or(Duration::ZERO, Instant::elapsed)
 }
 
@@ -117,11 +117,11 @@ fn moved(tag: &str) -> Result<Call, Box<dyn std::error::Error>> {
     move_call(&Behaviour::Answer, tag, CALL_TIMEOUT)
 }
 
-type Ended = (OutcomeCode, Executed, String, Wait);
+pub(crate) type Ended = (OutcomeCode, Executed, String, Wait);
 
 /// How the call ended, a throttle's `retry_after` being read against `whole`, the wait it was spent for: it is
 /// `Whole` when it falls short of `whole` by no more than the real time the scenario has run.
-async fn ended(
+pub(crate) async fn ended(
     client: &Client,
     call: Call,
     whole: Duration,
@@ -143,17 +143,17 @@ async fn ended(
     })
 }
 
-fn ok() -> Ended {
+pub(crate) fn ok() -> Ended {
     (OutcomeCode::Ok, Executed::Yes, String::new(), Wait::None)
 }
 
-fn throttled(wait: Wait) -> Ended {
+pub(crate) fn throttled(wait: Wait) -> Ended {
     (OutcomeCode::Throttled, Executed::No, String::new(), wait)
 }
 
 /// What the cluster has written once its nodes have counted every call they admitted as ended. A node counts a
 /// call it ended after the caller of the call was answered, so a reading taken at the answer may miss the call.
-async fn written_with_every_call_counted(
+pub(crate) async fn written_with_every_call_counted(
     cluster: &Cluster,
 ) -> Result<Written, Box<dyn std::error::Error>> {
     let settled = until(
@@ -339,7 +339,7 @@ async fn a_policy_that_retries_throttled_waits_the_throttle_out_at_admission_and
 }
 
 /// How many times the nodes of the cluster have asked the Backend to admit a call.
-async fn admit_tries(cluster: &Cluster) -> Result<f64, Box<dyn std::error::Error>> {
+pub(crate) async fn admit_tries(cluster: &Cluster) -> Result<f64, Box<dyn std::error::Error>> {
     summed(
         cluster,
         "ostrel_backend_requests_seconds_count",
@@ -660,7 +660,7 @@ async fn the_housekeeping_sweep_deletes_a_spent_rate_key_and_leaves_one_that_can
     Ok(())
 }
 
-fn op_quota_options(nodes: usize) -> ClusterOptions {
+pub(crate) fn op_quota_options(nodes: usize) -> ClusterOptions {
     ClusterOptions {
         extra: Extra {
             sections: Vec::new(),
@@ -673,7 +673,7 @@ fn op_quota_options(nodes: usize) -> ClusterOptions {
 type CallOf = fn(&str, Duration) -> Result<Call, Box<dyn std::error::Error>>;
 
 /// Holds `count` calls of `tag`-numbered parcels at the gate `held`, each started once the responder says so.
-async fn hold_parcels(
+pub(crate) async fn hold_parcels(
     caller: &Client,
     responder: &ostrel_e2e::responder_process::ResponderProcess,
     tag: &str,

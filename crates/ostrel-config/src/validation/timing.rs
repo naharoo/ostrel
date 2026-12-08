@@ -1,7 +1,11 @@
 use super::{Report, ViolationKind};
-use crate::{HousekeepingConfig, RespondersConfig};
+use crate::{ConfigDuration, HousekeepingConfig, RespondersConfig};
 
 const MIN_HEARTBEATS_PER_LEASE_TTL: u32 = 3;
+
+/// The longest `housekeeping.invoke_keepalive_interval` a node accepts: a caller clamps the interval its
+/// `Accepted` frame names to one hour, so a longer one would be read as this one and break the stream early.
+const MAX_INVOKE_KEEPALIVE_INTERVAL: ConfigDuration = ConfigDuration::from_hours(1);
 
 pub(super) fn check_responders(responders: &RespondersConfig, report: &mut Report) {
     report.positive_duration("responders.lease_ttl", responders.lease_ttl);
@@ -47,6 +51,15 @@ pub(super) fn check_housekeeping(housekeeping: &HousekeepingConfig, report: &mut
         "housekeeping.invoke_keepalive_interval",
         housekeeping.invoke_keepalive_interval,
     );
+    if housekeeping.invoke_keepalive_interval > MAX_INVOKE_KEEPALIVE_INTERVAL {
+        report.push(
+            "housekeeping.invoke_keepalive_interval",
+            ViolationKind::KeepaliveTooLong {
+                interval: housekeeping.invoke_keepalive_interval,
+                ceiling: MAX_INVOKE_KEEPALIVE_INTERVAL,
+            },
+        );
+    }
 }
 
 #[cfg(test)]

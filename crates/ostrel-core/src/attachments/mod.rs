@@ -15,6 +15,7 @@ mod waiting;
 use std::time::Duration;
 
 use ostrel_backend::Backend;
+use ostrel_backend::types::CallRecord;
 use ostrel_config::{HousekeepingConfig, ListenerConfig};
 use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::Outcome;
@@ -24,7 +25,9 @@ pub use self::branches::{Polled, Reported};
 pub use self::call_watch::CallWatch;
 use self::lookup::Found;
 pub(crate) use self::lookup::result_expired_outcome;
-pub use self::lookup::{CallLookup, CallRefused, CallState, Finished, InProgress, TtlError};
+pub use self::lookup::{
+    CallLookup, CallRefused, CallState, Finished, InProgress, TtlError, UNKNOWN_CALL,
+};
 pub use self::progress_feed::{Offer, PROGRESS_WINDOW, ProgressFeed};
 use self::waiting::{Step, step};
 use crate::admission::caller::Caller;
@@ -134,6 +137,19 @@ impl<'a> Attachments<'a> {
         Ok(self.look_up_of_kind(party, call_id, listener).await?.0)
     }
 
+    /// The call as the answer to a cancel finds it: for a party whom the op's `authz.cancel` allowed to cancel
+    /// it, which the attach rule does not decide, so a role the cancel rule names and the attach rule does not
+    /// is answered with the status of the call it changed. The listener still decides first which calls it
+    /// shows: one it hides, and an unknown call, are not found.
+    pub async fn look_up_after_cancel(
+        &self,
+        call_id: CallId,
+        listener: &ListenerConfig,
+    ) -> Result<CallLookup, CallRefused> {
+        let record = self.record_seen_on(call_id, listener).await?;
+        Ok(self.described(call_id, &record).await?.0)
+    }
+
     /// [`Self::look_up`], with whether the call is a Broadcast, which the record it read already says.
     async fn look_up_of_kind(
         &self,
@@ -141,6 +157,19 @@ impl<'a> Attachments<'a> {
         call_id: CallId,
         listener: &ListenerConfig,
     ) -> Result<(CallLookup, bool), CallRefused> {
+        let record = self.record_seen_on(call_id, listener).await?;
+        self.authz
+            .authorize_attach(party, call_id, &record)
+            .map_err(|not_authorized| refusing(call_id, &not_authorized))?;
+        self.described(call_id, &record).await
+    }
+
+    /// The record of the call, if the listener shows it.
+    async fn record_seen_on(
+        &self,
+        call_id: CallId,
+        listener: &ListenerConfig,
+    ) -> Result<CallRecord, CallRefused> {
         let record = self
             .backend
             .call(&call_id)
@@ -150,11 +179,17 @@ impl<'a> Attachments<'a> {
         self.authz
             .ensure_seen_on(listener, call_id, &record)
             .map_err(|not_authorized| refusing(call_id, &not_authorized))?;
-        self.authz
-            .authorize_attach(party, call_id, &record)
-            .map_err(|not_authorized| refusing(call_id, &not_authorized))?;
-        let broadcast = lookup::is_broadcast(&record);
-        let found = match Found::of_record(call_id, Some(&record))? {
+        Ok(record)
+    }
+
+    /// The call a record describes, with the result a finished one kept, and whether it is a Broadcast.
+    async fn described(
+        &self,
+        call_id: CallId,
+        record: &CallRecord,
+    ) -> Result<(CallLookup, bool), CallRefused> {
+        let broadcast = lookup::is_broadcast(record);
+        let found = match Found::of_record(call_id, Some(record))? {
             Found::Completed {
                 op,
                 outcome,

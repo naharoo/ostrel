@@ -1,6 +1,7 @@
 //! A cancel that names the call by the idempotency key it was admitted under.
 
 use ostrel_core::admission::caller::Caller;
+use ostrel_core::attachments::UNKNOWN_CALL;
 use ostrel_core::cancellation::{CancelResult, KeyCancelRefused};
 use ostrel_proto::ostrel::gateway::v1::{CallStatus, KeySelector};
 use tonic::Status;
@@ -11,10 +12,6 @@ use crate::gateway::status::{INTERNAL_DETAIL, ProtocolViolation, code_of, parse_
 
 /// The capability a caller lists to cancel by key.
 pub(super) const CAPABILITY: &str = "cancel_by_key";
-
-/// What no call under the key, or none the party may cancel, is answered: the answer of a call id that is not
-/// the party's own.
-const UNKNOWN_CALL: &str = "unknown call";
 
 const NEEDS_CAPABILITY: &str = "a cancel by idempotency key needs the cancel_by_key capability";
 
@@ -45,9 +42,11 @@ pub(super) async fn serve(
     .await;
     match answered {
         Ok(CancelResult::Stopping { call_id, .. } | CancelResult::Finished { call_id, .. }) => {
-            let looked_up =
-                (service.calls.look_up)(party, call_id, service.authentication.listener().clone())
-                    .await;
+            let looked_up = (service.calls.look_up_after_cancel)(
+                call_id,
+                service.authentication.listener().clone(),
+            )
+            .await;
             call_status(call_id, looked_up, true)
         }
         Ok(CancelResult::NotFound) => Err(Status::not_found(UNKNOWN_CALL)),

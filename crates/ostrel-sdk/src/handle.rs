@@ -569,7 +569,7 @@ async fn read_one(mut reader: Box<Reader>) -> (Box<Reader>, Option<BranchResult>
 
 /// The call decided as `outcome` with the branches `listed`, if the frames of its stream were among them. A
 /// final frame that lists no branch decides the call alone, and the branches received are all it has.
-fn decided(
+pub(crate) fn decided(
     received: &[WireBranch],
     outcome: Completion,
     listed: &[WireBranch],
@@ -661,7 +661,7 @@ pub(crate) fn retry_of(failed: RpcFailed) -> Retry {
         RpcFailed::Refused { code, message } => Retry::Never(Interruption::Reattach {
             cause: StreamBroken::Rpc { code, message },
         }),
-        RpcFailed::NoToken(cause) => Retry::Never(Interruption::Unauthenticated { cause }),
+        RpcFailed::NoToken(cause) => Retry::Never(Interruption::AttachUnauthenticated { cause }),
         RpcFailed::Violated(violation) => Retry::Never(Interruption::Protocol(violation)),
     }
 }

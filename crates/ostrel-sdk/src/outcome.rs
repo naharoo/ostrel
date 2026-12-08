@@ -233,7 +233,9 @@ impl Failure {
     /// may conclude from each interruption, the execution above all.
     pub fn interrupted(interruption: Interruption) -> Self {
         let (code, executed, reject_reason, detail_code) = match &interruption {
-            Interruption::BeforeAccepted { .. } | Interruption::Reattach { .. } => (
+            Interruption::BeforeAccepted { .. }
+            | Interruption::Reattach { .. }
+            | Interruption::AttachUnauthenticated { .. } => (
                 OutcomeCode::Unavailable,
                 Executed::Unknown,
                 RejectReason::Unspecified,
@@ -263,15 +265,15 @@ impl Failure {
                 RejectReason::InvalidArgument,
                 "",
             ),
-            Interruption::UnreadableResponse { .. } => (
+            Interruption::UnreadableResponse { executed, .. } => (
                 OutcomeCode::Internal,
-                Executed::Yes,
+                *executed,
                 RejectReason::Unspecified,
                 INVALID_RESPONSE,
             ),
-            Interruption::UndeclaredError { .. } => (
+            Interruption::UndeclaredError { executed, .. } => (
                 OutcomeCode::ResponderFailed,
-                Executed::Yes,
+                *executed,
                 RejectReason::Unspecified,
                 UNDECLARED_ERROR,
             ),
@@ -280,7 +282,7 @@ impl Failure {
             code,
             executed,
             reject_reason,
-            detail: interruption.to_string(),
+            detail: flattened(&interruption),
             detail_code: detail_code.to_owned(),
             attempts: 0,
             retry_after: None,
@@ -289,11 +291,22 @@ impl Failure {
     }
 }
 
+/// An error and its causes as one line, for the `detail` of a failure whose outcome no frame of the gateway
+/// carried.
+fn flattened(error: &(dyn std::error::Error + 'static)) -> String {
+    std::iter::successors(Some(error), |level| level.source())
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(": ")
+}
+
+/// A failure says its own level: the code and the execution, and the detail the gateway gave. What the sdk
+/// stood in for is its source, which a chain prints after it.
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let code = self.code.as_str_name();
         let executed = self.executed.as_str_name();
-        if self.detail.is_empty() {
+        if self.detail.is_empty() || self.interruption.is_some() {
             return write!(f, "the call ended {code}, executed {executed}");
         }
         write!(
@@ -313,31 +326,48 @@ impl std::error::Error for Failure {
 }
 
 /// What the sdk stood in for: the `Final` frame the gateway never sent, or the call or result it could not
-/// pass on.
+/// pass on. Each message says its own level; the cause of an interruption is its source.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Interruption {
     #[error(
-        "the call's stream broke before Ostrel accepted the call, which may have admitted it \
-         already: {cause}"
+        "the call's stream broke before Ostrel accepted the call, which may have admitted it already"
     )]
-    BeforeAccepted { cause: StreamBroken },
-    #[error("the sdk could not re-attach to the accepted call: {cause}")]
-    Reattach { cause: StreamBroken },
+    BeforeAccepted {
+        #[source]
+        cause: StreamBroken,
+    },
+    #[error("the sdk could not re-attach to the accepted call")]
+    Reattach {
+        #[source]
+        cause: StreamBroken,
+    },
     #[error("the call's deadline passed while the sdk was re-attaching to it")]
     DeadlinePassed,
-    #[error("the gateway broke the call protocol: {0}")]
-    Protocol(ProtocolViolation),
-    #[error("the caller has no access token: {cause}")]
-    Unauthenticated { cause: TokenError },
+    #[error("the gateway broke the call protocol")]
+    Protocol(#[source] ProtocolViolation),
+    #[error("the caller has no access token")]
+    Unauthenticated {
+        #[source]
+        cause: TokenError,
+    },
+    /// A caller that has no token cannot attach to a call Ostrel accepted, so what the call did stays unknown.
+    #[error(
+        "the sdk could not attach to the accepted call: the caller has no access token: {cause}"
+    )]
+    AttachUnauthenticated { cause: TokenError },
     #[error("the sdk refused the request before sending it: {detail}")]
     InvalidRequest { detail: String },
     /// The responder's handler returned a result, a response or an error the op declares, whose payload the
     /// caller's revision of the contract cannot decode. `reason` is the decoder's own message: the sdk
-    /// carries payloads as bytes and has no codec to take an error from.
+    /// carries payloads as bytes and has no codec to take an error from. `executed` is the execution the
+    /// outcome carried, which no reading of the payload changes.
     #[error("the result the responder sent cannot be read: {reason}")]
-    UnreadableResponse { reason: String },
+    UnreadableResponse { reason: String, executed: Executed },
     #[error("the responder reported `{type_name}`, which the op does not declare")]
-    UndeclaredError { type_name: String },
+    UndeclaredError {
+        type_name: String,
+        executed: Executed,
+    },
 }
 
 /// Why a call's stream carries no more frames, with no outcome of the call on it.

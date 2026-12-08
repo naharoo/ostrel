@@ -48,6 +48,10 @@ pub type PollAttachmentWithProgress =
 pub type LookUpCall = Arc<
     dyn Fn(Caller, CallId, ListenerConfig) -> Answer<Result<CallLookup, CallRefused>> + Send + Sync,
 >;
+/// Where a call stands after a cancel the party was allowed to make: the attach rule does not apply, and the
+/// listener still decides which calls it shows.
+pub type LookUpAfterCancel =
+    Arc<dyn Fn(CallId, ListenerConfig) -> Answer<Result<CallLookup, CallRefused>> + Send + Sync>;
 /// A cancel the call's own stream sends: the stream was opened through its listener's check.
 pub type RequestCancel = Arc<
     dyn Fn(Caller, CallId, CancelReason) -> Answer<Result<CancelResult, CallRefused>> + Send + Sync,
@@ -89,6 +93,7 @@ pub struct CallUseCases {
     pub poll_branches: PollAttachmentWithBranches,
     pub poll_progress: PollAttachmentWithProgress,
     pub look_up: LookUpCall,
+    pub look_up_after_cancel: LookUpAfterCancel,
     pub cancel: RequestCancel,
     pub cancel_on: RequestCancelOnListener,
     pub cancel_by_key: RequestCancelByKey,

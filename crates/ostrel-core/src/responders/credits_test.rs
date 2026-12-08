@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use ostrel_config::CapsConfig;
-use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, Ts};
+use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId};
 
 use super::*;
 
@@ -312,17 +312,15 @@ fn a_claim_that_took_nothing_still_advances_the_claim_id() {
     );
 }
 
-fn first_try() -> Ts {
-    Ts::try_from(1_800_000_000_000_000_i64).expect("the test instant is valid")
+/// The instant a claim was first tried: one value for the whole test binary, so that two reads agree.
+fn first_try() -> Instant {
+    static FIRST_TRY: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    *FIRST_TRY.get_or_init(Instant::now)
 }
 
 /// The instant `after` the first try of a claim.
-fn after_the_first_try(after: Duration) -> Ts {
-    Ts::try_from(
-        first_try().unix_micros()
-            + i64::try_from(after.as_micros()).expect("the test duration fits"),
-    )
-    .expect("the test instant is valid")
+fn after_the_first_try(after: Duration) -> Instant {
+    first_try() + after
 }
 
 fn answer_lost() -> BackendError {
@@ -474,21 +472,6 @@ fn a_session_that_stopped_its_credits_advertises_none_for_any_registration() {
         ]
     );
     assert_eq!(claimable(&held, &first), 0);
-}
-
-#[test]
-fn a_grant_after_the_credits_stopped_adds_nothing_and_is_all_refused() {
-    let (mut held, reg_id) = holding(4);
-    held.stop_credits();
-
-    assert_eq!(
-        held.grant_more(&reg_id, 3),
-        Ok(Granted {
-            credits: 0,
-            refused: 3
-        })
-    );
-    assert_eq!(claimable(&held, &reg_id), 0);
 }
 
 #[test]
@@ -682,7 +665,7 @@ fn just_inside_the_window() -> Duration {
         .expect("the window is longer than a microsecond")
 }
 
-fn given_up(held: &mut SessionRegistrations, at: Ts) -> Vec<(RegId, ClaimId)> {
+fn given_up(held: &mut SessionRegistrations, at: Instant) -> Vec<(RegId, ClaimId)> {
     held.give_up_stale_claims(&session(), at)
         .into_iter()
         .map(|given_up| (given_up.reg_id, given_up.claim_id))

@@ -3,7 +3,7 @@
 //!
 //! The registry may not depend on a Backend adapter, so its tests use this fake instead of the in-memory Backend.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -60,6 +60,8 @@ struct FakeState {
     drop_notifications: bool,
     refuse_subscriptions: bool,
     unavailable_contracts_reads: u32,
+    /// How many reads of `contracts` fail from the moment a revision has been written.
+    unavailable_reads_after_a_write: u32,
     /// Revisions another node writes just before each of the next `put_revision` calls.
     interleaved_writes: Vec<RevisionWrite>,
     put_revision_calls: u32,
@@ -186,6 +188,12 @@ impl FakeBackend {
     /// The next `count` reads of `contracts` fail as a Backend outage would.
     pub(crate) fn fail_contracts_reads(&self, count: u32) {
         self.state.lock().unwrap().unavailable_contracts_reads = count;
+    }
+
+    /// The next `count` reads of `contracts` after the next write of a revision fail as a Backend outage would,
+    /// while the write itself and every read before it succeed.
+    pub(crate) fn fail_contracts_reads_after_the_next_write(&self, count: u32) {
+        self.state.lock().unwrap().unavailable_reads_after_a_write = count;
     }
 
     /// How many subscriptions their subscriber has dropped.
@@ -381,7 +389,12 @@ impl Backend for FakeBackend {
             let current = state.seq;
             state.put(interleaved, current);
         }
-        Ok(state.put(w, expect_seq))
+        let put = state.put(w, expect_seq);
+        if matches!(put, PutRevision::Written { .. }) {
+            state.unavailable_contracts_reads = state.unavailable_reads_after_a_write;
+            state.unavailable_reads_after_a_write = 0;
+        }
+        Ok(put)
     }
 
     async fn delete_contract(
@@ -551,7 +564,11 @@ impl Backend for FakeBackend {
         refused("result")
     }
 
-    async fn branch_results(&self, _id: &CallId) -> Result<Option<Vec<BranchResult>>> {
+    async fn branch_results(
+        &self,
+        _id: &CallId,
+        _excluded: &BTreeSet<String>,
+    ) -> Result<Option<Vec<BranchResult>>> {
         refused("branch_results")
     }
 

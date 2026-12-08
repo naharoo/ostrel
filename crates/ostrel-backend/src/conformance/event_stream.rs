@@ -83,9 +83,11 @@ pub(super) async fn assert_silent(
     Ok(())
 }
 
-/// Asserts that a subscription whose notifications the faults drop answers with nothing: the faulty
-/// subscription discards whatever it is polled for, so one poll proves it, and no sentinel can come through.
-pub(super) async fn assert_dropped(events: &mut EventStream, what: &str) {
+/// Checks the harness, and nothing of the adapter: a subscription whose notifications the fault injector drops
+/// answers one poll with nothing, because the faulty stream discards what it is polled for. It pins that the
+/// injector is armed before a test goes on to show what recovers a lost notification (a heartbeat); no
+/// adapter code is exercised by it.
+pub(super) async fn assert_injector_discards(events: &mut EventStream, what: &str) {
     let delivered =
         std::future::poll_fn(|cx| std::task::Poll::Ready(events.as_mut().poll_next(cx).is_ready()))
             .await;
@@ -282,14 +284,22 @@ async fn a_cause_reaches_the_attempts_node<F: BackendFactory>(
             );
         }
         Listening::Lossy => {
-            assert_dropped(&mut listener, "a lost notification never arrives").await;
+            assert_injector_discards(
+                &mut listener,
+                "the injector discards the notification the transition published",
+            )
+            .await;
         }
         // A connection may still hand a late subscriber a hint published just before it subscribed; only a
         // subscriber that gets no hint at all is pinned, by `Lossy`.
         Listening::Late => {}
     }
     if listening == Listening::Lossy {
-        assert_dropped(&mut elsewhere, "another node is told nothing").await;
+        assert_injector_discards(
+            &mut elsewhere,
+            "the injector discards the notification for the other node too",
+        )
+        .await;
     } else {
         assert_silent(
             backend,

@@ -833,6 +833,7 @@ fn decoder(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
         lines.extend([
             "    Err(Interruption::UndeclaredError {".to_owned(),
             "        type_name: error.type_name().to_owned(),".to_owned(),
+            "        executed: error.executed(),".to_owned(),
             "    })".to_owned(),
             "}".to_owned(),
         ]);
@@ -854,6 +855,7 @@ fn decoder(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
                 declared.full_name()
             ),
             "                    ),".to_owned(),
+            "                    executed: error.executed(),".to_owned(),
             "                })".to_owned(),
             "        }".to_owned(),
         ]);
@@ -861,6 +863,7 @@ fn decoder(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
     lines.extend([
         "        type_name => Err(Interruption::UndeclaredError {".to_owned(),
         "            type_name: type_name.to_owned(),".to_owned(),
+        "            executed: error.executed(),".to_owned(),
         "        }),".to_owned(),
         "    }".to_owned(),
         "}".to_owned(),
@@ -1227,7 +1230,10 @@ fn collect_failed_item(service: &Service, op: &Op) -> Vec<String> {
         String::new(),
         format!("impl fmt::Display for {failed} {{"),
         "    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {".to_owned(),
-        "        fmt::Display::fmt(&self.error, f)".to_owned(),
+        format!(
+            "        f.write_str({:?})",
+            format!("the call of `{}` was not decided with a response", op.id())
+        ),
         "    }".to_owned(),
         "}".to_owned(),
         String::new(),
@@ -1540,6 +1546,7 @@ where
         Completion::Response(payload) => R::decode(payload.as_slice()).map_err(|source| {
             interrupted(Interruption::UnreadableResponse {
                 reason: format!("the response does not decode: {source}"),
+                executed: ostrel_sdk::Executed::Yes,
             })
         }),
         Completion::Declared(error) => match declared(&error) {

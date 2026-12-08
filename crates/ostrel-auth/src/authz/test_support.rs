@@ -17,6 +17,11 @@ pub(crate) fn compiler_with(max_cost: u64, eval_timeout: Duration) -> CelCompile
     CelCompiler::new(CelLimits::new(4096, max_cost, eval_timeout).unwrap())
 }
 
+/// A compiler whose evaluations have no time left when they start.
+pub(crate) fn compiler_with_time_spent(max_cost: u64) -> CelCompiler {
+    CelCompiler::new(CelLimits::already_spent(4096, max_cost))
+}
+
 pub(crate) fn client(id: &str, labels: &[(&str, &str)]) -> ClientIdentity {
     ClientIdentity {
         id: id.to_owned(),

@@ -170,6 +170,14 @@ pub(crate) struct PooledConnection<'pool> {
 }
 
 impl PooledConnection<'_> {
+    /// Makes the commands this lent connection runs give up after `timeout`, while the pool's own connect and
+    /// response timeouts stay what it was opened with: a test that waits on a paused server opens and connects
+    /// without a deadline that load could hit, and bounds only the command it is about.
+    #[cfg(test)]
+    pub(crate) fn answer_within(&mut self, timeout: Duration) {
+        self.connection.set_response_timeout(timeout);
+    }
+
     /// Runs `command`; a failure that leaves the connection unusable makes the pool replace it.
     pub(crate) async fn query<T: FromRedisValue>(&mut self, command: &Cmd) -> RedisResult<T> {
         let result = command.query_async(&mut self.connection).await;

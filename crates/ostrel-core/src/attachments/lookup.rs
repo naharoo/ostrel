@@ -18,6 +18,10 @@ pub use ostrel_backend::types::{CallState, TtlError};
 /// Backend that failed.
 const INTERNAL: &str = "internal error";
 
+/// The detail of every `NOT_FOUND` answered for a call the party may not have, which a cancel by key repeats
+/// byte for byte: a refusal of a call id and of a key must not tell which of them named a real call.
+pub const UNKNOWN_CALL: &str = "unknown call";
+
 /// A call as a lookup finds it, with the op it is of.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CallLookup {
@@ -118,7 +122,7 @@ impl CallRefused {
     /// record stays on the node, which logs it with the call id.
     pub fn outcome(&self) -> Outcome {
         match self {
-            Self::NotFound { .. } => rejected(RejectReason::NotFound, "unknown call".to_owned()),
+            Self::NotFound { .. } => rejected(RejectReason::NotFound, UNKNOWN_CALL.to_owned()),
             Self::Deadline { error, .. } => {
                 rejected(RejectReason::InvalidArgument, error.to_string())
             }

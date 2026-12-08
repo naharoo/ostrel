@@ -115,7 +115,7 @@ async fn a_call_cancelled_before_any_claim_stays_cancelled_with_executed_no_when
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_client_the_cancel_rule_does_not_name_is_told_the_call_is_unknown_and_the_call_runs_on_while_a_client_it_names_stops_it()
+async fn a_client_the_cancel_rule_does_not_name_is_told_the_call_is_unknown_and_the_call_runs_on_while_a_client_it_names_stops_it_and_is_told_where_it_stands()
 -> Test {
     let cluster = cluster_with(ostrel_e2e::cluster::ClusterOptions {
         extra: Extra {
@@ -171,13 +171,32 @@ async fn a_client_the_cancel_rule_does_not_name_is_told_the_call_is_unknown_and_
 
     let operator = cluster.raw_client_as(2, OPERATOR_CLIENT).await?;
     let stopped = operator.cancel(cancel_of(call_id, "operator")).await;
-    let Err(RawError::Status(answer)) = stopped else {
+    let Ok(answer) = stopped else {
         return Err(format!("the operator's cancel answered {stopped:?}").into());
     };
+    let answered = answer
+        .status
+        .ok_or("the operator's cancel answered no status")?;
     assert_eq!(
-        (answer.code(), answer.message()),
+        (answered.call_id, answered.cancel_requested),
+        (call_id.to_string(), true),
+        "the operator the cancel rule names is answered with the status of the call it stopped, though the \
+         attach rule would not show it the call"
+    );
+    let read = operator
+        .get_call(GetCallRequest {
+            call_id: call_id.to_string(),
+            include_result: false,
+            on_behalf_of: String::new(),
+        })
+        .await;
+    let Err(RawError::Status(read)) = read else {
+        return Err(format!("the operator's status read answered {read:?}").into());
+    };
+    assert_eq!(
+        (read.code(), read.message()),
         (Code::NotFound, "unknown call"),
-        "the operator may stop the call and may not read it"
+        "a status read keeps the attach rule"
     );
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
     let failure = failed(completion)?;

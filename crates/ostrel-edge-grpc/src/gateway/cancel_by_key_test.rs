@@ -14,7 +14,7 @@ use tonic::{Code, Request, Status};
 
 use super::super::*;
 use crate::gateway::test_support::{
-    CLIENT, FakeNode, authenticated_client, bearer_metadata, calling_client, cancel_finished,
+    FakeNode, authenticated_client, bearer_metadata, calling_client, cancel_finished,
     cancel_stopping, deadline, ok_outcome,
 };
 
@@ -78,7 +78,7 @@ async fn a_cancel_by_key_stops_the_call_the_key_names_and_answers_with_its_call_
     let call_id = CallId::generate();
     let node = FakeNode::new();
     node.will_cancel_by_key(Ok(cancel_stopping(call_id)))
-        .will_look_up(Ok(running()));
+        .will_look_up_after_cancel(Ok(running()));
 
     let status = cancel_by_key(&node, by_key(OP, KEY))
         .await
@@ -103,9 +103,14 @@ async fn a_cancel_by_key_stops_the_call_the_key_names_and_answers_with_its_call_
         "a key selector never cancels by call id"
     );
     assert_eq!(
+        node.asked().looked_up_after_cancel,
+        vec![call_id],
+        "the answer is the status of the call id the key named"
+    );
+    assert_eq!(
         node.asked().looked_up,
-        vec![(CLIENT.to_owned(), call_id)],
-        "the status is read by the call id the key named, for the party that asked"
+        Vec::new(),
+        "and it is not read under the attach rule"
     );
 }
 
@@ -114,7 +119,7 @@ async fn a_cancel_by_key_of_a_call_that_finished_answers_its_outcome() {
     let call_id = CallId::generate();
     let node = FakeNode::new();
     node.will_cancel_by_key(Ok(cancel_finished(call_id, ok_outcome())))
-        .will_look_up(Ok(CallLookup::Finished {
+        .will_look_up_after_cancel(Ok(CallLookup::Finished {
             op: op(),
             cancel_requested: false,
             finished: ostrel_core::attachments::Finished {
@@ -296,7 +301,7 @@ async fn a_call_id_selector_needs_no_capability() {
     let call_id = CallId::generate();
     let node = FakeNode::new();
     node.will_cancel(Ok(cancel_stopping(call_id)))
-        .will_look_up(Ok(running()));
+        .will_look_up_after_cancel(Ok(running()));
     let message = CancelRequest {
         selector: Some(cancel_request::Selector::CallId(call_id.to_string())),
         reason: String::new(),

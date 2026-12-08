@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use ostrel_backend::types::{
     AttemptRecord, CallRecord, CallState, CallSummary, CancelMark, CancelResult, Completion, Moved,
     NewCall, Next, StoredResult,
@@ -116,10 +118,10 @@ impl Stored {
         }
     }
 
-    pub(crate) fn branch_results(&self) -> Vec<BranchResult> {
+    pub(crate) fn branch_results(&self, excluded: &BTreeSet<String>) -> Vec<BranchResult> {
         match self {
             Self::Unicast(_) => Vec::new(),
-            Self::Broadcast(stored) => stored.branch_results(),
+            Self::Broadcast(stored) => stored.branch_results(excluded),
         }
     }
 
