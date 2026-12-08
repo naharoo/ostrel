@@ -61,6 +61,8 @@ On SIGTERM (or SIGINT):
 5. Wait until all client connections are closed or `node.drain_timeout` [SD default 30 s] elapses.
 6. Stop reapers, deregister node (best-effort), exit 0.
 
+Every connection of a data listener or the control port still open when `node.drain_timeout` runs out is cut, and the ops port, which stays up through the drain, is stopped last and waited for at most `node.shutdown_grace` [SD default 5 s], after which its open connections are cut too [SD]. A node that cut connections logs one warning naming how many it cut and still exits 0 [SD]. A call in flight on a cut connection is not cancelled: its caller's stream breaks, the call lives in the backend, and a request-response caller re-attaches [SD].
+
 `terminationGracePeriodSeconds` MUST be ≥ `drain_timeout` + 5 s. In-flight unary calls are not affected by node shutdown: their state is in the backend, responders reconnect and deliver results to another node, and callers re-attach ([§17.4](17-cancellation-detach-attach.md)).
 
 ## 6.6 Linkerd and network notes
