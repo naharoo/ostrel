@@ -927,3 +927,83 @@ async fn an_ops_port_stopped_after_the_end_of_the_shutdown_is_cut_at_once() {
     assert_eq!(started.elapsed(), Duration::ZERO);
     assert_eq!(closed_by_the_node(client).await, 0);
 }
+
+/// A connection of a serving task that ignores the go-away. When the cut ends its read, the serving task ends
+/// at once, as the task that accepted it does, and a handler the cut interrupted goes on for `lingers` before
+/// the connection is dropped: `lingered` answers whether `node` still held its lease when it was dropped, and
+/// is never answered by a connection that is never dropped.
+fn a_connection_whose_handler_outlives_the_cut(
+    node: &mut Node,
+    lingers: Option<Duration>,
+) -> tokio::sync::oneshot::Receiver<bool> {
+    use tokio::io::AsyncReadExt as _;
+    let (lingered, was_lingering) = tokio::sync::oneshot::channel();
+    let (read_ended, serving_ends) = tokio::sync::oneshot::channel::<()>();
+    let (server_end, client_end) = tokio::io::duplex(64);
+    let mut server_end = node.connections.track(server_end);
+    let (backend, id) = (node.backend, node.id);
+    drop(tokio::spawn(async move {
+        let _client_end = client_end;
+        let mut byte = [0_u8; 1];
+        let _read = server_end.read(&mut byte).await;
+        drop(read_ended.send(()));
+        let Some(lingers) = lingers else {
+            return std::future::pending::<()>().await;
+        };
+        tokio::time::sleep(lingers).await;
+        let holding = backend
+            .nodes()
+            .await
+            .is_ok_and(|nodes| nodes.iter().any(|node| node.node_id == id));
+        drop(server_end);
+        drop(lingered.send(holding));
+    }));
+    node.listeners.run("a connection", async move {
+        let _ended = serving_ends.await;
+    });
+    was_lingering
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_lease_is_given_up_only_after_the_connections_the_cut_ended_have_closed() {
+    let mut node = Node::new().await;
+    let lingering = a_connection_whose_handler_outlives_the_cut(&mut node, Some(3 * SECOND));
+
+    let drained = node.drained(Duration::from_secs(30)).await;
+
+    assert_eq!(
+        lingering.await,
+        Ok(true),
+        "the connection closed while the node still held its lease"
+    );
+    assert_eq!(drained.took, Duration::from_secs(33));
+    assert_eq!(
+        drained.steps.last(),
+        Some(&DrainStep::LeftTheCluster { given_up: true })
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connection_that_never_closes_after_the_cut_is_given_up_on_at_the_end_of_the_shutdown_and_said_so()
+ {
+    let (logs, _logger) = logging();
+    let mut node = Node::new().await;
+    let _never_dropped = a_connection_whose_handler_outlives_the_cut(&mut node, None);
+
+    let drained = node.drained(Duration::from_secs(30)).await;
+
+    assert_eq!(drained.took, Duration::from_secs(35));
+    assert_eq!(
+        drained.steps.last(),
+        Some(&DrainStep::LeftTheCluster { given_up: true })
+    );
+    let lines = logs.lines();
+    let said: Vec<&String> = lines
+        .iter()
+        .filter(|line| {
+            line.contains("connections of this node were still open when its shutdown ended")
+        })
+        .collect();
+    assert_eq!(said.len(), 1, "{lines:?}");
+    assert!(said[0].contains("open=1"), "{}", said[0]);
+}
