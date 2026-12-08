@@ -149,9 +149,8 @@ impl Connections {
             shared: Arc::clone(&self.shared),
             cut_seen: false,
             cut: Box::pin(async move {
-                if cut.wait_for(|cut| *cut).await.is_err() {
-                    std::future::pending::<()>().await;
-                }
+                // The sender lives in `Shared`, which this connection holds, so the wait only ends by the cut.
+                drop(cut.wait_for(|cut| *cut).await);
             }),
         }
     }
@@ -224,6 +223,21 @@ impl<Io: AsyncWrite + Unpin> AsyncWrite for Tracked<Io> {
             return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
         }
         Pin::new(&mut self.io).poll_flush(cx)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        if self.is_cut(cx) {
+            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+        }
+        Pin::new(&mut self.io).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.io.is_write_vectored()
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
