@@ -24,11 +24,12 @@ fn readiness_waiting_for_the_backend() -> Readiness {
 async fn a_probe_the_backend_answers_makes_the_node_ready() {
     let backend = MemoryBackend::new(Arc::new(SystemClock));
     let readiness = readiness_waiting_for_the_backend();
+    let answered_at = Instant::now();
 
-    let probed = probe_once(&backend, &readiness).await;
+    let probed = probe_once(&backend, &readiness, answered_at).await;
 
     assert_eq!(probed.map_err(|error| error.to_string()), Ok(()));
-    assert_eq!(readiness.failing(Instant::now()), Vec::new());
+    assert_eq!(readiness.failing(answered_at), Vec::new());
 }
 
 #[tokio::test]
@@ -36,15 +37,16 @@ async fn a_probe_the_backend_does_not_answer_leaves_the_node_unready_and_says_wh
     let backend = FaultyBackend::new(MemoryBackend::new(Arc::new(SystemClock)));
     backend.faults().make_unavailable(1);
     let readiness = readiness_waiting_for_the_backend();
+    let answered_at = Instant::now();
 
-    let probed = probe_once(&backend, &readiness).await;
+    let probed = probe_once(&backend, &readiness, answered_at).await;
 
     assert_eq!(
         probed.map_err(|error| error.to_string()),
         Err("backend operation not executed".to_owned())
     );
     assert_eq!(
-        readiness.failing(Instant::now()),
+        readiness.failing(answered_at),
         vec![ReadinessCheck::BackendReachable]
     );
 }

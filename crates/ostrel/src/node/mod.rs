@@ -246,7 +246,7 @@ async fn starting(
     )));
     taken.lease(lease);
     lease.renew().await?;
-    housekeeping::probe_once(backend, &readiness).await?;
+    housekeeping::probe_once(backend, &readiness, std::time::Instant::now()).await?;
     unless_asked_to_stop!(checkpoints, StartStep::Contracts);
 
     let policy = checked.policy.clone();
