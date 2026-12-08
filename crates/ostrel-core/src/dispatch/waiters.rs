@@ -5,11 +5,14 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use ostrel_backend::types::Transition;
+use ostrel_backend::types::{Channel, Event, EventStream, Transition};
 use ostrel_proto::identifiers::{CallId, OpId, Ts};
 
 use super::{Dispatched, Dispatcher};
 use crate::node_clock::instant_after;
+
+/// How many waiters one node holds before a call that starts waiting is left to the `Wait` reaper alone.
+pub const WAITER_CAP: usize = 10_000;
 
 /// What a waiter holds of its call.
 #[derive(Debug, Clone)]
@@ -182,8 +185,37 @@ impl<'a> Dispatcher<'a> {
         }
     }
 
-    /// Serves the waiters for as long as the future runs.
-    pub async fn serve(&self, _notified: bool) {}
+    /// Serves the waiters for as long as the future runs: dispatches the calls of an op whose membership changed
+    /// as the notification arrives, and every recheck interval runs the pass that backs up a lost notification
+    /// and renews the leases. A subscription that ends or is refused is made again at the next pass.
+    pub async fn serve(&self, notified: bool) {
+        let mut pass = tokio::time::interval(self.recheck_interval);
+        pass.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut events: Option<EventStream> = None;
+        loop {
+            if notified && events.is_none() {
+                events = self.subscribe_to_membership().await;
+            }
+            tokio::select! {
+                event = next_event(&mut events) => match event {
+                    Some(Event::MembershipChanged { op }) => self.membership_changed(&op).await,
+                    Some(_) => {}
+                    None => events = None,
+                },
+                _ = pass.tick() => self.renew_waiters().await,
+            }
+        }
+    }
+
+    async fn subscribe_to_membership(&self) -> Option<EventStream> {
+        match self.backend.subscribe(&[Channel::Membership]).await {
+            Ok(events) => Some(events),
+            Err(error) => {
+                tracing::warn!(%error, "the waiters could not subscribe to membership changes; their pass polls");
+                None
+            }
+        }
+    }
 
     /// Dispatches the call of one waiter; answers whether the call still waits.
     async fn serve_waiter(&self, waiters: &Waiters, call_id: CallId) -> bool {
@@ -210,6 +242,14 @@ impl<'a> Dispatcher<'a> {
                 tracing::warn!(%call_id, %error, "a waiter did not renew its lease; the next pass does");
             }
         }
+    }
+}
+
+/// The next event, or `None` once the subscription ended; never ready while there is no subscription.
+async fn next_event(events: &mut Option<EventStream>) -> Option<Event> {
+    match events {
+        Some(stream) => std::future::poll_fn(|context| stream.as_mut().poll_next(context)).await,
+        None => std::future::pending().await,
     }
 }
 

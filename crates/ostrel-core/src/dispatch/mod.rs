@@ -23,7 +23,7 @@ pub use self::dispatchable_call::{DispatchPlan, DispatchableCall, NotDispatchabl
 pub use self::group_selection::{GroupDraw, GroupSelection, GroupSelectionError};
 pub use self::pre_claim::PreClaimOutcome;
 pub use self::queue_expiry::{QueueExpiry, QueueExpiryError, expire_unclaimed};
-pub use self::waiters::Waiters;
+pub use self::waiters::{WAITER_CAP, Waiters};
 use crate::attempt_end::next_after;
 use crate::node_clock::{NodeClock, instant_after};
 
