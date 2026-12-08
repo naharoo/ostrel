@@ -2815,6 +2815,126 @@ async fn an_invocation_that_names_a_registration_the_responder_does_not_hold_fai
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_invocation_through_a_registration_of_an_earlier_session_the_node_has_not_re_bound_fails_that_attempt_and_the_session_goes_on()
+ {
+    let node = FakeNode::new();
+    let running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut first = node.session().await;
+    first.established().await;
+    first.fail(Status::unavailable("the node died")).await;
+    let mut second = node.session().await;
+    second.hello().await;
+    second.send(server::Frame::Welcome(welcome())).await;
+
+    second
+        .send(invocation_through(REG, CALL, 1, CREATE, b"stale"))
+        .await;
+    second.send(registered("registration")).await;
+    let stale = second.result().await;
+
+    assert_eq!(stale.r#ref, Some(wire_attempt(&attempt(CALL, 1))));
+    assert_eq!(
+        failure_of(&stale),
+        &wire::Failure {
+            detail: "the responder holds no registration of the invocation".to_owned(),
+            detail_code: String::new(),
+        }
+    );
+    assert_eq!(second.grant().await, grant_of(REG, 2));
+    second
+        .send(invocation_through(REG, OTHER_CALL, 1, CREATE, b"served"))
+        .await;
+    assert_eq!(payload_of(&second.result().await), b"served");
+    assert!(running.is_serving());
+}
+
+#[tokio::test(start_paused = true)]
+async fn invocations_that_name_no_registration_the_responder_holds_charge_none_of_its_credits() {
+    let node = FakeNode::new();
+    let running = running(serving_two_contracts(
+        &node,
+        echoing(CREATE),
+        echoing(ISSUE),
+    ));
+    let mut session = node.session().await;
+    established_with_two_contracts(&mut session).await;
+
+    for call in [CALL, OTHER_CALL, "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e55"] {
+        session
+            .send(invocation_through(
+                "not a registration",
+                call,
+                1,
+                CREATE,
+                b"",
+            ))
+            .await;
+        session
+            .send(invocation_through(
+                "r_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e99",
+                call,
+                2,
+                CREATE,
+                b"",
+            ))
+            .await;
+        session.result().await;
+        session.result().await;
+    }
+    session
+        .send(invocation_through(
+            REG,
+            "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e66",
+            1,
+            CREATE,
+            b"one",
+        ))
+        .await;
+    session
+        .send(invocation_through(
+            REG,
+            "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e67",
+            1,
+            CREATE,
+            b"two",
+        ))
+        .await;
+    session.result().await;
+    session.result().await;
+    session
+        .send(result_ack(
+            "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e66",
+            1,
+            true,
+            false,
+        ))
+        .await;
+    let first = session.grant().await;
+    session
+        .send(result_ack(
+            "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e67",
+            1,
+            true,
+            false,
+        ))
+        .await;
+    let second = session.grant().await;
+
+    assert_eq!(
+        (first, second),
+        (grant_of(REG, 1), grant_of(REG, 1)),
+        "the two attempts of orders are the only credits of it that were used"
+    );
+    settled().await;
+    assert_eq!(
+        session.written(),
+        Vec::new(),
+        "and billing, whose credit nothing used, is granted nothing more"
+    );
+    assert!(running.is_serving());
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_invocation_that_names_no_readable_registration_fails_that_attempt_as_unreadable() {
     let node = FakeNode::new();
     let running = running(serving(&node, handlers(vec![echoing(CREATE)])));
