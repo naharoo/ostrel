@@ -566,6 +566,7 @@ struct FakeState {
     /// How many of the next calls of each method fail as never sent.
     failures: BTreeMap<FailingMethod, u32>,
     dispatch_replies: VecDeque<TransitionReply>,
+    wait_replies: VecDeque<TransitionReply>,
     resolve_replies: VecDeque<TransitionReply>,
     complete_replies: VecDeque<CompleteReply>,
     /// The claimable expiry index: the entry of each kind about each subject, and when it is due.
@@ -787,6 +788,11 @@ impl FakeBackend {
     /// The next `dispatch` calls are answered by `replies`, in order; later calls behave normally.
     pub(crate) fn script_dispatches(&self, replies: impl IntoIterator<Item = TransitionReply>) {
         self.state().dispatch_replies.extend(replies);
+    }
+
+    /// The next `wait` calls are answered by `replies`, in order; later calls behave normally.
+    pub(crate) fn script_waits(&self, replies: impl IntoIterator<Item = TransitionReply>) {
+        self.state().wait_replies.extend(replies);
     }
 
     /// The next `resolve` calls are answered by `replies`, in order; later calls behave normally.
@@ -3638,6 +3644,13 @@ impl Backend for FakeBackend {
             recheck_at,
         });
         let mut state = self.state();
+        match state.wait_replies.pop_front() {
+            Some(TransitionReply::NotExecuted) => {
+                return scripted(|source| BackendError::NotExecuted { source });
+            }
+            Some(TransitionReply::Stale) => return Ok(Transition::Stale),
+            None => {}
+        }
         let Some(stored) = state
             .admitted
             .get_mut(call)

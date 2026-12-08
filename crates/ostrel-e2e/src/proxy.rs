@@ -30,6 +30,37 @@ struct State {
     accepted: AtomicUsize,
     swallowed: AtomicUsize,
     cut: watch::Sender<u64>,
+    begin_hold_at: Mutex<Option<Matcher>>,
+    /// Whether what a backend sends passes while the relay holds: the hold of a scenario that holds commands alone.
+    replies_flowing: AtomicBool,
+    observers: Mutex<Vec<Observer>>,
+}
+
+/// What a relay asks of a chunk a client sent.
+type ChunkTest = Box<dyn Fn(&[u8]) -> bool + Send + Sync>;
+
+/// What a relay tells of a chunk a client sent.
+type ChunkListener = Box<dyn Fn(&[u8]) + Send + Sync>;
+
+/// Decides whether a chunk a client sent is the command a hold begins at, and what the hold keeps back.
+struct Matcher {
+    matching: ChunkTest,
+    replies_flowing: bool,
+}
+
+impl std::fmt::Debug for Matcher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Matcher")
+    }
+}
+
+/// Sees every chunk a client sends.
+struct Observer(ChunkListener);
+
+impl std::fmt::Debug for Observer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Observer")
+    }
 }
 
 /// A relay on a loopback port of its own, until it is dropped.
@@ -56,6 +87,9 @@ impl Proxy {
             accepted: AtomicUsize::new(0),
             swallowed: AtomicUsize::new(0),
             cut: watch::channel(0).0,
+            begin_hold_at: Mutex::new(None),
+            replies_flowing: AtomicBool::new(false),
+            observers: Mutex::new(Vec::new()),
         });
         let accepting = tokio::spawn(accept(listener, Arc::clone(&state)));
         Ok(Self {
@@ -105,8 +139,52 @@ impl Proxy {
     /// been written by then, so what is forwarded afterwards is what the scenario sends after it. It waits for a
     /// write that the peer does not read to end.
     pub async fn hold(&self) {
+        self.state.replies_flowing.store(false, Ordering::SeqCst);
         self.state.holding.send_replace(true);
         drop(self.state.passing.write().await);
+    }
+
+    /// Forwards everything until the first chunk a client sends for which `matching` answers true; that chunk
+    /// and everything after it, in both directions and on every connection, is then held as by [`Proxy::hold`]
+    /// until [`Proxy::release`]. A chunk is what one read of a connection returned, so a command written alone
+    /// is one chunk. The hold begins once: after the release, a matching chunk crosses. A call replaces a hold
+    /// that has not begun.
+    pub fn hold_from(&self, matching: impl Fn(&[u8]) -> bool + Send + Sync + 'static) {
+        self.arm(matching, false);
+    }
+
+    /// As [`Proxy::hold_from`], but the hold keeps back what clients send alone: what a backend sends, the replies
+    /// and what it pushes, still reaches the client.
+    pub fn hold_commands_from(&self, matching: impl Fn(&[u8]) -> bool + Send + Sync + 'static) {
+        self.arm(matching, true);
+    }
+
+    fn arm(&self, matching: impl Fn(&[u8]) -> bool + Send + Sync + 'static, replies_flowing: bool) {
+        *self
+            .state
+            .begin_hold_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Matcher {
+            matching: Box::new(matching),
+            replies_flowing,
+        });
+    }
+
+    /// Calls `observer` with every chunk a client sends from now on, in the order the relay reads them and before
+    /// it forwards or holds them.
+    pub fn observe(&self, observer: impl Fn(&[u8]) + Send + Sync + 'static) {
+        self.state
+            .observers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Observer(Box::new(observer)));
+    }
+
+    /// Answers once the relay holds, whether by [`Proxy::hold`] or because a chunk matched [`Proxy::hold_from`],
+    /// and at once if it holds already.
+    pub async fn until_holding(&self) {
+        let mut holding = self.state.holding.subscribe();
+        let _holding = holding.wait_for(|holding| *holding).await;
     }
 
     /// Forwards what is held, then everything after it.
@@ -223,9 +301,15 @@ async fn pump(mut from: OwnedReadHalf, mut to: OwnedWriteHalf, toward: Toward, s
         if read == 0 {
             return;
         }
+        if let (Toward::Backend, Some(chunk)) = (toward, buffer.get(..read)) {
+            observe(&state, chunk);
+            begin_the_hold_if_it_matches(&state, chunk);
+        }
         let passing = loop {
             let passing = state.passing.read().await;
-            if !*state.holding.borrow() {
+            let flowing =
+                matches!(toward, Toward::Client) && state.replies_flowing.load(Ordering::SeqCst);
+            if !*state.holding.borrow() || flowing {
                 break passing;
             }
             drop(passing);
@@ -242,6 +326,31 @@ async fn pump(mut from: OwnedReadHalf, mut to: OwnedWriteHalf, toward: Toward, s
             return;
         }
         drop(passing);
+    }
+}
+
+fn begin_the_hold_if_it_matches(state: &State, chunk: &[u8]) {
+    let mut armed = state
+        .begin_hold_at
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let Some(matcher) = armed.take_if(|matcher| (matcher.matching)(chunk)) else {
+        return;
+    };
+    state
+        .replies_flowing
+        .store(matcher.replies_flowing, Ordering::SeqCst);
+    state.holding.send_replace(true);
+}
+
+fn observe(state: &State, chunk: &[u8]) {
+    for observer in state
+        .observers
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+    {
+        (observer.0)(chunk);
     }
 }
 

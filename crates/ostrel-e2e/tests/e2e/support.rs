@@ -170,6 +170,11 @@ pub(crate) fn route_call(parcel_id: &str, timeout: Duration) -> Result<Call, Box
     parcel_call(Shipments::ROUTE, parcel_id, timeout)
 }
 
+/// A `Shipments/Sort` call for `parcel_id`, which behaves as the parcel id scripts.
+pub(crate) fn sort_call(parcel_id: &str, timeout: Duration) -> Result<Call, Box<dyn Error>> {
+    parcel_call(Shipments::SORT, parcel_id, timeout)
+}
+
 fn parcel_call(op: &str, parcel_id: &str, timeout: Duration) -> Result<Call, Box<dyn Error>> {
     let request = shipping::Parcel {
         parcel_id: parcel_id.to_owned(),

@@ -3,13 +3,13 @@ use ostrel_proto::ostrel::gateway::v1::{
 };
 use prost_types::Timestamp;
 use tokio::sync::mpsc::channel;
-use tokio::time::{advance, timeout};
+use tokio::time::advance;
 
 use super::*;
 use crate::outcome::{Code, Completion, ProtocolViolation, ServerFrameKind, StreamBroken};
 use crate::test_support::{
     accepted, accepted_every, at, branch, branch_result, call_stream, carrying, decided, declared,
-    failed, keepalive, moved, progress, progress_of, responded, then_silent,
+    failed, keepalive, moved, progress, progress_of, responded, then_silent, within_real_time,
 };
 
 const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
@@ -19,15 +19,14 @@ fn call_id() -> CallId {
 }
 
 /// A conversation over a call stream nothing detaches from.
-/// What a test on the paused clock waits for before it says that a silent stream was not called broken.
-const UNBOUNDED_WAIT: Duration = Duration::from_hours(24);
-
 /// Reads the next frame of a stream that is to be called broken, which fails the test when the stream is
 /// waited on for ever instead of hanging it: a pending read on a paused clock has no timer to wake it.
 async fn read_within_the_silence(conversation: &mut Conversation) -> Result<Read, Ended> {
-    timeout(UNBOUNDED_WAIT, conversation.read())
-        .await
-        .expect("a silent stream is called broken instead of being waited on for ever")
+    within_real_time(
+        "a silent stream is called broken instead of being waited on for ever",
+        conversation.read(),
+    )
+    .await
 }
 
 fn reading(frames: ServerFrames) -> Conversation {

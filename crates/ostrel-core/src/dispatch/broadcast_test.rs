@@ -15,7 +15,7 @@ use ostrel_proto::ostrel::{Delivery, Dispatch, RetryOn};
 use crate::dispatch::dispatchable_call::DispatchPlan;
 use crate::dispatch::{
     DispatchableCall, Dispatched, Dispatcher, GroupDraw, NotDispatchable, PreClaimOutcome,
-    QueueExpiry, expire_unclaimed,
+    QueueExpiry, Waiters, expire_unclaimed,
 };
 use crate::node_clock::NodeClock;
 use crate::test_backend::{FakeBackend, FakeCall};
@@ -660,6 +660,57 @@ async fn a_broadcast_with_no_group_waits_for_a_responder_whichever_its_delivery(
             "{delivery:?}: a Broadcast is never queued unassigned"
         );
     }
+}
+
+/// The waiter of a Broadcast, whichever its delivery, only dispatches early: the lease of a node-driven wait is
+/// for a call delivered at most once, and one delivered at least once keeps the one-interval entry the reaper
+/// reschedules, which no renewal moves.
+#[tokio::test]
+async fn the_waiter_of_a_broadcast_delivered_at_least_once_keeps_the_one_interval_entry_and_renews_no_lease()
+ {
+    let fixture = admitted(|policy| {
+        at_least_once(1)(policy);
+        policy.delivery = Delivery::AtLeastOnce.into();
+        policy.wait_for_responder_ms = 3_600_000;
+    })
+    .await;
+    fixture.members(Vec::new());
+    let waiters = Waiters::new(4);
+    let interval = config().housekeeping.wait_recheck_interval.as_duration();
+    let entry = || {
+        fixture
+            .backend
+            .expiry_entry(ExpiryKind::Wait, &ExpirySubject::Call(fixture.call_id))
+            .expect("a waiting call has a Wait entry")
+            .1
+    };
+
+    fixture
+        .dispatcher()
+        .holding(&waiters)
+        .dispatch(&fixture.call().await)
+        .await
+        .expect("the Broadcast waits");
+    let due = entry();
+    fixture.time.advance(Duration::from_secs(1)).unwrap();
+    fixture.backend.take_calls();
+    fixture.dispatcher().holding(&waiters).renew_waiters().await;
+
+    assert_eq!(
+        due.unix_micros(),
+        fixture.admitted_at().await + i64::try_from(interval.as_micros()).unwrap(),
+        "one interval, not the two of a lease"
+    );
+    assert!(waiters.holds(&fixture.call_id), "the call has a waiter");
+    assert_eq!(entry(), due, "the renewal did not move the entry");
+    assert!(
+        !fixture
+            .backend
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, FakeCall::Wait { .. })),
+        "a waiter that holds no lease renews none"
+    );
 }
 
 #[tokio::test]

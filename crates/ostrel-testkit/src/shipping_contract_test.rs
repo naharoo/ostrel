@@ -26,11 +26,36 @@ impl ShipmentsHandler for Depot {
             number: request.parcel_id,
         }))
     }
+
+    fn weigh(
+        &self,
+        _ctx: Ctx,
+        request: pb::Parcel,
+    ) -> impl Future<Output = Result<pb::Label, HandlerError<ShipmentsWeighError>>> + Send {
+        std::future::ready(Ok(pb::Label {
+            number: request.parcel_id,
+        }))
+    }
+
+    fn sort(
+        &self,
+        _ctx: Ctx,
+        request: pb::Parcel,
+    ) -> impl Future<Output = Result<pb::Label, HandlerError<ShipmentsSortError>>> + Send {
+        std::future::ready(Ok(pb::Label {
+            number: request.parcel_id,
+        }))
+    }
 }
 
 #[test]
 fn the_op_constants_of_the_contract_are_op_ids_of_its_package() {
-    for op in [Shipments::DISPATCH, Shipments::ROUTE] {
+    for op in [
+        Shipments::DISPATCH,
+        Shipments::ROUTE,
+        Shipments::WEIGH,
+        Shipments::SORT,
+    ] {
         assert_eq!(
             op.parse::<OpId>().expect("an op id").package().to_string(),
             PACKAGE,
@@ -39,6 +64,8 @@ fn the_op_constants_of_the_contract_are_op_ids_of_its_package() {
     }
     assert_eq!(Shipments::DISPATCH, "acme.shipping.v1.Shipments/Dispatch");
     assert_eq!(Shipments::ROUTE, "acme.shipping.v1.Shipments/Route");
+    assert_eq!(Shipments::WEIGH, "acme.shipping.v1.Shipments/Weigh");
+    assert_eq!(Shipments::SORT, "acme.shipping.v1.Shipments/Sort");
 }
 
 #[test]
@@ -61,7 +88,7 @@ fn the_contract_is_not_either_of_the_other_two() {
 }
 
 #[test]
-fn a_handler_of_the_generated_trait_serves_both_ops() {
+fn a_handler_of_the_generated_trait_serves_every_op() {
     let handlers = Depot
         .handlers()
         .expect("the ops of a generated stub are op ids");
@@ -70,7 +97,9 @@ fn a_handler_of_the_generated_trait_serves_both_ops() {
         handlers.ops().map(ToString::to_string).collect::<Vec<_>>(),
         [
             "acme.shipping.v1.Shipments/Dispatch",
-            "acme.shipping.v1.Shipments/Route"
+            "acme.shipping.v1.Shipments/Route",
+            "acme.shipping.v1.Shipments/Sort",
+            "acme.shipping.v1.Shipments/Weigh"
         ]
     );
 }

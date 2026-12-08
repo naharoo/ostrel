@@ -8,7 +8,8 @@ use std::time::SystemTime;
 
 use ostrel_proto::identifiers::{CallId, OpId};
 use ostrel_proto::ostrel::gateway::v1::{
-    AttachHeader, CancelRequest, GetCallRequest, KeySelector, cancel_request,
+    AttachHeader, BranchResult as BranchFrame, CancelRequest, GetCallRequest, KeySelector,
+    cancel_request,
 };
 use tonic::Code;
 
@@ -18,7 +19,7 @@ use crate::config::{Config, ConfigError};
 use crate::conversation::{Conversation, Ended, ProgressReport, Read};
 use crate::gateway::{Following, Gateway, RpcFailed, WallClock};
 use crate::handle::whole_microseconds;
-use crate::handle::{BroadcastHandle, CallHandle, Collected};
+use crate::handle::{BroadcastHandle, CallHandle, Collected, decided};
 use crate::outcome::{
     Completion, Failure, Interruption, ProtocolViolation, ServerFrameKind, StreamBroken,
 };
@@ -45,7 +46,7 @@ pub const SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// metadata of every rpc whose stream is read for one result.
 pub const CAPABILITIES: &str = "attach,cancel_by_key,moved,progress";
 /// The features an rpc lists when the handle that reads its stream follows a Broadcast's branches.
-pub const BROADCAST_CAPABILITIES: &str = "attach,broadcast,cancel_by_key,moved,progress";
+pub(crate) const BROADCAST_CAPABILITIES: &str = "attach,broadcast,cancel_by_key,moved,progress";
 /// The optional features of the Gateway protocol the responder runtime uses, in the `Hello` of a Session and
 /// in the `ostrel-capabilities` metadata of its rpc.
 pub const RESPONDER_CAPABILITIES: [&str; 3] = ["drain_ack", "progress", "resume"];
@@ -72,6 +73,61 @@ pub enum ClientError {
 pub enum Attachment {
     Running(CallHandle),
     Ended(Completion),
+}
+
+/// What a caller that joined a Broadcast holds: the handle it reads the branches from, or how the Broadcast
+/// had already ended, with every branch of it.
+#[derive(Debug)]
+pub enum BroadcastAttachment {
+    Running(Box<BroadcastHandle>),
+    Ended(Collected),
+}
+
+/// What the first frames of a joined stream settled: a call that is running, or one that had finished, which a
+/// node answers with the branches it owes and the `Final` frame, and no `Accepted`.
+enum Joined {
+    Running(CallHandle),
+    Finished {
+        outcome: Completion,
+        received: Vec<BranchFrame>,
+        listed: Vec<BranchFrame>,
+    },
+}
+
+impl Joined {
+    fn into_attachment(self) -> Attachment {
+        match self {
+            Self::Running(handle) => Attachment::Running(handle),
+            Self::Finished { outcome, .. } => Attachment::Ended(outcome),
+        }
+    }
+
+    fn into_broadcast(self) -> Result<BroadcastAttachment, Failure> {
+        match self {
+            Self::Running(handle) => Ok(BroadcastAttachment::Running(Box::new(
+                handle.broadcasting(),
+            ))),
+            Self::Finished {
+                outcome: Completion::Failed(failure),
+                received,
+                listed,
+            } if received.is_empty() && listed.is_empty() => Err(failure),
+            Self::Finished {
+                outcome,
+                received,
+                listed,
+            } if received.is_empty() && listed.is_empty() => {
+                Ok(BroadcastAttachment::Ended(Collected::of_outcome(outcome)))
+            }
+            Self::Finished {
+                outcome,
+                received,
+                listed,
+            } => decided(&received, outcome, &listed)
+                .map(BroadcastAttachment::Ended)
+                .map_err(|violation| Failure::interrupted(Interruption::Protocol(violation))),
+        }
+    }
 }
 
 /// Whether a status read asks for the result a finished call kept.
@@ -130,11 +186,12 @@ impl Client {
 
     /// Submits the call and answers once Ostrel accepted it, or with how it ended before that.
     ///
-    /// A call whose stream broke before Ostrel accepted it, or that a draining node moved, is submitted again
-    /// with the same key if it has one, so the node attaches the submission to the call it may have admitted:
-    /// at most `SUBMISSIONS` submissions in all, and only while the caller's timeout leaves room. A call
-    /// without a key is **never submitted again**: a second submission could run the caller's op twice. The
-    /// failure says `UNAVAILABLE` with an execution of `UNKNOWN`, and the caller decides.
+    /// A call whose stream closed before Ostrel accepted it, or that a draining node moved, is submitted again
+    /// with the same key if the contract marks it as keyed (naming a key does not), so the node attaches the
+    /// submission to the call it may have admitted: at most `SUBMISSIONS` submissions in all, and only while
+    /// the caller's timeout leaves room. Any other call is **never submitted again**: a second submission
+    /// could run the caller's op twice. The failure says `UNAVAILABLE` with an execution of `UNKNOWN`, and the
+    /// caller decides.
     pub async fn start(&self, call: Call) -> Result<Attachment, Failure> {
         self.start_following(call, Following::Result).await
     }
@@ -158,7 +215,9 @@ impl Client {
 
     async fn submit(&self, call: Call, following: Following) -> Result<Attachment, Failure> {
         let stream = self.open(call, following).await?;
-        self.joined(stream, None).await
+        self.joined(stream, None, following)
+            .await
+            .map(Joined::into_attachment)
     }
 
     async fn open(&self, call: Call, following: Following) -> Result<Conversation, Failure> {
@@ -182,7 +241,10 @@ impl Client {
             Some(window) => timeout(window, self.open(call, following)).await.ok()?,
         };
         Some(match opened {
-            Ok(stream) => self.joined(stream, None).await,
+            Ok(stream) => self
+                .joined(stream, None, following)
+                .await
+                .map(Joined::into_attachment),
             Err(failure) => Err(failure),
         })
     }
@@ -282,16 +344,16 @@ impl Client {
     }
 
     /// Joins the Broadcast another stream or another process started, as [`Client::start_broadcast`] does
-    /// for one it starts: its branches as they end, with those that ended already.
+    /// for one it starts: its branches as they end, with those that ended already. A Broadcast that had
+    /// finished is answered how it ended, with every branch of it.
     pub async fn attach_broadcast(
         &self,
         call_id: CallId,
         timeout: Option<CallTimeout>,
-    ) -> Result<BroadcastHandle, Failure> {
-        Self::broadcast_of(
-            self.attach_following(call_id, timeout, Following::Branches)
-                .await?,
-        )
+    ) -> Result<BroadcastAttachment, Failure> {
+        self.attach_following(call_id, timeout, Following::Branches)
+            .await?
+            .into_broadcast()
     }
 
     fn broadcast_of(attachment: Attachment) -> Result<BroadcastHandle, Failure> {
@@ -322,6 +384,7 @@ impl Client {
     ) -> Result<Attachment, Failure> {
         self.attach_following(call_id, timeout, Following::Result)
             .await
+            .map(Joined::into_attachment)
     }
 
     async fn attach_following(
@@ -329,7 +392,7 @@ impl Client {
         call_id: CallId,
         timeout: Option<CallTimeout>,
         following: Following,
-    ) -> Result<Attachment, Failure> {
+    ) -> Result<Joined, Failure> {
         let stream = self
             .gateway
             .attach(
@@ -342,8 +405,8 @@ impl Client {
                 following,
             )
             .await
-            .map_err(|failed| Failure::interrupted(failed.before_accepted()))?;
-        self.joined(stream, Some(call_id)).await
+            .map_err(|failed| Failure::interrupted(failed.on_attach()))?;
+        self.joined(stream, Some(call_id), following).await
     }
 
     /// Asks Ostrel to stop the call, for every party waiting on it, and answers where it stands afterwards.
@@ -402,12 +465,15 @@ impl Client {
     }
 
     /// Reads the first frame of a stream that was to join a call: the accepted call, or how the call had
-    /// already ended. `joining` is the call an attachment named, which the gateway must answer about.
+    /// already ended. `joining` is the call an attachment named, which the gateway must answer about: a node
+    /// answers an attachment to a finished call with no `Accepted`, only the branches it owes a caller that
+    /// follows them and the `Final` frame.
     async fn joined(
         &self,
         mut stream: Conversation,
         joining: Option<CallId>,
-    ) -> Result<Attachment, Failure> {
+        following: Following,
+    ) -> Result<Joined, Failure> {
         match stream.read().await {
             Ok(Read::Accepted(accepted))
                 if joining.is_some_and(|named| named != accepted.call_id()) =>
@@ -418,30 +484,32 @@ impl Client {
                     },
                 )))
             }
-            Ok(Read::Accepted(accepted)) => Ok(Attachment::Running(CallHandle::accepted(
+            Ok(Read::Accepted(accepted)) => Ok(Joined::Running(CallHandle::accepted(
                 Arc::clone(&self.gateway),
                 accepted,
                 stream,
             ))),
-            Ok(Read::Completed(Completion::Failed(failure))) => {
-                Ok(Attachment::Ended(Completion::Failed(failure)))
-            }
+            Ok(Read::Completed(Completion::Failed(failure))) => Ok(finished(
+                Completion::Failed(failure),
+                Vec::new(),
+                Vec::new(),
+            )),
             Ok(Read::Completed(completion)) if joining.is_some() => {
-                Ok(Attachment::Ended(completion))
+                Ok(finished(completion, Vec::new(), Vec::new()))
+            }
+            Ok(Read::Decided(completion, listed)) if joining.is_some() => {
+                Ok(finished(completion, Vec::new(), listed))
             }
             Ok(Read::Completed(_) | Read::Decided(..)) => Err(Failure::interrupted(
                 Interruption::Protocol(ProtocolViolation::CompletedBeforeAccepted),
             )),
-            Ok(Read::Branch(_branch)) => Err(Failure::interrupted(Interruption::Protocol(
-                ProtocolViolation::BeforeAccepted {
-                    frame: ServerFrameKind::Branch,
-                },
-            ))),
-            Ok(Read::Progress(_report)) => Err(Failure::interrupted(Interruption::Protocol(
-                ProtocolViolation::BeforeAccepted {
-                    frame: ServerFrameKind::Progress,
-                },
-            ))),
+            Ok(Read::Branch(first))
+                if joining.is_some() && matches!(following, Following::Branches) =>
+            {
+                Self::finished_after(stream, first).await
+            }
+            Ok(Read::Branch(_branch)) => Err(before_accepted(ServerFrameKind::Branch)),
+            Ok(Read::Progress(_report)) => Err(before_accepted(ServerFrameKind::Progress)),
             Err(Ended::Broken(cause)) => {
                 Err(Failure::interrupted(Interruption::BeforeAccepted { cause }))
             }
@@ -450,6 +518,59 @@ impl Client {
             }
         }
     }
+
+    /// Reads the rest of the stream of a finished Broadcast that began with a branch: the other branches it
+    /// owes, then the `Final` frame.
+    async fn finished_after(
+        mut stream: Conversation,
+        first: BranchFrame,
+    ) -> Result<Joined, Failure> {
+        let mut received = vec![first];
+        loop {
+            match stream.read().await {
+                Ok(Read::Branch(branch)) => {
+                    if received.iter().any(|seen| seen.group == branch.group) {
+                        return Err(Failure::interrupted(Interruption::Protocol(
+                            ProtocolViolation::BranchRepeated {
+                                group: branch.group,
+                            },
+                        )));
+                    }
+                    received.push(branch);
+                }
+                Ok(Read::Completed(outcome)) => {
+                    return Ok(finished(outcome, received, Vec::new()));
+                }
+                Ok(Read::Decided(outcome, listed)) => {
+                    return Ok(finished(outcome, received, listed));
+                }
+                Ok(Read::Accepted(_call)) => return Err(before_accepted(ServerFrameKind::Branch)),
+                Ok(Read::Progress(_report)) => {
+                    return Err(before_accepted(ServerFrameKind::Progress));
+                }
+                Err(Ended::Broken(cause)) => {
+                    return Err(Failure::interrupted(Interruption::BeforeAccepted { cause }));
+                }
+                Err(Ended::Violated(violation)) => {
+                    return Err(Failure::interrupted(Interruption::Protocol(violation)));
+                }
+            }
+        }
+    }
+}
+
+fn finished(outcome: Completion, received: Vec<BranchFrame>, listed: Vec<BranchFrame>) -> Joined {
+    Joined::Finished {
+        outcome,
+        received,
+        listed,
+    }
+}
+
+fn before_accepted(frame: ServerFrameKind) -> Failure {
+    Failure::interrupted(Interruption::Protocol(ProtocolViolation::BeforeAccepted {
+        frame,
+    }))
 }
 
 /// Whether a failure says the submission never reached a node, because the sdk had no token to write it with.

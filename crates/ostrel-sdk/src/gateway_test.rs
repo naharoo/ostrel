@@ -294,6 +294,60 @@ fn every_way_an_rpc_can_fail_before_a_call_was_accepted_says_what_the_caller_may
     );
 }
 
+#[test]
+fn a_status_that_carries_a_transport_error_is_no_answer_of_the_gateway() {
+    let transport = Status::from_error("operation was canceled".into());
+    let mut transport_cancelled = Status::cancelled("operation was canceled");
+    transport_cancelled.set_source(Arc::from(Box::<dyn std::error::Error + Send + Sync>::from(
+        "a reset",
+    )));
+    let written = Status::cancelled("the gateway wrote this");
+
+    assert_eq!(
+        refused(&transport_cancelled),
+        RpcFailed::Refused {
+            code: Code::Unavailable,
+            message: "operation was canceled".to_owned()
+        }
+    );
+    assert_eq!(
+        refused(&written),
+        RpcFailed::Refused {
+            code: Code::Cancelled,
+            message: "the gateway wrote this".to_owned()
+        }
+    );
+    assert!(carries_transport_error(&transport));
+    assert!(!carries_transport_error(&written));
+}
+
+#[test]
+fn every_way_an_rpc_can_fail_to_attach_says_what_the_caller_may_conclude() {
+    assert_eq!(
+        RpcFailed::NoToken(TokenError::UnexpectedStatus { status: 503 }).on_attach(),
+        Interruption::AttachUnauthenticated {
+            cause: TokenError::UnexpectedStatus { status: 503 }
+        }
+    );
+    assert_eq!(
+        RpcFailed::Refused {
+            code: Code::Unavailable,
+            message: "the node is draining".to_owned()
+        }
+        .on_attach(),
+        Interruption::BeforeAccepted {
+            cause: StreamBroken::Rpc {
+                code: Code::Unavailable,
+                message: "the node is draining".to_owned()
+            }
+        }
+    );
+    assert_eq!(
+        RpcFailed::Violated(ProtocolViolation::EmptyFrame).on_attach(),
+        Interruption::Protocol(ProtocolViolation::EmptyFrame)
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_rpc_of_a_federated_client_whose_assertion_is_not_projected_sends_nothing() {
     let fake = FakeGateway::answering(vec![Answer::Closing(vec![responded(b"never")])]);

@@ -24,13 +24,36 @@ fn a_stub_reports_a_result_it_cannot_read_through_the_public_api_as_executed() {
     for interruption in [
         Interruption::UnreadableResponse {
             reason: "the response does not decode".to_owned(),
+            executed: Executed::Yes,
         },
         Interruption::UndeclaredError {
             type_name: "acme.orders.v1.Teapot".to_owned(),
+            executed: Executed::Yes,
         },
     ] {
         let unreadable: CallError<()> = CallError::Ostrel(Failure::interrupted(interruption));
 
         assert_eq!(unreadable.executed(), Executed::Yes);
+    }
+}
+
+#[test]
+fn a_result_the_sdk_cannot_read_reports_the_execution_its_outcome_carried() {
+    for executed in [Executed::No, Executed::Unknown, Executed::Yes] {
+        for interruption in [
+            Interruption::UnreadableResponse {
+                reason: "the error does not decode".to_owned(),
+                executed,
+            },
+            Interruption::UndeclaredError {
+                type_name: "acme.orders.v1.Teapot".to_owned(),
+                executed,
+            },
+        ] {
+            let failure = Failure::interrupted(interruption);
+
+            assert_eq!(failure.executed(), executed);
+            assert_eq!(CallError::<()>::Ostrel(failure).executed(), executed);
+        }
     }
 }

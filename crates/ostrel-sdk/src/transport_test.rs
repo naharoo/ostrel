@@ -3,6 +3,7 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ostrel_proto::ostrel::gateway::v1::gateway_server::{Gateway, GatewayServer};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -22,9 +23,9 @@ use crate::client::Client;
 use crate::config::{ClientId, ClientSecret, Config, Credentials};
 use crate::conversation::Read;
 use crate::gateway::Following;
-use crate::outcome::Completion;
+use crate::outcome::{Completion, Interruption, StreamBroken};
 use crate::test_support::{at, responded};
-use crate::token::TokenError;
+use crate::token::{ClientTokens, EndpointAnswer, TokenError, TokenSource};
 
 const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
 const OP: &str = "acme.orders.v1.Orders/Create";
@@ -62,6 +63,7 @@ struct FakeNode {
     received: Arc<Mutex<VecDeque<Received>>>,
     detached: Sender<()>,
     cancels: Cancels,
+    refusing_invoke: Option<tonic::Code>,
 }
 
 impl FakeNode {
@@ -77,9 +79,17 @@ impl FakeNode {
                 received: Arc::default(),
                 detached: reports,
                 cancels,
+                refusing_invoke: None,
             },
             reported,
         )
+    }
+
+    /// A node that answers every `Invoke` with a status of `code` after it read the call's header.
+    fn refusing_every_invoke(code: tonic::Code) -> Self {
+        let (mut node, _detaches) = Self::new();
+        node.refusing_invoke = Some(code);
+        node
     }
 
     fn remember(&self, received: Received) {
@@ -146,6 +156,9 @@ impl Gateway for FakeNode {
             received.payload = header.payload.unwrap_or_default();
         }
         self.remember(received);
+        if let Some(code) = self.refusing_invoke {
+            return Err(Status::new(code, "the node answered this status"));
+        }
         let detached = self.detached.clone();
         let (closed, open_until_detached) = tokio::sync::oneshot::channel();
         tokio::spawn(async move { watch_for_a_detach(frames, detached, closed).await });
@@ -822,4 +835,130 @@ async fn a_client_reads_its_assertion_from_the_file_it_was_projected_into() {
         .expect("the file was written");
 
     assert_eq!(read, b"the-assertion".to_vec());
+}
+
+/// A peer that accepts every connection and closes it at once, so a client that wrote to it sees the
+/// connection break under its rpc. The count of accepted connections is read once the client has seen the
+/// break, which the peer causes only after it counted the connection.
+fn resetting() -> (Arc<AtomicUsize>, SocketAddr) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the test's own port");
+    listener
+        .set_nonblocking(true)
+        .expect("the test's own listener");
+    let address = listener.local_addr().expect("the test's own address");
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&accepted);
+    tokio::spawn(async move {
+        let listener = TcpListener::from_std(listener).expect("the test's own listener");
+        while let Ok((connection, _peer)) = listener.accept().await {
+            counted.fetch_add(1, Ordering::SeqCst);
+            drop(connection);
+        }
+    });
+    (accepted, address)
+}
+
+/// A client of the node at `address` whose token endpoint issues a token and whose backoff draws no wait.
+async fn client_of(address: SocketAddr) -> Client {
+    let credentials = Credentials::ClientSecret {
+        client_id: "legacy-batch".parse::<ClientId>().expect("a client id"),
+        secret: ClientSecret::try_from("s3cr3t".to_owned()).expect("a secret"),
+    };
+    let tokens = TokenSource {
+        read_file: crate::test_support::no_assertion(),
+        ask: Arc::new(|_form| {
+            Box::pin(async {
+                Ok(EndpointAnswer {
+                    status: 200,
+                    body: br#"{"access_token": "at-1", "expires_in": 900}"#.to_vec(),
+                })
+            })
+        }),
+    };
+    Client::over(Arc::new(crate::gateway::Gateway::new(
+        connected(address).await,
+        ClientTokens::new(credentials, tokens),
+        crate::backoff::ReconnectBackoff::drawn_by(Arc::new(|_window| Duration::ZERO)),
+        Arc::new(std::time::SystemTime::now),
+    )))
+}
+
+fn keyed_call() -> Call {
+    Call::of(OP.parse().expect("an op id"), b"the request".to_vec())
+        .idempotency_key("order-17".to_owned())
+        .deduplicating_on_its_key()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_keyed_call_whose_connection_the_peer_resets_at_open_is_submitted_again_every_time() {
+    let (accepted, address) = resetting();
+    let client = client_of(address).await;
+
+    let failure = tokio::time::timeout(NODE_PATIENCE, client.start(keyed_call()))
+        .await
+        .expect("the call ends once its submissions are used")
+        .expect_err("a peer that resets every connection accepts no call");
+
+    assert_eq!(failure.code(), OutcomeCode::Unavailable);
+    assert_eq!(failure.executed(), Executed::Unknown);
+    assert_eq!(
+        accepted.load(Ordering::SeqCst),
+        4,
+        "the node may have admitted the call before it reset the connection, so every submission is written"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_whose_connection_the_peer_resets_is_refused_unavailable() {
+    let (_accepted, address) = resetting();
+    let client = client_of(address).await;
+
+    let refused = tokio::time::timeout(
+        NODE_PATIENCE,
+        client.cancel(
+            CALL.parse().expect("a call id"),
+            crate::call::CancelReason::try_from(String::new()).expect("an empty reason"),
+        ),
+    )
+    .await
+    .expect("the rpc ends when the connection breaks")
+    .expect_err("a peer that resets every connection answers nothing");
+
+    assert!(
+        matches!(
+            &refused,
+            crate::gateway::RpcFailed::Refused {
+                code: tonic::Code::Unavailable,
+                ..
+            }
+        ),
+        "a connection that broke under the rpc is no gateway answer, got {refused:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_keyed_call_the_node_answers_cancelled_is_submitted_once_and_reaches_the_caller() {
+    let node = FakeNode::refusing_every_invoke(tonic::Code::Cancelled);
+    let (received, address) = served(node).await;
+    let client = client_of(address).await;
+
+    let failure = tokio::time::timeout(NODE_PATIENCE, client.start(keyed_call()))
+        .await
+        .expect("the call ends at the node's answer")
+        .expect_err("the node refused the call");
+
+    assert_eq!(
+        failure.interruption(),
+        Some(&Interruption::BeforeAccepted {
+            cause: StreamBroken::Rpc {
+                code: tonic::Code::Cancelled,
+                message: "the node answered this status".to_owned()
+            }
+        })
+    );
+    assert_eq!(
+        received.lock().expect("the test's own requests").len(),
+        1,
+        "an answer of the node is not a break to submit again after"
+    );
 }
