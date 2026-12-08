@@ -34,6 +34,10 @@ A timeout in a test is legitimate in exactly one role: the bound after which a w
 saying what it last saw**. It is generous (the suite's `GRACE`), named, and never tuned. No unbounded loop:
 a wait that can hang is a test that hangs CI.
 
+A failure bound is measured on real time even in a paused-time test, because paused time does not advance
+while a task spins: a `tokio::time::timeout` inside `start_paused` never fires on a task that never yields, so
+bound such a wait with a thread or `std::time` outside the paused clock.
+
 ## 2. Time is injected
 
 - Logic under test reads the `Clock` port. Tests use `ManualClock` or tokio's paused time
