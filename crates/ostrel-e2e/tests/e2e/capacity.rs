@@ -698,9 +698,16 @@ async fn a_responder_whose_every_registration_is_occupied_leaves_a_call_of_eithe
     .await?;
 
     busy.cluster.until_reapers_passed(ExpiryKind::Queue).await?;
+    let occupying = recorded(&busy.cluster, 0, busy.occupying.call_id()).await?;
+    let occupying_orders = recorded(&busy.cluster, 0, busy.occupying_orders.call_id()).await?;
     let orders = recorded(&busy.cluster, 0, orders.call_id()).await?;
     let invoices = recorded(&busy.cluster, 0, invoices.call_id()).await?;
 
+    assert_eq!(
+        (occupying.state(), occupying_orders.state()),
+        (WireState::Running, WireState::Running),
+        "each registration's credit is held by a call that never ends"
+    );
     assert_eq!(
         (
             orders.state(),

@@ -212,7 +212,7 @@ impl Client {
                 }
             };
             let window = (failures > 0)
-                .then(|| window_closes)
+                .then_some(window_closes)
                 .flatten()
                 .map(|closes| closes.saturating_duration_since(Instant::now()));
             let submitted = match left {
@@ -278,7 +278,7 @@ impl Client {
     /// the handle that yields each branch as it ends. A Broadcast the node refuses before accepting it
     /// fails with the outcome it ended with.
     pub async fn start_broadcast(&self, call: Call) -> Result<BroadcastHandle, Failure> {
-        self.broadcast_of(self.start_following(call, Following::Branches).await?)
+        Self::broadcast_of(self.start_following(call, Following::Branches).await?)
     }
 
     /// Joins the Broadcast another stream or another process started, as [`Client::start_broadcast`] does
@@ -288,13 +288,13 @@ impl Client {
         call_id: CallId,
         timeout: Option<CallTimeout>,
     ) -> Result<BroadcastHandle, Failure> {
-        self.broadcast_of(
+        Self::broadcast_of(
             self.attach_following(call_id, timeout, Following::Branches)
                 .await?,
         )
     }
 
-    fn broadcast_of(&self, attachment: Attachment) -> Result<BroadcastHandle, Failure> {
+    fn broadcast_of(attachment: Attachment) -> Result<BroadcastHandle, Failure> {
         match attachment {
             Attachment::Running(handle) => Ok(handle.broadcasting()),
             Attachment::Ended(Completion::Failed(failure)) => Err(failure),

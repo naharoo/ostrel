@@ -53,7 +53,7 @@ pub struct Op {
     key_header: Option<HeaderKey>,
     caller_targets_group: bool,
     broadcast: bool,
-    at_least_once: bool,
+    delivery: Delivery,
 }
 
 /// Whether an op that reads its key from the call's header requires one.
@@ -285,7 +285,7 @@ impl Op {
     /// key is deleted when its call ends `RESPONDER_LOST`, `RESPONDER_FAILED`, `UNAVAILABLE` and the like, so
     /// that a later request with the key executes: a caller may repeat such a call, the sdk never does.
     pub fn delivers_at_least_once(&self) -> bool {
-        self.at_least_once
+        self.delivery == Delivery::AtLeastOnce
     }
 
     /// Whether the op dispatches to every group, so its caller reads a result for each.
@@ -477,7 +477,7 @@ fn op_of(
         }),
         caller_targets_group: caller_targets_group(&options),
         broadcast: options.dispatch() == Dispatch::Broadcast,
-        at_least_once: options.delivery() == Delivery::AtLeastOnce,
+        delivery: options.delivery(),
         method: method.name().to_owned(),
         id,
     })
