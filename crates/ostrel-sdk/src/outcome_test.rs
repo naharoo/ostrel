@@ -321,6 +321,14 @@ fn a_caller_that_cannot_authenticate_an_attach_does_not_know_whether_the_call_ra
 }
 
 #[test]
+fn an_accepted_call_after_a_branch_of_it_says_so() {
+    assert_eq!(
+        ProtocolViolation::AcceptedAfterBranch.to_string(),
+        "the gateway accepted the call after it sent a branch of it"
+    );
+}
+
+#[test]
 fn a_caller_that_cannot_authenticate_never_ran_its_call() {
     let failure = Failure::interrupted(Interruption::Unauthenticated {
         cause: TokenError::UnexpectedStatus { status: 503 },

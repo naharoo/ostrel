@@ -409,6 +409,8 @@ pub enum ProtocolViolation {
     BranchDiffersFromFinal { group: String },
     #[error("the gateway accepted the call twice")]
     AcceptedTwice,
+    #[error("the gateway accepted the call after it sent a branch of it")]
+    AcceptedAfterBranch,
     #[error("the gateway attached the caller to `{call_id}`, which is another call")]
     AttachedAnotherCall { call_id: String },
     #[error("the call's stream completed the call before Ostrel accepted it")]
