@@ -1230,6 +1230,20 @@ fn a_call_of_an_op_whose_key_is_optional_or_not_in_the_header_generates_no_key()
 }
 
 #[test]
+fn a_call_of_an_op_whose_optional_key_is_in_the_header_says_the_op_deduplicates_on_it_and_a_call_of_any_other_does_not()
+ {
+    let stub = orders_stub(LEDGER_POST);
+
+    let note = call_of(&stub, "LedgerNoteCall", "pub struct LedgerPeekCall");
+    let peek = call_of(&stub, "LedgerPeekCall", "fn ledger_peek_reply");
+    assert!(
+        note.contains("self.options.apply(call).deduplicating_on_its_key()"),
+        "{note}"
+    );
+    assert!(!peek.contains("deduplicating_on_its_key"), "{peek}");
+}
+
+#[test]
 fn a_call_of_an_op_with_a_key_field_says_its_request_carries_the_key_and_a_call_of_any_other_does_not()
  {
     let stub = orders_stub(

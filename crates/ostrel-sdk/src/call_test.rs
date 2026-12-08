@@ -386,10 +386,21 @@ fn a_call_whose_caller_named_an_empty_key_generates_none_for_it() {
 }
 
 #[test]
-fn a_call_is_keyed_by_a_key_the_caller_named_a_generated_one_or_its_request() {
+fn a_call_is_keyed_only_by_the_contracts_statement_that_the_op_deduplicates_on_its_key() {
+    let named = || create().idempotency_key("order-17".to_owned());
     assert!(!create().is_keyed());
-    assert!(create().idempotency_key("order-17".to_owned()).is_keyed());
+    assert!(!named().is_keyed(), "a named key alone is not keyed");
+    assert!(named().deduplicating_on_its_key().is_keyed());
+    assert!(
+        !create().deduplicating_on_its_key().is_keyed(),
+        "the marking holds only with a key"
+    );
+    assert!(
+        !create()
+            .idempotency_key(String::new())
+            .deduplicating_on_its_key()
+            .is_keyed()
+    );
     assert!(create().generating_a_missing_key().is_keyed());
     assert!(create().keyed_by_its_request().is_keyed());
-    assert!(!create().idempotency_key(String::new()).is_keyed());
 }

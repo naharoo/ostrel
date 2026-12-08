@@ -701,7 +701,36 @@ async fn a_call_that_names_no_key_is_sent_with_none_and_a_generated_one_is_sent_
 }
 
 fn keyed() -> Call {
-    create().idempotency_key("order-17".to_owned())
+    create()
+        .idempotency_key("order-17".to_owned())
+        .deduplicating_on_its_key()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_with_a_named_key_and_no_marking_is_never_submitted_again_whatever_broke() {
+    let breaks = [
+        Answer::Closing(Vec::new()),
+        Answer::Silent(Vec::new()),
+        Answer::Closing(vec![moved("DRAINING")]),
+        Answer::Refused(Code::Unavailable, "restarting"),
+    ];
+    for broken in breaks {
+        let fake = FakeGateway::answering(vec![
+            broken,
+            Answer::Closing(vec![
+                accepted(call_id(), at(DEADLINE)),
+                responded(b"twice!"),
+            ]),
+        ]);
+
+        let failure = client(&fake, issuing())
+            .start(create().idempotency_key("order-17".to_owned()))
+            .await
+            .expect_err("the op may not read the key: no resubmission");
+
+        assert_eq!(failure.executed(), Executed::Unknown);
+        assert_eq!(fake.headers().len(), 1, "one CallHeader was ever written");
+    }
 }
 
 /// A client whose wall clock follows the paused time of the test, and whose backoff waits `wait`.

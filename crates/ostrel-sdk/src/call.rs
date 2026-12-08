@@ -97,6 +97,13 @@ impl Call {
         self
     }
 
+    /// Says the contract has the op deduplicate on the key in the call's header. It holds only together with
+    /// a non-empty key, named or generated; a hand-built call that sets it asserts the contract itself.
+    #[must_use]
+    pub fn deduplicating_on_its_key(self) -> Self {
+        self
+    }
+
     /// Says the op reads the call's key from the request, which the stub checked is there. The sdk cannot read
     /// the key itself, and only a call that has one may be submitted again.
     #[must_use]
