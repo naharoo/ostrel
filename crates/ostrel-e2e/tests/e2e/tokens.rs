@@ -17,10 +17,9 @@ use crate::issued_tokens::TokenIssuer;
 use crate::session::{Session, frame, next_frame, open_with_welcome};
 use crate::support::{LONG_CALL, Test, cluster_with, invoice_of, issue_call, options};
 
-/// The SDK renews at a heartbeat once two thirds of the lifetime it was told have passed, on its own clock, which
-/// no scenario moves. A renewal is left a third of the lifetime less one heartbeat to arrive in: three times the
-/// longest a step of a scenario is waited for (`GRACE`, and one heartbeat), so that a token cannot expire under a
-/// machine that is slow by that much.
+/// The lifetime of the tokens the node grants, which the nodes measure on the wall clock. The SDK renews at a
+/// heartbeat once two thirds of it have passed on the clock it is given, which a scenario moves by `advance` on
+/// the responder; one that does not is far from any expiry however slow the machine is.
 pub(crate) const TOKEN_LIFETIME: Duration = Duration::from_secs(33);
 const HEARTBEAT: Duration = Duration::from_millis(250);
 /// The lifetime of a token a scenario signs to renew a session with, longer than any token the node granted it.
@@ -28,6 +27,8 @@ const RENEWAL_LIFETIME: Duration = Duration::from_hours(1);
 /// How long before now the token of a session that is spent expired: past its expiry, within the 30 s the node
 /// tolerates when it lets a token in, so that the Session opens and is closed by the first check of its token.
 const EXPIRED_WITHIN_THE_SKEW: Duration = Duration::from_secs(1);
+/// How far a responder's clock moves to make a token it just fetched due for renewal: two thirds of its lifetime.
+const RENEWAL_DUE: Duration = Duration::from_secs(22);
 const OTHER_CLIENT: &str = "e2e-other";
 
 pub(crate) fn short_lived_tokens(
@@ -190,42 +191,49 @@ async fn a_renewal_with_a_token_that_is_not_valid_or_is_another_clients_closes_t
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_responder_renews_its_token_through_the_session_and_keeps_serving_past_the_life_of_the_first()
+async fn a_responder_whose_clock_sees_its_token_due_renews_it_through_the_session_and_keeps_serving_past_two_renewals()
 -> Test {
     let cluster = cluster_with(short_lived_tokens(2)?).await?;
     let relay = FrameRelay::start(vec![cluster.data_address(1)]).await?;
-    let responder = cluster.responder_through(&relay.endpoint(), 1, "warehouse", 2)?;
+    let mut responder = cluster.responder_through(&relay.endpoint(), 1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
 
-    let renewals = relay
-        .until_count(
-            "two renewals of the token",
-            Rpc::Session,
-            Direction::ToNode,
-            "Reauth",
-            2,
-            TOKEN_LIFETIME * 3 + GRACE,
-        )
-        .await?;
-    let answered = relay
-        .until_count(
-            "the node answering them",
-            Rpc::Session,
-            Direction::ToClient,
-            "ReauthOk",
-            renewals.min(2),
-            GRACE,
-        )
-        .await?;
+    for renewal in 1..=2 {
+        responder.advance_clock(RENEWAL_DUE).await?;
+        relay
+            .until_count(
+                "the renewal of the token",
+                Rpc::Session,
+                Direction::ToNode,
+                "Reauth",
+                renewal,
+                GRACE,
+            )
+            .await?;
+        relay
+            .until_count(
+                "the node answering it",
+                Rpc::Session,
+                Direction::ToClient,
+                "ReauthOk",
+                renewal,
+                GRACE,
+            )
+            .await?;
+    }
     let served = caller
         .call(issue_call("after-two-renewals", LONG_CALL)?)
         .await;
 
-    assert!(answered >= 2);
     assert_eq!(
         invoice_of(served)?,
         ostrel_e2e::warehouse::invoice_number("after-two-renewals")
+    );
+    assert_eq!(
+        relay.count(Rpc::Session, Direction::ToNode, "Reauth")?,
+        2,
+        "a renewal for each time the responder's clock made its token due, and no other"
     );
     assert_eq!(
         relay.count(Rpc::Session, Direction::ToNode, "Hello")?,

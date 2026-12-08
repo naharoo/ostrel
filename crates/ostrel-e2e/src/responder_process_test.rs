@@ -95,6 +95,44 @@ async fn a_responder_that_has_exited_has_all_it_said_counted() {
     assert_eq!(counted.expect("an ended responder is read to its end"), 2);
 }
 
+#[tokio::test]
+async fn advancing_the_responders_clock_writes_the_milliseconds_as_one_line_it_reads() {
+    let mut command = Command::new("sh");
+    command.arg("-c").arg(
+        r#"while IFS= read -r line; do
+            case "$line" in
+                "advance "*) echo "advanced ${line#advance }" ;;
+            esac
+        done"#,
+    );
+    let mut responder = ResponderProcess::spawn(command).expect("sh starts");
+
+    responder
+        .advance_clock(Duration::from_millis(22_500))
+        .await
+        .expect("the responder takes a line");
+
+    responder
+        .event("the clock moving", "advanced 22500", GRACE)
+        .await
+        .expect("the responder was told to advance by 22500 ms");
+}
+
+#[tokio::test]
+async fn a_responder_that_reads_no_more_input_cannot_have_its_clock_advanced() {
+    let mut command = Command::new("sh");
+    command.arg("-c").arg("exit 0");
+    let mut responder = ResponderProcess::spawn(command).expect("sh starts");
+    responder.stdin.lock().await.take();
+
+    let advanced = responder.advance_clock(Duration::from_secs(1)).await;
+
+    assert_eq!(
+        advanced.expect_err("there is nobody to tell").to_string(),
+        "the responder reads no more input"
+    );
+}
+
 fn saying(script: &str) -> ResponderProcess {
     let mut command = Command::new("sh");
     command.arg("-c").arg(script);

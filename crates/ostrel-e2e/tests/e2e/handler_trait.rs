@@ -21,10 +21,10 @@ use ostrel_testkit::shipping_contract::{ShipmentsClient, pb as shipping};
 use prost::Message as _;
 
 use crate::support::{
-    FIRST_BACKOFF, LONG_CALL, LONGEST_CALL, Test, accepted, cluster_serving_contracts,
-    cluster_serving_shipping, cluster_with, create_call, options, order_call, outcome_of, recorded,
-    retry_policy, retrying, summed, triple, until_attempts_ended, until_backing_off,
-    watching_reapers,
+    FIRST_BACKOFF, LEASE_TTL, LONG_CALL, LONGEST_CALL, Test, accepted, cluster_serving_contracts,
+    cluster_serving_shipping, cluster_with, create_call, on_a_manual_clock, options, order_call,
+    outcome_of, recorded, retry_policy, retrying, summed, triple, until_attempts_ended,
+    until_backing_off,
 };
 use crate::waiting::until_in;
 
@@ -33,7 +33,7 @@ const UNDER_THE_LOWER_BOUND: Duration = Duration::from_secs(270);
 /// How far the second advance goes, which leaves the clock at the backoff and so at the upper bound.
 const TO_THE_UPPER_BOUND: Duration = Duration::from_secs(330);
 /// A lease no scenario of this file outlasts on the wall clock.
-const LEASE_OUT_OF_REACH: Duration = Duration::from_mins(10);
+const LEASE_OUT_OF_REACH: Duration = Duration::from_mins(15);
 /// An attempt timeout no delay of the machine reaches, and shorter than the deadline of the call.
 const ATTEMPT_TIMEOUT_OUT_OF_REACH: Duration = Duration::from_mins(5);
 const DECLARED_BY_CREATE: &str =
@@ -42,7 +42,7 @@ const DECLARED_BY_CREATE: &str =
 #[tokio::test(flavor = "multi_thread")]
 async fn a_retryable_declared_error_is_retried_and_the_call_ends_with_the_later_attempts_result()
 -> Test {
-    let cluster = cluster_with(watching_reapers(retrying(3, retry_policy()))).await?;
+    let cluster = cluster_with(retrying(3, retry_policy())).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
@@ -79,7 +79,7 @@ async fn a_retryable_declared_error_is_retried_and_the_call_ends_with_the_later_
 #[tokio::test(flavor = "multi_thread")]
 async fn a_declared_error_that_is_not_retryable_is_final_at_once_and_its_message_reaches_the_caller()
 -> Test {
-    let cluster = cluster_with(watching_reapers(retrying(3, retry_policy()))).await?;
+    let cluster = cluster_with(retrying(3, retry_policy())).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
@@ -235,6 +235,84 @@ async fn a_handler_that_returns_its_cancellation_after_a_cancel_ends_the_call_ca
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_cancellation_returned_by_the_second_attempt_of_a_redelivered_call_ends_it_cancelled_by_the_ack()
+-> Test {
+    let cluster = cluster_with(on_a_manual_clock(1)).await?;
+    let mut lost = cluster.responder(0, "warehouse", 1)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::ReturnCancelled.order_id("redelivered-cancelled");
+    let started = format!("started {order}");
+    let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
+    let call_id = handle.call_id();
+    lost.event("the first attempt starting", &started, GRACE)
+        .await?;
+    let standby = cluster.responder(0, "warehouse", 1)?;
+    lost.kill().await?;
+    cluster
+        .advance_clock_renewing(LEASE_TTL + Duration::from_secs(1), Orders::CREATE, 1)
+        .await?;
+    standby
+        .event("the redelivered attempt starting", &started, GRACE)
+        .await?;
+
+    cluster
+        .raw_client(0)
+        .await?
+        .cancel(CancelRequest {
+            selector: Some(cancel_request::Selector::CallId(call_id.to_string())),
+            reason: "no longer wanted".to_owned(),
+            on_behalf_of: String::new(),
+        })
+        .await?;
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
+    let status = until("the call completed", GRACE, || async {
+        let status = recorded(&cluster, 0, call_id).await.ok()?;
+        (status.state() == WireState::Completed).then_some(status)
+    })
+    .await?;
+
+    let Completion::Failed(failure) = &completion else {
+        return Err(format!("the call ended {completion:?}").into());
+    };
+    assert_eq!(failure.code(), OutcomeCode::Cancelled);
+    let ended = outcome_of(&status)?;
+    assert_eq!(
+        triple(ended),
+        (WireCode::Cancelled, WireExecuted::Unknown, "")
+    );
+    assert_eq!(ended.attempts, 2);
+    until_attempts_ended(&cluster, "CANCELLED", 1.0).await?;
+    assert_eq!(
+        summed(
+            &cluster,
+            "ostrel_attempts_total",
+            &[("outcome", "CANCELLED")]
+        )
+        .await?,
+        1.0,
+        "the second attempt ended by its cancel ack"
+    );
+    assert_eq!(
+        summed(
+            &cluster,
+            "ostrel_attempts_total",
+            &[("outcome", "RESPONDER_FAILED")]
+        )
+        .await?,
+        0.0,
+        "no attempt ended as a failure"
+    );
+    standby
+        .exactly(&format!("returned cancelled {order}"), 1)
+        .await?;
+    standby.exactly(&started, 1).await?;
+    lost.exactly(&format!("returned cancelled {order}"), 0)
+        .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_cancellation_a_handler_returns_though_nothing_cancelled_the_call_is_a_failed_attempt_the_node_does_not_take_for_a_cancel()
 -> Test {
     let cluster = cluster_serving_contracts(3).await?;
@@ -290,7 +368,7 @@ async fn a_cancellation_returned_after_the_responders_own_deadline_stop_is_held_
     let mut timing_out = retrying(1, retry_policy());
     timing_out.extra.options.attempt_timeout = Some(SIX_MINUTES);
     timing_out.extra.options.wait_for_responder = Some(WAIT_FOR_A_CREDIT);
-    let cluster = cluster_with(watching_reapers(timing_out)).await?;
+    let cluster = cluster_with(timing_out).await?;
     let responder = cluster.responder_clock_ahead(0, "warehouse", 1, TWICE_THE_ATTEMPT_TIMEOUT)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
@@ -356,7 +434,7 @@ async fn a_cancellation_returned_after_the_responders_own_deadline_stop_is_held_
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_retryable_declared_error_of_an_op_that_retries_on_nothing_else_is_retried() -> Test {
-    let cluster = cluster_with(watching_reapers(retrying(3, retry_policy()))).await?;
+    let cluster = cluster_with(retrying(3, retry_policy())).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
@@ -393,7 +471,7 @@ async fn a_retryable_declared_error_of_an_op_that_retries_on_nothing_else_is_ret
 #[tokio::test(flavor = "multi_thread")]
 async fn a_retryable_declared_error_of_an_op_that_does_not_retry_on_it_is_final_and_releases_its_key()
 -> Test {
-    let cluster = cluster_with(watching_reapers(retrying(3, retry_policy()))).await?;
+    let cluster = cluster_with(retrying(3, retry_policy())).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
@@ -428,7 +506,7 @@ async fn a_cancellation_nobody_asked_for_is_a_failed_attempt_that_a_policy_retry
         max_attempts: 2,
         ..retry_policy()
     };
-    let cluster = cluster_with(watching_reapers(retrying(3, two_attempts))).await?;
+    let cluster = cluster_with(retrying(3, two_attempts)).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;

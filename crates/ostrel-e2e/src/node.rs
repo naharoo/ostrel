@@ -15,6 +15,9 @@ use crate::proxy::Proxy;
 use crate::shared_clock::{CLOCK_FILE_NAME, CLOCK_FILE_VAR};
 use crate::wait::{GRACE, POLL_INTERVAL, Stalled, bounded};
 
+/// How long any read of a node's ops port is given before it fails: the suite's own failure bound.
+pub const HTTP_READ_BOUND: Duration = GRACE;
+
 /// The name of the one data listener every node of a cluster has.
 const DATA_LISTENER: &str = "internal";
 
@@ -271,7 +274,7 @@ impl Node {
 
     /// Whether the node said it is ready on its own streams and its ops port answers `/readyz` with 200.
     async fn is_ready(&self) -> bool {
-        self.said_it_is_ready() && self.ready_status().await == Some(200)
+        self.said_it_is_ready() && matches!(self.ready_status().await, Ok(Some(200)))
     }
 
     fn said_it_is_ready(&self) -> bool {
@@ -297,31 +300,45 @@ impl Node {
         format!("http://127.0.0.1:{}", self.ports.ops)
     }
 
-    /// The status `/readyz` answers, or none if the port does not answer.
-    pub async fn ready_status(&self) -> Option<u16> {
-        self.status_of("/readyz").await
+    /// The status `/readyz` answers, none if the port does not answer at all, or the stall if it answers
+    /// nothing within [`HTTP_READ_BOUND`].
+    pub async fn ready_status(&self) -> Result<Option<u16>, Stalled> {
+        self.status_within("/readyz", HTTP_READ_BOUND).await
     }
 
-    pub async fn live_status(&self) -> Option<u16> {
-        self.status_of("/livez").await
+    pub async fn live_status(&self) -> Result<Option<u16>, Stalled> {
+        self.status_within("/livez", HTTP_READ_BOUND).await
     }
 
-    async fn status_of(&self, path: &str) -> Option<u16> {
-        let answer = self
+    async fn status_within(
+        &self,
+        path: &'static str,
+        bound: Duration,
+    ) -> Result<Option<u16>, Stalled> {
+        let sent = self
             .http
             .get(format!("{}{path}", self.ops_url()))
-            .timeout(Duration::from_secs(2))
+            .timeout(bound)
             .send()
-            .await
-            .ok()?;
-        Some(answer.status().as_u16())
+            .await;
+        match sent {
+            Ok(answer) => Ok(Some(answer.status().as_u16())),
+            Err(failed) if failed.is_timeout() => Err(Stalled {
+                what: match path {
+                    "/readyz" => "the answer of /readyz",
+                    _ => "the answer of /livez",
+                },
+                within: bound,
+            }),
+            Err(_unreachable) => Ok(None),
+        }
     }
 
-    /// The text of `/metrics`.
+    /// The text of `/metrics`; a node that answers nothing within [`HTTP_READ_BOUND`] is an error.
     pub async fn metrics(&self) -> Result<String, reqwest::Error> {
         self.http
             .get(format!("{}/metrics", self.ops_url()))
-            .timeout(Duration::from_secs(5))
+            .timeout(HTTP_READ_BOUND)
             .send()
             .await?
             .text()

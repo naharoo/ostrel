@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
+use std::time::SystemTime;
 
 use tokio::time::{Duration, advance};
 
 use super::*;
 use crate::config::ClientSecret;
+use crate::gateway::WallClock;
 
 const ASSERTION_FILE: &str = "/var/run/secrets/ostrel/token";
 const CLIENT: &str = "legacy-batch";
@@ -637,4 +639,109 @@ fn only_an_endpoint_that_could_not_be_reached_or_that_failed_on_its_side_is_wort
     for error in final_ {
         assert!(!error.is_transient(), "{error} is not worth another ask");
     }
+}
+
+/// A wall clock a test moves.
+struct SetClock(Mutex<SystemTime>);
+
+impl SetClock {
+    fn at_the_epoch() -> Arc<Self> {
+        Arc::new(Self(Mutex::new(SystemTime::UNIX_EPOCH)))
+    }
+
+    fn moves_by(&self, by: Duration) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) += by;
+    }
+
+    fn moves_back_by(&self, by: Duration) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) -= by;
+    }
+
+    fn wall_clock(self: &Arc<Self>) -> WallClock {
+        let clock = Arc::clone(self);
+        Arc::new(move || *clock.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+fn tokens_on(clock: &Arc<SetClock>, endpoint: &Arc<FakeEndpoint>) -> ClientTokens {
+    ClientTokens::with_clock(
+        client_secret_credentials(),
+        Arc::clone(endpoint).source(),
+        clock.wall_clock(),
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_client_on_a_given_clock_renews_when_that_clock_says_two_thirds_of_the_lifetime_have_passed()
+-> Result<(), TokenError> {
+    let endpoint = Arc::new(
+        FakeEndpoint::default().answering(vec![Ok(issued("at-1", 900)), Ok(issued("at-2", 900))]),
+    );
+    let clock = SetClock::at_the_epoch();
+    let tokens = tokens_on(&clock, &endpoint);
+
+    assert_eq!(tokens.token().await?.expose(), "at-1");
+    clock.moves_by(Duration::from_secs(599));
+    assert_eq!(tokens.token().await?.expose(), "at-1", "599s of 900s");
+    assert_eq!(endpoint.grants().len(), 1);
+
+    clock.moves_by(Duration::from_secs(1));
+    assert_eq!(tokens.token().await?.expose(), "at-2", "600s of 900s");
+    assert_eq!(endpoint.grants().len(), 2);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_client_on_a_given_clock_ignores_the_time_that_passes_on_the_runtimes_clock()
+-> Result<(), TokenError> {
+    let endpoint = Arc::new(FakeEndpoint::default().issuing("at-1", 900));
+    let clock = SetClock::at_the_epoch();
+    let tokens = tokens_on(&clock, &endpoint);
+
+    assert_eq!(tokens.token().await?.expose(), "at-1");
+    advance(Duration::from_hours(2)).await;
+
+    assert_eq!(
+        tokens.token().await?.expose(),
+        "at-1",
+        "the clock never moved"
+    );
+    assert_eq!(endpoint.grants().len(), 1);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_given_clock_that_steps_back_keeps_the_token_it_holds() -> Result<(), TokenError> {
+    let endpoint = Arc::new(FakeEndpoint::default().issuing("at-1", 900));
+    let clock = SetClock::at_the_epoch();
+    clock.moves_by(Duration::from_hours(3));
+    let tokens = tokens_on(&clock, &endpoint);
+
+    assert_eq!(tokens.token().await?.expose(), "at-1");
+    clock.moves_back_by(Duration::from_hours(1));
+
+    assert_eq!(tokens.token().await?.expose(), "at-1");
+    assert_eq!(endpoint.grants().len(), 1);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_token_fetched_on_a_given_clock_is_kept_for_its_own_lifetime_from_that_clocks_reading()
+-> Result<(), TokenError> {
+    let endpoint = Arc::new(FakeEndpoint::default().answering(vec![
+        Ok(issued("at-1", 900)),
+        Ok(issued("at-2", 30)),
+        Ok(issued("at-3", 30)),
+    ]));
+    let clock = SetClock::at_the_epoch();
+    let tokens = tokens_on(&clock, &endpoint);
+
+    assert_eq!(tokens.token().await?.expose(), "at-1");
+    clock.moves_by(Duration::from_mins(10));
+    assert_eq!(tokens.token().await?.expose(), "at-2");
+    clock.moves_by(Duration::from_secs(19));
+    assert_eq!(tokens.token().await?.expose(), "at-2", "19s of 30s");
+    clock.moves_by(Duration::from_secs(1));
+    assert_eq!(tokens.token().await?.expose(), "at-3", "20s of 30s");
+    Ok(())
 }

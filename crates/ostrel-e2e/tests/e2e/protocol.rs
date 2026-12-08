@@ -66,7 +66,7 @@ async fn serves_on(cluster: &Cluster) -> Result<(), Box<dyn std::error::Error>> 
         (after.code(), after.executed()),
         (OutcomeCode::NoResponders, Executed::No)
     );
-    assert_eq!(cluster.node(0).ready_status().await, Some(200));
+    assert_eq!(cluster.node(0).ready_status().await, Ok(Some(200)));
     Ok(())
 }
 
@@ -164,7 +164,7 @@ async fn a_call_stream_that_breaks_the_protocol_ends_with_the_status_it_names_an
         )?)
         .await;
     assert_eq!(invoice_of(after)?, invoice_number("after-the-abuse"));
-    assert_eq!(cluster.node(0).ready_status().await, Some(200));
+    assert_eq!(cluster.node(0).ready_status().await, Ok(Some(200)));
     Ok(())
 }
 

@@ -66,6 +66,27 @@ fn the_default_timing_keeps_a_heartbeat_within_a_third_of_a_lease() {
 }
 
 #[test]
+fn the_default_timing_puts_every_duration_a_stall_could_cross_out_of_reach_of_the_failure_bound() {
+    let Timing {
+        heartbeat_interval,
+        lease_ttl,
+        dispatch_grace,
+        claim_grace,
+        ..
+    } = Timing::default();
+    let out_of_reach = crate::wait::GRACE * 10;
+
+    for (name, duration) in [
+        ("heartbeat_interval", heartbeat_interval),
+        ("lease_ttl", lease_ttl),
+        ("dispatch_grace", dispatch_grace),
+        ("claim_grace", claim_grace),
+    ] {
+        assert!(duration >= out_of_reach, "{name} is {duration:?}");
+    }
+}
+
+#[test]
 fn a_listener_exposes_the_labels_the_extra_names_and_its_default_label_otherwise() {
     let extra = Extra {
         listener_expose: vec!["elsewhere".to_owned(), "also".to_owned()],
@@ -129,14 +150,14 @@ control:
 ops:
   bind: 127.0.0.1:17003
 responders:
-  lease_ttl: 4000ms
-  heartbeat_interval: 1000ms
+  lease_ttl: 10800000ms
+  heartbeat_interval: 300000ms
 housekeeping:
   reaper_interval: 1000ms
   poll_interval: 250ms
   contracts_poll_interval: 1000ms
-  dispatch_grace: 2000ms
-  claim_grace: 2000ms
+  dispatch_grace: 3600000ms
+  claim_grace: 3600000ms
   sweep_interval: 1000ms
   invoke_keepalive_interval: 2000ms
 auth:

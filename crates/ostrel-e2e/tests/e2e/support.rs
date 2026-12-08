@@ -535,6 +535,10 @@ pub(crate) async fn until_attempts_ended(
 pub(crate) const FIRST_BACKOFF: Duration = Duration::from_mins(10);
 /// How long an attempt lease of a [`retrying`] cluster lasts on its manual clock.
 pub(crate) const LEASE_TTL: Duration = Duration::from_mins(15);
+/// A heartbeat that flows in real time: a scenario that moves the clock by more than a lease and waits for the
+/// registrations to be renewed (`advance_clock_renewing`) needs the responders' heartbeats to land inside the
+/// failure bound. Far below a third of [`LEASE_TTL`], which no stall of a machine crosses.
+pub(crate) const HEARTBEAT_THAT_RENEWS: Duration = Duration::from_secs(1);
 /// The longest call of a [`retrying`] cluster.
 pub(crate) const LONGEST_CALL: Duration = Duration::from_hours(1);
 
@@ -550,6 +554,7 @@ pub(crate) fn on_a_manual_clock(nodes: usize) -> ClusterOptions {
             ..Extra::default()
         },
         timing: Timing {
+            heartbeat_interval: HEARTBEAT_THAT_RENEWS,
             lease_ttl: LEASE_TTL,
             ..Timing::default()
         },
@@ -586,17 +591,12 @@ pub(crate) fn retrying(nodes: usize, retry: RetrySpec) -> ClusterOptions {
             ..Extra::default()
         },
         timing: Timing {
+            heartbeat_interval: HEARTBEAT_THAT_RENEWS,
             lease_ttl: LEASE_TTL,
             ..Timing::default()
         },
         ..options(nodes)
     }
-}
-
-/// `options` with the nodes logging what their reapers do, which is what `Cluster::until_reapers_passed` reads.
-pub(crate) fn watching_reapers(mut options: ClusterOptions) -> ClusterOptions {
-    options.extra.log_level = Some("debug".to_owned());
-    options
 }
 
 /// An `Orders/Create` call of `order_id`, which behaves as the order id scripts.
@@ -619,4 +619,13 @@ pub(crate) fn order_call(
     Ok(Call::of(op.parse()?, request.encode_to_vec())
         .request_type("acme.orders.v1.CreateOrderRequest".to_owned())
         .timeout(CallTimeout::try_from(timeout)?))
+}
+
+/// The condition "this node does not answer `/readyz` with 200": a read that stalled is no answer, so it is not
+/// the condition either, and the wait it feeds fails at its own bound.
+pub(crate) fn not_ready(status: Result<Option<u16>, ostrel_e2e::wait::Stalled>) -> Option<()> {
+    status
+        .ok()
+        .filter(|status| *status != Some(200))
+        .map(|_not_200| ())
 }

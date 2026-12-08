@@ -21,8 +21,8 @@ use ostrel_testkit::billing_contract::pb as billing;
 use prost::Message as _;
 
 use crate::support::{
-    Test, accepted, cluster_with, failed, invoice_of, issue_call, options, outcome_of, recorded,
-    triple,
+    HEARTBEAT_THAT_RENEWS, Test, accepted, cluster_with, failed, invoice_of, issue_call, options,
+    outcome_of, recorded, triple,
 };
 
 /// What a caller gives a call, which the cluster's timeout allows.
@@ -236,7 +236,9 @@ async fn a_call_whose_handler_holds_for_thirty_minutes_of_cluster_time_ends_ok_w
     const LEASE: Duration = Duration::from_mins(10);
     const STEP: Duration = Duration::from_mins(2);
     const STEPS: u32 = 15;
-    let cluster = cluster_with(on_a_manual_clock(3, LEASE)).await?;
+    let mut options = on_a_manual_clock(3, LEASE);
+    options.timing.heartbeat_interval = HEARTBEAT_THAT_RENEWS;
+    let cluster = cluster_with(options).await?;
     let through_relay = FrameRelay::start(vec![cluster.data_address(1)]).await?;
     let mut responder = cluster.responder_through(&through_relay.endpoint(), 1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;

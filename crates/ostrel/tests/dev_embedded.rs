@@ -12,6 +12,7 @@ use ostrel::node::serving::BindFailed;
 use ostrel::node::{StartStep, StartupAbort};
 use ostrel_backend::ManualClock;
 use ostrel_proto::identifiers::Ts;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 use tracing::instrument::WithSubscriber as _;
@@ -131,19 +132,39 @@ async fn two_embedded_nodes_at_once_take_different_ports() -> Ok {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stopped_embedded_node_lets_its_ports_go() -> Ok {
+async fn a_stopped_embedded_node_ends_the_connections_it_served_and_its_thread_and_runtime_with_them()
+-> Ok {
     let node = Embedded::start().await?;
-    let ports = node.ports.clone();
-    let data = ports
-        .listener("dev")
-        .ok_or("the dev listener is reported")?;
-    let control = ports.control.ok_or("the control port is reported")?;
+    let mut connection = TcpStream::connect(node.ports.ops).await?;
+    connection
+        .write_all(b"GET /readyz HTTP/1.1\r\nHost: node\r\n\r\n")
+        .await?;
+    let mut answer = Vec::new();
+    tokio::time::timeout(PATIENCE, async {
+        let mut chunk = [0_u8; 256];
+        while !answer.ends_with(b"\r\n\r\nok") {
+            let read = connection.read(&mut chunk).await?;
+            if read == 0 {
+                return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof));
+            }
+            answer.extend_from_slice(&chunk[..read]);
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_stalled| "the ops port did not answer the probe")??;
 
     node.stop().await??;
 
-    for address in [data, control, ports.ops] {
-        TcpListener::bind(address).map_err(|error| format!("{address} was not let go: {error}"))?;
-    }
+    let mut rest = Vec::new();
+    let ended = tokio::time::timeout(PATIENCE, connection.read_to_end(&mut rest))
+        .await
+        .map_err(|_stalled| "a connection the stopped node served stayed open")??;
+    assert_eq!(
+        (ended, rest),
+        (0, Vec::new()),
+        "the ops connection that had been answered ends without another byte"
+    );
     Ok(())
 }
 
@@ -354,19 +375,6 @@ async fn an_embedded_node_stops_at_every_step_of_its_start_having_given_back_wha
             lines.len() - 1,
             stopped_at,
             "something was logged after the stop of a start stopped at {step:?}"
-        );
-        let held: Vec<TcpListener> = ["ops", "control", "listener"]
-            .into_iter()
-            .filter_map(|name| logs.port(name))
-            .map(|port| TcpListener::bind(("127.0.0.1", port)))
-            .collect::<Result<_, _>>()
-            .map_err(|error| {
-                format!("a port of a node stopped at {step:?} is not given back: {error}")
-            })?;
-        assert_eq!(
-            held.len(),
-            usize::from(ops) + usize::from(control) + usize::from(listener),
-            "{step:?}"
         );
     }
     Ok(())

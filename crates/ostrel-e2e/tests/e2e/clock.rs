@@ -8,7 +8,7 @@ use ostrel_e2e::cluster::{ClusterError, ClusterOptions};
 use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::node_records::node_id_of;
-use ostrel_e2e::wait::{GRACE, bounded};
+use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use ostrel_sdk::{Executed, OutcomeCode};
 
@@ -160,7 +160,7 @@ async fn a_clock_moved_while_every_node_waits_on_the_backend_is_moved_at_once_an
     for relay in &relays {
         relay.hold().await;
     }
-    ostrel_e2e::wait::until("every node's Backend command held", GRACE, || async {
+    until("every node's Backend command held", GRACE, || async {
         relays
             .iter()
             .all(|relay| relay.held_commands() >= 1)
@@ -209,6 +209,13 @@ async fn a_node_killed_without_a_drain_has_its_lease_given_up_once_by_the_cluste
     cluster
         .advance_clock(LEASE_TTL + Duration::from_secs(1))
         .await?;
+    cluster.until_reapers_passed(ExpiryKind::NodeLease).await?;
+    until(
+        "a node giving up the lease of the killed node",
+        GRACE,
+        || async { (nodes_that_logged_the_loss_of(&cluster, &lost) >= 1).then_some(()) },
+    )
+    .await?;
     cluster.until_reapers_passed(ExpiryKind::NodeLease).await?;
     let handle = accepted(&caller, issue_call("o-after-loss", CALL_TIMEOUT)?).await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;

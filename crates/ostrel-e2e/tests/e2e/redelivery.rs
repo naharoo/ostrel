@@ -4,19 +4,18 @@
 use std::time::Duration;
 
 use ostrel_backend::types::ExpiryKind;
-use ostrel_e2e::node_config::Timing;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::ostrel::gateway::v1::CallState as WireState;
 use ostrel_proto::ostrel::gateway::v1::{Executed as WireExecuted, OutcomeCode as WireCode};
 use ostrel_sdk::Completion;
-use ostrel_testkit::example_contract::pb;
+use ostrel_testkit::example_contract::{Orders, pb};
 use prost::Message as _;
 
 use crate::support::{
-    FIRST_BACKOFF, LEASE_TTL, LONG_CALL, LONGEST_CALL, Test, accepted, cluster_with, create_call,
-    options, outcome_of, recorded, retry_policy, retrying, summed, triple, until_backing_off,
-    watching_reapers,
+    FIRST_BACKOFF, LEASE_TTL, LONGEST_CALL, Test, accepted, cluster_with, create_call,
+    on_a_manual_clock, outcome_of, recorded, retry_policy, retrying, summed, triple,
+    until_backing_off,
 };
 
 const REAPER_CLAIMS: &str = "ostrel_reaper_claims_total";
@@ -26,30 +25,23 @@ const ATTEMPT_LEASE: &[(&str, &str)] = &[("kind", "attempt_lease")];
 #[tokio::test(flavor = "multi_thread")]
 async fn a_killed_responders_at_least_once_call_is_redelivered_at_once_and_ends_ok_with_two_attempts()
 -> Test {
-    let cluster = cluster_with(options(1)).await?;
+    let cluster = cluster_with(on_a_manual_clock(1)).await?;
     let mut lost = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("redelivered");
-    let handle = accepted(&caller, create_call(&order, LONG_CALL)?).await?;
+    let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
     let started = format!("started {order}");
     lost.event("the first attempt starting", &started, GRACE)
         .await?;
     let mut standby = cluster.responder(0, "warehouse", 1)?;
-    let Timing {
-        lease_ttl,
-        reaper_interval,
-        ..
-    } = cluster.timing();
-
     lost.kill().await?;
+    cluster
+        .advance_clock_renewing(LEASE_TTL + Duration::from_secs(1), Orders::CREATE, 1)
+        .await?;
     standby
-        .event(
-            "the redelivered attempt starting",
-            &started,
-            lease_ttl + reaper_interval + GRACE,
-        )
+        .event("the redelivered attempt starting", &started, GRACE)
         .await?;
     standby.release("held").await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
@@ -81,7 +73,7 @@ async fn a_killed_responders_at_least_once_call_is_redelivered_at_once_and_ends_
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_whose_redeliveries_are_used_up_waits_in_backoff_before_its_next_attempt() -> Test {
-    let cluster = cluster_with(watching_reapers(retrying(3, retry_policy()))).await?;
+    let cluster = cluster_with(retrying(3, retry_policy())).await?;
     let mut first = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;

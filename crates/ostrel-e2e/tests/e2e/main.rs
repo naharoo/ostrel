@@ -20,6 +20,7 @@ mod contract_revisions;
 mod control_port;
 mod deadlines;
 mod dedup;
+mod deregistered_stop;
 mod dev_node;
 mod dispatch;
 mod drain;
@@ -47,6 +48,7 @@ mod responders;
 mod result_replay;
 mod retention;
 mod retries;
+mod rolling_restart;
 mod startup_abort;
 mod stop_grace;
 

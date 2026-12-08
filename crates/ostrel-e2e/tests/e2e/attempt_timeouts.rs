@@ -28,7 +28,7 @@ use ostrel_proto::ostrel::gateway::v1::{CancelRequest, GetCallRequest, cancel_re
 use crate::support::{
     FIRST_BACKOFF, LEASE_TTL, LONGEST_CALL, Test, accepted, accepted_call_id, cluster_with,
     create_call, create_header_frame, final_of, outcome_of, recorded, retry_policy, retrying,
-    triple, watching_reapers,
+    triple,
 };
 
 /// How long an attempt of these clusters may run.
@@ -168,11 +168,7 @@ async fn an_attempt_that_outlives_its_timeout_is_retried_after_the_backoff_and_t
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stopping_attempt_that_answers_ok_before_its_retry_is_dispatched_wins_and_the_retry_never_starts()
 -> Test {
-    let cluster = cluster_with(watching_reapers(timing_out_after_six_minutes(
-        1,
-        retry_policy(),
-    )))
-    .await?;
+    let cluster = cluster_with(timing_out_after_six_minutes(1, retry_policy())).await?;
     let mut responder = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;

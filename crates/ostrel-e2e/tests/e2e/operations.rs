@@ -13,15 +13,15 @@ use ostrel_proto::ostrel::gateway::v1::{Executed as WireExecuted, OutcomeCode as
 use ostrel_testkit::billing_contract::Invoices;
 
 use crate::support::{
-    Test, accepted, cluster_serving_contracts, cluster_with, create_call, invoice_of, issue_call,
-    options, outcome_of, recorded, triple,
+    HEARTBEAT_THAT_RENEWS, Test, accepted, cluster_serving_contracts, cluster_with, create_call,
+    invoice_of, issue_call, not_ready, options, outcome_of, recorded, triple,
 };
 
 /// A lease no real delay of the machine reaches: the outage that is shorter than it lasts one second, and no
-/// scenario that uses it waits for it.
-const LEASE_NO_DELAY_REACHES: Duration = Duration::from_secs(120);
+/// scenario that uses it waits for it. The heartbeat flows, which the renewal that follows the outage needs.
+const LEASE_NO_DELAY_REACHES: Duration = Duration::from_mins(15);
 /// A lease that a clock moved by one second more than it crosses, and that no scenario that holds it waits for.
-const LEASE_OF_AN_OUTAGE: Duration = Duration::from_secs(60);
+const LEASE_OF_AN_OUTAGE: Duration = Duration::from_mins(9);
 const LONG_CALL_TIMEOUT: Duration = ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -41,7 +41,7 @@ async fn sigint_drains_a_node_as_sigterm_does_and_its_caller_moves_to_another_no
     cluster.nodes[0].interrupt()?;
     in_front_of_caller.point_at(vec![cluster.data_address(2)]);
     until("the interrupted node refusing readiness", GRACE, || async {
-        (cluster.nodes[0].ready_status().await != Some(200)).then_some(())
+        not_ready(cluster.nodes[0].ready_status().await)
     })
     .await?;
     responder.release("held").await?;
@@ -59,17 +59,8 @@ async fn sigint_drains_a_node_as_sigterm_does_and_its_caller_moves_to_another_no
 fn long_lease() -> ClusterOptions {
     ClusterOptions {
         timing: Timing {
+            heartbeat_interval: HEARTBEAT_THAT_RENEWS,
             lease_ttl: LEASE_NO_DELAY_REACHES,
-            ..Timing::default()
-        },
-        ..short_lease()
-    }
-}
-
-fn short_lease() -> ClusterOptions {
-    ClusterOptions {
-        timing: Timing {
-            lease_ttl: Duration::from_secs(6),
             ..Timing::default()
         },
         extra: Extra {
@@ -89,8 +80,9 @@ async fn until_every_node_is(cluster: &Cluster, ready: bool) -> Test {
         Duration::from_secs(30),
         || async {
             for node in &cluster.nodes {
-                if (node.ready_status().await == Some(200)) != ready {
-                    return None;
+                match node.ready_status().await {
+                    Ok(status) if (status == Some(200)) == ready => {}
+                    _ => return None,
                 }
             }
             Some(())
@@ -183,6 +175,7 @@ fn through_relays_on_a_manual_clock() -> ClusterOptions {
     let relays = through_relays();
     ClusterOptions {
         timing: Timing {
+            heartbeat_interval: HEARTBEAT_THAT_RENEWS,
             lease_ttl: LEASE_OF_AN_OUTAGE,
             ..Timing::default()
         },
@@ -220,7 +213,7 @@ async fn outage_longer_than_a_lease(
     })
     .await?;
     until_every_node_is(cluster, false).await?;
-    let alive_while_held = cluster.node(0).live_status().await;
+    let alive_while_held = cluster.node(0).live_status().await?;
     let reached = cluster.move_clock(cluster.timing().lease_ttl + Duration::from_secs(1))?;
     for relay in &relays {
         relay.release();

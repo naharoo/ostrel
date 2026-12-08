@@ -359,6 +359,28 @@ impl Cluster {
         Ok(())
     }
 
+    /// Replaces the node at `index`, which was asked to drain, by a new one on the same keys: the old node must
+    /// exit zero within its drain timeout, and the new one is returned once it is ready.
+    pub async fn replace_drained_node(&mut self, index: usize) -> Result<(), ClusterError> {
+        let drain_timeout = self.launch.timing.drain_timeout;
+        let node = self.nodes.get_mut(index).ok_or_else(|| {
+            ClusterError::Io(std::io::Error::other(format!(
+                "the cluster has no node {index}"
+            )))
+        })?;
+        let exit = node.exited_within(drain_timeout + GRACE).await?;
+        if exit.code() != Some(0) {
+            return Err(ClusterError::Io(std::io::Error::other(format!(
+                "the node drained and exited with {exit}"
+            ))));
+        }
+        let started = Node::start(&self.launch, self.redis.url()).await?;
+        if let Some(slot) = self.nodes.get_mut(index) {
+            *slot = started;
+        }
+        Ok(())
+    }
+
     /// Runs the node's binary as an operator does with `arguments`, carrying `control_token` where the CLI reads
     /// it.
     pub async fn run_cli(
