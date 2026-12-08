@@ -26,7 +26,7 @@ use prost::Message as _;
 
 use crate::support::{
     FIRST_BACKOFF, LONGEST_CALL, Test, accepted, accepted_call_id, cluster_with, create_call,
-    final_of, outcome_of, recorded, retry_policy, retrying, triple,
+    final_of, outcome_of, past_the_avoiding_of_the_retry, recorded, retry_policy, retrying, triple,
 };
 
 /// How far the first advance goes: half a minute under the least the first retry waits (half of the backoff,
@@ -288,6 +288,7 @@ async fn a_retry_that_prefers_another_responder_runs_on_the_only_one_and_is_not_
     cluster.until_credits_advertised(Orders::CREATE, 1).await?;
 
     cluster.advance_clock(FIRST_BACKOFF).await?;
+    past_the_avoiding_of_the_retry(&cluster, call_id).await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
     assert!(
