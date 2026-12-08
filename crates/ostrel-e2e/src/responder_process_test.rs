@@ -94,3 +94,74 @@ async fn a_responder_that_has_exited_has_all_it_said_counted() {
 
     assert_eq!(counted.expect("an ended responder is read to its end"), 2);
 }
+
+fn saying(script: &str) -> ResponderProcess {
+    let mut command = Command::new("sh");
+    command.arg("-c").arg(script);
+    ResponderProcess::spawn(command).expect("sh starts")
+}
+
+#[tokio::test]
+async fn a_responder_that_says_it_is_ready_is_ready() {
+    let responder = saying("echo started a; echo ready; cat");
+
+    let ready = responder.until_ready(GRACE).await;
+
+    assert!(ready.is_ok(), "{ready:?}");
+}
+
+#[tokio::test]
+async fn a_responder_that_says_why_it_is_not_ready_fails_with_that_reason_and_what_it_said() {
+    let responder = saying("echo started a; echo 'not ready: the node refused it'; cat");
+
+    let ready = responder.until_ready(GRACE).await;
+
+    let Err(ReadyError::Refused { reason, seen }) = ready else {
+        panic!("a refused responder was ready: {ready:?}");
+    };
+    assert_eq!(reason, "the node refused it");
+    assert_eq!(
+        seen,
+        vec![
+            "started a".to_owned(),
+            "not ready: the node refused it".to_owned()
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_responder_that_ended_without_saying_it_is_ready_fails_with_everything_it_said() {
+    let responder = saying("echo it broke >&2");
+
+    let ready = responder.until_ready(GRACE).await;
+
+    let Err(ReadyError::Ended { seen }) = ready else {
+        panic!("a responder that ended was ready: {ready:?}");
+    };
+    assert_eq!(seen, vec!["it broke".to_owned()]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_responder_that_says_nothing_fails_at_the_bound_saying_what_it_said() {
+    let responder = saying("echo started a; cat");
+
+    let ready = responder.until_ready(GRACE).await;
+
+    let Err(ReadyError::NotReached { within, seen }) = ready else {
+        panic!("a silent responder was ready: {ready:?}");
+    };
+    assert_eq!(within, GRACE);
+    assert_eq!(seen, vec!["started a".to_owned()]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_line_that_only_starts_like_the_ready_line_is_not_the_ready_line() {
+    let responder = saying("echo 'ready o-1'; cat");
+
+    let ready = responder.until_ready(GRACE).await;
+
+    let Err(ReadyError::NotReached { seen, .. }) = ready else {
+        panic!("a line that starts like the ready line was taken for it: {ready:?}");
+    };
+    assert_eq!(seen, vec!["ready o-1".to_owned()]);
+}
