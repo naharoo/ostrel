@@ -1225,42 +1225,60 @@ fn a_call_of_an_op_whose_key_is_optional_or_not_in_the_header_generates_no_key()
     assert!(!peek.contains("generating_a_missing_key"), "{peek}");
 }
 
-#[test]
-fn a_call_of_an_op_whose_optional_key_is_in_the_header_says_the_op_deduplicates_on_it_and_a_call_of_any_other_does_not()
- {
-    let stub = orders_stub(LEDGER_POST);
-
-    let note = call_of(&stub, "LedgerNoteCall", "pub struct LedgerPeekCall");
-    let peek = call_of(&stub, "LedgerPeekCall", "fn ledger_peek_reply");
-    assert!(
-        note.contains("self.options.apply(call).deduplicating_on_its_key()"),
-        "{note}"
-    );
-    assert!(!peek.contains("deduplicating_on_its_key"), "{peek}");
-}
-
-#[test]
-fn a_call_of_an_op_with_a_key_field_says_its_request_carries_the_key_and_a_call_of_any_other_does_not()
- {
-    let stub = orders_stub(
-        r#"
+const KEYED_BY_DELIVERY: &str = r#"
 message M { string id = 1; }
 service Orders {
-  rpc Create(M) returns (M) {
-    option (ostrel.op) = { idempotency: { key_field: "id" } };
+  rpc HeaderOnce(M) returns (M) {
+    option (ostrel.op) = { delivery: AT_LEAST_ONCE idempotency: { key_header: true } };
   }
-  rpc Peek(M) returns (M);
+  rpc HeaderAtMost(M) returns (M) {
+    option (ostrel.op) = { delivery: AT_MOST_ONCE idempotency: { key_header: true } };
+  }
+  rpc FieldAtLeast(M) returns (M) {
+    option (ostrel.op) = { delivery: AT_LEAST_ONCE idempotency: { key_field: "id" } };
+  }
+  rpc FieldAtMost(M) returns (M) {
+    option (ostrel.op) = { delivery: AT_MOST_ONCE idempotency: { key_field: "id" } };
+  }
+  rpc Unkeyed(M) returns (M) {
+    option (ostrel.op) = { delivery: AT_LEAST_ONCE };
+  }
 }
-"#,
-    );
+"#;
 
-    let create = call_of(&stub, "OrdersCreateCall", "fn orders_create_reply");
-    let peek = call_of(&stub, "OrdersPeekCall", "fn orders_peek_reply");
-    assert!(
-        create.contains("self.options.apply(call).keyed_by_its_request()"),
-        "{create}"
+#[test]
+fn only_a_call_of_an_at_least_once_op_with_a_key_source_is_marked_for_resubmission() {
+    let stub = orders_stub(KEYED_BY_DELIVERY);
+
+    let marked = |name: &str, next: &str| {
+        let call = call_of(&stub, name, next);
+        (
+            call.contains(".generating_a_missing_key()"),
+            call.contains(".deduplicating_on_its_key()"),
+            call.contains(".keyed_by_its_request()"),
+        )
+    };
+    assert_eq!(
+        marked("OrdersHeaderOnceCall", "fn orders_header_once_reply"),
+        (true, false, false)
     );
-    assert!(!peek.contains("keyed_by_its_request"), "{peek}");
+    assert_eq!(
+        marked("OrdersHeaderAtMostCall", "fn orders_header_at_most_reply"),
+        (false, false, false),
+        "a second execution an at-most-once op's dedup record allows is not the contract"
+    );
+    assert_eq!(
+        marked("OrdersFieldAtLeastCall", "fn orders_field_at_least_reply"),
+        (false, false, true)
+    );
+    assert_eq!(
+        marked("OrdersFieldAtMostCall", "fn orders_field_at_most_reply"),
+        (false, false, false)
+    );
+    assert_eq!(
+        marked("OrdersUnkeyedCall", "fn orders_unkeyed_reply"),
+        (false, false, false)
+    );
 }
 
 const BROADCAST_OP: &str = r"
