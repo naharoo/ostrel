@@ -930,49 +930,8 @@ fn call(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
         "        self.options.on_behalf_of = Some(user);".to_owned(),
         "        self".to_owned(),
         "    }".to_owned(),
-        String::new(),
-        "    /// How long the caller gives the call, which only tightens the op's own timeout."
-            .to_owned(),
-        "    #[must_use]".to_owned(),
-        "    pub fn timeout(mut self, timeout: CallTimeout) -> Self {".to_owned(),
-        "        self.options.timeout = Some(timeout);".to_owned(),
-        "        self".to_owned(),
-        "    }".to_owned(),
     ]);
-    if op.caller_targets_group() {
-        lines.extend([
-            String::new(),
-            "    /// The group this `TARGETED` call goes to.".to_owned(),
-            "    #[must_use]".to_owned(),
-            "    pub fn target_group(mut self, group: GroupName) -> Self {".to_owned(),
-            "        self.options.target_group = Some(group);".to_owned(),
-            "        self".to_owned(),
-            "    }".to_owned(),
-        ]);
-    }
-    if op.takes_key_from_header() {
-        lines.extend(key_setter());
-    }
-    lines.extend([
-        String::new(),
-        "    /// One metadata entry the responder receives unchanged.".to_owned(),
-        "    #[must_use]".to_owned(),
-        "    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {".to_owned(),
-        "        self.options.metadata.push((name, value));".to_owned(),
-        "        self".to_owned(),
-        "    }".to_owned(),
-        String::new(),
-        "    /// Hands every report the call's responder makes while the call is waited on to `observe`."
-            .to_owned(),
-        "    #[must_use]".to_owned(),
-        "    pub fn on_progress(".to_owned(),
-        "        mut self,".to_owned(),
-        "        observe: impl FnMut(ProgressReport) + Send + 'static,".to_owned(),
-        "    ) -> Self {".to_owned(),
-        "        self.progress = ProgressObserver::new(observe);".to_owned(),
-        "        self".to_owned(),
-        "    }".to_owned(),
-    ]);
+    lines.extend(call_builders(op));
     if op.is_broadcast() {
         lines.extend(broadcast_methods(service, op));
         lines.push("}".to_owned());
@@ -1013,6 +972,55 @@ fn call(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
         "        })".to_owned(),
         "    }".to_owned(),
         "}".to_owned(),
+    ]);
+    lines
+}
+
+/// The methods of a call that tighten it, beside the one that has it hand its reports on.
+fn call_builders(op: &Op) -> Vec<String> {
+    let mut lines = vec![
+        String::new(),
+        "    /// How long the caller gives the call, which only tightens the op's own timeout."
+            .to_owned(),
+        "    #[must_use]".to_owned(),
+        "    pub fn timeout(mut self, timeout: CallTimeout) -> Self {".to_owned(),
+        "        self.options.timeout = Some(timeout);".to_owned(),
+        "        self".to_owned(),
+        "    }".to_owned(),
+    ];
+    if op.caller_targets_group() {
+        lines.extend([
+            String::new(),
+            "    /// The group this `TARGETED` call goes to.".to_owned(),
+            "    #[must_use]".to_owned(),
+            "    pub fn target_group(mut self, group: GroupName) -> Self {".to_owned(),
+            "        self.options.target_group = Some(group);".to_owned(),
+            "        self".to_owned(),
+            "    }".to_owned(),
+        ]);
+    }
+    if op.takes_key_from_header() {
+        lines.extend(key_setter());
+    }
+    lines.extend([
+        String::new(),
+        "    /// One metadata entry the responder receives unchanged.".to_owned(),
+        "    #[must_use]".to_owned(),
+        "    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {".to_owned(),
+        "        self.options.metadata.push((name, value));".to_owned(),
+        "        self".to_owned(),
+        "    }".to_owned(),
+        String::new(),
+        "    /// Hands every report the call's responder makes while the call is waited on to `observe`."
+            .to_owned(),
+        "    #[must_use]".to_owned(),
+        "    pub fn on_progress(".to_owned(),
+        "        mut self,".to_owned(),
+        "        observe: impl FnMut(ProgressReport) + Send + 'static,".to_owned(),
+        "    ) -> Self {".to_owned(),
+        "        self.progress = ProgressObserver::new(observe);".to_owned(),
+        "        self".to_owned(),
+        "    }".to_owned(),
     ]);
     lines
 }
@@ -1073,119 +1081,147 @@ fn broadcast_methods(service: &Service, op: &Op) -> Vec<String> {
 /// The items a Broadcast op's stub writes beside its call: the branches as they end, one branch, and the
 /// collected call.
 fn broadcast_items(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<Vec<String>> {
-    let response = type_path(messages, op.response_type());
-    let error = error_of(service, op);
+    let result = format!(
+        "Result<{}, CallError<{}>>",
+        type_path(messages, op.response_type()),
+        error_of(service, op)
+    );
+    vec![
+        branches_item(service, op),
+        branch_item(service, op, &result),
+        collected_item(service, op, &result),
+        branch_fn_item(service, op),
+        collected_fn_item(service, op),
+    ]
+}
+
+fn branches_item(service: &Service, op: &Op) -> Vec<String> {
     let branches = branches_of(service, op);
     let branch = branch_of(service, op);
     let collected = collected_of(service, op);
     let branch_fn = branch_fn_of(service, op);
     let collected_fn = collected_fn_of(service, op);
-    let result = format!("Result<{response}, CallError<{error}>>");
     vec![
-        vec![
-            format!("/// The branches of a call of `{}`, as they end.", op.id()),
-            format!("pub struct {branches} {{"),
-            "    handle: BroadcastHandle,".to_owned(),
-            "    progress: ProgressObserver,".to_owned(),
-            "}".to_owned(),
-            String::new(),
-            format!("impl {branches} {{"),
-            "    /// The call Ostrel accepted.".to_owned(),
-            "    pub fn call_id(&self) -> ostrel_sdk::identifiers::CallId {".to_owned(),
-            "        self.handle.call_id()".to_owned(),
-            "    }".to_owned(),
-            String::new(),
-            "    /// The next branch to end, or nothing once the call is decided.".to_owned(),
-            format!("    pub async fn next_branch(&mut self) -> Option<{branch}> {{"),
-            "        let progress = &mut self.progress;".to_owned(),
-            "        self.handle".to_owned(),
-            "            .next_branch_reporting(progress.observer())".to_owned(),
-            "            .await".to_owned(),
-            format!("            .map({branch_fn})"),
-            "    }".to_owned(),
-            String::new(),
-            "    /// Waits for the call to be decided, answering its outcome and every branch."
-                .to_owned(),
-            format!("    pub async fn collect(self) -> {collected} {{"),
-            "        let mut progress = self.progress;".to_owned(),
-            format!(
-                "        {collected_fn}(self.handle.collect_reporting(progress.observer()).await)"
-            ),
-            "    }".to_owned(),
-            "}".to_owned(),
-        ],
-        vec![
-            format!(
-                "/// One branch of a call of `{}`: the group that served it and how it ended.",
-                op.id()
-            ),
-            format!("pub struct {branch} {{"),
-            "    group: String,".to_owned(),
-            format!("    result: {result},"),
-            "}".to_owned(),
-            String::new(),
-            format!("impl {branch} {{"),
-            "    pub fn group(&self) -> &str {".to_owned(),
-            "        &self.group".to_owned(),
-            "    }".to_owned(),
-            String::new(),
-            format!("    pub fn result(&self) -> &{result} {{"),
-            "        &self.result".to_owned(),
-            "    }".to_owned(),
-            String::new(),
-            format!("    pub fn into_result(self) -> {result} {{"),
-            "        self.result".to_owned(),
-            "    }".to_owned(),
-            "}".to_owned(),
-        ],
-        vec![
-            format!(
-                "/// How a call of `{}` ended: its outcome, and every branch in the order of the dispatch.",
-                op.id()
-            ),
-            format!("pub struct {collected} {{"),
-            format!("    outcome: {result},"),
-            format!("    branches: Vec<{branch}>,"),
-            "}".to_owned(),
-            String::new(),
-            format!("impl {collected} {{"),
-            format!("    pub fn outcome(&self) -> &{result} {{"),
-            "        &self.outcome".to_owned(),
-            "    }".to_owned(),
-            String::new(),
-            format!("    pub fn branches(&self) -> &[{branch}] {{"),
-            "        &self.branches".to_owned(),
-            "    }".to_owned(),
-            String::new(),
-            format!("    pub fn into_parts(self) -> ({result}, Vec<{branch}>) {{"),
-            "        (self.outcome, self.branches)".to_owned(),
-            "    }".to_owned(),
-            "}".to_owned(),
-        ],
-        vec![
-            format!("fn {branch_fn}(branch: BranchResult) -> {branch} {{"),
-            "    let group = branch.group().to_owned();".to_owned(),
-            format!("    {branch} {{"),
-            "        group,".to_owned(),
-            format!(
-                "        result: completed(branch.into_completion(), {}),",
-                decoder_of(service, op)
-            ),
-            "    }".to_owned(),
-            "}".to_owned(),
-        ],
-        vec![
-            format!("fn {collected_fn}(collected: Collected) -> {collected} {{"),
-            "    let (outcome, branches) = collected.into_parts();".to_owned(),
-            format!("    {collected} {{"),
-            format!(
-                "        outcome: completed(outcome, {}),",
-                decoder_of(service, op)
-            ),
-            format!("        branches: branches.into_iter().map({branch_fn}).collect(),"),
-            "    }".to_owned(),
-            "}".to_owned(),
-        ],
+        format!("/// The branches of a call of `{}`, as they end.", op.id()),
+        format!("pub struct {branches} {{"),
+        "    handle: BroadcastHandle,".to_owned(),
+        "    progress: ProgressObserver,".to_owned(),
+        "}".to_owned(),
+        String::new(),
+        format!("impl {branches} {{"),
+        "    /// The call Ostrel accepted.".to_owned(),
+        "    pub fn call_id(&self) -> ostrel_sdk::identifiers::CallId {".to_owned(),
+        "        self.handle.call_id()".to_owned(),
+        "    }".to_owned(),
+        String::new(),
+        "    /// The next branch to end, or nothing once the call is decided.".to_owned(),
+        format!("    pub async fn next_branch(&mut self) -> Option<{branch}> {{"),
+        "        let progress = &mut self.progress;".to_owned(),
+        "        self.handle".to_owned(),
+        "            .next_branch_reporting(progress.observer())".to_owned(),
+        "            .await".to_owned(),
+        format!("            .map({branch_fn})"),
+        "    }".to_owned(),
+        String::new(),
+        "    /// Waits for the call to be decided, answering its outcome and every branch."
+            .to_owned(),
+        format!("    pub async fn collect(self) -> {collected} {{"),
+        "        let mut progress = self.progress;".to_owned(),
+        format!("        {collected_fn}(self.handle.collect_reporting(progress.observer()).await)"),
+        "    }".to_owned(),
+        "}".to_owned(),
+    ]
+}
+
+fn branch_item(service: &Service, op: &Op, result: &str) -> Vec<String> {
+    let branch = branch_of(service, op);
+    vec![
+        format!(
+            "/// One branch of a call of `{}`: the group that served it and how it ended.",
+            op.id()
+        ),
+        format!("pub struct {branch} {{"),
+        "    group: String,".to_owned(),
+        format!("    result: {result},"),
+        "}".to_owned(),
+        String::new(),
+        format!("impl {branch} {{"),
+        "    pub fn group(&self) -> &str {".to_owned(),
+        "        &self.group".to_owned(),
+        "    }".to_owned(),
+        String::new(),
+        format!("    pub fn result(&self) -> &{result} {{"),
+        "        &self.result".to_owned(),
+        "    }".to_owned(),
+        String::new(),
+        format!("    pub fn into_result(self) -> {result} {{"),
+        "        self.result".to_owned(),
+        "    }".to_owned(),
+        "}".to_owned(),
+    ]
+}
+
+fn collected_item(service: &Service, op: &Op, result: &str) -> Vec<String> {
+    let branch = branch_of(service, op);
+    let collected = collected_of(service, op);
+    vec![
+        format!(
+            "/// How a call of `{}` ended: its outcome, and every branch in the order of the dispatch.",
+            op.id()
+        ),
+        format!("pub struct {collected} {{"),
+        format!("    outcome: {result},"),
+        format!("    branches: Vec<{branch}>,"),
+        "}".to_owned(),
+        String::new(),
+        format!("impl {collected} {{"),
+        format!("    pub fn outcome(&self) -> &{result} {{"),
+        "        &self.outcome".to_owned(),
+        "    }".to_owned(),
+        String::new(),
+        format!("    pub fn branches(&self) -> &[{branch}] {{"),
+        "        &self.branches".to_owned(),
+        "    }".to_owned(),
+        String::new(),
+        format!("    pub fn into_parts(self) -> ({result}, Vec<{branch}>) {{"),
+        "        (self.outcome, self.branches)".to_owned(),
+        "    }".to_owned(),
+        "}".to_owned(),
+    ]
+}
+
+fn branch_fn_item(service: &Service, op: &Op) -> Vec<String> {
+    let branch = branch_of(service, op);
+    let branch_fn = branch_fn_of(service, op);
+    vec![
+        format!("fn {branch_fn}(branch: BranchResult) -> {branch} {{"),
+        "    let group = branch.group().to_owned();".to_owned(),
+        format!("    {branch} {{"),
+        "        group,".to_owned(),
+        format!(
+            "        result: completed(branch.into_completion(), {}),",
+            decoder_of(service, op)
+        ),
+        "    }".to_owned(),
+        "}".to_owned(),
+    ]
+}
+
+fn collected_fn_item(service: &Service, op: &Op) -> Vec<String> {
+    let collected = collected_of(service, op);
+    let branch_fn = branch_fn_of(service, op);
+    let collected_fn = collected_fn_of(service, op);
+    vec![
+        format!("fn {collected_fn}(collected: Collected) -> {collected} {{"),
+        "    let (outcome, branches) = collected.into_parts();".to_owned(),
+        format!("    {collected} {{"),
+        format!(
+            "        outcome: completed(outcome, {}),",
+            decoder_of(service, op)
+        ),
+        format!("        branches: branches.into_iter().map({branch_fn}).collect(),"),
+        "    }".to_owned(),
+        "}".to_owned(),
     ]
 }
 

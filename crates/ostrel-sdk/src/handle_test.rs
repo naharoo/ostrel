@@ -1084,7 +1084,7 @@ fn a_progress_observer_hands_every_report_to_the_function_it_wraps_in_order() {
     let reports = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&reports);
     let mut observer = ProgressObserver::new(move |report| {
-        seen.lock().expect("the test's own reports").push(report)
+        seen.lock().expect("the test's own reports").push(report);
     });
 
     let mut observe = observer.observer();

@@ -1263,7 +1263,7 @@ service Orders {
     assert!(!peek.contains("keyed_by_its_request"), "{peek}");
 }
 
-const BROADCAST_OP: &str = r#"
+const BROADCAST_OP: &str = r"
 message CreateOrderRequest { string order_id = 1; }
 message CreateOrderResponse {}
 service Orders {
@@ -1271,7 +1271,7 @@ service Orders {
     option (ostrel.op) = { dispatch: BROADCAST };
   }
 }
-"#;
+";
 
 #[test]
 fn a_broadcast_op_hands_its_call_the_branches_and_the_collected_call_instead_of_awaiting_it() {
@@ -1388,14 +1388,14 @@ service Orders {
 #[test]
 fn a_broadcast_op_with_a_header_key_tells_the_sdk_how_the_key_is_given() {
     let stub = orders_stub(
-        r#"
+        r"
 message M {}
 service Orders {
   rpc Create(M) returns (M) {
     option (ostrel.op) = { dispatch: BROADCAST, idempotency: { key_header: true } };
   }
 }
-"#,
+",
     );
 
     assert_declares(
