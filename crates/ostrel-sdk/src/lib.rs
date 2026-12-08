@@ -54,7 +54,9 @@ pub use crate::config::{
 };
 pub use crate::conversation::{AcceptedCall, ProgressReport};
 pub use crate::gateway::{RpcFailed, WallClock};
-pub use crate::handle::{BranchResult, BroadcastHandle, CallHandle, Collected, ProgressObserver};
+pub use crate::handle::{
+    BranchResult, BranchStream, BroadcastHandle, CallHandle, Collected, ProgressObserver,
+};
 pub use crate::outcome::{
     CallError, Code, Completion, Declared, DeclaredError, Executed, Failure, Interruption,
     OutcomeCode, ProtocolViolation, RejectReason, ServerFrameKind, StreamBroken,
@@ -71,6 +73,7 @@ pub use crate::responder::serve::{Serve, ServeError};
 pub use crate::snapshot::{CallSnapshot, CallState};
 pub use crate::token::TokenError;
 pub use crate::transport::ConnectError;
+pub use futures_core::Stream;
 
 /// Identifies the calls, ops and groups a caller names.
 pub use ostrel_proto::identifiers;

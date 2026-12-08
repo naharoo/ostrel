@@ -3,9 +3,14 @@
 
 use std::collections::VecDeque;
 use std::fmt;
+use std::future::Future;
 use std::num::NonZeroU32;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::SystemTime;
+
+use futures_core::Stream;
 
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
@@ -429,6 +434,18 @@ impl BroadcastHandle {
         }
     }
 
+    /// The branches as a stream, handing the reports of the call to `progress` while it waits. The stream ends
+    /// once the call is decided or cannot be followed, and [`BranchStream::collect`] then answers how it ended.
+    pub fn into_stream(self, progress: ProgressObserver) -> BranchStream {
+        BranchStream {
+            call: self.call_id(),
+            state: Reading::Idle(Box::new(Reader {
+                handle: self,
+                progress,
+            })),
+        }
+    }
+
     /// The call ended by a violation, which leaves the caller the branches received: nothing it was sent is lost.
     fn violated(&self, violation: ProtocolViolation) -> Collected {
         self.ended_as(failed(Interruption::Protocol(violation)))
@@ -460,6 +477,94 @@ impl BroadcastHandle {
             drop(self.next_branch_reporting(&mut observe).await);
         }
     }
+}
+
+/// The branches of a Broadcast as a stream. A branch a re-attached stream repeats is yielded once, and the
+/// stream ends when the call is decided or cannot be followed.
+pub struct BranchStream {
+    call: CallId,
+    state: Reading,
+}
+
+struct Reader {
+    handle: BroadcastHandle,
+    progress: ProgressObserver,
+}
+
+type PendingRead = Pin<Box<dyn Future<Output = (Box<Reader>, Option<BranchResult>)> + Send>>;
+
+enum Reading {
+    Idle(Box<Reader>),
+    Waiting(PendingRead),
+}
+
+impl Reading {
+    /// What a stream holds while it moves its state out to act on it: a read that never completes, which a
+    /// panic in between can leave behind.
+    fn parked() -> Self {
+        Self::Waiting(Box::pin(std::future::pending()))
+    }
+}
+
+impl fmt::Debug for BranchStream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BranchStream")
+            .field("call", &self.call)
+            .finish_non_exhaustive()
+    }
+}
+
+impl BranchStream {
+    /// The call a re-attach names and a cancel selects.
+    pub fn call_id(&self) -> CallId {
+        self.call
+    }
+
+    /// How the call ended, with every branch received or listed, waiting for the decision if the stream was
+    /// not read to its end.
+    pub async fn collect(mut self) -> Collected {
+        let reader = match std::mem::replace(&mut self.state, Reading::parked()) {
+            Reading::Idle(reader) => reader,
+            Reading::Waiting(reading) => reading.await.0,
+        };
+        let Reader {
+            handle,
+            mut progress,
+        } = *reader;
+        handle.collect_reporting(progress.observer()).await
+    }
+}
+
+impl Stream for BranchStream {
+    type Item = BranchResult;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        loop {
+            match std::mem::replace(&mut self.state, Reading::parked()) {
+                Reading::Idle(reader) => {
+                    self.state = Reading::Waiting(Box::pin(read_one(reader)));
+                }
+                Reading::Waiting(mut reading) => match reading.as_mut().poll(cx) {
+                    Poll::Pending => {
+                        self.state = Reading::Waiting(reading);
+                        return Poll::Pending;
+                    }
+                    Poll::Ready((reader, branch)) => {
+                        self.state = Reading::Idle(reader);
+                        return Poll::Ready(branch);
+                    }
+                },
+            }
+        }
+    }
+}
+
+async fn read_one(mut reader: Box<Reader>) -> (Box<Reader>, Option<BranchResult>) {
+    let branch = reader
+        .handle
+        .next_branch_reporting(reader.progress.observer())
+        .await;
+    (reader, branch)
 }
 
 /// The call decided as `outcome` with the branches `listed`, if the frames of its stream were among them. A
