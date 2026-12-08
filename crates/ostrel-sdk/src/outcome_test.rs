@@ -411,6 +411,10 @@ fn every_protocol_violation_of_a_call_stream_names_what_was_wrong() {
             "the call's stream carried progress before Ostrel accepted the call",
         ),
         (
+            ProtocolViolation::ProgressOutOfRange { percent: 101 },
+            "the call reports progress of 101 percent, which is more than a hundred",
+        ),
+        (
             ProtocolViolation::AcceptedTwice,
             "the gateway accepted the call twice",
         ),

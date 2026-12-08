@@ -12,7 +12,7 @@ use tokio::time::{Duration, sleep, timeout};
 
 use crate::call::CancelReason;
 use crate::conversation::Ended;
-use crate::conversation::{AcceptedCall, Conversation, Read};
+use crate::conversation::{AcceptedCall, Conversation, ProgressReport, Read};
 use crate::gateway::{Gateway, RpcFailed, is_transient, remaining};
 use crate::outcome::{Completion, Failure, Interruption, ProtocolViolation, StreamBroken};
 use crate::snapshot::CallSnapshot;
@@ -80,6 +80,13 @@ impl CallHandle {
     /// original deadline, in a window that widens with every failure, until the call answers or its deadline
     /// passes.
     pub async fn result(self) -> Completion {
+        self.result_reporting(|_report| {}).await
+    }
+
+    /// [`CallHandle::result`], handing `observe` every report the call's responder makes while it is waited
+    /// on, in order and never after the result. A report a re-attached stream repeats, because the node sends
+    /// the latest one to every new stream, is handed over once.
+    pub async fn result_reporting(self, mut observe: impl FnMut(ProgressReport)) -> Completion {
         let Self {
             gateway,
             call,
@@ -87,9 +94,16 @@ impl CallHandle {
         } = self;
         let mut open = Some(attachment);
         let mut failures = 0_u32;
+        let mut last_reported = None;
         loop {
             if let Some(attachment) = open.as_mut() {
-                match follow(attachment, call.call_id()).await {
+                let mut deliver = |report: ProgressReport| {
+                    if last_reported.as_ref() != Some(&report) {
+                        last_reported = Some(report.clone());
+                        observe(report);
+                    }
+                };
+                match follow(attachment, call.call_id(), &mut deliver).await {
                     Ok(completion) => return completion,
                     Err(Ended::Violated(violation)) => {
                         return failed(Interruption::Protocol(violation));
@@ -204,10 +218,14 @@ pub(crate) fn retry_of(failed: RpcFailed) -> Retry {
 /// Reads one stream of the call to its end. An `Attach` stream carries an `Accepted` of its own first; a
 /// second one on the same stream is the gateway accepting one call twice, and one of another call is a
 /// result this caller must never read.
-async fn follow(attachment: &mut Attachment, call: CallId) -> Result<Completion, Ended> {
+async fn follow(
+    attachment: &mut Attachment,
+    call: CallId,
+    deliver: &mut impl FnMut(ProgressReport),
+) -> Result<Completion, Ended> {
     loop {
         match attachment.stream.read().await? {
-            Read::Progress => {}
+            Read::Progress(report) => deliver(report),
             Read::Accepted(_) if attachment.accepted => {
                 return Err(Ended::Violated(ProtocolViolation::AcceptedTwice));
             }

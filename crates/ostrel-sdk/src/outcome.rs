@@ -365,6 +365,8 @@ pub enum ProtocolViolation {
     UnexpectedFrame { frame: ServerFrameKind },
     #[error("the call's stream carried {frame} before Ostrel accepted the call")]
     BeforeAccepted { frame: ServerFrameKind },
+    #[error("the call reports progress of {percent} percent, which is more than a hundred")]
+    ProgressOutOfRange { percent: u32 },
     #[error("the gateway accepted the call twice")]
     AcceptedTwice,
     #[error("the gateway attached the caller to `{call_id}`, which is another call")]

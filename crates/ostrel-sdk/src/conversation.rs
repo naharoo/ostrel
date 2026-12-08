@@ -9,7 +9,9 @@ use std::time::SystemTime;
 use futures_core::Stream;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::invoke_server_frame::Frame;
-use ostrel_proto::ostrel::gateway::v1::{Accepted as AcceptedFrame, InvokeServerFrame};
+use ostrel_proto::ostrel::gateway::v1::{
+    Accepted as AcceptedFrame, InvokeServerFrame, Progress as ProgressFrame,
+};
 use tokio::sync::mpsc::Sender;
 use tokio::time::{Duration, timeout};
 use tonic::Status;
@@ -45,9 +47,8 @@ pub(crate) struct Conversation {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Read {
     Accepted(AcceptedCall),
-    /// The call is alive. The caller api has nowhere to report a percentage while it waits for the call, so
-    /// nothing of the frame is kept.
-    Progress,
+    /// The latest report of the call's responder.
+    Progress(ProgressReport),
     Completed(Completion),
 }
 
@@ -104,7 +105,11 @@ impl Conversation {
                     self.keepalive_interval = call.keepalive_interval();
                     return Ok(Read::Accepted(call));
                 }
-                Some(Frame::Progress(_progress)) => return Ok(Read::Progress),
+                Some(Frame::Progress(progress)) => {
+                    return ProgressReport::of(progress)
+                        .map(Read::Progress)
+                        .map_err(Ended::Violated);
+                }
                 Some(Frame::Final(ending)) => {
                     return Ok(Read::Completed(Completion::of_final(ending)));
                 }
@@ -143,6 +148,56 @@ impl Conversation {
 
 fn unexpected(frame: ServerFrameKind) -> Ended {
     Ended::Violated(ProtocolViolation::UnexpectedFrame { frame })
+}
+
+/// What a call's responder reported about how far it is, as a caller that asked for progress reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgressReport {
+    percent: Option<u8>,
+    message: String,
+    at: Option<SystemTime>,
+}
+
+impl ProgressReport {
+    /// A report of `percent` (0 to 100, if the responder gave one) and `message`.
+    pub(crate) fn new(percent: Option<u8>, message: &str, at: Option<SystemTime>) -> Self {
+        Self {
+            percent,
+            message: message.to_owned(),
+            at,
+        }
+    }
+
+    fn of(frame: ProgressFrame) -> Result<Self, ProtocolViolation> {
+        let percent = match frame.percent {
+            None => None,
+            Some(percent) => Some(
+                u8::try_from(percent)
+                    .ok()
+                    .filter(|percent| *percent <= 100)
+                    .ok_or(ProtocolViolation::ProgressOutOfRange { percent })?,
+            ),
+        };
+        Ok(Self {
+            percent,
+            message: frame.message,
+            at: frame.at.and_then(|at| SystemTime::try_from(at).ok()),
+        })
+    }
+
+    /// How far the call is, from 0 to 100, if the responder said.
+    pub fn percent(&self) -> Option<u8> {
+        self.percent
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// When the node recorded the report, if it said.
+    pub fn at(&self) -> Option<SystemTime> {
+        self.at
+    }
 }
 
 /// The call Ostrel accepted, as a caller acts on it.

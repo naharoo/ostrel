@@ -548,16 +548,14 @@ fn less_than_a_microsecond_left_is_nothing_left() {
     assert_eq!(whole_microseconds(Duration::from_nanos(999)), None);
 }
 
-fn report(percent: u32, message: &str) -> ProgressReport {
+fn report(percent: u8, message: &str) -> ProgressReport {
     ProgressReport::new(Some(percent), message, None)
 }
 
 /// Waits on `handle` and answers what it reported to the observer, in order, and how the call ended.
 async fn reported_while_waiting(handle: CallHandle) -> (Vec<ProgressReport>, Completion) {
     let mut reports = Vec::new();
-    let completion = handle
-        .result_reporting(|report| reports.push(report))
-        .await;
+    let completion = handle.result_reporting(|report| reports.push(report)).await;
     (reports, completion)
 }
 

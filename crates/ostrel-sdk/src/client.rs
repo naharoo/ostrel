@@ -325,7 +325,7 @@ impl Client {
             Ok(Read::Completed(_response)) => Err(Failure::interrupted(Interruption::Protocol(
                 ProtocolViolation::CompletedBeforeAccepted,
             ))),
-            Ok(Read::Progress) => Err(Failure::interrupted(Interruption::Protocol(
+            Ok(Read::Progress(_report)) => Err(Failure::interrupted(Interruption::Protocol(
                 ProtocolViolation::BeforeAccepted {
                     frame: ServerFrameKind::Progress,
                 },
