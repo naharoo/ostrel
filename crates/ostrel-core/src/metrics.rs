@@ -6,6 +6,7 @@
 
 use std::borrow::Cow;
 use std::fmt;
+use std::hash::Hash;
 use std::time::Duration;
 
 use ostrel_backend::BackendError;
@@ -142,6 +143,27 @@ fn request_duration_histogram() -> Histogram {
     Histogram::new(exponential_buckets(0.0005, 2.0, 16))
 }
 
+fn build_info_gauge(build: &BuildInfo<'_>) -> Family<BuildLabels, Gauge> {
+    let family = Family::<BuildLabels, Gauge>::default();
+    family
+        .get_or_create(&BuildLabels {
+            version: build.version.to_owned(),
+            protocol: build.protocol.to_owned(),
+        })
+        .set(1);
+    family
+}
+
+/// A family of counters, registered under `name` (which the exposition ends in `_total`).
+fn counters<Labels>(registry: &mut Registry, name: &str, help: &str) -> Family<Labels, Counter>
+where
+    Labels: Clone + Hash + Eq + EncodeLabelSet + fmt::Debug + Send + Sync + 'static,
+{
+    let family = Family::default();
+    registry.register(name, help, family.clone());
+    family
+}
+
 /// Every metric a node exposes. A node holds one, shared by everything that measures.
 #[derive(Debug)]
 pub struct Metrics {
@@ -170,14 +192,26 @@ impl Metrics {
             [(Cow::Borrowed("node"), Cow::Owned(node.to_string()))].into_iter(),
         );
         let calls = Family::default();
-        let dedup = Family::default();
-        let throttled = Family::default();
+        let dedup = counters(
+            &mut registry,
+            "ostrel_dedup",
+            "Calls that claimed an idempotency key, by what the Backend answered",
+        );
+        let throttled = counters(
+            &mut registry,
+            "ostrel_throttled",
+            "Admission tries a quota refused",
+        );
         let call_duration =
             Family::new_with_constructor(call_duration_histogram as fn() -> Histogram);
         let admission_duration =
             Family::new_with_constructor(request_duration_histogram as fn() -> Histogram);
         let attempts = Family::default();
-        let deprecated_calls = Family::default();
+        let deprecated_calls = counters(
+            &mut registry,
+            "ostrel_deprecated_calls",
+            "Calls admitted to an op its contract deprecates",
+        );
         let backend_requests =
             Family::new_with_constructor(request_duration_histogram as fn() -> Histogram);
         let backend_errors = Family::default();
@@ -185,28 +219,12 @@ impl Metrics {
         let reaper_passes = Family::default();
         let sweeper_passes = Family::default();
         let registry_invalid_ops = Gauge::default();
-        let build_info = Family::<BuildLabels, Gauge>::default();
-        build_info
-            .get_or_create(&BuildLabels {
-                version: build.version.to_owned(),
-                protocol: build.protocol.to_owned(),
-            })
-            .set(1);
+        let build_info = build_info_gauge(build);
 
         registry.register(
             "ostrel_calls",
             "Calls that reached their final outcome",
             calls.clone(),
-        );
-        registry.register(
-            "ostrel_dedup",
-            "Calls that claimed an idempotency key, by what the Backend answered",
-            dedup.clone(),
-        );
-        registry.register(
-            "ostrel_throttled",
-            "Admission tries a quota refused",
-            throttled.clone(),
         );
         registry.register(
             "ostrel_call_duration_seconds",
@@ -219,11 +237,6 @@ impl Metrics {
             admission_duration.clone(),
         );
         registry.register("ostrel_attempts", "Attempts that ended", attempts.clone());
-        registry.register(
-            "ostrel_deprecated_calls",
-            "Calls admitted to an op its contract deprecates",
-            deprecated_calls.clone(),
-        );
         registry.register(
             "ostrel_backend_requests_seconds",
             "Seconds a Backend method call took",

@@ -55,9 +55,9 @@ use crate::dispatch::{DispatchableCall, Dispatcher, GroupDraw, GroupSelection, W
 use crate::metrics::{DedupResult, Metrics};
 use crate::node_clock::{NodeClock, instant_after, system_time};
 use crate::policy_snapshot::policy_snapshot;
-use crate::quotas::applied::{exact_checks, resolve_quotas};
+use crate::quotas::applied::{AppliedQuota, exact_checks, resolve_quotas};
 use crate::quotas::definition::applicable_quotas;
-use crate::quotas::local::LocalQuotas;
+use crate::quotas::local::{LocalAdmitError, LocalQuotas};
 use crate::supported_semantics::check_supported_semantics;
 
 /// A call as the edge hands it to the core.
@@ -169,7 +169,7 @@ impl<'a> AdmissionPipeline<'a> {
     /// Admits the call, or ends it with the outcome of the step that refused it.
     pub async fn admit(&self, request: AdmissionRequest) -> Result<AdmittedCall, AdmissionError> {
         let started = Instant::now();
-        let answered = self.admit_call(&request).await;
+        let answered = Box::pin(self.admit_call(&request)).await;
         let took = started.elapsed();
         let admitted = match answered {
             Ok(admitted) => admitted,
@@ -207,6 +207,34 @@ impl<'a> AdmissionPipeline<'a> {
         metrics.admission_observed(&op.id, took);
         if let Some(outcome) = refusal.counted_outcome() {
             metrics.call_refused(&op.id, op.exchange_pattern, outcome);
+        }
+    }
+
+    /// One try of the admission of a call of `op`: the quotas of this node, then the Backend. A quota that refuses
+    /// the try is counted.
+    async fn admission_try(
+        &self,
+        op: &OpId,
+        quotas: &[AppliedQuota],
+        call: NewCall,
+    ) -> Result<Admission, LocalAdmitError> {
+        let answered = self
+            .local_quotas
+            .admit(self.backend, self.clock, quotas, call)
+            .await;
+        if let Some(metrics) = &self.metrics
+            && let Ok(Admission::Throttled { quota, .. }) = &answered
+        {
+            metrics.throttled(op, quota);
+        }
+        answered
+    }
+
+    fn dedup_observed(&self, op: &OpId, answer: AdmitAnswer, claims_key: bool) {
+        if let Some(metrics) = &self.metrics
+            && let Some(result) = dedup_result(answer, claims_key)
+        {
+            metrics.dedup_answered(op, result);
         }
     }
 
@@ -302,18 +330,7 @@ impl<'a> AdmissionPipeline<'a> {
         let budget =
             AdmitRetryBudget::new(ADMIT_TRIES).following(AdmissionRetry::of_snapshot(&snapshot));
         let answer = match admit_through(
-            |call| async {
-                let answered = self
-                    .local_quotas
-                    .admit(self.backend, self.clock, &quotas, call)
-                    .await;
-                if let Some(metrics) = &self.metrics
-                    && let Ok(Admission::Throttled { quota, .. }) = &answered
-                {
-                    metrics.throttled(&op.id, quota);
-                }
-                answered
-            },
+            |call| self.admission_try(&op.id, &quotas, call),
             &new_call,
             budget,
             until_deadline,
@@ -323,11 +340,7 @@ impl<'a> AdmissionPipeline<'a> {
             Ok(answer) => answer,
             Err(failure) => return Err(refused_admission(failure, call_id)),
         };
-        if let Some(metrics) = &self.metrics
-            && let Some(result) = dedup_result(answer, claim.is_some())
-        {
-            metrics.dedup_answered(&op.id, result);
-        }
+        self.dedup_observed(&op.id, answer, claim.is_some());
         let (call_id, attached) = self.joined(answer, call_id).await?;
         Ok(AdmittedCall {
             call_id,
