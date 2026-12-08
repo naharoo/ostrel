@@ -22,7 +22,7 @@ use prometheus_client::metrics::gauge::Gauge;
 use prometheus_client::metrics::histogram::{Histogram, exponential_buckets};
 use prometheus_client::registry::Registry;
 
-use crate::observation::{AttemptEnded, CallFinished};
+use crate::observation::{AttemptEnded, CallFinished, Redelivered, Retried};
 
 pub const CONTENT_TYPE: &str = prometheus_text::CONTENT_TYPE;
 
@@ -347,6 +347,14 @@ impl Metrics {
                 quota: quota.to_owned(),
             })
             .inc();
+    }
+
+    pub fn retried(&self, retried: &Retried) {
+        let _ = retried;
+    }
+
+    pub fn redelivered(&self, redelivered: &Redelivered) {
+        let _ = redelivered;
     }
 
     pub fn attempt_ended(&self, ended: &AttemptEnded) {

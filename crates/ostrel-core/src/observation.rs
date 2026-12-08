@@ -34,6 +34,20 @@ pub struct AttemptEnded {
     pub outcome: OutcomeCode,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Retried {
+    pub op: OpId,
+    /// The outcome of the attempt that is retried.
+    pub outcome: OutcomeCode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Redelivered {
+    pub op: OpId,
+    /// The group the redelivered attempt was claimed in.
+    pub group: GroupName,
+}
+
 /// Why a move cannot be measured. Each is an answer no Backend of this release gives, so the measurement is
 /// skipped and the cause logged.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -51,6 +65,8 @@ pub enum Unobservable {
 pub struct Measured {
     pub attempts: Vec<AttemptEnded>,
     pub call: Option<CallFinished>,
+    pub retried: Option<Retried>,
+    pub redelivered: Option<Redelivered>,
     pub unmeasured: Vec<Unmeasured>,
 }
 

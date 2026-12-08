@@ -5,8 +5,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use ostrel_backend::conformance::{FaultyBackend, call_every_method, conformance_start};
 use ostrel_backend::types::{
-    ClaimId, ClaimRequest, CollectRule, DispatchSpec, Registration, ResolveReason, SweepKind,
-    Target,
+    AppErrorBlob, ClaimId, ClaimRequest, CollectRule, DispatchSpec, Registration, ResolveReason,
+    SweepKind, Target,
 };
 use ostrel_backend::{Clock, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
@@ -936,4 +936,106 @@ async fn each_branch_of_a_broadcast_is_counted_under_its_own_group() {
         ),
         Some(1.0)
     );
+}
+
+fn retryable_error() -> AttemptResult {
+    AttemptResult::AppError {
+        err: AppErrorBlob(Bytes::new()),
+        retryable: true,
+    }
+}
+
+#[tokio::test]
+async fn a_result_the_backend_scheduled_a_retry_for_counts_one_retry_and_its_replay_counts_none() {
+    let world = world().await;
+    let attempt = running(&world).await;
+    let retry_at = later(world.backend_time(), Duration::from_secs(5));
+
+    for _ in 0..2 {
+        world
+            .metered
+            .complete(&attempt, retryable_error(), Next::RetryAt(retry_at))
+            .await
+            .expect("the result is answered");
+    }
+
+    assert_eq!(
+        world.total(
+            "ostrel_retries_total",
+            &[("op", OP), ("outcome", "APP_ERROR")]
+        ),
+        Some(1.0)
+    );
+    assert_eq!(world.total("ostrel_retries_total", &[]), Some(1.0));
+    assert_eq!(world.total("ostrel_redeliveries_total", &[]), None);
+}
+
+#[tokio::test]
+async fn a_result_the_backend_queued_again_counts_one_redelivery_in_the_group_of_its_attempt() {
+    let world = world().await;
+    let attempt = running(&world).await;
+    let queue_expires_at = later(world.backend_time(), Duration::from_secs(5));
+
+    for _ in 0..2 {
+        world
+            .metered
+            .complete(
+                &attempt,
+                retryable_error(),
+                Next::Redeliver { queue_expires_at },
+            )
+            .await
+            .expect("the result is answered");
+    }
+
+    assert_eq!(
+        world.total(
+            "ostrel_redeliveries_total",
+            &[("op", OP), ("group", "payments")]
+        ),
+        Some(1.0)
+    );
+    assert_eq!(world.total("ostrel_redeliveries_total", &[]), Some(1.0));
+    assert_eq!(world.total("ostrel_retries_total", &[]), None);
+}
+
+#[tokio::test]
+async fn an_attempt_lost_with_a_retry_counts_a_retry_after_the_outcome_responder_lost() {
+    let world = world().await;
+    let attempt = running(&world).await;
+    world.advance(Duration::from_secs(31));
+    let retry_at = later(world.backend_time(), Duration::from_secs(5));
+
+    world
+        .metered
+        .resolve(Resolve {
+            reason: ResolveReason::AttemptLost,
+            target: ResolveTarget::Attempt(attempt),
+            next: Next::RetryAt(retry_at),
+        })
+        .await
+        .expect("the resolution is answered");
+
+    assert_eq!(
+        world.total(
+            "ostrel_retries_total",
+            &[("op", OP), ("outcome", "RESPONDER_LOST")]
+        ),
+        Some(1.0)
+    );
+}
+
+#[tokio::test]
+async fn a_final_result_counts_neither_a_retry_nor_a_redelivery() {
+    let world = world().await;
+    let attempt = running(&world).await;
+
+    world
+        .metered
+        .complete(&attempt, ok_result(), Next::Final)
+        .await
+        .expect("the result is answered");
+
+    assert_eq!(world.total("ostrel_retries_total", &[]), None);
+    assert_eq!(world.total("ostrel_redeliveries_total", &[]), None);
 }
