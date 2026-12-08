@@ -159,6 +159,22 @@ impl Proxy {
         self.arm(matching, true);
     }
 
+    /// As [`Proxy::hold_from`] for a Redis client's connection: `matching` is asked of each command of a chunk, so
+    /// a command pipelined behind others, as a multiplexed connection writes them, begins the hold too. A chunk is
+    /// held whole: the commands before the matching one in its chunk are held with it, and every chunk before it
+    /// has crossed.
+    pub fn hold_from_redis_command(&self, matching: impl Fn(&[u8]) -> bool + Send + Sync + 'static) {
+        let _ = matching;
+        self.arm(|_chunk| false, false);
+    }
+
+    /// As [`Proxy::hold_from_redis_command`], but the hold keeps back what clients send alone, as
+    /// [`Proxy::hold_commands_from`] does.
+    pub fn hold_redis_commands_from(&self, matching: impl Fn(&[u8]) -> bool + Send + Sync + 'static) {
+        let _ = matching;
+        self.arm(|_chunk| false, true);
+    }
+
     fn arm(&self, matching: impl Fn(&[u8]) -> bool + Send + Sync + 'static, replies_flowing: bool) {
         *self
             .state

@@ -538,3 +538,105 @@ async fn a_commands_hold_from_a_command_holds_what_clients_send_and_lets_what_a_
         .expect("the held commands arrive");
     assert_eq!(&forwarded, b"stop");
 }
+
+const PING: &[u8] = b"*1\r\n$4\r\nPING\r\n";
+const SET: &[u8] = b"*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$1\r\nv\r\n";
+const STOP: &[u8] = b"*1\r\n$4\r\nSTOP\r\n";
+
+#[tokio::test]
+async fn a_hold_from_a_redis_command_begins_at_a_command_second_in_its_chunk_and_holds_the_whole_chunk() {
+    let proxy = Proxy::start(vec![echo_backend().await])
+        .await
+        .expect("the proxy starts");
+    proxy.hold_from_redis_command(|command| command == STOP);
+    let mut stream = TcpStream::connect(proxy.address()).await.expect("accepted");
+    let chunk = [PING, STOP].concat();
+
+    stream
+        .write_all(&chunk)
+        .await
+        .expect("the relay takes bytes");
+    until_holding(&proxy).await;
+    until_held(&proxy, 1).await;
+
+    assert!(
+        would_block(&stream),
+        "the command before the matching one crossed"
+    );
+    proxy.release();
+    assert_eq!(read_exactly(&mut stream, chunk.len()).await, chunk);
+}
+
+#[tokio::test]
+async fn a_hold_from_a_redis_command_lets_the_chunks_before_its_chunk_cross_and_be_answered() {
+    let proxy = Proxy::start(vec![echo_backend().await])
+        .await
+        .expect("the proxy starts");
+    proxy.hold_from_redis_command(|command| command == STOP);
+    let mut stream = TcpStream::connect(proxy.address()).await.expect("accepted");
+
+    stream
+        .write_all(PING)
+        .await
+        .expect("the relay takes bytes");
+    assert_eq!(read_exactly(&mut stream, PING.len()).await, PING);
+    stream
+        .write_all(STOP)
+        .await
+        .expect("the relay takes bytes");
+
+    until_holding(&proxy).await;
+    until_held(&proxy, 1).await;
+}
+
+#[tokio::test]
+async fn a_hold_from_a_redis_command_that_no_command_of_a_chunk_matches_holds_nothing() {
+    let proxy = Proxy::start(vec![echo_backend().await])
+        .await
+        .expect("the proxy starts");
+    proxy.hold_from_redis_command(|command| command == STOP);
+    let mut stream = TcpStream::connect(proxy.address()).await.expect("accepted");
+    let chunk = [PING, SET].concat();
+
+    stream
+        .write_all(&chunk)
+        .await
+        .expect("the relay takes bytes");
+
+    assert_eq!(read_exactly(&mut stream, chunk.len()).await, chunk);
+    assert_eq!(proxy.held_commands(), 0);
+}
+
+#[tokio::test]
+async fn a_redis_commands_hold_from_a_command_second_in_its_chunk_lets_what_a_backend_sends_through() {
+    let backend = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port is free");
+    let proxy = Proxy::start(vec![backend.local_addr().expect("an address")])
+        .await
+        .expect("the proxy starts");
+    proxy.hold_redis_commands_from(|command| command == STOP);
+    let mut client = TcpStream::connect(proxy.address()).await.expect("accepted");
+    let (mut server, _peer) = backend.accept().await.expect("the relay connects");
+    let chunk = [PING, STOP].concat();
+    client
+        .write_all(&chunk)
+        .await
+        .expect("the relay takes bytes");
+    until_holding(&proxy).await;
+    until_held(&proxy, 1).await;
+
+    server
+        .write_all(b"pushed")
+        .await
+        .expect("the relay takes bytes");
+    assert_eq!(read_exactly(&mut client, 6).await, b"pushed");
+
+    proxy.release();
+    let mut forwarded = vec![0_u8; chunk.len()];
+    server
+        .read_exact(&mut forwarded)
+        .await
+        .expect("the held chunk arrives");
+    assert_eq!(forwarded, chunk);
+}
