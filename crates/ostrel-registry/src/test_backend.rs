@@ -3,7 +3,7 @@
 //!
 //! The registry may not depend on a Backend adapter, so its tests use this fake instead of the in-memory Backend.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -551,7 +551,11 @@ impl Backend for FakeBackend {
         refused("result")
     }
 
-    async fn branch_results(&self, _id: &CallId) -> Result<Option<Vec<BranchResult>>> {
+    async fn branch_results(
+        &self,
+        _id: &CallId,
+        _excluded: &BTreeSet<String>,
+    ) -> Result<Option<Vec<BranchResult>>> {
         refused("branch_results")
     }
 

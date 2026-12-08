@@ -2,6 +2,7 @@
 //! by the kind of its failure, and the transitions that end an attempt or a call are measured once they
 //! applied.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -280,8 +281,12 @@ impl Backend for MeteredBackend {
         self.measured("result", self.inner.result(id)).await
     }
 
-    async fn branch_results(&self, id: &CallId) -> Result<Option<Vec<BranchResult>>> {
-        self.measured("branch_results", self.inner.branch_results(id))
+    async fn branch_results(
+        &self,
+        id: &CallId,
+        excluded: &BTreeSet<String>,
+    ) -> Result<Option<Vec<BranchResult>>> {
+        self.measured("branch_results", self.inner.branch_results(id, excluded))
             .await
     }
 

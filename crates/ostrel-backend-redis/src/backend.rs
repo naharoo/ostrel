@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 #[cfg(feature = "test-clock")]
 use std::sync::Arc;
 use std::time::Duration;
@@ -353,11 +354,18 @@ impl Backend for RedisBackend {
         )
     }
 
-    async fn branch_results(&self, id: &CallId) -> Result<Option<Vec<BranchResult>>> {
+    async fn branch_results(
+        &self,
+        id: &CallId,
+        excluded: &BTreeSet<String>,
+    ) -> Result<Option<Vec<BranchResult>>> {
         stored_branch_results(
             id,
-            self.run(ScriptName::BranchResults, &ScriptArgs::new().text(id))
-                .await?,
+            self.run(
+                ScriptName::BranchResults,
+                &ScriptArgs::new().text(id).list(excluded.iter()),
+            )
+            .await?,
         )
     }
 

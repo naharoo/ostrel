@@ -4,9 +4,14 @@ local stored = redis.call('HMGET', call, 'op', 'expires_at', 'branches', 'decide
 if not stored[1] or has_expired(stored[2], backend_now()) then
   return {'absent'}
 end
+local skip = {}
+for index = 1, tonumber(ARGV[2]) do
+  skip[ARGV[2 + index]] = true
+end
 local rows = {}
 for _, name in ipairs(decoded(stored[3]) or {}) do
-  if stored[4] then
+  if skip[name] then
+  elseif stored[4] then
     local fields = redis.call('HMGET', call, 'dec:' .. name, 'decp:' .. name)
     table.insert(rows, {name, outcome_row(decoded(fields[1])), fields[2] or ''})
   else

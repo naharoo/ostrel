@@ -13,7 +13,7 @@ A branch that ends while the others run leaves the call's own state as it was (`
 
 ## Decision
 
-- The port gains one read, `branch_results(call_id) -> Option<Vec<BranchResult>>`; `result` is not widened, because it says what a completed call keeps and its `None` is the `RESULT_EXPIRED` of a finished call.
+- The port gains one read, `branch_results(call_id, excluded) -> Option<Vec<BranchResult>>`, where `excluded` is the set of groups the reader already has: they are left out of the answer, a group the call lacks is ignored, and the others keep their order, so the excluded groups added back are the whole. A wake on which nothing new ended then moves no response bytes, and the bytes a watcher reads over a Broadcast's life are those of each branch once; `result` is not widened, because it says what a completed call keeps and its `None` is the `RESULT_EXPIRED` of a finished call.
   - Before the outcome is decided: the branches that are terminal, in the order of the dispatch, each with its own outcome and, for a winning `OK`, its response. A branch that is queued, running, or backing off for a retry is not terminal and is not reported; a branch that retried is reported once with its final outcome.
   - From the decision on: the snapshot the decision fixed, with every branch as it stood, which a result that arrives later does not change and which is what `Final` carries.
   - A call that is not a dispatched Broadcast reports no branch (`Some` of an empty list); a call that is unknown or has expired is `None`.

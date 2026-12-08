@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use ostrel_backend::types::{
@@ -218,10 +219,10 @@ impl StoredBroadcast {
     }
 
     /// The results of the branches as they stand: none before the dispatch.
-    pub(crate) fn branch_results(&self) -> Vec<BranchResult> {
+    pub(crate) fn branch_results(&self, excluded: &BTreeSet<String>) -> Vec<BranchResult> {
         match &self.phase {
             Phase::Head(_) => Vec::new(),
-            Phase::Dispatched(dispatched) => dispatched.branch_results(),
+            Phase::Dispatched(dispatched) => dispatched.branch_results(excluded),
         }
     }
 
@@ -559,13 +560,19 @@ impl Dispatched {
 
     /// Before the decision the branches that are terminal, each with its own outcome and the response of its
     /// winning result; from the decision on the snapshot it fixed.
-    fn branch_results(&self) -> Vec<BranchResult> {
+    fn branch_results(&self, excluded: &BTreeSet<String>) -> Vec<BranchResult> {
         if let Some(decided) = &self.decided {
-            return decided.results.clone();
+            return decided
+                .results
+                .iter()
+                .filter(|result| !excluded.contains(&result.group))
+                .cloned()
+                .collect();
         }
         self.branches
             .iter()
             .filter(|stored| stored.state().is_terminal())
+            .filter(|stored| !excluded.contains(&stored.branch().to_string()))
             .map(|stored| BranchResult {
                 group: stored.branch().to_string(),
                 outcome: stored.branch_outcome().cloned(),

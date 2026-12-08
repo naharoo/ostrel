@@ -2,7 +2,7 @@
 //! answers each claim with one entry, delivers the events notified before a subscription, and refuses every
 //! other method.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
@@ -249,7 +249,11 @@ impl Backend for RecordingBackend {
         self.refuse("result")
     }
 
-    async fn branch_results(&self, _id: &CallId) -> Result<Option<Vec<BranchResult>>> {
+    async fn branch_results(
+        &self,
+        _id: &CallId,
+        _excluded: &BTreeSet<String>,
+    ) -> Result<Option<Vec<BranchResult>>> {
         self.refuse("branch_results")
     }
 

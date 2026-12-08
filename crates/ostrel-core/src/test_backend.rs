@@ -135,6 +135,7 @@ pub(crate) enum FakeCall {
     },
     BranchResults {
         call_id: CallId,
+        excluded: BTreeSet<String>,
     },
     ClaimExpired {
         kind: ExpiryKind,
@@ -3808,19 +3809,32 @@ impl Backend for FakeBackend {
             .and_then(|stored| stored.result.clone()))
     }
 
-    async fn branch_results(&self, id: &CallId) -> Result<Option<Vec<BranchResult>>> {
-        self.record(FakeCall::BranchResults { call_id: *id });
+    async fn branch_results(
+        &self,
+        id: &CallId,
+        excluded: &BTreeSet<String>,
+    ) -> Result<Option<Vec<BranchResult>>> {
+        self.record(FakeCall::BranchResults {
+            call_id: *id,
+            excluded: excluded.clone(),
+        });
         if failing(&mut self.state(), FailingMethod::BranchResults) {
             return scripted(|source| BackendError::NotExecuted { source });
         }
         let read = self.state().admitted.get(id).map(|stored| {
             if let Some(decided) = &stored.decided {
-                return decided.branches.clone();
+                return decided
+                    .branches
+                    .iter()
+                    .filter(|result| !excluded.contains(&result.group))
+                    .cloned()
+                    .collect();
             }
             stored
                 .branches
                 .iter()
                 .filter(|(_, branch)| branch.state == CallState::Completed)
+                .filter(|(group, _)| !excluded.contains(&group.to_string()))
                 .map(|(group, branch)| BranchResult {
                     group: group.to_string(),
                     outcome: branch.outcome.clone(),

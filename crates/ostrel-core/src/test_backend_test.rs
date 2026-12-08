@@ -1,6 +1,6 @@
 //! The fake Backend refuses every method the core's use cases do not need, loudly.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
@@ -5255,10 +5255,19 @@ async fn the_fake_reads_no_result_of_a_call_it_does_not_hold() {
     let backend = FakeBackend::new(backend_clock());
     let unknown = call_id();
 
-    assert_eq!(backend.branch_results(&unknown).await.unwrap(), None);
+    assert_eq!(
+        backend
+            .branch_results(&unknown, &BTreeSet::new())
+            .await
+            .unwrap(),
+        None
+    );
     assert_eq!(
         backend.take_calls(),
-        vec![FakeCall::BranchResults { call_id: unknown }],
+        vec![FakeCall::BranchResults {
+            call_id: unknown,
+            excluded: BTreeSet::new()
+        }],
         "the read is recorded"
     );
 }
@@ -5268,7 +5277,10 @@ async fn the_fake_reads_no_branch_of_a_unicast_call_running_or_completed() {
     let backend = FakeBackend::new(backend_clock());
     let (call, _attempt) = running(&backend).await;
     assert_eq!(
-        backend.branch_results(&call.call_id).await.unwrap(),
+        backend
+            .branch_results(&call.call_id, &BTreeSet::new())
+            .await
+            .unwrap(),
         Some(Vec::new()),
         "a running unicast call"
     );
@@ -5276,7 +5288,10 @@ async fn the_fake_reads_no_branch_of_a_unicast_call_running_or_completed() {
     let backend = FakeBackend::new(backend_clock());
     let done = completed(&backend).await;
     assert_eq!(
-        backend.branch_results(&done.call_id).await.unwrap(),
+        backend
+            .branch_results(&done.call_id, &BTreeSet::new())
+            .await
+            .unwrap(),
         Some(Vec::new()),
         "a completed unicast call has the one result `result` reads and no branch"
     );
@@ -5288,7 +5303,10 @@ async fn the_fake_reads_no_branch_of_a_broadcast_before_its_dispatch_or_while_no
     let call = broadcast_call();
     backend.admit(call.clone()).await.unwrap();
     assert_eq!(
-        backend.branch_results(&call.call_id).await.unwrap(),
+        backend
+            .branch_results(&call.call_id, &BTreeSet::new())
+            .await
+            .unwrap(),
         Some(Vec::new()),
         "not dispatched"
     );
@@ -5298,7 +5316,10 @@ async fn the_fake_reads_no_branch_of_a_broadcast_before_its_dispatch_or_while_no
         .await
         .unwrap();
     assert_eq!(
-        backend.branch_results(&call.call_id).await.unwrap(),
+        backend
+            .branch_results(&call.call_id, &BTreeSet::new())
+            .await
+            .unwrap(),
         Some(Vec::new()),
         "dispatched, every branch queued"
     );
@@ -5307,7 +5328,7 @@ async fn the_fake_reads_no_branch_of_a_broadcast_before_its_dispatch_or_while_no
     assert_eq!(
         fleet
             .backend
-            .branch_results(&fleet.call.call_id)
+            .branch_results(&fleet.call.call_id, &BTreeSet::new())
             .await
             .unwrap(),
         Some(Vec::new()),
@@ -5332,7 +5353,7 @@ async fn the_fake_reads_the_branch_that_ended_with_its_response_and_not_the_one_
 
     let read = fleet
         .backend
-        .branch_results(&fleet.call.call_id)
+        .branch_results(&fleet.call.call_id, &BTreeSet::new())
         .await
         .unwrap();
 
@@ -5378,7 +5399,7 @@ async fn the_fake_reads_the_ended_branches_in_the_order_of_the_dispatch_and_a_fa
 
     let read = fleet
         .backend
-        .branch_results(&fleet.call.call_id)
+        .branch_results(&fleet.call.call_id, &BTreeSet::new())
         .await
         .unwrap();
 
@@ -5417,7 +5438,7 @@ async fn the_fake_does_not_read_a_branch_that_backs_off_for_a_retry_or_waits_que
     assert_eq!(
         fleet
             .backend
-            .branch_results(&fleet.call.call_id)
+            .branch_results(&fleet.call.call_id, &BTreeSet::new())
             .await
             .unwrap(),
         Some(Vec::new()),
@@ -5444,11 +5465,57 @@ async fn the_fake_does_not_read_a_branch_that_backs_off_for_a_retry_or_waits_que
     assert_eq!(
         fleet
             .backend
-            .branch_results(&fleet.call.call_id)
+            .branch_results(&fleet.call.call_id, &BTreeSet::new())
             .await
             .unwrap(),
         Some(Vec::new()),
         "nor has a branch whose retry is queued"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_leaves_the_excluded_groups_out_of_what_it_reads_and_ignores_unknown_ones() {
+    let fleet = claimed_broadcast(|_policy| {}).await;
+    fleet
+        .backend
+        .complete(
+            &fleet.attempt(&us(), 1),
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"us-response"),
+            },
+            Next::Final,
+        )
+        .await
+        .unwrap();
+    let id = fleet.call.call_id;
+    let excluding = |groups: &[&str]| -> BTreeSet<String> {
+        groups.iter().map(|group| (*group).to_owned()).collect()
+    };
+
+    let all = fleet
+        .backend
+        .branch_results(&id, &BTreeSet::new())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(
+        fleet
+            .backend
+            .branch_results(&id, &excluding(&[all[0].group.as_str()]))
+            .await
+            .unwrap(),
+        Some(Vec::new()),
+        "the group the reader has is not returned"
+    );
+    assert_eq!(
+        fleet
+            .backend
+            .branch_results(&id, &excluding(&["nowhere"]))
+            .await
+            .unwrap(),
+        Some(all),
+        "a group the call lacks is ignored"
     );
 }
 
@@ -5462,7 +5529,10 @@ async fn the_fake_reads_the_branch_that_ended_before_any_claim_without_response(
         .await
         .unwrap();
 
-    let read = backend.branch_results(&call.call_id).await.unwrap();
+    let read = backend
+        .branch_results(&call.call_id, &BTreeSet::new())
+        .await
+        .unwrap();
 
     let outcome = branch_of(&backend, call.call_id, &eu()).await.outcome;
     assert_eq!(
@@ -5473,6 +5543,8 @@ async fn the_fake_reads_the_branch_that_ended_before_any_claim_without_response(
 }
 
 mod broadcast_decision {
+    use std::collections::BTreeSet;
+
     use ostrel_backend::types::{AttemptResult, DecidedOutcome, Next};
     use ostrel_backend::{Backend, BackendError};
     use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode};
@@ -5516,7 +5588,7 @@ mod broadcast_decision {
 
         let read = fleet
             .backend
-            .branch_results(&fleet.call_id)
+            .branch_results(&fleet.call_id, &BTreeSet::new())
             .await
             .unwrap()
             .expect("the call is held");
@@ -5566,7 +5638,11 @@ mod broadcast_decision {
             },
         ];
         assert_eq!(
-            fleet.backend.branch_results(&fleet.call_id).await.unwrap(),
+            fleet
+                .backend
+                .branch_results(&fleet.call_id, &BTreeSet::new())
+                .await
+                .unwrap(),
             Some(snapshot.clone())
         );
         assert_eq!(
@@ -5592,7 +5668,7 @@ mod broadcast_decision {
 
         let error = fleet
             .backend
-            .branch_results(&fleet.call_id)
+            .branch_results(&fleet.call_id, &BTreeSet::new())
             .await
             .unwrap_err();
 
@@ -5607,12 +5683,18 @@ mod broadcast_decision {
         let fleet = BroadcastFixture::running(CallSettings::default(), |_policy| {}).await;
         answer(&fleet, "eu", b"e").await;
         let gate = fleet.backend.hold_next_branch_read();
+        let nothing_excluded = BTreeSet::new();
 
-        let (read, ()) = tokio::join!(fleet.backend.branch_results(&fleet.call_id), async {
-            gate.entered().await;
-            answer(&fleet, "us", b"u").await;
-            gate.release();
-        });
+        let (read, ()) = tokio::join!(
+            fleet
+                .backend
+                .branch_results(&fleet.call_id, &nothing_excluded),
+            async {
+                gate.entered().await;
+                answer(&fleet, "us", b"u").await;
+                gate.release();
+            }
+        );
 
         assert_eq!(
             read.unwrap().expect("the call is held").len(),
@@ -5622,7 +5704,7 @@ mod broadcast_decision {
         assert_eq!(
             fleet
                 .backend
-                .branch_results(&fleet.call_id)
+                .branch_results(&fleet.call_id, &BTreeSet::new())
                 .await
                 .unwrap()
                 .expect("the call is held")

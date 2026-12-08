@@ -63,7 +63,7 @@ impl Attachments<'_> {
         }
         let ended = self
             .backend
-            .branch_results(&attachment.call_id())
+            .branch_results(&attachment.call_id(), given)
             .await
             .map_err(CallRefused::Backend)?;
         let (waiting, progress) = self.poll_reporting(attachment).await?;

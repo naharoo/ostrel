@@ -163,8 +163,9 @@ pub trait Backend: Send + Sync + 'static {
     async fn result(&self, id: &CallId) -> Result<Option<StoredResult>>;
         // Broadcast: the results of the branches as they stand (ADR 0143): before the decision the terminal branches in the
         // order of the dispatch, each with its outcome and the response of a winning OK; from the decision on the decided
-        // snapshot. Empty for a call that is not a dispatched Broadcast; None for an unknown or expired call
-    async fn branch_results(&self, id: &CallId) -> Result<Option<Vec<BranchResult>>>;
+        // snapshot. Empty for a call that is not a dispatched Broadcast; None for an unknown or expired call. [SD] The groups in
+        // `excluded` (the ones the reader already has) are left out; an unknown group is ignored, the rest keep their order
+    async fn branch_results(&self, id: &CallId, excluded: &BTreeSet<String>) -> Result<Option<Vec<BranchResult>>>;
     async fn dedup_record(&self, op: &OpId, scope: &str, key: &str) -> Result<Option<DedupRecord>>;
 
     // ── streams (§16) ─────────────────────────────────────────────────────

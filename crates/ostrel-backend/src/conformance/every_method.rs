@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::time::Duration;
 
@@ -115,7 +115,10 @@ async fn call_call_methods(backend: &dyn Backend, s: &Samples) -> Vec<MethodCall
             backend.calls(CallFilter::default(), first_page()).await,
         ),
         outcome("result", backend.result(&s.call_id).await),
-        outcome("branch_results", backend.branch_results(&s.call_id).await),
+        outcome(
+            "branch_results",
+            backend.branch_results(&s.call_id, &BTreeSet::new()).await,
+        ),
         outcome(
             "dedup_record",
             backend.dedup_record(&s.op, "scope", "key").await,
