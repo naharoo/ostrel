@@ -190,7 +190,7 @@ housekeeping:
   wait_recheck_interval: duration    # [SD] 2s  backend-driven waits re-check membership this often (§11.5)
   stop_grace: duration               # [SD] default unset (strict L32/L33); optional bound on stopping attempts (§11.11)
   claim_grace: duration              # [SD] 5s  minimum queue expiry (§11.5)
-  invoke_keepalive_interval: duration   # [SD] 30s application keepalive on Invoke/Attach (§6.6)
+  invoke_keepalive_interval: duration   # [SD] 30s application keepalive on Invoke/Attach (§6.6); at most 1h, which a caller reads as its longest
 
 sdk:
   supported_minor_window: int        # 4  (L119)
