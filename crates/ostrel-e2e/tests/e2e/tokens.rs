@@ -238,6 +238,6 @@ async fn a_responder_renews_its_token_through_the_session_and_keeps_serving_past
         1,
         "one Session served throughout"
     );
-    assert_eq!(responder.count("started after-two-renewals"), 1);
+    responder.exactly("started after-two-renewals", 1).await?;
     Ok(())
 }

@@ -37,7 +37,7 @@ async fn a_call_reaches_its_responder_without_waiting_for_the_dispatch_grace() -
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
     assert_eq!(invoice_of(completion)?, invoice_number("o-at-once"));
-    assert_eq!(responder.count("started o-at-once"), 1);
+    responder.exactly("started o-at-once", 1).await?;
     Ok(())
 }
 

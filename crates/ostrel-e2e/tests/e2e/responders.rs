@@ -48,7 +48,7 @@ async fn a_responder_with_two_credits_is_given_two_invocations_at_once_and_the_t
         let started: Vec<usize> = orders
             .iter()
             .enumerate()
-            .filter(|(_, order)| responder.count(&format!("started {order}")) > 0)
+            .filter(|(_, order)| responder.has_reported(&format!("started {order}")))
             .map(|(index, _)| index)
             .collect();
         (started.len() >= 2).then_some(started)
@@ -67,11 +67,9 @@ async fn a_responder_with_two_credits_is_given_two_invocations_at_once_and_the_t
     .await?;
 
     assert_eq!(queued.outcome, None);
-    assert_eq!(
-        responder.count(&format!("started {}", orders[waiting])),
-        0,
-        "the call that has no credit to take is not started"
-    );
+    responder
+        .exactly(&format!("started {}", orders[waiting]), 0)
+        .await?;
     responder
         .release(&format!("gate-{}", ["first", "second", "third"][*first]))
         .await?;
@@ -90,7 +88,7 @@ async fn a_responder_with_two_credits_is_given_two_invocations_at_once_and_the_t
             invoice_of(bounded("the result", GRACE, handle.result()).await?)?,
             invoice_number(order)
         );
-        assert_eq!(responder.count(&format!("started {order}")), 1);
+        responder.exactly(&format!("started {order}"), 1).await?;
     }
     Ok(())
 }
@@ -128,7 +126,7 @@ async fn a_result_whose_acknowledgement_was_lost_is_not_sent_again_on_the_sessio
         2,
         "one result for each of the two calls"
     );
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     let outcome_status = recorded(&cluster, 2, call_id).await?;
     let outcome = outcome_of(&outcome_status)?;
     assert_eq!(triple(outcome), (WireCode::Ok, WireExecuted::Yes, ""));

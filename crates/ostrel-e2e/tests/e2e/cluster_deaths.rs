@@ -31,7 +31,7 @@ async fn a_call_whose_admitting_node_dies_right_after_accepting_it_runs_once_and
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
     assert_eq!(invoice_of(completion)?, invoice_number("o-after-accept"));
-    assert_eq!(responder.count("started o-after-accept"), 1);
+    responder.exactly("started o-after-accept", 1).await?;
     Ok(())
 }
 
@@ -72,7 +72,7 @@ async fn a_call_queued_on_a_node_that_dies_is_claimed_once_the_responder_has_a_c
 
     assert_eq!(invoice_of(served)?, invoice_number("o-queued"));
     assert_eq!(invoice_of(occupying_served)?, invoice_number(&occupying));
-    assert_eq!(responder.count("started o-queued"), 1);
+    responder.exactly("started o-queued", 1).await?;
     Ok(())
 }
 

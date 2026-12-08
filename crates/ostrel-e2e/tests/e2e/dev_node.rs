@@ -83,6 +83,6 @@ async fn a_dev_node_warns_before_it_listens_and_serves_a_call_from_a_caller_and_
         invoice_of(Completion::Response(served))?,
         invoice_number("o-dev")
     );
-    assert_eq!(responder.count("started o-dev"), 1);
+    responder.exactly("started o-dev", 1).await?;
     Ok(())
 }

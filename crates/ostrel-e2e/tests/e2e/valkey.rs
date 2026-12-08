@@ -24,7 +24,7 @@ async fn a_caller_on_one_node_reaches_a_responder_on_another_node_through_valkey
         .await;
 
     assert_eq!(invoice_of(completion)?, invoice_number("o-valkey"));
-    assert_eq!(responder.count("started o-valkey"), 1);
+    responder.exactly("started o-valkey", 1).await?;
     assert_eq!(cluster.redis.server(), Server::Valkey);
     Ok(())
 }

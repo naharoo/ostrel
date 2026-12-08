@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -51,6 +52,7 @@ pub enum StartError {
 #[derive(Debug, Clone, Default)]
 pub struct Logs {
     lines: Arc<Mutex<Vec<String>>>,
+    open_streams: Arc<AtomicUsize>,
 }
 
 impl Logs {
@@ -68,13 +70,20 @@ impl Logs {
             .push(line);
     }
 
+    /// Whether every stream collected from has reached its end, so that nothing more will be added.
+    pub fn ended(&self) -> bool {
+        self.open_streams.load(Ordering::SeqCst) == 0
+    }
+
     pub(crate) fn collect_from(&self, stream: impl AsyncRead + Unpin + Send + 'static) {
         let logs = self.clone();
+        logs.open_streams.fetch_add(1, Ordering::SeqCst);
         tokio::spawn(async move {
             let mut lines = BufReader::new(stream).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 logs.push(line);
             }
+            logs.open_streams.fetch_sub(1, Ordering::SeqCst);
         });
     }
 }

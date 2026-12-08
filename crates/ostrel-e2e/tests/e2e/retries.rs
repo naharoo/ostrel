@@ -112,7 +112,7 @@ async fn a_retry_after_no_responders_waits_for_the_lower_bound_of_its_backoff_an
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     let before_the_lower_bound = state_of(&cluster, call_id).await?;
-    let started_before = responder.count(&started);
+    let started_before = responder.settled_count(&started).await?;
     cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
@@ -126,7 +126,7 @@ async fn a_retry_after_no_responders_waits_for_the_lower_bound_of_its_backoff_an
     let ended = outcome_of(&status)?;
     assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
     assert_eq!(ended.attempts, 2);
-    assert_eq!(responder.count(&started), 1);
+    responder.exactly(&started, 1).await?;
     Ok(())
 }
 
@@ -160,7 +160,7 @@ async fn a_calls_failure_after_the_attempts_its_caller_allows_is_the_last_outcom
         (WireCode::ResponderFailed, WireExecuted::Unknown, "")
     );
     assert_eq!(ended.attempts, 2);
-    assert_eq!(responder.count(&started), 2);
+    responder.exactly(&started, 2).await?;
     Ok(())
 }
 
@@ -260,7 +260,8 @@ async fn a_retry_that_prefers_another_responder_runs_there_and_not_where_the_fir
     let ended = outcome_of(&status)?;
     assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
     assert_eq!(ended.attempts, 2);
-    assert_eq!((first.count(&started), second.count(&started)), (1, 1));
+    first.exactly(&started, 1).await?;
+    second.exactly(&started, 1).await?;
     Ok(())
 }
 
@@ -288,6 +289,6 @@ async fn a_retry_that_prefers_another_responder_runs_on_the_only_one_and_is_not_
     let ended = outcome_of(&status)?;
     assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
     assert_eq!(ended.attempts, 2);
-    assert_eq!(responder.count(&started), 2);
+    responder.exactly(&started, 2).await?;
     Ok(())
 }

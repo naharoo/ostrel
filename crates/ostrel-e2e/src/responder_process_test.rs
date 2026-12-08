@@ -1,0 +1,92 @@
+use super::*;
+
+/// A process that says what it is told to (`say <line>`) and hands back every fence, as the responder does.
+fn echoing() -> ResponderProcess {
+    let mut command = Command::new("sh");
+    command.arg("-c").arg(
+        r#"while IFS= read -r line; do
+            case "$line" in
+                "say "*) echo "${line#say }" ;;
+                "fence "*) echo "$line" ;;
+            esac
+        done"#,
+    );
+    ResponderProcess::spawn(command).expect("sh starts")
+}
+
+async fn said(responder: &ResponderProcess, line: &str) {
+    let mut stdin = responder.stdin.lock().await;
+    let stdin = stdin.as_mut().expect("the responder reads input");
+    write_line(stdin, &format!("say {line}"))
+        .await
+        .expect("the responder takes a line");
+}
+
+#[tokio::test]
+async fn a_count_is_read_after_every_line_said_before_the_fence_is_in_the_log() {
+    let responder = echoing();
+    for _ in 0..50 {
+        said(&responder, "started a").await;
+    }
+
+    let counted = responder.settled_count("started a").await;
+
+    assert_eq!(counted.expect("the responder hands back its fence"), 50);
+}
+
+#[tokio::test]
+async fn exactly_the_count_wanted_passes_and_one_line_more_fails_saying_what_was_seen() {
+    let responder = echoing();
+    said(&responder, "started a").await;
+    said(&responder, "started a").await;
+    said(&responder, "started b").await;
+
+    let exact = responder.exactly("started a", 2).await;
+    let one_short = responder.exactly("started a", 1).await;
+    let none = responder.exactly("started c", 0).await;
+
+    assert!(exact.is_ok(), "{exact:?}");
+    assert!(none.is_ok(), "{none:?}");
+    let Err(CountError::Counted {
+        event,
+        wanted,
+        found,
+        seen,
+    }) = one_short
+    else {
+        panic!("a count of two wanted as one passed: {one_short:?}");
+    };
+    assert_eq!((event.as_str(), wanted, found), ("started a", 1, 2),);
+    assert!(seen.contains(&"started b".to_owned()), "{seen:?}");
+}
+
+#[tokio::test]
+async fn waiting_for_a_count_the_responder_never_reaches_fails_saying_what_it_said() {
+    let responder = echoing();
+    said(&responder, "started a").await;
+
+    let reached = responder
+        .until_count("started a", 2, Duration::from_millis(300))
+        .await;
+
+    let Err(CountError::NotReached { wanted, seen, .. }) = reached else {
+        panic!("a count of two was reached with one line: {reached:?}");
+    };
+    assert_eq!(wanted, 2);
+    assert_eq!(seen, vec!["started a".to_owned()]);
+}
+
+#[tokio::test]
+async fn a_responder_that_has_exited_has_all_it_said_counted() {
+    let mut command = Command::new("sh");
+    command.arg("-c").arg("echo started a; echo started a");
+    let mut responder = ResponderProcess::spawn(command).expect("sh starts");
+    responder
+        .exited_within(GRACE)
+        .await
+        .expect("the process ends on its own");
+
+    let counted = responder.settled_count("started a").await;
+
+    assert_eq!(counted.expect("an ended responder is read to its end"), 2);
+}

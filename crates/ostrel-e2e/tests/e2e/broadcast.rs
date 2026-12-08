@@ -14,7 +14,7 @@ use ostrel_e2e::config_options::{ConfigOptions, RetrySpec};
 use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::raw_client::{RawClient, RawStream, call_header};
 use ostrel_e2e::responder_process::ResponderProcess;
-use ostrel_e2e::wait::{GRACE, bounded, until};
+use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::{Behaviour, receipt_number};
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
@@ -207,7 +207,7 @@ async fn an_all_broadcast_whose_every_branch_answers_ends_ok_with_one_branch_per
         assert_eq!(receipt_of(branch)?, receipt_number(&notice));
     }
     for responder in &responders {
-        assert_eq!(responder.count(&format!("started {notice}")), 1);
+        responder.exactly(&format!("started {notice}"), 1).await?;
     }
     let status = recorded(&cluster, 0, call.call_id).await?;
     assert_eq!(status.state(), WireState::Completed);
@@ -635,7 +635,7 @@ async fn a_duplicate_of_a_running_broadcast_attaches_and_gets_the_same_final() -
         "{outcome:?}"
     );
     for responder in &responders {
-        assert_eq!(responder.count(&format!("started {notice}")), 1);
+        responder.exactly(&format!("started {notice}"), 1).await?;
     }
     Ok(())
 }
@@ -671,7 +671,9 @@ async fn a_branch_that_fails_retries_alone_and_the_other_branches_run_once() -> 
     until_started(&responders, &notice).await?;
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
-    let started_before = responders[2].count(&format!("started {notice}"));
+    let started_before = responders[2]
+        .settled_count(&format!("started {notice}"))
+        .await?;
     cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
     let done = bounded(
         "the Final frame",
@@ -696,10 +698,11 @@ async fn a_branch_that_fails_retries_alone_and_the_other_branches_run_once() -> 
             seen("south", WireCode::Ok, WireExecuted::Yes, "", 2),
         ]
     );
-    assert_eq!(
-        [0, 1, 2].map(|index| responders[index].count(&format!("started {notice}"))),
-        [1, 1, 2]
-    );
+    for (index, times) in [(0, 1), (1, 1), (2, 2)] {
+        responders[index]
+            .exactly(&format!("started {notice}"), times)
+            .await?;
+    }
     Ok(())
 }
 
@@ -757,15 +760,9 @@ async fn a_branch_whose_responder_is_killed_is_redelivered_alone_and_the_other_b
             seen("south", WireCode::Ok, WireExecuted::Yes, "", 2),
         ]
     );
-    assert_eq!(
-        [
-            east.count(&started),
-            north.count(&started),
-            lost.count(&started),
-            standby.count(&started)
-        ],
-        [1, 1, 1, 1]
-    );
+    for responder in [&east, &north, &lost, &standby] {
+        responder.exactly(&started, 1).await?;
+    }
     Ok(())
 }
 
@@ -822,7 +819,7 @@ async fn a_broadcast_that_waits_takes_the_group_that_registers_during_the_wait_a
         branches_of(&done.branches)?,
         vec![seen("east", WireCode::Ok, WireExecuted::Yes, "", 1)]
     );
-    assert_eq!(late.count(&format!("started {notice}")), 0);
+    late.exactly(&format!("started {notice}"), 0).await?;
     Ok(())
 }
 
@@ -876,10 +873,9 @@ async fn a_duplicate_of_an_incomplete_broadcast_gets_the_cached_decided_result_a
     );
     assert_eq!(duplicate.call_id, original.call_id);
     assert_eq!(second, first);
-    assert_eq!(
-        [0, 1, 2].map(|index| responders[index].count(&started)),
-        [1, 1, 1]
-    );
+    for responder in &responders {
+        responder.exactly(&started, 1).await?;
+    }
     Ok(())
 }
 
@@ -903,10 +899,7 @@ async fn the_record_of_a_cancelled_broadcast_is_released_so_the_same_key_runs_an
 
     let mut anew = raw_notice(&cluster, Notices::REPLICATE, &notice, CALL_TIMEOUT).await?;
     for responder in &responders {
-        until("the second run reaching its branch", GRACE, || async {
-            (responder.count(&started) == 2).then_some(())
-        })
-        .await?;
+        responder.until_count(&started, 2, GRACE).await?;
     }
     anew.stream.send(cancel_frame("again")).await?;
     let second = broadcast_final_of(&mut anew.stream).await?;
@@ -983,7 +976,9 @@ async fn a_broadcast_holds_one_concurrency_slot_until_its_last_branch_ended() ->
         "{throttled:?}"
     );
     for responder in &responders {
-        assert_eq!(responder.count(&format!("started {refused_id}")), 0);
+        responder
+            .exactly(&format!("started {refused_id}"), 0)
+            .await?;
     }
     let ok = admitted.outcome.as_ref().ok_or("no outcome")?;
     assert_eq!(triple(ok), (WireCode::Ok, WireExecuted::Yes, ""), "{ok:?}");
@@ -1087,7 +1082,7 @@ async fn a_broadcast_that_found_no_group_and_backs_off_takes_the_group_registere
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     let before = recorded(&cluster, 0, call.call_id).await?.state();
-    let started_before = east.count(&format!("started {notice}"));
+    let started_before = east.settled_count(&format!("started {notice}")).await?;
     cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
     let done = bounded(
         "the Final frame",
@@ -1113,7 +1108,7 @@ async fn a_broadcast_that_found_no_group_and_backs_off_takes_the_group_registere
         branches_of(&done.branches)?,
         vec![seen("east", WireCode::Ok, WireExecuted::Yes, "", 2)]
     );
-    assert_eq!(east.count(&format!("started {notice}")), 1);
+    east.exactly(&format!("started {notice}"), 1).await?;
     Ok(())
 }
 
@@ -1233,10 +1228,9 @@ async fn a_broadcast_throttled_at_admission_is_waited_out_and_runs_every_branch_
         "the call that found the burst spent was throttled at admission and tried once more"
     );
     for notice in &notices {
-        assert_eq!(
-            [0, 1].map(|index| responders[index].count(&format!("started {notice}"))),
-            [1, 1]
-        );
+        for responder in &responders {
+            responder.exactly(&format!("started {notice}"), 1).await?;
+        }
     }
     Ok(())
 }
@@ -1545,7 +1539,9 @@ async fn a_branch_that_retries_is_sent_once_at_its_end_and_not_for_the_attempt_t
     let east = next_branch(&mut call.stream).await?;
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
-    let started_before = responders[1].count(&format!("started {notice}"));
+    let started_before = responders[1]
+        .settled_count(&format!("started {notice}"))
+        .await?;
     cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
     let south = bounded("the branch frame", GRACE, next_branch(&mut call.stream)).await??;
     responders[2].release("west-held").await?;

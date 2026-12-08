@@ -65,8 +65,8 @@ async fn a_killed_responders_at_least_once_call_is_redelivered_at_once_and_ends_
     let ended = outcome_of(&status)?;
     assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
     assert_eq!(ended.attempts, 2);
-    assert_eq!(lost.count(&started), 1);
-    assert_eq!(standby.count(&started), 1);
+    lost.exactly(&started, 1).await?;
+    standby.exactly(&started, 1).await?;
     assert!(
         summed(&cluster, REAPER_CLAIMS, ATTEMPT_LEASE).await? >= 1.0,
         "the lost lease was claimed by a reaper"
@@ -122,7 +122,7 @@ async fn a_call_whose_redeliveries_are_used_up_waits_in_backoff_before_its_next_
     cluster.until_serving(&caller).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     let waiting = recorded(&cluster, 0, call_id).await?;
-    let started_while_waiting = third.count(&started);
+    let started_while_waiting = third.settled_count(&started).await?;
     cluster.advance_clock(FIRST_BACKOFF).await?;
     third.event("the retry starting", &started, GRACE).await?;
     third.release("held").await?;
@@ -130,7 +130,7 @@ async fn a_call_whose_redeliveries_are_used_up_waits_in_backoff_before_its_next_
 
     assert_eq!(waiting.state(), WireState::Backoff);
     assert_eq!(started_while_waiting, 0);
-    assert_eq!(third.count(&started), 1);
+    third.exactly(&started, 1).await?;
     let Completion::Response(payload) = completion else {
         return Err(format!("the call was expected to answer: {completion:?}").into());
     };
@@ -142,7 +142,8 @@ async fn a_call_whose_redeliveries_are_used_up_waits_in_backoff_before_its_next_
     let ended = outcome_of(&status)?;
     assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
     assert_eq!(ended.attempts, 3);
-    assert_eq!((first.count(&started), second.count(&started)), (1, 1));
+    first.exactly(&started, 1).await?;
+    second.exactly(&started, 1).await?;
     assert!(
         summed(&cluster, REAPER_CLAIMS, RETRY_DUE).await? >= 1.0,
         "the third attempt was a retry that came due"

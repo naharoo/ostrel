@@ -107,7 +107,7 @@ async fn a_call_cancelled_before_any_claim_stays_cancelled_with_executed_no_when
     );
     assert_eq!(second.status, Some(status.clone()));
     assert_eq!(read, status);
-    assert_eq!(busy.responder.count("started answer:queued"), 0);
+    busy.responder.exactly("started answer:queued", 0).await?;
     Ok(())
 }
 
@@ -343,7 +343,7 @@ async fn a_cancel_written_with_the_header_before_the_call_is_accepted_cancels_it
         outcome.attempts, 1,
         "the call was dispatched, so its first attempt began, and no responder ever claimed it"
     );
-    assert_eq!(busy.responder.count("started answer:early"), 0);
+    busy.responder.exactly("started answer:early", 0).await?;
     Ok(())
 }
 
@@ -484,7 +484,9 @@ async fn a_cancel_by_key_cancels_the_callers_own_call_and_the_same_cancel_again_
         ),
         (WireCode::Cancelled, WireExecuted::No, "")
     );
-    assert_eq!(busy.responder.count(&format!("started {order}")), 0);
+    busy.responder
+        .exactly(&format!("started {order}"), 0)
+        .await?;
     Ok(())
 }
 
@@ -547,7 +549,7 @@ async fn a_cancel_by_key_cannot_name_another_scopes_call_and_that_call_runs_to_i
         ),
         (WireCode::Ok, WireExecuted::Yes, "")
     );
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     Ok(())
 }
 
@@ -618,6 +620,6 @@ async fn a_listener_that_hides_an_op_neither_cancels_its_call_by_key_nor_by_id_a
         ),
         (WireCode::Ok, WireExecuted::Yes, "")
     );
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     Ok(())
 }

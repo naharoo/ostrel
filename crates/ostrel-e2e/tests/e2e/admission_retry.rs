@@ -73,7 +73,7 @@ async fn a_call_sent_while_redis_does_not_answer_is_admitted_once_when_it_answer
         invoice_of(completion?)?,
         ostrel_e2e::warehouse::invoice_number(order)
     );
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     Ok(())
 }
 

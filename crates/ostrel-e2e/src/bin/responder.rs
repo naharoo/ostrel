@@ -2,7 +2,8 @@
 //!
 //! It serves the warehouse of the orders contract. It says what its handlers do on its standard output, one
 //! `<event> <order_id>` line each, and releases a gate when a line `release <name>` arrives on its standard
-//! input. It drains and exits when it is sent `SIGTERM`.
+//! input; it answers a line `fence <token>` with the same line on its standard output, so that a scenario knows
+//! everything the handlers said before is in the output it collects. It drains and exits when it is sent `SIGTERM`.
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -110,6 +111,8 @@ async fn releasing(gates: Gates) {
     while let Ok(Some(line)) = lines.next_line().await {
         if let Some(name) = line.strip_prefix("release ") {
             gates.release(name);
+        } else if line.starts_with("fence ") {
+            say(&line);
         }
     }
 }

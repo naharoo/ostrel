@@ -104,7 +104,7 @@ async fn a_call_survives_a_redis_that_stops_answering_for_less_than_a_lease_and_
     let completion = bounded("the result", GRACE * 3, handle.result()).await?;
 
     assert_eq!(invoice_of(completion)?, invoice_number(&order));
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     until_every_node_is(&cluster, true).await?;
     Ok(())
 }
@@ -131,7 +131,7 @@ async fn a_redis_that_stops_answering_for_longer_than_a_lease_takes_every_nodes_
 
     assert_eq!(alive_while_paused, Some(200));
     assert_eq!(invoice_of(served)?, invoice_number("after-the-outage"));
-    assert_eq!(responder.count("started after-the-outage"), 1);
+    responder.exactly("started after-the-outage", 1).await?;
     Ok(())
 }
 
@@ -177,7 +177,7 @@ async fn an_at_most_once_call_whose_responder_lives_through_an_outage_longer_tha
         triple(outcome_of(&status)?),
         (WireCode::ResponderLost, WireExecuted::Unknown, "")
     );
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     Ok(())
 }
 
@@ -196,12 +196,9 @@ async fn an_at_least_once_call_whose_responder_lives_through_an_outage_longer_th
         .await?;
 
     outage_longer_than_a_lease(&cluster).await?;
-    until(
-        "the redelivered attempt starting",
-        REAPER_CLAIM_HOLD + GRACE * 2,
-        || async { (responder.count(&started) == 2).then_some(()) },
-    )
-    .await?;
+    responder
+        .until_count(&started, 2, REAPER_CLAIM_HOLD + GRACE * 2)
+        .await?;
     responder.release("held").await?;
     let call_id = handle.call_id();
     let ended = until("the call ended", GRACE * 2, || async {

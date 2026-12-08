@@ -71,7 +71,7 @@ async fn a_well_formed_raw_call_is_served_by_a_warehouse_responder_and_ends_ok_w
         billing::Invoice::decode(done.payload.as_slice())?.number,
         ostrel_e2e::warehouse::invoice_number("raw-1")
     );
-    assert_eq!(responder.count("started raw-1"), 1);
+    responder.exactly("started raw-1", 1).await?;
     Ok(())
 }
 

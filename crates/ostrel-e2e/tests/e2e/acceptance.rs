@@ -31,7 +31,7 @@ async fn a_caller_on_one_node_reaches_a_responder_on_another_node_through_redis(
     let completion = caller.call(issue_call("o-1", CALL_TIMEOUT)?).await;
 
     assert_eq!(invoice_of(completion)?, invoice_number("o-1"));
-    assert_eq!(responder.count("started o-1"), 1);
+    responder.exactly("started o-1", 1).await?;
     Ok(())
 }
 
@@ -56,7 +56,7 @@ async fn a_call_whose_node_was_killed_still_delivers_its_result_by_attaching_thr
     let completion = bounded("the result", GRACE * 3, handle.result()).await?;
 
     assert_eq!(invoice_of(completion)?, invoice_number(&order));
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     Ok(())
 }
 
@@ -80,7 +80,7 @@ async fn a_responder_whose_node_was_killed_resumes_on_another_node_and_delivers_
     let completion = bounded("the result", GRACE * 3, handle.result()).await?;
 
     assert_eq!(invoice_of(completion)?, invoice_number(&order));
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     Ok(())
 }
 
@@ -123,7 +123,7 @@ async fn a_killed_responder_process_ends_its_call_responder_lost_within_a_lease_
     );
     let replacement = cluster.responder(2, "warehouse", 4)?;
     cluster.until_serving(&caller).await?;
-    assert_eq!(replacement.count(&format!("started {order}")), 0);
+    replacement.exactly(&format!("started {order}"), 0).await?;
     Ok(())
 }
 
@@ -158,7 +158,7 @@ async fn a_call_cancelled_before_a_responder_claims_it_ends_cancelled_with_execu
         (failure.code(), failure.executed(), failure.detail_code()),
         (OutcomeCode::Cancelled, Executed::No, "")
     );
-    assert_eq!(responder.count("started waiting"), 0);
+    responder.exactly("started waiting", 0).await?;
     Ok(())
 }
 

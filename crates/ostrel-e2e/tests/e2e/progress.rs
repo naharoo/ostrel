@@ -263,7 +263,7 @@ async fn a_silent_attempt_the_policy_retries_is_retried_after_the_backoff_and_th
     })
     .await?;
     cluster.until_credits_advertised(Orders::CREATE, 2).await?;
-    let started_while_waiting = serving.count(&started);
+    let started_while_waiting = serving.settled_count(&started).await?;
     cluster.advance_clock(FIRST_BACKOFF).await?;
     serving.event("the retry starting", &started, GRACE).await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
@@ -278,7 +278,8 @@ async fn a_silent_attempt_the_policy_retries_is_retried_after_the_backoff_and_th
     let ended = outcome_of(&status)?;
     assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
     assert_eq!(ended.attempts, 2);
-    assert_eq!((stalled.count(&started), serving.count(&started)), (1, 1));
+    stalled.exactly(&started, 1).await?;
+    serving.exactly(&started, 1).await?;
     Ok(())
 }
 
@@ -452,11 +453,7 @@ async fn a_responder_that_reports_progress_is_not_stopped_though_it_outlives_the
         (Some(50), "half way")
     );
     assert_eq!(running.state(), WireState::Running);
-    assert_eq!(
-        responder.count(&format!("cancelled {order}")),
-        0,
-        "the handler was never told to stop"
-    );
+    responder.exactly(&format!("cancelled {order}"), 0).await?;
     assert!(
         matches!(completion, Completion::Response(_)),
         "{completion:?}"

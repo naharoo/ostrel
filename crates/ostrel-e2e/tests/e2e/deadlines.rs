@@ -180,7 +180,7 @@ async fn a_party_that_attached_with_a_shorter_deadline_gets_deadline_exceeded_wh
     responder.release("held").await?;
     let completion = bounded("the result", GRACE, handle.result()).await?;
     assert_eq!(invoice_of(completion)?, invoice_number(&order));
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     Ok(())
 }
 
@@ -268,7 +268,7 @@ async fn a_call_whose_handler_holds_for_thirty_minutes_of_cluster_time_ends_ok_w
 
     assert_eq!(still_running, WireState::Running);
     assert_eq!(invoice_of(completion)?, invoice_number(&order));
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     let status = recorded(&cluster, 2, call_id).await?;
     let outcome = outcome_of(&status)?;
     assert_eq!(triple(outcome), (WireCode::Ok, WireExecuted::Yes, ""));

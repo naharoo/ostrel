@@ -49,7 +49,7 @@ async fn a_responder_that_is_told_to_stop_ends_the_attempt_it_will_not_wait_for_
             "DRAIN_TIMEOUT"
         )
     );
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     assert_eq!(exit.code(), Some(0));
     Ok(())
 }

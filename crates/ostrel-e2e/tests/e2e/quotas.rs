@@ -337,10 +337,9 @@ async fn a_policy_that_retries_throttled_waits_the_throttle_out_at_admission_and
         "the call that found the burst spent was throttled and tried once more"
     );
     for tag in ["w0", "w1"] {
-        assert_eq!(
-            responder.count(&format!("started {}", Behaviour::Answer.order_id(tag))),
-            1
-        );
+        responder
+            .exactly(&format!("started {}", Behaviour::Answer.order_id(tag)), 1)
+            .await?;
     }
     Ok(())
 }
@@ -533,7 +532,7 @@ async fn a_dedup_attach_is_not_throttled_by_concurrency_where_another_call_is() 
         matches!(second_result, Completion::Response(_)),
         "{second_result:?}"
     );
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     Ok(())
 }
 
@@ -576,7 +575,7 @@ async fn a_dedup_attach_is_not_throttled_by_a_full_local_share_where_another_cal
         matches!(second_result, Completion::Response(_)),
         "{second_result:?}"
     );
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     Ok(())
 }
 

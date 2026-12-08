@@ -46,7 +46,7 @@ async fn when_the_sdk_loses_its_connection_to_a_node_it_attaches_once_and_still_
     assert_eq!(invoice_of(completion)?, invoice_number(&order));
     assert_eq!(relay.count(Rpc::Invoke, Direction::ToNode, "Header")?, 1);
     assert_eq!(relay.count(Rpc::Attach, Direction::ToNode, "Header")?, 1);
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     Ok(())
 }
 
@@ -106,6 +106,6 @@ async fn a_call_whose_connection_broke_before_accepted_is_never_submitted_again_
     .await?;
     assert_eq!(relay.count(Rpc::Invoke, Direction::ToNode, "Header")?, 1);
     assert_eq!(relay.count(Rpc::Attach, Direction::ToNode, "Header")?, 0);
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     Ok(())
 }

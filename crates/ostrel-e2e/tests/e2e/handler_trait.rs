@@ -9,7 +9,7 @@ use ostrel_backend::types::ExpiryKind;
 use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::config_options::{ConfigOptions, RetrySpec};
 use ostrel_e2e::node_config::{Extra, Timing};
-use ostrel_e2e::wait::{GRACE, bounded, until};
+use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::{Behaviour, CARRIER, REFUSAL_MESSAGE, RETRY_MESSAGE};
 use ostrel_proto::ostrel::gateway::v1::{
     CallState as WireState, CancelRequest, Executed as WireExecuted, OutcomeCode as WireCode,
@@ -67,7 +67,7 @@ async fn a_retryable_declared_error_is_retried_and_the_call_ends_with_the_later_
     let ended = outcome_of(&status)?;
     assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
     assert_eq!(ended.attempts, 2);
-    assert_eq!(responder.count(&format!("started {order}")), 2);
+    responder.exactly(&format!("started {order}"), 2).await?;
     Ok(())
 }
 
@@ -94,7 +94,7 @@ async fn a_declared_error_that_is_not_retryable_is_final_at_once_and_its_message
     let ended = outcome_of(&status)?;
     assert_eq!(triple(ended), (WireCode::AppError, WireExecuted::Yes, ""));
     assert_eq!(ended.attempts, 1);
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     Ok(())
 }
 
@@ -167,7 +167,7 @@ async fn a_generated_client_reads_a_retryable_declared_error_that_became_final_a
     let ostrel_testkit::shipping_contract::ShipmentsDispatchError::CarrierUnavailable(carrier) =
         declared.error();
     assert_eq!(carrier.carrier, CARRIER);
-    assert_eq!(responder.count(&format!("started {parcel}")), 1);
+    responder.exactly(&format!("started {parcel}"), 1).await?;
     Ok(())
 }
 
@@ -206,7 +206,9 @@ async fn a_handler_that_returns_its_cancellation_after_a_cancel_ends_the_call_ca
             GRACE,
         )
         .await?;
-    assert_eq!(responder.count(&format!("returned cancelled {order}")), 1);
+    responder
+        .exactly(&format!("returned cancelled {order}"), 1)
+        .await?;
     let status = recorded(&cluster, 2, call_id).await?;
     let ended = outcome_of(&status)?;
     assert_eq!(
@@ -233,7 +235,7 @@ async fn a_cancellation_a_handler_returns_though_nothing_cancelled_the_call_is_a
         return Err(format!("the call ended {completion:?}").into());
     };
     assert_eq!(failure.code(), OutcomeCode::ResponderFailed);
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     let status = recorded(&cluster, 2, call_id).await?;
     let ended = outcome_of(&status)?;
     assert_eq!(
@@ -339,7 +341,7 @@ async fn a_cancellation_returned_after_the_sdks_own_deadline_stop_ends_the_call_
         )
     );
     assert_eq!(ended.attempts, 1);
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     Ok(())
 }
 
@@ -374,7 +376,7 @@ async fn a_retryable_declared_error_of_an_op_that_retries_on_nothing_else_is_ret
     let ended = outcome_of(&status)?;
     assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
     assert_eq!(ended.attempts, 2);
-    assert_eq!(responder.count(&format!("started {order}")), 2);
+    responder.exactly(&format!("started {order}"), 2).await?;
     Ok(())
 }
 
@@ -405,7 +407,7 @@ async fn a_retryable_declared_error_of_an_op_that_does_not_retry_on_it_is_final_
     let second_completion = bounded("the second call ending", GRACE, second.result()).await?;
     assert_ne!(second_id, first_id);
     assert_eq!(second_completion, completion);
-    assert_eq!(responder.count(&format!("started {order}")), 2);
+    responder.exactly(&format!("started {order}"), 2).await?;
     Ok(())
 }
 
@@ -426,10 +428,7 @@ async fn a_cancellation_nobody_asked_for_is_a_failed_attempt_that_a_policy_retry
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
-    until("the second attempt", GRACE, || async {
-        (responder.count(&started) == 2).then_some(())
-    })
-    .await?;
+    responder.until_count(&started, 2, GRACE).await?;
 
     drop(handle);
     Ok(())
@@ -456,12 +455,9 @@ async fn a_handler_reads_its_attempt_deadline_and_the_errors_its_op_declares() -
 
     bounded("the call ending", GRACE, handle.result()).await?;
 
-    assert_eq!(
-        responder.count(&format!(
+    responder.exactly(&format!(
             "context {order}: errors={DECLARED_BY_CREATE} attempt_deadline=set is_the_deadline=true"
-        )),
-        1
-    );
+        ), 1).await?;
     Ok(())
 }
 
@@ -476,12 +472,9 @@ async fn a_handler_of_an_op_with_no_attempt_timeout_reads_no_attempt_deadline() 
 
     bounded("the call ending", GRACE, handle.result()).await?;
 
-    assert_eq!(
-        responder.count(&format!(
+    responder.exactly(&format!(
             "context {order}: errors={DECLARED_BY_CREATE} attempt_deadline=none is_the_deadline=false"
-        )),
-        1
-    );
+        ), 1).await?;
     Ok(())
 }
 
@@ -502,7 +495,7 @@ async fn an_op_keyed_by_an_integer_field_accepts_key_zero_and_deduplicates_two_c
     responder
         .event("the one execution", "started sequence:0", GRACE)
         .await?;
-    assert_eq!(responder.count("started sequence:0"), 1);
+    responder.exactly("started sequence:0", 1).await?;
     Ok(())
 }
 

@@ -92,7 +92,7 @@ async fn a_call_whose_deadline_passes_while_it_is_queued_ends_deadline_exceeded_
         (failure.code(), failure.executed(), failure.detail_code()),
         (OutcomeCode::DeadlineExceeded, Executed::No, "")
     );
-    assert_eq!(responder.count("started queued"), 0);
+    responder.exactly("started queued", 0).await?;
     Ok(())
 }
 
@@ -127,7 +127,7 @@ async fn a_call_whose_handler_outlives_the_deadline_ends_deadline_exceeded_with_
         "{:?}",
         accepted_at.elapsed()
     );
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     Ok(())
 }
 
@@ -227,7 +227,7 @@ async fn a_caller_that_detached_finds_the_result_by_attaching_through_another_no
     let completion = bounded("the result", GRACE, joined.result()).await?;
 
     assert_eq!(invoice_of(completion)?, invoice_number(&order));
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     Ok(())
 }
 
@@ -256,13 +256,14 @@ async fn one_responder_session_serves_two_contracts_and_each_call_reaches_the_ha
         invoice_of(billing)?,
         invoice_number(&Behaviour::Sleep(Duration::from_millis(500)).order_id("both"))
     );
-    assert_eq!(
-        responder.count(&format!(
-            "started {}",
-            Behaviour::Sleep(Duration::from_millis(500)).order_id("both")
-        )),
-        2,
-        "one start for the op of each contract"
-    );
+    responder
+        .exactly(
+            &format!(
+                "started {}",
+                Behaviour::Sleep(Duration::from_millis(500)).order_id("both")
+            ),
+            2,
+        )
+        .await?;
     Ok(())
 }

@@ -43,7 +43,7 @@ async fn a_responder_whose_token_endpoint_is_cut_loses_its_session_at_the_expiry
     responder
         .event("the first probe served", "finished probe", GRACE)
         .await?;
-    let probes_before_the_cut = responder.count("finished probe");
+    let probes_before_the_cut = responder.settled_count("finished probe").await?;
 
     tokens.point_at(Vec::new());
     tokens.cut_connections();
@@ -61,15 +61,14 @@ async fn a_responder_whose_token_endpoint_is_cut_loses_its_session_at_the_expiry
         )
         .await?;
     cluster.until_serving(&caller).await?;
-    until("a probe served by the new Session", GRACE, || async {
-        (responder.count("finished probe") > probes_before_the_cut).then_some(())
-    })
-    .await?;
+    responder
+        .until_count("finished probe", probes_before_the_cut + 1, GRACE)
+        .await?;
     let served = caller.call(issue_call("after-the-cut", LONG_CALL)?).await;
 
     assert_eq!(hellos_while_cut, 1, "no Session opens without a token");
     assert_eq!(invoice_of(served)?, invoice_number("after-the-cut"));
-    assert_eq!(responder.count("started after-the-cut"), 1);
+    responder.exactly("started after-the-cut", 1).await?;
     Ok(())
 }
 

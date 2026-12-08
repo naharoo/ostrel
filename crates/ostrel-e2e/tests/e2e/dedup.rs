@@ -138,7 +138,7 @@ async fn two_identical_calls_from_two_nodes_run_once_and_both_get_the_result() -
     assert_eq!(second_id, first_id);
     assert_eq!(order_of(first_result)?, order);
     assert_eq!(order_of(second_result)?, order);
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     let ended = ended_with(&cluster, first_id).await?;
     assert_eq!(triple(&ended), (WireCode::Ok, WireExecuted::Yes, ""));
     assert_eq!(ended.attempts, 1);
@@ -207,7 +207,7 @@ async fn a_duplicate_is_accepted_as_an_attachment_to_the_first_call_and_a_fresh_
             order
         );
     }
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     Ok(())
 }
 
@@ -252,7 +252,7 @@ async fn another_request_under_the_same_key_ends_idempotency_conflict_naming_the
     );
     assert_eq!(after, before, "no call was written for the refused request");
     assert_eq!(order_of(result)?, order);
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     Ok(())
 }
 
@@ -274,7 +274,7 @@ async fn a_duplicate_after_completion_gets_the_cached_result_and_runs_nothing() 
     assert_eq!(duplicate_id, first_id);
     assert_eq!(order_of(first_result)?, order);
     assert_eq!(order_of(second_result)?, order);
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     let ended = ended_with(&cluster, first_id).await?;
     assert_eq!(triple(&ended), (WireCode::Ok, WireExecuted::Yes, ""));
     assert_eq!(ended.attempts, 1, "the duplicate added no attempt");
@@ -318,7 +318,7 @@ async fn a_duplicate_of_a_result_over_the_cache_limit_ends_result_expired_with_t
         ),
         (OutcomeCode::ResultExpired, Executed::Yes, "OK", 1)
     );
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     Ok(())
 }
 
@@ -348,7 +348,7 @@ async fn a_duplicate_a_minute_before_the_end_of_the_dedup_window_still_gets_the_
     assert_eq!(duplicate_id, first_id);
     assert_eq!(order_of(first_result)?, order);
     assert_eq!(order_of(second_result)?, order);
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     let ended = ended_with(&cluster, first_id).await?;
     assert_eq!(triple(&ended), (WireCode::Ok, WireExecuted::Yes, ""));
     assert_eq!(ended.attempts, 1);
@@ -375,7 +375,7 @@ async fn a_duplicate_after_the_dedup_window_runs_anew() -> Test {
     assert_ne!(again_id, first_id);
     assert_eq!(order_of(first_result)?, order);
     assert_eq!(order_of(second_result)?, order);
-    assert_eq!(responder.count(&format!("started {order}")), 2);
+    responder.exactly(&format!("started {order}"), 2).await?;
     let again_ended = ended_with(&cluster, again_id).await?;
     for ended in [first_ended, again_ended] {
         assert_eq!(triple(&ended), (WireCode::Ok, WireExecuted::Yes, ""));
@@ -411,11 +411,7 @@ async fn a_call_that_failed_releases_its_key_so_the_same_key_runs_again() -> Tes
         );
     }
     assert_ne!(second_id, first_id);
-    assert_eq!(
-        responder.count(&format!("started {order}")),
-        2,
-        "the second call was a new call, which an OK would have kept the first from allowing"
-    );
+    responder.exactly(&format!("started {order}"), 2).await?;
     Ok(())
 }
 
@@ -446,7 +442,7 @@ async fn a_call_nothing_executed_releases_its_key_so_the_same_key_runs_once_a_re
     );
     assert_ne!(second_id, first_id);
     assert_eq!(order_of(second_result)?, order);
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     let ended = ended_with(&cluster, second_id).await?;
     assert_eq!(triple(&ended), (WireCode::Ok, WireExecuted::Yes, ""));
     assert_eq!(ended.attempts, 1);
@@ -477,7 +473,7 @@ async fn a_duplicate_of_a_call_that_is_stopping_attaches_and_starts_no_second_ex
     let duplicate = accepted_frame(&mut second).await?;
     let second_final = final_of(&mut second).await?;
     let first_final = final_of(&mut first).await?;
-    let started_while_stopping = responder.count(&format!("started {order}"));
+    let started_while_stopping = responder.settled_count(&format!("started {order}")).await?;
     responder.release("stopped").await?;
     let ended = until("the call ending", GRACE, || async {
         let status = recorded(&cluster, 0, first_id).await.ok()?;
@@ -503,7 +499,7 @@ async fn a_duplicate_of_a_call_that_is_stopping_attaches_and_starts_no_second_ex
         );
     }
     assert_eq!(started_while_stopping, 1);
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     let kept = outcome_of(&ended)?;
     assert_eq!(
         triple(kept),
@@ -569,7 +565,7 @@ async fn a_handler_that_ignores_a_cancel_and_answers_ok_is_what_every_later_read
     assert_eq!(order_of(attached_result)?, order);
     assert_eq!(duplicate_id, call_id);
     assert_eq!(order_of(duplicate_result)?, order);
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     Ok(())
 }
 
@@ -608,7 +604,7 @@ async fn two_clients_that_send_the_same_key_hold_it_apart_and_both_run() -> Test
     assert_ne!(second_id, first_id);
     assert_eq!(order_of(first_result)?, order);
     assert_eq!(order_of(second_result)?, order);
-    assert_eq!(responder.count(&format!("started {order}")), 2);
+    responder.exactly(&format!("started {order}"), 2).await?;
     for (client, call_id) in [(CLIENT_ID, first_id), (OTHER_CLIENT, second_id)] {
         let status = recorded_as(&cluster, client, call_id).await?;
         let ended = outcome_of(&status)?;
@@ -687,7 +683,7 @@ async fn two_clients_that_share_a_dedup_scope_attach_to_one_call_conflict_on_it_
     for result in [first_result, attached_result, later_result] {
         assert_eq!(order_of(result)?, order);
     }
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     let ended = ended_with(&cluster, first_id).await?;
     assert_eq!(triple(&ended), (WireCode::Ok, WireExecuted::Yes, ""));
     assert_eq!(ended.attempts, 1);
@@ -739,7 +735,7 @@ async fn an_attached_duplicate_whose_own_deadline_passes_ends_deadline_exceeded_
     assert_eq!(still_running.state(), WireState::Running);
     assert_eq!(still_running.outcome, None);
     assert_eq!(order_of(first_result)?, order);
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     let kept = ended_with(&cluster, first_id).await?;
     assert_eq!(triple(&kept), (WireCode::Ok, WireExecuted::Yes, ""));
     assert_eq!(kept.attempts, 1);
@@ -773,7 +769,7 @@ async fn a_duplicate_of_a_call_waiting_in_backoff_attaches_and_the_call_is_retri
     assert_eq!(calls_after, calls_before, "the duplicate wrote no call");
     assert_eq!(order_of(first_result)?, order);
     assert_eq!(order_of(duplicate_result)?, order);
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     let ended = ended_with(&cluster, first_id).await?;
     assert_eq!(triple(&ended), (WireCode::Ok, WireExecuted::Yes, ""));
     assert_eq!(ended.attempts, 2);
@@ -825,7 +821,7 @@ async fn duplicates_sent_at_the_same_moment_from_two_nodes_run_once_and_share_on
         assert_eq!(second_id, first_id, "{order}");
         assert_eq!(order_of(first)?, *order);
         assert_eq!(order_of(second)?, *order);
-        assert_eq!(responder.count(&format!("started {order}")), 1, "{order}");
+        responder.exactly(&format!("started {order}"), 1).await?;
         let ended = ended_with(&cluster, *first_id).await?;
         assert_eq!(
             triple(&ended),

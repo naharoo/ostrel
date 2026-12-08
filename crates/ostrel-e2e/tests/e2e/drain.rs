@@ -64,7 +64,7 @@ async fn a_responder_follows_the_go_away_of_a_draining_node_and_its_attempt_ends
     let completion = bounded("the result", GRACE * 3, handle.result()).await?;
 
     assert_eq!(invoice_of(completion)?, invoice_number(&order));
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     let drain_timeout = cluster.timing().drain_timeout;
     let exit = cluster.nodes[1]
         .exited_within(drain_timeout + GRACE)
