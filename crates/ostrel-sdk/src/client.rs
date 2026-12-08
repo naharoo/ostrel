@@ -463,11 +463,14 @@ fn never_written(failure: &Failure) -> bool {
 }
 
 /// Whether a failure says the node may have admitted the call without telling the caller, in a way another
-/// submission may not meet again: a stream that closed, went silent or moved, or an rpc a later try may pass.
+/// submission may not meet again: a stream that closed or moved, or an rpc a later try may pass.
 fn broke_before_acceptance(failure: &Failure) -> bool {
     match failure.interruption() {
         Some(Interruption::BeforeAccepted { cause }) => match cause {
-            StreamBroken::Closed | StreamBroken::Silent { .. } | StreamBroken::Moved { .. } => true,
+            StreamBroken::Closed | StreamBroken::Moved { .. } => true,
+            // The silence that ends a stream outlasts the window of resubmission, so a resubmission would
+            // always be written past it.
+            StreamBroken::Silent { .. } => false,
             StreamBroken::Rpc { code, .. } => resubmits_after(*code),
         },
         _other => false,
