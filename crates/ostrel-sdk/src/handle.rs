@@ -405,6 +405,12 @@ impl BroadcastHandle {
 
 /// The call decided as `outcome` with the branches `listed`, if they are those its stream carried.
 fn decided(received: &[WireBranch], outcome: Completion, listed: &[WireBranch]) -> Collected {
+    if listed.is_empty() {
+        return match received.iter().map(BranchResult::of).collect() {
+            Ok(branches) => Collected { outcome, branches },
+            Err(violation) => Collected::violated(violation),
+        };
+    }
     for frame in received {
         match listed.iter().find(|entry| entry.group == frame.group) {
             None => {
