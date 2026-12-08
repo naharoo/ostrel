@@ -51,7 +51,17 @@ pub fn cancel_status(
 ) -> Result<CallStatus, Status> {
     match answer {
         Ok(CancelAnswer::Status(lookup)) => call_status(call_id, Ok(lookup), true),
-        Ok(CancelAnswer::Standing(_)) => Err(Status::internal(INTERNAL_DETAIL)),
+        Ok(CancelAnswer::Standing(standing)) => Ok(CallStatus {
+            call_id: call_id.to_string(),
+            state: wire_state(standing.state).into(),
+            cancel_requested: standing.cancel_requested,
+            outcome: standing.ended.map(|code| Outcome {
+                code: code.into(),
+                call_id: call_id.to_string(),
+                ..Outcome::default()
+            }),
+            ..CallStatus::default()
+        }),
         Err(refused) => call_status(call_id, Err(refused), true),
     }
 }

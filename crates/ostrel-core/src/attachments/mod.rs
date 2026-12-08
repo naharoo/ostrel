@@ -138,20 +138,28 @@ impl<'a> Attachments<'a> {
         Ok(self.look_up_of_kind(party, call_id, listener).await?.0)
     }
 
-    /// The call as the answer to a cancel finds it: for a party whom the op's `authz.cancel` allowed to cancel
-    /// it, which the attach rule does not decide, so a role the cancel rule names and the attach rule does not
-    /// is answered with the status of the call it changed. The listener still decides first which calls it
-    /// shows: one it hides, and an unknown call, are not found.
+    /// The answer to a cancel the op's `authz.cancel` allowed the party to make. The attach rule is the only
+    /// one that lets a party read a call, so a party it admits is answered with the call's status, and one it
+    /// refuses with the call's state alone: nothing its own cancel could not tell it, and no read of the
+    /// result. The listener still decides first which calls it shows: one it hides, and an unknown call, are
+    /// not found.
     pub async fn look_up_after_cancel(
         &self,
-        _party: &Caller,
+        party: &Caller,
         call_id: CallId,
         listener: &ListenerConfig,
     ) -> Result<CancelAnswer, CallRefused> {
         let record = self.record_seen_on(call_id, listener).await?;
-        Ok(CancelAnswer::Status(
-            self.described(call_id, &record).await?.0,
-        ))
+        match self.authz.authorize_attach(party, call_id, &record) {
+            Ok(()) => Ok(CancelAnswer::Status(
+                self.described(call_id, &record).await?.0,
+            )),
+            Err(not_authorized) => {
+                log_refusal(&not_authorized);
+                let found = Found::of_record(call_id, Some(&record))?;
+                Ok(CancelAnswer::Standing(Standing::of(&found)))
+            }
+        }
     }
 
     /// [`Self::look_up`], with whether the call is a Broadcast, which the record it read already says.

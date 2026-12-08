@@ -54,6 +54,27 @@ pub struct Standing {
     pub ended: Option<OutcomeCode>,
 }
 
+impl Standing {
+    pub(crate) fn of(found: &Found) -> Self {
+        match found {
+            Found::Completed {
+                outcome,
+                cancel_requested,
+                ..
+            } => Self {
+                state: CallState::Completed,
+                cancel_requested: *cancel_requested,
+                ended: Some(outcome.code()),
+            },
+            Found::InProgress { progress, .. } => Self {
+                state: progress.state,
+                cancel_requested: progress.cancel_requested,
+                ended: None,
+            },
+        }
+    }
+}
+
 /// A call as its record alone describes it, before the result of a terminal one is read.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Found {
