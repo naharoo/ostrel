@@ -422,12 +422,12 @@ fn only_a_move_a_transition_made_is_read_and_each_answer_that_made_none_has_none
         call_id,
         moved: moved.clone(),
     };
-    assert_eq!(moved_by_cancel(&stopping), Some(&moved));
+    assert_eq!(moved_by_cancel(&stopping), Some((&call_id, &moved)));
     let finished = CancelResult::Finished {
         call_id,
         outcome: outcome(OutcomeCode::Cancelled),
         moved: moved.clone(),
     };
-    assert_eq!(moved_by_cancel(&finished), Some(&moved));
+    assert_eq!(moved_by_cancel(&finished), Some((&call_id, &moved)));
     assert_eq!(moved_by_cancel(&CancelResult::NotFound), None);
 }
