@@ -157,12 +157,34 @@ impl Client {
     }
 
     async fn submit(&self, call: Call, following: Following) -> Result<Attachment, Failure> {
-        let stream = self
-            .gateway
+        let stream = self.open(call, following).await?;
+        self.joined(stream, None).await
+    }
+
+    async fn open(&self, call: Call, following: Following) -> Result<Conversation, Failure> {
+        self.gateway
             .invoke(call.header(), following)
             .await
-            .map_err(|failed| Failure::interrupted(failed.before_accepted()))?;
-        self.joined(stream, None).await
+            .map_err(|failed| Failure::interrupted(failed.before_accepted()))
+    }
+
+    /// [`Client::submit`], giving up on opening the stream when `window` is over, which is before the call's
+    /// header is written when the token or the connection is what is slow: nothing answers then. After the
+    /// stream is open it is followed as any other.
+    async fn submit_within(
+        &self,
+        call: Call,
+        following: Following,
+        window: Option<Duration>,
+    ) -> Option<Result<Attachment, Failure>> {
+        let opened = match window {
+            None => self.open(call, following).await,
+            Some(window) => timeout(window, self.open(call, following)).await.ok()?,
+        };
+        Some(match opened {
+            Ok(stream) => self.joined(stream, None).await,
+            Err(failure) => Err(failure),
+        })
     }
 
     /// Submits a call the node can recognise, again while it broke before acceptance and the window of
@@ -189,11 +211,20 @@ impl Client {
                     (tightened, Some(left))
                 }
             };
-            let answered = match left {
-                None => self.submit(next, following).await,
-                Some(left) => timeout(left, self.submit(next, following))
+            let window = (failures > 0)
+                .then(|| window_closes)
+                .flatten()
+                .map(|closes| closes.saturating_duration_since(Instant::now()));
+            let submitted = match left {
+                None => self.submit_within(next, following, window).await,
+                Some(left) => timeout(left, self.submit_within(next, following, window))
                     .await
                     .map_err(|_elapsed| Failure::interrupted(Interruption::DeadlinePassed))?,
+            };
+            let Some(answered) = submitted else {
+                return Err(last_break
+                    .take()
+                    .unwrap_or_else(|| Failure::interrupted(Interruption::DeadlinePassed)));
             };
             failures = failures.saturating_add(1);
             match answered {
