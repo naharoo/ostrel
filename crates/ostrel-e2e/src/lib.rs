@@ -4,6 +4,7 @@
 //! `ostrel-sdk` clients, and serves its ops from a responder that runs as a process of its own when the
 //! scenario kills it.
 
+pub mod chaos;
 pub mod cluster;
 pub mod config_options;
 pub mod container_name;
