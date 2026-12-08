@@ -522,16 +522,21 @@ impl Warehouse {
     /// by hand, not through the generated trait, because a responder of the trait can answer only what the
     /// op declares.
     pub fn shipping_handlers(&self) -> Result<Handlers, HandlersError> {
-        let handlers = [Shipments::DISPATCH, Shipments::ROUTE]
-            .into_iter()
-            .map(|op| {
-                let warehouse = self.clone();
-                Handler::of(op, move |ctx, payload| {
-                    let warehouse = warehouse.clone();
-                    Box::pin(async move { warehouse.ship(ctx, payload).await })
-                })
+        let handlers = [
+            Shipments::DISPATCH,
+            Shipments::ROUTE,
+            Shipments::WEIGH,
+            Shipments::SORT,
+        ]
+        .into_iter()
+        .map(|op| {
+            let warehouse = self.clone();
+            Handler::of(op, move |ctx, payload| {
+                let warehouse = warehouse.clone();
+                Box::pin(async move { warehouse.ship(ctx, payload).await })
             })
-            .collect::<Result<Vec<_>, _>>()?;
+        })
+        .collect::<Result<Vec<_>, _>>()?;
         Handlers::new(
             shipping_contract::DESCRIPTOR_SET,
             shipping_contract::CONTENT_HASH,

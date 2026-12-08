@@ -75,10 +75,16 @@ async fn an_ops_own_rate_quota_admits_its_burst_throttles_the_next_call_and_admi
         5.0,
         "every call asked the Backend once, and three of them were throttled"
     );
+    let written_since: Vec<_> = end
+        .call_keys
+        .iter()
+        .filter(|key| !baseline.call_keys.contains(key))
+        .collect();
     assert_eq!(
-        end.call_keys.len() - baseline.call_keys.len(),
+        written_since.len(),
         2,
-        "a throttled call writes no call"
+        "a throttled call writes no call: {written_since:?} of {:?}",
+        end.call_keys
     );
     Ok(())
 }
