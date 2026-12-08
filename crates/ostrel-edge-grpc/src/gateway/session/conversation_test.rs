@@ -1347,6 +1347,18 @@ async fn a_claim_that_failed_before_a_drain_leaves_drained_as_the_only_frame() {
     assert_eq!(session.next_frame().await, drained());
 }
 
+/// That the Session asked for the same claim, with the same id and the same `max`, twice: the Backend replays a
+/// claim it has already answered instead of claiming more.
+fn assert_the_repeat_is_the_same_claim(node: &FakeNode) {
+    let claims = node.asked().claims.clone();
+    assert_eq!(claims.len(), 2, "{claims:?}");
+    assert!(
+        claims[0].1.is_some(),
+        "the first claim took credits: {claims:?}"
+    );
+    assert_eq!(claims[0], claims[1]);
+}
+
 fn answer_lost() -> RegistrationError {
     RegistrationError::Backend(BackendError::Ambiguous {
         source: "the connection dropped after the claim was sent".into(),
@@ -1369,6 +1381,7 @@ async fn a_claim_whose_answer_was_lost_is_repeated_after_a_drain_and_its_invocat
     assert_eq!(invocation.r#ref, Some(wire_attempt(&attempt)));
     assert_eq!(session.next_frame().await, drained());
     assert_eq!(node.asked().claimed, vec![reg_id(), reg_id()]);
+    assert_the_repeat_is_the_same_claim(&node);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1388,6 +1401,7 @@ async fn a_claim_whose_answer_was_lost_and_is_repeated_empty_after_a_drain_leave
         vec![reg_id(), reg_id()],
         "Drained waited for the repeated claim"
     );
+    assert_the_repeat_is_the_same_claim(&node);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1413,6 +1427,12 @@ async fn a_claim_whose_answer_stays_lost_is_repeated_once_a_tick_and_drained_is_
         vec![reg_id(), reg_id(), reg_id()],
         "the claim and one repeat for each of the two ticks"
     );
+    let claims = node.asked().claims.clone();
+    assert_eq!(claims.len(), 3);
+    assert!(
+        claims.windows(2).all(|pair| pair[0] == pair[1]),
+        "every repeat is the claim as it was made: {claims:?}"
+    );
 }
 
 /// Lets the Session read what the responder sent and start the claim it is held in.
@@ -1437,7 +1457,6 @@ async fn a_claim_held_open_when_the_drain_arrives_sends_its_invocations_before_d
     until_claim_is_asked(&node, 1).await;
 
     session.send(drain()).await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
     claims.open_one();
 
     let invocation = invocation_of(session.next_frame().await);
@@ -1879,5 +1898,90 @@ async fn the_invocations_of_two_contracts_each_carry_the_types_of_their_own_op()
             "acme.billing.v1.IssueRequest".to_owned(),
             "acme.billing.v1.Invoice".to_owned()
         )
+    );
+}
+
+fn internal_failure() -> RegistrationError {
+    RegistrationError::Backend(BackendError::Internal {
+        source: "the script failed after it wrote".into(),
+    })
+}
+
+fn deregister_frame() -> wire::SessionClientFrame {
+    session_frame(Client::Deregister(Deregister {
+        reg_id: reg_id().to_string(),
+    }))
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_deregister_after_a_claim_whose_answer_was_lost_does_not_forget_the_claim_before_drained()
+{
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_claim(Err(answer_lost()))
+        .will_claim(Ok(vec![claimed(attempt.clone())]));
+    let mut session = acknowledged_session(&node).await;
+    session.send(grant(1)).await;
+
+    session.send(deregister_frame()).await;
+    session.send(drain()).await;
+
+    let invocation = invocation_of(session.next_frame().await);
+    assert_eq!(invocation.r#ref, Some(wire_attempt(&attempt)));
+    assert_eq!(session.next_frame().await, drained());
+    assert_the_repeat_is_the_same_claim(&node);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_claim_whose_answer_was_lost_for_a_registration_since_given_up_is_repeated_without_a_drain()
+ {
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_claim(Err(answer_lost()))
+        .will_claim(Ok(vec![claimed(attempt.clone())]));
+    let mut session = acknowledged_session(&node).await;
+    session.send(grant(1)).await;
+
+    session.send(deregister_frame()).await;
+
+    let invocation = invocation_of(session.next_frame().await);
+    assert_eq!(invocation.r#ref, Some(wire_attempt(&attempt)));
+    assert_the_repeat_is_the_same_claim(&node);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_claim_that_failed_internally_is_repeated_as_a_lost_answer_is_and_its_invocation_sent_before_drained()
+ {
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_claim(Err(internal_failure()))
+        .will_claim(Ok(vec![claimed(attempt.clone())]));
+    let mut session = acknowledged_session(&node).await;
+
+    session.send(grant(1)).await;
+    session.send(drain()).await;
+
+    let invocation = invocation_of(session.next_frame().await);
+    assert_eq!(invocation.r#ref, Some(wire_attempt(&attempt)));
+    assert_eq!(session.next_frame().await, drained());
+    assert_the_repeat_is_the_same_claim(&node);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_repeat_after_an_internal_failure_that_the_backend_answers_empty_settles_it_and_drained_follows()
+ {
+    let node = FakeNode::new();
+    node.will_claim(Err(internal_failure()))
+        .will_claim(Ok(Vec::new()));
+    let mut session = acknowledged_session(&node).await;
+
+    session.send(grant(1)).await;
+    session.send(drain()).await;
+
+    assert_eq!(session.next_frame().await, drained());
+    assert_eq!(
+        node.asked().claimed,
+        vec![reg_id(), reg_id()],
+        "one repeat, which settled the claim: the drain does not loop"
     );
 }

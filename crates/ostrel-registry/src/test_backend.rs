@@ -28,6 +28,7 @@ use ostrel_proto::identifiers::{
     AttemptRef, CallId, ContractPackage, DekId, GroupName, NodeId, OpId, RegId, Ts,
 };
 use ostrel_proto::ostrel::gateway::v1::BranchResult;
+use tokio::sync::Semaphore;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 const CAPABILITIES: Capabilities = Capabilities {
@@ -66,6 +67,9 @@ struct FakeState {
     contracts_calls: u32,
     revision_reads: u32,
     failing_revision_reads: u32,
+    /// What a read of a revision waits for before it answers, which a test holds closed to deliver another
+    /// event between the read and its answer.
+    revision_gate: Option<Arc<Semaphore>>,
 }
 
 impl FakeBackend {
@@ -164,6 +168,14 @@ impl FakeBackend {
     /// How many times a revision was read.
     pub(crate) fn revision_reads(&self) -> u32 {
         self.state.lock().unwrap().revision_reads
+    }
+
+    /// Makes every read of a revision answer only once the returned gate gets a permit, with what the Backend
+    /// held when the read began.
+    pub(crate) fn hold_revision_reads(&self) -> Arc<Semaphore> {
+        let gate = Arc::new(Semaphore::new(0));
+        self.state.lock().unwrap().revision_gate = Some(Arc::clone(&gate));
+        gate
     }
 
     /// The next `count` reads of a revision fail as a Backend outage would.
@@ -397,20 +409,27 @@ impl Backend for FakeBackend {
         package: &ContractPackage,
         rev: RevisionNumber,
     ) -> Result<Option<Revision>> {
-        let mut state = self.state.lock().unwrap();
-        state.revision_reads += 1;
-        if state.failing_revision_reads > 0 {
-            state.failing_revision_reads -= 1;
-            return Err(BackendError::NotExecuted {
-                source: "the fake Backend is unavailable".into(),
+        let (read, gate) = {
+            let mut state = self.state.lock().unwrap();
+            state.revision_reads += 1;
+            if state.failing_revision_reads > 0 {
+                state.failing_revision_reads -= 1;
+                return Err(BackendError::NotExecuted {
+                    source: "the fake Backend is unavailable".into(),
+                });
+            }
+            let read = state.revisions.get(package).and_then(|revisions| {
+                revisions
+                    .iter()
+                    .find(|revision| revision.meta.revision == rev)
+                    .cloned()
             });
+            (read, state.revision_gate.clone())
+        };
+        if let Some(gate) = gate {
+            gate.acquire().await.expect("the gate stays open").forget();
         }
-        Ok(state.revisions.get(package).and_then(|revisions| {
-            revisions
-                .iter()
-                .find(|revision| revision.meta.revision == rev)
-                .cloned()
-        }))
+        Ok(read)
     }
 
     async fn revisions(&self, package: &ContractPackage) -> Result<Vec<RevisionMeta>> {

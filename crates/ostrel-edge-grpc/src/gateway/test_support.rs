@@ -26,9 +26,9 @@ use ostrel_core::cancellation::{
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_core::responders::{
     AttemptHeartbeat, AttemptState, BackendError, Capacity, InstanceLabelsError, Invocation,
-    InvocationTypes, LeaseState, RegisterError, Registered, RegistrationError, RegistrationRequest,
-    ReportedResult, ResponderInstance, ResultRefused, ResumeRequest, Resumed, RevisionNumber,
-    SessionId, SessionTerms, SessionToken, Unauthenticated,
+    InvocationTypes, LeaseState, PendingClaim, RegisterError, Registered, RegistrationError,
+    RegistrationRequest, ReportedResult, ResponderInstance, ResultRefused, ResumeRequest, Resumed,
+    RevisionNumber, SessionId, SessionTerms, SessionToken, Unauthenticated,
 };
 use ostrel_core::sdk_support::{SdkSupport, SupportWindow};
 use ostrel_core::stop_notices::StopNotices;
@@ -463,6 +463,9 @@ pub(crate) struct Asked {
     pub(crate) advertised: Vec<Vec<(RegId, u32)>>,
     pub(crate) rebound: Vec<Vec<AttemptHeartbeat>>,
     pub(crate) claimed: Vec<RegId>,
+    /// The claim each of those was, as the Session's registrations numbered it: none while the registration had
+    /// no credit and no unanswered claim to make.
+    pub(crate) claims: Vec<(RegId, Option<PendingClaim>)>,
     /// The op and revision of each invocation the node was asked the types of, in order.
     pub(crate) typed: Vec<(OpId, RevisionNumber)>,
     pub(crate) completed: Vec<(AttemptRef, ReportedResult)>,
@@ -923,7 +926,13 @@ impl FakeNode {
         Arc::new(move |session, reg_id| {
             let node = node.clone();
             Box::pin(async move {
+                let claim = session
+                    .registrations
+                    .pending_claim(&session.instance.session_id, &reg_id)
+                    .ok()
+                    .flatten();
                 node.asked().claimed.push(reg_id);
+                node.asked().claims.push((reg_id, claim));
                 let gate = node.programmed().claim_gate.clone();
                 if let Some(gate) = gate {
                     gate.acquire().await.expect("the gate stays open").forget();

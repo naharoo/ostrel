@@ -714,3 +714,95 @@ async fn a_call_on_a_contract_the_node_does_not_know_gets_nothing() {
         None
     );
 }
+
+/// Lets the read the test started begin, which a held Backend read does before it answers.
+async fn until_a_revision_read_began(backend: &FakeBackend, reads: u32) {
+    for _ in 0..10_000 {
+        if backend.revision_reads() >= reads {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("the node never read the revision {reads} times");
+}
+
+#[tokio::test]
+async fn a_revision_read_while_its_contract_is_deleted_is_not_remembered_when_the_read_answers() {
+    let backend = FakeBackend::new();
+    backend.store(revision_write(&package(), &orders_set(V1)));
+    backend.store(revision_write(&package(), &orders_set(V1_ADDITIVE)));
+    let revisions = LatestRevisions::new(rules());
+    revisions.sync(&backend).await.unwrap();
+    let gate = backend.hold_revision_reads();
+
+    let contract = package();
+
+    let (served, ()) = tokio::join!(
+        revisions.admitted_revision(&backend, &contract, revision(1)),
+        async {
+            until_a_revision_read_began(&backend, 1).await;
+            backend.delete(&contract);
+            revisions.sync(&backend).await.unwrap();
+            gate.add_permits(1);
+        }
+    );
+
+    assert_eq!(
+        served.unwrap().map(|revision| revision.meta().revision),
+        Some(revision(1)),
+        "the call that read it is served what it read"
+    );
+    assert_eq!(
+        revisions.older_revision_count(),
+        0,
+        "the delete forgot the contract's revisions and the late answer did not bring one back"
+    );
+}
+
+#[tokio::test]
+async fn a_revision_read_while_a_backend_behind_the_seen_sequence_replaces_everything_is_not_remembered()
+ {
+    let first = FakeBackend::new();
+    first.store(revision_write(&package(), &orders_set(V1)));
+    first.store(revision_write(&package(), &orders_set(V1_ADDITIVE)));
+    let revisions = LatestRevisions::new(rules());
+    revisions.sync(&first).await.unwrap();
+    let failed_over = FakeBackend::new();
+    failed_over.store(revision_write(&package(), &orders_set(V1)));
+    let gate = first.hold_revision_reads();
+
+    let contract = package();
+
+    let (served, ()) = tokio::join!(
+        revisions.admitted_revision(&first, &contract, revision(1)),
+        async {
+            until_a_revision_read_began(&first, 1).await;
+            revisions.sync(&failed_over).await.unwrap();
+            gate.add_permits(1);
+        }
+    );
+
+    assert!(served.unwrap().is_some());
+    assert_eq!(revisions.older_revision_count(), 0);
+}
+
+#[tokio::test]
+async fn a_revision_read_that_no_delete_overtakes_is_remembered_and_read_once() {
+    let backend = FakeBackend::new();
+    backend.store(revision_write(&package(), &orders_set(V1)));
+    backend.store(revision_write(&package(), &orders_set(V1_ADDITIVE)));
+    let revisions = LatestRevisions::new(rules());
+    revisions.sync(&backend).await.unwrap();
+    let gate = backend.hold_revision_reads();
+    gate.add_permits(2);
+
+    for _call in 0..2 {
+        revisions
+            .admitted_revision(&backend, &package(), revision(1))
+            .await
+            .unwrap();
+    }
+
+    assert_eq!(revisions.older_revision_count(), 1);
+    assert_eq!(backend.revision_reads(), 1);
+}
