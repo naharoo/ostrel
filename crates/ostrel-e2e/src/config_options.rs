@@ -370,6 +370,9 @@ pub struct ConfigOptions {
     pub limits: Limits,
     /// Whether the nodes and the Backend read a clock the scenario moves, not Redis time.
     pub manual_clock: bool,
+    /// With `manual_clock`: the clocks of the nodes and the Backend stand still between the scenario's advances
+    /// instead of flowing with real time.
+    pub frozen_clock: bool,
     /// The timeout of every op that sets none, which is also the longest a caller can give a call. Unset
     /// leaves the config's own.
     pub op_timeout: Option<Duration>,
@@ -412,6 +415,7 @@ impl Default for ConfigOptions {
             control_principals: Vec::new(),
             limits: Limits::default(),
             manual_clock: false,
+            frozen_clock: false,
             op_timeout: None,
             attempt_timeout: None,
             progress_interval: None,

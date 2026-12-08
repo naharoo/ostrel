@@ -29,27 +29,40 @@ pub struct NodeClock {
 impl NodeClock {
     /// Reads Backend time once and keeps the offset it implies.
     pub async fn sync(local: Arc<dyn Clock>, backend: &dyn Backend) -> Result<Self, BackendError> {
-        let backend_now = backend.now().await?;
-        let offset = offset(backend_now, local.now());
-        Ok(Self {
+        Self::start(
             local,
-            offset_micros: Mutex::new(offset),
+            backend,
             #[cfg(feature = "test-clock")]
-            refreshes: Arc::clone(forced_refresh::Refreshes::process()),
-        })
+            Arc::clone(forced_refresh::Refreshes::process()),
+        )
+        .await
     }
 
-    /// A clock that takes its forced refreshes and its offset floor from `refreshes` instead of from the
-    /// process's, so that a test owns the whole of what it forces.
+    /// A clock that takes its forced refreshes, its offset floor and its installed local clock from `refreshes`
+    /// instead of from the process's, so that a test owns the whole of what it forces.
     #[cfg(all(test, feature = "test-clock"))]
     pub(crate) async fn sync_with(
         refreshes: Arc<forced_refresh::Refreshes>,
         local: Arc<dyn Clock>,
         backend: &dyn Backend,
     ) -> Result<Self, BackendError> {
+        Self::start(local, backend, refreshes).await
+    }
+
+    async fn start(
+        local: Arc<dyn Clock>,
+        backend: &dyn Backend,
+        #[cfg(feature = "test-clock")] refreshes: Arc<forced_refresh::Refreshes>,
+    ) -> Result<Self, BackendError> {
+        #[cfg(feature = "test-clock")]
+        let local = refreshes.installed_local_clock().unwrap_or(local);
+        let backend_now = backend.now().await?;
+        let offset = offset(backend_now, local.now());
         Ok(Self {
+            local,
+            offset_micros: Mutex::new(offset),
+            #[cfg(feature = "test-clock")]
             refreshes,
-            ..Self::sync(local, backend).await?
         })
     }
 
@@ -187,6 +200,8 @@ pub mod forced_refresh {
 
     use tokio::sync::Notify;
 
+    use ostrel_backend::Clock;
+
     use super::{NodeClock, Requested};
 
     /// How long a clock waits after a read that failed before it reads again for the request still outstanding.
@@ -198,6 +213,7 @@ pub mod forced_refresh {
         wake: Notify,
         followers: Mutex<Vec<Arc<AtomicU64>>>,
         offset_floor: AtomicI64,
+        local_clock: Mutex<Option<Arc<dyn Clock>>>,
     }
 
     static PROCESS: LazyLock<Arc<Refreshes>> = LazyLock::new(|| Arc::new(Refreshes::new()));
@@ -209,6 +225,7 @@ pub mod forced_refresh {
                 wake: Notify::const_new(),
                 followers: Mutex::new(Vec::new()),
                 offset_floor: AtomicI64::new(i64::MIN),
+                local_clock: Mutex::new(None),
             }
         }
 
@@ -221,6 +238,23 @@ pub mod forced_refresh {
         /// time from this call on, whatever offset it last read. The floor is never lowered.
         pub fn raise_offset_floor(&self, offset_micros: i64) {
             self.offset_floor.fetch_max(offset_micros, Ordering::SeqCst);
+        }
+
+        /// Makes every node clock of this set that starts from this call on read `clock` as its local clock,
+        /// whatever clock it is given. The end-to-end node binary installs the clock its scenario moves, so
+        /// that the node's time stands still between the advances of the scenario.
+        pub fn install_local_clock(&self, clock: Arc<dyn Clock>) {
+            *self
+                .local_clock
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(clock);
+        }
+
+        pub(super) fn installed_local_clock(&self) -> Option<Arc<dyn Clock>> {
+            self.local_clock
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
         }
 
         pub(super) fn offset_floor(&self) -> i64 {
@@ -275,6 +309,11 @@ pub mod forced_refresh {
     /// compares it against the time after. The floor is never lowered.
     pub fn raise_offset_floor(offset_micros: i64) {
         PROCESS.raise_offset_floor(offset_micros);
+    }
+
+    /// Makes every node clock of this process that starts from this call on read `clock` as its local clock.
+    pub fn install_local_clock(clock: Arc<dyn Clock>) {
+        PROCESS.install_local_clock(clock);
     }
 
     /// Asks every node clock of this process to read Backend time now.
