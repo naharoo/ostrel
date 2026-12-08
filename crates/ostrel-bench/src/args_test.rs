@@ -19,6 +19,7 @@ fn no_arguments_run_everything_on_both_backends_with_the_binaries_beside_the_har
             backends: Backends::Both,
             only: Vec::new(),
             calls: 2_000,
+            poll_ms: None,
         }
     );
 }
@@ -38,6 +39,8 @@ fn every_flag_sets_its_option() {
         "retry",
         "--calls",
         "50",
+        "--poll-ms",
+        "5",
     ])
     .unwrap();
 
@@ -49,6 +52,7 @@ fn every_flag_sets_its_option() {
             backends: Backends::Memory,
             only: vec!["unary".to_owned(), "retry".to_owned()],
             calls: 50,
+            poll_ms: Some(5),
         }
     );
 }
@@ -103,4 +107,20 @@ fn an_unknown_backend_is_refused_by_name() {
         parse(&["--backend", "etcd"]),
         Err(ArgsError::UnknownBackend("etcd".to_owned()))
     );
+}
+
+#[test]
+fn a_poll_interval_that_is_not_a_number_is_refused() {
+    assert_eq!(
+        parse(&["--poll-ms", "fast"]),
+        Err(ArgsError::NotANumber {
+            flag: "--poll-ms",
+            value: "fast".to_owned()
+        })
+    );
+}
+
+#[test]
+fn a_poll_interval_of_zero_is_refused() {
+    assert_eq!(parse(&["--poll-ms", "0"]), Err(ArgsError::NoPoll));
 }
