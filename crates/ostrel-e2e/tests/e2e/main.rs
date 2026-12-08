@@ -19,6 +19,7 @@ mod contract_revisions;
 mod control_port;
 mod deadlines;
 mod dedup;
+mod deregistered_stop;
 mod dev_node;
 mod dispatch;
 mod drain;
