@@ -8,6 +8,7 @@
 //! interval is two minutes, which the waiter's pass reads on real time and so is out of reach of every wait of
 //! these scenarios; the `Wait` entry of the call is due only at the lease its waiter keeps.
 
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ostrel_backend::types::ExpiryKind;
@@ -204,4 +205,111 @@ async fn the_call_of_an_admitting_node_that_was_killed_waits_for_the_lapse_of_it
 async fn the_call_of_an_admitting_node_that_drained_is_not_handed_over_and_a_survivors_reaper_dispatches_it_once_the_lease_lapsed()
 -> Test {
     a_survivor_serves_the_call_of_an_admitting_node_that_is_gone(Gone::Drained).await
+}
+
+/// The chunks a relay saw clients send.
+#[derive(Clone, Default)]
+struct Seen(Arc<Mutex<Vec<Vec<u8>>>>);
+
+impl Seen {
+    fn through(relay: &Proxy) -> Self {
+        let seen = Self::default();
+        let recording = seen.clone();
+        relay.observe(move |chunk| recording.chunks().push(chunk.to_vec()));
+        seen
+    }
+
+    fn chunks(&self) -> std::sync::MutexGuard<'_, Vec<Vec<u8>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn naming(&self, call_id: &str) -> usize {
+        self.chunks()
+            .iter()
+            .filter(|chunk| contains(chunk, call_id.as_bytes()))
+            .count()
+    }
+
+    /// The start of the command that makes a call wait, up to and including the script it runs, as the first
+    /// command naming `call_id` that makes a call wait shows it: seven words, the script by its hash first.
+    fn wait_command_of(&self, call_id: &str) -> Option<Vec<u8>> {
+        const START: &[u8] = b"*7\r\n$7\r\nEVALSHA\r\n$40\r\n";
+        self.chunks()
+            .iter()
+            .find(|chunk| chunk.starts_with(START) && contains(chunk, call_id.as_bytes()))
+            .and_then(|chunk| chunk.get(..START.len() + 40))
+            .map(<[u8]>::to_vec)
+    }
+}
+
+/// A call starts waiting after the registration that makes a group usable was written and announced, so that the
+/// membership notification of the registration reaches the admitting node while its call has no waiter, and the
+/// wake of the registering node, held at its listing, never lists the call. The order is forced by two holds:
+/// the relay of the admitting node holds its commands from the `Wait` of the call (found by the script of the
+/// `Wait` of an earlier call, which is the first of its kind the relay saw), after the call has read the
+/// membership and found none; and the relay of the registering node holds from the wake's listing. A second
+/// call that waits for the same op from before holds the admitting node's waiter loop to account: the node
+/// handled the notification once the relay sees the command of its wake of that call, which is read after the
+/// loop listed the waiters of the op, and the call of this scenario has none then. What dispatches it is the
+/// recheck of the node after it started waiting: the pass of the waiters is two minutes away on real time and
+/// the `Wait` entry is not due on the manual clock.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_that_starts_waiting_after_the_notification_of_a_registration_is_dispatched_by_the_recheck_of_its_node()
+-> Test {
+    let cluster = cluster_serving_shipping_with(three_relayed_nodes()).await?;
+    let admitting = relay(&cluster, 0)?;
+    let registering = relay(&cluster, 1)?;
+    registering.hold_from(is_the_wake_listing);
+    let seen = Seen::through(admitting);
+    let caller = cluster.client(0).await?;
+    let earlier = accepted(
+        &caller,
+        move_call(&Behaviour::Answer, "earlier", LONGEST_CALL)?,
+    )
+    .await?;
+    let earlier_id = earlier.call_id().to_string();
+    until_in(&cluster, 2, earlier.call_id(), WireState::Waiting).await?;
+    let wait_command = seen
+        .wait_command_of(&earlier_id)
+        .ok_or("the relay saw no command that made the first call wait")?;
+    admitting.hold_commands_from(move |chunk| chunk.starts_with(&wait_command));
+
+    let admission = async {
+        accepted(
+            &caller,
+            move_call(&Behaviour::Answer, "late", LONGEST_CALL)?,
+        )
+        .await
+    };
+    let driving = async {
+        bounded(
+            "the admission held at its wait",
+            GRACE,
+            admitting.until_holding(),
+        )
+        .await?;
+        let before = seen.naming(&earlier_id);
+        let responder = cluster.responder(1, "warehouse", 1)?;
+        bounded("the wake held", GRACE, registering.until_holding()).await?;
+        until("the node handling the notification", GRACE, || async {
+            (seen.naming(&earlier_id) > before).then_some(())
+        })
+        .await?;
+        admitting.release();
+        Ok::<_, Box<dyn std::error::Error>>(responder)
+    };
+    let (late, responder) = tokio::try_join!(admission, driving)?;
+    until_in(&cluster, 2, late.call_id(), WireState::Queued).await?;
+    registering.release();
+    let late_completion = bounded("the call ending", GRACE, late.result()).await?;
+    let earlier_completion = bounded("the earlier call ending", GRACE, earlier.result()).await?;
+
+    assert!(answered(&late_completion), "{late_completion:?}");
+    assert!(answered(&earlier_completion), "{earlier_completion:?}");
+    for tag in ["late", "earlier"] {
+        responder
+            .exactly(&format!("started {}", Behaviour::Answer.order_id(tag)), 1)
+            .await?;
+    }
+    Ok(())
 }
