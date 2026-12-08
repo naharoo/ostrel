@@ -1976,6 +1976,41 @@ async fn a_result_the_node_could_not_record_keeps_the_capacity_its_attempt_holds
 }
 
 #[tokio::test]
+async fn a_result_the_backend_refuses_as_already_completed_ends_the_attempt_and_frees_its_capacity()
+{
+    let mut running = running().await;
+    running
+        .fixture
+        .backend
+        .script_completes(vec![crate::test_backend::CompleteReply::Answer(Box::new(
+            ostrel_backend::types::Completion::AlreadyCompleted,
+        ))]);
+
+    let refused = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .complete(
+                &running.fixture.instance,
+                &mut running.held,
+                &running.attempt,
+                ReportedResult::Cancelled,
+            )
+            .await
+            .expect_err("another result is already final")
+    });
+
+    assert_eq!(refused.ack(), ResultAck::FINAL);
+    assert!(!running.held.holds_attempt(&running.attempt));
+    assert_eq!(
+        running.held.grant_more(&running.reg_id, 4),
+        Ok(Granted {
+            credits: 3,
+            refused: 3
+        }),
+        "the attempt is over, so its capacity is free"
+    );
+}
+
+#[tokio::test]
 async fn a_result_for_an_attempt_the_backend_does_not_hold_ends_the_attempt_the_session_re_homed() {
     let mut running = running().await;
     let call_id = CallId::generate();
