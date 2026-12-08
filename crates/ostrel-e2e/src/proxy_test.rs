@@ -1,3 +1,5 @@
+use std::sync::{Arc, Mutex, PoisonError};
+
 use tokio::net::TcpListener;
 
 use super::*;
@@ -464,4 +466,75 @@ async fn a_hold_from_a_command_is_not_begun_by_what_a_backend_sends() {
 
     assert_eq!(proxy.held_replies(), 0);
     assert_eq!(proxy.held_commands(), 0);
+}
+
+#[tokio::test]
+async fn an_observer_sees_every_chunk_a_client_sends_in_order_including_the_held_ones_and_none_a_backend_sends()
+ {
+    let backend = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port is free");
+    let proxy = Proxy::start(vec![backend.local_addr().expect("an address")])
+        .await
+        .expect("the proxy starts");
+    let seen = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+    let recording = Arc::clone(&seen);
+    proxy.observe(move |chunk| {
+        recording
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(chunk.to_vec());
+    });
+    let mut client = TcpStream::connect(proxy.address()).await.expect("accepted");
+    let (mut server, _peer) = backend.accept().await.expect("the relay connects");
+    server
+        .write_all(b"pushed")
+        .await
+        .expect("the relay takes bytes");
+    assert_eq!(read_exactly(&mut client, 6).await, b"pushed");
+
+    client.write_all(b"a").await.expect("the relay takes bytes");
+    let mut first = [0_u8; 1];
+    server.read_exact(&mut first).await.expect("it arrives");
+    proxy.hold().await;
+    client.write_all(b"b").await.expect("the relay takes bytes");
+    until_held(&proxy, 1).await;
+
+    let observed = seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    assert_eq!(observed, [b"a".to_vec(), b"b".to_vec()]);
+}
+
+#[tokio::test]
+async fn a_commands_hold_from_a_command_holds_what_clients_send_and_lets_what_a_backend_sends_through()
+ {
+    let backend = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port is free");
+    let proxy = Proxy::start(vec![backend.local_addr().expect("an address")])
+        .await
+        .expect("the proxy starts");
+    proxy.hold_commands_from(|chunk| chunk == b"stop");
+    let mut client = TcpStream::connect(proxy.address()).await.expect("accepted");
+    let (mut server, _peer) = backend.accept().await.expect("the relay connects");
+    client
+        .write_all(b"stop")
+        .await
+        .expect("the relay takes bytes");
+    until_holding(&proxy).await;
+    until_held(&proxy, 1).await;
+
+    server
+        .write_all(b"pushed")
+        .await
+        .expect("the relay takes bytes");
+    assert_eq!(read_exactly(&mut client, 6).await, b"pushed");
+    assert_eq!(proxy.held_replies(), 0);
+
+    proxy.release();
+    let mut forwarded = [0_u8; 4];
+    server
+        .read_exact(&mut forwarded)
+        .await
+        .expect("the held commands arrive");
+    assert_eq!(&forwarded, b"stop");
 }
