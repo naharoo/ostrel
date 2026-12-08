@@ -5,7 +5,6 @@ use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 
 use axum::Router;
@@ -116,7 +115,7 @@ pub struct Connections {
 }
 
 struct Shared {
-    open: AtomicUsize,
+    open: watch::Sender<usize>,
     cut: watch::Sender<bool>,
 }
 
@@ -124,7 +123,7 @@ impl Connections {
     pub fn new() -> Self {
         Self {
             shared: Arc::new(Shared {
-                open: AtomicUsize::new(0),
+                open: watch::Sender::new(0),
                 cut: watch::Sender::new(false),
             }),
         }
@@ -132,12 +131,18 @@ impl Connections {
 
     /// How many of the tracked connections have not been dropped.
     pub fn open(&self) -> usize {
-        self.shared.open.load(Ordering::SeqCst)
+        *self.shared.open.borrow()
+    }
+
+    /// Resolves once no tracked connection is open, which is when the tasks that served them have ended.
+    pub async fn none_open(&self) {
+        let mut open = self.shared.open.subscribe();
+        drop(open.wait_for(|open| *open == 0).await);
     }
 
     /// Counts `io` as open until it is dropped, and lets [`Connections::cut`] end it.
     pub fn track<Io>(&self, io: Io) -> Tracked<Io> {
-        let _before = self.shared.open.fetch_add(1, Ordering::SeqCst);
+        self.shared.open.send_modify(|open| *open += 1);
         let mut cut = self.shared.cut.subscribe();
         Tracked {
             io,
@@ -185,7 +190,7 @@ impl<Io> Tracked<Io> {
 
 impl<Io> Drop for Tracked<Io> {
     fn drop(&mut self) {
-        let _before = self.shared.open.fetch_sub(1, Ordering::SeqCst);
+        self.shared.open.send_modify(|open| *open -= 1);
     }
 }
 

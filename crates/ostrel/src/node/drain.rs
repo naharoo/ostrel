@@ -300,6 +300,15 @@ pub async fn drain<L: Future<Output = ()>>(node: DrainOf<'_, '_, L>) -> Vec<Drai
     let timed_out = housekeeping.alongside(listeners.joined(timeout)).await;
     if timed_out {
         cut_and_say(connections, Bound::DrainTimeout);
+        let closed = housekeeping
+            .alongside(tokio::time::timeout_at(ends_by, connections.none_open()))
+            .await;
+        if closed.is_err() {
+            tracing::warn!(
+                open = connections.open(),
+                "connections of this node were still open when its shutdown ended"
+            );
+        }
     }
     drop(listeners);
     steps.push(DrainStep::WaitedForConnections { timed_out });
