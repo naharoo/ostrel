@@ -1170,11 +1170,15 @@ fn claimed(
             Ok(claimed)
         }
         Err(RegistrationError::Backend(error)) => {
-            session
+            let repeated = session
                 .registrations
                 .claim_failed(&reg_id, &error, now)
                 .expect("the registration a claim failed for is held");
-            Err(RegistrationError::Backend(error))
+            if repeated {
+                Ok(Vec::new())
+            } else {
+                Err(RegistrationError::Backend(error))
+            }
         }
         Err(other) => Err(other),
     };
