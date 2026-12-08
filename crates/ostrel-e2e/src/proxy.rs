@@ -164,15 +164,13 @@ impl Proxy {
     /// held whole: the commands before the matching one in its chunk are held with it, and every chunk before it
     /// has crossed.
     pub fn hold_from_redis_command(&self, matching: impl Fn(&[u8]) -> bool + Send + Sync + 'static) {
-        let _ = matching;
-        self.arm(|_chunk| false, false);
+        self.arm(move |chunk| crate::resp::any_command(chunk, &matching), false);
     }
 
     /// As [`Proxy::hold_from_redis_command`], but the hold keeps back what clients send alone, as
     /// [`Proxy::hold_commands_from`] does.
     pub fn hold_redis_commands_from(&self, matching: impl Fn(&[u8]) -> bool + Send + Sync + 'static) {
-        let _ = matching;
-        self.arm(|_chunk| false, true);
+        self.arm(move |chunk| crate::resp::any_command(chunk, &matching), true);
     }
 
     fn arm(&self, matching: impl Fn(&[u8]) -> bool + Send + Sync + 'static, replies_flowing: bool) {
