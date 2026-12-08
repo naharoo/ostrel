@@ -1268,4 +1268,60 @@ mod on_the_injected_clock {
         assert_eq!(poll_once(&mut admitting), Poll::Ready(Ok(AdmitAnswer::New)));
         assert_eq!(backend.take_calls(), admits(&call, 2));
     }
+
+    const THE_WAIT: Duration = Duration::from_millis(100);
+
+    fn manual_ending_in(micros_left: i64) -> Arc<ManualClock> {
+        Arc::new(ManualClock::new(
+            Ts::try_from(i64::MAX - micros_left).unwrap(),
+        ))
+    }
+
+    #[tokio::test]
+    async fn a_wait_that_ends_exactly_at_the_largest_time_is_slept() {
+        let backend = FakeBackend::new(backend_clock());
+        backend.script_admits([AdmitReply::Answer(throttled(THE_WAIT))]);
+        let call = new_call();
+        let clock = manual_ending_in(100_000);
+        let mut admitting = start(
+            &backend,
+            &clock,
+            &call,
+            budget().following(Some(eligible())),
+            WITHIN,
+        );
+
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+
+        assert_eq!(
+            (backend.take_calls(), clock.sleepers()),
+            (admits(&call, 1), 1)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_wait_that_would_end_past_the_largest_time_ends_the_call_ambiguous_without_another_try()
+     {
+        let backend = FakeBackend::new(backend_clock());
+        backend.script_admits([AdmitReply::Answer(throttled(THE_WAIT))]);
+        let call = new_call();
+        let clock = manual_ending_in(99_999);
+        let mut admitting = start(
+            &backend,
+            &clock,
+            &call,
+            budget().following(Some(eligible())),
+            WITHIN,
+        );
+
+        assert_eq!(
+            poll_once(&mut admitting),
+            Poll::Ready(Err(AdmitFailure::Ambiguous))
+        );
+
+        assert_eq!(
+            (backend.take_calls(), clock.sleepers()),
+            (admits(&call, 1), 0)
+        );
+    }
 }
