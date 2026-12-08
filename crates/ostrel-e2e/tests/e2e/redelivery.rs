@@ -15,7 +15,7 @@ use prost::Message as _;
 use crate::support::{
     FIRST_BACKOFF, LEASE_TTL, LONGEST_CALL, Test, accepted, cluster_with, create_call,
     on_a_manual_clock, outcome_of, recorded, retry_policy, retrying, summed, triple,
-    until_backing_off, watching_reapers,
+    until_backing_off,
 };
 
 const REAPER_CLAIMS: &str = "ostrel_reaper_claims_total";
@@ -73,7 +73,7 @@ async fn a_killed_responders_at_least_once_call_is_redelivered_at_once_and_ends_
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_whose_redeliveries_are_used_up_waits_in_backoff_before_its_next_attempt() -> Test {
-    let cluster = cluster_with(watching_reapers(retrying(3, retry_policy()))).await?;
+    let cluster = cluster_with(retrying(3, retry_policy())).await?;
     let mut first = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;

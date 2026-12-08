@@ -26,7 +26,7 @@ use prost::Message as _;
 
 use crate::support::{
     FIRST_BACKOFF, LONGEST_CALL, Test, accepted, accepted_call_id, cluster_with, create_call,
-    final_of, outcome_of, recorded, retry_policy, retrying, triple, watching_reapers,
+    final_of, outcome_of, recorded, retry_policy, retrying, triple,
 };
 
 /// How far the first advance goes: half a minute under the least the first retry waits (half of the backoff,
@@ -94,7 +94,7 @@ async fn raw_create(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_retry_after_no_responders_waits_for_the_lower_bound_of_its_backoff_and_is_dispatched_by_the_upper()
 -> Test {
-    let cluster = cluster_with(watching_reapers(retrying(3, retry_policy()))).await?;
+    let cluster = cluster_with(retrying(3, retry_policy())).await?;
     let caller = cluster.client(0).await?;
     let order = Behaviour::Answer.order_id("backoff");
     let started = format!("started {order}");

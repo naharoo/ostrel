@@ -40,7 +40,7 @@ use crate::session::{
 use crate::support::{
     FIRST_BACKOFF, HEARTBEAT_THAT_RENEWS, LEASE_TTL, LONGEST_CALL, Test, accepted,
     accepted_call_id, attach_header_frame, cluster_with, create_call, issue_call, options,
-    outcome_of, recorded, retry_policy, retrying, triple, watching_reapers,
+    outcome_of, recorded, retry_policy, retrying, triple,
 };
 
 const PROGRESS_INTERVAL: Duration = Duration::from_mins(10);
@@ -146,7 +146,7 @@ fn cancel_ack(attempt: &AttemptRef) -> ostrel_proto::ostrel::gateway::v1::Sessio
 #[tokio::test(flavor = "multi_thread")]
 async fn an_attempt_that_only_heartbeats_is_told_to_stop_and_ends_its_call_responder_failed_progress_timeout()
 -> Test {
-    let cluster = cluster_with(watching_reapers(asking_for_progress())).await?;
+    let cluster = cluster_with(asking_for_progress()).await?;
     let (mut session, attempt, handle, call_id) =
         holding_an_attempt(&cluster, "INV-silent").await?;
 
@@ -187,7 +187,7 @@ async fn an_attempt_that_only_heartbeats_is_told_to_stop_and_ends_its_call_respo
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_attempt_that_is_not_yet_silent_for_the_whole_interval_is_left_running() -> Test {
-    let cluster = cluster_with(watching_reapers(asking_for_progress())).await?;
+    let cluster = cluster_with(asking_for_progress()).await?;
     let (mut session, attempt, _handle, call_id) =
         holding_an_attempt(&cluster, "INV-in-time").await?;
 
@@ -205,7 +205,7 @@ async fn an_attempt_that_is_not_yet_silent_for_the_whole_interval_is_left_runnin
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stopping_attempt_that_answers_before_it_ends_wins_the_call_with_its_result() -> Test {
-    let cluster = cluster_with(watching_reapers(asking_for_progress())).await?;
+    let cluster = cluster_with(asking_for_progress()).await?;
     let (mut session, attempt, handle, call_id) = holding_an_attempt(&cluster, "INV-late").await?;
     cluster.advance_clock(PAST_THE_INTERVAL).await?;
     cluster.until_reapers_passed(ExpiryKind::Progress).await?;
@@ -237,7 +237,7 @@ async fn a_silent_attempt_the_policy_retries_is_retried_after_the_backoff_and_th
 -> Test {
     let mut cluster_options = retrying(1, retry_policy());
     cluster_options.extra.options.progress_interval = Some(PROGRESS_INTERVAL);
-    let cluster = cluster_with(watching_reapers(cluster_options)).await?;
+    let cluster = cluster_with(cluster_options).await?;
     let stalled = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
@@ -288,7 +288,7 @@ async fn a_silent_attempt_the_policy_retries_is_retried_after_the_backoff_and_th
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_handler_that_reports_within_every_interval_is_never_stopped_and_ends_ok() -> Test {
-    let cluster = cluster_with(watching_reapers(asking_for_progress())).await?;
+    let cluster = cluster_with(asking_for_progress()).await?;
     let (mut session, attempt, handle, call_id) =
         holding_an_attempt(&cluster, "INV-reporting").await?;
 
@@ -327,7 +327,7 @@ async fn a_handler_that_reports_within_every_interval_is_never_stopped_and_ends_
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_handler_that_stops_reporting_is_stopped_one_interval_after_its_last_report() -> Test {
-    let cluster = cluster_with(watching_reapers(asking_for_progress())).await?;
+    let cluster = cluster_with(asking_for_progress()).await?;
     let (mut session, attempt, _handle, call_id) =
         holding_an_attempt(&cluster, "INV-quiet").await?;
     cluster.advance_clock(UNDER_THE_INTERVAL).await?;
@@ -424,7 +424,7 @@ fn reporting_when_released() -> Behaviour {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_responder_that_reports_progress_is_not_stopped_though_it_outlives_the_interval() -> Test
 {
-    let cluster = cluster_with(watching_reapers(asking_for_progress())).await?;
+    let cluster = cluster_with(asking_for_progress()).await?;
     let mut responder = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
@@ -470,7 +470,7 @@ async fn a_responder_that_reports_progress_is_not_stopped_though_it_outlives_the
 #[tokio::test(flavor = "multi_thread")]
 async fn a_responder_that_reports_no_progress_is_stopped_and_its_call_ends_progress_timeout() -> Test
 {
-    let cluster = cluster_with(watching_reapers(asking_for_progress())).await?;
+    let cluster = cluster_with(asking_for_progress()).await?;
     let mut responder = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;

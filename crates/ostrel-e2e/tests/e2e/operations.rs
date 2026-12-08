@@ -63,16 +63,6 @@ fn long_lease() -> ClusterOptions {
             lease_ttl: LEASE_NO_DELAY_REACHES,
             ..Timing::default()
         },
-        ..short_lease()
-    }
-}
-
-fn short_lease() -> ClusterOptions {
-    ClusterOptions {
-        timing: Timing {
-            lease_ttl: Duration::from_secs(6),
-            ..Timing::default()
-        },
         extra: Extra {
             options: ConfigOptions {
                 op_timeout: Some(LONG_CALL_TIMEOUT),

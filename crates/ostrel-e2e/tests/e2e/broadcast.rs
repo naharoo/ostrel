@@ -39,7 +39,7 @@ use crate::support::{
     LEASE_TTL, LONG_CALL, Test, accepted_frame, assert_frames_are_the_branches_of,
     broadcast_final_of, cancel_frame, cluster_serving_broadcast_with, cluster_serving_contracts,
     options, outcome_of, recorded, retry_policy, retrying, summed, triple, until_attempts_ended,
-    until_groups_serve, watching_reapers,
+    until_groups_serve,
 };
 use crate::waiting::until_in;
 
@@ -679,7 +679,7 @@ const TO_THE_UPPER_BOUND: Duration = Duration::from_secs(330);
 #[tokio::test(flavor = "multi_thread")]
 async fn a_branch_that_fails_retries_alone_and_the_other_branches_run_once() -> Test {
     let (cluster, responders) = cluster_of_groups_with(
-        watching_reapers(retrying(4, retry_policy())),
+        retrying(4, retry_policy()),
         &["east", "north", "south"],
         Notices::REPLICATE,
     )
@@ -814,7 +814,6 @@ fn waiting_for_a_group(nodes: usize, recheck: Option<Duration>) -> ClusterOption
                 wait_for_responder: Some(WAIT),
                 ..ConfigOptions::default()
             },
-            log_level: Some("debug".to_owned()),
             ..Extra::default()
         },
         timing: Timing {
@@ -1088,13 +1087,13 @@ async fn a_branch_that_answers_ok_after_the_decision_changes_nothing_the_caller_
 }
 
 fn reminding(nodes: usize) -> ClusterOptions {
-    watching_reapers(retrying(
+    retrying(
         nodes,
         RetrySpec {
             max_attempts: 2,
             ..retry_policy()
         },
-    ))
+    )
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1199,7 +1198,6 @@ fn throttling_alerts(nodes: usize) -> ClusterOptions {
                  rate_per_second: 0.5\n    burst: 1\n    mode: exact\n",
                 Notices::ALERT
             )],
-            log_level: Some("debug".to_owned()),
             ..Extra::default()
         },
         timing: Timing {
@@ -1546,7 +1544,7 @@ async fn a_branch_that_failed_is_sent_with_its_failure_and_no_response() -> Test
 async fn a_branch_that_retries_is_sent_once_at_its_end_and_not_for_the_attempt_that_failed() -> Test
 {
     let (cluster, mut responders) = cluster_of_groups_with(
-        watching_reapers(retrying(4, retry_policy())),
+        retrying(4, retry_policy()),
         &["east", "south", "west"],
         Notices::REPLICATE,
     )

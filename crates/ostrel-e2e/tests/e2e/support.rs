@@ -599,12 +599,6 @@ pub(crate) fn retrying(nodes: usize, retry: RetrySpec) -> ClusterOptions {
     }
 }
 
-/// `options` with the nodes logging what their reapers do, which is what `Cluster::until_reapers_passed` reads.
-pub(crate) fn watching_reapers(mut options: ClusterOptions) -> ClusterOptions {
-    options.extra.log_level = Some("debug".to_owned());
-    options
-}
-
 /// An `Orders/Create` call of `order_id`, which behaves as the order id scripts.
 pub(crate) fn create_call(order_id: &str, timeout: Duration) -> Result<Call, Box<dyn Error>> {
     order_call(Orders::CREATE, order_id, timeout)

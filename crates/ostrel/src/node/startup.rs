@@ -22,7 +22,8 @@ pub(super) enum Started {
 
 /// The steps of a start at which it looks whether a stop was asked for, in the order it takes them. Each names
 /// what the start does next, so a stop at a step has taken nothing of it. A step after the last one that
-/// reads no shutdown is a drain's, not a start's.
+/// reads no shutdown is a drain's, not a start's. Public only for `Embedding::stopping_at`, and hidden with it.
+#[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum StartStep {
     Config,

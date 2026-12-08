@@ -53,7 +53,7 @@ pub fn router(readiness: Arc<Readiness>, scrape: Scrape) -> Router {
 }
 
 /// [`router`] with the instant `/readyz` judges the Backend's freshness at supplied by the caller.
-pub fn router_reading(readiness: Arc<Readiness>, scrape: Scrape, now: fn() -> Instant) -> Router {
+fn router_reading(readiness: Arc<Readiness>, scrape: Scrape, now: fn() -> Instant) -> Router {
     Router::new()
         .route(LIVEZ_PATH, get(livez))
         .route(READYZ_PATH, get(readyz))

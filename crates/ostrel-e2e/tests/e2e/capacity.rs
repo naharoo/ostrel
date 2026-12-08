@@ -30,7 +30,6 @@ use crate::session::{
 use crate::support::{
     FIRST_BACKOFF, LEASE_TTL, LONG_CALL, LONGEST_CALL, Test, accepted, busy_responder_cluster,
     create_call, invoice_of, issue_call, options, outcome_of, recorded, retry_policy, triple,
-    watching_reapers,
 };
 use crate::waiting::until_in;
 
@@ -73,7 +72,7 @@ fn capacity(group_limit: Option<u32>) -> Result<ClusterOptions, Box<dyn Error>> 
 }
 
 async fn cluster_of(options: ClusterOptions) -> Result<Cluster, Box<dyn Error>> {
-    crate::support::cluster_with(watching_reapers(options)).await
+    crate::support::cluster_with(options).await
 }
 
 /// A Session with one registration of `Invoices/Issue` that has been given no credit, whose heartbeat has been

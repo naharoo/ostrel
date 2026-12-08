@@ -20,7 +20,6 @@ use crate::progress::{holding_an_attempt, state_of};
 use crate::session::{next_frame, result_frame};
 use crate::support::{
     LEASE_TTL, LONGEST_CALL, Test, cluster_with, options, outcome_of, recorded, triple,
-    watching_reapers,
 };
 
 const STOP_GRACE: Duration = Duration::from_mins(5);
@@ -58,7 +57,7 @@ async fn cancelled_attempt(
     ),
     Box<dyn Error>,
 > {
-    let cluster = cluster_with(watching_reapers(with_a_stop_grace())).await?;
+    let cluster = cluster_with(with_a_stop_grace()).await?;
     let (mut session, attempt, handle, call_id) = holding_an_attempt(&cluster, invoice).await?;
     handle
         .cancel(CancelReason::try_from("no longer wanted".to_owned())?)
