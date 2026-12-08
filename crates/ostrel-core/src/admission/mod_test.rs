@@ -3233,3 +3233,79 @@ async fn an_admission_the_backend_throttled_claims_no_record_and_is_counted_by_n
     assert!(refused.is_err(), "{refused:?}");
     assert_eq!(series(&metrics.render(), "ostrel_dedup_total", &[]), None);
 }
+
+fn throttled_by(quota: &str) -> crate::test_backend::AdmitReply {
+    crate::test_backend::AdmitReply::Answer(Admission::Throttled {
+        quota: quota.to_owned(),
+        retry_after: Duration::ZERO,
+    })
+}
+
+fn throttles(metrics: &Metrics, op: &str, quota: &str) -> Option<f64> {
+    series(
+        &metrics.render(),
+        "ostrel_throttled_total",
+        &[("op", op), ("quota", quota)],
+    )
+}
+
+#[tokio::test]
+async fn a_throttled_admission_is_counted_under_the_quota_that_refused_it() {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .script_admits([throttle(Duration::from_secs(1))]);
+
+    let metrics = refused_with(&fixture).await;
+
+    assert_eq!(throttles(&metrics, CREATE, "per-tenant"), Some(1.0));
+    assert_eq!(
+        series(&metrics.render(), "ostrel_throttled_total", &[]),
+        Some(1.0)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_try_a_quota_refuses_is_counted_under_its_own_quota_though_the_call_is_admitted_in_the_end()
+ {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Persistent".to_owned();
+    fixture.backend.script_admits([
+        throttled_by("per-tenant"),
+        throttled_by("per-client"),
+        throttled_by("per-tenant"),
+    ]);
+    let metrics = metrics_of(&fixture);
+
+    pipeline(&fixture)
+        .measured_by(Arc::clone(&metrics))
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    let op = "acme.orders.v1.Orders/Persistent";
+    assert_eq!(throttles(&metrics, op, "per-tenant"), Some(2.0));
+    assert_eq!(throttles(&metrics, op, "per-client"), Some(1.0));
+    assert_eq!(
+        series(&metrics.render(), "ostrel_calls_total", &[]),
+        None,
+        "the call was admitted: a throttle that was retried is no refusal"
+    );
+}
+
+#[tokio::test]
+async fn an_admission_no_quota_refused_counts_no_throttle() {
+    let fixture = fixture().await;
+    let metrics = metrics_of(&fixture);
+
+    pipeline(&fixture)
+        .measured_by(Arc::clone(&metrics))
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        series(&metrics.render(), "ostrel_throttled_total", &[]),
+        None
+    );
+}
