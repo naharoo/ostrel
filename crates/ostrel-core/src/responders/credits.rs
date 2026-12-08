@@ -33,6 +33,9 @@ struct HeldRegistration {
     /// The `max` of the claim whose answer is unknown: the Backend may have claimed invocations for it that
     /// only a repeat of that claim returns.
     unanswered: Option<NonZeroU32>,
+    /// Whether the responder gave the registration up. It is kept only for the claim in `unanswered`, until a
+    /// repeat of it is answered: it counts as no registration, holds no credit and takes no grant.
+    released: bool,
 }
 
 /// The next claim of a registration: a new one while it has credits, or the repeat of one whose answer is
@@ -62,11 +65,11 @@ pub struct UnknownRegistration {
 impl SessionRegistrations {
     /// How many registrations the Session holds, which `responders.max_registrations_per_session` caps.
     pub fn count(&self) -> usize {
-        self.held.len()
+        self.held.values().filter(|held| !held.released).count()
     }
 
     pub fn holds(&self, reg_id: &RegId) -> bool {
-        self.held.contains_key(reg_id)
+        self.held.get(reg_id).is_some_and(|held| !held.released)
     }
 
     /// Takes the registration into the Session with no credits, or gives one it already holds its new
@@ -74,21 +77,31 @@ impl SessionRegistrations {
     pub fn hold(&mut self, reg_id: RegId, capacity: Capacity) {
         self.held
             .entry(reg_id)
-            .and_modify(|held| held.capacity = capacity)
+            .and_modify(|held| {
+                held.capacity = capacity;
+                held.released = false;
+            })
             .or_insert_with(|| HeldRegistration {
                 capacity,
                 credits: 0,
                 in_flight: Vec::new(),
                 claims: 0,
                 unanswered: None,
+                released: false,
             });
     }
 
+    /// Gives the registration up. A claim of it whose answer is unknown outlives it, to be repeated until the
+    /// Backend answers: it may have claimed invocations that only the repeat returns.
     pub fn release(&mut self, reg_id: &RegId) -> Result<(), UnknownRegistration> {
-        self.held
-            .remove(reg_id)
-            .map(|_released| ())
-            .ok_or(UnknownRegistration { reg_id: *reg_id })
+        let held = self.entry_mut(reg_id)?;
+        if held.unanswered.is_some() {
+            held.released = true;
+            held.credits = 0;
+        } else {
+            self.held.remove(reg_id);
+        }
+        Ok(())
     }
 
     /// Adds `credits` to the registration's, up to the capacity the attempts in flight leave free. A
@@ -141,7 +154,7 @@ impl SessionRegistrations {
         session_id: &SessionId,
         reg_id: &RegId,
     ) -> Result<Option<PendingClaim>, UnknownRegistration> {
-        let held = self.entry(reg_id)?;
+        let held = self.claim_entry(reg_id)?;
         Ok(held
             .unanswered
             .or_else(|| NonZeroU32::new(held.credits))
@@ -151,21 +164,28 @@ impl SessionRegistrations {
             }))
     }
 
-    /// Notes that the Backend failed a claim of the registration: an answer lost after the claim was sent
-    /// leaves it unknown, and any other failure says the claim took nothing.
+    /// Notes that the Backend failed a claim of the registration. Only an error that says the claim was not
+    /// applied says it took nothing. A lost answer, and an internal failure, which the Redis adapter reports
+    /// for a script that failed after it wrote and which a script does not roll back, leave the answer unknown.
     pub fn claim_failed(
         &mut self,
         reg_id: &RegId,
         error: &BackendError,
     ) -> Result<(), UnknownRegistration> {
-        let held = self.entry_mut(reg_id)?;
-        if matches!(error, BackendError::Ambiguous { .. }) {
-            held.unanswered = held.unanswered.or_else(|| NonZeroU32::new(held.credits));
+        let held = self.claim_entry_mut(reg_id)?;
+        match error {
+            BackendError::Ambiguous { .. } | BackendError::Internal { .. } => {
+                held.unanswered = held.unanswered.or_else(|| NonZeroU32::new(held.credits));
+            }
+            BackendError::NotExecuted { .. }
+            | BackendError::Conflict { .. }
+            | BackendError::Invalid { .. } => {}
         }
         Ok(())
     }
 
-    /// The registrations whose last claim has no answer, which a repeat of it settles.
+    /// The registrations whose last claim has no answer, which a repeat of it settles: also one the responder
+    /// gave up since.
     pub fn unanswered_claims(&self) -> Vec<RegId> {
         self.held
             .iter()
@@ -183,19 +203,31 @@ impl SessionRegistrations {
         session_id: &SessionId,
         reg_id: &RegId,
     ) -> Result<ClaimId, UnknownRegistration> {
-        Ok(claim_id_of(session_id, reg_id, self.entry(reg_id)?.claims))
+        Ok(claim_id_of(
+            session_id,
+            reg_id,
+            self.claim_entry(reg_id)?.claims,
+        ))
     }
 
     /// Books what a claim the Backend answered took: each attempt spends a credit and counts as in flight,
-    /// and the registration's next claim takes a new claim id.
+    /// and the registration's next claim takes a new claim id. What the answered claim of a registration the
+    /// responder gave up took is held by the Session as re-homed, and nothing is left of the registration.
     pub fn claimed(
         &mut self,
         reg_id: &RegId,
         attempts: impl IntoIterator<Item = AttemptRef>,
     ) -> Result<(), UnknownRegistration> {
-        let held = self.entry_mut(reg_id)?;
+        let held = self.claim_entry_mut(reg_id)?;
         held.claims = held.claims.wrapping_add(1);
         held.unanswered = None;
+        if held.released {
+            self.held.remove(reg_id);
+            for attempt in attempts {
+                self.rebind(&attempt);
+            }
+            return Ok(());
+        }
         for attempt in attempts {
             held.credits = held.credits.saturating_sub(1);
             held.in_flight.push(attempt);
@@ -237,10 +269,17 @@ impl SessionRegistrations {
             .is_some()
     }
 
+    /// The registrations a claim is due for: the ones the Session holds, and the ones given up that a claim
+    /// whose answer is unknown is still owed.
+    pub fn claim_targets(&self) -> Vec<RegId> {
+        self.held.keys().copied().collect()
+    }
+
     /// The credits every registration of the Session advertises, for one `renew`.
     pub fn renewals(&self) -> Vec<RegRenewal> {
         self.held
             .iter()
+            .filter(|(_, held)| !held.released)
             .map(|(reg_id, held)| RegRenewal {
                 reg_id: *reg_id,
                 advertised_credits: held.credits,
@@ -251,10 +290,28 @@ impl SessionRegistrations {
     fn entry(&self, reg_id: &RegId) -> Result<&HeldRegistration, UnknownRegistration> {
         self.held
             .get(reg_id)
+            .filter(|held| !held.released)
             .ok_or(UnknownRegistration { reg_id: *reg_id })
     }
 
     fn entry_mut(&mut self, reg_id: &RegId) -> Result<&mut HeldRegistration, UnknownRegistration> {
+        self.held
+            .get_mut(reg_id)
+            .filter(|held| !held.released)
+            .ok_or(UnknownRegistration { reg_id: *reg_id })
+    }
+
+    /// The registration a claim is made for, which includes one given up while its claim is unanswered.
+    fn claim_entry(&self, reg_id: &RegId) -> Result<&HeldRegistration, UnknownRegistration> {
+        self.held
+            .get(reg_id)
+            .ok_or(UnknownRegistration { reg_id: *reg_id })
+    }
+
+    fn claim_entry_mut(
+        &mut self,
+        reg_id: &RegId,
+    ) -> Result<&mut HeldRegistration, UnknownRegistration> {
         self.held
             .get_mut(reg_id)
             .ok_or(UnknownRegistration { reg_id: *reg_id })

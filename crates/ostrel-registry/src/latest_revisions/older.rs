@@ -22,6 +22,9 @@ pub(super) struct OlderRevisions {
     capacity: usize,
     known: BTreeMap<Key, Known>,
     remembered: VecDeque<Key>,
+    /// How many times what is remembered was dropped as a whole or for a contract, so that a read the Backend
+    /// answered after a drop is told from one that began after it.
+    generation: u64,
 }
 
 impl OlderRevisions {
@@ -30,7 +33,13 @@ impl OlderRevisions {
             capacity,
             known: BTreeMap::new(),
             remembered: VecDeque::new(),
+            generation: 0,
         }
+    }
+
+    /// What a read of the Backend is stamped with when it begins, to be given back to [`Self::remember`].
+    pub(super) fn generation(&self) -> u64 {
+        self.generation
     }
 
     pub(super) fn get(&self, key: &Key) -> Option<Known> {
@@ -38,10 +47,15 @@ impl OlderRevisions {
     }
 
     /// Remembers what is known of `key` unless something already is, and gives what is remembered: a task
-    /// that read the Backend while another did the same agrees with the one that finished first.
-    pub(super) fn remember(&mut self, key: Key, known: Known) -> Known {
+    /// that read the Backend while another did the same agrees with the one that finished first. What a read
+    /// that began before the last drop answered is given back and not remembered: the drop forgot the contract,
+    /// and the answer may be what it forgot.
+    pub(super) fn remember(&mut self, key: Key, known: Known, read_began_at: u64) -> Known {
         if let Some(existing) = self.known.get(&key) {
             return existing.clone();
+        }
+        if read_began_at != self.generation {
+            return known;
         }
         if self.known.len() >= self.capacity
             && let Some(oldest) = self.remembered.pop_front()
@@ -54,11 +68,13 @@ impl OlderRevisions {
     }
 
     pub(super) fn clear(&mut self) {
+        self.generation += 1;
         self.known.clear();
         self.remembered.clear();
     }
 
     pub(super) fn forget_package(&mut self, package: &ContractPackage) {
+        self.generation += 1;
         self.known.retain(|(known, _), _| known != package);
         self.remembered.retain(|(known, _)| known != package);
     }

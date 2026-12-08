@@ -180,9 +180,13 @@ impl LatestRevisions {
         number: RevisionNumber,
     ) -> Result<Option<Arc<LoadedRevision>>, BackendError> {
         let key = (package.clone(), number);
-        if let Some(known) = self.older_revisions().get(&key) {
-            return Ok(known);
-        }
+        let began_at = {
+            let older = self.older_revisions();
+            if let Some(known) = older.get(&key) {
+                return Ok(known);
+            }
+            older.generation()
+        };
         let read = backend
             .revision(package, number)
             .await?
@@ -192,7 +196,7 @@ impl LatestRevisions {
                     .ok()
             })
             .map(Arc::new);
-        Ok(self.older_revisions().remember(key, read))
+        Ok(self.older_revisions().remember(key, read, began_at))
     }
 
     async fn sync_or_log(&self, backend: &dyn Backend) {

@@ -104,10 +104,10 @@ enum Woke {
 }
 
 /// Reads the Session's frames until it closes: a frame the responder sent, the claim its credits are due, or
-/// the drain of the node. Once a responder that listed `drain_ack` sent `Drain`, the Session makes no new claim:
-/// every claim a step makes writes its invocations before the next frame is read, and a claim whose answer
-/// was lost is repeated at each claim tick, so `Drained` follows every invocation the Backend claimed. A
-/// responder that did not list it is claimed for as before. A Session whose access token has run out closes
+/// the drain of the node. Once a responder sent `Drain`, the Session makes no new claim: every claim a step
+/// makes writes its invocations before the next frame is read, and a claim whose answer is unknown is repeated
+/// at each claim tick, whether or not its registration was given up since. One that listed `drain_ack` is then
+/// sent `Drained` after every invocation the Backend claimed; one that did not is sent no `Drained`. A Session whose access token has run out closes
 /// `UNAUTHENTICATED`, which the claim cadence makes prompt even for a responder that has gone quiet.
 async fn exchange(
     service: &GatewayService,
@@ -296,19 +296,15 @@ async fn grant(
     claim(service, session, reg_id, sink).await
 }
 
-/// Claims for every registration the Session holds, which is what the poll interval is for: a responder with
-/// credits takes the invocations that arrived since its last grant.
+/// Claims for every registration the Session holds, and repeats the claim of one it gave up whose answer is
+/// unknown, which is what the poll interval is for: a responder with credits takes the invocations that arrived
+/// since its last grant.
 async fn claim_due(
     service: &GatewayService,
     session: Session,
     sink: &FrameSink<wire::SessionServerFrame>,
 ) -> Step {
-    let held: Vec<RegId> = session
-        .registrations
-        .renewals()
-        .iter()
-        .map(|renewal| renewal.reg_id)
-        .collect();
+    let held = session.registrations.claim_targets();
     claim_each(service, session, held, sink).await
 }
 
