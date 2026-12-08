@@ -672,3 +672,126 @@ fn a_call_error_reports_the_execution_of_every_interruption_that_stood_in_for_a_
         assert_eq!(error.executed(), executed);
     }
 }
+
+/// What a program that prints an error and each of its causes down the chain prints, one line each.
+fn chain(error: &(dyn std::error::Error + 'static)) -> Vec<String> {
+    std::iter::successors(Some(error), |level| level.source())
+        .map(ToString::to_string)
+        .collect()
+}
+
+#[test]
+fn a_failure_that_stood_in_for_a_final_frame_prints_each_level_of_its_chain_once() {
+    let failure = Failure::interrupted(Interruption::BeforeAccepted {
+        cause: StreamBroken::Closed,
+    });
+
+    assert_eq!(
+        chain(&failure),
+        vec![
+            "the call ended UNAVAILABLE, executed UNKNOWN".to_owned(),
+            "the call's stream broke before Ostrel accepted the call, which may have admitted it \
+             already"
+                .to_owned(),
+            "the gateway closed the call's stream without a final frame".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn a_failure_of_a_caller_with_no_token_keeps_the_token_error_in_its_chain() {
+    let failure = Failure::interrupted(Interruption::Unauthenticated {
+        cause: TokenError::UnexpectedStatus { status: 503 },
+    });
+
+    assert_eq!(
+        chain(&failure),
+        vec![
+            "the call ended REJECTED, executed NO".to_owned(),
+            "the caller has no access token".to_owned(),
+            "the token endpoint answered 503, which is no token response".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn a_failure_of_a_broken_protocol_keeps_the_violation_in_its_chain() {
+    let failure = Failure::interrupted(Interruption::Protocol(ProtocolViolation::AcceptedTwice));
+
+    assert_eq!(
+        chain(&failure),
+        vec![
+            "the call ended INTERNAL, executed UNKNOWN".to_owned(),
+            "the gateway broke the call protocol".to_owned(),
+            "the gateway accepted the call twice".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn a_failure_of_a_re_attach_keeps_the_break_in_its_chain() {
+    let failure = Failure::interrupted(Interruption::Reattach {
+        cause: StreamBroken::Moved {
+            reason: "DRAINING".to_owned(),
+        },
+    });
+
+    assert_eq!(
+        chain(&failure),
+        vec![
+            "the call ended UNAVAILABLE, executed UNKNOWN".to_owned(),
+            "the sdk could not re-attach to the accepted call".to_owned(),
+            "the node serving the call moved it elsewhere: DRAINING".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn a_failure_the_sdk_stood_in_for_without_a_cause_prints_its_own_level_and_the_interruption() {
+    let failure = Failure::interrupted(Interruption::DeadlinePassed);
+
+    assert_eq!(
+        chain(&failure),
+        vec![
+            "the call ended DEADLINE_EXCEEDED, executed UNKNOWN".to_owned(),
+            "the call's deadline passed while the sdk was re-attaching to it".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn a_failure_the_gateway_decided_prints_its_detail_on_its_own_level() {
+    let completion = Completion::of_final(ended(
+        Outcome {
+            detail: "no responder serves the op".to_owned(),
+            ..outcome(OutcomeCode::NoResponders)
+        },
+        &[],
+    ));
+    let Completion::Failed(failure) = completion else {
+        panic!("a decided failure is a failure, got {completion:?}");
+    };
+
+    assert_eq!(
+        chain(&failure),
+        vec![
+            "the call ended NO_RESPONDERS, executed UNKNOWN: no responder serves the op".to_owned()
+        ]
+    );
+}
+
+#[test]
+fn a_call_error_of_an_outcome_prints_the_failure_chain_once() {
+    let error: CallError<&str> = CallError::Ostrel(Failure::interrupted(Interruption::Protocol(
+        ProtocolViolation::AcceptedTwice,
+    )));
+
+    assert_eq!(
+        chain(&error),
+        vec![
+            "the call ended INTERNAL, executed UNKNOWN".to_owned(),
+            "the gateway broke the call protocol".to_owned(),
+            "the gateway accepted the call twice".to_owned(),
+        ]
+    );
+}

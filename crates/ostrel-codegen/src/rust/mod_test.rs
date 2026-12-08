@@ -1390,7 +1390,7 @@ fn the_error_of_a_collected_broadcast_is_the_calls_error_with_the_branches_recei
         &stub,
         "impl fmt::Display for OrdersCreateCollectFailed {\n    \
          fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        \
-         fmt::Display::fmt(&self.error, f)\n    }\n}",
+         f.write_str(\"the call of `acme.orders.v1.Orders/Create` was not decided with a response\")\n    }\n}",
     );
     assert_declares(
         &stub,
