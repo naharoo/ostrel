@@ -855,6 +855,12 @@ impl FakeBackend {
     }
 
     /// From now `call` finds no record of the call, though the call is still listed.
+    /// Forgets every claim it could replay, as the Backend does once its replay window has ended, so a repeat of
+    /// one is a new claim.
+    pub(crate) fn forget_claim_replays(&self) {
+        self.state().claim_replays.clear();
+    }
+
     pub(crate) fn lose_record(&self, call_id: CallId) {
         self.state().lost_records.insert(call_id);
     }

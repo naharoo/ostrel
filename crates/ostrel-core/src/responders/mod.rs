@@ -559,6 +559,8 @@ impl<'a> ResponderSessions<'a> {
     }
 
     /// Records the result the Session reported for one of its attempts, freeing the capacity the attempt held.
+    /// An attempt the Backend refuses as unknown, or whose branch or own result is already final, is over, so
+    /// it leaves the Session as one that ended. Any other refusal leaves it running, to be reported again.
     pub async fn complete(
         &self,
         instance: &ResponderInstance,
@@ -574,7 +576,10 @@ impl<'a> ResponderSessions<'a> {
             reported,
         )
         .await;
-        if matches!(recorded, Ok(()) | Err(ResultRefused::UnknownAttempt)) {
+        if matches!(
+            recorded,
+            Ok(()) | Err(ResultRefused::UnknownAttempt | ResultRefused::AlreadyCompleted)
+        ) {
             held.ended(attempt);
         }
         recorded

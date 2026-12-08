@@ -2138,6 +2138,20 @@ async fn the_fake_replays_a_claim_by_its_claim_id() {
 }
 
 #[tokio::test]
+async fn a_claim_the_fake_forgot_is_claimed_afresh_by_its_claim_id() {
+    let backend = FakeBackend::new(backend_clock());
+    let (_, registration) = queued(&backend, "eu").await;
+    let request = claim(registration.reg_id, &registration.session_id, "c-1", 4);
+    let first = backend.claim_invocations(request.clone()).await.unwrap();
+
+    backend.forget_claim_replays();
+    let again = backend.claim_invocations(request).await.unwrap();
+
+    assert_eq!(first.len(), 1);
+    assert_eq!(again, Vec::new(), "the queue holds nothing more to claim");
+}
+
+#[tokio::test]
 async fn the_fake_claims_nothing_for_another_group_another_session_or_a_passed_queue_expiry() {
     let clock = backend_clock();
     let backend = FakeBackend::new(Arc::clone(&clock));
