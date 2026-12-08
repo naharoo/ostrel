@@ -21,6 +21,10 @@ use crate::test_support::{
     local_clock, new_call, op, orders_revision, synced_revisions, system_time,
 };
 
+/// How many times a test lets the other tasks run while it waits for a listing: a bound after which the
+/// assertion that follows fails with what was listed, where an unbounded loop would hang.
+const YIELDS_BEFORE_GIVING_UP: u32 = 10_000;
+
 const CREATE: &str = "acme.orders.v1.Orders/Create";
 const LOOKUP: &str = "acme.orders.v1.Orders/Lookup";
 const ORDER: &str = "acme.orders.v1.Order";
@@ -317,7 +321,10 @@ async fn a_registration_is_answered_and_a_heartbeat_served_while_a_wake_is_held_
             .expect("the Session holds it");
         let mut wake = std::pin::pin!(sessions.serve_queued_wakes(&mut queue));
         let mut listed = Vec::new();
-        while listed.is_empty() {
+        for _ in 0..YIELDS_BEFORE_GIVING_UP {
+            if !listed.is_empty() {
+                break;
+            }
             tokio::select! {
                 biased;
                 served = &mut wake => panic!("the wake served {served} while its listing is held"),
@@ -1955,7 +1962,7 @@ async fn a_registration_that_finds_the_wake_queue_full_is_answered_and_the_reque
         .with_writer(log.clone())
         .with_ansi(false)
         .finish();
-    let _installed = tracing::subscriber::set_default(subscriber);
+    let _installed = crate::test_support::set_logger(subscriber);
 
     with_sessions!(&fixture, |sessions| {
         let (requests, mut queue) = wake_channel();
@@ -2021,7 +2028,10 @@ async fn the_wake_loop_goes_on_serving_requests_after_the_first() {
         let mut serving = std::pin::pin!(sessions.serve_wakes(queue));
         let mut listed = Vec::new();
 
-        while listed.len() < 2 {
+        for _ in 0..YIELDS_BEFORE_GIVING_UP {
+            if listed.len() >= 2 {
+                break;
+            }
             tokio::select! {
                 biased;
                 () = &mut serving => panic!("the loop ended after {} listings: a node's loop runs until it is stopped", listed.len()),
@@ -2035,7 +2045,10 @@ async fn the_wake_loop_goes_on_serving_requests_after_the_first() {
             .send(vec![op(CREATE)])
             .await
             .expect("the queue is open");
-        while listed.len() < 3 {
+        for _ in 0..YIELDS_BEFORE_GIVING_UP {
+            if listed.len() >= 3 {
+                break;
+            }
             tokio::select! {
                 biased;
                 () = &mut serving => panic!("the loop ended while it waits for a request"),

@@ -114,7 +114,7 @@ async fn connect_warns_when_the_eviction_policy_cannot_be_verified() {
         .without_time()
         .with_writer(move || writer.clone())
         .finish();
-    let _default = tracing::subscriber::set_default(subscriber);
+    let _default = crate::test_support::set_logger(subscriber);
 
     let connected = RedisBackend::connect(crate::test_support::settings_for(
         &redis.url_for("ostrel", "pw"),

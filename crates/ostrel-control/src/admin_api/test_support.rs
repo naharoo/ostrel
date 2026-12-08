@@ -303,3 +303,7 @@ impl Write for LogWriter {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "test_support_test.rs"]
+mod test_support_test;

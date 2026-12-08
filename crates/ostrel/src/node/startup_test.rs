@@ -423,7 +423,7 @@ fn a_start_dropped_where_no_runtime_runs_leaves_the_lease_and_says_so() {
     let (taken, node) = runtime.block_on(cluster.took_a_lease());
     let logs = Logs::default();
 
-    tracing::subscriber::with_default(logs.logger(), || drop(taken));
+    crate::test_support::with_logger(logs.logger(), || drop(taken));
 
     assert_eq!(runtime.block_on(cluster.node_ids()), vec![node]);
     assert_eq!(
@@ -442,7 +442,7 @@ fn a_start_dropped_on_a_runtime_that_ends_before_the_leave_ran_leaves_the_lease(
     let (taken, node) = runtime.block_on(cluster.took_a_lease());
     let logs = Logs::default();
 
-    tracing::subscriber::with_default(logs.logger(), || {
+    crate::test_support::with_logger(logs.logger(), || {
         runtime.block_on(async { drop(taken) });
     });
     drop(runtime);

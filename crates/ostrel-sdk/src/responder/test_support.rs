@@ -723,7 +723,7 @@ pub(crate) fn captured() -> (Logs, tracing::subscriber::DefaultGuard) {
         .with_ansi(false)
         .with_writer(move || Sink(Arc::clone(&sink)))
         .finish();
-    (Logs(buffer), tracing::subscriber::set_default(subscriber))
+    (Logs(buffer), crate::test_support::set_logger(subscriber))
 }
 
 /// What every frame a test collected carries, encoded, so a test can look for bytes that must not be

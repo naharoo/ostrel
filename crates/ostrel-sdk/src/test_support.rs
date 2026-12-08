@@ -490,3 +490,26 @@ pub(crate) fn refusing_every_call() -> GatewayRpcs {
         session: refused(),
     }
 }
+
+/// Tracing caches whether a callsite is enabled from the first thread that reaches it, and with one logger
+/// alive that is the logger of that thread alone: a thread of another test that has none would cache
+/// "disabled" for every test of the process. A logger every thread has, which writes nothing, keeps every
+/// callsite enabled, so that the logger a test sets for its own thread sees what it should.
+fn enable_every_callsite_for_every_thread() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        tracing::subscriber::set_global_default(tracing_subscriber::registry())
+            .expect("no other logger is the default of the process");
+    });
+}
+
+/// Makes `subscriber` the logger of the current thread until the guard is dropped.
+pub(crate) fn set_logger(
+    subscriber: impl tracing::Subscriber + Send + Sync + 'static,
+) -> tracing::subscriber::DefaultGuard {
+    tracing::subscriber::set_default(subscriber)
+}
+
+#[cfg(test)]
+#[path = "test_support_test.rs"]
+mod test_support_test;

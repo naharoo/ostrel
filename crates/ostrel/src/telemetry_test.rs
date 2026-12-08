@@ -53,7 +53,7 @@ impl MakeWriter<'_> for Captured {
 /// The text a logger wrote while `emit` ran.
 fn written(level: LevelFilter, emit: impl FnOnce()) -> String {
     let captured = Captured::default();
-    tracing::subscriber::with_default(json_subscriber(level, captured.clone()), emit);
+    crate::test_support::with_logger(json_subscriber(level, captured.clone()), emit);
     let bytes = captured.0.lock().expect("the capture is not poisoned");
     String::from_utf8(bytes.clone()).expect("the logger writes text")
 }
@@ -170,7 +170,7 @@ fn a_line_names_its_node_once_the_node_is_named() {
 fn naming_a_node_is_refused_by_a_logger_that_is_not_the_json_one() {
     let text = fmt::Subscriber::builder().with_writer(io::sink).finish();
 
-    let named = tracing::subscriber::with_default(text, || {
+    let named = crate::test_support::with_logger(text, || {
         announce_node(NodeId::generate(), &LogsConfig::default())
     });
 

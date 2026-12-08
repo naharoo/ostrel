@@ -1038,7 +1038,7 @@ fn logging() -> (Logs, tracing::subscriber::DefaultGuard) {
         .with_ansi(false)
         .with_max_level(tracing::Level::TRACE)
         .finish();
-    (logs, tracing::subscriber::set_default(subscriber))
+    (logs, crate::test_support::set_logger(subscriber))
 }
 
 #[tokio::test]
