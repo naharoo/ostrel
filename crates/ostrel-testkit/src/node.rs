@@ -316,6 +316,7 @@ pub struct Responder {
     stop: Option<oneshot::Sender<()>>,
     task: tokio::task::JoinHandle<Result<(), ServeError>>,
     ready: Option<Ready>,
+    readiness: Option<Result<(), StopError>>,
 }
 
 /// Why a responder did not stop cleanly.
@@ -341,17 +342,21 @@ impl Responder {
             stop: Some(stop),
             task,
             ready: Some(ready),
+            readiness: None,
         }
     }
 
     /// Waits until the node holds every registration of the responder, or fails with the reason the responder
     /// ended first, such as the node's refusal. Asked again once it completed, it answers at once.
     pub async fn until_ready(&mut self) -> Result<(), StopError> {
-        let Some(ready) = self.ready.take() else {
-            return Ok(());
-        };
-        within("the responder ready", PATIENCE, ready.wait()).await??;
-        Ok(())
+        if let Some(ready) = self.ready.take() {
+            let outcome = match within("the responder ready", PATIENCE, ready.wait()).await {
+                Ok(waited) => waited.map_err(StopError::from),
+                Err(stalled) => Err(StopError::from(stalled)),
+            };
+            self.readiness = Some(outcome);
+        }
+        self.readiness.clone().unwrap_or(Ok(()))
     }
 
     /// Drains the responder as `Serve::run_until` does, and answers how it ended.
