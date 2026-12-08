@@ -1424,6 +1424,58 @@ async fn a_call_of_an_op_the_listener_hides_stays_hidden_after_it_has_finished()
 }
 
 #[tokio::test]
+async fn the_answer_to_a_cancel_is_the_calls_status_for_a_party_the_attach_rule_refuses() {
+    let node = Node::running().await;
+    let call_id = node.fixture.admit_call_of(CREATE).await;
+    let stranger = caller("billing-app", "");
+
+    let by_attach_rule = node
+        .attachments()
+        .look_up(&stranger, call_id, &listener("internal"))
+        .await;
+    let after_cancel = node
+        .attachments()
+        .look_up_after_cancel(call_id, &listener("internal"))
+        .await;
+    let by_maker = node
+        .attachments()
+        .look_up(&calling_client(), call_id, &listener("internal"))
+        .await;
+
+    assert_eq!(by_attach_rule, Err(CallRefused::NotFound { call_id }));
+    assert_eq!(
+        after_cancel, by_maker,
+        "the status read after a cancel is the one the Client that made the call reads"
+    );
+    assert!(matches!(after_cancel, Ok(CallLookup::InProgress { .. })));
+}
+
+#[tokio::test]
+async fn the_answer_to_a_cancel_of_a_call_the_listener_hides_or_that_does_not_exist_is_not_found() {
+    for (what, on, op_text) in hiding_cases() {
+        let node = Node::running().await;
+        let call_id = node.fixture.admit_call_of(op_text).await;
+        let unknown = CallId::generate();
+
+        let hidden = node
+            .attachments()
+            .look_up_after_cancel(call_id, &listener(on))
+            .await;
+        let absent = node
+            .attachments()
+            .look_up_after_cancel(unknown, &listener(on))
+            .await;
+
+        assert_eq!(hidden, Err(CallRefused::NotFound { call_id }), "{what}");
+        assert_eq!(
+            absent,
+            Err(CallRefused::NotFound { call_id: unknown }),
+            "{what}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn the_listener_hides_a_call_before_the_ops_rules_are_asked_who_may_see_it() {
     let node = Node::running().await;
     let call_id = node.fixture.admit_call_of(CREATE).await;
