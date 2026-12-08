@@ -1862,6 +1862,7 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "clap",
+ "futures-util",
  "ostrel-auth",
  "ostrel-backend",
  "ostrel-backend-memory",
