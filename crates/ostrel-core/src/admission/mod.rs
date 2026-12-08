@@ -19,7 +19,7 @@ use std::time::Duration;
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Backend;
 pub use ostrel_backend::types::GroupLimits;
-use ostrel_backend::types::{DedupRecordState, DedupSpec, NewCall};
+use ostrel_backend::types::{Admission, DedupRecordState, DedupSpec, NewCall};
 use ostrel_config::{HousekeepingConfig, ListenerConfig, MetadataConfig, QuotaConfig};
 use ostrel_proto::identifiers::{CallId, GroupName, NodeId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{Identity, TraceContext};
@@ -302,9 +302,17 @@ impl<'a> AdmissionPipeline<'a> {
         let budget =
             AdmitRetryBudget::new(ADMIT_TRIES).following(AdmissionRetry::of_snapshot(&snapshot));
         let answer = match admit_through(
-            |call| {
-                self.local_quotas
+            |call| async {
+                let answered = self
+                    .local_quotas
                     .admit(self.backend, self.clock, &quotas, call)
+                    .await;
+                if let Some(metrics) = &self.metrics
+                    && let Ok(Admission::Throttled { quota, .. }) = &answered
+                {
+                    metrics.throttled(&op.id, quota);
+                }
+                answered
             },
             &new_call,
             budget,

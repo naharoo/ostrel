@@ -61,6 +61,8 @@ A call's duration (`ostrel_call_duration_seconds`) ends when the node read the a
 
 `ostrel_dedup_total` counts a call that claims an idempotency key by what the Backend answered, once per request: `new` where it created the Dedup Record, `attached` for a duplicate of a call that has not finished, `cached` for a duplicate whose kept result is returned, `expired` for a duplicate whose kept result is gone, `conflict` for a key held for another request; a call that claims no key, and one whose admission was refused before the Backend answered, is counted by none [SD].
 
+`ostrel_throttled_total` counts each admission try that a quota refused, under the name of that quota, including a try the op's retry rule then sends again, so it can exceed the calls that end `THROTTLED` [SD].
+
 `op` and `group` are bounded by registered contracts/groups; operators with very many groups can disable the `group` label via config `observability.metrics.group_label: false` [SD].
 
 ## 28.4 Audit log

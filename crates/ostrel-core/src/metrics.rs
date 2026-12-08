@@ -71,6 +71,12 @@ struct DedupLabels {
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct ThrottleLabels {
+    op: String,
+    quota: String,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct CallLabels {
     op: String,
     exchange_pattern: &'static str,
@@ -145,6 +151,7 @@ pub struct Metrics {
     deprecated_calls: Family<OpLabels, Counter>,
     calls: Family<CallLabels, Counter>,
     dedup: Family<DedupLabels, Counter>,
+    throttled: Family<ThrottleLabels, Counter>,
     call_duration: HistogramFamily<CallOutcomeLabels>,
     attempts: Family<AttemptLabels, Counter>,
     reaper_claims: Family<KindLabels, Counter>,
@@ -164,6 +171,7 @@ impl Metrics {
         );
         let calls = Family::default();
         let dedup = Family::default();
+        let throttled = Family::default();
         let call_duration =
             Family::new_with_constructor(call_duration_histogram as fn() -> Histogram);
         let admission_duration =
@@ -194,6 +202,11 @@ impl Metrics {
             "ostrel_dedup",
             "Calls that claimed an idempotency key, by what the Backend answered",
             dedup.clone(),
+        );
+        registry.register(
+            "ostrel_throttled",
+            "Admission tries a quota refused",
+            throttled.clone(),
         );
         registry.register(
             "ostrel_call_duration_seconds",
@@ -253,6 +266,7 @@ impl Metrics {
             deprecated_calls,
             calls,
             dedup,
+            throttled,
             call_duration,
             attempts,
             reaper_claims,
@@ -308,6 +322,16 @@ impl Metrics {
             .get_or_create(&DedupLabels {
                 op: op.to_string(),
                 result: result.label(),
+            })
+            .inc();
+    }
+
+    /// An admission try that the quota `quota` refused.
+    pub fn throttled(&self, op: &OpId, quota: &str) {
+        self.throttled
+            .get_or_create(&ThrottleLabels {
+                op: op.to_string(),
+                quota: quota.to_owned(),
             })
             .inc();
     }
