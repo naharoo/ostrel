@@ -189,7 +189,7 @@ async fn an_attached_caller_of_a_running_call_is_answered_deadline_exceeded_when
         started: started.clone(),
     }
     .handlers()?;
-    let responder = Responder::start(
+    let mut responder = Responder::start(
         client
             .serve(handlers)
             .only(&[Orders::CANCEL, Orders::MOVE])
@@ -197,7 +197,7 @@ async fn an_attached_caller_of_a_running_call_is_answered_deadline_exceeded_when
             .capacity(1)
             .drain_timeout(Duration::from_millis(100)),
     );
-    within("the responder serving", PATIENCE, until_served(&client)).await??;
+    responder.until_ready().await?;
     let call = tokio::spawn(
         OrdersClient::new(&client)
             .r#move(pb::CancelOrderRequest {
