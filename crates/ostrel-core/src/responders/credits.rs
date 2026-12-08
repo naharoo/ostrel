@@ -331,19 +331,14 @@ impl SessionRegistrations {
         self.held.keys().copied().collect()
     }
 
-    /// The credits every registration of the Session advertises, for one `renew`: none while its claim has no
-    /// answer, as what that claim took is not booked yet.
+    /// The credits every registration of the Session advertises, for one `renew`.
     pub fn renewals(&self) -> Vec<RegRenewal> {
         self.held
             .iter()
             .filter(|(_, held)| !held.released)
             .map(|(reg_id, held)| RegRenewal {
                 reg_id: *reg_id,
-                advertised_credits: if held.unanswered.is_some() {
-                    0
-                } else {
-                    held.credits
-                },
+                advertised_credits: held.credits,
             })
             .collect()
     }
