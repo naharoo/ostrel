@@ -69,11 +69,9 @@ impl FileInterference {
             return false;
         };
         armed.lines().any(|line| {
-            let Some((verb, what)) = line.split_once(' ') else {
-                panic!("the chaos arm file holds `{line}`, which is no directive");
-            };
+            let (verb, what) = line.split_once(' ').unwrap_or((line, ""));
             assert!(
-                matches!(verb, "drop" | "hold"),
+                matches!(verb, "drop" | "hold") && !what.is_empty(),
                 "the chaos arm file holds `{line}`, which is no directive"
             );
             verb == directive && what == subject
@@ -94,12 +92,21 @@ impl FileInterference {
 }
 
 impl Interference for FileInterference {
-    fn delivers(&self, _event: &Event) -> bool {
-        true
+    fn delivers(&self, event: &Event) -> bool {
+        let kind = kind_of(event);
+        let dropped = self.armed("drop", kind);
+        if dropped {
+            self.acknowledge("dropped", kind);
+        }
+        !dropped
     }
 
-    fn holds(&self, _method: &'static str) -> bool {
-        false
+    fn holds(&self, method: &'static str) -> bool {
+        let held = self.armed("hold", method);
+        if held {
+            self.acknowledge("held", method);
+        }
+        held
     }
 }
 

@@ -9,6 +9,7 @@ use tokio::io::{AsyncBufReadExt as _, AsyncRead, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::watch;
 
+use crate::interference::CHAOS_DIR_VAR;
 use crate::node_config::{Extra, NodeConfig, REDIS_URL_VAR, SIGNING_KEYS_VAR, Timing};
 use crate::ports::Ports;
 use crate::proxy::Proxy;
@@ -210,6 +211,7 @@ impl Node {
             .arg("serve")
             .env(REDIS_URL_VAR, &redis_url)
             .env(SIGNING_KEYS_VAR, launch.extra.options.signing_keys_json())
+            .env(CHAOS_DIR_VAR, &launch.dir)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

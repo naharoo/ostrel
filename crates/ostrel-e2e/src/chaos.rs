@@ -95,6 +95,10 @@ impl Chaos {
         self.draw("at ", name, points)
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "the index is a remainder of N, and N is not zero by the assertion above it"
+    )]
     fn draw<T: Copy + Debug, const N: usize>(
         &mut self,
         prefix: &'static str,
