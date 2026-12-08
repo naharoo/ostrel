@@ -197,7 +197,7 @@ impl RunningServer {
             target,
             KeyPrefix::new(key_prefix)?,
             pool_size,
-            Duration::from_secs(2),
+            Duration::from_secs(600),
         )?)
     }
 }

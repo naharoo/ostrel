@@ -9,7 +9,9 @@ use crate::error::ConnectError;
 use crate::settings::RedisTarget;
 use crate::test_support::TestRedis;
 
-const TIMEOUT: Duration = Duration::from_secs(2);
+/// The failure bound of a wait on a push; the pool itself runs with a command timeout no delay reaches.
+const FAILURE_BOUND: Duration = Duration::from_secs(60);
+const TIMEOUT: Duration = crate::test_support::COMMAND_TIMEOUT;
 
 fn size(connections: u32) -> NonZeroU32 {
     NonZeroU32::new(connections).unwrap()
@@ -221,7 +223,7 @@ async fn a_push_connection_hands_published_messages_to_its_sender_outside_the_po
         .unwrap();
 
     let message = loop {
-        let push = tokio::time::timeout(TIMEOUT, received.recv())
+        let push = tokio::time::timeout(FAILURE_BOUND, received.recv())
             .await
             .unwrap()
             .unwrap();

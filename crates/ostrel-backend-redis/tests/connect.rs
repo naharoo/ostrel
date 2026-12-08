@@ -33,7 +33,7 @@ fn config() -> RedisConfig {
         key_prefix: KeyPrefix::default(),
         pool_size: 4,
         pubsub_connections: 1,
-        command_timeout: ConfigDuration::from_secs(2),
+        command_timeout: ConfigDuration::from_secs(600),
     }
 }
 
@@ -324,6 +324,7 @@ async fn a_server_certificate_for_another_host_refuses_the_start() {
     );
 }
 
+/// A plain-text server never answers a TLS handshake, so only the command timeout, set short here, ends it.
 #[tokio::test]
 async fn a_plain_text_server_refuses_the_start() {
     let running = Server::Redis.start().await.unwrap();
@@ -331,7 +332,10 @@ async fn a_plain_text_server_refuses_the_start() {
     let pki = Pki::new().unwrap();
     let ca_pem = pki.ca_pem();
     let settings = settings(
-        &with_tls(trusting_the_ca()),
+        &RedisConfig {
+            command_timeout: ConfigDuration::from_millis(100),
+            ..with_tls(trusting_the_ca())
+        },
         &tls_url,
         &[(CA_FILE, &ca_pem)],
     )

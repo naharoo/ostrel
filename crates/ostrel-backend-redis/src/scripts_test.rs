@@ -1,5 +1,4 @@
 use std::num::NonZeroU32;
-use std::time::Duration;
 
 use super::*;
 use crate::connection::CommandPool;
@@ -16,7 +15,7 @@ async fn open(redis: &TestRedis) -> CommandPool {
     CommandPool::open(
         RedisTarget::standalone(&redis.url).unwrap(),
         NonZeroU32::new(1).unwrap(),
-        Duration::from_secs(2),
+        crate::test_support::COMMAND_TIMEOUT,
     )
     .await
     .unwrap()
@@ -236,7 +235,7 @@ async fn reports_the_script_redis_refuses_to_load() {
     let pool = CommandPool::open(
         RedisTarget::standalone(&redis.url_for("ostrel", "pw")).unwrap(),
         NonZeroU32::new(1).unwrap(),
-        Duration::from_secs(2),
+        crate::test_support::COMMAND_TIMEOUT,
     )
     .await
     .unwrap();
