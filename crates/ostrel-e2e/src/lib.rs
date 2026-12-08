@@ -6,6 +6,7 @@
 
 pub mod cluster;
 pub mod config_options;
+pub mod container_name;
 pub mod descriptors;
 pub mod dev_node;
 pub mod frame_relay;

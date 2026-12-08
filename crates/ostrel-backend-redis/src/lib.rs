@@ -9,6 +9,8 @@ mod cancellation;
 mod claim;
 mod completion;
 mod connection;
+#[cfg(test)]
+mod container_name;
 mod continuation;
 mod contracts;
 mod dedup;
