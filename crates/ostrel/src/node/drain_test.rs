@@ -759,3 +759,36 @@ async fn an_ops_port_with_no_connection_ends_at_once_and_says_nothing() {
     assert_eq!(started.elapsed(), Duration::ZERO);
     assert_eq!(cut_lines(&logs), Vec::<String>::new());
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_drain_that_ran_out_on_a_task_that_holds_no_connection_cuts_nothing_and_says_nothing() {
+    let (logs, _logger) = logging();
+    let node = Node::new().await.with_a_connection_that_stays_open();
+
+    let drained = node.drained(Duration::from_secs(30)).await;
+
+    assert!(
+        drained
+            .steps
+            .contains(&DrainStep::WaitedForConnections { timed_out: true }),
+        "{:?}",
+        drained.steps
+    );
+    assert_eq!(cut_lines(&logs), Vec::<String>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ops_port_that_ran_out_on_a_task_that_holds_no_connection_cuts_nothing_and_says_nothing()
+{
+    let (logs, _logger) = logging();
+    let connections = Connections::new();
+    let mut ops = Switch::new();
+    ops.run("a task that never ends", std::future::pending());
+    let grace = Duration::from_secs(5);
+    let started = tokio::time::Instant::now();
+
+    ops.stopped_within(grace, &connections).await;
+
+    assert_eq!(started.elapsed(), grace);
+    assert_eq!(cut_lines(&logs), Vec::<String>::new());
+}
