@@ -134,6 +134,11 @@ type Requested = u64;
 struct Follower;
 
 #[cfg(not(feature = "test-clock"))]
+#[expect(
+    clippy::unused_self,
+    clippy::unused_async,
+    reason = "the stand-in has the signatures of the follower a build with `test-clock` uses"
+)]
 impl Follower {
     fn join(_clock: &NodeClock) -> Self {
         Self
