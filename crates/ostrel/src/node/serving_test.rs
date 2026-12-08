@@ -168,3 +168,31 @@ async fn a_request_in_flight_when_serving_is_asked_to_stop_is_still_answered() {
         .expect("serving ends once its last request is answered")
         .expect("serving does not panic");
 }
+
+/// On Linux two sockets that do not listen share an address, so a duplicate surfaces at listen.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_port_on_an_address_another_port_listens_on_fails_at_listen_saying_it_cannot_listen() {
+    let first = bound(&"127.0.0.1:0".parse().expect("an address"))
+        .await
+        .expect("a free port is taken");
+    let address = first.local_addr();
+    let second = bound(&address.to_string().parse().expect("an address"))
+        .await
+        .expect("a socket that does not listen shares the address");
+    let _listening = first.listen().expect("the first port listens");
+
+    let refused = second.listen().expect_err("the address is listened on");
+
+    assert_eq!(
+        (
+            refused
+                .to_string()
+                .starts_with(&format!("cannot listen on {address}: ")),
+            refused.address.clone(),
+            refused.source.kind()
+        ),
+        (true, address.to_string(), std::io::ErrorKind::AddrInUse),
+        "{refused}"
+    );
+}
