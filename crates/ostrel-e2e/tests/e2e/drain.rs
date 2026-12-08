@@ -393,12 +393,11 @@ async fn caller_that_ignores_the_shutdown(
         .write_all(&h2_frame(FRAME_DATA, 0, 1, &data)?)
         .await?;
     let call_id = bounded("the call being accepted", GRACE, async {
-        match next_call_frame(&mut stream).await? {
-            invoke_server_frame::Frame::Accepted(accepted) => {
-                Ok::<CallId, Box<dyn std::error::Error>>(accepted.call_id.parse()?)
-            }
-            other => Err(format!("the stream answered {other:?} before Accepted").into()),
-        }
+        let first = next_call_frame(&mut stream).await?;
+        let invoke_server_frame::Frame::Accepted(accepted) = first else {
+            return Err(format!("the stream answered {first:?} before Accepted").into());
+        };
+        Ok::<CallId, Box<dyn std::error::Error>>(accepted.call_id.parse()?)
     })
     .await??;
     Ok((stream, call_id))
@@ -434,7 +433,7 @@ async fn call_in_flight_when_its_connection_is_cut(
         .await?;
     let drain_timeout = cluster.timing().drain_timeout;
 
-    cluster.nodes[0].terminate()?;
+    cluster.node(0).terminate()?;
     let told = bounded(
         "the node telling the call it moved",
         GRACE,
@@ -445,7 +444,7 @@ async fn call_in_flight_when_its_connection_is_cut(
         matches!(told, invoke_server_frame::Frame::Moved(_)),
         "{told:?}"
     );
-    until_cut_logged(&cluster.nodes[0], drain_timeout + GRACE, 1).await?;
+    until_cut_logged(cluster.node(0), drain_timeout + GRACE, 1).await?;
     Ok(CutInFlight {
         call_id,
         responder,

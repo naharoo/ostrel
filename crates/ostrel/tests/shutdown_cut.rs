@@ -32,7 +32,7 @@ const LONG: u64 = 100;
 
 /// Runs `test` on a current-thread runtime with paused time, in a thread of its own so that the real clock can
 /// fail it when it never ends.
-fn on_paused_runtime<Test, Running>(what: &'static str, test: Test)
+fn on_paused_runtime<Test, Running>(what: &'static str, test: Test) -> Ok
 where
     Test: FnOnce() -> Running + Send + 'static,
     Running: Future<Output = Ok>,
@@ -49,10 +49,12 @@ where
         };
         drop(done.send(result));
     });
-    match outcome.recv_timeout(WATCHDOG) {
-        Ok(result) => assert_eq!(result, Ok(()), "{what}"),
-        Err(_stalled) => panic!("{what}: a connection the node should have cut stayed open"),
-    }
+    outcome
+        .recv_timeout(WATCHDOG)
+        .map_err(|stalled| {
+            format!("{what}: a connection the node should have cut stayed open ({stalled})")
+        })?
+        .map_err(|failed| format!("{what}: {failed}"))
 }
 
 const H2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
@@ -118,7 +120,7 @@ async fn until_ended_by_the_node(stream: &mut TcpStream) {
 /// signal that tells it to shut down, and the signal that it returned.
 struct Running {
     ports: BoundPorts,
-    shut_down: oneshot::Sender<()>,
+    tell_to_stop: oneshot::Sender<()>,
     returned: oneshot::Receiver<Result<(), String>>,
 }
 
@@ -131,11 +133,11 @@ where
     settings.config.node.drain_timeout = ConfigDuration::from_secs(drain_timeout);
     settings.config.node.shutdown_grace = ConfigDuration::from_secs(shutdown_grace);
     let (embedding, bound) = Embedding::on(Arc::new(ManualClock::new(Ts::UNIX_EPOCH)));
-    let (shut_down, shutdown) = oneshot::channel::<()>();
+    let (tell_to_stop, stop_told) = oneshot::channel::<()>();
     let (tell_returned, returned) = oneshot::channel();
     let node = async {
         let ended = dev_embedded(&settings, embedding, async {
-            drop(shutdown.await);
+            drop(stop_told.await);
         })
         .await
         .map_err(|abort| abort.to_string());
@@ -147,7 +149,7 @@ where
             .map_err(|_never_ready| "the node never reported its ports".to_owned())?;
         around(Running {
             ports,
-            shut_down,
+            tell_to_stop,
             returned,
         })
         .await
@@ -160,7 +162,7 @@ impl Running {
     /// Tells the node to shut down, and returns how long it took, on the paused clock, to return.
     async fn shut_down_and_wait(self) -> Result<Duration, String> {
         let started = Instant::now();
-        self.shut_down
+        self.tell_to_stop
             .send(())
             .map_err(|()| "the node was gone before it was told to shut down".to_owned())?;
         self.returned
@@ -172,7 +174,7 @@ impl Running {
 
 #[test]
 fn a_client_on_the_data_port_and_one_on_the_control_port_that_ignore_the_shutdown_are_cut_at_the_drain_timeout_while_the_runtime_lives()
- {
+-> Ok {
     on_paused_runtime("the data and control ports", || {
         run_around(SHORT, LONG, |node| async move {
             let data = node.ports.listener("dev").ok_or("no data listener")?;
@@ -190,12 +192,12 @@ fn a_client_on_the_data_port_and_one_on_the_control_port_that_ignore_the_shutdow
             );
             Ok(())
         })
-    });
+    })
 }
 
 #[test]
 fn a_client_on_the_ops_port_that_ignores_the_shutdown_is_cut_at_the_shutdown_grace_while_the_runtime_lives()
- {
+-> Ok {
     on_paused_runtime("the ops port", || {
         run_around(LONG, SHORT, |node| async move {
             let mut on_ops = client_that_ignores_the_shutdown(node.ports.ops).await?;
@@ -209,5 +211,5 @@ fn a_client_on_the_ops_port_that_ignores_the_shutdown_is_cut_at_the_shutdown_gra
             );
             Ok(())
         })
-    });
+    })
 }
