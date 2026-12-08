@@ -49,7 +49,7 @@ fn a_callsite_first_reached_on_a_thread_without_a_logger_is_still_captured_by_th
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_auto_clock_sleep_moves_the_clock_to_its_instant_and_ends() {
     let clock = auto_local_clock();
     let start = clock.now();
@@ -71,4 +71,24 @@ async fn an_auto_clock_sleep_to_an_instant_in_the_past_ends_without_moving_the_c
         .await;
 
     assert_eq!(clock.now(), now);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_auto_clock_sleep_does_not_end_while_another_task_can_still_run() {
+    let clock = auto_local_clock();
+    let start = clock.now();
+    let until = Ts::try_from(start.unix_micros() + 2_500_000).unwrap();
+    let answer = async {
+        tokio::task::yield_now().await;
+        7
+    };
+
+    let first = tokio::select! {
+        biased;
+        answered = answer => Some(answered),
+        () = clock.sleep_until(until) => None,
+    };
+
+    assert_eq!(first, Some(7));
+    assert_eq!(clock.now(), start);
 }
