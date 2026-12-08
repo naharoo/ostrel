@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use ostrel_sdk::identifiers::{GroupName, OpId};
 use ostrel_sdk::{
-    BranchResult, BroadcastHandle, Call, CallError, CallTimeout, Client, Collected, Completion, Ctx,
+    BranchResult, BranchStream, Call, CallError, CallTimeout, Client, Collected, Completion, Ctx,
     DeclaredError, DeclaredReply, Failure, Handled, Handler, HandlerError, Handlers, HandlersError,
     Interruption, MetadataName, ProgressObserver, ProgressReport, UserToken,
 };
@@ -2578,54 +2578,57 @@ impl NoticesAnnounceCall {
         let call = self.options.apply(call);
         match self.ostrel.start_broadcast(call).await {
             Ok(handle) => Ok(NoticesAnnounceBranches {
-                handle,
-                progress: self.progress,
+                stream: handle.into_stream(self.progress),
             }),
             Err(failure) => Err(CallError::Ostrel(failure)),
         }
     }
 
-    /// Submits the call and waits for it to be decided, answering its outcome and every branch.
-    pub async fn collect(self) -> NoticesAnnounceCollected {
+    /// Submits the call and waits for it to be decided: its response with every branch, or its error with
+    /// the branches received.
+    pub async fn collect(self) -> Result<NoticesAnnounceCollected, NoticesAnnounceCollectFailed> {
         match self.branches().await {
             Ok(branches) => branches.collect().await,
-            Err(error) => NoticesAnnounceCollected {
-                outcome: Err(error),
+            Err(error) => Err(NoticesAnnounceCollectFailed {
+                error,
                 branches: Vec::new(),
-            },
+            }),
         }
     }
 }
 
 /// The branches of a call of `acme.orders.v1.Notices/Announce`, as they end.
 pub struct NoticesAnnounceBranches {
-    handle: BroadcastHandle,
-    progress: ProgressObserver,
+    stream: BranchStream,
 }
 
 impl NoticesAnnounceBranches {
     /// The call Ostrel accepted.
     pub fn call_id(&self) -> ostrel_sdk::identifiers::CallId {
-        self.handle.call_id()
+        self.stream.call_id()
     }
 
-    /// The next branch to end, or nothing once the call is decided.
-    pub async fn next_branch(&mut self) -> Option<NoticesAnnounceBranch> {
-        let progress = &mut self.progress;
-        self.handle
-            .next_branch_reporting(progress.observer())
-            .await
-            .map(notices_announce_branch)
+    /// Waits for the call to be decided: its response with every branch, or its error with the branches
+    /// received.
+    pub async fn collect(self) -> Result<NoticesAnnounceCollected, NoticesAnnounceCollectFailed> {
+        notices_announce_collected(self.stream.collect().await)
     }
+}
 
-    /// Waits for the call to be decided, answering its outcome and every branch.
-    pub async fn collect(self) -> NoticesAnnounceCollected {
-        let mut progress = self.progress;
-        notices_announce_collected(self.handle.collect_reporting(progress.observer()).await)
+impl ostrel_sdk::Stream for NoticesAnnounceBranches {
+    type Item = NoticesAnnounceBranch;
+
+    fn poll_next(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        ostrel_sdk::Stream::poll_next(Pin::new(&mut self.stream), cx)
+            .map(|branch| branch.map(notices_announce_branch))
     }
 }
 
 /// One branch of a call of `acme.orders.v1.Notices/Announce`: the group that served it and how it ended.
+#[derive(Debug)]
 pub struct NoticesAnnounceBranch {
     group: String,
     result: Result<crate::pb::Total, CallError<NoticesAnnounceError>>,
@@ -2645,14 +2648,15 @@ impl NoticesAnnounceBranch {
     }
 }
 
-/// How a call of `acme.orders.v1.Notices/Announce` ended: its outcome, and every branch in the order of the dispatch.
+/// How a call of `acme.orders.v1.Notices/Announce` was decided: its response, and every branch in the order of the dispatch.
+#[derive(Debug)]
 pub struct NoticesAnnounceCollected {
-    outcome: Result<crate::pb::Total, CallError<NoticesAnnounceError>>,
+    outcome: crate::pb::Total,
     branches: Vec<NoticesAnnounceBranch>,
 }
 
 impl NoticesAnnounceCollected {
-    pub fn outcome(&self) -> &Result<crate::pb::Total, CallError<NoticesAnnounceError>> {
+    pub fn outcome(&self) -> &crate::pb::Total {
         &self.outcome
     }
 
@@ -2660,8 +2664,41 @@ impl NoticesAnnounceCollected {
         &self.branches
     }
 
-    pub fn into_parts(self) -> (Result<crate::pb::Total, CallError<NoticesAnnounceError>>, Vec<NoticesAnnounceBranch>) {
+    pub fn into_parts(self) -> (crate::pb::Total, Vec<NoticesAnnounceBranch>) {
         (self.outcome, self.branches)
+    }
+}
+
+/// Why a call of `acme.orders.v1.Notices/Announce` was not decided with a response: its error, and the branches that were received before it.
+#[derive(Debug)]
+pub struct NoticesAnnounceCollectFailed {
+    error: CallError<NoticesAnnounceError>,
+    branches: Vec<NoticesAnnounceBranch>,
+}
+
+impl NoticesAnnounceCollectFailed {
+    pub fn error(&self) -> &CallError<NoticesAnnounceError> {
+        &self.error
+    }
+
+    pub fn branches(&self) -> &[NoticesAnnounceBranch] {
+        &self.branches
+    }
+
+    pub fn into_parts(self) -> (CallError<NoticesAnnounceError>, Vec<NoticesAnnounceBranch>) {
+        (self.error, self.branches)
+    }
+}
+
+impl fmt::Display for NoticesAnnounceCollectFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.error, f)
+    }
+}
+
+impl std::error::Error for NoticesAnnounceCollectFailed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
     }
 }
 
@@ -2673,11 +2710,14 @@ fn notices_announce_branch(branch: BranchResult) -> NoticesAnnounceBranch {
     }
 }
 
-fn notices_announce_collected(collected: Collected) -> NoticesAnnounceCollected {
+fn notices_announce_collected(
+    collected: Collected,
+) -> Result<NoticesAnnounceCollected, NoticesAnnounceCollectFailed> {
     let (outcome, branches) = collected.into_parts();
-    NoticesAnnounceCollected {
-        outcome: completed(outcome, notices_announce_error),
-        branches: branches.into_iter().map(notices_announce_branch).collect(),
+    let branches: Vec<NoticesAnnounceBranch> = branches.into_iter().map(notices_announce_branch).collect();
+    match completed(outcome, notices_announce_error) {
+        Ok(outcome) => Ok(NoticesAnnounceCollected { outcome, branches }),
+        Err(error) => Err(NoticesAnnounceCollectFailed { error, branches }),
     }
 }
 
@@ -2796,54 +2836,57 @@ impl NoticesConfirmCall {
         let call = self.options.apply(call).generating_a_missing_key();
         match self.ostrel.start_broadcast(call).await {
             Ok(handle) => Ok(NoticesConfirmBranches {
-                handle,
-                progress: self.progress,
+                stream: handle.into_stream(self.progress),
             }),
             Err(failure) => Err(CallError::Ostrel(failure)),
         }
     }
 
-    /// Submits the call and waits for it to be decided, answering its outcome and every branch.
-    pub async fn collect(self) -> NoticesConfirmCollected {
+    /// Submits the call and waits for it to be decided: its response with every branch, or its error with
+    /// the branches received.
+    pub async fn collect(self) -> Result<NoticesConfirmCollected, NoticesConfirmCollectFailed> {
         match self.branches().await {
             Ok(branches) => branches.collect().await,
-            Err(error) => NoticesConfirmCollected {
-                outcome: Err(error),
+            Err(error) => Err(NoticesConfirmCollectFailed {
+                error,
                 branches: Vec::new(),
-            },
+            }),
         }
     }
 }
 
 /// The branches of a call of `acme.orders.v1.Notices/Confirm`, as they end.
 pub struct NoticesConfirmBranches {
-    handle: BroadcastHandle,
-    progress: ProgressObserver,
+    stream: BranchStream,
 }
 
 impl NoticesConfirmBranches {
     /// The call Ostrel accepted.
     pub fn call_id(&self) -> ostrel_sdk::identifiers::CallId {
-        self.handle.call_id()
+        self.stream.call_id()
     }
 
-    /// The next branch to end, or nothing once the call is decided.
-    pub async fn next_branch(&mut self) -> Option<NoticesConfirmBranch> {
-        let progress = &mut self.progress;
-        self.handle
-            .next_branch_reporting(progress.observer())
-            .await
-            .map(notices_confirm_branch)
+    /// Waits for the call to be decided: its response with every branch, or its error with the branches
+    /// received.
+    pub async fn collect(self) -> Result<NoticesConfirmCollected, NoticesConfirmCollectFailed> {
+        notices_confirm_collected(self.stream.collect().await)
     }
+}
 
-    /// Waits for the call to be decided, answering its outcome and every branch.
-    pub async fn collect(self) -> NoticesConfirmCollected {
-        let mut progress = self.progress;
-        notices_confirm_collected(self.handle.collect_reporting(progress.observer()).await)
+impl ostrel_sdk::Stream for NoticesConfirmBranches {
+    type Item = NoticesConfirmBranch;
+
+    fn poll_next(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        ostrel_sdk::Stream::poll_next(Pin::new(&mut self.stream), cx)
+            .map(|branch| branch.map(notices_confirm_branch))
     }
 }
 
 /// One branch of a call of `acme.orders.v1.Notices/Confirm`: the group that served it and how it ended.
+#[derive(Debug)]
 pub struct NoticesConfirmBranch {
     group: String,
     result: Result<crate::pb::Total, CallError<NoticesConfirmError>>,
@@ -2863,14 +2906,15 @@ impl NoticesConfirmBranch {
     }
 }
 
-/// How a call of `acme.orders.v1.Notices/Confirm` ended: its outcome, and every branch in the order of the dispatch.
+/// How a call of `acme.orders.v1.Notices/Confirm` was decided: its response, and every branch in the order of the dispatch.
+#[derive(Debug)]
 pub struct NoticesConfirmCollected {
-    outcome: Result<crate::pb::Total, CallError<NoticesConfirmError>>,
+    outcome: crate::pb::Total,
     branches: Vec<NoticesConfirmBranch>,
 }
 
 impl NoticesConfirmCollected {
-    pub fn outcome(&self) -> &Result<crate::pb::Total, CallError<NoticesConfirmError>> {
+    pub fn outcome(&self) -> &crate::pb::Total {
         &self.outcome
     }
 
@@ -2878,8 +2922,41 @@ impl NoticesConfirmCollected {
         &self.branches
     }
 
-    pub fn into_parts(self) -> (Result<crate::pb::Total, CallError<NoticesConfirmError>>, Vec<NoticesConfirmBranch>) {
+    pub fn into_parts(self) -> (crate::pb::Total, Vec<NoticesConfirmBranch>) {
         (self.outcome, self.branches)
+    }
+}
+
+/// Why a call of `acme.orders.v1.Notices/Confirm` was not decided with a response: its error, and the branches that were received before it.
+#[derive(Debug)]
+pub struct NoticesConfirmCollectFailed {
+    error: CallError<NoticesConfirmError>,
+    branches: Vec<NoticesConfirmBranch>,
+}
+
+impl NoticesConfirmCollectFailed {
+    pub fn error(&self) -> &CallError<NoticesConfirmError> {
+        &self.error
+    }
+
+    pub fn branches(&self) -> &[NoticesConfirmBranch] {
+        &self.branches
+    }
+
+    pub fn into_parts(self) -> (CallError<NoticesConfirmError>, Vec<NoticesConfirmBranch>) {
+        (self.error, self.branches)
+    }
+}
+
+impl fmt::Display for NoticesConfirmCollectFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.error, f)
+    }
+}
+
+impl std::error::Error for NoticesConfirmCollectFailed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
     }
 }
 
@@ -2891,11 +2968,14 @@ fn notices_confirm_branch(branch: BranchResult) -> NoticesConfirmBranch {
     }
 }
 
-fn notices_confirm_collected(collected: Collected) -> NoticesConfirmCollected {
+fn notices_confirm_collected(
+    collected: Collected,
+) -> Result<NoticesConfirmCollected, NoticesConfirmCollectFailed> {
     let (outcome, branches) = collected.into_parts();
-    NoticesConfirmCollected {
-        outcome: completed(outcome, notices_confirm_error),
-        branches: branches.into_iter().map(notices_confirm_branch).collect(),
+    let branches: Vec<NoticesConfirmBranch> = branches.into_iter().map(notices_confirm_branch).collect();
+    match completed(outcome, notices_confirm_error) {
+        Ok(outcome) => Ok(NoticesConfirmCollected { outcome, branches }),
+        Err(error) => Err(NoticesConfirmCollectFailed { error, branches }),
     }
 }
 

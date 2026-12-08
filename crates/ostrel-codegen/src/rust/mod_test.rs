@@ -1387,6 +1387,12 @@ fn the_error_of_a_collected_broadcast_is_the_calls_error_with_the_branches_recei
     );
     assert_declares(
         &stub,
+        "impl fmt::Display for OrdersCreateCollectFailed {\n    \
+         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        \
+         fmt::Display::fmt(&self.error, f)\n    }\n}",
+    );
+    assert_declares(
+        &stub,
         "impl std::error::Error for OrdersCreateCollectFailed {\n    \
          fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {\n        \
          Some(&self.error)\n    }\n}",
