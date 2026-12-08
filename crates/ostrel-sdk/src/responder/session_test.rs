@@ -2130,31 +2130,6 @@ async fn the_session_closes_at_the_drain_timeout_of_the_only_registration_that_s
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_invocation_of_an_op_no_registration_serves_ends_a_responder_of_several() {
-    let node = FakeNode::new();
-    let running = running(serving_two_contracts(
-        &node,
-        echoing(CREATE),
-        echoing(ISSUE),
-    ));
-    let mut session = node.session().await;
-    established_with_two_contracts(&mut session).await;
-
-    session
-        .send(invocation(CALL, 1, "acme.other.v1.Things/Make", b""))
-        .await;
-
-    assert_eq!(
-        running.ended().await,
-        Err(ServeError::Violated(SessionViolation::Unroutable))
-    );
-    assert_eq!(
-        SessionViolation::Unroutable.to_string(),
-        "the node sent an invocation of an op none of the responder's registrations serves"
-    );
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_responder_the_node_never_registered_resumes_nothing_and_registers_afresh() {
     let node = FakeNode::new();
     let _running = running(serving_two_contracts(
@@ -2850,4 +2825,69 @@ async fn a_cancel_invocation_reaches_the_handler_of_the_second_registration_at_o
         b"the call was cancelled: the customer gave up"
     );
     assert_eq!(before.elapsed(), Duration::ZERO);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invocation_unreadable_for_another_reason_that_names_an_unheld_registration_fails_as_unheld()
+ {
+    let node = FakeNode::new();
+    let running = running(serving_two_contracts(
+        &node,
+        echoing(CREATE),
+        echoing(ISSUE),
+    ));
+    let mut session = node.session().await;
+    established_with_two_contracts(&mut session).await;
+
+    session
+        .send(server::Frame::Invocation(wire::Invocation {
+            reg_id: "r_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e99".to_owned(),
+            deadline: None,
+            ..invocation_frame(CALL, 1, ISSUE, b"")
+        }))
+        .await;
+    let result = session.result().await;
+
+    assert_eq!(result.r#ref, Some(wire_attempt(&attempt(CALL, 1))));
+    assert_eq!(
+        failure_of(&result).detail,
+        "the responder holds no registration of the invocation"
+    );
+    assert!(running.is_serving());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invocation_that_names_no_readable_registration_of_a_responder_of_several_fails_without_ending_it()
+ {
+    let node = FakeNode::new();
+    let running = running(serving_two_contracts(
+        &node,
+        echoing(CREATE),
+        echoing(ISSUE),
+    ));
+    let mut session = node.session().await;
+    established_with_two_contracts(&mut session).await;
+
+    session
+        .send(invocation_through(
+            "not a registration",
+            CALL,
+            1,
+            CREATE,
+            b"",
+        ))
+        .await;
+    let result = session.result().await;
+    session
+        .send(invocation_through(REG, OTHER_CALL, 1, CREATE, b"served"))
+        .await;
+    let served = session.result().await;
+
+    assert_eq!(result.r#ref, Some(wire_attempt(&attempt(CALL, 1))));
+    assert_eq!(
+        failure_of(&result).detail,
+        "the responder cannot read the invocation"
+    );
+    assert_eq!(payload_of(&served), b"served");
+    assert!(running.is_serving());
 }

@@ -197,6 +197,8 @@ impl Welcomed {
 /// An invocation the runtime can run.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Invoked {
+    /// The registration the node claimed the invocation for.
+    pub(crate) reg_id: RegId,
     pub(crate) op: OpId,
     pub(crate) payload: Vec<u8>,
     pub(crate) details: CallDetails,
@@ -207,6 +209,8 @@ pub(crate) struct Invoked {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct UnreadableInvocation {
     pub(crate) attempt: Option<AttemptRef>,
+    /// The registration the invocation names, when it names one that is an id.
+    pub(crate) reg_id: Option<RegId>,
     pub(crate) fault: InvocationFault,
 }
 
@@ -218,6 +222,8 @@ pub(crate) enum InvocationFault {
     AttemptUnreadable { attempt: String },
     #[error("the invocation names `{op}`, which is no op id")]
     OpUnreadable { op: String },
+    #[error("the invocation names `{reg_id}`, which is no registration id")]
+    RegistrationUnreadable { reg_id: String },
     #[error("the invocation carries no deadline")]
     NoDeadline,
     #[error("the deadline of the invocation is no point in time")]
@@ -253,8 +259,6 @@ pub enum SessionViolation {
     UnexpectedFrame { frame: &'static str },
     #[error(transparent)]
     Credits(#[from] CreditsError),
-    #[error("the node sent an invocation of an op none of the responder's registrations serves")]
-    Unroutable,
 }
 
 impl SessionViolation {
@@ -441,8 +445,14 @@ fn time_of(timestamp: prost_types::Timestamp) -> Option<SystemTime> {
 }
 
 fn invoked(invocation: wire::Invocation) -> Served {
-    let unreadable =
-        |attempt, fault| Served::UnreadableInvocation(UnreadableInvocation { attempt, fault });
+    let named_registration = invocation.reg_id.parse::<RegId>().ok();
+    let unreadable = |attempt, fault| {
+        Served::UnreadableInvocation(UnreadableInvocation {
+            attempt,
+            reg_id: named_registration,
+            fault,
+        })
+    };
     let Some(named) = invocation.r#ref.as_ref() else {
         return unreadable(None, InvocationFault::NoAttempt);
     };
@@ -454,6 +464,14 @@ fn invoked(invocation: wire::Invocation) -> Served {
         return unreadable(
             Some(attempt),
             InvocationFault::OpUnreadable { op: invocation.op },
+        );
+    };
+    let Some(reg_id) = named_registration else {
+        return unreadable(
+            Some(attempt),
+            InvocationFault::RegistrationUnreadable {
+                reg_id: invocation.reg_id,
+            },
         );
     };
     let Some(deadline) = invocation.deadline else {
@@ -477,6 +495,7 @@ fn invoked(invocation: wire::Invocation) -> Served {
     };
     let non_empty = |text: String| Some(text).filter(|text| !text.is_empty());
     Served::Invocation(Box::new(Invoked {
+        reg_id,
         op,
         payload: invocation.payload.unwrap_or_default(),
         details: CallDetails {

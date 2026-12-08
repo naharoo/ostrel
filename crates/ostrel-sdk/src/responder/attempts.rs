@@ -167,6 +167,7 @@ impl Attempts {
         now: SystemTime,
     ) -> Result<(), AttemptsError> {
         let Invoked {
+            reg_id: _,
             op: _,
             payload,
             details,

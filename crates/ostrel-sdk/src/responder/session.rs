@@ -123,11 +123,24 @@ fn violated(violation: SessionViolation) -> Ended {
     Ended::Failed(ServeError::Violated(violation))
 }
 
-fn charged(error: ChargeError) -> Ended {
-    violated(match error {
-        ChargeError::Unrequested(error) => SessionViolation::Credits(error),
-        ChargeError::Unroutable => SessionViolation::Unroutable,
-    })
+/// What charging an invocation to a registration made of it.
+enum Charged {
+    To(usize),
+    /// The invocation names no registration this responder holds, so the credit it used is unknown, and
+    /// nothing is charged.
+    ToNone,
+}
+
+fn charged(result: Result<usize, ChargeError>) -> Result<Charged, Ended> {
+    match result {
+        Ok(index) => Ok(Charged::To(index)),
+        Err(ChargeError::Unknown { reg_id }) => {
+            tracing::warn!(%reg_id, "an invocation names a registration this responder does not hold");
+            Ok(Charged::ToNone)
+        }
+        Err(ChargeError::Unrequested(error)) => Err(violated(SessionViolation::Credits(error))),
+        Err(ChargeError::Unroutable) => Ok(Charged::ToNone),
+    }
 }
 
 /// What a Session is opened with: the `Hello`, and whether it asks the node to resume the last Session.
@@ -595,15 +608,19 @@ impl Responder {
     }
 
     fn invoked(&mut self, invoked: Invoked) -> Result<(), Ended> {
-        let index = self
-            .registrations
-            .charge(Some(&invoked.op), Some(&invoked.details.attempt))
-            .map_err(charged)?;
+        let charged = charged(
+            self.registrations
+                .charge(Some(&invoked.reg_id), Some(&invoked.details.attempt)),
+        )?;
         let attempt = invoked.details.attempt.clone();
-        let handler = self.registrations.handler(index, &invoked.op).cloned();
-        let started = match handler {
-            Some(handler) => self.attempts.start(invoked, handler, self.gateway.now()),
-            None => self.attempts.report_unrunnable(attempt, Failed::NoHandler),
+        let started = match charged {
+            Charged::To(index) => match self.registrations.handler(index, &invoked.op).cloned() {
+                Some(handler) => self.attempts.start(invoked, handler, self.gateway.now()),
+                None => self.attempts.report_unrunnable(attempt, Failed::NoHandler),
+            },
+            Charged::ToNone => self
+                .attempts
+                .report_unrunnable(attempt, Failed::UnknownRegistration),
         };
         if let Err(error) = started {
             tracing::warn!("an invocation was ignored: {error}");
@@ -612,14 +629,16 @@ impl Responder {
     }
 
     fn unreadable(&mut self, unreadable: UnreadableInvocation) -> Result<(), Ended> {
-        self.registrations
-            .charge(None, unreadable.attempt.as_ref())
-            .map_err(charged)?;
+        let charged = charged(
+            self.registrations
+                .charge(unreadable.reg_id.as_ref(), unreadable.attempt.as_ref()),
+        )?;
         if let Some(attempt) = unreadable.attempt {
-            if let Err(error) = self
-                .attempts
-                .report_unrunnable(attempt, Failed::UnreadableInvocation)
-            {
+            let failed = match (charged, unreadable.reg_id) {
+                (Charged::ToNone, Some(_)) => Failed::UnknownRegistration,
+                (Charged::To(_) | Charged::ToNone, _) => Failed::UnreadableInvocation,
+            };
+            if let Err(error) = self.attempts.report_unrunnable(attempt, failed) {
                 tracing::warn!("an invocation was ignored: {error}");
             }
         } else {

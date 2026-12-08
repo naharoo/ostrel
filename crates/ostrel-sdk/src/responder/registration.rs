@@ -75,8 +75,6 @@ pub enum RegistrationError {
         first: ContractPackage,
         other: ContractPackage,
     },
-    #[error("the op `{op}` is served by two registrations, and an invocation does not say which")]
-    OpServedTwice { op: OpId },
 }
 
 /// The registration of a responder: the ops it serves in its group, how many invocations it takes on at once,

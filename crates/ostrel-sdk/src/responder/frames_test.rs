@@ -11,9 +11,9 @@ use crate::responder::ctx::{ForwardedToken, Identity, Progress};
 use crate::responder::labels::InstanceLabels;
 use crate::responder::reported::Reported;
 use crate::responder::test_support::{
-    CALL, DEADLINE, HEARTBEAT_INTERVAL, LEASE_TTL, OTHER_CALL, REG, SESSION, attempt, cancel,
-    cancel_requested_state, go_away, gone_state, invocation_frame, result_ack, running_state,
-    welcome, wire_attempt,
+    CALL, DEADLINE, HEARTBEAT_INTERVAL, LEASE_TTL, OTHER_CALL, REG, REG_BILLING, SESSION, attempt,
+    cancel, cancel_requested_state, go_away, gone_state, invocation_frame, result_ack,
+    running_state, welcome, wire_attempt,
 };
 use crate::test_support::at;
 use crate::token::AccessToken;
@@ -496,6 +496,7 @@ fn an_invocation_with_no_attempt_cannot_be_answered() {
         unreadable,
         UnreadableInvocation {
             attempt: None,
+            reg_id: Some(REG.parse().expect("the test's own registration id")),
             fault: InvocationFault::NoAttempt
         }
     );
@@ -520,6 +521,7 @@ fn an_invocation_whose_attempt_is_no_attempt_cannot_be_answered() {
         unreadable,
         UnreadableInvocation {
             attempt: None,
+            reg_id: Some(REG.parse().expect("the test's own registration id")),
             fault: InvocationFault::AttemptUnreadable {
                 attempt: "not-a-call//1".to_owned()
             }
@@ -829,6 +831,7 @@ fn an_invocation_whose_attempt_number_is_zero_cannot_be_answered() {
         unreadable,
         UnreadableInvocation {
             attempt: None,
+            reg_id: Some(REG.parse().expect("the test's own registration id")),
             fault: InvocationFault::AttemptUnreadable {
                 attempt: format!("{CALL}//0")
             }
@@ -896,5 +899,61 @@ fn a_drained_nobody_asked_for_is_a_violation_that_names_it() {
     assert_eq!(
         violation.to_string(),
         "the session carried a Drained, which a responder of unary ops never receives"
+    );
+}
+
+#[test]
+fn an_invocation_names_the_registration_it_was_claimed_for() {
+    let invoked = invoked(wire::Invocation {
+        reg_id: REG_BILLING.to_owned(),
+        ..invocation_frame(CALL, 1, "acme.orders.v1.Orders/Create", b"")
+    });
+
+    assert_eq!(
+        invoked.reg_id,
+        REG_BILLING.parse().expect("the test's own registration id")
+    );
+}
+
+#[test]
+fn an_invocation_that_names_no_registration_or_one_that_is_no_id_is_unreadable_but_answerable() {
+    for named in ["", "not a registration"] {
+        let unreadable = unreadable(wire::Invocation {
+            reg_id: named.to_owned(),
+            ..invocation_frame(CALL, 1, "acme.orders.v1.Orders/Create", b"")
+        });
+
+        assert_eq!(
+            unreadable,
+            UnreadableInvocation {
+                attempt: Some(attempt(CALL, 1)),
+                reg_id: None,
+                fault: InvocationFault::RegistrationUnreadable {
+                    reg_id: named.to_owned()
+                }
+            }
+        );
+        assert_eq!(
+            unreadable.fault.to_string(),
+            format!("the invocation names `{named}`, which is no registration id")
+        );
+    }
+}
+
+#[test]
+fn an_invocation_unreadable_for_another_reason_still_names_its_registration() {
+    let unreadable = unreadable(wire::Invocation {
+        reg_id: REG_BILLING.to_owned(),
+        deadline: None,
+        ..invocation_frame(CALL, 1, "acme.orders.v1.Orders/Create", b"")
+    });
+
+    assert_eq!(
+        unreadable,
+        UnreadableInvocation {
+            attempt: Some(attempt(CALL, 1)),
+            reg_id: Some(REG_BILLING.parse().expect("the test's own registration id")),
+            fault: InvocationFault::NoDeadline
+        }
     );
 }
