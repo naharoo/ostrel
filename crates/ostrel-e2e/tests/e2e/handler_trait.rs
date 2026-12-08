@@ -33,7 +33,7 @@ const UNDER_THE_LOWER_BOUND: Duration = Duration::from_secs(270);
 /// How far the second advance goes, which leaves the clock at the backoff and so at the upper bound.
 const TO_THE_UPPER_BOUND: Duration = Duration::from_secs(330);
 /// A lease no scenario of this file outlasts on the wall clock.
-const LEASE_OUT_OF_REACH: Duration = Duration::from_mins(10);
+const LEASE_OUT_OF_REACH: Duration = Duration::from_mins(15);
 /// An attempt timeout no delay of the machine reaches, and shorter than the deadline of the call.
 const ATTEMPT_TIMEOUT_OUT_OF_REACH: Duration = Duration::from_mins(5);
 const DECLARED_BY_CREATE: &str =
