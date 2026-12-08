@@ -5,7 +5,8 @@ use crate::connection::CommandPool;
 use crate::settings::RedisTarget;
 use crate::test_support::TestRedis;
 
-/// The only thing that ends a command to a server that is paused for good.
+/// The only thing that ends a command to a server that is paused for good: it bounds that command alone, never
+/// the connect or the pool opened before the pause.
 const SHORT_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(100);
 /// Milliseconds: an hour, which no test outlives, so the server never answers the command.
 const PAUSED_FOR_GOOD: u64 = 3_600_000;
@@ -78,11 +79,12 @@ async fn fails_when_the_policy_cannot_be_read_for_another_reason() {
     let pool = CommandPool::open(
         RedisTarget::standalone(&redis.url).unwrap(),
         NonZeroU32::new(1).unwrap(),
-        SHORT_TIMEOUT,
+        crate::test_support::COMMAND_TIMEOUT,
     )
     .await
     .unwrap();
     let mut connection = pool.connection().await.unwrap();
+    connection.answer_within(SHORT_TIMEOUT);
     redis::cmd("CLIENT")
         .arg("PAUSE")
         .arg(PAUSED_FOR_GOOD)
