@@ -6,6 +6,7 @@ pub mod dispatchable_call;
 pub mod group_selection;
 pub mod pre_claim;
 pub mod queue_expiry;
+mod waiters;
 mod waiting;
 
 use std::time::Duration;
@@ -22,6 +23,7 @@ pub use self::dispatchable_call::{DispatchPlan, DispatchableCall, NotDispatchabl
 pub use self::group_selection::{GroupDraw, GroupSelection, GroupSelectionError};
 pub use self::pre_claim::PreClaimOutcome;
 pub use self::queue_expiry::{QueueExpiry, QueueExpiryError, expire_unclaimed};
+pub use self::waiters::{WAITER_CAP, Waiters};
 use crate::attempt_end::next_after;
 use crate::node_clock::{NodeClock, instant_after};
 
@@ -77,6 +79,7 @@ pub struct Dispatcher<'a> {
     claim_grace: Duration,
     recheck_interval: Duration,
     draw: GroupDraw<'a>,
+    waiters: Option<&'a Waiters>,
 }
 
 impl<'a> Dispatcher<'a> {
@@ -92,6 +95,7 @@ impl<'a> Dispatcher<'a> {
             claim_grace: housekeeping.claim_grace.as_duration(),
             recheck_interval: housekeeping.wait_recheck_interval.as_duration(),
             draw,
+            waiters: None,
         }
     }
 
@@ -99,7 +103,8 @@ impl<'a> Dispatcher<'a> {
     /// the pre-claim outcome of a membership that cannot take it.
     pub async fn dispatch(&self, call: &DispatchableCall) -> Result<Dispatched, DispatchError> {
         let members = self.backend.members(call.op()).await?;
-        self.dispatch_on(call, &members).await
+        let dispatched = self.dispatch_on(call, &members).await?;
+        self.recheck_held(call, dispatched).await
     }
 
     /// `dispatch` on a membership the caller already read, so that the group it chose is the group that is used.

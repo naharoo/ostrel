@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime};
 
 use ostrel_e2e::gates::Gates;
 use ostrel_e2e::responder_args::ResponderArgs;
+use ostrel_e2e::responder_process::{NOT_READY_PREFIX, READY_LINE};
 use ostrel_e2e::warehouse::Warehouse;
 use ostrel_sdk::{Client, Config, Credentials, Endpoint};
 use ostrel_testkit::billing_contract::InvoicesHandler;
@@ -58,12 +59,8 @@ async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
     )
     .await?;
     let gates = Gates::default();
-    let warehouse = Warehouse {
-        group: args.group.clone(),
-        gates: gates.clone(),
-        report: Arc::new(|event, order_id| say(&format!("{event} {order_id}"))),
-    };
-    tokio::spawn(releasing(gates));
+    let warehouse = warehouse_in(&args.group, &gates, args.second_group.is_some());
+    tokio::spawn(releasing(gates.clone()));
     let mut terminated = signal(SignalKind::terminate())?;
     let drain_timeout = Duration::from_millis(args.drain_timeout_ms);
     let mut orders = OrdersHandler::handlers(warehouse.clone())?;
@@ -99,6 +96,14 @@ async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
     } else {
         serving
     };
+    let serving = match &args.second_group {
+        Some(second_group) => serving
+            .and_serve(warehouse_in(second_group, &gates, true).shipping_handlers()?)
+            .group(second_group)
+            .capacity(args.capacity)
+            .drain_timeout(drain_timeout),
+        None => serving,
+    };
     let serving = if args.broadcast {
         serving
             .and_serve(warehouse.broadcast_handlers()?)
@@ -108,12 +113,38 @@ async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
     } else {
         serving
     };
-    serving
+    let mut serving = serving;
+    let ready = serving.ready();
+    let announcing = tokio::spawn(async move {
+        match ready.wait().await {
+            Ok(()) => say(READY_LINE),
+            Err(not_ready) => say(&format!("{NOT_READY_PREFIX}{not_ready}")),
+        }
+    });
+    let served = serving
         .run_until(async move {
             terminated.recv().await;
         })
-        .await?;
+        .await;
+    announcing.await?;
+    served?;
     Ok(())
+}
+
+/// The warehouse of the registration in `group`, whose reports name the group when the responder has two.
+fn warehouse_in(group: &str, gates: &Gates, names_group: bool) -> Warehouse {
+    let group_named = group.to_owned();
+    Warehouse {
+        group: group.to_owned(),
+        gates: gates.clone(),
+        report: Arc::new(move |event, order_id| {
+            if names_group {
+                say(&format!("{event} {order_id} @{group_named}"));
+            } else {
+                say(&format!("{event} {order_id}"));
+            }
+        }),
+    }
 }
 
 async fn releasing(gates: Gates) {

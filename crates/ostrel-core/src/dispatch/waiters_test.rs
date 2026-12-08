@@ -1,0 +1,610 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use ostrel_backend::types::{CallState, Channel, Event, ExpiryId, ExpiryKind, ExpirySubject};
+use ostrel_backend::{Backend, ManualClock};
+use ostrel_proto::identifiers::{CallId, OpId, Ts};
+
+use super::super::mod_test::{
+    Fixture, dispatchable, dispatcher, first, fixture_with_clocks, group, housekeeping,
+};
+use super::super::{DispatchableCall, Dispatched, Waiters};
+use crate::test_backend::{FailingMethod, FakeCall, TransitionReply};
+use crate::test_support::{backend_clock, local_clock};
+
+const PATIENT: &str = "acme.orders.v1.Orders/Patient";
+const WAIT: Duration = Duration::from_secs(5);
+const ROOM: usize = 16;
+
+async fn patient() -> (Fixture, Arc<ManualClock>) {
+    let backend_time = backend_clock();
+    let fixture = fixture_with_clocks(PATIENT, local_clock(), Arc::clone(&backend_time)).await;
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, Vec::new());
+    (fixture, backend_time)
+}
+
+fn after(at: Ts, by: Duration) -> Ts {
+    Ts::try_from(at.unix_micros() + i64::try_from(by.as_micros()).expect("a small duration"))
+        .expect("the test instant is valid")
+}
+
+fn now(fixture: &Fixture) -> Ts {
+    Ts::try_from(fixture.backend.now_micros()).expect("the test instant is valid")
+}
+
+fn wait_until(fixture: &Fixture) -> Ts {
+    after(fixture.admitted.admitted_at, WAIT)
+}
+
+fn interval() -> Duration {
+    housekeeping().wait_recheck_interval.as_duration()
+}
+
+fn wait_entry(fixture: &Fixture) -> Option<(ExpiryId, Ts)> {
+    fixture.backend.expiry_entry(
+        ExpiryKind::Wait,
+        &ExpirySubject::Call(fixture.admitted.call_id),
+    )
+}
+
+fn entry_due(fixture: &Fixture) -> Ts {
+    wait_entry(fixture)
+        .expect("a waiting call has a Wait entry")
+        .1
+}
+
+fn serve_group(fixture: &Fixture) {
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, vec![group("eu", 1, 4)]);
+}
+
+async fn hold(fixture: &Fixture, waiters: &Waiters) -> Dispatched {
+    dispatcher(fixture, first())
+        .holding(waiters)
+        .dispatch(&dispatchable(fixture))
+        .await
+        .expect("the call waits")
+}
+
+async fn another_admitted_call(fixture: &Fixture) -> CallId {
+    let mut call = fixture
+        .backend
+        .admitted_call(&fixture.admitted.call_id)
+        .expect("the fixture's call was admitted");
+    call.call_id = CallId::generate();
+    call.record.call_id = call.call_id.to_string();
+    fixture
+        .backend
+        .admit(call.clone())
+        .await
+        .expect("the copy is admitted");
+    call.call_id
+}
+
+#[tokio::test]
+async fn an_at_most_once_call_a_waiter_holds_has_a_lease_of_two_recheck_intervals() {
+    let (fixture, _) = patient().await;
+    let waiters = Waiters::new(ROOM);
+
+    let dispatched = hold(&fixture, &waiters).await;
+
+    assert_eq!(
+        dispatched,
+        Dispatched::Waiting {
+            until: wait_until(&fixture)
+        }
+    );
+    assert_eq!(
+        entry_due(&fixture),
+        after(now(&fixture), interval() * 2).min(wait_until(&fixture))
+    );
+    assert!(waiters.holds(&fixture.admitted.call_id));
+    assert_eq!(waiters.len(), 1);
+}
+
+#[tokio::test]
+async fn the_lease_of_a_waiter_never_outlasts_the_end_of_the_wait() {
+    let (fixture, backend_time) = patient().await;
+    backend_time.advance(Duration::from_secs(2)).unwrap();
+    fixture.local.advance(Duration::from_secs(2)).unwrap();
+    let waiters = Waiters::new(ROOM);
+
+    hold(&fixture, &waiters).await;
+
+    assert_eq!(entry_due(&fixture), wait_until(&fixture));
+    assert!(waiters.holds(&fixture.admitted.call_id));
+}
+
+#[tokio::test]
+async fn a_node_with_no_room_for_a_waiter_leaves_the_call_to_the_reaper_with_the_interval_entry() {
+    let (fixture, _) = patient().await;
+    let waiters = Waiters::new(0);
+
+    let dispatched = hold(&fixture, &waiters).await;
+
+    assert_eq!(
+        dispatched,
+        Dispatched::Waiting {
+            until: wait_until(&fixture)
+        }
+    );
+    assert_eq!(entry_due(&fixture), after(now(&fixture), interval()));
+    assert!(!waiters.holds(&fixture.admitted.call_id));
+    assert_eq!(waiters.len(), 0);
+}
+
+#[tokio::test]
+async fn a_node_holds_waiters_up_to_its_cap_and_the_call_beyond_it_waits_for_the_reaper() {
+    let (fixture, _) = patient().await;
+    let waiters = Waiters::new(1);
+    hold(&fixture, &waiters).await;
+    let beyond = another_admitted_call(&fixture).await;
+    let record = fixture
+        .backend
+        .call(&beyond)
+        .await
+        .expect("the Backend answers")
+        .expect("the copy has a record");
+    let beyond_call = DispatchableCall::of_record(beyond, &record).expect("the copy dispatches");
+
+    let dispatched = dispatcher(&fixture, first())
+        .holding(&waiters)
+        .dispatch(&beyond_call)
+        .await
+        .expect("the call beyond the cap waits");
+
+    assert_eq!(
+        dispatched,
+        Dispatched::Waiting {
+            until: wait_until(&fixture)
+        }
+    );
+    assert_eq!(waiters.len(), 1);
+    assert!(waiters.holds(&fixture.admitted.call_id));
+    assert!(!waiters.holds(&beyond));
+    assert_eq!(
+        fixture.backend.state_of(&beyond),
+        Some(CallState::Waiting),
+        "a call beyond the cap is not refused"
+    );
+}
+
+#[tokio::test]
+async fn a_dispatcher_that_holds_no_waiters_waits_as_the_reaper_does() {
+    let (fixture, _) = patient().await;
+
+    dispatcher(&fixture, first())
+        .dispatch(&dispatchable(&fixture))
+        .await
+        .expect("the call waits");
+
+    assert_eq!(entry_due(&fixture), after(now(&fixture), interval()));
+}
+
+#[tokio::test]
+async fn a_wait_the_backend_answers_stale_holds_no_waiter() {
+    let (fixture, _) = patient().await;
+    serve_group(&fixture);
+    dispatcher(&fixture, first())
+        .dispatch(&dispatchable(&fixture))
+        .await
+        .expect("another node dispatches the call");
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, Vec::new());
+    let waiters = Waiters::new(ROOM);
+
+    let dispatched = hold(&fixture, &waiters).await;
+
+    assert_eq!(dispatched, Dispatched::Stale);
+    assert_eq!(waiters.len(), 0);
+}
+
+#[tokio::test]
+async fn a_group_that_appears_between_the_wait_and_the_hold_dispatches_the_call_at_once() {
+    let (fixture, _) = patient().await;
+    fixture
+        .backend
+        .script_members([Vec::new(), vec![group("eu", 1, 4)]]);
+    let waiters = Waiters::new(ROOM);
+
+    let dispatched = hold(&fixture, &waiters).await;
+
+    assert!(
+        matches!(&dispatched, Dispatched::Queued { group, .. } if group.to_string() == "eu"),
+        "{dispatched:?}"
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Queued)
+    );
+    assert!(!waiters.holds(&fixture.admitted.call_id));
+}
+
+#[tokio::test]
+async fn a_membership_change_of_the_op_dispatches_the_calls_its_waiters_hold() {
+    let (fixture, _) = patient().await;
+    let waiters = Waiters::new(ROOM);
+    hold(&fixture, &waiters).await;
+    serve_group(&fixture);
+
+    dispatcher(&fixture, first())
+        .holding(&waiters)
+        .membership_changed(&fixture.admitted.op)
+        .await;
+
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Queued)
+    );
+    assert_eq!(wait_entry(&fixture), None);
+    assert!(!waiters.holds(&fixture.admitted.call_id));
+}
+
+#[tokio::test]
+async fn a_membership_change_that_leaves_no_usable_group_keeps_the_waiter_and_the_wait() {
+    let (fixture, _) = patient().await;
+    let waiters = Waiters::new(ROOM);
+    hold(&fixture, &waiters).await;
+    let lease = entry_due(&fixture);
+
+    dispatcher(&fixture, first())
+        .holding(&waiters)
+        .membership_changed(&fixture.admitted.op)
+        .await;
+
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Waiting)
+    );
+    assert_eq!(entry_due(&fixture), lease);
+    assert!(waiters.holds(&fixture.admitted.call_id));
+}
+
+#[tokio::test]
+async fn a_membership_change_of_another_op_leaves_the_waiters_of_this_one_alone() {
+    let (fixture, _) = patient().await;
+    let waiters = Waiters::new(ROOM);
+    hold(&fixture, &waiters).await;
+    serve_group(&fixture);
+    let other: OpId = "acme.orders.v1.Orders/Create"
+        .parse()
+        .expect("the op id is valid");
+    fixture.backend.take_calls();
+
+    dispatcher(&fixture, first())
+        .holding(&waiters)
+        .membership_changed(&other)
+        .await;
+
+    assert_eq!(fixture.backend.take_calls(), Vec::new());
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Waiting)
+    );
+    assert!(waiters.holds(&fixture.admitted.call_id));
+}
+
+#[tokio::test]
+async fn a_waiter_of_a_call_that_moved_on_is_released_and_nothing_is_written() {
+    let (fixture, _) = patient().await;
+    let waiters = Waiters::new(ROOM);
+    hold(&fixture, &waiters).await;
+    serve_group(&fixture);
+    dispatcher(&fixture, first())
+        .dispatch_waiting(&fixture.admitted.op)
+        .await
+        .expect("another node dispatches the call");
+    fixture.backend.take_calls();
+
+    dispatcher(&fixture, first())
+        .holding(&waiters)
+        .membership_changed(&fixture.admitted.op)
+        .await;
+
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![FakeCall::Call {
+            call_id: fixture.admitted.call_id
+        }]
+    );
+    assert!(!waiters.holds(&fixture.admitted.call_id));
+}
+
+#[tokio::test]
+async fn a_dispatch_the_backend_answers_stale_because_another_node_won_releases_the_waiter() {
+    let (fixture, _) = patient().await;
+    let waiters = Waiters::new(ROOM);
+    hold(&fixture, &waiters).await;
+    serve_group(&fixture);
+    fixture.backend.script_dispatches([TransitionReply::Stale]);
+
+    dispatcher(&fixture, first())
+        .holding(&waiters)
+        .membership_changed(&fixture.admitted.op)
+        .await;
+
+    assert!(!waiters.holds(&fixture.admitted.call_id));
+}
+
+#[tokio::test]
+async fn two_nodes_holding_one_call_dispatch_it_once() {
+    let (fixture, _) = patient().await;
+    let first_node = Waiters::new(ROOM);
+    let second_node = Waiters::new(ROOM);
+    hold(&fixture, &first_node).await;
+    hold(&fixture, &second_node).await;
+    serve_group(&fixture);
+    fixture.backend.take_calls();
+
+    for node in [&first_node, &second_node] {
+        dispatcher(&fixture, first())
+            .holding(node)
+            .membership_changed(&fixture.admitted.op)
+            .await;
+    }
+
+    let dispatches = fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter(|call| matches!(call, FakeCall::Dispatch { .. }))
+        .count();
+    assert_eq!(dispatches, 1);
+    assert!(!first_node.holds(&fixture.admitted.call_id));
+    assert!(!second_node.holds(&fixture.admitted.call_id));
+}
+
+#[tokio::test]
+async fn a_waiter_whose_wake_fails_stays_held_and_the_next_wake_serves_it() {
+    let (fixture, _) = patient().await;
+    let waiters = Waiters::new(ROOM);
+    hold(&fixture, &waiters).await;
+    serve_group(&fixture);
+    fixture.backend.fail(FailingMethod::Members, 1);
+
+    dispatcher(&fixture, first())
+        .holding(&waiters)
+        .membership_changed(&fixture.admitted.op)
+        .await;
+
+    assert!(waiters.holds(&fixture.admitted.call_id));
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Waiting)
+    );
+    dispatcher(&fixture, first())
+        .holding(&waiters)
+        .membership_changed(&fixture.admitted.op)
+        .await;
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Queued)
+    );
+    assert!(!waiters.holds(&fixture.admitted.call_id));
+}
+
+#[tokio::test]
+async fn the_renewal_moves_the_lease_of_every_waiter_to_two_recheck_intervals_from_now() {
+    let (fixture, backend_time) = patient().await;
+    let waiters = Waiters::new(ROOM);
+    hold(&fixture, &waiters).await;
+    backend_time.advance(Duration::from_secs(1)).unwrap();
+
+    dispatcher(&fixture, first())
+        .holding(&waiters)
+        .renew_waiters()
+        .await;
+
+    assert_eq!(
+        entry_due(&fixture),
+        after(now(&fixture), interval() * 2).min(wait_until(&fixture))
+    );
+    assert!(waiters.holds(&fixture.admitted.call_id));
+}
+
+#[tokio::test]
+async fn the_renewal_dispatches_a_call_whose_group_came_without_any_notification() {
+    let (fixture, _) = patient().await;
+    let waiters = Waiters::new(ROOM);
+    hold(&fixture, &waiters).await;
+    serve_group(&fixture);
+
+    dispatcher(&fixture, first())
+        .holding(&waiters)
+        .renew_waiters()
+        .await;
+
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Queued)
+    );
+    assert!(!waiters.holds(&fixture.admitted.call_id));
+}
+
+#[tokio::test]
+async fn the_renewal_lets_go_of_a_waiter_whose_wait_is_over_and_leaves_the_end_to_the_reaper() {
+    let (fixture, backend_time) = patient().await;
+    let waiters = Waiters::new(ROOM);
+    hold(&fixture, &waiters).await;
+    let lease = entry_due(&fixture);
+    backend_time.set(wait_until(&fixture)).unwrap();
+    fixture.backend.take_calls();
+
+    dispatcher(&fixture, first())
+        .holding(&waiters)
+        .renew_waiters()
+        .await;
+
+    assert!(!waiters.holds(&fixture.admitted.call_id));
+    assert_eq!(entry_due(&fixture), lease);
+    assert!(
+        !fixture
+            .backend
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, FakeCall::Wait { .. } | FakeCall::Dispatch { .. }))
+    );
+}
+
+#[tokio::test]
+async fn a_renewal_the_backend_answers_stale_releases_the_waiter_and_leaves_the_entry_as_it_is() {
+    let (fixture, backend_time) = patient().await;
+    let waiters = Waiters::new(ROOM);
+    hold(&fixture, &waiters).await;
+    let lease = entry_due(&fixture);
+    backend_time.advance(Duration::from_secs(1)).unwrap();
+    fixture.backend.script_waits([TransitionReply::Stale]);
+
+    dispatcher(&fixture, first())
+        .holding(&waiters)
+        .renew_waiters()
+        .await;
+
+    assert!(!waiters.holds(&fixture.admitted.call_id));
+    assert_eq!(
+        entry_due(&fixture),
+        lease,
+        "the stale renewal moved nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_renewal_the_backend_does_not_receive_keeps_the_waiter_for_the_next_pass() {
+    let (fixture, backend_time) = patient().await;
+    let waiters = Waiters::new(ROOM);
+    hold(&fixture, &waiters).await;
+    backend_time.advance(Duration::from_secs(1)).unwrap();
+    fixture.backend.script_waits([TransitionReply::NotExecuted]);
+    dispatcher(&fixture, first())
+        .holding(&waiters)
+        .renew_waiters()
+        .await;
+    let kept = waiters.holds(&fixture.admitted.call_id);
+
+    dispatcher(&fixture, first())
+        .holding(&waiters)
+        .renew_waiters()
+        .await;
+
+    assert!(kept, "the lost renewal released nothing");
+    assert_eq!(
+        entry_due(&fixture),
+        after(now(&fixture), interval() * 2).min(wait_until(&fixture)),
+        "the next pass renewed the lease"
+    );
+}
+
+const YIELDS_BEFORE_GIVING_UP: usize = 10_000;
+
+/// Runs `serve` beside `scenario`, which answers whether it saw what it waited for within a bounded number of
+/// turns of the runtime.
+async fn serving<F: Future<Output = bool>>(
+    fixture: &Fixture,
+    waiters: &Waiters,
+    notified: bool,
+    scenario: F,
+) -> bool {
+    let dispatcher = dispatcher(fixture, first()).holding(waiters);
+    tokio::select! {
+        () = dispatcher.serve(notified) => false,
+        seen = scenario => seen,
+    }
+}
+
+async fn until_state(fixture: &Fixture, wanted: CallState) -> bool {
+    for _ in 0..YIELDS_BEFORE_GIVING_UP {
+        if fixture.backend.state_of(&fixture.admitted.call_id) == Some(wanted) {
+            return true;
+        }
+        tokio::task::yield_now().await;
+    }
+    false
+}
+
+async fn until_subscribed(fixture: &Fixture) -> bool {
+    let mut seen = Vec::new();
+    for _ in 0..YIELDS_BEFORE_GIVING_UP {
+        seen.extend(fixture.backend.take_calls());
+        if seen
+            .iter()
+            .any(|call| matches!(call, FakeCall::Subscribe(channels) if channels == &[Channel::Membership]))
+        {
+            return true;
+        }
+        tokio::task::yield_now().await;
+    }
+    false
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_membership_notification_dispatches_the_calls_the_waiters_hold_before_any_recheck_interval()
+ {
+    let (fixture, _) = patient().await;
+    let waiters = Waiters::new(ROOM);
+    hold(&fixture, &waiters).await;
+
+    let dispatched = serving(&fixture, &waiters, true, async {
+        if !until_subscribed(&fixture).await {
+            return false;
+        }
+        serve_group(&fixture);
+        fixture
+            .backend
+            .notify(
+                Channel::Membership,
+                Event::MembershipChanged {
+                    op: fixture.admitted.op.clone(),
+                },
+            )
+            .await
+            .expect("the fake carries the notification");
+        until_state(&fixture, CallState::Queued).await
+    })
+    .await;
+
+    assert!(dispatched, "the notification dispatched the waiting call");
+    assert!(!waiters.holds(&fixture.admitted.call_id));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_node_that_is_not_notified_polls_its_waiters_every_recheck_interval() {
+    let (fixture, _) = patient().await;
+    let waiters = Waiters::new(ROOM);
+    hold(&fixture, &waiters).await;
+
+    let dispatched = serving(&fixture, &waiters, false, async {
+        tokio::task::yield_now().await;
+        serve_group(&fixture);
+        tokio::time::advance(interval()).await;
+        until_state(&fixture, CallState::Queued).await
+    })
+    .await;
+
+    assert!(dispatched, "the periodic pass dispatched the waiting call");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_node_that_is_not_notified_subscribes_to_nothing() {
+    let (fixture, _) = patient().await;
+    let waiters = Waiters::new(ROOM);
+    hold(&fixture, &waiters).await;
+    fixture.backend.take_calls();
+
+    serving(&fixture, &waiters, false, async {
+        tokio::task::yield_now().await;
+        true
+    })
+    .await;
+
+    assert!(
+        !fixture
+            .backend
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, FakeCall::Subscribe(_)))
+    );
+}

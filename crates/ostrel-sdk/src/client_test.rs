@@ -18,7 +18,7 @@ use crate::outcome::{Completion, Interruption, ProtocolViolation, ServerFrameKin
 use crate::snapshot::CallState;
 use crate::test_support::{
     Answer, FakeGateway, NOW, accepted, accepted_attaching, at, branch, branch_result, decided,
-    failed, moved, no_assertion, progress, progress_of, responded,
+    failed, moved, no_assertion, progress, progress_of, responded, within_real_time,
 };
 use crate::token::{ClientTokens, EndpointAnswer, TokenError, TokenSource};
 
@@ -178,10 +178,12 @@ async fn a_call_whose_stream_goes_silent_before_ostrel_accepted_it_is_never_sent
     ]);
     let client = client(&fake, issuing());
 
-    let failure = timeout(UNBOUNDED_WAIT, client.start(create()))
-        .await
-        .expect("a silent stream is called broken instead of being waited on for ever")
-        .expect_err("a stream that says nothing decides nothing");
+    let failure = within_real_time(
+        "a silent stream is called broken instead of being waited on for ever",
+        client.start(create()),
+    )
+    .await
+    .expect_err("a stream that says nothing decides nothing");
 
     assert_eq!(
         failure.interruption(),
@@ -214,6 +216,28 @@ async fn a_call_of_a_caller_that_has_no_token_is_never_sent_at_all() {
         "a call with no token never left the process"
     );
     assert_eq!(fake.headers().len(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_attach_of_a_caller_that_has_no_token_leaves_what_ran_unknown() {
+    let fake = FakeGateway::answering(Vec::new());
+    let client = client(
+        &fake,
+        source(Err(TokenError::UnexpectedStatus { status: 503 })),
+    );
+
+    let failure = client
+        .attach(call_id(), None)
+        .await
+        .expect_err("the token endpoint issues nothing");
+
+    assert_eq!(failure.code(), OutcomeCode::Unavailable);
+    assert_eq!(
+        failure.executed(),
+        Executed::Unknown,
+        "the call is one Ostrel accepted, which may have run"
+    );
+    assert_eq!(fake.attachments().len(), 0);
 }
 
 #[tokio::test(start_paused = true)]
@@ -346,6 +370,42 @@ async fn attaching_to_a_call_that_already_ended_answers_how_it_ended() -> Result
         panic!("a finished call is answered its result, got {attachment:?}");
     };
     assert_eq!(completion, Completion::Response(b"the response".to_vec()));
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn attaching_to_a_finished_broadcast_answers_how_it_ended_from_the_final_frame_alone()
+-> Result<(), Failure> {
+    let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::Closing(vec![decided(
+        b"one",
+        vec![branch_result("east", b"one")],
+    )])]);
+    let client = client(&fake, issuing());
+
+    let attachment = client.attach(call_id(), None).await?;
+
+    let Attachment::Ended(completion) = attachment else {
+        panic!("a finished Broadcast is answered its outcome, got {attachment:?}");
+    };
+    assert_eq!(completion, Completion::Response(b"one".to_vec()));
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn attaching_to_a_finished_broadcast_that_ended_without_a_response_answers_the_failure()
+-> Result<(), Failure> {
+    let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::Closing(vec![failed(
+        OutcomeCode::NoResponders,
+        Executed::No,
+    )])]);
+    let client = client(&fake, issuing());
+
+    let attachment = client.attach(call_id(), None).await?;
+
+    let Attachment::Ended(Completion::Failed(failure)) = attachment else {
+        panic!("a finished call is answered its failure, got {attachment:?}");
+    };
+    assert_eq!(failure.code(), OutcomeCode::NoResponders);
     Ok(())
 }
 
@@ -734,12 +794,11 @@ async fn a_call_with_a_named_key_and_no_marking_is_never_submitted_again_whateve
             ]),
         ]);
 
-        let failure = timeout(
-            UNBOUNDED_WAIT,
+        let failure = within_real_time(
+            "a call that broke ends instead of being waited on for ever",
             client(&fake, issuing()).start(create().idempotency_key("order-17".to_owned())),
         )
         .await
-        .expect("a call that broke ends instead of being waited on for ever")
         .expect_err("the op may not read the key: no resubmission");
 
         assert_eq!(failure.executed(), Executed::Unknown);
@@ -866,10 +925,12 @@ async fn a_keyed_call_whose_stream_stayed_silent_past_the_window_is_not_submitte
     let client = client(&fake, issuing());
     let silence = KEEPALIVE_INTERVAL * MISSED_KEEPALIVES;
 
-    let failure = timeout(UNBOUNDED_WAIT, client.start(keyed()))
-        .await
-        .expect("a silent stream is called broken instead of being waited on for ever")
-        .expect_err("the silence outlasted the window of resubmission");
+    let failure = within_real_time(
+        "a silent stream is called broken instead of being waited on for ever",
+        client.start(keyed()),
+    )
+    .await
+    .expect_err("the silence outlasted the window of resubmission");
 
     assert_eq!(
         failure.interruption(),
@@ -1076,17 +1137,16 @@ async fn a_keyed_call_whose_resubmission_is_never_answered_ends_with_its_timeout
     let client = client_waiting(&fake, Duration::from_secs(3));
     let limit = CallTimeout::try_from(Duration::from_secs(10)).expect("positive");
 
-    let failure = timeout(UNBOUNDED_WAIT, client.start(keyed().timeout(limit)))
-        .await
-        .expect("the call ends with its timeout instead of waiting for the rpc for ever")
-        .expect_err("the deadline passed");
+    let failure = within_real_time(
+        "the call ends with its timeout instead of waiting for the rpc for ever",
+        client.start(keyed().timeout(limit)),
+    )
+    .await
+    .expect_err("the deadline passed");
 
     assert_eq!(failure.interruption(), Some(&Interruption::DeadlinePassed));
     assert_eq!(fake.headers().len(), 2);
 }
-
-/// What a test on the paused clock waits for before it says that a call that should have ended did not.
-const UNBOUNDED_WAIT: Duration = Duration::from_hours(24);
 
 fn delayed(millis: u64, answer: Answer) -> Answer {
     Answer::Delayed(Duration::from_millis(millis), Box::new(answer))
@@ -1104,9 +1164,7 @@ async fn a_resubmission_is_written_one_instant_before_the_window_closes_and_not_
         ]);
         let client = client_waiting(&fake, Duration::from_secs(1));
 
-        let answered = timeout(UNBOUNDED_WAIT, client.start(keyed()))
-            .await
-            .expect("the call ends");
+        let answered = within_real_time("the call ends", client.start(keyed())).await;
 
         assert_eq!(fake.headers().len(), headers, "broke at {breaks_at} ms");
         if headers == 1 {
@@ -1145,9 +1203,8 @@ async fn the_window_is_measured_from_the_first_submission_and_not_from_each_brea
     let fake = broken_twice_the_second_time_after(59_750);
     let client = client_waiting(&fake, Duration::from_secs(1));
 
-    let failure = timeout(UNBOUNDED_WAIT, client.start(keyed()))
+    let failure = within_real_time("the call ends", client.start(keyed()))
         .await
-        .expect("the call ends")
         .expect_err(
             "the third submission would start 60.05 s after the first, which is 59.95 s after the second",
         );
@@ -1161,9 +1218,8 @@ async fn a_third_submission_due_just_inside_the_window_from_the_first_is_made() 
     let fake = broken_twice_the_second_time_after(59_650);
     let client = client_waiting(&fake, Duration::from_secs(1));
 
-    let attachment = timeout(UNBOUNDED_WAIT, client.start(keyed()))
+    let attachment = within_real_time("the call ends", client.start(keyed()))
         .await
-        .expect("the call ends")
         .expect("the third submission starts 59.95 s after the first");
 
     let Attachment::Running(handle) = attachment else {
@@ -1374,10 +1430,12 @@ async fn a_protocol_violation_on_the_second_submission_ends_the_call_and_is_not_
     ]);
     let client = client_waiting(&fake, Duration::from_secs(3));
 
-    let failure = timeout(UNBOUNDED_WAIT, client.start(keyed()))
-        .await
-        .expect("a violation ends the call instead of waiting for ever")
-        .expect_err("progress on a call that was not accepted is no call");
+    let failure = within_real_time(
+        "a violation ends the call instead of waiting for ever",
+        client.start(keyed()),
+    )
+    .await
+    .expect_err("progress on a call that was not accepted is no call");
 
     assert_eq!(
         failure.interruption(),
@@ -1580,10 +1638,12 @@ async fn a_keyed_call_whose_token_cannot_be_fetched_for_its_resubmission_ends_wi
     ]);
     let client = client_with_tokens_waiting(&fake, tokens, Duration::from_secs(1));
 
-    let failure = timeout(UNBOUNDED_WAIT, client.start(keyed()))
-        .await
-        .expect("a call that broke ends instead of being waited on for ever")
-        .expect_err("the resubmission has no token to carry");
+    let failure = within_real_time(
+        "a call that broke ends instead of being waited on for ever",
+        client.start(keyed()),
+    )
+    .await
+    .expect_err("the resubmission has no token to carry");
 
     assert_eq!(
         (failure.code(), failure.executed(), failure.interruption()),
@@ -1642,10 +1702,12 @@ async fn a_resubmission_the_gateway_refuses_as_unauthenticated_twice_reaches_the
     let (tokens, asked) = answering_in_turn(vec![Ok(issued("at-1", 900)), Ok(issued("at-2", 900))]);
     let client = client_with_tokens_waiting(&fake, tokens, Duration::from_secs(1));
 
-    let failure = timeout(UNBOUNDED_WAIT, client.start(keyed()))
-        .await
-        .expect("a refused call ends instead of being waited on for ever")
-        .expect_err("the gateway refused the renewed token too");
+    let failure = within_real_time(
+        "a refused call ends instead of being waited on for ever",
+        client.start(keyed()),
+    )
+    .await
+    .expect_err("the gateway refused the renewed token too");
 
     assert_eq!(
         failure.interruption(),
@@ -1791,10 +1853,13 @@ async fn a_client_attaches_to_a_broadcast_listing_the_broadcast_capability() {
     ])]);
     let client = client(&fake, issuing());
 
-    let handle = client
+    let attachment = client
         .attach_broadcast(call_id(), None)
         .await
         .expect("the running Broadcast is joined");
+    let BroadcastAttachment::Running(handle) = attachment else {
+        panic!("a running Broadcast is answered a handle, got {attachment:?}");
+    };
     let collected = handle.collect().await;
 
     assert_eq!(
@@ -1808,6 +1873,159 @@ async fn a_client_attaches_to_a_broadcast_listing_the_broadcast_capability() {
         )
     );
     assert_eq!(fake.followings(), vec![("attach", Following::Branches)]);
+}
+
+fn east_and_west() -> Vec<BranchResult> {
+    vec![
+        BranchResult::new("east", Completion::Response(b"one".to_vec())),
+        BranchResult::new("west", Completion::Response(b"two".to_vec())),
+    ]
+}
+
+fn east_then_west_listed() -> Frame {
+    decided(
+        b"one",
+        vec![branch_result("east", b"one"), branch_result("west", b"two")],
+    )
+}
+
+async fn attached_broadcast(frames: Vec<Frame>) -> Result<BroadcastAttachment, Failure> {
+    let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::Closing(frames)]);
+    client(&fake, issuing())
+        .attach_broadcast(call_id(), None)
+        .await
+}
+
+#[tokio::test(start_paused = true)]
+async fn attaching_to_a_finished_broadcast_for_its_branches_answers_every_branch_the_final_frame_lists()
+-> Result<(), Failure> {
+    let attachment = attached_broadcast(vec![
+        branch(branch_result("west", b"two")),
+        branch(branch_result("east", b"one")),
+        east_then_west_listed(),
+    ])
+    .await?;
+
+    let BroadcastAttachment::Ended(collected) = attachment else {
+        panic!("a finished Broadcast is answered how it ended, got {attachment:?}");
+    };
+    assert_eq!(
+        collected,
+        Collected::new(Completion::Response(b"one".to_vec()), east_and_west())
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn attaching_to_a_finished_broadcast_that_sent_no_branch_frame_answers_the_branches_its_final_frame_lists()
+-> Result<(), Failure> {
+    let attachment = attached_broadcast(vec![east_then_west_listed()]).await?;
+
+    let BroadcastAttachment::Ended(collected) = attachment else {
+        panic!("a finished Broadcast is answered how it ended, got {attachment:?}");
+    };
+    assert_eq!(
+        collected,
+        Collected::new(Completion::Response(b"one".to_vec()), east_and_west())
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn attaching_to_a_finished_broadcast_that_failed_answers_its_branches_with_the_failure()
+-> Result<(), Failure> {
+    let attachment = attached_broadcast(vec![
+        branch(crate::test_support::branch_ended(
+            "east",
+            OutcomeCode::ResponderFailed,
+        )),
+        Frame::Final(ostrel_proto::ostrel::gateway::v1::Final {
+            outcome: Some(ostrel_proto::ostrel::gateway::v1::Outcome {
+                code: OutcomeCode::ResponderFailed as i32,
+                executed: Executed::Yes as i32,
+                ..Default::default()
+            }),
+            payload: Vec::new(),
+            branches: vec![crate::test_support::branch_ended(
+                "east",
+                OutcomeCode::ResponderFailed,
+            )],
+        }),
+    ])
+    .await?;
+
+    let BroadcastAttachment::Ended(collected) = attachment else {
+        panic!("a finished Broadcast is answered how it ended, got {attachment:?}");
+    };
+    assert!(matches!(
+        collected.outcome(),
+        Completion::Failed(failure) if failure.code() == OutcomeCode::ResponderFailed
+    ));
+    assert_eq!(collected.branches().len(), 1);
+    assert_eq!(collected.branches()[0].group(), "east");
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn attaching_for_branches_to_a_finished_call_that_has_none_answers_its_outcome()
+-> Result<(), Failure> {
+    let attachment = attached_broadcast(vec![responded(b"the response")]).await?;
+
+    let BroadcastAttachment::Ended(collected) = attachment else {
+        panic!("a finished call is answered how it ended, got {attachment:?}");
+    };
+    assert_eq!(
+        collected,
+        Collected::of_outcome(Completion::Response(b"the response".to_vec()))
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn attaching_for_branches_to_a_call_that_ended_without_a_decision_fails_with_its_outcome() {
+    let failure = attached_broadcast(vec![failed(OutcomeCode::NoResponders, Executed::No)])
+        .await
+        .expect_err("a call that ended undecided has no branch to follow");
+
+    assert_eq!(failure.code(), OutcomeCode::NoResponders);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_finished_broadcast_whose_branch_frame_its_final_frame_does_not_list_breaks_the_protocol()
+{
+    let failure = attached_broadcast(vec![
+        branch(branch_result("north", b"zero")),
+        east_then_west_listed(),
+    ])
+    .await
+    .expect_err("a branch the decision does not list is no Broadcast");
+
+    assert_eq!(
+        failure.interruption(),
+        Some(&Interruption::Protocol(
+            ProtocolViolation::BranchNotInFinal {
+                group: "north".to_owned()
+            }
+        ))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_finished_broadcast_that_sends_one_branch_twice_breaks_the_protocol() {
+    let failure = attached_broadcast(vec![
+        branch(branch_result("east", b"one")),
+        branch(branch_result("east", b"one")),
+        east_then_west_listed(),
+    ])
+    .await
+    .expect_err("a branch twice on one stream is no Broadcast");
+
+    assert_eq!(
+        failure.interruption(),
+        Some(&Interruption::Protocol(ProtocolViolation::BranchRepeated {
+            group: "east".to_owned()
+        }))
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -1839,10 +2057,12 @@ async fn a_resubmission_still_opening_its_stream_when_the_window_closes_is_given
     let fake = FakeGateway::answering(vec![Answer::Closing(Vec::new()), Answer::NeverAnswers]);
     let client = client_waiting(&fake, Duration::from_secs(1));
 
-    let failure = timeout(UNBOUNDED_WAIT, client.start(keyed()))
-        .await
-        .expect("the window bounds a resubmission whose caller gave no timeout")
-        .expect_err("the resubmission never opened a stream");
+    let failure = within_real_time(
+        "the window bounds a resubmission whose caller gave no timeout",
+        client.start(keyed()),
+    )
+    .await
+    .expect_err("the resubmission never opened a stream");
 
     assert_eq!(
         failure.interruption(),

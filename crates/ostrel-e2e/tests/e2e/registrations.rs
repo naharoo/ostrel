@@ -1,0 +1,260 @@
+//! One op in two registrations of one responder process, and the signal that the node holds them.
+//!
+//! The responder serves `Shipments/Route`, an op a caller targets at a group, in two groups at once, and says
+//! which group each handler ran in: the orders contract has no op a caller can target.
+
+use std::error::Error;
+
+use ostrel_e2e::cluster::{Cluster, ClusterOptions};
+use ostrel_e2e::frame_relay::{Direction, FrameRelay, Rpc};
+use ostrel_e2e::node_config::{CLIENT_ID, CLIENT_SECRET, Timing};
+use ostrel_e2e::proxy::Proxy;
+use ostrel_e2e::responder_args::ResponderArgs;
+use ostrel_e2e::responder_process::{ReadyError, ResponderProcess};
+use ostrel_e2e::wait::{GRACE, until};
+use ostrel_e2e::warehouse::{Behaviour, label_number};
+use ostrel_sdk::{CallError, CallTimeout, CancelReason, Client, Executed, OutcomeCode};
+use ostrel_testkit::shipping_contract::{ShipmentsClient, ShipmentsRouteError, pb as shipping};
+
+use crate::support::{
+    LONG_CALL, Test, accepted, cluster_serving_contracts, cluster_serving_shipping,
+    cluster_serving_shipping_with, options, responder_binary, route_call,
+};
+
+const NORTH: &str = "north";
+const SOUTH: &str = "south";
+
+/// The registrations of the responder: orders, invoices, and shipping in two groups.
+const REGISTRATIONS: usize = 4;
+
+fn two_groups(endpoint: &str, token_endpoint: Option<String>, capacity: u32) -> ResponderArgs {
+    ResponderArgs {
+        endpoint: endpoint.to_owned(),
+        client_id: CLIENT_ID.to_owned(),
+        secret: CLIENT_SECRET.to_owned(),
+        group: NORTH.to_owned(),
+        capacity,
+        drain_timeout_ms: 3_000,
+        shipping: true,
+        broadcast: false,
+        notices: false,
+        token_endpoint,
+        clock_ahead_ms: 0,
+        second_group: Some(SOUTH.to_owned()),
+    }
+}
+
+fn start(cluster: &Cluster, capacity: u32) -> Result<ResponderProcess, Box<dyn Error>> {
+    let args = two_groups(&cluster.node(0).data_endpoint(), None, capacity);
+    Ok(ResponderProcess::start(&responder_binary(), &args)?)
+}
+
+type Routed = Result<String, CallError<ShipmentsRouteError>>;
+
+async fn routed(caller: &Client, parcel: &str, group: &str) -> Result<Routed, Box<dyn Error>> {
+    let call = ShipmentsClient::new(caller)
+        .route(shipping::Parcel {
+            parcel_id: parcel.to_owned(),
+        })
+        .target_group(group.parse()?)
+        .timeout(CallTimeout::try_from(LONG_CALL)?);
+    Ok(call.await.map(|label| label.number))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_targeted_at_a_group_is_served_by_the_handler_of_the_registration_of_that_group()
+-> Test {
+    let cluster = cluster_serving_shipping(1).await?;
+    let responder = start(&cluster, 2)?;
+    responder.until_ready(GRACE).await?;
+    let caller = cluster.client(0).await?;
+
+    let north = routed(&caller, "to-north", NORTH).await??;
+    let south = routed(&caller, "to-south", SOUTH).await??;
+
+    assert_eq!(north, label_number("to-north"));
+    assert_eq!(south, label_number("to-south"));
+    responder.exactly("started to-north @north", 1).await?;
+    responder.exactly("started to-south @south", 1).await?;
+    responder.exactly("started to-north @south", 0).await?;
+    responder.exactly("started to-south @north", 0).await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_registration_of_one_op_spends_its_own_credit() -> Test {
+    let cluster = cluster_serving_shipping(1).await?;
+    let mut responder = start(&cluster, 1)?;
+    responder.until_ready(GRACE).await?;
+    let caller = cluster.client(0).await?;
+    let held = Behaviour::Gate("hold-north".to_owned()).order_id("held");
+    let holding = {
+        let caller = caller.clone();
+        let held = held.clone();
+        tokio::spawn(async move {
+            routed(&caller, &held, NORTH)
+                .await
+                .map(|routed| routed.map_err(|failed| failed.to_string()))
+                .map_err(|unusable| unusable.to_string())
+        })
+    };
+    responder
+        .event(
+            "the handler of north holding its only credit",
+            &format!("started {held} @north"),
+            GRACE,
+        )
+        .await?;
+
+    let south = routed(&caller, "to-south", SOUTH).await??;
+    let second = routed(&caller, "second-north", NORTH).await?;
+
+    assert_eq!(south, label_number("to-south"));
+    let Err(CallError::Ostrel(failure)) = second else {
+        return Err(
+            format!("a second call to the group with no credit left ended {second:?}").into(),
+        );
+    };
+    assert_eq!(
+        (failure.code(), failure.executed()),
+        (OutcomeCode::Overloaded, Executed::No)
+    );
+    responder.exactly("started to-south @south", 1).await?;
+    responder.exactly("started second-north @north", 0).await?;
+    responder.release("hold-north").await?;
+    assert_eq!(holding.await?, Ok(Ok(label_number(&held))));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_of_a_call_the_second_registration_claimed_stops_its_handler_long_before_a_heartbeat()
+-> Test {
+    let rare_heartbeats = ClusterOptions {
+        timing: Timing {
+            heartbeat_interval: std::time::Duration::from_mins(5),
+            lease_ttl: std::time::Duration::from_mins(15),
+            ..Timing::default()
+        },
+        ..options(1)
+    };
+    let cluster = cluster_serving_shipping_with(rare_heartbeats).await?;
+    let mut responder = start(&cluster, 2)?;
+    responder.until_ready(GRACE).await?;
+    let caller = cluster.client(0).await?;
+    let parcel = Behaviour::AfterCancelled("never".to_owned()).order_id("south-cancel");
+    let handle = accepted(
+        &caller,
+        route_call(&parcel, LONG_CALL)?.target_group(SOUTH.parse()?),
+    )
+    .await?;
+    responder
+        .event(
+            "the handler of south starting",
+            &format!("started {parcel} @south"),
+            GRACE,
+        )
+        .await?;
+
+    handle
+        .cancel(CancelReason::try_from("done with it".to_owned())?)
+        .await?;
+
+    responder
+        .event(
+            "the handler of south seeing the cancel",
+            &format!("cancelled {parcel} @south"),
+            GRACE,
+        )
+        .await?;
+    responder
+        .exactly(&format!("cancelled {parcel} @north"), 0)
+        .await?;
+    responder.release("never").await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_responder_whose_registration_the_node_refuses_is_never_ready_and_says_why() -> Test {
+    let cluster = cluster_serving_contracts(1).await?;
+    let responder = start(&cluster, 2)?;
+
+    let ready = responder.until_ready(GRACE).await;
+
+    let Err(ReadyError::Refused { reason, .. }) = ready else {
+        return Err(format!("a responder the node refuses was {ready:?}").into());
+    };
+    assert_eq!(
+        reason,
+        "the node refused the registration of `acme.shipping.v1` in the group `north` NOT_FOUND: this node serves no revision of acme.shipping.v1"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_responder_whose_session_could_not_be_opened_before_the_node_answered_is_ready_on_the_next_session()
+-> Test {
+    let cluster = cluster_serving_shipping(1).await?;
+    let proxy = Proxy::start(vec![cluster.data_address(0)]).await?;
+    proxy.hold().await;
+    let args = two_groups(
+        &proxy.endpoint(),
+        Some(format!("{}/oauth2/token", cluster.node(0).data_endpoint())),
+        2,
+    );
+    let responder = ResponderProcess::start(&responder_binary(), &args)?;
+    until("the first session held", GRACE, || async {
+        (proxy.held_commands() >= 1).then_some(())
+    })
+    .await?;
+
+    proxy.cut_connections();
+
+    until("the responder opening a second session", GRACE, || async {
+        (proxy.accepted() >= 2).then_some(())
+    })
+    .await?;
+    assert!(
+        !responder.has_reported("ready"),
+        "a responder the node never answered said it was ready: {:?}",
+        responder.events.lines()
+    );
+    proxy.release();
+    responder.until_ready(GRACE).await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_responder_whose_session_broke_after_it_registered_and_before_the_node_answered_is_ready_on_the_next_session()
+-> Test {
+    let cluster = cluster_serving_shipping(1).await?;
+    let relay = FrameRelay::start(vec![cluster.data_address(0)]).await?;
+    let cutter = Proxy::start(vec![relay.address()]).await?;
+    for _registration in 0..REGISTRATIONS {
+        relay.swallow_next(Rpc::Session, Direction::ToClient, "Registered")?;
+    }
+    let args = two_groups(
+        &cutter.endpoint(),
+        Some(format!("{}/oauth2/token", cluster.node(0).data_endpoint())),
+        2,
+    );
+    let responder = ResponderProcess::start(&responder_binary(), &args)?;
+    relay
+        .until_count(
+            "every answer of the node to the registrations dropped",
+            Rpc::Session,
+            Direction::ToClient,
+            "Registered",
+            REGISTRATIONS,
+            GRACE,
+        )
+        .await?;
+
+    cutter.cut_connections();
+
+    responder.until_ready(GRACE).await?;
+    assert_eq!(
+        relay.swallowed(Rpc::Session, Direction::ToClient, "Registered")?,
+        REGISTRATIONS
+    );
+    Ok(())
+}

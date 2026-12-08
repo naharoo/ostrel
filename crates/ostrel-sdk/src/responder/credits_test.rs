@@ -1,6 +1,6 @@
 use std::num::NonZeroU32;
 
-use ostrel_proto::identifiers::{AttemptRef, OpId, RegId};
+use ostrel_proto::identifiers::{AttemptRef, RegId};
 use proptest::prelude::*;
 
 use super::*;
@@ -189,7 +189,7 @@ proptest! {
         let mut attempts_made = 0_u32;
         for (picked, step) in steps {
             let index = picked % capacities.len();
-            let op = ISSUE_OPS[index].parse::<OpId>().expect("the test's own op");
+            let reg = reg_id_of(index);
             match step {
                 Step::Grant => {
                     let live: Vec<AttemptRef> = running.iter().flatten().cloned().collect();
@@ -204,7 +204,7 @@ proptest! {
                     attempts_made += 1;
                     let attempt = attempt(CALL, attempts_made);
                     prop_assert_eq!(
-                        registrations.charge(Some(&op), Some(&attempt)),
+                        registrations.charge(Some(&reg), Some(&attempt)),
                         Ok(index)
                     );
                     node_holds[index] -= 1;
@@ -213,7 +213,7 @@ proptest! {
                 Step::Invoke => {
                     attempts_made += 1;
                     prop_assert_eq!(
-                        registrations.charge(Some(&op), Some(&attempt(CALL, attempts_made))),
+                        registrations.charge(Some(&reg), Some(&attempt(CALL, attempts_made))),
                         Err(ChargeError::Unrequested(CreditsError::Unrequested))
                     );
                 }

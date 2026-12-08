@@ -194,12 +194,12 @@ service Orders {
          .map_err(|source| Interruption::UnreadableResponse {\n                    \
          reason: format!(\n                        \
          \"the error `acme.orders.v1.InsufficientStock` does not decode: {source}\"\n                    \
-         ),\n                })",
+         ),\n                    executed: error.executed(),\n                })",
     );
     assert_declares(
         &stub,
         "        type_name => Err(Interruption::UndeclaredError {\n            \
-         type_name: type_name.to_owned(),\n        }),",
+         type_name: type_name.to_owned(),\n            executed: error.executed(),\n        }),",
     );
 }
 
@@ -218,7 +218,7 @@ fn an_op_without_declared_errors_has_an_error_union_nothing_can_construct() {
         &stub,
         "fn orders_create_error(error: &DeclaredError) -> Result<OrdersCreateError, Interruption> {\n    \
          Err(Interruption::UndeclaredError {\n        \
-         type_name: error.type_name().to_owned(),\n    })\n}",
+         type_name: error.type_name().to_owned(),\n        executed: error.executed(),\n    })\n}",
     );
 }
 
@@ -248,7 +248,8 @@ fn awaiting_a_call_reads_the_result_or_stands_in_for_it_with_an_interruption() {
         &stub,
         "        Completion::Response(payload) => R::decode(payload.as_slice()).map_err(|source| {\n            \
          interrupted(Interruption::UnreadableResponse {\n                \
-         reason: format!(\"the response does not decode: {source}\"),\n            })\n        }),",
+         reason: format!(\"the response does not decode: {source}\"),\n                \
+         executed: ostrel_sdk::Executed::Yes,\n            })\n        }),",
     );
     assert_declares(
         &stub,
@@ -1389,7 +1390,7 @@ fn the_error_of_a_collected_broadcast_is_the_calls_error_with_the_branches_recei
         &stub,
         "impl fmt::Display for OrdersCreateCollectFailed {\n    \
          fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        \
-         fmt::Display::fmt(&self.error, f)\n    }\n}",
+         f.write_str(\"the call of `acme.orders.v1.Orders/Create` was not decided with a response\")\n    }\n}",
     );
     assert_declares(
         &stub,

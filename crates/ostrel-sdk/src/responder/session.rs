@@ -22,11 +22,13 @@ use crate::responder::frames::{
 };
 use crate::responder::registrations::{ChargeError, Registrations};
 use crate::responder::reported::Failed;
-use crate::responder::serve::ServeError;
+use crate::responder::serve::{ReadySender, ServeError};
 use crate::token::{AccessToken, TokenError};
 
 /// The capability a node lists when it takes the progress a handler reports.
 const PROGRESS: &str = "progress";
+/// The capability a node lists when it answers a `Drain` with `Drained`.
+const DRAIN_ACK: &str = "drain_ack";
 /// The capability a node lists when it re-binds a reconnecting responder's registrations.
 const RESUME: &str = "resume";
 
@@ -121,11 +123,24 @@ fn violated(violation: SessionViolation) -> Ended {
     Ended::Failed(ServeError::Violated(violation))
 }
 
-fn charged(error: ChargeError) -> Ended {
-    violated(match error {
-        ChargeError::Unrequested(error) => SessionViolation::Credits(error),
-        ChargeError::Unroutable => SessionViolation::Unroutable,
-    })
+/// What charging an invocation to a registration made of it.
+enum Charged {
+    To(usize),
+    /// The invocation names no registration this responder holds, so the credit it used is unknown, and
+    /// nothing is charged.
+    ToNone,
+}
+
+fn charged(result: Result<usize, ChargeError>) -> Result<Charged, Ended> {
+    match result {
+        Ok(index) => Ok(Charged::To(index)),
+        Err(ChargeError::Unknown { reg_id }) => {
+            tracing::warn!(%reg_id, "an invocation names a registration this responder does not hold");
+            Ok(Charged::ToNone)
+        }
+        Err(ChargeError::Unrequested(error)) => Err(violated(SessionViolation::Credits(error))),
+        Err(ChargeError::Unroutable) => Ok(Charged::ToNone),
+    }
 }
 
 /// What a Session is opened with: the `Hello`, and whether it asks the node to resume the last Session.
@@ -180,6 +195,8 @@ struct Live {
 struct Draining {
     pending: Vec<(usize, Instant)>,
     expired: Vec<usize>,
+    /// Whether the node said it claims nothing more for the Session and has sent what it had claimed.
+    drained: bool,
 }
 
 impl Draining {
@@ -202,6 +219,14 @@ impl Live {
     fn takes_progress(&self) -> bool {
         self.welcomed.lists(PROGRESS)
     }
+
+    /// Whether the node is done sending invocations to a draining Session: it said so, or it is a node that
+    /// never says so and the responder waits for its handlers alone.
+    fn node_done_sending(&self) -> bool {
+        self.draining
+            .as_ref()
+            .is_some_and(|draining| draining.drained || !self.welcomed.lists(DRAIN_ACK))
+    }
 }
 
 struct PreviousSession {
@@ -216,16 +241,34 @@ pub(crate) struct Responder {
     attempts: Attempts,
     previous: Option<PreviousSession>,
     registered_in_last_session: bool,
+    ready: Option<ReadySender>,
 }
 
 impl Responder {
-    pub(crate) fn new(gateway: Arc<Gateway>, registrations: Registrations) -> Self {
+    pub(crate) fn new(
+        gateway: Arc<Gateway>,
+        registrations: Registrations,
+        ready: Option<ReadySender>,
+    ) -> Self {
         Self {
             gateway,
             registrations,
             attempts: Attempts::new(),
             previous: None,
             registered_in_last_session: false,
+            ready,
+        }
+    }
+
+    /// The responder ended, which a program still waiting for it to be registered is told, with the reason.
+    pub(crate) fn not_ready(&mut self, ended: &Result<(), ServeError>) {
+        if let Some(ready) = self.ready.take() {
+            drop(
+                ready.send(Err(ended
+                    .clone()
+                    .err()
+                    .unwrap_or(ServeError::StoppedBeforeReady))),
+            );
         }
     }
 
@@ -355,10 +398,11 @@ impl Responder {
                 live.draining = Some(Draining {
                     pending: self.registrations.drain_deadlines(asked),
                     expired: Vec::new(),
+                    drained: false,
                 });
             }
             self.flush(live)?;
-            if live.draining.is_some() && self.attempts.is_empty() {
+            if live.node_done_sending() && self.attempts.is_empty() {
                 return Err(self.finish(live, Ok(())));
             }
             let progress_due = if self.registrations.all_confirmed() {
@@ -490,6 +534,9 @@ impl Responder {
                     if !held_every_registration && self.registrations.all_confirmed() {
                         self.registered_in_last_session = true;
                         self.attempts.resend_all();
+                        if let Some(ready) = self.ready.take() {
+                            drop(ready.send(Ok(())));
+                        }
                     }
                 } else {
                     tracing::debug!(
@@ -542,6 +589,13 @@ impl Responder {
             Served::GoAway { reconnect_after } => Err(Ended::GoAway {
                 wait: reconnect_after.unwrap_or_default(),
             }),
+            Served::Drained => match live.draining.as_mut() {
+                Some(draining) => {
+                    draining.drained = true;
+                    Ok(())
+                }
+                None => Err(violated(SessionViolation::drained_unasked())),
+            },
         }
     }
 
@@ -575,15 +629,19 @@ impl Responder {
     }
 
     fn invoked(&mut self, invoked: Invoked) -> Result<(), Ended> {
-        let index = self
-            .registrations
-            .charge(Some(&invoked.op), Some(&invoked.details.attempt))
-            .map_err(charged)?;
+        let charged = charged(
+            self.registrations
+                .charge(Some(&invoked.reg_id), Some(&invoked.details.attempt)),
+        )?;
         let attempt = invoked.details.attempt.clone();
-        let handler = self.registrations.handler(index, &invoked.op).cloned();
-        let started = match handler {
-            Some(handler) => self.attempts.start(invoked, handler, self.gateway.now()),
-            None => self.attempts.report_unrunnable(attempt, Failed::NoHandler),
+        let started = match charged {
+            Charged::To(index) => match self.registrations.handler(index, &invoked.op).cloned() {
+                Some(handler) => self.attempts.start(invoked, handler, self.gateway.now()),
+                None => self.attempts.report_unrunnable(attempt, Failed::NoHandler),
+            },
+            Charged::ToNone => self
+                .attempts
+                .report_unrunnable(attempt, Failed::UnknownRegistration),
         };
         if let Err(error) = started {
             tracing::warn!("an invocation was ignored: {error}");
@@ -592,14 +650,16 @@ impl Responder {
     }
 
     fn unreadable(&mut self, unreadable: UnreadableInvocation) -> Result<(), Ended> {
-        self.registrations
-            .charge(None, unreadable.attempt.as_ref())
-            .map_err(charged)?;
+        let charged = charged(
+            self.registrations
+                .charge(unreadable.reg_id.as_ref(), unreadable.attempt.as_ref()),
+        )?;
         if let Some(attempt) = unreadable.attempt {
-            if let Err(error) = self
-                .attempts
-                .report_unrunnable(attempt, Failed::UnreadableInvocation)
-            {
+            let failed = match (charged, unreadable.reg_id) {
+                (Charged::ToNone, Some(_)) => Failed::UnknownRegistration,
+                (Charged::To(_) | Charged::ToNone, _) => Failed::UnreadableInvocation,
+            };
+            if let Err(error) = self.attempts.report_unrunnable(attempt, failed) {
                 tracing::warn!("an invocation was ignored: {error}");
             }
         } else {

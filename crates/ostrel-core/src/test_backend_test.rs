@@ -5759,3 +5759,24 @@ async fn the_fake_keeps_the_latest_report_of_a_live_attempt_on_the_call_record_a
         .expect("the heartbeat is accepted");
     assert_eq!(recorded().await, Some(second), "the latest report wins");
 }
+
+#[tokio::test]
+async fn the_fake_answers_the_waits_a_test_scripts_and_then_waits_as_it_does_unscripted() {
+    let backend = FakeBackend::new(backend_clock());
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+    backend.script_waits([TransitionReply::Stale, TransitionReply::NotExecuted]);
+    let until = call.deadline;
+
+    let stale = backend.wait(&call.call_id, until, None).await.unwrap();
+    let failed = backend.wait(&call.call_id, until, None).await;
+    let applied = backend.wait(&call.call_id, until, None).await.unwrap();
+
+    assert_eq!(stale, Transition::Stale);
+    assert!(
+        matches!(failed, Err(BackendError::NotExecuted { .. })),
+        "{failed:?}"
+    );
+    assert!(matches!(applied, Transition::Applied(_)), "{applied:?}");
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Waiting));
+}

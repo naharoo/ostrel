@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::error::Error;
 use std::future::{Future, IntoFuture};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,6 +13,7 @@ use ostrel_proto::ostrel::gateway::v1::gateway_client::GatewayClient;
 use ostrel_proto::ostrel::gateway::v1::{GetCallRequest, RejectReason};
 use ostrel_sdk::{
     CallError, CallTimeout, ClientId, Ctx, Executed, HandlerError, OutcomeCode, RegistrationError,
+    RpcFailed, StatusRead,
 };
 use tonic::Code;
 use tonic::transport::Channel;
@@ -163,16 +164,6 @@ impl OrdersHandler for Stuck {
     }
 }
 
-/// Whether something accepts connections at `address`. A refusal is the answer "no"; any other failure,
-/// including taking longer than [`PATIENCE`], is a failure of the test.
-fn accepting(address: SocketAddr) -> Result<bool, String> {
-    match TcpStream::connect_timeout(&address, PATIENCE) {
-        Ok(_connected) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => Ok(false),
-        Err(error) => Err(format!("{address} neither accepted nor refused: {error}")),
-    }
-}
-
 fn every_port(node: &Node) -> Result<[SocketAddr; 3], Box<dyn Error>> {
     Ok([
         node.ports().listener(LISTENER).ok_or("no data listener")?,
@@ -256,33 +247,65 @@ async fn two_nodes_started_at_once_serve_on_different_ports() -> TestResult {
     Ok(())
 }
 
+/// A call that no node knows, which a node that serves the client's connection answers `NOT_FOUND` and one
+/// that does not leaves unanswered by `UNAVAILABLE`.
+async fn status_of_an_unknown_call(client: &Client) -> Result<(), RpcFailed> {
+    let unknown = "c_01890000-0000-7000-8000-000000000000"
+        .parse()
+        .expect("the test's own call id");
+    client
+        .call_status(unknown, StatusRead::StateOnly)
+        .await
+        .map(|_found| ())
+}
+
+fn refused_with(code: Code) -> impl Fn(&RpcFailed) -> bool {
+    move |failed| matches!(failed, RpcFailed::Refused { code: refused, .. } if *refused == code)
+}
+
+/// A node owns its listeners and the connections it accepted, on a thread that `shutdown` joins, so what one
+/// process can prove of "letting its ports go" is that the connection a client held before the shutdown is
+/// ended and that the serving future returned. Another process can enter the port namespace between a shutdown
+/// and any bind of the same port, so no test binds one.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_node_that_was_shut_down_lets_its_ports_go_and_another_node_starts() -> TestResult {
+async fn a_node_that_was_shut_down_ends_the_connection_a_client_held_and_another_node_starts()
+-> TestResult {
     let node = Node::start().await?;
-    let ports = every_port(&node)?;
-    for port in &ports {
-        assert!(accepting(*port)?, "{port} does not accept");
-    }
+    let client = node.client().await?;
+    let before = status_of_an_unknown_call(&client).await;
+    assert!(
+        before.as_ref().is_err_and(refused_with(Code::NotFound)),
+        "the node answers over the connection the client holds, got {before:?}"
+    );
 
     node.shutdown().await?;
 
-    for port in ports {
-        TcpListener::bind(port)?;
-    }
+    let after = status_of_an_unknown_call(&client).await;
+    assert!(
+        after.as_ref().is_err_and(refused_with(Code::Unavailable)),
+        "the connection the client held ended with the node, got {after:?}"
+    );
     Node::start().await?.shutdown().await?;
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_node_dropped_without_a_shutdown_lets_its_ports_go() -> TestResult {
+async fn a_node_dropped_without_a_shutdown_ends_the_connection_a_client_held() -> TestResult {
     let node = Node::start().await?;
-    let ports = every_port(&node)?;
+    let client = node.client().await?;
+    let before = status_of_an_unknown_call(&client).await;
+    assert!(
+        before.as_ref().is_err_and(refused_with(Code::NotFound)),
+        "the node answers over the connection the client holds, got {before:?}"
+    );
 
     drop(node);
 
-    for port in ports {
-        TcpListener::bind(port)?;
-    }
+    let after = status_of_an_unknown_call(&client).await;
+    assert!(
+        after.as_ref().is_err_and(refused_with(Code::Unavailable)),
+        "the connection the client held ended with the node, got {after:?}"
+    );
     Ok(())
 }
 
@@ -404,6 +427,64 @@ async fn a_responder_of_a_contract_the_node_serves_no_revision_of_is_refused_and
 
     assert_eq!(
         ended,
+        Err(StopError::Serve(ServeError::RegistrationRefused {
+            reason: RejectReason::NotFound,
+            violations: vec!["this node serves no revision of acme.orders.v1".to_owned()],
+        }))
+    );
+    node.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[expect(
+    deprecated,
+    reason = "Cancel is the only op of the example contract that the stuck handler answers"
+)]
+async fn a_responder_that_is_ready_is_served_by_the_first_call_it_gets() -> TestResult {
+    let node = Node::start().await?;
+    node.push(PACKAGE, DESCRIPTOR_SET).await?;
+    let client = node.client().await?;
+    let handlers = Stuck {
+        started: CallLog::new(),
+    }
+    .handlers()?;
+    let mut responder = Responder::start(
+        client
+            .serve(handlers)
+            .only(&[Orders::CANCEL, Orders::MOVE])
+            .group("warehouse")
+            .capacity(1),
+    );
+
+    responder.until_ready().await?;
+
+    let answered = OrdersClient::new(&client)
+        .cancel(pb::CancelOrderRequest {
+            order_id: "first".to_owned(),
+        })
+        .into_future()
+        .await;
+    assert!(answered.is_ok(), "{answered:?}");
+    responder.stop().await?;
+    node.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_responder_the_node_refuses_is_never_ready_and_fails_with_the_refusal() -> TestResult {
+    let node = Node::start().await?;
+    let client = node.client().await?;
+    let handlers = Stuck {
+        started: CallLog::new(),
+    }
+    .handlers()?;
+    let mut responder = Responder::start(client.serve(handlers).group("warehouse").capacity(1));
+
+    let ready = responder.until_ready().await;
+
+    assert_eq!(
+        ready,
         Err(StopError::Serve(ServeError::RegistrationRefused {
             reason: RejectReason::NotFound,
             violations: vec!["this node serves no revision of acme.orders.v1".to_owned()],

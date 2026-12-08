@@ -1,6 +1,6 @@
 # 0087. One Session for every contract a responder serves
 
-- Status: Accepted. Amended by [0139](0139-the-node-serves-one-op-in-two-registrations-of-one-session.md)
+- Status: Accepted. Amended by [0139](0139-the-node-serves-one-op-in-two-registrations-of-one-session.md), [0156](0156-a-responder-serves-an-invocation-by-the-registration-it-names-and-fails-the-attempt-of-one-it-cannot-place.md)
 - Date: 2026-12-05
 
 ## Context

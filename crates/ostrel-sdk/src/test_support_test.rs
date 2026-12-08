@@ -48,3 +48,37 @@ fn a_callsite_first_reached_on_a_thread_without_a_logger_is_still_captured_by_th
         "{written}"
     );
 }
+
+/// A future that never completes and never leaves the runtime idle: it spins, as a loop with a bug does.
+async fn spinning() {
+    loop {
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_that_spins_fails_at_the_real_time_bound_with_what_it_waited_for() {
+    let spinner = tokio::spawn(within(
+        Duration::from_millis(50),
+        "the spinning future",
+        spinning(),
+    ));
+
+    let ended = spinner
+        .await
+        .expect_err("a spinning wait fails at its bound");
+
+    let message = *ended
+        .into_panic()
+        .downcast::<String>()
+        .expect("the failure says what it waited for");
+    assert_eq!(
+        message,
+        "the spinning future did not end within 50ms of real time"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_that_ends_before_the_bound_answers_its_value() {
+    assert_eq!(within_real_time("an answer", async { 7 }).await, 7);
+}
