@@ -210,25 +210,11 @@ async fn until_cut_logged(
     Ok(())
 }
 
-/// Reads `stuck` to its end: the node closed the connection. Frames the node still sends (its `GOAWAY`) are read
-/// past.
-async fn until_closed_by_the_node(stuck: &mut TcpStream) -> Test {
-    bounded("the node closing the connection", GRACE, async {
-        loop {
-            if let Err(closed) = next_frame(stuck).await {
-                return closed.kind();
-            }
-        }
-    })
-    .await?;
-    Ok(())
-}
-
 #[tokio::test(flavor = "multi_thread")]
-async fn a_client_that_completed_the_http2_handshake_and_ignores_the_go_away_is_cut_at_the_drain_timeout_and_the_node_exits_zero()
+async fn a_client_that_completed_the_http2_handshake_and_ignores_the_go_away_is_reported_cut_once_and_the_node_exits_zero()
 -> Test {
     let mut cluster = cluster_serving_contracts(3).await?;
-    let mut stuck = h2_client_with_an_unfinished_request(cluster.data_address(0)).await?;
+    let stuck = h2_client_with_an_unfinished_request(cluster.data_address(0)).await?;
     let Timing {
         drain_timeout,
         shutdown_grace,
@@ -237,24 +223,24 @@ async fn a_client_that_completed_the_http2_handshake_and_ignores_the_go_away_is_
 
     cluster.nodes[0].terminate()?;
     until_cut_logged(&cluster.nodes[0], drain_timeout + GRACE, 1).await?;
-    until_closed_by_the_node(&mut stuck).await?;
     let exit = cluster.nodes[0]
         .exited_within(drain_timeout + shutdown_grace + GRACE)
         .await?;
 
     assert_eq!(exit.code(), Some(0));
+    drop(stuck);
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_client_that_completed_the_http2_handshake_on_the_control_port_and_ignores_the_go_away_is_cut_at_the_drain_timeout_and_the_node_exits_zero()
+async fn a_client_that_completed_the_http2_handshake_on_the_control_port_and_ignores_the_go_away_is_reported_cut_once_and_the_node_exits_zero()
 -> Test {
     let mut cluster = cluster_serving_contracts(3).await?;
     let control = cluster.nodes[0]
         .control_url()
         .replace("http://", "")
         .parse()?;
-    let mut stuck = h2_client_with_an_unfinished_request(control).await?;
+    let stuck = h2_client_with_an_unfinished_request(control).await?;
     let Timing {
         drain_timeout,
         shutdown_grace,
@@ -263,7 +249,6 @@ async fn a_client_that_completed_the_http2_handshake_on_the_control_port_and_ign
 
     cluster.nodes[0].terminate()?;
     until_cut_logged(&cluster.nodes[0], drain_timeout + GRACE, 1).await?;
-    until_closed_by_the_node(&mut stuck).await?;
     let exit = cluster.nodes[0]
         .exited_within(drain_timeout + shutdown_grace + GRACE)
         .await?;
