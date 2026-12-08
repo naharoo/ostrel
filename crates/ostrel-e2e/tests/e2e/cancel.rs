@@ -178,10 +178,28 @@ async fn a_client_the_cancel_rule_does_not_name_is_told_the_call_is_unknown_and_
         .status
         .ok_or("the operator's cancel answered no status")?;
     assert_eq!(
-        (answered.call_id, answered.cancel_requested),
-        (call_id.to_string(), true),
-        "the operator the cancel rule names is answered with the status of the call it stopped, though the \
-         attach rule would not show it the call"
+        (
+            &answered.call_id,
+            answered.cancel_requested,
+            &answered.op,
+            answered.deadline.is_none(),
+            answered.progress.is_none(),
+            answered.outcome.is_none(),
+            answered.payload.is_empty(),
+            answered.branches.is_empty(),
+        ),
+        (
+            &call_id.to_string(),
+            true,
+            &String::new(),
+            true,
+            true,
+            true,
+            true,
+            true
+        ),
+        "the operator the cancel rule names is answered with the state of the call it stopped and nothing \
+         else, because the attach rule would not show it the call"
     );
     let read = operator
         .get_call(GetCallRequest {
