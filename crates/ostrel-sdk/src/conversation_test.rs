@@ -1,5 +1,5 @@
 use ostrel_proto::ostrel::gateway::v1::{
-    Accepted as AcceptedFrame, BranchResult, Credits, Executed, Item, OutcomeCode,
+    Accepted as AcceptedFrame, Credits, Executed, Item, OutcomeCode,
 };
 use prost_types::Timestamp;
 use tokio::sync::mpsc::channel;
@@ -8,7 +8,7 @@ use tokio::time::{advance, timeout};
 use super::*;
 use crate::outcome::{Code, Completion, ProtocolViolation, ServerFrameKind, StreamBroken};
 use crate::test_support::{
-    accepted, accepted_every, at, branch, branch_result, call_stream, carrying, declared, decided,
+    accepted, accepted_every, at, branch, branch_result, call_stream, carrying, decided, declared,
     failed, keepalive, moved, progress, progress_of, responded, then_silent,
 };
 
@@ -239,10 +239,6 @@ async fn no_frame_of_a_streaming_call_belongs_on_a_request_response_stream() {
         (
             Frame::Credits(Credits { items: 4, bytes: 0 }),
             ServerFrameKind::Credits,
-        ),
-        (
-            Frame::Branch(BranchResult::default()),
-            ServerFrameKind::Branch,
         ),
     ] {
         let mut conversation = reading(carrying(vec![frame]));

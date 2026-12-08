@@ -54,7 +54,7 @@ pub use crate::config::{
 };
 pub use crate::conversation::{AcceptedCall, ProgressReport};
 pub use crate::gateway::{RpcFailed, WallClock};
-pub use crate::handle::CallHandle;
+pub use crate::handle::{BranchResult, BroadcastHandle, CallHandle, Collected};
 pub use crate::outcome::{
     CallError, Code, Completion, Declared, DeclaredError, Executed, Failure, Interruption,
     OutcomeCode, ProtocolViolation, RejectReason, ServerFrameKind, StreamBroken,

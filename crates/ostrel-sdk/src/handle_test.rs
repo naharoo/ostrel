@@ -13,9 +13,7 @@ use crate::backoff::{Draw, ReconnectBackoff};
 use crate::config::{ClientId, ClientSecret, Credentials};
 use crate::conversation::{Conversation, KEEPALIVE_INTERVAL, MISSED_KEEPALIVES, ServerFrames};
 use crate::gateway::Gateway;
-use crate::outcome::{
-    Completion, Interruption, ProtocolViolation, ServerFrameKind, StreamBroken,
-};
+use crate::outcome::{Completion, Interruption, ProtocolViolation, ServerFrameKind, StreamBroken};
 use crate::snapshot::CallState;
 use crate::test_support::{
     Answer, FakeGateway, NOW, accepted, accepted_call, at, branch, branch_ended, branch_result,
@@ -686,10 +684,7 @@ async fn a_report_above_a_hundred_ends_the_wait_with_the_violation_and_is_not_de
     );
 }
 
-fn broadcasting_on(
-    gateway: Arc<Gateway>,
-    frames: ServerFrames,
-) -> (BroadcastHandle, Receiver<()>) {
+fn broadcasting_on(gateway: Arc<Gateway>, frames: ServerFrames) -> (BroadcastHandle, Receiver<()>) {
     let (handle, signals) = waiting_on(gateway, frames);
     (handle.broadcasting(), signals)
 }
@@ -802,7 +797,10 @@ async fn a_dropped_broadcast_handle_reads_and_writes_nothing_more() {
 
     let first = handle.next_branch().await;
     assert_eq!(first, Some(won("east", b"one")));
-    assert!(!writer.is_dropped(), "the stream is still held while the handle is");
+    assert!(
+        !writer.is_dropped(),
+        "the stream is still held while the handle is"
+    );
     drop(handle);
 
     assert!(writer.is_dropped(), "the stream is no longer read");
@@ -907,7 +905,10 @@ async fn a_final_frame_that_gives_a_branch_another_result_than_its_frame_breaks_
         gateway,
         carrying(vec![
             branch(branch_result("east", b"one")),
-            decided(b"one", vec![branch_ended("east", OutcomeCode::ResponderLost)]),
+            decided(
+                b"one",
+                vec![branch_ended("east", OutcomeCode::ResponderLost)],
+            ),
         ]),
     );
 
@@ -951,8 +952,10 @@ async fn a_branch_without_an_outcome_breaks_the_protocol_and_is_not_yielded() {
     let gateway = gateway(&fake, no_wait(), tokens());
     let mut without = branch_result("east", b"one");
     without.outcome = None;
-    let (mut handle, _signals) =
-        broadcasting_on(gateway, carrying(vec![branch(without), decided(b"", Vec::new())]));
+    let (mut handle, _signals) = broadcasting_on(
+        gateway,
+        carrying(vec![branch(without), decided(b"", Vec::new())]),
+    );
 
     let yielded = handle.next_branch().await;
 
@@ -983,7 +986,10 @@ async fn a_branch_frame_after_the_final_frame_is_never_read() {
 
     assert_eq!(
         handle.collect().await,
-        Collected::new(Completion::Response(b"one".to_vec()), vec![won("east", b"one")])
+        Collected::new(
+            Completion::Response(b"one".to_vec()),
+            vec![won("east", b"one")]
+        )
     );
 }
 

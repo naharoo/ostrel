@@ -10,7 +10,8 @@ use futures_core::Stream;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::invoke_server_frame::Frame;
 use ostrel_proto::ostrel::gateway::v1::{
-    Accepted as AcceptedFrame, InvokeServerFrame, Progress as ProgressFrame,
+    Accepted as AcceptedFrame, BranchResult as BranchFrame, InvokeServerFrame,
+    Progress as ProgressFrame,
 };
 use tokio::sync::mpsc::Sender;
 use tokio::time::{Duration, timeout};
@@ -49,7 +50,12 @@ pub(crate) enum Read {
     Accepted(AcceptedCall),
     /// The latest report of the call's responder.
     Progress(ProgressReport),
+    /// One branch of a Broadcast, as its frame carried it.
+    Branch(BranchFrame),
+    /// How a call that lists no branch ended.
     Completed(Completion),
+    /// How a call ended, with the branches its final frame lists, which only a Broadcast has.
+    Decided(Completion, Vec<BranchFrame>),
 }
 
 /// Why a call stream carries nothing more, with no outcome of the call on it.
@@ -110,8 +116,14 @@ impl Conversation {
                         .map(Read::Progress)
                         .map_err(Ended::Violated);
                 }
-                Some(Frame::Final(ending)) => {
-                    return Ok(Read::Completed(Completion::of_final(ending)));
+                Some(Frame::Final(mut ending)) => {
+                    let branches = std::mem::take(&mut ending.branches);
+                    let completion = Completion::of_final(ending);
+                    return Ok(if branches.is_empty() {
+                        Read::Completed(completion)
+                    } else {
+                        Read::Decided(completion, branches)
+                    });
                 }
                 Some(Frame::Moved(moved)) => {
                     return Err(Ended::Broken(StreamBroken::Moved {
@@ -120,7 +132,7 @@ impl Conversation {
                 }
                 Some(Frame::Item(_item)) => return Err(unexpected(ServerFrameKind::Item)),
                 Some(Frame::Credits(_credits)) => return Err(unexpected(ServerFrameKind::Credits)),
-                Some(Frame::Branch(_branch)) => return Err(unexpected(ServerFrameKind::Branch)),
+                Some(Frame::Branch(branch)) => return Ok(Read::Branch(branch)),
             }
         }
     }

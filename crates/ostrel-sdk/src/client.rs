@@ -17,8 +17,8 @@ use crate::call::{Call, CallTimeout, CancelReason};
 use crate::config::{Config, ConfigError};
 use crate::conversation::{Conversation, Ended, Read};
 use crate::gateway::{Gateway, RpcFailed, WallClock};
-use crate::handle::CallHandle;
 use crate::handle::whole_microseconds;
+use crate::handle::{BroadcastHandle, CallHandle, Collected};
 use crate::outcome::{
     Completion, Failure, Interruption, ProtocolViolation, ServerFrameKind, StreamBroken,
 };
@@ -43,7 +43,7 @@ pub const SDK_NAME: &str = "ostrel-rust";
 pub const SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The optional features of the Gateway protocol this caller runtime uses, in the `ostrel-capabilities`
 /// metadata of every rpc.
-pub const CAPABILITIES: &str = "attach,cancel_by_key,moved,progress";
+pub const CAPABILITIES: &str = "attach,broadcast,cancel_by_key,moved,progress";
 /// The optional features of the Gateway protocol the responder runtime uses, in the `Hello` of a Session and
 /// in the `ostrel-capabilities` metadata of its rpc.
 pub const RESPONDER_CAPABILITIES: [&str; 2] = ["progress", "resume"];
@@ -219,6 +219,28 @@ impl Client {
         }
     }
 
+    /// Submits a call of an op that dispatches to every group and waits for Ostrel to accept it, answering
+    /// the handle that yields each branch as it ends. A Broadcast the node refuses before accepting it
+    /// fails with the outcome it ended with.
+    pub async fn start_broadcast(&self, call: Call) -> Result<BroadcastHandle, Failure> {
+        match self.start(call).await? {
+            Attachment::Running(handle) => Ok(handle.broadcasting()),
+            Attachment::Ended(Completion::Failed(failure)) => Err(failure),
+            Attachment::Ended(_decided) => Err(Failure::interrupted(Interruption::Protocol(
+                ProtocolViolation::CompletedBeforeAccepted,
+            ))),
+        }
+    }
+
+    /// Submits a Broadcast and waits for it to be decided, answering the outcome of the call with every
+    /// branch of it.
+    pub async fn broadcast(&self, call: Call) -> Collected {
+        match self.start_broadcast(call).await {
+            Ok(handle) => handle.collect().await,
+            Err(failure) => Collected::of_outcome(Completion::Failed(failure)),
+        }
+    }
+
     /// Attaches to a call another stream or another process started. Without a timeout the attachment asks
     /// for the call's own, which the op's policy tightens anyway.
     pub async fn attach(
@@ -322,8 +344,13 @@ impl Client {
             Ok(Read::Completed(completion)) if joining.is_some() => {
                 Ok(Attachment::Ended(completion))
             }
-            Ok(Read::Completed(_response)) => Err(Failure::interrupted(Interruption::Protocol(
-                ProtocolViolation::CompletedBeforeAccepted,
+            Ok(Read::Completed(_) | Read::Decided(..)) => Err(Failure::interrupted(
+                Interruption::Protocol(ProtocolViolation::CompletedBeforeAccepted),
+            )),
+            Ok(Read::Branch(_branch)) => Err(Failure::interrupted(Interruption::Protocol(
+                ProtocolViolation::BeforeAccepted {
+                    frame: ServerFrameKind::Branch,
+                },
             ))),
             Ok(Read::Progress(_report)) => Err(Failure::interrupted(Interruption::Protocol(
                 ProtocolViolation::BeforeAccepted {

@@ -367,6 +367,16 @@ pub enum ProtocolViolation {
     BeforeAccepted { frame: ServerFrameKind },
     #[error("the call reports progress of {percent} percent, which is more than a hundred")]
     ProgressOutOfRange { percent: u32 },
+    #[error("the branch `{group}` of the call carries no outcome")]
+    BranchWithoutOutcome { group: String },
+    #[error(
+        "the call's final frame lists the branch `{group}`, which no frame of its stream carried"
+    )]
+    BranchMissingFromFinal { group: String },
+    #[error("the call's stream carried the branch `{group}`, which its final frame does not list")]
+    BranchNotInFinal { group: String },
+    #[error("the call's final frame lists the branch `{group}` with another result than its frame")]
+    BranchDiffersFromFinal { group: String },
     #[error("the gateway accepted the call twice")]
     AcceptedTwice,
     #[error("the gateway attached the caller to `{call_id}`, which is another call")]

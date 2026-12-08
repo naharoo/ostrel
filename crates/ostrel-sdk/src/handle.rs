@@ -7,14 +7,18 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{AttachHeader, CancelRequest, cancel_request};
+use ostrel_proto::ostrel::gateway::v1::{
+    AttachHeader, BranchResult as WireBranch, CancelRequest, Final, cancel_request,
+};
 use tokio::time::{Duration, sleep, timeout};
 
 use crate::call::CancelReason;
 use crate::conversation::Ended;
 use crate::conversation::{AcceptedCall, Conversation, ProgressReport, Read};
 use crate::gateway::{Gateway, RpcFailed, is_transient, remaining};
-use crate::outcome::{Completion, Failure, Interruption, ProtocolViolation, StreamBroken};
+use crate::outcome::{
+    Completion, Failure, Interruption, ProtocolViolation, ServerFrameKind, StreamBroken,
+};
 use crate::snapshot::CallSnapshot;
 
 /// One stream of a call, and whether Ostrel has already accepted the call on it. An `Invoke` stream is
@@ -87,63 +91,320 @@ impl CallHandle {
     /// on, in order and never after the result. A report a re-attached stream repeats, because the node sends
     /// the latest one to every new stream, is handed over once.
     pub async fn result_reporting(self, mut observe: impl FnMut(ProgressReport)) -> Completion {
-        let Self {
-            gateway,
-            call,
-            attachment,
-        } = self;
-        let mut open = Some(attachment);
-        let mut failures = 0_u32;
-        let mut last_reported = None;
-        loop {
-            if let Some(attachment) = open.as_mut() {
-                let mut deliver = |report: ProgressReport| {
-                    if last_reported.as_ref() != Some(&report) {
-                        last_reported = Some(report.clone());
-                        observe(report);
-                    }
-                };
-                match follow(attachment, call.call_id(), &mut deliver).await {
-                    Ok(completion) => return completion,
-                    Err(Ended::Violated(violation)) => {
-                        return failed(Interruption::Protocol(violation));
-                    }
-                    Err(Ended::Broken(broken)) => {
-                        tracing::debug!(
-                            call_id = %call.call_id(),
-                            "re-attaching to a call whose stream broke: {broken}"
-                        );
-                        open = None;
-                    }
-                }
+        let mut waiting = Waiting::on(self);
+        match waiting.next(&mut observe).await {
+            Ok(Followed::Decided(completion, branches)) if branches.is_empty() => completion,
+            Ok(Followed::Decided(..) | Followed::Branch(_)) => {
+                failed(Interruption::Protocol(ProtocolViolation::UnexpectedFrame {
+                    frame: ServerFrameKind::Branch,
+                }))
             }
-            failures = failures.saturating_add(1);
-            match re_attach(&gateway, &call, failures).await {
-                Ok(attachment) => open = Some(attachment),
-                Err(Retry::Again) => {}
-                Err(Retry::Never(interruption)) => return failed(interruption),
-            }
+            Err(completion) => completion,
+        }
+    }
+
+    /// Reads the call as a Broadcast: its branches as they end, and the call decided with all of them.
+    pub(crate) fn broadcasting(self) -> BroadcastHandle {
+        BroadcastHandle {
+            waiting: Waiting::on(self),
+            received: Vec::new(),
+            ended: None,
         }
     }
 
     /// Asks Ostrel to stop the call, for every party waiting on it, and answers where it stands afterwards.
     /// The request is its own rpc, so a cancel reaches the gateway even while the call's stream is broken.
     pub async fn cancel(&self, reason: CancelReason) -> Result<CallSnapshot, RpcFailed> {
-        self.gateway
-            .cancel(CancelRequest {
-                selector: Some(cancel_request::Selector::CallId(
-                    self.call.call_id().to_string(),
-                )),
-                reason: reason.as_str().to_owned(),
-                on_behalf_of: String::new(),
-            })
-            .await
+        cancel(&self.gateway, &self.call, reason).await
     }
 
     /// Stops waiting for the call without affecting it: it keeps running, and another attachment can wait
     /// for it.
     pub async fn detach(self) {
         self.attachment.stream.detach().await;
+    }
+}
+
+async fn cancel(
+    gateway: &Gateway,
+    call: &AcceptedCall,
+    reason: CancelReason,
+) -> Result<CallSnapshot, RpcFailed> {
+    gateway
+        .cancel(CancelRequest {
+            selector: Some(cancel_request::Selector::CallId(call.call_id().to_string())),
+            reason: reason.as_str().to_owned(),
+            on_behalf_of: String::new(),
+        })
+        .await
+}
+
+/// What one reading of a call's streams ended with.
+enum Followed {
+    Branch(WireBranch),
+    Decided(Completion, Vec<WireBranch>),
+}
+
+/// A call Ostrel accepted, followed through the streams of it: the one it was accepted on, and every one a
+/// break replaced it with.
+struct Waiting {
+    gateway: Arc<Gateway>,
+    call: AcceptedCall,
+    open: Option<Attachment>,
+    failures: u32,
+    last_reported: Option<ProgressReport>,
+}
+
+impl Waiting {
+    fn on(handle: CallHandle) -> Self {
+        Self {
+            gateway: handle.gateway,
+            call: handle.call,
+            open: Some(handle.attachment),
+            failures: 0,
+            last_reported: None,
+        }
+    }
+
+    /// The next branch or the decision of the call, re-attaching through whatever breaks. The reports of the
+    /// call go to `observe` on the way, a repeat of the one delivered last dropped. A call that cannot be
+    /// followed any further ends as the completion that says why.
+    async fn next(
+        &mut self,
+        observe: &mut impl FnMut(ProgressReport),
+    ) -> Result<Followed, Completion> {
+        loop {
+            if let Some(attachment) = self.open.as_mut() {
+                let last_reported = &mut self.last_reported;
+                let mut deliver = |report: ProgressReport| {
+                    if last_reported.as_ref() != Some(&report) {
+                        *last_reported = Some(report.clone());
+                        observe(report);
+                    }
+                };
+                match follow(attachment, self.call.call_id(), &mut deliver).await {
+                    Ok(followed) => return Ok(followed),
+                    Err(Ended::Violated(violation)) => {
+                        return Err(failed(Interruption::Protocol(violation)));
+                    }
+                    Err(Ended::Broken(broken)) => {
+                        tracing::debug!(
+                            call_id = %self.call.call_id(),
+                            "re-attaching to a call whose stream broke: {broken}"
+                        );
+                        self.open = None;
+                    }
+                }
+            }
+            self.failures = self.failures.saturating_add(1);
+            match re_attach(&self.gateway, &self.call, self.failures).await {
+                Ok(attachment) => self.open = Some(attachment),
+                Err(Retry::Again) => {}
+                Err(Retry::Never(interruption)) => return Err(failed(interruption)),
+            }
+        }
+    }
+}
+
+/// One branch of a Broadcast: the group that served it and how it ended.
+#[derive(Debug, PartialEq, Eq)]
+pub struct BranchResult {
+    group: String,
+    completion: Completion,
+}
+
+impl BranchResult {
+    #[cfg(test)]
+    pub(crate) fn new(group: &str, completion: Completion) -> Self {
+        Self {
+            group: group.to_owned(),
+            completion,
+        }
+    }
+
+    fn of(frame: &WireBranch) -> Result<Self, ProtocolViolation> {
+        if frame.outcome.is_none() {
+            return Err(ProtocolViolation::BranchWithoutOutcome {
+                group: frame.group.clone(),
+            });
+        }
+        Ok(Self {
+            group: frame.group.clone(),
+            completion: Completion::of_final(Final {
+                outcome: frame.outcome.clone(),
+                payload: frame.payload.clone(),
+                branches: Vec::new(),
+            }),
+        })
+    }
+
+    /// The group of Responders that served the branch.
+    pub fn group(&self) -> &str {
+        &self.group
+    }
+
+    /// How the branch ended, which reads as the end of a call of one Responder.
+    pub fn completion(&self) -> &Completion {
+        &self.completion
+    }
+
+    pub fn into_completion(self) -> Completion {
+        self.completion
+    }
+}
+
+/// How a Broadcast ended: the outcome of the call, and every branch the decision lists, in the order of the
+/// dispatch. A call that ended without a decision of Ostrel has no branch.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Collected {
+    outcome: Completion,
+    branches: Vec<BranchResult>,
+}
+
+impl Collected {
+    #[cfg(test)]
+    pub(crate) fn new(outcome: Completion, branches: Vec<BranchResult>) -> Self {
+        Self { outcome, branches }
+    }
+
+    pub(crate) fn of_outcome(outcome: Completion) -> Self {
+        Self {
+            outcome,
+            branches: Vec::new(),
+        }
+    }
+
+    fn violated(violation: ProtocolViolation) -> Self {
+        Self::of_outcome(failed(Interruption::Protocol(violation)))
+    }
+
+    /// How the call as a whole ended, which carries the response the collect rule chose.
+    pub fn outcome(&self) -> &Completion {
+        &self.outcome
+    }
+
+    pub fn branches(&self) -> &[BranchResult] {
+        &self.branches
+    }
+
+    pub fn into_parts(self) -> (Completion, Vec<BranchResult>) {
+        (self.outcome, self.branches)
+    }
+}
+
+/// A Broadcast Ostrel accepted. Branches come as their frames arrive; the decided call comes last, from the
+/// final frame, which lists every branch. Waiting re-attaches through whatever breaks, as for any call.
+pub struct BroadcastHandle {
+    waiting: Waiting,
+    received: Vec<WireBranch>,
+    ended: Option<Collected>,
+}
+
+impl fmt::Debug for BroadcastHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BroadcastHandle")
+            .field("call", &self.waiting.call)
+            .finish_non_exhaustive()
+    }
+}
+
+impl BroadcastHandle {
+    /// The call a re-attach names and a cancel selects.
+    pub fn call_id(&self) -> CallId {
+        self.waiting.call.call_id()
+    }
+
+    /// When the call ends whatever happens, which bounds every re-attach of it.
+    pub fn deadline(&self) -> SystemTime {
+        self.waiting.call.deadline()
+    }
+
+    /// Asks Ostrel to stop the call, for every party waiting on it, and answers where it stands afterwards.
+    pub async fn cancel(&self, reason: CancelReason) -> Result<CallSnapshot, RpcFailed> {
+        cancel(&self.waiting.gateway, &self.waiting.call, reason).await
+    }
+
+    /// The next branch to end, or nothing once the call is decided or cannot be followed any further.
+    pub async fn next_branch(&mut self) -> Option<BranchResult> {
+        self.next_branch_reporting(|_report| {}).await
+    }
+
+    /// [`BroadcastHandle::next_branch`], handing `observe` every report the call makes while it waits, as
+    /// [`CallHandle::result_reporting`] does. A branch a re-attached stream repeats, because the node sends
+    /// every branch to every new stream from the start, is yielded once.
+    pub async fn next_branch_reporting(
+        &mut self,
+        mut observe: impl FnMut(ProgressReport),
+    ) -> Option<BranchResult> {
+        loop {
+            if self.ended.is_some() {
+                return None;
+            }
+            match self.waiting.next(&mut observe).await {
+                Ok(Followed::Branch(frame)) => {
+                    if self.received.iter().any(|seen| seen.group == frame.group) {
+                        continue;
+                    }
+                    match BranchResult::of(&frame) {
+                        Ok(result) => {
+                            self.received.push(frame);
+                            return Some(result);
+                        }
+                        Err(violation) => self.ended = Some(Collected::violated(violation)),
+                    }
+                }
+                Ok(Followed::Decided(outcome, listed)) => {
+                    self.ended = Some(decided(&self.received, outcome, &listed));
+                }
+                Err(outcome) => self.ended = Some(Collected::of_outcome(outcome)),
+            }
+        }
+    }
+
+    /// How the call ended, with every branch of it, from the final frame.
+    pub async fn collect(self) -> Collected {
+        self.collect_reporting(|_report| {}).await
+    }
+
+    /// [`BroadcastHandle::collect`], handing `observe` every report the call makes while it waits.
+    pub async fn collect_reporting(mut self, mut observe: impl FnMut(ProgressReport)) -> Collected {
+        loop {
+            if let Some(collected) = self.ended.take() {
+                return collected;
+            }
+            drop(self.next_branch_reporting(&mut observe).await);
+        }
+    }
+}
+
+/// The call decided as `outcome` with the branches `listed`, if they are those its stream carried.
+fn decided(received: &[WireBranch], outcome: Completion, listed: &[WireBranch]) -> Collected {
+    for frame in received {
+        match listed.iter().find(|entry| entry.group == frame.group) {
+            None => {
+                return Collected::violated(ProtocolViolation::BranchNotInFinal {
+                    group: frame.group.clone(),
+                });
+            }
+            Some(entry) if entry != frame => {
+                return Collected::violated(ProtocolViolation::BranchDiffersFromFinal {
+                    group: frame.group.clone(),
+                });
+            }
+            Some(_same) => {}
+        }
+    }
+    if let Some(missing) = listed
+        .iter()
+        .find(|entry| !received.iter().any(|frame| frame.group == entry.group))
+    {
+        return Collected::violated(ProtocolViolation::BranchMissingFromFinal {
+            group: missing.group.clone(),
+        });
+    }
+    match listed.iter().map(BranchResult::of).collect() {
+        Ok(branches) => Collected { outcome, branches },
+        Err(violation) => Collected::violated(violation),
     }
 }
 
@@ -222,7 +483,7 @@ async fn follow(
     attachment: &mut Attachment,
     call: CallId,
     deliver: &mut impl FnMut(ProgressReport),
-) -> Result<Completion, Ended> {
+) -> Result<Followed, Ended> {
     loop {
         match attachment.stream.read().await? {
             Read::Progress(report) => deliver(report),
@@ -235,7 +496,11 @@ async fn follow(
                 }));
             }
             Read::Accepted(_first) => attachment.accepted = true,
-            Read::Completed(completion) => return Ok(completion),
+            Read::Branch(branch) => return Ok(Followed::Branch(branch)),
+            Read::Completed(completion) => return Ok(Followed::Decided(completion, Vec::new())),
+            Read::Decided(completion, branches) => {
+                return Ok(Followed::Decided(completion, branches));
+            }
         }
     }
 }

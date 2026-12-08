@@ -560,7 +560,10 @@ async fn a_call_a_draining_node_moves_before_accepting_it_is_never_sent_again() 
 async fn a_client_names_itself_and_the_features_it_uses_on_every_rpc() {
     assert_eq!(SDK_NAME, "ostrel-rust");
     assert_eq!(SDK_VERSION, env!("CARGO_PKG_VERSION"));
-    assert_eq!(CAPABILITIES, "attach,cancel_by_key,moved,progress");
+    assert_eq!(
+        CAPABILITIES,
+        "attach,broadcast,cancel_by_key,moved,progress"
+    );
 }
 
 #[tokio::test(start_paused = true)]
