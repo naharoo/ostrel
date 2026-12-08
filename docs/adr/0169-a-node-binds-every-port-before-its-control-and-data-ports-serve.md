@@ -16,3 +16,5 @@ The control port and each data listener started to serve as soon as they were bo
 ## Consequences
 
 A start that aborts on a bind has served on no control or data port, which `serving` shows from the log. A node's ports are served within one scheduling round of each other instead of interleaved with the binds, which no client can tell: a connect before every port is bound is refused, and none is accepted into a backlog that a later failed bind would reset.
+
+A `listen` that fails after an earlier port began to listen aborts the start the same way, and the ports already listening are closed with it: a connection a client had made to one of them, still in its backlog, is reset, and no request was read from it, so nothing was served on it.
