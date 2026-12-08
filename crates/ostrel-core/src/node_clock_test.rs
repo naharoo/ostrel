@@ -284,7 +284,7 @@ mod forced_refresh_of_every_clock_of_a_process {
 
         let requested = refreshes.request();
         until_refreshed(&refreshes, requested, async || {
-            tokio::task::yield_now().await
+            tokio::task::yield_now().await;
         })
         .await;
 

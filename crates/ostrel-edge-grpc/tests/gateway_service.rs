@@ -139,9 +139,11 @@ fn client_auth() -> Fixture<ClientAuth> {
 }
 
 fn cel_compiler() -> Fixture<CelCompiler> {
-    Ok(CelCompiler::new(
-        CelLimits::new(4096, 100_000, Duration::from_hours(1)).expect("the limits hold"),
-    ))
+    Ok(CelCompiler::new(CelLimits::new(
+        4096,
+        100_000,
+        Duration::from_hours(1),
+    )?))
 }
 
 fn caller_auth() -> Fixture<CallerAuth> {
