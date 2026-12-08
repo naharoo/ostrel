@@ -107,6 +107,11 @@ impl Proxy {
         self.state.held.load(Ordering::SeqCst)
     }
 
+    /// How many chunks the relay has read and dropped while swallowing.
+    pub fn swallowed(&self) -> usize {
+        0
+    }
+
     /// How many connections the relay has accepted.
     pub fn accepted(&self) -> usize {
         self.state.accepted.load(Ordering::SeqCst)

@@ -149,15 +149,18 @@ async fn swallowing_keeps_the_connection_open_and_answers_nothing_until_it_forwa
         .write_all(b"lost")
         .await
         .expect("the relay takes bytes");
-    let mut buffer = [0_u8; 64];
-    let silence = tokio::time::timeout(Duration::from_millis(300), stream.read(&mut buffer)).await;
-    assert!(
-        silence.is_err(),
-        "a swallowed message is answered: {silence:?}"
-    );
+    until("the message swallowed", GRACE, || async {
+        (proxy.swallowed() == 1).then_some(())
+    })
+    .await
+    .expect("the relay reads the message and drops it");
 
     proxy.forward();
-    assert_eq!(exchange(&mut stream, "back").await, "a:back");
+    assert_eq!(
+        exchange(&mut stream, "back").await,
+        "a:back",
+        "the first answer is the one to the message sent after the swallowed one"
+    );
 }
 
 #[tokio::test]
