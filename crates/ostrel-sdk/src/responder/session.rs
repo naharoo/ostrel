@@ -439,7 +439,8 @@ impl Responder {
     }
 
     /// The registrations whose drain timeout came have their handlers stopped. The Session ends once no
-    /// attempt is left that a registration still waiting for its handlers owns.
+    /// attempt is left that a registration still waiting for its handlers owns and the node is done sending
+    /// invocations, or when the longest drain timeout comes, whatever the node said.
     fn drain_expired(&mut self, live: &mut Live) -> Option<Ended> {
         let draining = live.draining.as_mut()?;
         draining.expire(Instant::now());
@@ -454,7 +455,8 @@ impl Responder {
             .in_flight()
             .iter()
             .any(|attempt| !self.registrations.owned_by(&expired, attempt));
-        (everyone_expired || !waiting).then(|| self.finish(live, flushed))
+        (everyone_expired || (!waiting && live.node_done_sending()))
+            .then(|| self.finish(live, flushed))
     }
 
     /// Writes what is due: results, then the credits each registration's capacity leaves free, then progress.
