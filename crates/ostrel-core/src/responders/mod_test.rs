@@ -1975,6 +1975,81 @@ async fn a_result_the_node_could_not_record_keeps_the_capacity_its_attempt_holds
     );
 }
 
+#[tokio::test]
+async fn a_result_for_an_attempt_the_backend_does_not_hold_ends_the_attempt_the_session_re_homed() {
+    let mut running = running().await;
+    let call_id = CallId::generate();
+    let rebound = AttemptRef {
+        call_id,
+        branch: Branch::Unicast,
+        attempt: AttemptNumber::FIRST,
+    };
+    running.held.rebind(&rebound);
+    assert!(running.held.holds_attempt(&rebound));
+
+    let refused = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .complete(
+                &running.fixture.instance,
+                &mut running.held,
+                &rebound,
+                ReportedResult::Cancelled,
+            )
+            .await
+            .expect_err("no call holds the attempt")
+    });
+
+    assert!(
+        matches!(refused, ResultRefused::UnknownAttempt),
+        "{refused:?}"
+    );
+    assert!(
+        !running.held.holds_attempt(&rebound),
+        "the Backend says the attempt is not the Session's, so the Session stops holding it"
+    );
+}
+
+#[tokio::test]
+async fn a_result_the_backend_refuses_as_unknown_frees_the_capacity_an_attempt_the_session_claimed_held()
+ {
+    let mut running = running().await;
+    let gone = AttemptRef {
+        call_id: CallId::generate(),
+        branch: Branch::Unicast,
+        attempt: AttemptNumber::FIRST,
+    };
+    running
+        .held
+        .claimed(&running.reg_id, [gone.clone()])
+        .expect("the Session holds the registration");
+
+    let refused = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .complete(
+                &running.fixture.instance,
+                &mut running.held,
+                &gone,
+                ReportedResult::Cancelled,
+            )
+            .await
+            .expect_err("the call is gone")
+    });
+
+    assert!(
+        matches!(refused, ResultRefused::UnknownAttempt),
+        "{refused:?}"
+    );
+    assert!(!running.held.holds_attempt(&gone));
+    assert_eq!(
+        running.held.grant_more(&running.reg_id, 4),
+        Ok(Granted {
+            credits: 3,
+            refused: 3
+        }),
+        "the capacity the attempt held is free again"
+    );
+}
+
 #[derive(Clone, Default)]
 struct LogBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
 
