@@ -613,7 +613,8 @@ async fn the_frames_a_caller_is_sent_for_reports_made_in_quick_succession_are_so
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_heartbeat_that_carries_no_report_is_sent_no_frame_and_resends_no_old_one() -> Test {
+async fn a_report_is_sent_once_and_no_old_one_precedes_the_next_whatever_heartbeats_come_between()
+-> Test {
     let cluster = cluster_with(asking_for_progress()).await?;
     let (mut session, attempt, mut caller, _call_id) = reported_call(&cluster, "progress").await?;
 
@@ -622,18 +623,21 @@ async fn a_heartbeat_that_carries_no_report_is_sent_no_frame_and_resends_no_old_
     cluster.advance_clock(Duration::from_secs(10)).await?;
     state_of(&mut session, &attempt).await?;
     heartbeat_reporting_progress(&mut session, &attempt, 50).await?;
-    while percents.last() != Some(&Some(50)) {
+    while percents.last() != Some(&Some(50)) && percents.len() < FRAMES_BEFORE_THE_NEXT_REPORT {
         percents.push(next_progress(&mut caller).await?.percent);
     }
 
     assert_eq!(
         percents,
         vec![Some(40), Some(50)],
-        "the heartbeat without a report sent no frame and no old report was resent: the frames the stream \
-         carried up to the next report are the two reports"
+        "the frames the stream carried up to the next report are the two reports, the first once"
     );
     Ok(())
 }
+
+/// The most frames the stream of a call may carry between two reports before the scenario gives up reading: a
+/// stream that resends the first report fails on it, and one that sends more than a resend is stopped.
+const FRAMES_BEFORE_THE_NEXT_REPORT: usize = 3;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_caller_that_does_not_list_progress_is_sent_none_while_one_that_lists_it_is_sent_every_report()

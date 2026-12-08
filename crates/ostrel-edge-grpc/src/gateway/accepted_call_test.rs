@@ -629,7 +629,7 @@ async fn a_caller_that_does_not_list_broadcast_is_sent_its_final_alone_and_is_re
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_caller_that_does_not_list_broadcast_is_woken_by_keepalives_after_a_branch_ended_and_is_sent_only_them_before_its_final()
+async fn a_caller_that_does_not_list_broadcast_is_woken_by_keepalives_and_is_sent_only_them_before_its_final()
  {
     let call_id = CallId::generate();
     let node = FakeNode::keeping_alive_every(Duration::from_secs(10));
@@ -643,10 +643,11 @@ async fn a_caller_that_does_not_list_broadcast_is_woken_by_keepalives_after_a_br
     assert_eq!(call.next_frame().await, keepalive());
     assert_eq!(call.next_frame().await, keepalive());
     assert_eq!(call.next_frame().await, final_with(vec![ended("eu", b"e")]));
+    assert!(call.next().await.is_none(), "nothing follows the Final");
     assert_eq!(
         node.asked().branch_polled,
         Vec::new(),
-        "the wakes that followed the end of a branch read the call alone"
+        "the wakes that preceded the end of the call read the call alone"
     );
 }
 
@@ -1089,6 +1090,45 @@ async fn a_keepalive_resends_no_report() {
         node.asked().progress_polled.len(),
         4,
         "each keepalive wake reads the call, and the report found again is not sent again"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_change_of_the_call_that_leaves_the_report_as_it_was_sends_no_frame() {
+    let call_id = CallId::generate();
+    let node = FakeNode::keeping_alive_every(Duration::from_hours(24));
+    for _ in 0..2 {
+        node.will_poll_with_progress(Ok(polled_with(
+            polling(Duration::from_hours(1)),
+            Some(found(Some(40), "exporting", 10 * SECOND)),
+        )));
+    }
+    node.will_poll_with_progress(Ok(polled_with(answered_with(Vec::new()), None)));
+    let changes = node.will_watch(call_id);
+    let (mut call, _conversation) = start_reporting(&node, call_id);
+    assert_eq!(
+        call.next_frame().await,
+        progress_frame(report(Some(40), "exporting"))
+    );
+
+    changes.changed(call_id);
+    for _ in 0..10_000 {
+        if node.asked().progress_polled.len() >= 2 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        node.asked().progress_polled.len(),
+        2,
+        "the change woke the stream, which read the call and found the same report"
+    );
+    changes.changed(call_id);
+
+    assert_eq!(
+        call.next_frame().await,
+        final_with(Vec::new()),
+        "the frame after the first report is the Final: the wake that found the report again sent none"
     );
 }
 
