@@ -1217,6 +1217,16 @@ pub(crate) fn system_time(ts: Ts) -> SystemTime {
     crate::node_clock::system_time(ts)
 }
 
+/// What a subscription holds right now: an inbox is filled synchronously by the notify that publishes, so this
+/// reads a settled state and waits on nothing.
+pub(crate) fn event_now(
+    events: &mut ostrel_backend::types::EventStream,
+) -> std::task::Poll<Option<ostrel_backend::types::Event>> {
+    events
+        .as_mut()
+        .poll_next(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+}
+
 /// The next event of a subscription, or `None` once the Backend ended it. A subscription with nothing to
 /// deliver stays pending, which tests bound with the clock.
 pub(crate) async fn next_event(
