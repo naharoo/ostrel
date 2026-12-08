@@ -5,7 +5,7 @@
 //! for once the registration is written. A node's relay that holds from that listing lets the registration
 //! through and keeps the wake from reaching any call, so that what dispatches the call is the waiter of the
 //! admitting node, or, where the scenario advances the clock, the `Wait` reaper of a survivor. The recheck
-//! interval is two minutes, which the waiter's pass reads on real time and so is out of reach of every wait of
+//! interval is `RECHECK`, which the waiter's pass reads on real time and so is out of reach of every wait of
 //! these scenarios; the `Wait` entry of the call is due only at the lease its waiter keeps.
 
 use std::sync::{Arc, Mutex, PoisonError};
@@ -33,8 +33,10 @@ use crate::waiting::until_in;
 
 /// How long a call waits for a responder.
 const WAIT: Duration = Duration::from_mins(10);
-/// The recheck interval of the nodes: its real-time pass is at least ten times the longest failure bound away.
-const RECHECK: Duration = Duration::from_mins(2);
+/// The recheck interval of the nodes, and the poll interval of what waits on a call: the passes that read them
+/// run on real time, so they are ten times the longest failure bound of this module away: the drain scenario's
+/// `drain_timeout` of 8 s and `GRACE` of 10 s are 18 s, and ten times that is 180 s.
+const RECHECK: Duration = Duration::from_mins(3);
 
 fn three_relayed_nodes() -> ClusterOptions {
     ClusterOptions {
@@ -51,6 +53,7 @@ fn three_relayed_nodes() -> ClusterOptions {
         timing: Timing {
             lease_ttl: LEASE_TTL,
             wait_recheck_interval: Some(RECHECK),
+            poll_interval: RECHECK,
             ..Timing::default()
         },
         ..options(3)
@@ -70,8 +73,8 @@ fn contains(chunk: &[u8], needle: &[u8]) -> bool {
 
 /// The command of the wake: the script that lists the calls waiting for an op, which no other path of a node
 /// sends, and which the registration it follows is not.
-fn is_the_wake_listing(chunk: &[u8]) -> bool {
-    contains(chunk, b"$7\r\nEVALSHA\r\n") && contains(chunk, b"\r\n$7\r\nwaiting\r\n")
+fn is_the_wake_listing(command: &[u8]) -> bool {
+    contains(command, b"$7\r\nEVALSHA\r\n") && contains(command, b"\r\n$7\r\nwaiting\r\n")
 }
 
 fn answered(completion: &Completion) -> bool {
@@ -81,13 +84,13 @@ fn answered(completion: &Completion) -> bool {
 /// The registration of a responder reaches the Backend, and the node that registered it asks to dispatch the
 /// calls waiting for its ops and is held at the listing of them. The call of the admitting node is then
 /// dispatched by its waiter alone: the wake cannot list it, the `Wait` entry is not due on the manual clock, and
-/// the pass of the waiters is two minutes away on real time.
+/// the pass of the waiters is `RECHECK` away on real time.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_waiter_of_the_admitting_node_alone_serves_an_at_most_once_call_when_a_responder_registers_elsewhere()
 -> Test {
     let cluster = cluster_serving_shipping_with(three_relayed_nodes()).await?;
     let registering = relay(&cluster, 1)?;
-    registering.hold_from(is_the_wake_listing);
+    registering.hold_from_redis_command(is_the_wake_listing);
     let caller = cluster.client(0).await?;
     let call = accepted(
         &caller,
@@ -141,7 +144,7 @@ enum Gone {
 async fn a_survivor_serves_the_call_of_an_admitting_node_that_is_gone(gone: Gone) -> Test {
     let mut cluster = cluster_serving_shipping_with(three_relayed_nodes()).await?;
     let registering = relay(&cluster, 1)?;
-    registering.hold_from(is_the_wake_listing);
+    registering.hold_from_redis_command(is_the_wake_listing);
     let caller = cluster.client(0).await?;
     let call = accepted(
         &caller,
@@ -206,7 +209,7 @@ async fn the_call_of_an_admitting_node_that_drained_is_not_handed_over_and_a_sur
     a_survivor_serves_the_call_of_an_admitting_node_that_is_gone(Gone::Drained).await
 }
 
-/// The chunks a relay saw clients send.
+/// The commands a relay saw clients send, each of the commands a read returned on its own.
 #[derive(Clone, Default)]
 struct Seen(Arc<Mutex<Vec<Vec<u8>>>>);
 
@@ -214,18 +217,24 @@ impl Seen {
     fn through(relay: &Proxy) -> Self {
         let seen = Self::default();
         let recording = seen.clone();
-        relay.observe(move |chunk| recording.chunks().push(chunk.to_vec()));
+        relay.observe(move |chunk| {
+            recording.commands().extend(
+                ostrel_e2e::resp::commands(chunk)
+                    .into_iter()
+                    .map(<[u8]>::to_vec),
+            );
+        });
         seen
     }
 
-    fn chunks(&self) -> std::sync::MutexGuard<'_, Vec<Vec<u8>>> {
+    fn commands(&self) -> std::sync::MutexGuard<'_, Vec<Vec<u8>>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn naming(&self, call_id: &str) -> usize {
-        self.chunks()
+        self.commands()
             .iter()
-            .filter(|chunk| contains(chunk, call_id.as_bytes()))
+            .filter(|command| contains(command, call_id.as_bytes()))
             .count()
     }
 
@@ -233,10 +242,10 @@ impl Seen {
     /// command naming `call_id` that makes a call wait shows it: seven words, the script by its hash first.
     fn wait_command_of(&self, call_id: &str) -> Option<Vec<u8>> {
         const START: &[u8] = b"*7\r\n$7\r\nEVALSHA\r\n$40\r\n";
-        self.chunks()
+        self.commands()
             .iter()
-            .find(|chunk| chunk.starts_with(START) && contains(chunk, call_id.as_bytes()))
-            .and_then(|chunk| chunk.get(..START.len() + 40))
+            .find(|command| command.starts_with(START) && contains(command, call_id.as_bytes()))
+            .and_then(|command| command.get(..START.len() + 40))
             .map(<[u8]>::to_vec)
     }
 }
@@ -248,17 +257,18 @@ impl Seen {
 /// `Wait` of an earlier call, which is the first of its kind the relay saw), after the call has read the
 /// membership and found none; and the relay of the registering node holds from the wake's listing. A second
 /// call that waits for the same op from before holds the admitting node's waiter loop to account: the node
-/// handled the notification once the relay sees the command of its wake of that call, which is read after the
-/// loop listed the waiters of the op, and the call of this scenario has none then. What dispatches it is the
-/// recheck of the node after it started waiting: the pass of the waiters is two minutes away on real time and
-/// the `Wait` entry is not due on the manual clock.
+/// handled the notification once the relay sees a command naming the earlier call that it did not see before:
+/// the wake reads the call after the loop listed the waiters of the op, and the call of this scenario has none
+/// then. Nothing else of the node names the earlier call from here on: the poll of the party that waits on it
+/// and the pass of the waiters are `RECHECK` away on real time, and its `Wait` entry is not due on the manual
+/// clock. What dispatches the later call is the recheck of the node after it started waiting.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_that_starts_waiting_after_the_notification_of_a_registration_is_dispatched_by_the_recheck_of_its_node()
 -> Test {
     let cluster = cluster_serving_shipping_with(three_relayed_nodes()).await?;
     let admitting = relay(&cluster, 0)?;
     let registering = relay(&cluster, 1)?;
-    registering.hold_from(is_the_wake_listing);
+    registering.hold_from_redis_command(is_the_wake_listing);
     let seen = Seen::through(admitting);
     let caller = cluster.client(0).await?;
     let earlier = accepted(
@@ -271,7 +281,7 @@ async fn a_call_that_starts_waiting_after_the_notification_of_a_registration_is_
     let wait_command = seen
         .wait_command_of(&earlier_id)
         .ok_or("the relay saw no command that made the first call wait")?;
-    admitting.hold_commands_from(move |chunk| chunk.starts_with(&wait_command));
+    admitting.hold_redis_commands_from(move |command| command.starts_with(&wait_command));
 
     let admission = async {
         accepted(
