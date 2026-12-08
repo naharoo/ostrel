@@ -22,7 +22,7 @@ use crate::responder::frames::{
 };
 use crate::responder::registrations::{ChargeError, Registrations};
 use crate::responder::reported::Failed;
-use crate::responder::serve::ServeError;
+use crate::responder::serve::{ReadySender, ServeError};
 use crate::token::{AccessToken, TokenError};
 
 /// The capability a node lists when it takes the progress a handler reports.
@@ -241,16 +241,34 @@ pub(crate) struct Responder {
     attempts: Attempts,
     previous: Option<PreviousSession>,
     registered_in_last_session: bool,
+    ready: Option<ReadySender>,
 }
 
 impl Responder {
-    pub(crate) fn new(gateway: Arc<Gateway>, registrations: Registrations) -> Self {
+    pub(crate) fn new(
+        gateway: Arc<Gateway>,
+        registrations: Registrations,
+        ready: Option<ReadySender>,
+    ) -> Self {
         Self {
             gateway,
             registrations,
             attempts: Attempts::new(),
             previous: None,
             registered_in_last_session: false,
+            ready,
+        }
+    }
+
+    /// The responder ended, which a program still waiting for it to be registered is told, with the reason.
+    pub(crate) fn not_ready(&mut self, ended: &Result<(), ServeError>) {
+        if let Some(ready) = self.ready.take() {
+            drop(
+                ready.send(Err(ended
+                    .clone()
+                    .err()
+                    .unwrap_or(ServeError::StoppedBeforeReady))),
+            );
         }
     }
 
@@ -516,6 +534,9 @@ impl Responder {
                     if !held_every_registration && self.registrations.all_confirmed() {
                         self.registered_in_last_session = true;
                         self.attempts.resend_all();
+                        if let Some(ready) = self.ready.take() {
+                            drop(ready.send(Ok(())));
+                        }
                     }
                 } else {
                     tracing::debug!(

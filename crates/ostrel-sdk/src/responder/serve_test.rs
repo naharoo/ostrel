@@ -878,13 +878,13 @@ async fn the_ready_signal_fails_with_the_refusal_that_ends_the_responder() {
     session
         .send(server::Frame::RegisterFailed(wire::RegisterFailed {
             reg_ref: register.reg_ref,
-            reason: wire::RejectReason::IncompatibleContract.into(),
+            reason: RejectReason::IncompatibleContract.into(),
             violations: vec!["acme.orders.v1.Orders/Create#FIELD_DELETED".to_owned()],
         }))
         .await;
 
     let refused = Err(ServeError::RegistrationRefused {
-        reason: wire::RejectReason::IncompatibleContract,
+        reason: RejectReason::IncompatibleContract,
         violations: vec!["acme.orders.v1.Orders/Create#FIELD_DELETED".to_owned()],
     });
     assert_eq!(waiting.await, refused);

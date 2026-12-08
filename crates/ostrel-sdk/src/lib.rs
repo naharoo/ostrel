@@ -69,7 +69,7 @@ pub use crate::responder::handlers::{
 };
 pub use crate::responder::labels::{InstanceLabels, InstanceLabelsError};
 pub use crate::responder::registration::RegistrationError;
-pub use crate::responder::serve::{Serve, ServeError};
+pub use crate::responder::serve::{Ready, Serve, ServeError};
 pub use crate::snapshot::{CallSnapshot, CallState};
 pub use crate::token::TokenError;
 pub use crate::transport::ConnectError;
