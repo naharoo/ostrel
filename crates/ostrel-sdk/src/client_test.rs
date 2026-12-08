@@ -1281,3 +1281,53 @@ async fn a_cancel_by_key_a_node_does_not_serve_answers_unimplemented_and_is_not_
     assert_eq!(fake.cancels().len(), 1, "no fallback to a call id");
     assert_eq!(fake.reads.lock().expect("reads").len(), 0);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_protocol_violation_on_the_second_submission_ends_the_call_and_is_not_submitted_a_third_time()
+ {
+    let fake = FakeGateway::answering(vec![
+        Answer::Closing(Vec::new()),
+        Answer::Closing(vec![progress(), accepted(call_id(), at(DEADLINE))]),
+        Answer::Closing(vec![
+            accepted_attaching(call_id(), at(DEADLINE)),
+            responded(b"third"),
+        ]),
+    ]);
+    let client = client_waiting(&fake, Duration::from_secs(3));
+
+    let failure = timeout(UNBOUNDED_WAIT, client.start(keyed()))
+        .await
+        .expect("a violation ends the call instead of waiting for ever")
+        .expect_err("progress on a call that was not accepted is no call");
+
+    assert_eq!(
+        failure.interruption(),
+        Some(&Interruption::Protocol(ProtocolViolation::BeforeAccepted {
+            frame: ServerFrameKind::Progress
+        }))
+    );
+    assert_eq!(fake.headers().len(), 2, "no third CallHeader was written");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_dropped_while_it_waits_to_be_submitted_again_writes_no_further_header() {
+    let fake = FakeGateway::answering(vec![
+        Answer::Closing(Vec::new()),
+        Answer::Closing(vec![
+            accepted_attaching(call_id(), at(DEADLINE)),
+            responded(b"once"),
+        ]),
+    ]);
+    let wait = Duration::from_secs(3);
+    let client = client_waiting(&fake, wait);
+
+    let dropped = timeout(Duration::from_millis(50), client.start(keyed())).await;
+    tokio::time::sleep(wait * 10).await;
+
+    assert!(dropped.is_err(), "the caller gave up during the backoff");
+    assert_eq!(
+        fake.headers().len(),
+        1,
+        "the backoff passed ten times over after the future was dropped, and nothing was written for it"
+    );
+}
