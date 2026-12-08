@@ -22,6 +22,7 @@ mod dedup;
 mod dev_node;
 mod dispatch;
 mod drain;
+mod finished_attach;
 mod handler_errors;
 mod handler_trait;
 mod issued_tokens;
