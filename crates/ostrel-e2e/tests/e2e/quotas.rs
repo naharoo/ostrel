@@ -105,23 +105,18 @@ fn moved(tag: &str) -> Result<Call, Box<dyn std::error::Error>> {
 pub(crate) type Ended = (OutcomeCode, Executed, String, Wait);
 
 /// How the call ended, a throttle's `retry_after` being read against `whole`, the wait it was spent for: it is
-/// `Whole` when it falls short of `whole` by no more than the real time that has run since its cluster was ready.
+/// `Whole` when it is `whole` exactly.
 pub(crate) async fn ended(
-    cluster: &Cluster,
     client: &Client,
     call: Call,
     whole: Duration,
 ) -> Result<Ended, Box<dyn std::error::Error>> {
     let completion = bounded("the call ending", GRACE * 4, client.call(call)).await?;
-    ended_as(cluster, completion, whole)
+    ended_as(completion, whole)
 }
 
 /// How a call that ended with `completion` ended, as [`ended`] reads it.
-fn ended_as(
-    cluster: &Cluster,
-    completion: Completion,
-    whole: Duration,
-) -> Result<Ended, Box<dyn std::error::Error>> {
+fn ended_as(completion: Completion, whole: Duration) -> Result<Ended, Box<dyn std::error::Error>> {
     Ok(match completion {
         Completion::Response(_) => ok(),
         other @ (Completion::Declared(_) | Completion::Failed(_)) => {
@@ -176,22 +171,22 @@ async fn a_burst_across_two_nodes_admits_exactly_the_budget_is_throttled_with_a_
     let baseline = written_with_every_call_counted(&cluster).await?;
 
     let burst = tokio::join!(
-        ended(&cluster, &first, moved("b0")?, WHOLE),
-        ended(&cluster, &second, moved("b1")?, WHOLE),
-        ended(&cluster, &first, moved("b2")?, WHOLE),
-        ended(&cluster, &second, moved("b3")?, WHOLE),
-        ended(&cluster, &first, moved("b4")?, WHOLE),
-        ended(&cluster, &second, moved("b5")?, WHOLE),
-        ended(&cluster, &first, moved("b6")?, WHOLE),
-        ended(&cluster, &second, moved("b7")?, WHOLE),
+        ended(&first, moved("b0")?, WHOLE),
+        ended(&second, moved("b1")?, WHOLE),
+        ended(&first, moved("b2")?, WHOLE),
+        ended(&second, moved("b3")?, WHOLE),
+        ended(&first, moved("b4")?, WHOLE),
+        ended(&second, moved("b5")?, WHOLE),
+        ended(&first, moved("b6")?, WHOLE),
+        ended(&second, moved("b7")?, WHOLE),
     );
     let burst = [
         burst.0?, burst.1?, burst.2?, burst.3?, burst.4?, burst.5?, burst.6?, burst.7?,
     ];
     let admitted_after_the_burst = written_with_every_call_counted(&cluster).await?;
     let more = [
-        ended(&cluster, &first, moved("later-0")?, WHOLE).await?,
-        ended(&cluster, &second, moved("later-1")?, WHOLE).await?,
+        ended(&first, moved("later-0")?, WHOLE).await?,
+        ended(&second, moved("later-1")?, WHOLE).await?,
     ];
     let after_the_throttled = written(&cluster).await?;
 
@@ -242,10 +237,10 @@ async fn two_clients_are_held_to_one_quota_by_their_own_keys_and_spend_none_of_e
     cluster.until_serving(&mine).await?;
 
     let answers = [
-        ended(&cluster, &mine, moved("k0")?, WHOLE).await?,
-        ended(&cluster, &mine, moved("k1")?, WHOLE).await?,
-        ended(&cluster, &theirs, moved("k2")?, WHOLE).await?,
-        ended(&cluster, &theirs, moved("k3")?, WHOLE).await?,
+        ended(&mine, moved("k0")?, WHOLE).await?,
+        ended(&mine, moved("k1")?, WHOLE).await?,
+        ended(&theirs, moved("k2")?, WHOLE).await?,
+        ended(&theirs, moved("k3")?, WHOLE).await?,
     ];
 
     assert_eq!(
@@ -267,13 +262,13 @@ async fn a_retry_after_that_is_honoured_is_admitted_and_before_it_is_over_the_ca
     let _responder = cluster.responder(0, "warehouse", 4)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
-    let first = ended(&cluster, &caller, moved("h0")?, WHOLE).await?;
-    let spent = ended(&cluster, &caller, moved("h1")?, WHOLE).await?;
+    let first = ended(&caller, moved("h0")?, WHOLE).await?;
+    let spent = ended(&caller, moved("h1")?, WHOLE).await?;
 
     cluster.advance_clock_renewing(EARLY, MOVE, 1).await?;
-    let before_it_is_over = ended(&cluster, &caller, moved("h2")?, REST).await?;
+    let before_it_is_over = ended(&caller, moved("h2")?, REST).await?;
     cluster.advance_clock(REST).await?;
-    let when_it_is_over = ended(&cluster, &caller, moved("h3")?, WHOLE).await?;
+    let when_it_is_over = ended(&caller, moved("h3")?, WHOLE).await?;
 
     assert_eq!(first, ok());
     assert_eq!(spent, throttled(Wait::Whole));
@@ -449,7 +444,7 @@ async fn an_op_that_lists_throttled_and_allows_one_attempt_is_not_retried_at_adm
         .await?;
     let tries_before = admit_tries(&cluster).await?;
 
-    let refused = ended(&cluster, &caller, moved("w1")?, WHOLE).await?;
+    let refused = ended(&caller, moved("w1")?, WHOLE).await?;
     let tries = admit_tries(&cluster).await? - tries_before;
 
     assert_eq!(refused, throttled(Wait::Zero));
@@ -499,12 +494,12 @@ async fn a_policy_that_retries_throttled_ends_the_call_throttled_by_its_deadline
     until_asked(&cluster, tries_before, 1.0).await?;
     cluster.advance_clock(ONE_TRY_SHORT_OF_THE_DEADLINE).await?;
     let completion = bounded("the short call ending", GRACE, shortened).await??;
-    let result = ended_as(&cluster, completion, WHOLE)?;
+    let result = ended_as(completion, WHOLE)?;
     let tries = admit_tries(&cluster).await? - tries_before;
     let after_the_throttle = written(&cluster).await?;
     responder.release("held").await?;
     bounded("the holder ending", GRACE, holding.result()).await?;
-    let once_free = ended(&cluster, &caller, moved("once-free")?, WHOLE).await?;
+    let once_free = ended(&caller, moved("once-free")?, WHOLE).await?;
 
     assert_eq!(result, throttled(Wait::Zero));
     assert_eq!(
@@ -551,7 +546,7 @@ async fn a_concurrency_slot_outlives_its_admitting_node_that_the_cluster_forgot_
     })
     .await?;
     cluster.until_sweeps_passed(SweepKind::Nodes).await?;
-    let while_held = ended(&cluster, &survivor, moved("while-held")?, WHOLE).await?;
+    let while_held = ended(&survivor, moved("while-held")?, WHOLE).await?;
     responder.release("held").await?;
     let call_id = handle.call_id();
     until("the call ending", GRACE, || async {
@@ -559,7 +554,7 @@ async fn a_concurrency_slot_outlives_its_admitting_node_that_the_cluster_forgot_
         status.outcome.is_some().then_some(())
     })
     .await?;
-    let after = ended(&cluster, &survivor, moved("after")?, WHOLE).await?;
+    let after = ended(&survivor, moved("after")?, WHOLE).await?;
 
     assert_eq!(before.len(), 2, "both nodes had a record: {before:?}");
     assert!(before.contains(&survivor_id), "{before:?}");
@@ -588,7 +583,6 @@ async fn a_dedup_attach_is_not_throttled_by_concurrency_where_another_call_is() 
     let duplicate = accepted(&second, create_call(&order, CALL_TIMEOUT)?).await?;
     let (original_id, duplicate_id) = (original.call_id(), duplicate.call_id());
     let other = ended(
-        &cluster,
         &second,
         create_call(&Behaviour::Answer.order_id("other"), CALL_TIMEOUT)?,
         WHOLE,
@@ -632,7 +626,6 @@ async fn a_dedup_attach_is_not_throttled_by_a_full_local_share_where_another_cal
     let duplicate = accepted(&first, create_call(&order, CALL_TIMEOUT)?).await?;
     let (original_id, duplicate_id) = (original.call_id(), duplicate.call_id());
     let other = ended(
-        &cluster,
         &first,
         create_call(&Behaviour::Answer.order_id("other"), CALL_TIMEOUT)?,
         WHOLE,
@@ -676,7 +669,6 @@ async fn a_dedup_attach_spends_the_rate_of_its_key_and_the_next_new_call_is_thro
     let duplicate = accepted(&caller, create_call(&order, CALL_TIMEOUT)?).await?;
     let (original_id, duplicate_id) = (original.call_id(), duplicate.call_id());
     let new = ended(
-        &cluster,
         &caller,
         create_call(&Behaviour::Answer.order_id("new"), CALL_TIMEOUT)?,
         WHOLE,
@@ -707,24 +699,8 @@ async fn a_local_quota_holds_each_node_to_its_share_of_the_budget_and_the_cluste
     let mut on_first = Vec::new();
     let mut on_second = Vec::new();
     for call in 0..3 {
-        on_first.push(
-            ended(
-                &cluster,
-                &first,
-                moved(&format!("l-first-{call}"))?,
-                LOCAL_SHARE,
-            )
-            .await?,
-        );
-        on_second.push(
-            ended(
-                &cluster,
-                &second,
-                moved(&format!("l-second-{call}"))?,
-                LOCAL_SHARE,
-            )
-            .await?,
-        );
+        on_first.push(ended(&first, moved(&format!("l-first-{call}"))?, LOCAL_SHARE).await?);
+        on_second.push(ended(&second, moved(&format!("l-second-{call}"))?, LOCAL_SHARE).await?);
     }
 
     let share = [ok(), ok(), throttled(Wait::Whole)];
@@ -750,7 +726,7 @@ async fn the_housekeeping_sweep_deletes_a_spent_rate_key_and_leaves_one_that_can
     let _responder = cluster.responder(0, "warehouse", 4)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
-    ended(&cluster, &caller, moved("s0")?, WHOLE).await?;
+    ended(&caller, moved("s0")?, WHOLE).await?;
     let held = cluster.redis.keys("*quota:rate:*").await?;
 
     cluster.advance_clock(NEARLY).await?;
@@ -810,39 +786,17 @@ async fn two_ops_with_a_quota_of_one_name_and_two_limits_are_counted_apart() -> 
     cluster.until_serving(&caller).await?;
     let mut dispatching = hold_parcels(&caller, &responder, "d", 3, dispatch_call).await?;
 
-    let dispatch_over_its_limit = ended(
-        &cluster,
-        &caller,
-        dispatch_call("d-over", CALL_TIMEOUT)?,
-        WHOLE,
-    )
-    .await?;
+    let dispatch_over_its_limit =
+        ended(&caller, dispatch_call("d-over", CALL_TIMEOUT)?, WHOLE).await?;
     let mut routing = hold_parcels(&caller, &responder, "r", 5, route_to_warehouse).await?;
-    let route_over_its_limit = ended(
-        &cluster,
-        &caller,
-        route_to_warehouse("r-over", CALL_TIMEOUT)?,
-        WHOLE,
-    )
-    .await?;
+    let route_over_its_limit =
+        ended(&caller, route_to_warehouse("r-over", CALL_TIMEOUT)?, WHOLE).await?;
     responder.release("held").await?;
     for handle in dispatching.drain(..).chain(routing.drain(..)) {
         bounded("a held parcel ending", GRACE, handle.result()).await?;
     }
-    let dispatch_after = ended(
-        &cluster,
-        &caller,
-        dispatch_call("d-after", CALL_TIMEOUT)?,
-        WHOLE,
-    )
-    .await?;
-    let route_after = ended(
-        &cluster,
-        &caller,
-        route_to_warehouse("r-after", CALL_TIMEOUT)?,
-        WHOLE,
-    )
-    .await?;
+    let dispatch_after = ended(&caller, dispatch_call("d-after", CALL_TIMEOUT)?, WHOLE).await?;
+    let route_after = ended(&caller, route_to_warehouse("r-after", CALL_TIMEOUT)?, WHOLE).await?;
 
     assert_eq!(dispatch_over_its_limit, throttled(Wait::Zero));
     assert_eq!(route_over_its_limit, throttled(Wait::Zero));
@@ -880,14 +834,14 @@ async fn a_local_concurrency_quota_holds_each_node_to_its_share_and_no_more() ->
         }
     }
 
-    let first_over = ended(&cluster, &first, moved("first-over")?, WHOLE).await?;
-    let second_over = ended(&cluster, &second, moved("second-over")?, WHOLE).await?;
+    let first_over = ended(&first, moved("first-over")?, WHOLE).await?;
+    let second_over = ended(&second, moved("second-over")?, WHOLE).await?;
     responder.release("held").await?;
     for handle in holding {
         bounded("a held call ending", GRACE, handle.result()).await?;
     }
-    let first_after = ended(&cluster, &first, moved("first-after")?, WHOLE).await?;
-    let second_after = ended(&cluster, &second, moved("second-after")?, WHOLE).await?;
+    let first_after = ended(&first, moved("first-after")?, WHOLE).await?;
+    let second_after = ended(&second, moved("second-after")?, WHOLE).await?;
 
     assert_eq!(first_over, throttled(Wait::Zero));
     assert_eq!(second_over, throttled(Wait::Zero));
@@ -924,8 +878,8 @@ async fn a_local_concurrency_quota_refuses_a_nodes_third_call_while_the_cluster_
             .await?;
     }
 
-    let third_on_the_same_node = ended(&cluster, &first, moved("third")?, WHOLE).await?;
-    let first_on_the_other_node = ended(&cluster, &second, moved("other-node")?, WHOLE).await?;
+    let third_on_the_same_node = ended(&first, moved("third")?, WHOLE).await?;
+    let first_on_the_other_node = ended(&second, moved("other-node")?, WHOLE).await?;
     responder.release("held").await?;
     for handle in holding {
         bounded("a held call ending", GRACE, handle.result()).await?;

@@ -1,23 +1,5 @@
 use super::*;
 
-#[test]
-fn a_stopwatch_has_run_the_time_between_its_start_and_a_later_instant() {
-    let start = Instant::now();
-    let later = start + Duration::from_millis(1500);
-
-    assert_eq!(
-        Stopwatch::started(start).ran_at(later),
-        Duration::from_millis(1500)
-    );
-}
-
-#[test]
-fn a_stopwatch_read_at_its_start_has_run_nothing() {
-    let start = Instant::now();
-
-    assert_eq!(Stopwatch::started(start).ran_at(start), Duration::ZERO);
-}
-
 const WHOLE: Duration = Duration::from_secs(1000);
 
 fn read(retry_after: Option<Duration>) -> Wait {
@@ -36,14 +18,14 @@ fn a_retry_after_of_zero_is_zero() {
 
 #[test]
 fn a_wait_short_of_the_whole_by_a_microsecond_is_other() {
-    let wait = WHOLE - Duration::from_micros(1);
+    let wait = WHOLE.checked_sub(Duration::from_micros(1)).unwrap();
 
     assert_eq!(read(Some(wait)), Wait::Other(wait));
 }
 
 #[test]
 fn a_wait_short_of_the_whole_by_a_second_is_other() {
-    let wait = WHOLE - Duration::from_secs(1);
+    let wait = WHOLE.checked_sub(Duration::from_secs(1)).unwrap();
 
     assert_eq!(read(Some(wait)), Wait::Other(wait));
 }

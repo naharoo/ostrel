@@ -1,33 +1,9 @@
 //! How the `retry_after` of a throttled call is read against the wait it was spent for.
 //!
-//! The nodes of a cluster on a manual clock read it as an offset on their own time, which flows while a
-//! scenario runs, so a wait falls short of the whole by no more than the real time that ran since its state was
-//! written. It never exceeds the whole: the Backend applies each call at the latest time any call was given.
+//! The nodes of a cluster on a manual clock stand still between the advances of a scenario, so the wait a throttle
+//! is spent for is the whole of it, exactly.
 
-use std::time::{Duration, Instant};
-
-/// The real time that has run since an instant a scenario owns, which bounds how far a `retry_after` can fall
-/// short of the wait it was spent for.
-#[derive(Debug, Clone, Copy)]
-pub struct Stopwatch(Instant);
-
-impl Stopwatch {
-    pub fn start() -> Self {
-        Self(Instant::now())
-    }
-
-    pub fn started(at: Instant) -> Self {
-        Self(at)
-    }
-
-    pub fn ran(&self) -> Duration {
-        self.ran_at(Instant::now())
-    }
-
-    pub fn ran_at(&self, at: Instant) -> Duration {
-        at.saturating_duration_since(self.0)
-    }
-}
+use std::time::Duration;
 
 /// What a throttled call is told to wait.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,13 +15,12 @@ pub enum Wait {
 }
 
 impl Wait {
-    /// The wait `retry_after` is: `Whole` when it is at most `whole` and falls short of it by no more than `ran`,
-    /// and `Other` with its value when it does not.
+    /// The wait `retry_after` is: `Whole` when it is `whole` exactly, and `Other` with its value when it is not.
     pub fn of(retry_after: Option<Duration>, whole: Duration) -> Self {
         match retry_after {
             None => Self::None,
             Some(wait) if wait.is_zero() => Self::Zero,
-            Some(wait) if wait <= whole => Self::Whole,
+            Some(wait) if wait == whole => Self::Whole,
             Some(wait) => Self::Other(wait),
         }
     }
