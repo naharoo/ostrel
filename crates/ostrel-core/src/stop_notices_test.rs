@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use ostrel_backend::types::{Channel, Event};
 use ostrel_backend::{Clock, ManualClock};
+use ostrel_proto::identifiers::Ts;
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, NodeId};
 use tokio::task::JoinHandle;
 
@@ -263,6 +264,29 @@ async fn a_subscription_the_backend_refuses_is_tried_again_after_the_retry_delay
         .unwrap();
 
     assert_eq!(inbox.next().await, Some(notice(&stopped, "CANCEL")));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_follower_whose_wait_would_end_past_the_largest_time_ends_after_its_one_attempt() {
+    let backend: &'static FakeBackend = Box::leak(Box::new(FakeBackend::new(backend_clock())));
+    backend.fail(FailingMethod::Subscribe, 1);
+    let nearly_the_last = Ts::try_from(i64::MAX).unwrap();
+    let clock: &'static ManualClock = Box::leak(Box::new(ManualClock::new(nearly_the_last)));
+    let notices = StopNotices::new();
+    let node_id = NodeId::generate();
+    let listener = tokio::spawn(async move {
+        follow_stops(backend, clock, node_id, &notices, RETRY_AFTER).await;
+    });
+
+    for _ in 0..YIELDS {
+        if listener.is_finished() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+
+    assert!(listener.is_finished(), "the follower never ended");
+    assert_eq!((backend.take_calls().len(), clock.sleepers()), (1, 0));
 }
 
 async fn until_sleepers(clock: &ManualClock, sleepers: usize) {
