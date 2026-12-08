@@ -360,6 +360,10 @@ fn ready_within(ops: u16, within: Duration) -> bool {
     false
 }
 
+/// How long a probe waits for the node to answer once it is connected: a bound after which the read fails, so
+/// that a node that accepts and never answers cannot hang the test.
+const PROBE_READ_BOUND: Duration = Duration::from_secs(10);
+
 /// Reads `/readyz` over one connection, without an HTTP client.
 fn reads_ready(ops: u16) -> bool {
     use std::io::{Read as _, Write as _};
@@ -371,6 +375,9 @@ fn reads_ready(ops: u16) -> bool {
         .write_all(b"GET /readyz HTTP/1.1\r\nHost: ops\r\nConnection: close\r\n\r\n")
         .is_err()
     {
+        return false;
+    }
+    if probe.set_read_timeout(Some(PROBE_READ_BOUND)).is_err() {
         return false;
     }
     let mut answered = String::new();
