@@ -145,8 +145,11 @@ fn every_port(node: &Node) -> Result<[SocketAddr; 3], Box<dyn Error>> {
     ])
 }
 
+/// What the caller that stays attached is answered when the clock passes the deadline of its call: the attached
+/// stream reaches the deadline itself, so this scenario holds with the deadline reaper removed. The reaper is
+/// pinned by `the_call_deadline_reaper_ends_a_call_at_its_deadline` of `ostrel-core`.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_running_call_ends_deadline_exceeded_when_the_manual_clock_passes_its_deadline()
+async fn an_attached_caller_of_a_running_call_is_answered_deadline_exceeded_when_the_manual_clock_passes_its_deadline()
 -> TestResult {
     let clock = Arc::new(ManualClock::new(SystemClock.now()));
     let mut settings = DevSettings::built_in().on_free_ports();
