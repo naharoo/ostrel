@@ -82,16 +82,19 @@ impl Switch {
         let _was = self.stop.send_replace(true);
     }
 
-    /// Flips the switch and waits for the group's tasks for at most `grace`. If they are still running then,
-    /// every connection of `connections` is cut and the node says how many, and the tasks are abandoned.
+    /// Flips the switch and waits for the group's tasks for at most `grace`, and never past `ends_by`. If they
+    /// are still running then, every connection of `connections` is cut and the node says how many, and the
+    /// tasks are abandoned.
     pub async fn stopped_within(
         mut self,
         grace: Duration,
-        _ends_by: Instant,
+        ends_by: Instant,
         connections: &Connections,
     ) {
         self.flip();
-        if self.joined(grace).await {
+        let now = Instant::now();
+        let within = grace.min(ends_by.saturating_duration_since(now));
+        if self.joined(within).await {
             cut_and_say(connections, Bound::ShutdownGrace);
         }
     }
@@ -262,10 +265,10 @@ pub struct DrainOf<'a, 'b, L> {
     /// The reapers, sweepers, lease heartbeat and polling loops, which run until the connections are gone.
     pub housekeeping: &'a mut Housekeeping<'b, L>,
     pub lease: &'a NodeLease<'a>,
-    /// `node.drain_timeout`: how long the drain takes from its start to the lease given up, whatever it
-    /// waits for on the way.
+    /// `node.drain_timeout`: how long the drain waits for the connections.
     pub timeout: Duration,
-    /// `node.shutdown_grace`: how long past `timeout` the lease may still take to be given up.
+    /// `node.shutdown_grace`: how long past `timeout` the housekeeping may still take to stop and the lease to
+    /// be given up. The drain ends no later than `timeout` plus this, whatever it waits for.
     pub shutdown_grace: Duration,
 }
 
@@ -285,9 +288,9 @@ pub async fn drain<L: Future<Output = ()>>(node: DrainOf<'_, '_, L>) -> Vec<Drai
         housekeeping,
         lease,
         timeout,
-        shutdown_grace: _,
+        shutdown_grace,
     } = node;
-    let deadline = Instant::now() + timeout;
+    let ends_by = Instant::now() + timeout + shutdown_grace;
     readiness.withdraw(ReadinessCheck::NotDraining);
     let mut steps = vec![DrainStep::MarkedNotReady];
     listeners.flip();
@@ -300,13 +303,21 @@ pub async fn drain<L: Future<Output = ()>>(node: DrainOf<'_, '_, L>) -> Vec<Drai
     }
     drop(listeners);
     steps.push(DrainStep::WaitedForConnections { timed_out });
-    if housekeeping.stopped_by(deadline).await {
+    if housekeeping.stopped_by(ends_by).await {
         steps.push(DrainStep::StoppedHousekeeping);
     } else {
         tracing::warn!("the housekeeping of a draining node did not stop in time");
         steps.push(DrainStep::AbandonedHousekeeping);
     }
-    let given_up = leave(lease).await;
+    let given_up = match tokio::time::timeout_at(ends_by, leave(lease)).await {
+        Ok(given_up) => given_up,
+        Err(_unanswered) => {
+            tracing::warn!(
+                "this node did not give its lease up in time; the cluster waits it out instead"
+            );
+            false
+        }
+    };
     steps.push(DrainStep::LeftTheCluster { given_up });
     steps
 }

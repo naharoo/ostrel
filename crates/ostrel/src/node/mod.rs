@@ -476,6 +476,9 @@ async fn starting(
     tracing::info!(%node_id, "this node is ready");
 
     housekeeping.alongside(checkpoints.into_shutdown()).await;
+    let drain_timeout = config.node.drain_timeout.as_duration();
+    let shutdown_grace = config.node.shutdown_grace.as_duration();
+    let ends_by = tokio::time::Instant::now() + drain_timeout + shutdown_grace;
     let steps = drain(DrainOf {
         readiness: &readiness,
         streams: &streams,
@@ -483,17 +486,13 @@ async fn starting(
         connections: &served,
         housekeeping: &mut housekeeping,
         lease,
-        timeout: config.node.drain_timeout.as_duration(),
-        shutdown_grace: config.node.shutdown_grace.as_duration(),
+        timeout: drain_timeout,
+        shutdown_grace,
     })
     .await;
     tracing::info!(?steps, "this node drained");
-    ops.stopped_within(
-        config.node.shutdown_grace.as_duration(),
-        tokio::time::Instant::now(),
-        &ops_connections,
-    )
-    .await;
+    ops.stopped_within(shutdown_grace, ends_by, &ops_connections)
+        .await;
     Ok(Started::Ran)
 }
 
