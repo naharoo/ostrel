@@ -29,6 +29,8 @@ end
 
 -- Renews a live attempt whose lease has not ended and moves it to the entry's Session and node. Only a progress
 -- report re-arms the attempt's Progress entry, and only while the attempt is not stopping.
+local reported_calls, reported_order = {}, {}
+
 local function renew(entry)
   local call = load_call(entry.call_id, now, entry.branch)
   if not call or call.outcome then
@@ -52,7 +54,10 @@ local function renew(entry)
     if due and not record.stopping then
       redis.call('ZADD', keys.expiry('Progress'), due, id)
     end
-    publish_call_changed(call.id, 'RUNNING')
+    if not reported_calls[call.id] then
+      reported_calls[call.id] = true
+      table.insert(reported_order, call.id)
+    end
   end
   save_attempt(call, attempt)
   if record.stopping then
@@ -64,5 +69,9 @@ end
 local states = {}
 for i = 1, count do
   states[i] = renew(entries[i])
+end
+-- One call is announced once per heartbeat, however many of its branches reported in it.
+for _, call_id in ipairs(reported_order) do
+  publish_call_changed(call_id, 'RUNNING')
 end
 return {'renewed', states}

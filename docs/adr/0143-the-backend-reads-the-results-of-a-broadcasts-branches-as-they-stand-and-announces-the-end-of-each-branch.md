@@ -19,7 +19,7 @@ A branch that ends while the others run leaves the call's own state as it was (`
   - A call that is not a dispatched Broadcast reports no branch (`Some` of an empty list); a call that is unknown or has expired is `None`.
   - The `max_cached_result_bytes` limit applies to what the Dedup Record caches, not to this read: the branches keep their responses whatever their size.
 - A transition that ends a branch of a Broadcast announces `CallChanged` on the call's channel even when the call's state does not change, as a progress report does. The notification belongs to the Backend's transition, in both adapters, so the core has one notification path and no faster polling.
-- The transition that decides a Broadcast's outcome announces `CallChanged` once too, whether or not a branch ended in it: a deadline or a cancel that stops every running branch decides the outcome, and `branch_results` switches to the decided snapshot, with no state change and no branch end to announce it. Never twice for one transition.
+- The transition that decides a Broadcast's outcome announces `CallChanged` once too, whether or not a branch ended in it: a deadline or a cancel that stops every running branch decides the outcome, and `branch_results` switches to the decided snapshot, with no state change and no branch end to announce it. Never twice for one transition. A `progress` call (a heartbeat) that records reports for several attempts of one Broadcast announces the call once, not once per report: the entries of one call are one change of what a watcher reads.
 
 ## Consequences
 

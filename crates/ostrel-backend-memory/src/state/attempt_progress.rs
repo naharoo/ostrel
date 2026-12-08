@@ -1,5 +1,5 @@
 use ostrel_backend::types::{AttemptProgress, AttemptRecord, AttemptState, CallState, ExpiryKind};
-use ostrel_proto::identifiers::Ts;
+use ostrel_proto::identifiers::{CallId, Ts};
 
 use super::State;
 use super::expiry::attempt_entry;
@@ -20,14 +20,30 @@ impl State {
             .iter()
             .map(|entry| expires_at(now, entry.lease_ttl))
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(entries
+        let mut reported_calls = Vec::new();
+        let states = entries
             .iter()
             .zip(lease_ends)
-            .map(|(entry, lease_expires_at)| self.renew(entry, lease_expires_at, now))
-            .collect())
+            .map(|(entry, lease_expires_at)| {
+                self.renew(entry, lease_expires_at, now, &mut reported_calls)
+            })
+            .collect();
+        for call_id in reported_calls {
+            self.publish_call_changed(call_id, CallState::Running);
+        }
+        Ok(states)
     }
 
-    fn renew(&mut self, entry: &AttemptProgress, lease_expires_at: Ts, now: Ts) -> AttemptState {
+    /// Renews one attempt; a call whose report it recorded is added once to `reported_calls`, which the whole
+    /// heartbeat announces after its last entry, so that one call is announced once however many of its
+    /// branches reported.
+    fn renew(
+        &mut self,
+        entry: &AttemptProgress,
+        lease_expires_at: Ts,
+        now: Ts,
+        reported_calls: &mut Vec<CallId>,
+    ) -> AttemptState {
         let attempt_ref = &entry.attempt_ref;
         let renewal = Renewal {
             session_id: entry.session_id.clone(),
@@ -63,8 +79,8 @@ impl State {
                     self.expiry
                         .schedule(attempt_entry(ExpiryKind::Progress, attempt_ref), due);
                 }
-                if reported {
-                    self.publish_call_changed(attempt_ref.call_id, CallState::Running);
+                if reported && !reported_calls.contains(&attempt_ref.call_id) {
+                    reported_calls.push(attempt_ref.call_id);
                 }
                 state
             }
