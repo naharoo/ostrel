@@ -1,7 +1,7 @@
 use super::*;
 
 use std::io::{self, Write};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 #[derive(Clone, Default)]
 struct Sink(Arc<Mutex<Vec<u8>>>);
@@ -10,7 +10,7 @@ impl Write for Sink {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.0
             .lock()
-            .expect("the sink is not poisoned")
+            .unwrap_or_else(PoisonError::into_inner)
             .extend_from_slice(bytes);
         Ok(bytes.len())
     }
