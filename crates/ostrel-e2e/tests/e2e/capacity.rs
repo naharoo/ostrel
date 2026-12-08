@@ -13,6 +13,7 @@ use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::{ClientSpec, ConfigOptions};
 use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::wait::{GRACE, bounded};
+use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
     AttemptRef, CallState as WireState, CancelRequest, Executed as WireExecuted,
@@ -27,8 +28,9 @@ use crate::session::{
     orders_registration, refusal, register, result_frame,
 };
 use crate::support::{
-    FIRST_BACKOFF, LEASE_TTL, LONGEST_CALL, Test, accepted, create_call, invoice_of, issue_call,
-    options, outcome_of, recorded, retry_policy, triple, watching_reapers,
+    FIRST_BACKOFF, LEASE_TTL, LONG_CALL, LONGEST_CALL, Test, accepted, busy_responder_cluster,
+    create_call, invoice_of, issue_call, options, outcome_of, recorded, retry_policy, triple,
+    watching_reapers,
 };
 use crate::waiting::until_in;
 
@@ -677,5 +679,49 @@ async fn a_call_goes_to_a_group_with_room_while_the_others_hold_their_limit_thou
         (0..GROUPS).collect::<Vec<_>>(),
         "each call ran in a group of its own, though every group advertised a credit"
     );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_responder_whose_every_registration_is_occupied_leaves_a_call_of_either_contract_queued()
+-> Test {
+    let busy = busy_responder_cluster().await?;
+    let orders = accepted(
+        &busy.caller,
+        create_call(&Behaviour::Answer.order_id("queued-orders"), LONG_CALL)?,
+    )
+    .await?;
+    let invoices = accepted(
+        &busy.caller,
+        issue_call(&Behaviour::Answer.order_id("queued-invoices"), LONG_CALL)?,
+    )
+    .await?;
+
+    busy.cluster.until_reapers_passed(ExpiryKind::Queue).await?;
+    let orders = recorded(&busy.cluster, 0, orders.call_id()).await?;
+    let invoices = recorded(&busy.cluster, 0, invoices.call_id()).await?;
+
+    assert_eq!(
+        (
+            orders.state(),
+            orders.outcome.as_ref().map(|outcome| outcome.code)
+        ),
+        (WireState::Queued, None),
+        "the Orders call was served: {orders:?}"
+    );
+    assert_eq!(
+        (
+            invoices.state(),
+            invoices.outcome.as_ref().map(|outcome| outcome.code)
+        ),
+        (WireState::Queued, None),
+        "the Invoices call was served: {invoices:?}"
+    );
+    busy.responder
+        .exactly("started answer:queued-orders", 0)
+        .await?;
+    busy.responder
+        .exactly("started answer:queued-invoices", 0)
+        .await?;
     Ok(())
 }
