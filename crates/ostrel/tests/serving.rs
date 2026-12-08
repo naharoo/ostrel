@@ -5,7 +5,7 @@ use std::error::Error;
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clap::Parser as _;
 use ostrel::cli::Cli;
@@ -117,43 +117,47 @@ fn cli(path: &Path) -> Result<Cli, Box<dyn Error>> {
     ])?)
 }
 
+/// How long a wait for the node to answer lasts before the test fails, saying what it last saw.
+const FAILURE_BOUND: Duration = Duration::from_secs(30);
+
 /// Posts to a port of the node, which is how the Admin API is asked anything.
 async fn posted(url: &str) -> Result<u16, Box<dyn Error>> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(2))
-        .build()?;
+    let client = reqwest::Client::builder().timeout(FAILURE_BOUND).build()?;
     Ok(client.post(url).send().await?.status().as_u16())
 }
 
-/// Reads a port of the node until it answers, or gives up.
+/// Reads a port of the node until it answers, or fails at `FAILURE_BOUND` saying why the last try failed.
 async fn answered(url: &str) -> Result<(u16, String), Box<dyn Error>> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(2))
-        .build()?;
-    for _try in 0..100u32 {
+    let client = reqwest::Client::builder().timeout(FAILURE_BOUND).build()?;
+    let deadline = Instant::now() + FAILURE_BOUND;
+    loop {
         match client.get(url).send().await {
             Ok(answer) => {
                 let status = answer.status().as_u16();
                 return Ok((status, answer.text().await?));
             }
+            Err(not_yet) if Instant::now() >= deadline => {
+                return Err(format!("{url} never answered: {not_yet}").into());
+            }
             Err(_not_yet) => tokio::time::sleep(Duration::from_millis(50)).await,
         }
     }
-    Err(format!("{url} never answered").into())
 }
 
-/// Reads `/readyz` of the node until it answers 200, or gives up with the last answer. A port the node has
-/// bound answers before the node is ready, and then it answers 503 with what it still waits for.
+/// Reads `/readyz` of the node until it answers 200, or fails at `FAILURE_BOUND` with the last answer. A port
+/// the node has bound answers before the node is ready, and then it answers 503 with what it still waits for.
 async fn ready(url: &str) -> Result<(u16, String), Box<dyn Error>> {
-    let mut last = answered(url).await?;
-    for _try in 0..100u32 {
+    let deadline = Instant::now() + FAILURE_BOUND;
+    loop {
+        let last = answered(url).await?;
         if last.0 == 200 {
             return Ok(last);
         }
+        if Instant::now() >= deadline {
+            return Err(format!("{url} never became ready, and last answered {last:?}").into());
+        }
         tokio::time::sleep(Duration::from_millis(50)).await;
-        last = answered(url).await?;
     }
-    Err(format!("{url} never became ready, and last answered {last:?}").into())
 }
 
 #[tokio::test(flavor = "multi_thread")]

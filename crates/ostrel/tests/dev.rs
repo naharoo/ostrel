@@ -826,16 +826,19 @@ fn imports_bound(text: &str) -> bool {
 }
 
 /// What binds a socket of its own, or a server that binds one internally, whichever crate it is in.
-const BINDING_NAMES: [&str; 9] = [
+const BINDING_NAMES: [&str; 12] = [
     "Listener::bind",
     "TcpSocket",
     "UdpSocket",
     "socket2",
     "Server::bind",
     "axum_server",
-    "axum::serve(",
+    "axum::serve",
     ".serve(addr",
     "tonic::transport::Server",
+    "Server::builder",
+    "libc::bind",
+    "nix::sys::socket",
 ];
 
 /// The crates the `ostrel` binary links, directly or through another, which could bind a port. Every crate
@@ -928,6 +931,19 @@ fn every_other_way_to_bind_or_to_reach_the_binding_helper_is_an_offender() {
             "tonic::transport::Server::builder()",
         ),
         file(
+            "ostrel-control/src/n.rs",
+            "use tonic::transport::{Channel, Server};\nServer::builder()",
+        ),
+        file(
+            "ostrel-control/src/o.rs",
+            "use axum::serve;\nserve(listener, app)",
+        ),
+        file(
+            "ostrel-control/src/p.rs",
+            "unsafe { libc::bind(fd, addr, len) }",
+        ),
+        file("ostrel-control/src/q.rs", "use nix::sys::socket::bind;"),
+        file(
             "ostrel-control/src/i.rs",
             "use ostrel::node::serving::{\n    BindFailed,\n    bound,\n};",
         ),
@@ -971,6 +987,10 @@ fn every_other_way_to_bind_or_to_reach_the_binding_helper_is_an_offender() {
             "ostrel-control/src/f.rs",
             "ostrel-control/src/g.rs",
             "ostrel-control/src/h.rs",
+            "ostrel-control/src/n.rs",
+            "ostrel-control/src/o.rs",
+            "ostrel-control/src/p.rs",
+            "ostrel-control/src/q.rs",
             "ostrel-control/src/i.rs",
             "ostrel-control/src/j.rs",
             "ostrel-control/src/k.rs",
