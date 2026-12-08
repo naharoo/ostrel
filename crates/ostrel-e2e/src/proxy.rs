@@ -24,6 +24,7 @@ struct State {
     holding: watch::Sender<bool>,
     held: AtomicUsize,
     accepted: AtomicUsize,
+    swallowed: AtomicUsize,
     cut: watch::Sender<u64>,
 }
 
@@ -47,6 +48,7 @@ impl Proxy {
             holding: watch::channel(false).0,
             held: AtomicUsize::new(0),
             accepted: AtomicUsize::new(0),
+            swallowed: AtomicUsize::new(0),
             cut: watch::channel(0).0,
         });
         let accepting = tokio::spawn(accept(listener, Arc::clone(&state)));
@@ -109,7 +111,7 @@ impl Proxy {
 
     /// How many chunks the relay has read and dropped while swallowing.
     pub fn swallowed(&self) -> usize {
-        0
+        self.state.swallowed.load(Ordering::SeqCst)
     }
 
     /// How many connections the relay has accepted.
@@ -200,6 +202,7 @@ async fn pump(mut from: OwnedReadHalf, mut to: OwnedWriteHalf, state: Arc<State>
         }
         wait_while_held(&state).await;
         if state.swallowing.load(Ordering::SeqCst) {
+            state.swallowed.fetch_add(1, Ordering::SeqCst);
             continue;
         }
         let Some(chunk) = buffer.get(..read) else {
