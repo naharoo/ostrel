@@ -11,6 +11,7 @@ use super::*;
 use crate::backoff::ReconnectBackoff;
 use crate::config::{ClientId, ClientSecret, Credentials};
 use crate::conversation::{KEEPALIVE_INTERVAL, MISSED_KEEPALIVES, ProgressReport};
+use crate::gateway::Following;
 use crate::gateway::Gateway;
 use crate::handle::BranchResult;
 use crate::outcome::{Completion, Interruption, ProtocolViolation, ServerFrameKind, StreamBroken};
@@ -560,8 +561,9 @@ async fn a_call_a_draining_node_moves_before_accepting_it_is_never_sent_again() 
 async fn a_client_names_itself_and_the_features_it_uses_on_every_rpc() {
     assert_eq!(SDK_NAME, "ostrel-rust");
     assert_eq!(SDK_VERSION, env!("CARGO_PKG_VERSION"));
+    assert_eq!(CAPABILITIES, "attach,cancel_by_key,moved,progress");
     assert_eq!(
-        CAPABILITIES,
+        BROADCAST_CAPABILITIES,
         "attach,broadcast,cancel_by_key,moved,progress"
     );
 }
@@ -1677,4 +1679,124 @@ async fn a_cancel_by_key_whose_answer_was_lost_is_asked_once_by_the_sdk_and_agai
     let cancels = fake.cancels();
     assert_eq!(cancels.len(), 2);
     assert_eq!(cancels[0], cancels[1], "the same op, key and reason");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_that_waits_for_one_result_never_lists_the_broadcast_capability() {
+    let fake = FakeGateway::answering(vec![Answer::Closing(vec![
+        accepted(call_id(), at(DEADLINE)),
+        responded(b"done"),
+    ])])
+    .attaching(vec![Answer::Closing(vec![
+        accepted(call_id(), at(DEADLINE)),
+        responded(b"done"),
+    ])]);
+    let client = client(&fake, issuing());
+
+    let first = client.call(create()).await;
+    let attachment = client.attach(call_id(), None).await;
+
+    assert_eq!(first, Completion::Response(b"done".to_vec()));
+    assert!(matches!(attachment, Ok(Attachment::Running(_))));
+    assert_eq!(
+        fake.followings(),
+        vec![("invoke", Following::Result), ("attach", Following::Result)]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_that_breaks_after_acceptance_re_attaches_as_the_handle_that_reads_it_can_follow() {
+    let fake = FakeGateway::answering(vec![Answer::Closing(vec![accepted(
+        call_id(),
+        at(DEADLINE),
+    )])])
+    .attaching(vec![Answer::Closing(vec![
+        accepted(call_id(), at(DEADLINE)),
+        responded(b"done"),
+    ])]);
+    let client = client(&fake, issuing());
+
+    let completion = client.call(create()).await;
+
+    assert_eq!(completion, Completion::Response(b"done".to_vec()));
+    assert_eq!(
+        fake.followings(),
+        vec![("invoke", Following::Result), ("attach", Following::Result)]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_broadcast_lists_the_broadcast_capability_on_its_invoke_and_on_every_re_attach() {
+    let fake = FakeGateway::answering(vec![Answer::Closing(vec![
+        accepted(call_id(), at(DEADLINE)),
+        branch(branch_result("east", b"one")),
+    ])])
+    .attaching(vec![Answer::Closing(vec![
+        accepted(call_id(), at(DEADLINE)),
+        branch(branch_result("east", b"one")),
+        decided(b"one", vec![branch_result("east", b"one")]),
+    ])]);
+    let client = client(&fake, issuing());
+
+    let collected = client.broadcast(announce()).await;
+
+    assert_eq!(collected.branches().len(), 1);
+    assert_eq!(
+        fake.followings(),
+        vec![
+            ("invoke", Following::Branches),
+            ("attach", Following::Branches)
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_client_attaches_to_a_broadcast_listing_the_broadcast_capability() {
+    let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::Closing(vec![
+        accepted(call_id(), at(DEADLINE)),
+        branch(branch_result("east", b"one")),
+        decided(b"one", vec![branch_result("east", b"one")]),
+    ])]);
+    let client = client(&fake, issuing());
+
+    let handle = client
+        .attach_broadcast(call_id(), None)
+        .await
+        .expect("the running Broadcast is joined");
+    let collected = handle.collect().await;
+
+    assert_eq!(
+        collected,
+        Collected::new(
+            Completion::Response(b"one".to_vec()),
+            vec![BranchResult::new(
+                "east",
+                Completion::Response(b"one".to_vec())
+            )]
+        )
+    );
+    assert_eq!(fake.followings(), vec![("attach", Following::Branches)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_keyed_broadcast_resubmitted_after_a_break_lists_the_broadcast_capability_every_time() {
+    let fake = FakeGateway::answering(vec![
+        Answer::Closing(Vec::new()),
+        Answer::Closing(vec![
+            accepted(call_id(), at(DEADLINE)),
+            decided(b"one", Vec::new()),
+        ]),
+    ]);
+    let client = client(&fake, issuing());
+
+    let collected = client.broadcast(keyed()).await;
+
+    assert!(matches!(collected.outcome(), Completion::Response(_)));
+    assert_eq!(
+        fake.followings(),
+        vec![
+            ("invoke", Following::Branches),
+            ("invoke", Following::Branches)
+        ]
+    );
 }

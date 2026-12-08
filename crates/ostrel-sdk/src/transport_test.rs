@@ -404,10 +404,7 @@ async fn an_invoke_carries_its_header_the_caller_s_token_and_the_sdk_it_comes_fr
     assert_eq!(asked.payload, b"the request".to_vec());
     assert_eq!(asked.authorization, format!("Bearer {TOKEN}"));
     assert_eq!(asked.sdk, format!("ostrel-rust/{SDK_VERSION}"));
-    assert_eq!(
-        asked.capabilities,
-        "attach,broadcast,cancel_by_key,moved,progress"
-    );
+    assert_eq!(asked.capabilities, "attach,cancel_by_key,moved,progress");
     let Ok(Read::Accepted(accepted)) = conversation.read().await else {
         panic!("the node accepted the call");
     };
@@ -417,6 +414,42 @@ async fn an_invoke_carries_its_header_the_caller_s_token_and_the_sdk_it_comes_fr
         Ok(Read::Completed(Completion::Response(
             b"the response".to_vec()
         )))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invoke_and_an_attach_of_a_reader_of_branches_list_the_broadcast_capability() {
+    let (node, _detaches) = FakeNode::new();
+    let (received, address) = served(node).await;
+    let rpcs = connected(address).await;
+
+    let _invoked = (rpcs.invoke)(
+        Call::of(OP.parse().expect("an op id"), b"the request".to_vec()).header(),
+        token(),
+        Following::Branches,
+    )
+    .await
+    .expect("the node answers");
+    let invoked = one(&received);
+    let _attached = (rpcs.attach)(
+        AttachHeader {
+            call_id: CALL.to_owned(),
+            ..AttachHeader::default()
+        },
+        token(),
+        Following::Branches,
+    )
+    .await
+    .expect("the node answers");
+    let attached = one(&received);
+
+    assert_eq!(
+        (invoked.method.as_str(), invoked.capabilities.as_str()),
+        ("Invoke", "attach,broadcast,cancel_by_key,moved,progress")
+    );
+    assert_eq!(
+        (attached.method.as_str(), attached.capabilities.as_str()),
+        ("Attach", "attach,broadcast,cancel_by_key,moved,progress")
     );
 }
 

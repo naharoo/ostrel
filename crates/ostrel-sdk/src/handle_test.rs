@@ -951,10 +951,10 @@ async fn a_branch_a_re_attached_stream_repeats_is_yielded_once() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_final_frame_that_lists_a_branch_no_frame_carried_breaks_the_protocol() {
+async fn a_branch_only_the_final_frame_lists_is_yielded_from_it_after_those_the_frames_carried() {
     let fake = FakeGateway::answering(Vec::new());
     let gateway = gateway(&fake, no_wait(), tokens());
-    let (handle, _signals) = broadcasting_on(
+    let (mut handle, _signals) = broadcasting_on(
         gateway,
         carrying(vec![
             branch(branch_result("east", b"one")),
@@ -965,13 +965,35 @@ async fn a_final_frame_that_lists_a_branch_no_frame_carried_breaks_the_protocol(
         ]),
     );
 
+    assert_eq!(handle.next_branch().await, Some(won("east", b"one")));
+    assert_eq!(handle.next_branch().await, Some(won("west", b"two")));
+    assert_eq!(handle.next_branch().await, None);
     assert_eq!(
         handle.collect().await,
         Collected::new(
-            violated(ProtocolViolation::BranchMissingFromFinal {
-                group: "west".to_owned()
-            }),
-            Vec::new()
+            Completion::Response(b"one".to_vec()),
+            vec![won("east", b"one"), won("west", b"two")]
+        )
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_broadcast_decided_by_a_final_frame_alone_yields_every_branch_it_lists() {
+    let fake = FakeGateway::answering(Vec::new());
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, _signals) = broadcasting_on(
+        gateway,
+        carrying(vec![decided(
+            b"one",
+            vec![branch_result("east", b"one"), branch_result("west", b"two")],
+        )]),
+    );
+
+    assert_eq!(
+        handle.collect().await,
+        Collected::new(
+            Completion::Response(b"one".to_vec()),
+            vec![won("east", b"one"), won("west", b"two")]
         )
     );
 }
