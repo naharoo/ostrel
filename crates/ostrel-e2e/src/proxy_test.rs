@@ -337,3 +337,131 @@ async fn a_held_answer_is_not_counted_as_a_held_command_and_a_held_command_is_no
     let mut question = [0_u8; 1];
     server.read_exact(&mut question).await.expect("it arrives");
 }
+
+async fn until_holding(proxy: &Proxy) {
+    bounded("the hold beginning", GRACE, proxy.until_holding())
+        .await
+        .expect("the relay began to hold");
+}
+
+#[tokio::test]
+async fn a_hold_from_a_command_lets_the_commands_before_it_cross_and_be_answered() {
+    let proxy = Proxy::start(vec![echo_backend().await])
+        .await
+        .expect("the proxy starts");
+    proxy.hold_from(|chunk| chunk == b"stop");
+    let mut stream = TcpStream::connect(proxy.address()).await.expect("accepted");
+
+    stream.write_all(b"0").await.expect("the relay takes bytes");
+    assert_eq!(read_exactly(&mut stream, 1).await, b"0");
+    stream.write_all(b"1").await.expect("the relay takes bytes");
+    assert_eq!(read_exactly(&mut stream, 1).await, b"1");
+
+    assert_eq!(proxy.held_commands(), 0);
+}
+
+#[tokio::test]
+async fn a_hold_from_a_command_holds_that_command_and_every_one_after_it_on_every_connection_until_the_release()
+ {
+    let proxy = Proxy::start(vec![echo_backend().await])
+        .await
+        .expect("the proxy starts");
+    proxy.hold_from(|chunk| chunk == b"stop");
+    let mut first = TcpStream::connect(proxy.address()).await.expect("accepted");
+    let mut second = TcpStream::connect(proxy.address()).await.expect("accepted");
+    first.write_all(b"0").await.expect("the relay takes bytes");
+    assert_eq!(read_exactly(&mut first, 1).await, b"0");
+
+    first
+        .write_all(b"stop")
+        .await
+        .expect("the relay takes bytes");
+    until_holding(&proxy).await;
+    until_held(&proxy, 1).await;
+    first
+        .write_all(b"later")
+        .await
+        .expect("the relay takes bytes");
+    second
+        .write_all(b"other")
+        .await
+        .expect("the relay takes bytes");
+    until_held(&proxy, 2).await;
+    assert!(would_block(&first), "a held command came back");
+    assert!(would_block(&second), "a held command came back");
+
+    proxy.release();
+    assert_eq!(read_exactly(&mut first, 9).await, b"stoplater");
+    assert_eq!(read_exactly(&mut second, 5).await, b"other");
+    until_held(&proxy, 0).await;
+}
+
+#[tokio::test]
+async fn a_hold_from_a_command_no_chunk_matches_holds_nothing() {
+    let proxy = Proxy::start(vec![echo_backend().await])
+        .await
+        .expect("the proxy starts");
+    proxy.hold_from(|chunk| chunk == b"never");
+    let mut stream = TcpStream::connect(proxy.address()).await.expect("accepted");
+
+    for command in [b"a", b"b", b"c"] {
+        stream
+            .write_all(command)
+            .await
+            .expect("the relay takes bytes");
+        assert_eq!(read_exactly(&mut stream, 1).await, command);
+    }
+
+    assert_eq!(proxy.held_commands(), 0);
+    assert_eq!(proxy.held_replies(), 0);
+}
+
+#[tokio::test]
+async fn a_hold_from_a_command_ends_at_the_release_and_a_second_match_crosses() {
+    let proxy = Proxy::start(vec![echo_backend().await])
+        .await
+        .expect("the proxy starts");
+    proxy.hold_from(|chunk| chunk == b"stop");
+    let mut stream = TcpStream::connect(proxy.address()).await.expect("accepted");
+    stream
+        .write_all(b"stop")
+        .await
+        .expect("the relay takes bytes");
+    until_holding(&proxy).await;
+    until_held(&proxy, 1).await;
+    proxy.release();
+    assert_eq!(read_exactly(&mut stream, 4).await, b"stop");
+
+    stream
+        .write_all(b"stop")
+        .await
+        .expect("the relay takes bytes");
+
+    assert_eq!(read_exactly(&mut stream, 4).await, b"stop");
+    assert_eq!(proxy.held_commands(), 0);
+}
+
+#[tokio::test]
+async fn a_hold_from_a_command_is_not_begun_by_what_a_backend_sends() {
+    let backend = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port is free");
+    let proxy = Proxy::start(vec![backend.local_addr().expect("an address")])
+        .await
+        .expect("the proxy starts");
+    proxy.hold_from(|chunk| chunk == b"stop");
+    let mut client = TcpStream::connect(proxy.address()).await.expect("accepted");
+    let (mut server, _peer) = backend.accept().await.expect("the relay connects");
+
+    server
+        .write_all(b"stop")
+        .await
+        .expect("the relay takes bytes");
+    assert_eq!(read_exactly(&mut client, 4).await, b"stop");
+    client.write_all(b"q").await.expect("the relay takes bytes");
+    let mut question = [0_u8; 1];
+    server.read_exact(&mut question).await.expect("it arrives");
+
+    assert_eq!(proxy.held_replies(), 0);
+    assert_eq!(proxy.held_commands(), 0);
+}
