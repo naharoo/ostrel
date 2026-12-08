@@ -1135,7 +1135,9 @@ async fn the_window_is_measured_from_the_first_submission_and_not_from_each_brea
     let failure = timeout(UNBOUNDED_WAIT, client.start(keyed()))
         .await
         .expect("the call ends")
-        .expect_err("the second break came after the window");
+        .expect_err(
+            "the third submission would start 60 s after the first, and 59 s after the second",
+        );
 
     assert_eq!(fake.headers().len(), 2);
     assert_eq!(failure.code(), OutcomeCode::Unavailable);
@@ -1799,4 +1801,24 @@ async fn a_keyed_broadcast_resubmitted_after_a_break_lists_the_broadcast_capabil
             ("invoke", Following::Branches)
         ]
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resubmission_still_opening_its_stream_when_the_window_closes_is_given_up_with_the_break_the_caller_had()
+ {
+    let fake = FakeGateway::answering(vec![Answer::Closing(Vec::new()), Answer::NeverAnswers]);
+    let client = client_waiting(&fake, Duration::from_secs(1));
+
+    let failure = timeout(UNBOUNDED_WAIT, client.start(keyed()))
+        .await
+        .expect("the window bounds a resubmission whose caller gave no timeout")
+        .expect_err("the resubmission never opened a stream");
+
+    assert_eq!(
+        failure.interruption(),
+        Some(&Interruption::BeforeAccepted {
+            cause: StreamBroken::Closed
+        })
+    );
+    assert_eq!(fake.headers().len(), 2);
 }
