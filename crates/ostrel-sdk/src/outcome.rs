@@ -351,10 +351,11 @@ pub enum Interruption {
         cause: TokenError,
     },
     /// A caller that has no token cannot attach to a call Ostrel accepted, so what the call did stays unknown.
-    #[error(
-        "the sdk could not attach to the accepted call: the caller has no access token: {cause}"
-    )]
-    AttachUnauthenticated { cause: TokenError },
+    #[error("the sdk could not attach to the accepted call: the caller has no access token")]
+    AttachUnauthenticated {
+        #[source]
+        cause: TokenError,
+    },
     #[error("the sdk refused the request before sending it: {detail}")]
     InvalidRequest { detail: String },
     /// The responder's handler returned a result, a response or an error the op declares, whose payload the
@@ -409,6 +410,8 @@ pub enum ProtocolViolation {
     BranchDiffersFromFinal { group: String },
     #[error("the gateway accepted the call twice")]
     AcceptedTwice,
+    #[error("the gateway accepted the call after it sent a branch of it")]
+    AcceptedAfterBranch,
     #[error("the gateway attached the caller to `{call_id}`, which is another call")]
     AttachedAnotherCall { call_id: String },
     #[error("the call's stream completed the call before Ostrel accepted it")]

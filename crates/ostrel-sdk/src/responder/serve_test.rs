@@ -20,6 +20,7 @@ use crate::responder::test_support::{
     handlers, heartbeat_ack, invocation, issued, issuing_tokens, registered, registered_as,
     result_ack, running, serving, settled, tokens_that_answer, welcome, wire_attempt,
 };
+use crate::test_support::within_real_time;
 use crate::token::{EndpointAnswer, TokenError};
 
 fn gated(gate: &Arc<Semaphore>) -> Handler {
@@ -299,9 +300,11 @@ async fn a_session_whose_connection_was_cancelled_while_it_opened_is_opened_agai
     let started = Instant::now();
     let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
 
-    tokio::time::timeout(Duration::from_secs(5), node.session())
-        .await
-        .expect("a responder whose connection was cancelled opens a session again");
+    within_real_time(
+        "a responder whose connection was cancelled opens a session again",
+        node.session(),
+    )
+    .await;
 
     assert_eq!(started.elapsed(), Duration::from_millis(100));
 }
@@ -319,9 +322,11 @@ async fn a_session_whose_connection_was_cancelled_while_it_was_open_is_reconnect
         .fail(Status::cancelled("operation was canceled"))
         .await;
 
-    tokio::time::timeout(Duration::from_secs(5), node.session())
-        .await
-        .expect("a responder whose session was cancelled reconnects");
+    within_real_time(
+        "a responder whose session was cancelled reconnects",
+        node.session(),
+    )
+    .await;
     assert_eq!(broke.elapsed(), Duration::from_millis(100));
 }
 
@@ -429,11 +434,11 @@ async fn a_session_the_node_ended_unauthenticated_again_after_the_renewal_ends_t
         .await;
 
     assert_eq!(
-        tokio::time::timeout(Duration::from_secs(3600), running.ended()).await,
-        Ok(Err(ServeError::Refused {
+        within_real_time("the responder ends", running.ended()).await,
+        Err(ServeError::Refused {
             code: Code::Unauthenticated,
             message: "the renewed token is refused too".to_owned()
-        }))
+        })
     );
     assert_eq!(node.tokens(), ["at-1", "at-2"]);
 }
@@ -639,9 +644,11 @@ async fn a_responder_that_shuts_down_with_attempts_it_cannot_deliver_gives_up_wh
     let asked = Instant::now();
 
     running.shut_down();
-    let ended = tokio::time::timeout(Duration::from_secs(60), running.ended())
-        .await
-        .expect("a responder that cannot reach its node gives up at its drain timeout");
+    let ended = within_real_time(
+        "a responder that cannot reach its node gives up at its drain timeout",
+        running.ended(),
+    )
+    .await;
 
     assert_eq!(ended, Ok(()));
     assert_eq!(asked.elapsed(), Duration::from_secs(5));
@@ -830,11 +837,17 @@ async fn the_ready_signal_completes_once_the_node_accepted_every_registration_an
     session.register().await;
 
     session.send(registered_as("registration", REG)).await;
+    settled().await;
+    let before_the_second = is_waiting(&mut waiting).await;
     session
         .send(registered_as("registration-1", REG_BILLING))
         .await;
     let first_grant = session.grant().await;
 
+    assert!(
+        before_the_second,
+        "one registration answered is not every registration"
+    );
     assert_eq!(first_grant.reg_id, REG);
     assert_eq!(waiting.as_mut().await, Ok(()));
 }

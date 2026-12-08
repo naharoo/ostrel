@@ -23,6 +23,7 @@ use crate::responder::test_support::{
     running_state, serving, settled, tokens_that_answer, tokens_that_stop_answering_after, welcome,
     welcome_listing_drain_ack, wire_attempt,
 };
+use crate::test_support::within_real_time;
 use crate::token::TokenError;
 
 fn gated(gate: &Arc<Semaphore>) -> Handler {
@@ -901,8 +902,6 @@ async fn a_drained_responder_returns_when_the_node_never_ends_the_stream_after_a
     drop(session);
 }
 
-const FAILURE_BOUND: Duration = Duration::from_secs(3600);
-
 #[tokio::test(start_paused = true)]
 async fn a_responder_whose_node_lists_drain_ack_gives_up_its_registration_only_once_drained_comes()
 {
@@ -1018,8 +1017,8 @@ async fn a_session_that_breaks_while_the_responder_waits_for_drained_with_nothin
     session.fail(Status::unavailable("the node died")).await;
 
     assert_eq!(
-        tokio::time::timeout(FAILURE_BOUND, running.ended()).await,
-        Ok(Ok(()))
+        within_real_time("the responder ends", running.ended()).await,
+        Ok(())
     );
     assert_eq!(broke.elapsed(), Duration::ZERO);
 }
@@ -1065,8 +1064,8 @@ async fn a_go_away_while_the_responder_waits_for_drained_with_nothing_in_flight_
     session.send(go_away(Some(Duration::from_secs(30)))).await;
 
     assert_eq!(
-        tokio::time::timeout(FAILURE_BOUND, running.ended()).await,
-        Ok(Ok(()))
+        within_real_time("the responder ends", running.ended()).await,
+        Ok(())
     );
     assert_eq!(told.elapsed(), Duration::ZERO);
 }
@@ -1428,24 +1427,6 @@ async fn progress_waiting_for_a_registration_the_node_never_confirms_does_not_ke
     assert_eq!(heartbeat.in_flight.len(), 1);
 }
 
-/// The failure bound of a wait in a paused-time test: generous, and measured on real time outside the paused
-/// clock, because paused time does not advance while a task spins, so a `tokio::time::timeout` would never
-/// fire on one.
-const REAL_TIME_FAILURE_BOUND: Duration = Duration::from_secs(60);
-
-/// Waits for `wait`, and fails saying `what` if it takes longer than the failure bound of real time.
-async fn within_real_time<T>(what: &str, wait: impl Future<Output = T>) -> T {
-    let (expired, bound) = tokio::sync::oneshot::channel::<()>();
-    std::thread::spawn(move || {
-        std::thread::sleep(REAL_TIME_FAILURE_BOUND);
-        let _delivered = expired.send(());
-    });
-    tokio::select! {
-        waited = wait => waited,
-        _bound_reached = bound => panic!("{what} did not end within {REAL_TIME_FAILURE_BOUND:?} of real time"),
-    }
-}
-
 #[tokio::test(start_paused = true)]
 async fn a_registration_the_node_confirms_twice_sends_no_result_again() {
     let node = FakeNode::new();
@@ -1783,8 +1764,15 @@ fn grant_of(reg_id: &str, credits: u32) -> wire::GrantInvocations {
 
 /// A Session of both registrations, welcomed, registered and granted: orders holds two credits, billing one.
 async fn established_with_two_contracts(session: &mut crate::responder::test_support::NodeSession) {
+    established_with_two_contracts_welcomed(session, welcome()).await;
+}
+
+async fn established_with_two_contracts_welcomed(
+    session: &mut crate::responder::test_support::NodeSession,
+    welcome: wire::Welcome,
+) {
     session.hello().await;
-    session.send(server::Frame::Welcome(welcome())).await;
+    session.send(server::Frame::Welcome(welcome)).await;
     session.register().await;
     session.register().await;
     session.send(registered_as("registration", REG)).await;
@@ -1793,6 +1781,100 @@ async fn established_with_two_contracts(session: &mut crate::responder::test_sup
         .await;
     session.grant().await;
     session.grant().await;
+}
+
+const ORDERS_DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
+const BILLING_DRAIN_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// A responder of two registrations that wait for their handlers for different times, on a node that answers
+/// a `Drain`, shut down with nothing in flight and having read the `Drain`.
+async fn shut_down_with_two_drain_timeouts() -> (
+    crate::responder::test_support::Running,
+    crate::responder::test_support::NodeSession,
+) {
+    let node = FakeNode::new();
+    let running = running(
+        client_of(&node, issuing_tokens())
+            .serve(handlers(vec![echoing(CREATE)]))
+            .group("orders-group")
+            .capacity(2)
+            .drain_timeout(ORDERS_DRAIN_TIMEOUT)
+            .and_serve(billing_handlers(vec![echoing(ISSUE)]))
+            .group("billing-group")
+            .capacity(1)
+            .drain_timeout(BILLING_DRAIN_TIMEOUT),
+    );
+    let mut session = node.session().await;
+    established_with_two_contracts_welcomed(&mut session, welcome_listing_drain_ack()).await;
+    running.shut_down();
+    session.drain().await;
+    (running, session)
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_registrations_are_given_up_at_once_when_drained_comes_before_the_first_drain_timeout()
+{
+    let (running, mut session) = shut_down_with_two_drain_timeouts().await;
+    let asked = Instant::now();
+
+    session.send(drained()).await;
+
+    assert_eq!(session.deregister().await.reg_id, REG);
+    assert_eq!(session.deregister().await.reg_id, REG_BILLING);
+    assert!(session.closed_by_the_sdk().await);
+    assert_eq!(asked.elapsed(), Duration::ZERO);
+    assert_eq!(running.ended().await, Ok(()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_first_drain_timeout_passing_does_not_close_a_responder_the_node_may_still_invoke_through_another_registration()
+ {
+    let (running, mut session) = shut_down_with_two_drain_timeouts().await;
+    let asked = Instant::now();
+
+    advance(ORDERS_DRAIN_TIMEOUT + Duration::from_secs(1)).await;
+    settled().await;
+    session.send(invocation(CALL, 1, ISSUE, b"claimed")).await;
+    let result = session.result().await;
+    session.send(result_ack(CALL, 1, true, false)).await;
+    settled().await;
+    assert_eq!(
+        session.written(),
+        Vec::new(),
+        "the node has not said it claims nothing more, and the longest drain timeout has not come"
+    );
+    let drained_at = Instant::now();
+    session.send(drained()).await;
+
+    assert_eq!(payload_of(&result), b"claimed");
+    assert_eq!(session.deregister().await.reg_id, REG);
+    assert_eq!(session.deregister().await.reg_id, REG_BILLING);
+    assert!(session.closed_by_the_sdk().await);
+    assert_eq!(drained_at.elapsed(), Duration::ZERO);
+    assert!(asked.elapsed() < BILLING_DRAIN_TIMEOUT);
+    assert_eq!(running.ended().await, Ok(()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_registrations_are_given_up_at_the_longest_drain_timeout_when_drained_never_comes() {
+    let (running, mut session) = shut_down_with_two_drain_timeouts().await;
+    let asked = Instant::now();
+
+    advance(ORDERS_DRAIN_TIMEOUT + Duration::from_secs(1)).await;
+    settled().await;
+    assert_eq!(
+        session.written(),
+        Vec::new(),
+        "the registration that waits longest still waits"
+    );
+    assert!(running.is_serving());
+    let deregistered = session.deregister().await;
+
+    assert_eq!(deregistered.reg_id, REG);
+    assert_eq!(session.deregister().await.reg_id, REG_BILLING);
+    assert!(session.closed_by_the_sdk().await);
+    assert_eq!(asked.elapsed(), BILLING_DRAIN_TIMEOUT);
+    assert_eq!(running.ended().await, Ok(()));
 }
 
 #[tokio::test(start_paused = true)]
@@ -2710,6 +2792,126 @@ async fn an_invocation_that_names_a_registration_the_responder_does_not_hold_fai
         }
     );
     assert_eq!(payload_of(&served), b"two");
+    assert!(running.is_serving());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invocation_through_a_registration_of_an_earlier_session_the_node_has_not_re_bound_fails_that_attempt_and_the_session_goes_on()
+ {
+    let node = FakeNode::new();
+    let running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut first = node.session().await;
+    first.established().await;
+    first.fail(Status::unavailable("the node died")).await;
+    let mut second = node.session().await;
+    second.hello().await;
+    second.send(server::Frame::Welcome(welcome())).await;
+
+    second
+        .send(invocation_through(REG, CALL, 1, CREATE, b"stale"))
+        .await;
+    second.send(registered("registration")).await;
+    let stale = second.result().await;
+
+    assert_eq!(stale.r#ref, Some(wire_attempt(&attempt(CALL, 1))));
+    assert_eq!(
+        failure_of(&stale),
+        &wire::Failure {
+            detail: "the responder holds no registration of the invocation".to_owned(),
+            detail_code: String::new(),
+        }
+    );
+    assert_eq!(second.grant().await, grant_of(REG, 2));
+    second
+        .send(invocation_through(REG, OTHER_CALL, 1, CREATE, b"served"))
+        .await;
+    assert_eq!(payload_of(&second.result().await), b"served");
+    assert!(running.is_serving());
+}
+
+#[tokio::test(start_paused = true)]
+async fn invocations_that_name_no_registration_the_responder_holds_charge_none_of_its_credits() {
+    let node = FakeNode::new();
+    let running = running(serving_two_contracts(
+        &node,
+        echoing(CREATE),
+        echoing(ISSUE),
+    ));
+    let mut session = node.session().await;
+    established_with_two_contracts(&mut session).await;
+
+    for call in [CALL, OTHER_CALL, "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e55"] {
+        session
+            .send(invocation_through(
+                "not a registration",
+                call,
+                1,
+                CREATE,
+                b"",
+            ))
+            .await;
+        session
+            .send(invocation_through(
+                "r_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e99",
+                call,
+                2,
+                CREATE,
+                b"",
+            ))
+            .await;
+        session.result().await;
+        session.result().await;
+    }
+    session
+        .send(invocation_through(
+            REG,
+            "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e66",
+            1,
+            CREATE,
+            b"one",
+        ))
+        .await;
+    session
+        .send(invocation_through(
+            REG,
+            "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e67",
+            1,
+            CREATE,
+            b"two",
+        ))
+        .await;
+    session.result().await;
+    session.result().await;
+    session
+        .send(result_ack(
+            "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e66",
+            1,
+            true,
+            false,
+        ))
+        .await;
+    let first = session.grant().await;
+    session
+        .send(result_ack(
+            "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e67",
+            1,
+            true,
+            false,
+        ))
+        .await;
+    let second = session.grant().await;
+
+    assert_eq!(
+        (first, second),
+        (grant_of(REG, 1), grant_of(REG, 1)),
+        "the two attempts of orders are the only credits of it that were used"
+    );
+    settled().await;
+    assert_eq!(
+        session.written(),
+        Vec::new(),
+        "and billing, whose credit nothing used, is granted nothing more"
+    );
     assert!(running.is_serving());
 }
 

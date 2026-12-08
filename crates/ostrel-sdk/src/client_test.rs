@@ -2029,6 +2029,25 @@ async fn a_finished_broadcast_that_sends_one_branch_twice_breaks_the_protocol() 
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_finished_broadcast_that_accepts_the_call_after_a_branch_breaks_the_protocol_naming_that_frame()
+ {
+    let failure = attached_broadcast(vec![
+        branch(branch_result("east", b"one")),
+        accepted(call_id(), at(DEADLINE)),
+        east_then_west_listed(),
+    ])
+    .await
+    .expect_err("an accepted call after a branch is no finished Broadcast");
+
+    assert_eq!(
+        failure.interruption(),
+        Some(&Interruption::Protocol(
+            ProtocolViolation::AcceptedAfterBranch
+        ))
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_keyed_broadcast_resubmitted_after_a_break_lists_the_broadcast_capability_every_time() {
     let fake = FakeGateway::answering(vec![
         Answer::Closing(Vec::new()),
