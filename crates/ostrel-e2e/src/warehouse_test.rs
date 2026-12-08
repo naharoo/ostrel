@@ -7,7 +7,6 @@ use super::*;
 fn every_behaviour_reads_back_from_the_order_id_that_scripts_it() {
     for behaviour in [
         Behaviour::Answer,
-        Behaviour::Sleep(Duration::from_millis(1_500)),
         Behaviour::Hang,
         Behaviour::AfterCancelled("after".to_owned()),
         Behaviour::Gate("first".to_owned()),
@@ -70,11 +69,6 @@ fn the_handlers_that_say_something_with_their_error_wait_for_nothing_and_panic_o
 #[test]
 fn an_order_id_that_scripts_nothing_is_answered_at_once() {
     assert_eq!(Behaviour::of("o-1"), Behaviour::Answer);
-}
-
-#[test]
-fn a_sleep_with_no_number_of_milliseconds_is_answered_at_once() {
-    assert_eq!(Behaviour::of("sleep:soon:o-1"), Behaviour::Answer);
 }
 
 #[test]

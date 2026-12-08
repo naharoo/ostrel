@@ -9,7 +9,7 @@ use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use crate::support::{Test, accepted, cluster_serving_contracts, invoice_of, issue_call};
 
 const LONG_CALL_TIMEOUT: Duration = Duration::from_secs(120);
-const CALL_TIMEOUT: Duration = Duration::from_secs(20);
+const CALL_TIMEOUT: Duration = ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_nodes_of_both_the_caller_and_the_responder_die_and_a_third_node_carries_the_one_result()

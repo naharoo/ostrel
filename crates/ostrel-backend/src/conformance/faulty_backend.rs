@@ -50,6 +50,9 @@ impl<B: Backend> FaultyBackend<B> {
         Call: Fn() -> Reply + Send,
         Reply: Future<Output = Result<T>> + Send,
     {
+        if let Some(hold) = self.faults.hold() {
+            hold.pass().await;
+        }
         match self.faults.take_delivery() {
             Delivery::Unavailable => Err(BackendError::NotExecuted {
                 source: Box::new(InjectedFault::Unavailable),

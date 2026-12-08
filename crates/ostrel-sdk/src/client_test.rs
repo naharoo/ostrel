@@ -640,9 +640,14 @@ async fn a_client_prints_itself_without_its_connection_or_its_token() {
 /// Reaches a real socket on a closed port, so no wall clock is waited on: the connection is refused at once.
 #[tokio::test]
 async fn a_client_whose_token_endpoint_cannot_be_reached_cannot_be_built() {
+    let refusing = tokio::net::TcpSocket::new_v4().expect("the test's own socket");
+    refusing
+        .bind("127.0.0.1:0".parse().expect("an address"))
+        .expect("the test's own port");
+    let address = refusing.local_addr().expect("the test's own address");
     let config = Config {
-        endpoint: "http://127.0.0.1:1".parse().expect("an endpoint"),
-        token_endpoint: "http://127.0.0.1:1/oauth2/token"
+        endpoint: format!("http://{address}").parse().expect("an endpoint"),
+        token_endpoint: format!("http://{address}/oauth2/token")
             .parse()
             .expect("an endpoint"),
         credentials: Credentials::ClientSecret {
@@ -656,11 +661,11 @@ async fn a_client_whose_token_endpoint_cannot_be_reached_cannot_be_built() {
         .await
         .expect_err("nothing serves the token endpoint");
 
-    assert!(
-        error
-            .to_string()
-            .starts_with("the token endpoint cannot be reached:"),
-        "{error}"
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "the token endpoint cannot be reached: error sending request for url (http://{address}/oauth2/token)"
+        )
     );
 }
 

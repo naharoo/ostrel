@@ -52,10 +52,10 @@ const NOTHING: SecretSource<'static> = SecretSource {
     read_file: &|_| Err(io::Error::other("no secret files in these tests")),
 };
 
-/// A Redis reached without TLS, on a port nothing listens on.
+/// A Redis reached without TLS, at a host that never resolves: only its settings are read.
 const PLAIN_URL: SecretSource<'static> = SecretSource {
     env_var: &|name| match name {
-        URL_VAR => Some(OsString::from("redis://127.0.0.1:1/")),
+        URL_VAR => Some(OsString::from("redis://redis.invalid:6379/")),
         _ => None,
     },
     read_file: &|_| Err(io::Error::other("no secret files in these tests")),
@@ -64,7 +64,7 @@ const PLAIN_URL: SecretSource<'static> = SecretSource {
 /// The same Redis, reached over TLS.
 const TLS_URL: SecretSource<'static> = SecretSource {
     env_var: &|name| match name {
-        URL_VAR => Some(OsString::from("rediss://127.0.0.1:1/")),
+        URL_VAR => Some(OsString::from("rediss://redis.invalid:6379/")),
         _ => None,
     },
     read_file: &|_| Err(io::Error::other("no secret files in these tests")),
@@ -103,16 +103,21 @@ async fn a_redis_whose_url_cannot_be_read_is_refused_before_a_connection_is_trie
 
 #[tokio::test]
 async fn a_redis_nothing_listens_on_cannot_be_reached() {
-    let error = open(&redis(), &PLAIN_URL)
+    let (_held, address) = crate::test_support::refusing();
+    let url = format!("redis://{address}/");
+    let secrets = SecretSource {
+        env_var: &|name| (name == URL_VAR).then(|| OsString::from(url.clone())),
+        read_file: &|_| Err(io::Error::other("no secret files in these tests")),
+    };
+
+    let error = open(&redis(), &secrets)
         .await
         .err()
         .expect("nothing listens there");
 
-    assert!(
-        error
-            .to_string()
-            .starts_with("the backend cannot be reached:"),
-        "{error} names the unreachable backend"
+    assert_eq!(
+        error.to_string(),
+        "the backend cannot be reached: cannot connect to Redis"
     );
 }
 

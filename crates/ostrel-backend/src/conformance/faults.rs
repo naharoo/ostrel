@@ -1,4 +1,7 @@
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use tokio::sync::{Notify, watch};
 
 /// The faults a [`FaultyBackend`](super::FaultyBackend) injects into the calls passing through it. Each count
 /// set here replaces the remaining one; `capabilities` is never affected.
@@ -13,6 +16,57 @@ struct FaultPlan {
     duplicated_calls: u32,
     dropped_claims: u32,
     notifications: NotificationDelivery,
+    hold: Option<Arc<Hold>>,
+}
+
+/// A gate in front of every call that reaches a [`FaultyBackend`](super::FaultyBackend): a call waits at it
+/// until the test releases it, and the gate counts the calls that arrived, so that a test reads what was
+/// called and when, instead of guessing how many polls a call takes.
+#[derive(Debug)]
+pub struct Hold {
+    arrived: AtomicUsize,
+    arrival: Notify,
+    open: watch::Sender<bool>,
+}
+
+impl Hold {
+    fn closed() -> Self {
+        Self {
+            arrived: AtomicUsize::new(0),
+            arrival: Notify::new(),
+            open: watch::Sender::new(false),
+        }
+    }
+
+    /// How many calls reached the gate since it was installed.
+    pub fn calls(&self) -> usize {
+        self.arrived.load(Ordering::SeqCst)
+    }
+
+    /// Waits until `calls` calls have reached the gate.
+    pub async fn until_calls(&self, calls: usize) {
+        loop {
+            let arrival = self.arrival.notified();
+            let mut arrival = std::pin::pin!(arrival);
+            arrival.as_mut().enable();
+            if self.calls() >= calls {
+                return;
+            }
+            arrival.await;
+        }
+    }
+
+    /// Lets every call that waits at the gate, and every later one, through.
+    pub fn release(&self) {
+        self.open.send_replace(true);
+    }
+
+    pub(crate) async fn pass(&self) {
+        self.arrived.fetch_add(1, Ordering::SeqCst);
+        self.arrival.notify_waiters();
+        let mut open = self.open.subscribe();
+        drop(open.wait_for(|open| *open).await);
+    }
 }
 
 /// What a call injected as a fault fails with, as the source of the `BackendError`.
@@ -71,6 +125,18 @@ impl Faults {
 
     pub fn deliver_notifications(&self) {
         self.plan().notifications = NotificationDelivery::Delivered;
+    }
+
+    /// Closes a gate in front of every later call: each waits there until the returned [`Hold`] is released.
+    /// Installing a gate replaces the one installed before.
+    pub fn hold_calls(&self) -> Arc<Hold> {
+        let hold = Arc::new(Hold::closed());
+        self.plan().hold = Some(Arc::clone(&hold));
+        hold
+    }
+
+    pub(crate) fn hold(&self) -> Option<Arc<Hold>> {
+        self.plan().hold.clone()
     }
 
     pub(crate) fn take_delivery(&self) -> Delivery {

@@ -2,25 +2,35 @@
 
 use std::time::Duration;
 
+use ostrel_backend::types::ExpiryKind;
+use ostrel_core::node_lease::LEASE_TTL;
 use ostrel_e2e::cluster::{ClusterError, ClusterOptions};
 use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::node_config::{Extra, Timing};
+use ostrel_e2e::node_records::node_id_of;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use ostrel_sdk::{Executed, OutcomeCode};
 
 use crate::support::{
     Test, accepted, cluster_serving_contracts, cluster_with, failed, invoice_of, issue_call,
-    options,
+    options, recorded, triple,
 };
 
 const LONG_DEADLINE: Duration = Duration::from_mins(20);
+/// How far short of the deadline the clock stops first: more than any real time the scenario takes (every wait of
+/// it is bounded by `GRACE`), so the call is still inside its deadline then.
+const SHORT_OF_THE_DEADLINE: Duration = Duration::from_mins(5);
+const FIRST_MOVE: Duration = Duration::from_mins(15);
+const _: () =
+    assert!(FIRST_MOVE.as_secs() + SHORT_OF_THE_DEADLINE.as_secs() == LONG_DEADLINE.as_secs());
 
 fn manual_clock(nodes: usize) -> ClusterOptions {
     ClusterOptions {
         extra: Extra {
             options: ConfigOptions {
                 manual_clock: true,
+                op_timeout: Some(Duration::from_mins(31)),
                 ..ConfigOptions::default()
             },
             ..Extra::default()
@@ -42,21 +52,25 @@ async fn a_call_with_a_long_deadline_ends_deadline_exceeded_once_the_clock_is_ad
     cluster.until_serving(&caller).await?;
     let order = Behaviour::Hang.order_id("slow");
     let handle = accepted(&caller, issue_call(&order, LONG_DEADLINE)?).await?;
+    let call_id = handle.call_id();
     responder
         .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
 
-    let ending = handle.result();
-    tokio::pin!(ending);
-    let early = bounded("the call not ending", Duration::from_secs(3), &mut ending).await;
+    cluster.advance_clock(FIRST_MOVE).await?;
     cluster
-        .advance_clock(LONG_DEADLINE + Duration::from_secs(1))
+        .until_reapers_passed(ExpiryKind::CallDeadline)
         .await?;
-    let completion = bounded("the call ending", GRACE, ending).await?;
+    let before = recorded(&cluster, 0, call_id).await?;
+    cluster
+        .advance_clock(SHORT_OF_THE_DEADLINE + Duration::from_secs(1))
+        .await?;
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
-    assert!(
-        early.is_err(),
-        "the call ended before the clock moved: {early:?}"
+    assert_eq!(
+        before.outcome.as_ref().map(triple),
+        None,
+        "a call short of its deadline has no outcome after the reaper passed over it twice"
     );
     let failure = failed(completion)?;
     assert_eq!(
@@ -123,5 +137,111 @@ async fn a_deadline_computed_before_an_advance_expires_right_after_it_and_one_co
         (OutcomeCode::DeadlineExceeded, Executed::Unknown, "")
     );
     assert_eq!(invoice_of(served)?, invoice_number("o-after"));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clock_moved_while_every_node_waits_on_the_backend_is_moved_at_once_and_read_by_every_node_once_the_backend_answers()
+-> Test {
+    let cluster = cluster_with(ClusterOptions {
+        extra: Extra {
+            redis_relay: true,
+            ..manual_clock(2).extra
+        },
+        ..manual_clock(2)
+    })
+    .await?;
+    let relays: Vec<_> = cluster
+        .nodes
+        .iter()
+        .filter_map(|node| node.redis_relay())
+        .collect();
+    assert_eq!(relays.len(), cluster.nodes.len());
+    for relay in &relays {
+        relay.hold().await;
+    }
+    ostrel_e2e::wait::until("every node's Backend command held", GRACE, || async {
+        relays
+            .iter()
+            .all(|relay| relay.held_commands() >= 1)
+            .then_some(())
+    })
+    .await?;
+
+    let by = Duration::from_hours(2);
+    let reached = cluster.move_clock(by)?;
+    for relay in &relays {
+        relay.release();
+    }
+    bounded(
+        "every node reading the moved clock",
+        GRACE,
+        cluster.until_every_node_read_clock(reached),
+    )
+    .await??;
+
+    assert_eq!(reached, by);
+    Ok(())
+}
+
+const NODE_LOST: &str = "a node stopped heartbeating";
+
+fn nodes_that_logged_the_loss_of(cluster: &ostrel_e2e::cluster::Cluster, lost: &str) -> usize {
+    let needle = format!("\"lost_node_id\":\"{lost}\"");
+    cluster
+        .nodes
+        .iter()
+        .flat_map(|node| node.logs.lines())
+        .filter(|line| line.contains(NODE_LOST) && line.contains(&needle))
+        .count()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_killed_without_a_drain_has_its_lease_given_up_once_by_the_cluster_when_the_clock_passes_it()
+-> Test {
+    let mut cluster = cluster_with(manual_clock(3)).await?;
+    let lost = node_id_of(&cluster.node(0).metrics().await?).ok_or("the node names no id")?;
+    let _responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(2).await?;
+    cluster.until_serving(&caller).await?;
+    cluster.nodes[0].kill().await?;
+
+    cluster
+        .advance_clock(LEASE_TTL + Duration::from_secs(1))
+        .await?;
+    cluster.until_reapers_passed(ExpiryKind::NodeLease).await?;
+    let handle = accepted(&caller, issue_call("o-after-loss", CALL_TIMEOUT)?).await?;
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
+
+    assert_eq!(
+        nodes_that_logged_the_loss_of(&cluster, &lost),
+        1,
+        "exactly one surviving node claimed the lease of the node that was killed"
+    );
+    assert_eq!(invoice_of(completion)?, invoice_number("o-after-loss"));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_in_flight_survives_the_lapse_of_the_leases_of_every_node_that_serves_it() -> Test {
+    let cluster = cluster_with(manual_clock(3)).await?;
+    let mut responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::Gate("lapse".to_owned()).order_id("in-flight");
+    let handle = accepted(&caller, issue_call(&order, LONG_DEADLINE)?).await?;
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+
+    cluster
+        .advance_clock(LEASE_TTL + Duration::from_secs(1))
+        .await?;
+    cluster.until_reapers_passed(ExpiryKind::NodeLease).await?;
+    responder.release("lapse").await?;
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
+
+    assert_eq!(invoice_of(completion)?, invoice_number(&order));
+    responder.exactly(&format!("started {order}"), 1).await?;
     Ok(())
 }

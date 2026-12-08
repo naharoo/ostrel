@@ -16,7 +16,7 @@ use crate::gateway::frame_stream::{FrameSink, FrameStream, frame_channel, next_f
 use crate::gateway::frames::{accepted, branch_frame, final_outcome};
 use crate::gateway::test_support::{
     CLIENT, FakeNode, access_token, admitted_call, authenticated_client, cancel_stopping,
-    capturing_logs, listener, node_id, ok_outcome,
+    capturing_logs, conversation_ended, listener, node_id, ok_outcome,
 };
 
 /// One `Invoke`: the client frames the test sends, and what the conversation answered.
@@ -464,7 +464,7 @@ async fn an_admitted_call_whose_caller_stopped_reading_is_not_waited_on() {
 
     let invoke = invoke(&node, header(create())).await;
     drop(invoke.server);
-    tokio::task::yield_now().await;
+    conversation_ended(&invoke.client).await;
 
     assert_eq!(
         node.asked().admitted.len(),

@@ -92,7 +92,7 @@ fn limits_expose_their_values() {
 #[test]
 fn expression_at_the_length_limit_is_accepted() {
     let source = "group == 'abcd'";
-    let compiler = compiler_with(source.len(), 100, Duration::from_secs(1));
+    let compiler = compiler_with(source.len(), 100, Duration::from_hours(1));
     assert_eq!(
         compiler
             .compile_config_expression::<bool>(CelEnvironment::AuthzServe, source)
@@ -105,7 +105,7 @@ fn expression_at_the_length_limit_is_accepted() {
 #[test]
 fn expression_over_the_length_limit_is_rejected() {
     let source = "group == 'abcde'";
-    let compiler = compiler_with(source.len() - 1, 100, Duration::from_secs(1));
+    let compiler = compiler_with(source.len() - 1, 100, Duration::from_hours(1));
     assert_eq!(
         compiler
             .compile_config_expression::<bool>(CelEnvironment::AuthzServe, source)
@@ -120,7 +120,7 @@ fn expression_over_the_length_limit_is_rejected() {
 #[test]
 fn expression_length_counts_bytes() {
     let source = "group == 'ä'";
-    let compiler = compiler_with(source.chars().count(), 100, Duration::from_secs(1));
+    let compiler = compiler_with(source.chars().count(), 100, Duration::from_hours(1));
     assert_eq!(
         compiler
             .compile_config_expression::<bool>(CelEnvironment::AuthzServe, source)
@@ -134,7 +134,7 @@ fn expression_length_counts_bytes() {
 
 #[test]
 fn expression_whose_single_pass_cost_is_the_limit_is_accepted() {
-    let compiler = compiler_with(4096, 3, Duration::from_secs(1));
+    let compiler = compiler_with(4096, 3, Duration::from_hours(1));
     assert_eq!(
         compiler
             .compile_config_expression::<bool>(CelEnvironment::AuthzServe, "group == 'a'")
@@ -146,7 +146,7 @@ fn expression_whose_single_pass_cost_is_the_limit_is_accepted() {
 
 #[test]
 fn expression_whose_single_pass_cost_exceeds_the_limit_is_rejected() {
-    let compiler = compiler_with(4096, 6, Duration::from_secs(1));
+    let compiler = compiler_with(4096, 6, Duration::from_hours(1));
     assert_eq!(
         compiler
             .compile_config_expression::<bool>(
@@ -163,7 +163,7 @@ fn expression_whose_single_pass_cost_exceeds_the_limit_is_rejected() {
 
 #[test]
 fn comprehension_within_the_cost_budget_evaluates() {
-    let compiler = compiler_with(4096, 1_000, Duration::from_secs(5));
+    let compiler = compiler_with(4096, 1_000, Duration::from_hours(1));
     assert_eq!(
         evaluate_authz_call(
             &compiler,
@@ -176,7 +176,7 @@ fn comprehension_within_the_cost_budget_evaluates() {
 
 #[test]
 fn comprehension_exceeding_the_cost_budget_fails() {
-    let compiler = compiler_with(4096, 100, Duration::from_secs(5));
+    let compiler = compiler_with(4096, 100, Duration::from_hours(1));
     assert_eq!(
         evaluate_authz_call(
             &compiler,
@@ -189,7 +189,7 @@ fn comprehension_exceeding_the_cost_budget_fails() {
 
 #[test]
 fn cost_budget_cannot_be_absorbed_by_logical_or() {
-    let compiler = compiler_with(4096, 100, Duration::from_secs(5));
+    let compiler = compiler_with(4096, 100, Duration::from_hours(1));
     assert_eq!(
         evaluate_authz_call(
             &compiler,

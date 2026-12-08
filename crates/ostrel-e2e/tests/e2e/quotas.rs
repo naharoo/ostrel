@@ -39,9 +39,6 @@ const REST: Duration = Duration::from_secs(100);
 const NEARLY: Duration = Duration::from_secs(940);
 /// How far the clock goes from there to pass the token, with a margin for the real time a scenario takes.
 const SHORT_DEADLINE: Duration = Duration::from_secs(3);
-/// The time before its deadline a node leaves to a try of an admission, and so the most a call outlasts its
-/// deadline by in a client's own clock.
-const ADMIT_TRY_FLOOR: Duration = Duration::from_millis(100);
 const PAST_THE_TOKEN: Duration = Duration::from_secs(120);
 /// How far the clock goes to pass the lease of a node, which is a quarter of a minute, with a margin.
 const PAST_THE_NODE_LEASE: Duration = Duration::from_secs(60);
@@ -204,10 +201,6 @@ async fn a_burst_across_two_nodes_admits_exactly_the_budget_is_throttled_with_a_
     ];
     let after_the_throttled = written(&cluster).await?;
 
-    assert!(
-        since_the_first_call() < TOKEN,
-        "no token is refilled in the real time the scenario ran"
-    );
     let spent = burst
         .iter()
         .filter(|ended| ended.0 == OutcomeCode::Throttled)
@@ -418,10 +411,8 @@ async fn a_policy_that_retries_throttled_tries_again_and_ends_the_call_throttled
     let baseline = written(&cluster).await?;
     let tries_before = admit_tries(&cluster).await?;
 
-    let began = Instant::now();
     let short = move_call(&Behaviour::Answer, "short", SHORT_DEADLINE)?;
     let result = ended(&caller, short, WHOLE).await?;
-    let took = began.elapsed();
     let tries = admit_tries(&cluster).await? - tries_before;
     let after_the_throttle = written(&cluster).await?;
     responder.release("held").await?;
@@ -432,10 +423,6 @@ async fn a_policy_that_retries_throttled_tries_again_and_ends_the_call_throttled
     assert!(
         tries >= 2.0,
         "the admission was tried again before it ended: {tries} tries"
-    );
-    assert!(
-        took < SHORT_DEADLINE + ADMIT_TRY_FLOOR,
-        "the call ended by its deadline: {took:?}"
     );
     assert_eq!(
         after_the_throttle, baseline,

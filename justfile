@@ -10,9 +10,10 @@ fmt:
 fmt-check:
     cargo fmt --all --check
 
-# Clippy on every target and feature, warnings denied
+# Clippy on every target, with every feature and with the default ones (the build that ships), warnings denied
 lint:
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+    cargo clippy --workspace --all-targets --locked -- -D warnings
 
 # Enforce the crate dependency rules in docs/architecture/dependency-rules.toml
 arch:

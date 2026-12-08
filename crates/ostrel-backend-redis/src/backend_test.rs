@@ -157,7 +157,8 @@ async fn connect_fails_when_redis_refuses_the_pub_sub_connection() {
 
 #[tokio::test]
 async fn connect_fails_when_redis_is_unreachable() {
-    let settings = crate::test_support::settings_for("redis://127.0.0.1:1", PREFIX);
+    let (_held, address) = crate::test_support::refusing();
+    let settings = crate::test_support::settings_for(&format!("redis://{address}"), PREFIX);
     let error = RedisBackend::connect(settings).await.err().unwrap();
 
     let ConnectError::Unreachable { source } = &error else {

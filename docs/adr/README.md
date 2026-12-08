@@ -176,3 +176,7 @@ File names are `NNNN-kebab-case-title.md`.
 | [0153](0153-a-call-of-a-generated-client-hands-the-reports-of-its-responder-to-the-function-its-caller-gives.md) | A call of a generated client hands the reports of its responder to the function its caller gives | Accepted |
 | [0154](0154-a-broadcast-caller-reads-branches-as-a-stream-and-collects-the-decided-call-as-a-result-that-keeps-the-branches.md) | A Broadcast caller reads branches as a stream and collects the decided call as a result that keeps the branches |
 | [0165](0165-every-path-that-names-a-call-by-its-id-applies-the-listeners-expose-to-the-calls-op.md) | Every path that names a call by its id applies the listener's expose to the call's op | Accepted |
+| [0166](0166-a-node-hears-sigterm-and-sigint-from-before-its-first-startup-step-and-a-signal-during-the-start-stops-it-at-the-next-step.md) | A node hears SIGTERM and SIGINT from before its first startup step, and a signal during the start stops it at the next step | Accepted |
+| [0167](0167-a-node-that-does-not-run-gives-back-the-lease-it-took.md) | A node that does not run gives back the lease it took | Accepted |
+| [0168](0168-a-node-logs-each-address-it-bound-and-the-tests-bind-port-zero-and-read-them.md) | A node logs each address it bound, and the tests bind port zero and read them | Accepted |
+| [0169](0169-a-node-binds-every-port-before-its-control-and-data-ports-serve.md) | A node binds every port before its control and data ports serve | Accepted |

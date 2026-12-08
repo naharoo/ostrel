@@ -24,6 +24,7 @@ use crate::conversation::Read;
 use crate::gateway::Following;
 use crate::outcome::Completion;
 use crate::test_support::{at, responded};
+use crate::token::TokenError;
 
 const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
 const OP: &str = "acme.orders.v1.Orders/Create";
@@ -339,9 +340,20 @@ async fn connected(address: SocketAddr) -> GatewayRpcs {
         .rpcs()
 }
 
+/// An address that refuses every connection for as long as the returned socket lives: it is bound, so no
+/// other process can take its port, and it never listens.
+fn refusing() -> (tokio::net::TcpSocket, SocketAddr) {
+    let socket = tokio::net::TcpSocket::new_v4().expect("the test's own socket");
+    socket
+        .bind("127.0.0.1:0".parse().expect("an address"))
+        .expect("the test's own port");
+    let address = socket.local_addr().expect("the test's own address");
+    (socket, address)
+}
+
 /// A file of this test's own, in a directory a test may write to.
 fn written(name: &str, contents: &[u8]) -> PathBuf {
-    let path = std::env::temp_dir().join(name);
+    let path = std::env::temp_dir().join(format!("{}-{name}", std::process::id()));
     std::fs::write(&path, contents).expect("the test's own file");
     path
 }
@@ -566,11 +578,7 @@ async fn a_status_read_names_the_call_and_whether_it_wants_the_result() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_rpc_of_a_caller_whose_node_is_gone_is_unavailable() {
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("the test's own port");
-    let address = listener.local_addr().expect("the test's own address");
-    drop(listener);
+    let (_held, address) = refusing();
     let rpcs = connected(address).await;
 
     let refused = (rpcs.call_status)(
@@ -752,21 +760,24 @@ async fn a_client_posts_its_grant_as_a_form_and_reads_what_the_endpoint_answered
 
 #[tokio::test]
 async fn a_token_endpoint_that_cannot_be_reached_is_reported() {
-    let endpoint: Endpoint = "http://127.0.0.1:1/oauth2/token"
+    let (_held, address) = refusing();
+    let endpoint: Endpoint = format!("http://{address}/oauth2/token")
         .parse()
         .expect("the test's own endpoint");
     let source = token_source(&endpoint);
 
     let refused = (source.ask)(grant())
         .await
-        .expect_err("nothing serves that port");
+        .expect_err("nothing listens on that port");
 
-    assert!(
-        refused
-            .to_string()
-            .starts_with("the token endpoint cannot be reached:"),
-        "{refused}"
+    let TokenError::EndpointUnreachable { detail } = &refused else {
+        panic!("expected the endpoint to be unreachable, got {refused:?}");
+    };
+    assert_eq!(
+        detail,
+        &format!("error sending request for url (http://{address}/oauth2/token)")
     );
+    assert!(refused.is_transient());
 }
 
 #[tokio::test(start_paused = true)]
@@ -801,7 +812,8 @@ async fn a_token_endpoint_that_never_answers_is_given_up_on_when_the_request_tim
 #[tokio::test]
 async fn a_client_reads_its_assertion_from_the_file_it_was_projected_into() {
     let projected = written("ostrel-sdk-assertion", b"the-assertion");
-    let endpoint: Endpoint = "http://127.0.0.1:1/oauth2/token"
+    let (_held, address) = refusing();
+    let endpoint: Endpoint = format!("http://{address}/oauth2/token")
         .parse()
         .expect("the test's own endpoint");
 

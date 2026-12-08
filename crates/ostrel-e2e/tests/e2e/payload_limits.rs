@@ -12,7 +12,7 @@ use prost::Message as _;
 
 use crate::support::{Test, cluster_serving_shipping_with, dispatch_call, failed, options};
 
-const CALL_TIMEOUT: Duration = Duration::from_secs(20);
+const CALL_TIMEOUT: Duration = ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES;
 /// The bytes the encoding of a parcel or a label adds to its text: the tag and the length.
 const FIELD_OVERHEAD: usize = 2;
 

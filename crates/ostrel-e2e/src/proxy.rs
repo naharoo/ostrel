@@ -9,7 +9,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::watch;
+use tokio::sync::{RwLock, watch};
 use tokio::task::JoinHandle;
 
 /// How long the relay gives a backend to accept before it tries the next.
@@ -21,7 +21,14 @@ struct State {
     backends: Mutex<Vec<SocketAddr>>,
     next: AtomicUsize,
     swallowing: AtomicBool,
+    holding: watch::Sender<bool>,
+    /// Taken for reading by a chunk from the moment it finds the relay not holding until it is written, and
+    /// for writing by [`Proxy::hold`] once, so that no chunk is half way past the check when it returns.
+    passing: RwLock<()>,
+    held_commands: AtomicUsize,
+    held_replies: AtomicUsize,
     accepted: AtomicUsize,
+    swallowed: AtomicUsize,
     cut: watch::Sender<u64>,
 }
 
@@ -42,7 +49,12 @@ impl Proxy {
             backends: Mutex::new(backends),
             next: AtomicUsize::new(0),
             swallowing: AtomicBool::new(false),
+            holding: watch::channel(false).0,
+            passing: RwLock::new(()),
+            held_commands: AtomicUsize::new(0),
+            held_replies: AtomicUsize::new(0),
             accepted: AtomicUsize::new(0),
+            swallowed: AtomicUsize::new(0),
             cut: watch::channel(0).0,
         });
         let accepting = tokio::spawn(accept(listener, Arc::clone(&state)));
@@ -86,6 +98,39 @@ impl Proxy {
         self.state.swallowing.store(false, Ordering::SeqCst);
     }
 
+    /// Stops forwarding without losing anything: from now on a chunk read from either side waits, in order, until
+    /// [`Proxy::release`], and a connection that waits reads no more. A link that is stalled, not broken.
+    ///
+    /// It answers once no chunk can pass: a chunk that found the relay not holding before this was called has
+    /// been written by then, so what is forwarded afterwards is what the scenario sends after it. It waits for a
+    /// write that the peer does not read to end.
+    pub async fn hold(&self) {
+        self.state.holding.send_replace(true);
+        drop(self.state.passing.write().await);
+    }
+
+    /// Forwards what is held, then everything after it.
+    pub fn release(&self) {
+        self.state.holding.send_replace(false);
+    }
+
+    /// How many chunks the relay has read from clients and is holding now: the commands, one at most per
+    /// connection.
+    pub fn held_commands(&self) -> usize {
+        self.state.held_commands.load(Ordering::SeqCst)
+    }
+
+    /// How many chunks the relay has read from backends and is holding now: the replies and what a backend
+    /// pushes, one at most per connection.
+    pub fn held_replies(&self) -> usize {
+        self.state.held_replies.load(Ordering::SeqCst)
+    }
+
+    /// How many chunks the relay has read and dropped while swallowing.
+    pub fn swallowed(&self) -> usize {
+        self.state.swallowed.load(Ordering::SeqCst)
+    }
+
     /// How many connections the relay has accepted.
     pub fn accepted(&self) -> usize {
         self.state.accepted.load(Ordering::SeqCst)
@@ -114,8 +159,8 @@ async fn relay(client: TcpStream, state: Arc<State>) {
     let (from_backend, to_backend) = backend.into_split();
     let mut cut = state.cut.subscribe();
     tokio::select! {
-        () = pump(from_client, to_backend, Arc::clone(&state)) => {}
-        () = pump(from_backend, to_client, Arc::clone(&state)) => {}
+        () = pump(from_client, to_backend, Toward::Backend, Arc::clone(&state)) => {}
+        () = pump(from_backend, to_client, Toward::Client, Arc::clone(&state)) => {}
         _changed = cut.changed() => {}
     }
 }
@@ -137,16 +182,39 @@ async fn connect_to_a_backend(state: &State) -> Option<TcpStream> {
         .take(backends.len())
         .copied()
     {
-        if let Ok(Ok(stream)) =
-            tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(backend)).await
-        {
+        if let Ok(stream) = connect(backend).await {
             return Some(stream);
         }
     }
     None
 }
 
-async fn pump(mut from: OwnedReadHalf, mut to: OwnedWriteHalf, state: Arc<State>) {
+/// Why a backend of the relay was skipped.
+#[derive(Debug, thiserror::Error)]
+enum Unreachable {
+    /// It answered the connection with an error, which is how an address nobody listens on answers.
+    #[error("the connection failed: {0}")]
+    Failed(#[source] std::io::Error),
+    /// It did not answer within `CONNECT_TIMEOUT`.
+    #[error("the connection timed out")]
+    TimedOut,
+}
+
+async fn connect(backend: SocketAddr) -> Result<TcpStream, Unreachable> {
+    match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(backend)).await {
+        Ok(Ok(stream)) => Ok(stream),
+        Ok(Err(error)) => Err(Unreachable::Failed(error)),
+        Err(_elapsed) => Err(Unreachable::TimedOut),
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Toward {
+    Backend,
+    Client,
+}
+
+async fn pump(mut from: OwnedReadHalf, mut to: OwnedWriteHalf, toward: Toward, state: Arc<State>) {
     let mut buffer = vec![0_u8; CHUNK];
     loop {
         let Ok(read) = from.read(&mut buffer).await else {
@@ -155,7 +223,16 @@ async fn pump(mut from: OwnedReadHalf, mut to: OwnedWriteHalf, state: Arc<State>
         if read == 0 {
             return;
         }
+        let passing = loop {
+            let passing = state.passing.read().await;
+            if !*state.holding.borrow() {
+                break passing;
+            }
+            drop(passing);
+            wait_while_held(&state, toward).await;
+        };
         if state.swallowing.load(Ordering::SeqCst) {
+            state.swallowed.fetch_add(1, Ordering::SeqCst);
             continue;
         }
         let Some(chunk) = buffer.get(..read) else {
@@ -164,6 +241,37 @@ async fn pump(mut from: OwnedReadHalf, mut to: OwnedWriteHalf, state: Arc<State>
         if to.write_all(chunk).await.is_err() {
             return;
         }
+        drop(passing);
+    }
+}
+
+/// Returns once the relay is not holding, counting the chunk the caller holds meanwhile.
+async fn wait_while_held(state: &State, toward: Toward) {
+    let mut holding = state.holding.subscribe();
+    if !*holding.borrow_and_update() {
+        return;
+    }
+    let counter = match toward {
+        Toward::Backend => &state.held_commands,
+        Toward::Client => &state.held_replies,
+    };
+    let _held = Held::count(counter);
+    let _released = holding.wait_for(|holding| !*holding).await;
+}
+
+/// One chunk held, counted until the value goes, however it goes.
+struct Held<'a>(&'a AtomicUsize);
+
+impl<'a> Held<'a> {
+    fn count(held: &'a AtomicUsize) -> Self {
+        held.fetch_add(1, Ordering::SeqCst);
+        Self(held)
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 

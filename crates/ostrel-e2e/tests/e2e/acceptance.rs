@@ -1,8 +1,9 @@
 //! The seven acceptance criteria of the first milestone. The sixth, that the Backend conformance suite
 //! passes on both Backends, is `just conformance`, which `just ci` runs before this suite.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use ostrel_backend::types::ExpiryKind;
 use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::node_config::Timing;
 use ostrel_e2e::proxy::Proxy;
@@ -13,13 +14,16 @@ use prost::Message as _;
 use prost_types::FileDescriptorSet;
 
 use crate::support::{
-    BILLING_PACKAGE, Test, accepted, cluster_serving_contracts, cluster_with, failed, invoice_of,
-    issue_call, move_call, options,
+    BILLING_PACKAGE, LONGEST_CALL, Test, accepted, cluster_serving_contracts, cluster_with, failed,
+    invoice_of, issue_call, move_call, on_a_manual_clock, options, recorded, triple,
 };
 
-const CALL_TIMEOUT: Duration = Duration::from_secs(20);
+const CALL_TIMEOUT: Duration = ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES;
 /// The deadline of the calls that must outlive a node: long enough that no handler of a scenario comes near it.
 const LONG_CALL_TIMEOUT: Duration = Duration::from_secs(120);
+/// How far short of the lease of a killed responder the clock stops first: more than any real time the
+/// scenario can take (every wait of it is bounded by `GRACE`, ten seconds), so the lease has not run out then.
+const SHORT_OF_THE_LEASE: Duration = Duration::from_mins(5);
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_caller_on_one_node_reaches_a_responder_on_another_node_through_redis() -> Test {
@@ -87,12 +91,13 @@ async fn a_responder_whose_node_was_killed_resumes_on_another_node_and_delivers_
 #[tokio::test(flavor = "multi_thread")]
 async fn a_killed_responder_process_ends_its_call_responder_lost_within_a_lease_and_a_reaper_interval()
 -> Test {
-    let cluster = cluster_serving_contracts(3).await?;
+    let cluster = cluster_with(on_a_manual_clock(3)).await?;
     let mut responder = cluster.responder(1, "warehouse", 4)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
     let order = Behaviour::Hang.order_id("o-4");
-    let handle = accepted(&caller, issue_call(&order, LONG_CALL_TIMEOUT)?).await?;
+    let handle = accepted(&caller, issue_call(&order, LONGEST_CALL)?).await?;
+    let call_id = handle.call_id();
     responder
         .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
@@ -103,23 +108,28 @@ async fn a_killed_responder_process_ends_its_call_responder_lost_within_a_lease_
     } = cluster.timing();
 
     responder.kill().await?;
-    let killed_at = Instant::now();
-    let completion = bounded(
-        "the call ending",
-        lease_ttl + reaper_interval + GRACE,
-        handle.result(),
-    )
-    .await?;
+    let first_move = lease_ttl
+        .checked_sub(SHORT_OF_THE_LEASE)
+        .ok_or("the lease is shorter than the margin the clock stops short of it by")?;
+    cluster.advance_clock(first_move).await?;
+    cluster
+        .until_reapers_passed(ExpiryKind::AttemptLease)
+        .await?;
+    let before = recorded(&cluster, 0, call_id).await?;
+    cluster
+        .advance_clock(SHORT_OF_THE_LEASE + reaper_interval)
+        .await?;
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
+    assert_eq!(
+        before.outcome.as_ref().map(triple),
+        None,
+        "a call whose responder died is still running short of the lease, after the reaper passed over it twice"
+    );
     let failure = failed(completion)?;
     assert_eq!(
         (failure.code(), failure.executed(), failure.detail_code()),
         (OutcomeCode::ResponderLost, Executed::Unknown, "")
-    );
-    assert!(
-        killed_at.elapsed() <= lease_ttl + reaper_interval + GRACE,
-        "{:?}",
-        killed_at.elapsed()
     );
     let replacement = cluster.responder(2, "warehouse", 4)?;
     cluster.until_serving(&caller).await?;

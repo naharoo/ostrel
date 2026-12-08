@@ -43,7 +43,7 @@ use crate::support::{
 };
 use crate::waiting::until_in;
 
-const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+const CALL_TIMEOUT: Duration = ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES;
 
 struct RawCall {
     _client: RawClient,

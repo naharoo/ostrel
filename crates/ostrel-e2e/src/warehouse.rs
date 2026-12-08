@@ -5,7 +5,6 @@
 
 use std::future::Future;
 use std::sync::Arc;
-use std::time::Duration;
 
 use ostrel_sdk::{Ctx, DeclaredReply, Handled, Handler, HandlerError, Handlers, HandlersError};
 use ostrel_testkit::billing_contract::{InvoicesHandler, InvoicesIssueError, pb as billing};
@@ -59,8 +58,6 @@ pub fn notice_order(value: u32) -> String {
 pub enum Behaviour {
     /// Answers at once.
     Answer,
-    /// Answers after `Duration`, whatever happens to the call meanwhile.
-    Sleep(Duration),
     /// Never answers.
     Hang,
     /// Says `cancelled` once the call is cancelled, and answers once the named gate is released, so that
@@ -121,7 +118,6 @@ impl Behaviour {
     pub fn order_id(&self, tag: &str) -> String {
         match self {
             Self::Answer => format!("answer:{tag}"),
-            Self::Sleep(duration) => format!("sleep:{}:{tag}", duration.as_millis()),
             Self::Hang => format!("hang:{tag}"),
             Self::AfterCancelled(name) => format!("after-cancelled:{name}:{tag}"),
             Self::AfterCancelledOnFirstAttempt(name) => {
@@ -156,9 +152,6 @@ impl Behaviour {
     pub fn of(order_id: &str) -> Self {
         let mut parts = order_id.splitn(3, ':');
         match (parts.next(), parts.next()) {
-            (Some("sleep"), Some(millis)) => millis.parse().map_or(Self::Answer, |millis| {
-                Self::Sleep(Duration::from_millis(millis))
-            }),
             (Some("hang"), _) => Self::Hang,
             (Some("after-cancelled"), Some(name)) => Self::AfterCancelled(name.to_owned()),
             (Some("after-cancelled-first"), Some(name)) => {
@@ -244,7 +237,6 @@ impl Behaviour {
             Self::Panic(_) | Self::PanicAfterGate { .. } => true,
             Self::PanicOnFirstAttempt(_marker) => attempt == 1,
             Self::Answer
-            | Self::Sleep(_)
             | Self::Hang
             | Self::AfterCancelled(_)
             | Self::AfterCancelledOnFirstAttempt(_)
@@ -273,7 +265,6 @@ impl Behaviour {
             Self::AfterCancelled(_) | Self::ReturnCancelled => true,
             Self::AfterCancelledOnFirstAttempt(_name) => attempt == 1,
             Self::Answer
-            | Self::Sleep(_)
             | Self::Hang
             | Self::Gate(_)
             | Self::ReportsProgress { .. }
@@ -332,7 +323,6 @@ impl Warehouse {
         }
         let waits_for_cancel = behaviour.waits_for_cancel_on_attempt(ctx.attempt().get());
         match behaviour {
-            Behaviour::Sleep(duration) => tokio::time::sleep(duration).await,
             Behaviour::Hang => std::future::pending().await,
             Behaviour::AfterCancelled(name) | Behaviour::AfterCancelledOnFirstAttempt(name) => {
                 if waits_for_cancel {
@@ -442,7 +432,6 @@ fn create_failure<E>(
         Behaviour::ReturnCancelled | Behaviour::CancelsUnasked => Some(ctx.cancelled_error()),
         Behaviour::RetryableOnFirstAttempt
         | Behaviour::Answer
-        | Behaviour::Sleep(_)
         | Behaviour::Hang
         | Behaviour::AfterCancelled(_)
         | Behaviour::AfterCancelledOnFirstAttempt(_)
@@ -496,7 +485,6 @@ pub fn shipping_reply(parcel_id: &str) -> Handled {
             description: format!("the handler failed on {parcel_id}"),
         },
         Behaviour::Answer
-        | Behaviour::Sleep(_)
         | Behaviour::Hang
         | Behaviour::AfterCancelled(_)
         | Behaviour::AfterCancelledOnFirstAttempt(_)

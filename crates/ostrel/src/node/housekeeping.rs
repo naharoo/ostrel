@@ -28,10 +28,14 @@ async fn repeat(interval: Duration, mut again: impl FnMut(), stop: impl Future<O
 /// mercy of when its last probe happened to land.
 pub const BACKEND_PROBE_INTERVAL: Duration = Duration::from_secs(2);
 
-/// Asks the Backend for its time once and records that it answered, or answers why it did not.
-pub async fn probe_once(backend: &dyn Backend, readiness: &Readiness) -> Result<(), BackendError> {
+/// Asks the Backend for its time once and records that it answered at `answered_at`, or answers why it did not.
+pub async fn probe_once(
+    backend: &dyn Backend,
+    readiness: &Readiness,
+    answered_at: Instant,
+) -> Result<(), BackendError> {
     let _at = backend.now().await?;
-    readiness.backend_answered(Instant::now());
+    readiness.backend_answered(answered_at);
     Ok(())
 }
 
@@ -44,7 +48,7 @@ pub async fn probe_backend(
 ) {
     let mut stop = std::pin::pin!(stop);
     loop {
-        if let Err(error) = probe_once(backend, readiness).await {
+        if let Err(error) = probe_once(backend, readiness, Instant::now()).await {
             tracing::warn!(%error, "the backend did not answer this node's probe");
         }
         tokio::select! {

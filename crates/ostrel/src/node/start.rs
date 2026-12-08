@@ -12,7 +12,8 @@ use ostrel_config::{BackendConfig, ClusterConfig, SecretSource};
 use super::StartupAbort;
 use super::auth::{ClientAuthentication, client_auth};
 use super::embedding::{Embedding, Port};
-use super::serving::{BindFailed, bound};
+use super::serving::{BindFailed, Bound, bound};
+use super::startup::StartStep;
 use crate::backend::{self, BackendOpenError, OpenedBackend};
 use crate::cli::Cli;
 use crate::config_check::{self, CheckedConfig, Secrets};
@@ -79,6 +80,14 @@ impl Start<'_> {
         backend::open_on(config, secrets, self.local_clock()).await
     }
 
+    /// The step an embedding has the start stop at, if it named one.
+    pub(super) fn stop_step(&self) -> Option<StartStep> {
+        match self {
+            Self::Serve { .. } | Self::Dev { .. } => None,
+            Self::Embedded { embedding, .. } => embedding.stop_step(),
+        }
+    }
+
     /// The clock the node reads: the system's, or the one of its embedding.
     pub(super) fn local_clock(&self) -> Arc<dyn Clock> {
         match self {
@@ -87,18 +96,28 @@ impl Start<'_> {
         }
     }
 
-    /// Takes the address of `port`, and tells an embedding which one it got.
+    /// Takes the address of `port` without listening on it, says in the log which one it got, and tells an
+    /// embedding.
     pub(super) async fn bind(
         &mut self,
         port: Port<'_>,
         address: &ostrel_config::HostPort,
-    ) -> Result<tokio::net::TcpListener, BindFailed> {
+    ) -> Result<Bound, BindFailed> {
         let listener = bound(address).await?;
+        let taken = listener.local_addr();
+        match port {
+            Port::Ops => tracing::info!(port = "ops", address = %taken, "this node bound a port"),
+            Port::Control => {
+                tracing::info!(port = "control", address = %taken, "this node bound a port");
+            }
+            Port::Listener(name) => tracing::info!(
+                port = "listener",
+                listener = name,
+                address = %taken,
+                "this node bound a port"
+            ),
+        }
         if let Self::Embedded { embedding, .. } = self {
-            let taken = listener.local_addr().map_err(|source| BindFailed {
-                address: address.to_string(),
-                source,
-            })?;
             embedding.note(port, taken);
         }
         Ok(listener)

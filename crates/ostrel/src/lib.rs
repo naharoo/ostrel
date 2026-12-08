@@ -15,3 +15,6 @@ pub mod secrets;
 pub mod signals;
 pub mod telemetry;
 pub mod version;
+
+#[cfg(test)]
+mod test_support;

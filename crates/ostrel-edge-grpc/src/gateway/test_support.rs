@@ -11,8 +11,8 @@ use ostrel_auth::cel::{Attributes, CelCompiler, CelLimits, ClientIdentity};
 use ostrel_auth::client::{AuthenticatedClient, ClientSecret, TokenEndpointLimits, TokenRequest};
 use ostrel_auth::tenancy::TenantExpression;
 use ostrel_config::{
-    AuthzDefaults, CapsConfig, CelLimitsConfig, HostPort, HousekeepingConfig, KeepaliveConfig,
-    ListenerConfig, ListenerKind, RespondersConfig, SdkConfig, TenancyConfig,
+    AuthzDefaults, CapsConfig, HostPort, HousekeepingConfig, KeepaliveConfig, ListenerConfig,
+    ListenerKind, RespondersConfig, SdkConfig, TenancyConfig,
 };
 use ostrel_core::admission::caller::{Caller, CallerAuth};
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
@@ -95,7 +95,7 @@ pub(crate) fn listener() -> ListenerConfig {
 
 fn cel_compiler() -> CelCompiler {
     CelCompiler::new(
-        CelLimits::try_from(&CelLimitsConfig::default()).expect("the default limits hold"),
+        CelLimits::new(4096, 100_000, Duration::from_hours(1)).expect("the limits hold"),
     )
 }
 
@@ -1306,6 +1306,14 @@ impl ResponderSession {
     }
 }
 
+/// Waits until the conversation reading `client` has ended, which it does after it saw its caller gone. A
+/// failure bound on real time, for a test that does not pause the clock.
+pub(crate) async fn conversation_ended<T>(client: &FrameSink<T>) {
+    tokio::time::timeout(Duration::from_secs(10), client.closed())
+        .await
+        .expect("the conversation ended once its caller was gone");
+}
+
 /// The code and the message a refusal carries.
 pub(crate) fn refused(status: &Status) -> (Code, &str) {
     (status.code(), status.message())
@@ -1356,9 +1364,22 @@ impl Logs {
     }
 }
 
+/// Tracing caches whether a callsite is enabled from the first thread that reaches it, and with one logger
+/// alive that is the logger of that thread alone: a thread of another test that has none would cache
+/// "disabled" for every test of the process. A logger every thread has, which writes nothing, keeps every
+/// callsite enabled, so that the logger a test sets for its own thread sees what it should.
+fn enable_every_callsite_for_every_thread() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        tracing::subscriber::set_global_default(tracing_subscriber::registry())
+            .expect("no other logger is the default of the process");
+    });
+}
+
 /// A logger that writes every event of every level into the returned buffer, for the thread that holds the
 /// guard: the one thread a `current_thread` test runs all its tasks on, the ones it spawns included.
 pub(crate) fn capturing_logs() -> (Logs, tracing::subscriber::DefaultGuard) {
+    enable_every_callsite_for_every_thread();
     let logs = Logs::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(logs.clone())
@@ -1414,3 +1435,7 @@ impl futures_core::Stream for Announcements {
         self.0.poll_recv(context)
     }
 }
+
+#[cfg(test)]
+#[path = "test_support_test.rs"]
+mod test_support_test;

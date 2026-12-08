@@ -30,7 +30,8 @@ use super::{
     AdmitGate, AdmitReply, CompleteReply, FailingMethod, FakeBackend, FakeCall, TransitionReply,
 };
 use crate::test_support::{
-    BACKEND_AHEAD, LOCAL_START_MICROS, ORDERS_CONTRACT, backend_clock, next_event, orders_revision,
+    BACKEND_AHEAD, LOCAL_START_MICROS, ORDERS_CONTRACT, backend_clock, event_now, next_event,
+    orders_revision,
 };
 
 fn call_id() -> CallId {
@@ -4317,8 +4318,11 @@ async fn a_subscriber_that_falls_behind_loses_the_oldest_events_as_every_adapter
     }
     assert_eq!(kept.first(), Some(&contracts_changed(3)));
     assert_eq!(kept.last(), Some(&contracts_changed(overflow)));
-    let more = tokio::time::timeout(Duration::from_millis(10), next_event(&mut events)).await;
-    assert!(more.is_err(), "the two oldest events are gone: {more:?}");
+    let more = event_now(&mut events);
+    assert!(
+        more.is_pending(),
+        "the two oldest events are gone: {more:?}"
+    );
 }
 
 #[tokio::test]
@@ -4380,7 +4384,7 @@ async fn a_subscription_without_channels_and_an_unsubscribe_without_channels_are
     );
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn an_event_the_channel_does_not_carry_is_refused_and_delivered_to_no_one() {
     let backend = FakeBackend::new(backend_clock());
     let mut events = backend.subscribe(&[Channel::Membership]).await.unwrap();
@@ -4394,8 +4398,11 @@ async fn an_event_the_channel_does_not_carry_is_refused_and_delivered_to_no_one(
         "{refused:?}"
     );
     assert_eq!(backend.published(), Vec::new());
-    let delivered = tokio::time::timeout(Duration::from_secs(1), next_event(&mut events)).await;
-    assert!(delivered.is_err(), "nothing was delivered: {delivered:?}");
+    let delivered = event_now(&mut events);
+    assert!(
+        delivered.is_pending(),
+        "nothing was delivered: {delivered:?}"
+    );
 }
 
 #[tokio::test]

@@ -29,7 +29,7 @@ async fn open_at(url: &str, prefix: &str, connections: u32) -> Notifications {
     let pool = CommandPool::open(
         RedisTarget::standalone(url).unwrap(),
         NonZeroU32::new(1).unwrap(),
-        WAIT,
+        crate::test_support::COMMAND_TIMEOUT,
     )
     .await
     .unwrap();

@@ -363,9 +363,10 @@ control:
         &nothing(),
     )
     .expect("nothing but the secret is wrong with it");
+    let (_held, address) = crate::test_support::refusing();
     let source = SecretSource {
         env_var: &|name| {
-            (name == "OSTREL_REDIS_URL").then(|| OsString::from("redis://127.0.0.1:1/"))
+            (name == "OSTREL_REDIS_URL").then(|| OsString::from(format!("redis://{address}/")))
         },
         read_file: &|_| Err(io::Error::from(io::ErrorKind::NotFound)),
     };
@@ -374,10 +375,8 @@ control:
         .await
         .expect_err("nothing listens there");
 
-    assert!(
-        problem
-            .to_string()
-            .starts_with("the backend cannot be reached:"),
-        "{problem} names the unreachable backend"
+    assert_eq!(
+        problem.to_string(),
+        "the backend cannot be reached: cannot connect to Redis"
     );
 }

@@ -187,6 +187,22 @@ async fn a_compatible_push_writes_the_next_revision_checked_against_the_latest()
 }
 
 #[tokio::test]
+async fn a_push_that_returned_is_the_latest_revision_of_the_node_that_took_it() {
+    let cluster = Cluster::new();
+
+    let report = cluster.pushed(V1).await;
+
+    assert_eq!(
+        cluster
+            .revisions
+            .contract(&package())
+            .map(|loaded| loaded.meta().revision),
+        Some(report.revision),
+        "a responder registering the moment the push returns finds the contract, without waiting for a notification"
+    );
+}
+
+#[tokio::test]
 async fn an_identical_push_is_a_no_op_returning_the_existing_revision() {
     let cluster = Cluster::new();
     cluster.pushed(V1).await;

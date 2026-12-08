@@ -3,6 +3,7 @@ use std::time::Duration;
 use ostrel_proto::identifiers::{AttemptRef, CallId, NodeId, OpId};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
+use super::event_stream::assert_silent;
 use super::events::{await_event, next_event};
 use super::samples::{
     ATTEMPT_LEASE_TTL, claim_request, earlier, group, later, new_call, op, registration, session,
@@ -301,15 +302,13 @@ pub async fn f47_cancelling_a_finished_call_changes_nothing_and_returns_its_outc
         CancelResult::NotFound,
         "an unknown call is not found"
     );
-    assert!(
-        tokio::time::timeout(
-            Duration::from_millis(100),
-            std::future::poll_fn(|cx| call_events.as_mut().poll_next(cx))
-        )
-        .await
-        .is_err(),
-        "cancelling the completed call published nothing"
-    );
+    assert_silent(
+        backend,
+        Channel::Call(running.call_id()),
+        &mut call_events,
+        "cancelling the completed call published nothing",
+    )
+    .await?;
     Ok(())
 }
 
@@ -1095,14 +1094,12 @@ pub async fn f124_cancel_rejects_a_long_reason_and_keeps_the_first_cancel_of_a_r
         first_cancel.cancel.map(|mark| mark.requested_at),
         Some(cancelled_at)
     );
-    assert!(
-        tokio::time::timeout(
-            Duration::from_millis(100),
-            std::future::poll_fn(|cx| node_events.as_mut().poll_next(cx))
-        )
-        .await
-        .is_err(),
-        "the repeated cancel told the node nothing new"
-    );
+    assert_silent(
+        backend,
+        Channel::Node(running.responder.node_id),
+        &mut node_events,
+        "the repeated cancel told the node nothing new",
+    )
+    .await?;
     Ok(())
 }

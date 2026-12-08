@@ -1,7 +1,5 @@
 //! The first acceptance criterion on Valkey in place of Redis.
 
-use std::time::Duration;
-
 use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::redis::Server;
 use ostrel_e2e::warehouse::invoice_number;
@@ -20,7 +18,10 @@ async fn a_caller_on_one_node_reaches_a_responder_on_another_node_through_valkey
     cluster.until_serving(&caller).await?;
 
     let completion = caller
-        .call(issue_call("o-valkey", Duration::from_secs(20))?)
+        .call(issue_call(
+            "o-valkey",
+            ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES,
+        )?)
         .await;
 
     assert_eq!(invoice_of(completion)?, invoice_number("o-valkey"));

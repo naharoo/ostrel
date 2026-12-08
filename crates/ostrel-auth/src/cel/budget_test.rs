@@ -28,11 +28,7 @@ fn zero_allowance_interrupts_the_first_iteration() {
 
 #[test]
 fn an_iteration_after_the_deadline_exhausts_time() {
-    let budget = EvaluationBudget::new(10, Duration::from_nanos(1));
-    let deadline = budget.deadline;
-    while Instant::now() < deadline {
-        std::hint::spin_loop();
-    }
+    let budget = EvaluationBudget::new(10, Duration::ZERO);
     assert!(budget.is_interrupted());
     assert_eq!(budget.exhaustion(), Some(Exhaustion::Time));
 }

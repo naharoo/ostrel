@@ -14,7 +14,7 @@ ostrel-proto = { path = "../ostrel-proto" }
 prost = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, optional = true, features = ["macros", "time"] }
+tokio = { workspace = true, optional = true, features = ["macros", "sync", "time"] }
 
 [features]
 # The conformance suite and its fault injection: test support for Backend adapters, never built into a product.

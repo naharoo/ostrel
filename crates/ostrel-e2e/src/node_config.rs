@@ -92,7 +92,15 @@ pub struct Extra {
     pub listener_expose: Vec<String>,
     /// The `--log-level` the node starts with, where a scenario needs more than the default.
     pub log_level: Option<String>,
+    /// How long a node waits for the answer of one Redis command; unset is `REDIS_COMMAND_TIMEOUT_NO_DELAY_REACHES`.
+    pub redis_command_timeout: Option<Duration>,
+    /// Whether each node reaches Redis through a relay of its own that the scenario can hold.
+    pub redis_relay: bool,
 }
+
+/// Long enough that no delay of a machine reaches it: no scenario has a node give up on a Backend command by the
+/// clock unless it names a timeout itself.
+pub const REDIS_COMMAND_TIMEOUT_NO_DELAY_REACHES: Duration = Duration::from_secs(600);
 
 fn millis(duration: Duration) -> String {
     format!("{}ms", duration.as_millis())
@@ -127,6 +135,7 @@ backend:
   kind: redis
   redis:
     url_env: {REDIS_URL_VAR}
+    command_timeout: {redis_command_timeout}
 listeners:
   - name: internal
     kind: grpc
@@ -174,6 +183,11 @@ housekeeping:
             claim = millis(claim_grace),
             sweep = millis(sweep_interval),
             keepalive = millis(invoke_keepalive_interval),
+            redis_command_timeout = millis(
+                self.extra
+                    .redis_command_timeout
+                    .unwrap_or(REDIS_COMMAND_TIMEOUT_NO_DELAY_REACHES)
+            ),
             listener_expose = listener_expose(&self.extra.listener_expose),
             housekeeping_extra = housekeeping_extra(wait_recheck_interval, stop_grace),
             client_lines = self.extra.options.client_lines(SIGNING_KEYS_VAR),

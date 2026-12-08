@@ -13,6 +13,9 @@ use super::super::test_support::{empty, order, parse, scalars};
 use super::*;
 
 const SECOND: Duration = Duration::from_secs(1);
+
+/// An evaluation budget no evaluation of a test reaches, so a stalled test process cannot time one out.
+const OUT_OF_REACH: Duration = Duration::from_hours(1);
 const ONE_SECOND_AFTER_EPOCH: &str = "timestamp('1970-01-01T00:00:01Z')";
 
 fn compiler_with(
@@ -24,7 +27,7 @@ fn compiler_with(
 }
 
 fn compiler() -> CelCompiler {
-    compiler_with(4096, 100_000, SECOND)
+    compiler_with(4096, 100_000, OUT_OF_REACH)
 }
 
 fn order_call() -> CelEnvironment {
@@ -212,7 +215,7 @@ fn requested_result_must_be_the_environment_result_type() {
 
 #[test]
 fn expression_at_the_length_limit_compiles() {
-    let compiled = compiler_with(4, 100, SECOND)
+    let compiled = compiler_with(4, 100, OUT_OF_REACH)
         .compile_config_expression::<bool>(CelEnvironment::AuthzServe, "true");
 
     let compiled = compiled.unwrap();
@@ -222,7 +225,7 @@ fn expression_at_the_length_limit_compiles() {
 
 #[test]
 fn expression_over_the_length_limit_is_rejected_before_parsing() {
-    let compiler = compiler_with(4, 100, SECOND);
+    let compiler = compiler_with(4, 100, OUT_OF_REACH);
 
     assert_eq!(
         compile_error(
@@ -248,7 +251,7 @@ fn expression_over_the_length_limit_is_rejected_before_parsing() {
 fn expression_length_is_counted_in_bytes() {
     assert_eq!(
         compile_error(
-            compiler_with(3, 100, SECOND)
+            compiler_with(3, 100, OUT_OF_REACH)
                 .compile_config_expression::<String>(CelEnvironment::Scope, "'é'")
         ),
         Some(CompileError::ExpressionTooLong {
@@ -342,7 +345,7 @@ fn dyn_result_compiles_in_every_result_type() {
 
 #[test]
 fn single_pass_cost_at_the_limit_compiles() {
-    let compiler = compiler_with(4096, single_pass_cost("1 < 2"), SECOND);
+    let compiler = compiler_with(4096, single_pass_cost("1 < 2"), OUT_OF_REACH);
 
     assert_eq!(
         compiler
@@ -356,7 +359,7 @@ fn single_pass_cost_at_the_limit_compiles() {
 #[test]
 fn single_pass_cost_over_the_limit_is_rejected() {
     let cost = single_pass_cost("1 < 2");
-    let compiler = compiler_with(4096, cost - 1, SECOND);
+    let compiler = compiler_with(4096, cost - 1, OUT_OF_REACH);
 
     assert_eq!(
         compile_error(
@@ -471,7 +474,7 @@ fn probe_rejects_a_result_of_the_wrong_type() {
 #[test]
 fn probe_rejects_an_expression_whose_iterations_exceed_the_cost_limit() {
     let source = "[1, 2].all(x, x > 0)";
-    let compiler = compiler_with(4096, single_pass_cost(source), SECOND);
+    let compiler = compiler_with(4096, single_pass_cost(source), OUT_OF_REACH);
 
     assert_eq!(
         compiler
@@ -814,7 +817,7 @@ fn iterations_within_the_cost_budget_evaluate() {
     let compiler = compiler_with(
         4096,
         estimate.single_pass + 3 * estimate.per_iteration,
-        SECOND,
+        OUT_OF_REACH,
     );
 
     assert_eq!(
@@ -831,7 +834,7 @@ fn iteration_past_the_cost_budget_fails_and_is_not_absorbed() {
     let source = "[1, 2, 3].all(x, x > 0) || true";
     let estimate = CostEstimate::of(&parse(source));
     let limit = estimate.single_pass + 2 * estimate.per_iteration;
-    let compiler = compiler_with(4096, limit, SECOND);
+    let compiler = compiler_with(4096, limit, OUT_OF_REACH);
 
     assert_eq!(
         compiler
@@ -842,17 +845,20 @@ fn iteration_past_the_cost_budget_fails_and_is_not_absorbed() {
     );
 }
 
+/// An iteration long enough that evaluating it outlasts the timeout of one nanosecond on any clock tick, so the
+/// deadline passes during the evaluation and no later than its last iteration.
+fn a_long_iteration() -> String {
+    format!("[{}].all(x, x > 0)", vec!["1"; 2000].join(", "))
+}
+
 #[test]
 fn iteration_after_the_deadline_times_out() {
     let timeout = Duration::from_nanos(1);
-    let compiler = compiler_with(4096, u64::MAX, timeout);
+    let compiler = compiler_with(100_000, u64::MAX, timeout);
 
     assert_eq!(
         compiler
-            .compile_config_expression::<bool>(
-                CelEnvironment::AuthzServe,
-                "[1, 2, 3].all(x, x > 0)"
-            )
+            .compile_config_expression::<bool>(CelEnvironment::AuthzServe, &a_long_iteration())
             .unwrap()
             .evaluate(&Identities::new().serve()),
         Err(EvaluationError::Timeout { limit: timeout })
@@ -1010,7 +1016,7 @@ fn debug_shows_the_environment_source_and_iteration_allowance() {
 
 #[test]
 fn compiler_debug_shows_its_limits() {
-    let limits = CelLimits::new(4096, 100_000, SECOND).unwrap();
+    let limits = CelLimits::new(4096, 100_000, OUT_OF_REACH).unwrap();
 
     assert_eq!(
         format!("{:?}", CelCompiler::new(limits)),

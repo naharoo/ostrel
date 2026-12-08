@@ -306,7 +306,7 @@ pub(crate) fn listener(name: &str) -> ListenerConfig {
 
 pub(crate) fn cel_compiler() -> CelCompiler {
     CelCompiler::new(
-        CelLimits::new(4096, 100_000, Duration::from_millis(100)).expect("test limits are valid"),
+        CelLimits::new(4096, 100_000, Duration::from_hours(1)).expect("test limits are valid"),
     )
 }
 
@@ -1215,6 +1215,16 @@ pub(crate) fn backend_clock() -> Arc<ManualClock> {
 
 pub(crate) fn system_time(ts: Ts) -> SystemTime {
     crate::node_clock::system_time(ts)
+}
+
+/// What a subscription holds right now: an inbox is filled synchronously by the notify that publishes, so this
+/// reads a settled state and waits on nothing.
+pub(crate) fn event_now(
+    events: &mut ostrel_backend::types::EventStream,
+) -> std::task::Poll<Option<ostrel_backend::types::Event>> {
+    events
+        .as_mut()
+        .poll_next(&mut std::task::Context::from_waker(std::task::Waker::noop()))
 }
 
 /// The next event of a subscription, or `None` once the Backend ended it. A subscription with nothing to

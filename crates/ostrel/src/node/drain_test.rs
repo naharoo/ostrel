@@ -450,32 +450,34 @@ async fn a_task_a_switch_abandons_is_stopped_with_it() {
     assert_eq!(was_dropped.await, Ok(()));
 }
 
-fn a_ready_node() -> Arc<Readiness> {
+/// A node whose every check holds, and the instant its Backend answered at: judge it at that instant.
+fn a_ready_node() -> (Arc<Readiness>, Instant) {
+    let answered_at = Instant::now();
     let readiness = Arc::new(Readiness::starting());
     for check in ReadinessCheck::ALL {
         readiness.satisfy(check);
     }
-    readiness.backend_answered(Instant::now());
-    readiness
+    readiness.backend_answered(answered_at);
+    (readiness, answered_at)
 }
 
 #[tokio::test]
 async fn a_task_that_ends_while_the_node_serves_makes_the_node_not_ready() {
-    let readiness = a_ready_node();
+    let (readiness, answered_at) = a_ready_node();
     let mut switch = Switch::watched_by(Arc::clone(&readiness));
 
     switch.run("the wake loop", async {});
     assert!(!switch.joined(Duration::MAX).await);
 
     assert_eq!(
-        readiness.failing(Instant::now()),
+        readiness.failing(answered_at),
         [ReadinessCheck::TasksRunning]
     );
 }
 
 #[tokio::test]
 async fn a_task_that_panics_makes_the_node_not_ready() {
-    let readiness = a_ready_node();
+    let (readiness, answered_at) = a_ready_node();
     let mut switch = Switch::watched_by(Arc::clone(&readiness));
 
     switch.run("the stop notice follower", async {
@@ -484,14 +486,14 @@ async fn a_task_that_panics_makes_the_node_not_ready() {
     assert!(!switch.joined(Duration::MAX).await);
 
     assert_eq!(
-        readiness.failing(Instant::now()),
+        readiness.failing(answered_at),
         [ReadinessCheck::TasksRunning]
     );
 }
 
 #[tokio::test]
 async fn a_task_that_ends_because_its_switch_was_flipped_leaves_the_node_ready() {
-    let readiness = a_ready_node();
+    let (readiness, answered_at) = a_ready_node();
     let mut switch = Switch::watched_by(Arc::clone(&readiness));
     let stop = switch.signal();
     switch.run("the wake loop", stop);
@@ -499,18 +501,61 @@ async fn a_task_that_ends_because_its_switch_was_flipped_leaves_the_node_ready()
     switch.flip();
     assert!(!switch.joined(Duration::MAX).await);
 
-    assert_eq!(readiness.failing(Instant::now()), []);
+    assert_eq!(readiness.failing(answered_at), []);
 }
 
 #[tokio::test]
 async fn tasks_that_are_still_running_leave_the_node_ready() {
-    let readiness = a_ready_node();
+    let (readiness, answered_at) = a_ready_node();
     let mut switch = Switch::watched_by(Arc::clone(&readiness));
     let stop = switch.signal();
     switch.run("the wake loop", stop);
     tokio::task::yield_now().await;
 
-    assert_eq!(readiness.failing(Instant::now()), []);
+    assert_eq!(readiness.failing(answered_at), []);
     switch.flip();
     assert!(!switch.joined(Duration::MAX).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_drain_says_once_that_it_gave_the_lease_up() {
+    let (logs, _logger) = logging();
+    let node = Node::new().await;
+
+    let _drained = node.drained(Duration::from_secs(30)).await;
+
+    let said: Vec<String> = logs
+        .lines()
+        .into_iter()
+        .filter(|line| line.contains("this node gave its lease up"))
+        .collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_drain_whose_lease_cannot_be_given_up_says_so_once_and_never_that_it_was() {
+    let (logs, _logger) = logging();
+    let mut node = Node::new().await;
+    let mut loops = std::pin::pin!(std::future::ready(()));
+    let mut housekeeping = Housekeeping::new(Switch::new(), loops.as_mut());
+    node.backend.faults().make_unavailable(1);
+
+    let _steps = drain(DrainOf {
+        readiness: &node.readiness,
+        streams: &node.streams,
+        listeners: std::mem::take(&mut node.listeners),
+        housekeeping: &mut housekeeping,
+        lease: node.lease,
+        timeout: Duration::from_secs(30),
+    })
+    .await;
+
+    let lines = logs.lines();
+    let count = |text: &str| lines.iter().filter(|line| line.contains(text)).count();
+    assert_eq!(
+        count("this node could not give its lease up"),
+        1,
+        "{lines:?}"
+    );
+    assert_eq!(count("this node gave its lease up"), 0, "{lines:?}");
 }

@@ -9,7 +9,7 @@ use tokio::io::AsyncWriteExt as _;
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::Mutex;
 
-use crate::node::Logs;
+use crate::node::{ExitError, Logs};
 use crate::responder_args::ResponderArgs;
 use crate::wait::{GRACE, Stalled, bounded, until};
 
@@ -194,7 +194,11 @@ impl ResponderProcess {
     /// Ends the responder with `SIGKILL`.
     pub async fn kill(&mut self) -> std::io::Result<ExitStatus> {
         self.child.kill().await?;
-        self.child.wait().await
+        let status = self.child.wait().await?;
+        self.events
+            .completed_after_exit(status, GRACE)
+            .await
+            .map_err(std::io::Error::other)
     }
 
     /// Asks the responder to drain: `SIGTERM`.
@@ -212,12 +216,13 @@ impl ResponderProcess {
             .ok_or_else(|| std::io::Error::other(format!("kill -TERM {pid} failed")))
     }
 
-    pub async fn exited_within(&mut self, within: Duration) -> Result<ExitStatus, Stalled> {
+    pub async fn exited_within(&mut self, within: Duration) -> Result<ExitStatus, ExitError> {
         let ended = bounded("the responder exiting", within, self.child.wait()).await?;
-        ended.map_err(|_unwaitable| Stalled {
+        let status = ended.map_err(|_unwaitable| Stalled {
             what: "the responder exiting",
             within,
-        })
+        })?;
+        Ok(self.events.completed_after_exit(status, GRACE).await?)
     }
 }
 

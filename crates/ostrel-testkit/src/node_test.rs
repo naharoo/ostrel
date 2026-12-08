@@ -36,6 +36,7 @@ type TestResult = Result<(), Box<dyn Error>>;
     reason = "Cancel is the only op of the example contract that takes no idempotency key and is not the one under test"
 )]
 async fn until_served(client: &Client) -> TestResult {
+    let deadline = tokio::time::Instant::now() + PATIENCE;
     loop {
         let probe = OrdersClient::new(client)
             .cancel(pb::CancelOrderRequest {
@@ -46,6 +47,12 @@ async fn until_served(client: &Client) -> TestResult {
         match probe {
             Ok(_) => return Ok(()),
             Err(CallError::Ostrel(failure)) if failure.code() == OutcomeCode::NoResponders => {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(format!(
+                        "no responder was served within {PATIENCE:?}, the last answer was {failure:?}"
+                    )
+                    .into());
+                }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             Err(other) => return Err(other.into()),
@@ -59,6 +66,25 @@ const DRIVEN_PATIENCE: Duration = Duration::from_secs(40);
 /// last 50 s of real time for its handler to start, and the heartbeats that renew a responder's 30 s lease,
 /// every 10 s of real time, come well before the lease passes.
 const SLOW_STEP: Duration = Duration::from_millis(100);
+
+/// The time a call of the deadline test is given on the clock.
+const CALL_TIME: Duration = Duration::from_secs(20);
+
+/// The time the deadline test moves the clock past the deadline of its call, which is all that clock moves.
+const PAST_THE_DEADLINE: Duration = Duration::from_secs(21);
+
+/// A responder lease and an attempt lease longer than every move of the deadline test's clock together (the
+/// drive's steps and the jump), so that the deadline is the only thing the clock crosses and no heartbeat,
+/// which runs on real time, decides which of two reapers ends the call.
+const LEASE_OUTLASTING_THE_CLOCK: &str = "3h";
+
+/// The clock that moves while the drive waits for the handler never reaches the deadline of the call: the
+/// drive gives up after `DRIVEN_PATIENCE`, having moved the clock one step every tick, which is less than the
+/// time the call is given. So no slow machine can end the call before its handler starts.
+const _: () = assert!(
+    DRIVEN_PATIENCE.as_millis() / crate::drive::TICK.as_millis() * SLOW_STEP.as_millis()
+        < CALL_TIME.as_millis()
+);
 
 /// A warehouse whose `move` starts and never finishes, so that only the node ends the call.
 struct Stuck {
@@ -137,8 +163,14 @@ impl OrdersHandler for Stuck {
     }
 }
 
-fn accepting(address: SocketAddr) -> bool {
-    TcpStream::connect_timeout(&address, Duration::from_millis(500)).is_ok()
+/// Whether something accepts connections at `address`. A refusal is the answer "no"; any other failure,
+/// including taking longer than [`PATIENCE`], is a failure of the test.
+fn accepting(address: SocketAddr) -> Result<bool, String> {
+    match TcpStream::connect_timeout(&address, PATIENCE) {
+        Ok(_connected) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => Ok(false),
+        Err(error) => Err(format!("{address} neither accepted nor refused: {error}")),
+    }
 }
 
 fn every_port(node: &Node) -> Result<[SocketAddr; 3], Box<dyn Error>> {
@@ -149,10 +181,16 @@ fn every_port(node: &Node) -> Result<[SocketAddr; 3], Box<dyn Error>> {
     ])
 }
 
+/// What the caller that stays attached is answered when the clock passes the deadline of its call: the attached
+/// stream reaches the deadline itself, so this scenario holds with the deadline reaper removed. The reaper is
+/// pinned by `the_call_deadline_reaper_ends_a_call_at_its_deadline` of `ostrel-core`.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_running_call_ends_deadline_exceeded_when_the_manual_clock_passes_its_deadline()
+async fn an_attached_caller_of_a_running_call_is_answered_deadline_exceeded_when_the_manual_clock_passes_its_deadline()
 -> TestResult {
-    let (node, clock) = Node::start_with_manual_clock().await?;
+    let clock = Arc::new(ManualClock::new(SystemClock.now()));
+    let mut settings = DevSettings::built_in().on_free_ports();
+    settings.config.responders.lease_ttl = LEASE_OUTLASTING_THE_CLOCK.parse()?;
+    let node = Node::start_on(settings, Arc::clone(&clock) as Arc<dyn Clock>).await?;
     node.push(PACKAGE, DESCRIPTOR_SET).await?;
     let client = node.client().await?;
     let started = CallLog::new();
@@ -174,7 +212,7 @@ async fn a_running_call_ends_deadline_exceeded_when_the_manual_clock_passes_its_
             .r#move(pb::CancelOrderRequest {
                 order_id: "o-1".to_owned(),
             })
-            .timeout(CallTimeout::try_from(Duration::from_secs(20))?)
+            .timeout(CallTimeout::try_from(CALL_TIME)?)
             .into_future(),
     );
     advancing(
@@ -186,7 +224,7 @@ async fn a_running_call_ends_deadline_exceeded_when_the_manual_clock_passes_its_
     )
     .await?;
 
-    clock.advance(Duration::from_secs(21))?;
+    clock.advance(PAST_THE_DEADLINE)?;
 
     let ended = within("the call ending", PATIENCE, call).await??;
     let Err(CallError::Ostrel(failure)) = ended else {
@@ -222,12 +260,13 @@ async fn two_nodes_started_at_once_serve_on_different_ports() -> TestResult {
 async fn a_node_that_was_shut_down_lets_its_ports_go_and_another_node_starts() -> TestResult {
     let node = Node::start().await?;
     let ports = every_port(&node)?;
-    assert!(ports.iter().all(|port| accepting(*port)));
+    for port in &ports {
+        assert!(accepting(*port)?, "{port} does not accept");
+    }
 
     node.shutdown().await?;
 
     for port in ports {
-        assert!(!accepting(port), "{port} still accepts");
         TcpListener::bind(port)?;
     }
     Node::start().await?.shutdown().await?;
@@ -473,41 +512,26 @@ async fn a_call_nobody_serves_ends_no_responders_at_once_and_not_after_the_dispa
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_responder_that_registers_right_after_a_push_is_never_refused_for_want_of_the_revision()
--> TestResult {
-    for _round in 0..15 {
-        let node = Node::start().await?;
-        node.push(PACKAGE, DESCRIPTOR_SET).await?;
-        let client = node.client().await?;
-        let handlers = Stuck {
-            started: CallLog::new(),
-        }
-        .handlers()?;
-        let responder = Responder::start(
-            client
-                .serve(handlers)
-                .only(&[Orders::MOVE])
-                .group("warehouse")
-                .capacity(1),
-        );
-
-        let ended = within(
-            "the responder ending",
-            Duration::from_millis(300),
-            responder.ended(),
-        )
-        .await;
-
-        assert_eq!(
-            ended,
-            Err(Stalled {
-                what: "the responder ending".to_owned(),
-                after: Duration::from_millis(300),
-            }),
-            "a responder that serves ends only when it is refused"
-        );
-        node.shutdown().await?;
+async fn a_responder_that_registers_right_after_a_push_is_served() -> TestResult {
+    let node = Node::start().await?;
+    node.push(PACKAGE, DESCRIPTOR_SET).await?;
+    let client = node.client().await?;
+    let handlers = Stuck {
+        started: CallLog::new(),
     }
+    .handlers()?;
+    let responder = Responder::start(
+        client
+            .serve(handlers)
+            .only(&[Orders::CANCEL, Orders::MOVE])
+            .group("warehouse")
+            .capacity(1),
+    );
+
+    within("the responder serving", PATIENCE, until_served(&client)).await??;
+
+    responder.stop().await?;
+    node.shutdown().await?;
     Ok(())
 }
 

@@ -2,26 +2,28 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 
 use tokio::process::{Child, Command};
 
 use crate::node::Logs;
 use crate::ports::Ports;
-use crate::wait::{GRACE, POLL_INTERVAL, Stalled, bounded};
+use crate::wait::{GRACE, POLL_INTERVAL, Stalled};
 
 /// Why a dev node did not start.
 #[derive(Debug, thiserror::Error)]
 pub enum DevNodeError {
-    #[error("no ports to give the dev node: {0}")]
-    Ports(std::io::Error),
     #[error("the config of the dev node cannot be written: {0}")]
     Config(std::io::Error),
     #[error("the dev node cannot be started: {0}")]
     Spawn(std::io::Error),
     #[error("the dev node did not become ready: {0}")]
     Unready(#[from] Stalled),
-    #[error("the dev node exited with {0} while it started")]
-    Exited(std::process::ExitStatus),
+    #[error("the dev node exited with {status} while it started: {output}")]
+    Exited {
+        status: std::process::ExitStatus,
+        output: String,
+    },
 }
 
 /// The config file of a dev node on `ports`.
@@ -52,24 +54,24 @@ pub struct DevNode {
     child: Child,
     ports: Ports,
     errors: Logs,
+    logs: Logs,
     directory: PathBuf,
 }
 
 impl DevNode {
     /// Starts `binary dev` and returns once its ops port answers `/readyz` with 200.
     pub async fn start(binary: &Path) -> Result<Self, DevNodeError> {
-        let ports = Ports::allocate().map_err(DevNodeError::Ports)?;
         let directory =
             std::env::temp_dir().join(format!("ostrel-e2e-dev-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&directory).map_err(DevNodeError::Config)?;
         let path = directory.join("dev.yaml");
-        std::fs::write(&path, config(ports)).map_err(DevNodeError::Config)?;
+        std::fs::write(&path, config(Ports::ANY)).map_err(DevNodeError::Config)?;
         let mut child = Command::new(binary)
             .arg("--config")
             .arg(&path)
             .arg("dev")
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
@@ -78,10 +80,15 @@ impl DevNode {
         if let Some(stderr) = child.stderr.take() {
             errors.collect_from(stderr);
         }
+        let logs = Logs::default();
+        if let Some(stdout) = child.stdout.take() {
+            logs.collect_from(stdout);
+        }
         let mut node = Self {
             child,
-            ports,
+            ports: Ports::ANY,
             errors,
+            logs,
             directory,
         };
         node.until_ready().await?;
@@ -89,23 +96,53 @@ impl DevNode {
     }
 
     async fn until_ready(&mut self) -> Result<(), DevNodeError> {
+        let within = GRACE * 3;
+        let deadline = tokio::time::Instant::now() + within;
         let client = reqwest::Client::new();
-        let url = format!("http://127.0.0.1:{}/readyz", self.ports.ops);
-        let ready = async {
-            loop {
-                if let Ok(answer) = client.get(&url).send().await
+        loop {
+            if let Some(status) = self.child.try_wait().map_err(DevNodeError::Spawn)? {
+                return Err(self.exited(status).await);
+            }
+            if let Some(bound) = Ports::bound_in(&self.logs.lines(), "dev") {
+                let url = format!("http://127.0.0.1:{}/readyz", bound.ops);
+                if let Ok(answer) = client
+                    .get(&url)
+                    .timeout(Duration::from_secs(2))
+                    .send()
+                    .await
                     && answer.status().as_u16() == 200
                 {
-                    return;
+                    self.ports = bound;
+                    return Ok(());
                 }
-                tokio::time::sleep(POLL_INTERVAL).await;
             }
-        };
-        if let Some(status) = self.child.try_wait().map_err(DevNodeError::Spawn)? {
-            return Err(DevNodeError::Exited(status));
+            if tokio::time::Instant::now() >= deadline {
+                return Err(DevNodeError::Unready(Stalled {
+                    what: "the dev node answering /readyz with 200",
+                    within,
+                }));
+            }
+            tokio::time::sleep(POLL_INTERVAL).await;
         }
-        bounded("the dev node answering /readyz with 200", GRACE * 3, ready).await?;
-        Ok(())
+    }
+
+    /// The exit of the node, with everything it printed on either stream.
+    async fn exited(&self, status: std::process::ExitStatus) -> DevNodeError {
+        let mut stalled = Vec::new();
+        for (name, stream) in [("standard error", &self.errors), ("log", &self.logs)] {
+            if let Err(stall) = stream.completed(GRACE).await {
+                stalled.push(format!("the {name} stream did not end: {stall}"));
+            }
+        }
+        let output = self
+            .errors
+            .lines()
+            .into_iter()
+            .chain(self.logs.lines())
+            .chain(stalled.into_iter().map(|stall| format!("({stall})")))
+            .collect::<Vec<_>>()
+            .join("\n");
+        DevNodeError::Exited { status, output }
     }
 
     pub fn data_endpoint(&self) -> String {

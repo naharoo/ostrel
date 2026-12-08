@@ -46,6 +46,12 @@ impl<T> FrameSink<T> {
             .map_err(|_gone| CallerGone)
     }
 
+    /// Resolves when the side that reads this sink's stream is gone: the conversation it was sent to has ended.
+    #[cfg(test)]
+    pub async fn closed(&self) {
+        self.frames.closed().await;
+    }
+
     /// Writes the last frame of the call stream, which the client reads before the RPC completes `OK`.
     pub async fn end_with(&self, frame: T) {
         if self.send(frame).await.is_err() {

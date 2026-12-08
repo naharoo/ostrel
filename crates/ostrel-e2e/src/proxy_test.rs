@@ -1,7 +1,7 @@
 use tokio::net::TcpListener;
 
 use super::*;
-use crate::wait::{GRACE, bounded};
+use crate::wait::{GRACE, bounded, until};
 
 /// A backend that answers every line with the line prefixed by its own name.
 async fn named_backend(name: &'static str) -> SocketAddr {
@@ -74,11 +74,10 @@ async fn connections_take_the_backends_in_turn() {
 
 #[tokio::test]
 async fn a_backend_that_does_not_accept_is_skipped() {
-    let dead = TcpListener::bind("127.0.0.1:0")
-        .await
+    let dead = tokio::net::TcpSocket::new_v4().expect("a socket");
+    dead.bind("127.0.0.1:0".parse().expect("an address"))
         .expect("a port is free");
     let dead_address = dead.local_addr().expect("an address");
-    drop(dead);
     let proxy = Proxy::start(vec![dead_address, named_backend("live").await])
         .await
         .expect("the proxy starts");
@@ -87,6 +86,22 @@ async fn a_backend_that_does_not_accept_is_skipped() {
         let mut stream = TcpStream::connect(proxy.address()).await.expect("accepted");
         assert_eq!(exchange(&mut stream, "x").await, "live:x");
     }
+}
+
+#[tokio::test]
+async fn a_backend_that_is_bound_and_does_not_listen_refuses_the_connection_and_does_not_time_out()
+{
+    let dead = tokio::net::TcpSocket::new_v4().expect("a socket");
+    dead.bind("127.0.0.1:0".parse().expect("an address"))
+        .expect("a port is free");
+    let dead_address = dead.local_addr().expect("an address");
+
+    let skipped = connect(dead_address).await;
+
+    let Err(Unreachable::Failed(error)) = skipped else {
+        panic!("expected the connection to be refused, got {skipped:?}");
+    };
+    assert_eq!(error.kind(), std::io::ErrorKind::ConnectionRefused);
 }
 
 #[tokio::test]
@@ -134,15 +149,18 @@ async fn swallowing_keeps_the_connection_open_and_answers_nothing_until_it_forwa
         .write_all(b"lost")
         .await
         .expect("the relay takes bytes");
-    let mut buffer = [0_u8; 64];
-    let silence = tokio::time::timeout(Duration::from_millis(300), stream.read(&mut buffer)).await;
-    assert!(
-        silence.is_err(),
-        "a swallowed message is answered: {silence:?}"
-    );
+    until("the message swallowed", GRACE, || async {
+        (proxy.swallowed() == 1).then_some(())
+    })
+    .await
+    .expect("the relay reads the message and drops it");
 
     proxy.forward();
-    assert_eq!(exchange(&mut stream, "back").await, "a:back");
+    assert_eq!(
+        exchange(&mut stream, "back").await,
+        "a:back",
+        "the first answer is the one to the message sent after the swallowed one"
+    );
 }
 
 #[tokio::test]
@@ -156,4 +174,166 @@ async fn the_relay_counts_the_connections_it_accepted() {
     exchange(&mut second, "x").await;
 
     assert_eq!(proxy.accepted(), 2);
+}
+
+/// A backend that answers every chunk with the chunk.
+async fn echo_backend() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port is free");
+    let address = listener.local_addr().expect("the listener has an address");
+    tokio::spawn(async move {
+        while let Ok((mut stream, _peer)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buffer = [0_u8; 64];
+                while let Ok(read) = stream.read(&mut buffer).await {
+                    if read == 0 || stream.write_all(&buffer[..read]).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    address
+}
+
+async fn until_held(proxy: &Proxy, count: usize) {
+    until("the relay holding chunks", GRACE, || async {
+        (proxy.held_commands() == count).then_some(())
+    })
+    .await
+    .expect("the relay holds exactly what was sent");
+}
+
+async fn read_exactly(stream: &mut TcpStream, count: usize) -> Vec<u8> {
+    let mut received = vec![0_u8; count];
+    bounded("the bytes", GRACE, stream.read_exact(&mut received))
+        .await
+        .expect("the bytes arrive")
+        .expect("the stream reads");
+    received
+}
+
+fn would_block(stream: &TcpStream) -> bool {
+    let mut buffer = [0_u8; 8];
+    matches!(stream.try_read(&mut buffer), Err(ref error) if error.kind() == std::io::ErrorKind::WouldBlock)
+}
+
+#[tokio::test]
+async fn what_is_held_is_delivered_in_order_after_the_release_and_not_before() {
+    let proxy = Proxy::start(vec![echo_backend().await])
+        .await
+        .expect("the proxy starts");
+    let mut stream = TcpStream::connect(proxy.address()).await.expect("accepted");
+    stream.write_all(b"0").await.expect("the relay takes bytes");
+    assert_eq!(read_exactly(&mut stream, 1).await, b"0");
+
+    proxy.hold().await;
+    stream.write_all(b"a").await.expect("the relay takes bytes");
+    until_held(&proxy, 1).await;
+    stream.write_all(b"b").await.expect("the relay takes bytes");
+    assert!(would_block(&stream), "a held chunk came back");
+
+    proxy.release();
+    assert_eq!(read_exactly(&mut stream, 2).await, b"ab");
+    until_held(&proxy, 0).await;
+}
+
+#[tokio::test]
+async fn the_count_is_the_chunks_held_one_per_connection_and_falls_to_zero_when_they_are_released()
+{
+    let proxy = Proxy::start(vec![echo_backend().await])
+        .await
+        .expect("the proxy starts");
+    let mut first = TcpStream::connect(proxy.address()).await.expect("accepted");
+    let mut second = TcpStream::connect(proxy.address()).await.expect("accepted");
+    assert_eq!(proxy.held_commands(), 0);
+
+    proxy.hold().await;
+    first.write_all(b"x").await.expect("the relay takes bytes");
+    until_held(&proxy, 1).await;
+    second.write_all(b"y").await.expect("the relay takes bytes");
+    until_held(&proxy, 2).await;
+
+    proxy.release();
+    assert_eq!(read_exactly(&mut first, 1).await, b"x");
+    assert_eq!(read_exactly(&mut second, 1).await, b"y");
+    until_held(&proxy, 0).await;
+}
+
+#[tokio::test]
+async fn a_chunk_on_its_way_back_is_held_and_counted_as_well() {
+    let backend = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port is free");
+    let proxy = Proxy::start(vec![backend.local_addr().expect("an address")])
+        .await
+        .expect("the proxy starts");
+    let mut client = TcpStream::connect(proxy.address()).await.expect("accepted");
+    let (mut server, _peer) = backend.accept().await.expect("the relay connects");
+    client.write_all(b"q").await.expect("the relay takes bytes");
+    let mut question = [0_u8; 1];
+    server.read_exact(&mut question).await.expect("it arrives");
+
+    proxy.hold().await;
+    server.write_all(b"r").await.expect("the relay takes bytes");
+    until("the relay holding the answer", GRACE, || async {
+        (proxy.held_replies() == 1).then_some(())
+    })
+    .await
+    .expect("the answer is held");
+    assert!(would_block(&client), "a held answer came through");
+
+    proxy.release();
+    assert_eq!(read_exactly(&mut client, 1).await, b"r");
+}
+
+#[tokio::test]
+async fn a_connection_made_while_the_relay_holds_is_held_too() {
+    let proxy = Proxy::start(vec![echo_backend().await])
+        .await
+        .expect("the proxy starts");
+    proxy.hold().await;
+
+    let mut stream = TcpStream::connect(proxy.address()).await.expect("accepted");
+    stream.write_all(b"z").await.expect("the relay takes bytes");
+    until_held(&proxy, 1).await;
+
+    proxy.release();
+    assert_eq!(read_exactly(&mut stream, 1).await, b"z");
+}
+
+#[tokio::test]
+async fn a_held_answer_is_not_counted_as_a_held_command_and_a_held_command_is_not_counted_as_a_held_answer()
+ {
+    let backend = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port is free");
+    let proxy = Proxy::start(vec![backend.local_addr().expect("an address")])
+        .await
+        .expect("the proxy starts");
+    let mut client = TcpStream::connect(proxy.address()).await.expect("accepted");
+    let (mut server, _peer) = backend.accept().await.expect("the relay connects");
+
+    proxy.hold().await;
+    server.write_all(b"r").await.expect("the relay takes bytes");
+    until("the relay holding the answer", GRACE, || async {
+        (proxy.held_replies() == 1).then_some(())
+    })
+    .await
+    .expect("the answer is held");
+    assert_eq!(proxy.held_commands(), 0, "an answer counted as a command");
+
+    client.write_all(b"q").await.expect("the relay takes bytes");
+    until("the relay holding the command", GRACE, || async {
+        (proxy.held_commands() == 1).then_some(())
+    })
+    .await
+    .expect("the command is held");
+    assert_eq!(proxy.held_replies(), 1, "a command counted as an answer");
+
+    proxy.release();
+    assert_eq!(read_exactly(&mut client, 1).await, b"r");
+    let mut question = [0_u8; 1];
+    server.read_exact(&mut question).await.expect("it arrives");
 }

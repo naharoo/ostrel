@@ -48,7 +48,9 @@ fn key_set() -> KeySet {
 }
 
 fn compiler() -> CelCompiler {
-    CelCompiler::new(CelLimits::try_from(&ostrel_config::CelLimitsConfig::default()).unwrap())
+    CelCompiler::new(
+        CelLimits::new(4096, 100_000, Duration::from_hours(1)).expect("the limits hold"),
+    )
 }
 
 fn issuer() -> TokenIssuer {

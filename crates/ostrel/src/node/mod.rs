@@ -11,6 +11,7 @@ pub mod ops_port;
 pub mod readiness;
 pub mod serving;
 mod start;
+mod startup;
 pub mod use_cases;
 
 use std::future::Future;
@@ -55,8 +56,10 @@ use self::embedding::Port;
 use self::listeners::{ListenerUnsupported, servable};
 use self::metered_backend::MeteredBackend;
 use self::readiness::{Readiness, ReadinessCheck};
-use self::serving::{BindFailed, serving};
+use self::serving::{BindFailed, ListenFailed, serve_port};
 use self::start::Start;
+pub use self::startup::StartStep;
+use self::startup::{Checkpoints, Started, Taken, ended};
 use crate::backend::BackendOpenError;
 use crate::cli::Cli;
 use crate::config_check::ConfigProblems;
@@ -91,6 +94,8 @@ pub enum StartupAbort {
     Ownership(#[from] OwnershipRuleError),
     #[error("{0}")]
     Bind(#[from] BindFailed),
+    #[error("{0}")]
+    Listen(#[from] ListenFailed),
     #[error("{0}")]
     Dev(#[from] DevRefused),
     #[error("{0}")]
@@ -153,15 +158,41 @@ pub async fn dev(
 /// The steps are the startup sequence of the deployment-runtime spec, in order: the config, the secrets, the
 /// Backend and its layout, the node's lease, the contracts, the housekeeping, then the ports, then ready. Anything a node cannot do it aborts on, because a node that answers on some of its ports is worse
 /// than one that is not there.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the startup sequence is one ordered list of steps, and splitting it hides the order"
-)]
 async fn run(
     mut start: Start<'_>,
     secrets: &SecretSource<'_>,
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), StartupAbort> {
+    let mut shutdown = std::pin::pin!(shutdown);
+    let mut taken = Taken::nothing();
+    let checkpoints = Checkpoints::new(shutdown.as_mut(), start.stop_step());
+    let outcome = Box::pin(starting(&mut start, secrets, checkpoints, &mut taken)).await;
+    ended(taken, outcome).await
+}
+
+/// Ends the start with `Started::Stopped` where it was asked to stop, which every step of the start checks
+/// by the name of the step it is about to take.
+macro_rules! unless_asked_to_stop {
+    ($checkpoints:expr, $step:expr) => {
+        if $checkpoints.stop_at($step) {
+            return Ok(Started::Stopped);
+        }
+    };
+}
+
+/// The startup sequence and, once the node is ready, the node itself until `shutdown` resolves and its
+/// drain.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the startup sequence is one ordered list of steps, and splitting it hides the order"
+)]
+async fn starting(
+    start: &mut Start<'_>,
+    secrets: &SecretSource<'_>,
+    mut checkpoints: Checkpoints<'_, impl Future<Output = ()>>,
+    taken: &mut Taken,
+) -> Result<Started, StartupAbort> {
+    unless_asked_to_stop!(checkpoints, StartStep::Config);
     let readiness = Arc::new(Readiness::starting());
 
     let checked = start.config(secrets)?;
@@ -177,13 +208,16 @@ async fn run(
             name: without_auth.name.clone(),
         });
     }
+    unless_asked_to_stop!(checkpoints, StartStep::ClientAuth);
 
     let client = start.client_auth(&config, secrets, checked.federation)?;
     readiness.satisfy(ReadinessCheck::SigningKeysLoaded);
+    unless_asked_to_stop!(checkpoints, StartStep::Backend);
 
     let opened = start.open_backend(&config.backend, secrets).await?;
     let unmeasured: &'static dyn Backend = Box::leak(opened.backend);
     check_layout(unmeasured.layout_version().await?)?;
+    unless_asked_to_stop!(checkpoints, StartStep::Lease);
 
     let clock: &'static NodeClock = Box::leak(Box::new(
         NodeClock::sync(start.local_clock(), unmeasured).await?,
@@ -212,8 +246,10 @@ async fn run(
             started_at: clock.local_now(),
         },
     )));
+    taken.lease(lease);
     lease.renew().await?;
-    housekeeping::probe_once(backend, &readiness).await?;
+    housekeeping::probe_once(backend, &readiness, std::time::Instant::now()).await?;
+    unless_asked_to_stop!(checkpoints, StartStep::Contracts);
 
     let policy = checked.policy.clone();
     let rules: &'static Arc<ContractRules> = Box::leak(Box::new(Arc::new(ContractRules::new(
@@ -228,6 +264,7 @@ async fn run(
         tracing::error!(%failed, "a contract revision this node holds no longer loads");
     }
     readiness.satisfy(ReadinessCheck::ContractsLoaded);
+    unless_asked_to_stop!(checkpoints, StartStep::Housekeeping);
 
     let cel: &'static CelCompiler = rules.cel();
     let authz_defaults = Box::leak(Box::new(checked.authz_defaults));
@@ -260,52 +297,48 @@ async fn run(
     let mut ports = Switch::watched_by(Arc::clone(&readiness));
     let mut ops = Switch::new();
 
+    unless_asked_to_stop!(checkpoints, StartStep::Ops);
     start.announce()?;
-    let ops_listener = start.bind(Port::Ops, &config.ops.bind).await?;
-    let stop = ops.signal();
-    ops.run(
+    let ops_listener = start.bind(Port::Ops, &config.ops.bind).await?.listen()?;
+    serve_port(
+        &mut ops,
         "the ops port",
-        serving(
-            ops_listener,
-            ops_port::router(
-                Arc::clone(&readiness),
-                ops_port::Scrape {
-                    metrics: Arc::clone(&metrics),
-                    invalid_ops: Arc::new(|| latest.invalid_op_count()),
-                },
-            ),
-            stop,
+        ops_listener,
+        ops_port::router(
+            Arc::clone(&readiness),
+            ops_port::Scrape {
+                metrics: Arc::clone(&metrics),
+                invalid_ops: Arc::new(|| latest.invalid_op_count()),
+            },
         ),
     );
 
-    if let (Some(_client), Some(control_auth)) = (client.as_ref(), start.control(checked.control)) {
+    let control_port = if let (Some(_client), Some(control_auth)) =
+        (client.as_ref(), start.control(checked.control))
+    {
         let pipeline: &'static ContractPipeline = Box::leak(Box::new(ContractPipeline::new(
             Arc::clone(rules),
             &config.registry.ownership,
         )?));
+        unless_asked_to_stop!(checkpoints, StartStep::Control);
         let control_listener = start.bind(Port::Control, &config.control.bind).await?;
-        let stop = ports.signal();
-        ports.run(
-            "the control port",
-            serving(
-                control_listener,
-                control_port::admin_api(
-                    control_port::ContractParts {
-                        pipeline,
-                        backend,
-                        latest,
-                    },
-                    Arc::new(control_auth),
-                    wall_clock(),
-                ),
-                stop,
-            ),
+        let admin_api = control_port::admin_api(
+            control_port::ContractParts {
+                pipeline,
+                backend,
+                latest,
+            },
+            Arc::new(control_auth),
+            wall_clock(),
         );
+        Some((control_listener, admin_api))
     } else {
         tracing::warn!(
             "the control port is not served: `auth.control` configures no control auth to protect it"
         );
-    }
+        None
+    };
+    let mut data_ports = Vec::new();
 
     if let (Some(client), Some(caller_auth)) = (client.as_ref(), caller_auth) {
         let admission: &'static AdmissionPipeline<'static> = Box::leak(Box::new(
@@ -373,6 +406,7 @@ async fn run(
         let responders = use_cases::responder_use_cases(sessions, &client.auth, wall_clock());
         let sdks = SupportWindow::new(version::binary_release(), &config.sdk);
         for listener in &served_listeners {
+            unless_asked_to_stop!(checkpoints, StartStep::Listener);
             let bound_listener = start
                 .bind(Port::Listener(&listener.name), &listener.bind)
                 .await?;
@@ -391,23 +425,36 @@ async fn run(
                 claim_interval: config.housekeeping.poll_interval.as_duration(),
                 stops: stops.clone(),
             };
-            let stop = ports.signal();
-            ports.run(
-                "a data listener",
-                serving(
-                    bound_listener,
-                    data_listener(listener, service, client, config.auth.client.as_ref()),
-                    stop,
-                ),
-            );
+            data_ports.push((
+                bound_listener,
+                data_listener(listener, service, client, config.auth.client.as_ref()),
+            ));
         }
     }
 
+    unless_asked_to_stop!(checkpoints, StartStep::Listening);
+    let control_port = control_port
+        .map(|(bound_control, admin_api)| {
+            bound_control.listen().map(|listener| (listener, admin_api))
+        })
+        .transpose()?;
+    let data_ports = data_ports
+        .into_iter()
+        .map(|(bound_listener, router)| bound_listener.listen().map(|listener| (listener, router)))
+        .collect::<Result<Vec<_>, _>>()?;
+    if let Some((control_listener, admin_api)) = control_port {
+        serve_port(&mut ports, "the control port", control_listener, admin_api);
+    }
+    for (listener, router) in data_ports {
+        serve_port(&mut ports, "a data listener", listener, router);
+    }
+
+    taken.handed_to_drain();
     readiness.satisfy(ReadinessCheck::NotDraining);
     start.ready();
     tracing::info!(%node_id, "this node is ready");
 
-    housekeeping.alongside(shutdown).await;
+    housekeeping.alongside(checkpoints.into_shutdown()).await;
     let steps = drain(DrainOf {
         readiness: &readiness,
         streams: &streams,
@@ -419,7 +466,7 @@ async fn run(
     .await;
     tracing::info!(?steps, "this node drained");
     ops.flip_and_join().await;
-    Ok(())
+    Ok(Started::Ran)
 }
 
 /// The parts of a node its loops read.

@@ -1,16 +1,20 @@
 use std::num::NonZeroU32;
-use std::time::Duration;
 
 use super::*;
 use crate::connection::CommandPool;
 use crate::settings::RedisTarget;
 use crate::test_support::TestRedis;
 
+/// The only thing that ends a command to a server that is paused for good.
+const SHORT_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(100);
+/// Milliseconds: an hour, which no test outlives, so the server never answers the command.
+const PAUSED_FOR_GOOD: u64 = 3_600_000;
+
 async fn check(url: &str) -> Result<EvictionPolicy, ConnectError> {
     let pool = CommandPool::open(
         RedisTarget::standalone(url).unwrap(),
         NonZeroU32::new(1).unwrap(),
-        Duration::from_secs(2),
+        crate::test_support::COMMAND_TIMEOUT,
     )
     .await
     .unwrap();
@@ -74,14 +78,14 @@ async fn fails_when_the_policy_cannot_be_read_for_another_reason() {
     let pool = CommandPool::open(
         RedisTarget::standalone(&redis.url).unwrap(),
         NonZeroU32::new(1).unwrap(),
-        Duration::from_millis(200),
+        SHORT_TIMEOUT,
     )
     .await
     .unwrap();
     let mut connection = pool.connection().await.unwrap();
     redis::cmd("CLIENT")
         .arg("PAUSE")
-        .arg(1_000)
+        .arg(PAUSED_FOR_GOOD)
         .arg("ALL")
         .query_async::<()>(&mut redis.admin().await)
         .await

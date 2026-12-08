@@ -123,7 +123,7 @@ fn a_call_rule_over_the_cost_budget_denies() {
     let estimate = CostEstimate::of(&parse(source));
     let limit = estimate.single_pass + 2 * estimate.per_iteration;
     let rule = CallRule::compile_config(
-        &compiler_with(limit, Duration::from_secs(1)),
+        &compiler_with(limit, Duration::from_hours(1)),
         &expression(source),
     )
     .unwrap();
@@ -141,7 +141,7 @@ fn a_call_rule_past_the_evaluation_timeout_denies() {
     let timeout = Duration::from_nanos(1);
     let rule = CallRule::compile_config(
         &compiler_with(u64::MAX, timeout),
-        &expression("[1, 2, 3].all(x, x > 0)"),
+        &expression(&format!("[{}].all(x,x>0)", vec!["1"; 2000].join(","))),
     )
     .unwrap();
 
