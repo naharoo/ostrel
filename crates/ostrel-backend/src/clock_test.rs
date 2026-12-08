@@ -180,3 +180,233 @@ fn system_clock_reads_the_system_time() {
     let after = ts_from_system_time(SystemTime::now()).unwrap();
     assert!(before <= now && now <= after);
 }
+
+mod sleeping {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context, Poll, Wake, Waker};
+
+    use super::*;
+
+    struct CountingWaker {
+        wakes: AtomicUsize,
+    }
+
+    impl Wake for CountingWaker {
+        fn wake(self: Arc<Self>) {
+            self.wakes.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    struct RecordingWaker {
+        name: &'static str,
+        order: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    impl Wake for RecordingWaker {
+        fn wake(self: Arc<Self>) {
+            self.order.lock().unwrap().push(self.name);
+        }
+    }
+
+    fn counting() -> (Arc<CountingWaker>, Waker) {
+        let counter = Arc::new(CountingWaker {
+            wakes: AtomicUsize::new(0),
+        });
+        let waker = Waker::from(Arc::clone(&counter));
+        (counter, waker)
+    }
+
+    fn recording(name: &'static str, order: &Arc<Mutex<Vec<&'static str>>>) -> Waker {
+        Waker::from(Arc::new(RecordingWaker {
+            name,
+            order: Arc::clone(order),
+        }))
+    }
+
+    fn poll_once(sleep: &mut Sleep<'_>, waker: &Waker) -> Poll<()> {
+        Pin::new(sleep).poll(&mut Context::from_waker(waker))
+    }
+
+    #[test]
+    fn a_manual_sleeper_whose_instant_has_passed_completes_at_once() {
+        let clock = ManualClock::new(ts(1_000));
+        let (_counter, waker) = counting();
+
+        let mut sleeper = clock.sleep_until(ts(1_000));
+        let mut earlier = clock.sleep_until(ts(10));
+
+        assert_eq!(poll_once(&mut sleeper, &waker), Poll::Ready(()));
+        assert_eq!(poll_once(&mut earlier, &waker), Poll::Ready(()));
+    }
+
+    #[test]
+    fn a_manual_sleeper_waits_for_the_clock_to_reach_its_instant() {
+        let clock = ManualClock::new(ts(1_000));
+        let (counter, waker) = counting();
+        let mut sleeper = clock.sleep_until(ts(1_500));
+
+        assert_eq!(poll_once(&mut sleeper, &waker), Poll::Pending);
+        clock.advance(Duration::from_micros(499)).unwrap();
+        assert_eq!(counter.wakes.load(Ordering::SeqCst), 0);
+        assert_eq!(poll_once(&mut sleeper, &waker), Poll::Pending);
+
+        clock.advance(Duration::from_micros(1)).unwrap();
+
+        assert_eq!(counter.wakes.load(Ordering::SeqCst), 1);
+        assert_eq!(poll_once(&mut sleeper, &waker), Poll::Ready(()));
+    }
+
+    #[test]
+    fn a_manual_sleeper_is_woken_by_a_set_that_reaches_its_instant() {
+        let clock = ManualClock::new(ts(1_000));
+        let (counter, waker) = counting();
+        let mut sleeper = clock.sleep_until(ts(1_500));
+        assert_eq!(poll_once(&mut sleeper, &waker), Poll::Pending);
+
+        clock.set(ts(9_000)).unwrap();
+
+        assert_eq!(counter.wakes.load(Ordering::SeqCst), 1);
+        assert_eq!(poll_once(&mut sleeper, &waker), Poll::Ready(()));
+    }
+
+    #[test]
+    fn an_advance_that_passes_one_of_two_sleepers_wakes_only_that_one() {
+        let clock = ManualClock::new(ts(0));
+        let (near_counter, near_waker) = counting();
+        let (far_counter, far_waker) = counting();
+        let mut near = clock.sleep_until(ts(100));
+        let mut far = clock.sleep_until(ts(300));
+        assert_eq!(poll_once(&mut near, &near_waker), Poll::Pending);
+        assert_eq!(poll_once(&mut far, &far_waker), Poll::Pending);
+
+        clock.advance(Duration::from_micros(200)).unwrap();
+
+        assert_eq!(near_counter.wakes.load(Ordering::SeqCst), 1);
+        assert_eq!(far_counter.wakes.load(Ordering::SeqCst), 0);
+        assert_eq!(poll_once(&mut near, &near_waker), Poll::Ready(()));
+        assert_eq!(poll_once(&mut far, &far_waker), Poll::Pending);
+
+        clock.advance(Duration::from_micros(100)).unwrap();
+
+        assert_eq!(far_counter.wakes.load(Ordering::SeqCst), 1);
+        assert_eq!(poll_once(&mut far, &far_waker), Poll::Ready(()));
+    }
+
+    #[test]
+    fn an_advance_wakes_the_sleepers_it_passes_in_the_order_of_their_instants() {
+        let clock = ManualClock::new(ts(0));
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let mut last = clock.sleep_until(ts(300));
+        let mut first = clock.sleep_until(ts(100));
+        let mut middle = clock.sleep_until(ts(200));
+        assert_eq!(
+            poll_once(&mut last, &recording("last", &order)),
+            Poll::Pending
+        );
+        assert_eq!(
+            poll_once(&mut first, &recording("first", &order)),
+            Poll::Pending
+        );
+        assert_eq!(
+            poll_once(&mut middle, &recording("middle", &order)),
+            Poll::Pending
+        );
+
+        clock.advance(Duration::from_micros(500)).unwrap();
+
+        assert_eq!(*order.lock().unwrap(), vec!["first", "middle", "last"]);
+    }
+
+    #[test]
+    fn two_sleepers_of_one_instant_are_both_woken() {
+        let clock = ManualClock::new(ts(0));
+        let (a_counter, a_waker) = counting();
+        let (b_counter, b_waker) = counting();
+        let mut a = clock.sleep_until(ts(100));
+        let mut b = clock.sleep_until(ts(100));
+        assert_eq!(poll_once(&mut a, &a_waker), Poll::Pending);
+        assert_eq!(poll_once(&mut b, &b_waker), Poll::Pending);
+
+        clock.advance(Duration::from_micros(100)).unwrap();
+
+        assert_eq!(a_counter.wakes.load(Ordering::SeqCst), 1);
+        assert_eq!(b_counter.wakes.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_dropped_manual_sleeper_is_never_woken() {
+        let clock = ManualClock::new(ts(0));
+        let (counter, waker) = counting();
+        let mut sleeper = clock.sleep_until(ts(100));
+        assert_eq!(poll_once(&mut sleeper, &waker), Poll::Pending);
+        drop(sleeper);
+
+        clock.advance(Duration::from_micros(100)).unwrap();
+
+        assert_eq!(counter.wakes.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_manual_sleeper_polled_again_with_a_new_waker_wakes_the_new_one_only() {
+        let clock = ManualClock::new(ts(0));
+        let (old_counter, old_waker) = counting();
+        let (new_counter, new_waker) = counting();
+        let mut sleeper = clock.sleep_until(ts(100));
+        assert_eq!(poll_once(&mut sleeper, &old_waker), Poll::Pending);
+        assert_eq!(poll_once(&mut sleeper, &new_waker), Poll::Pending);
+
+        clock.advance(Duration::from_micros(100)).unwrap();
+
+        assert_eq!(old_counter.wakes.load(Ordering::SeqCst), 0);
+        assert_eq!(new_counter.wakes.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_manual_sleeper_does_not_complete_by_the_passing_of_real_time() {
+        let clock = ManualClock::new(ts(0));
+        let (_counter, waker) = counting();
+        let mut sleeper = clock.sleep_until(ts(1));
+
+        assert_eq!(poll_once(&mut sleeper, &waker), Poll::Pending);
+        assert_eq!(poll_once(&mut sleeper, &waker), Poll::Pending);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_system_clock_sleeps_to_an_instant_ahead_on_the_runtimes_timer() {
+        let (counter, waker) = counting();
+        let until = ts(SystemClock.now().unix_micros() + 3_600_000_000);
+        let mut sleeper = SystemClock.sleep_until(until);
+        assert_eq!(poll_once(&mut sleeper, &waker), Poll::Pending);
+
+        tokio::time::advance(Duration::from_secs(3_601)).await;
+
+        assert_eq!(counter.wakes.load(Ordering::SeqCst), 1);
+        assert_eq!(poll_once(&mut sleeper, &waker), Poll::Ready(()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_system_clock_does_not_sleep_to_an_instant_not_ahead() {
+        let (_counter, waker) = counting();
+        let mut at_the_epoch = SystemClock.sleep_until(Ts::UNIX_EPOCH);
+        let mut now = SystemClock.sleep_until(SystemClock.now());
+
+        assert_eq!(poll_once(&mut at_the_epoch, &waker), Poll::Ready(()));
+        assert_eq!(poll_once(&mut now, &waker), Poll::Ready(()));
+    }
+
+    #[test]
+    fn a_sleeper_is_made_through_the_clock_port() {
+        let manual = Arc::new(ManualClock::new(ts(1_000)));
+        let port: Arc<dyn Clock> = Arc::<ManualClock>::clone(&manual);
+        let (_counter, waker) = counting();
+
+        let mut sleeper = port.sleep_until(ts(1_010));
+        assert_eq!(poll_once(&mut sleeper, &waker), Poll::Pending);
+        manual.advance(Duration::from_micros(10)).unwrap();
+
+        assert_eq!(poll_once(&mut sleeper, &waker), Poll::Ready(()));
+    }
+}
