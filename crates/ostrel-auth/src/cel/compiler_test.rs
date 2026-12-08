@@ -842,17 +842,20 @@ fn iteration_past_the_cost_budget_fails_and_is_not_absorbed() {
     );
 }
 
+/// An iteration long enough that evaluating it outlasts the timeout of one nanosecond on any clock tick, so the
+/// deadline passes during the evaluation and no later than its last iteration.
+fn a_long_iteration() -> String {
+    format!("[{}].all(x, x > 0)", vec!["1"; 2000].join(", "))
+}
+
 #[test]
 fn iteration_after_the_deadline_times_out() {
     let timeout = Duration::from_nanos(1);
-    let compiler = compiler_with(4096, u64::MAX, timeout);
+    let compiler = compiler_with(100_000, u64::MAX, timeout);
 
     assert_eq!(
         compiler
-            .compile_config_expression::<bool>(
-                CelEnvironment::AuthzServe,
-                "[1, 2, 3].all(x, x > 0)"
-            )
+            .compile_config_expression::<bool>(CelEnvironment::AuthzServe, &a_long_iteration())
             .unwrap()
             .evaluate(&Identities::new().serve()),
         Err(EvaluationError::Timeout { limit: timeout })
