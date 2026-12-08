@@ -34,6 +34,22 @@ fn an_iteration_after_the_deadline_exhausts_time() {
 }
 
 #[test]
+fn a_timeout_too_large_to_add_to_an_instant_never_expires_by_time() {
+    let budget = EvaluationBudget::new(2, Duration::MAX);
+    assert!(!budget.is_interrupted());
+    assert!(!budget.is_interrupted());
+    assert_eq!(budget.exhaustion(), None);
+}
+
+#[test]
+fn a_timeout_too_large_to_add_to_an_instant_still_bounds_cost() {
+    let budget = EvaluationBudget::new(1, Duration::MAX);
+    assert!(!budget.is_interrupted());
+    assert!(budget.is_interrupted());
+    assert_eq!(budget.exhaustion(), Some(Exhaustion::Cost));
+}
+
+#[test]
 fn exhaustion_is_sticky() {
     let budget = EvaluationBudget::new(0, LONG);
     budget.is_interrupted();
