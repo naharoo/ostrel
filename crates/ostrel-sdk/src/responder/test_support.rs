@@ -644,6 +644,20 @@ pub(crate) fn invocation(call: &str, number: u32, op: &str, payload: &[u8]) -> s
     server::Frame::Invocation(invocation_frame(call, number, op, payload))
 }
 
+/// An invocation the node claimed through the registration it holds as `reg_id`.
+pub(crate) fn invocation_through(
+    reg_id: &str,
+    call: &str,
+    number: u32,
+    op: &str,
+    payload: &[u8],
+) -> server::Frame {
+    server::Frame::Invocation(wire::Invocation {
+        reg_id: reg_id.to_owned(),
+        ..invocation_frame(call, number, op, payload)
+    })
+}
+
 fn attempt_state(
     call: &str,
     number: u32,
