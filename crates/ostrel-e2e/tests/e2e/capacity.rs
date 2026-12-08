@@ -312,6 +312,7 @@ async fn a_call_queued_in_a_group_whose_responders_are_gone_is_retried_after_no_
     let mut options = waiting_for_a_credit()?;
     options.extra.options.retry = Some(retry_policy());
     options.timing.lease_ttl = SHORT_LEASE;
+    options.timing.heartbeat_interval = SHORT_LEASE / 3;
     let cluster = cluster_of(options).await?;
     let (_eu, _eu_reg) = orders_session(&cluster, "eu").await?;
     let caller = cluster.client(0).await?;

@@ -530,6 +530,10 @@ pub(crate) async fn until_attempts_ended(
 pub(crate) const FIRST_BACKOFF: Duration = Duration::from_mins(10);
 /// How long an attempt lease of a [`retrying`] cluster lasts on its manual clock.
 pub(crate) const LEASE_TTL: Duration = Duration::from_mins(15);
+/// A heartbeat that flows in real time: a scenario that moves the clock by more than a lease and waits for the
+/// registrations to be renewed (`advance_clock_renewing`) needs the responders' heartbeats to land inside the
+/// failure bound. Far below a third of [`LEASE_TTL`], which no stall of a machine crosses.
+pub(crate) const HEARTBEAT_THAT_RENEWS: Duration = Duration::from_secs(1);
 /// The longest call of a [`retrying`] cluster.
 pub(crate) const LONGEST_CALL: Duration = Duration::from_hours(1);
 
@@ -545,6 +549,7 @@ pub(crate) fn on_a_manual_clock(nodes: usize) -> ClusterOptions {
             ..Extra::default()
         },
         timing: Timing {
+            heartbeat_interval: HEARTBEAT_THAT_RENEWS,
             lease_ttl: LEASE_TTL,
             ..Timing::default()
         },
@@ -581,6 +586,7 @@ pub(crate) fn retrying(nodes: usize, retry: RetrySpec) -> ClusterOptions {
             ..Extra::default()
         },
         timing: Timing {
+            heartbeat_interval: HEARTBEAT_THAT_RENEWS,
             lease_ttl: LEASE_TTL,
             ..Timing::default()
         },

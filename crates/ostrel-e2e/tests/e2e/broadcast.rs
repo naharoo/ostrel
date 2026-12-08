@@ -36,10 +36,10 @@ use ostrel_testkit::example_contract::{
 use prost::Message as _;
 
 use crate::support::{
-    LONG_CALL, Test, accepted_frame, assert_frames_are_the_branches_of, broadcast_final_of,
-    cancel_frame, cluster_serving_broadcast_with, cluster_serving_contracts, options, outcome_of,
-    recorded, retry_policy, retrying, summed, triple, until_attempts_ended, until_groups_serve,
-    watching_reapers,
+    LEASE_TTL, LONG_CALL, Test, accepted_frame, assert_frames_are_the_branches_of,
+    broadcast_final_of, cancel_frame, cluster_serving_broadcast_with, cluster_serving_contracts,
+    options, outcome_of, recorded, retry_policy, retrying, summed, triple, until_attempts_ended,
+    until_groups_serve, watching_reapers,
 };
 use crate::waiting::until_in;
 
@@ -745,7 +745,7 @@ const LONGEST_CALL_ON_THE_CLOCK: Duration = crate::support::LONGEST_CALL;
 #[tokio::test(flavor = "multi_thread")]
 async fn a_branch_whose_responder_is_killed_is_redelivered_alone_and_the_other_branches_run_once()
 -> Test {
-    let cluster = cluster_serving_broadcast_with(options(4)).await?;
+    let cluster = cluster_serving_broadcast_with(crate::support::on_a_manual_clock(4)).await?;
     let east = cluster.broadcast_responder(1, "east", 2)?;
     let north = cluster.broadcast_responder(2, "north", 2)?;
     let mut lost = cluster.broadcast_responder(3, "south", 2)?;
@@ -756,25 +756,25 @@ async fn a_branch_whose_responder_is_killed_is_redelivered_alone_and_the_other_b
     );
     let started = format!("started {notice}");
 
-    let mut call = raw_notice(&cluster, Notices::REPLICATE, &notice, CALL_TIMEOUT).await?;
+    let mut call = raw_notice(
+        &cluster,
+        Notices::REPLICATE,
+        &notice,
+        LONGEST_CALL_ON_THE_CLOCK,
+    )
+    .await?;
     for responder in [&east, &north, &lost] {
         responder
             .event("the branch starting", &started, GRACE)
             .await?;
     }
     let mut standby = cluster.broadcast_responder(3, "south", 2)?;
-    let Timing {
-        lease_ttl,
-        reaper_interval,
-        ..
-    } = cluster.timing();
     lost.kill().await?;
+    cluster
+        .advance_clock_renewing(LEASE_TTL + Duration::from_secs(1), Notices::REPLICATE, 3)
+        .await?;
     standby
-        .event(
-            "the redelivered branch starting",
-            &started,
-            lease_ttl + reaper_interval + GRACE,
-        )
+        .event("the redelivered branch starting", &started, GRACE)
         .await?;
     standby.release("south-held").await?;
     let done = broadcast_final_of(&mut call.stream).await?;

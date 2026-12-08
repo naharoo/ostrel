@@ -21,10 +21,10 @@ use ostrel_testkit::shipping_contract::{ShipmentsClient, pb as shipping};
 use prost::Message as _;
 
 use crate::support::{
-    FIRST_BACKOFF, LONG_CALL, LONGEST_CALL, Test, accepted, cluster_serving_contracts,
-    cluster_serving_shipping, cluster_with, create_call, options, order_call, outcome_of, recorded,
-    retry_policy, retrying, summed, triple, until_attempts_ended, until_backing_off,
-    watching_reapers,
+    FIRST_BACKOFF, LEASE_TTL, LONG_CALL, LONGEST_CALL, Test, accepted, cluster_serving_contracts,
+    cluster_serving_shipping, cluster_with, create_call, on_a_manual_clock, options, order_call,
+    outcome_of, recorded, retry_policy, retrying, summed, triple, until_attempts_ended,
+    until_backing_off, watching_reapers,
 };
 use crate::waiting::until_in;
 
@@ -237,29 +237,23 @@ async fn a_handler_that_returns_its_cancellation_after_a_cancel_ends_the_call_ca
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cancellation_returned_by_the_second_attempt_of_a_redelivered_call_ends_it_cancelled_by_the_ack()
 -> Test {
-    let cluster = cluster_with(options(1)).await?;
+    let cluster = cluster_with(on_a_manual_clock(1)).await?;
     let mut lost = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
     let order = Behaviour::ReturnCancelled.order_id("redelivered-cancelled");
     let started = format!("started {order}");
-    let handle = accepted(&caller, create_call(&order, LONG_CALL)?).await?;
+    let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
     lost.event("the first attempt starting", &started, GRACE)
         .await?;
     let standby = cluster.responder(0, "warehouse", 1)?;
-    let Timing {
-        lease_ttl,
-        reaper_interval,
-        ..
-    } = cluster.timing();
     lost.kill().await?;
+    cluster
+        .advance_clock_renewing(LEASE_TTL + Duration::from_secs(1), Orders::CREATE, 1)
+        .await?;
     standby
-        .event(
-            "the redelivered attempt starting",
-            &started,
-            lease_ttl + reaper_interval + GRACE,
-        )
+        .event("the redelivered attempt starting", &started, GRACE)
         .await?;
 
     cluster
