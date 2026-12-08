@@ -177,7 +177,9 @@ impl ContractPipeline {
     /// write got in first, it re-runs the breaking-change check against the new latest revision once, then
     /// gives up with [`PipelineError::Conflict`]. Content equal to the latest revision writes nothing. A revision it
     /// wrote is the node's latest when the push returns, so a responder registering at once is not refused for
-    /// want of it.
+    /// want of it, unless the node could not read it back: the write happened and must not be reported as failed,
+    /// so the push is still `Ok(Written)`, a warning names the revision, and the node follows it at its next
+    /// sync.
     pub async fn push(
         &self,
         backend: &dyn Backend,
@@ -197,7 +199,7 @@ impl ContractPipeline {
             match backend.put_revision(write, snapshot.seq).await? {
                 PutRevision::Written { seq, revision } => {
                     if let Err(error) = revisions.sync(backend).await {
-                        tracing::warn!(%error, "the written revision is not yet the node's latest; following the notification");
+                        tracing::warn!(%error, %revision, "the written revision is not yet the node's latest; following the notification");
                     }
                     return Ok(PushReport {
                         revision,
