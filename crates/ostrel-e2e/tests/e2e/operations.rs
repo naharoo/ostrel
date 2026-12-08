@@ -22,7 +22,6 @@ use crate::support::{
 const LEASE_NO_DELAY_REACHES: Duration = Duration::from_secs(120);
 /// A lease that a clock moved by one second more than it crosses, and that no scenario that holds it waits for.
 const LEASE_OF_AN_OUTAGE: Duration = Duration::from_secs(60);
-const COMMAND_TIMEOUT_NO_DELAY_REACHES: Duration = Duration::from_secs(600);
 const LONG_CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[tokio::test(flavor = "multi_thread")]
@@ -101,13 +100,12 @@ async fn until_every_node_is(cluster: &Cluster, ready: bool) -> Test {
     Ok(())
 }
 
-/// Every node reaches Redis through a relay the scenario holds, and waits for the answer of a Backend command
-/// longer than any scenario lasts, so that no node gives up on a held command.
+/// Every node reaches Redis through a relay the scenario holds; a node never gives up on a held command by the
+/// clock, as the harness's default command timeout is out of reach.
 fn through_relays() -> ClusterOptions {
     let long = long_lease();
     ClusterOptions {
         extra: Extra {
-            redis_command_timeout: Some(COMMAND_TIMEOUT_NO_DELAY_REACHES),
             redis_relay: true,
             ..long.extra.clone()
         },

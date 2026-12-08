@@ -117,6 +117,7 @@ backend:
   kind: redis
   redis:
     url_env: OSTREL_E2E_REDIS_URL
+    command_timeout: 600000ms
 listeners:
   - name: internal
     kind: grpc
@@ -163,7 +164,8 @@ auth:
 ";
 
 #[test]
-fn the_rendered_config_carries_the_redis_command_timeout_the_extra_names_and_one_no_delay_reaches_otherwise() {
+fn the_rendered_config_carries_the_redis_command_timeout_the_extra_names_and_one_no_delay_reaches_otherwise()
+ {
     let none = ClusterConfig::from_yaml(&config().render()).expect("the rendered config parses");
     let extra = Extra {
         redis_command_timeout: Some(Duration::from_secs(300)),
