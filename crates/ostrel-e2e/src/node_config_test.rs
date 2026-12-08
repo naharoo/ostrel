@@ -163,10 +163,10 @@ auth:
 ";
 
 #[test]
-fn the_rendered_config_carries_the_redis_command_timeout_the_extra_names_and_none_otherwise() {
+fn the_rendered_config_carries_the_redis_command_timeout_the_extra_names_and_one_no_delay_reaches_otherwise() {
     let none = ClusterConfig::from_yaml(&config().render()).expect("the rendered config parses");
     let extra = Extra {
-        redis_command_timeout: Some(Duration::from_secs(600)),
+        redis_command_timeout: Some(Duration::from_secs(300)),
         ..Extra::default()
     };
     let set = ClusterConfig::from_yaml(&NodeConfig { extra, ..config() }.render())
@@ -179,9 +179,9 @@ fn the_rendered_config_carries_the_redis_command_timeout_the_extra_names_and_non
                 .expect("redis is configured")
                 .command_timeout
         ),
-        Duration::from_secs(600)
+        Duration::from_secs(300)
     );
-    assert_ne!(
+    assert_eq!(
         Duration::from(
             none.backend
                 .redis
