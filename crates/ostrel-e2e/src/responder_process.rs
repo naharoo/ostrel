@@ -145,7 +145,7 @@ impl ResponderProcess {
             }
         };
         until("the fence handed back", GRACE, || async {
-            let handed_back = written && self.events.lines().iter().any(|line| *line == fence);
+            let handed_back = written && self.events.lines().contains(&fence);
             (handed_back || self.events.ended()).then_some(())
         })
         .await
