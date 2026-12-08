@@ -1,21 +1,24 @@
-# 0154. A Broadcast caller reads branches from a handle that yields each once and collects the decided call from its final frame
+# 0154. A Broadcast caller reads branches as a stream and collects the decided call as a result that keeps the branches
 
 - Status: Accepted
 - Date: 2026-12-08
 
 ## Context
 
-A node sends a caller that lists `broadcast` one `branch` frame per branch and then `Final`, which lists every branch; a re-attached stream gets the branches again from the start ([ADR 0144](0144-a-caller-is-sent-one-branch-frame-for-every-branch-of-a-broadcast-and-then-the-final-frame.md)). [§30.5](../spec/30-sdks-codegen.md) names a stream of branch results and `collect()` and no more of their shape.
+A node sends a caller that lists `broadcast` one `branch` frame per branch and then `Final`; a re-attached stream gets the branches again from the start ([ADR 0144](0144-a-caller-is-sent-one-branch-frame-for-every-branch-of-a-broadcast-and-then-the-final-frame.md)). [§30.5](../spec/30-sdks-codegen.md) is normative on the caller's shape: `branches()` is a stream of branch results and `collect().await?` is a `Result`. It leaves open only what the `Err` of `collect()` carries.
 
 ## Decision
 
-- `Client::start_broadcast` answers a `BroadcastHandle`; `Client::broadcast` waits for the decision. `broadcast` joins the capabilities every rpc lists.
-- `next_branch()` yields a branch as its frame arrives and `None` once the call is decided or cannot be followed. A branch whose group was yielded already is dropped, so a re-attach never yields one twice.
-- `collect()` answers `Collected`: the outcome of the call and the branches `Final` lists, in the order of the dispatch. A call that ended with no decision (a broken stream that cannot be re-attached, a refusal) collects its failure and no branch. It does not fail as a `Result`, because a Broadcast's outcome is data beside its branches.
-- `Final` and the frames must agree. A branch `Final` lists that no frame carried (`BranchMissingFromFinal`), a frame `Final` does not list (`BranchNotInFinal`), one listed with another outcome or payload (`BranchDiffersFromFinal`), and a branch without an outcome (`BranchWithoutOutcome`) are protocol violations, so the call ends as such and nothing from `Final` is trusted.
-- A `branch` frame, or a `Final` that lists branches, on a call that was not made as a Broadcast is the unexpected frame it is today. A frame after `Final` is never read.
-- The generated stub of a Broadcast op has `branches()` (the handle with typed branches) and `collect()` (typed outcome and branches), and no `IntoFuture`.
+- `branches()` of a generated Broadcast call answers a stream of typed branches (`ostrel_sdk::Stream`, the `futures-core` trait the SDK already depends on), ending when the call is decided or cannot be followed. A branch whose group was yielded already is dropped, so a re-attach never yields one twice; a group twice on one stream, or a repeat that differs from what was yielded, is a protocol violation.
+- `collect().await` is a `Result`. `Ok` carries the response the call was decided with and every branch the decision lists, in the order of the dispatch. `Err` is the call's error (the `?` of the spec) **and the branches received**: whatever a caller was sent is never lost with the call. The error implements `std::error::Error`, with the call's error as its source.
+- The SDK handle beneath the stream keeps `next_branch()` and `collect()`; its `Collected` carries the outcome of the call as data beside its branches, and the generated stub turns it into the `Result`.
+- `Final` and the frames agree as [ADR 0144](0144-a-caller-is-sent-one-branch-frame-for-every-branch-of-a-broadcast-and-then-the-final-frame.md) says: the frames received are a subset of the branches `Final` lists; a `Final` that lists no branch is the call's own outcome and the branches received stay with the caller. Frames that disagree with `Final`, and a branch without an outcome, are protocol violations, and the call ends as such with the branches received.
+- Only the streams read for branches (`start_broadcast`, `broadcast`, `attach_broadcast`) list the `broadcast` capability; any other caller is sent `Final` alone.
+
+## Alternatives considered
+
+An infallible `collect()` answering a value with the outcome as data (`Collected { outcome: Result<..>, branches }`) was the first builder's shape. It loses nothing, but it is not the shape the spec names, which the maintainer owns; the spec's `Result` stands until the maintainer changes it, and `Err` carrying the branches gives what the alternative gave.
 
 ## Consequences
 
-A caller can act on the first branch before the call is decided. The comparison costs a pass over the branches at the end. The spec's `collect().await?` becomes `collect().await` with the outcome inside.
+A caller can act on the first branch before the call is decided, and `collect().await?` composes with `?` as every other call does. A caller that needs the branches of a failed call reads them from the error.

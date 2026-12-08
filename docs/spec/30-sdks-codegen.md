@@ -63,8 +63,8 @@ let r = h.result().await;                          // or h.cancel("user aborted"
 let h2 = ostrel.attach::<ExportResponse>(call_id).await?;
 
 // broadcast
-let mut branches = quotes.quote_all(req).branches().await?;   // handle: branches.next_branch().await yields each branch once, as it ends
-let all = quotes.quote_all(req).collect().await;              // QuoteAllCollected { outcome: Result<…>, branches: Vec<QuoteAllBranch> }
+let mut branches = quotes.quote_all(req).branches().await?;   // Stream<Item = BranchResult<QuoteResponse, QuoteError>>
+let all = quotes.quote_all(req).collect().await?;             // Collected { outcome, branches: Vec<…> }
 
 // progress of any call
 let r = orders.export(req).on_progress(|report| println!("{:?}", report.percent())).await;
@@ -85,7 +85,7 @@ Python 3.10+: asyncio API (`await orders.create(req, on_behalf_of=…)`), async 
 
 Generated clients build their op ids and content hashes with `ostrel_proto::op_id!` and `ostrel_proto::content_hash!` (Rust), which refuse an invalid literal at build time.
 
-- Every call has `on_progress(..)`, handing the responder's reports to the function given ([ADR 0153](../adr/0153-a-call-of-a-generated-client-hands-the-reports-of-its-responder-to-the-function-its-caller-gives.md)). A Broadcast op's call has `branches()` and `collect()` and no `.await` of its own ([ADR 0154](../adr/0154-a-broadcast-caller-reads-branches-from-a-handle-yielding-each-once-and-collects-the-decided-call-from-its-final-frame.md)).
+- Every call has `on_progress(..)`, handing the responder's reports to the function given ([ADR 0153](../adr/0153-a-call-of-a-generated-client-hands-the-reports-of-its-responder-to-the-function-its-caller-gives.md)). A Broadcast op's call has `branches()` and `collect()` and no `.await` of its own ([ADR 0154](../adr/0154-a-broadcast-caller-reads-branches-as-a-stream-and-collects-the-decided-call-as-a-result-that-keeps-the-branches.md)).
 - One method per op; request-response methods return the typed response or `CallError<OpError>` where `OpError` is the union of declared errors.
 - **Idempotency**: for `key_field` ops, the stub validates the field is present/non-empty before sending (local `INVALID_ARGUMENT` otherwise). For `key_header` ops with `AT_LEAST_ONCE`, the stub requires either an explicit `.idempotency_key(..)` or auto-generates a UUIDv4 per logical call (reused on SDK resubmission).
 - `TARGETED` ops expose `.target_group(..)` (omitted when the op's policy defines `target`).
