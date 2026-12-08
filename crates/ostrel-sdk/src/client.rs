@@ -10,12 +10,13 @@ use ostrel_proto::identifiers::{CallId, OpId};
 use ostrel_proto::ostrel::gateway::v1::{
     AttachHeader, CancelRequest, GetCallRequest, KeySelector, cancel_request,
 };
+use tonic::Code;
 
 use crate::backoff::ReconnectBackoff;
 use crate::call::{Call, CallTimeout, CancelReason};
 use crate::config::{Config, ConfigError};
 use crate::conversation::{Conversation, Ended, Read};
-use crate::gateway::{Gateway, RpcFailed, is_transient, remaining};
+use crate::gateway::{Gateway, RpcFailed};
 use crate::handle::CallHandle;
 use crate::handle::whole_microseconds;
 use crate::outcome::{
@@ -26,11 +27,15 @@ use crate::responder::serve::Serve;
 use crate::snapshot::CallSnapshot;
 use crate::token::{ClientTokens, TokenError};
 use crate::transport::{ConnectError, Connection};
-use tokio::time::{Duration, sleep, timeout};
+use tokio::time::{Duration, Instant, sleep, sleep_until, timeout};
 
 /// How many times a call with a key is submitted in all, the first time and every one after a break before
 /// acceptance.
 const SUBMISSIONS: u32 = 4;
+
+/// How long after the first submission of a call with a key it may still be submitted again: a later
+/// submission can start a new execution once the first released its dedup record.
+const RESUBMISSION_WINDOW: Duration = Duration::from_secs(60);
 
 /// What every rpc of this runtime names itself with in the `ostrel-sdk` metadata.
 pub const SDK_NAME: &str = "ostrel-rust";
@@ -144,16 +149,21 @@ impl Client {
         self.joined(stream, None).await
     }
 
-    /// Submits a call the node can recognise, again while it broke before acceptance.
+    /// Submits a call the node can recognise, again while it broke before acceptance and the window of
+    /// resubmission is open. Every bound is measured on the monotonic clock from the first submission.
     async fn start_keyed(&self, call: Call) -> Result<Attachment, Failure> {
-        let deadline = call.timeout_limit().map(|limit| self.gateway.now() + limit);
+        let started = Instant::now();
+        let deadline = call
+            .timeout_limit()
+            .and_then(|limit| started.checked_add(limit));
+        let window_closes = started.checked_add(RESUBMISSION_WINDOW);
         let mut failures = 0_u32;
         loop {
-            let (next, left) = match deadline {
+            let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+            let (next, left) = match left {
                 None => (call.clone(), None),
-                Some(deadline) => {
-                    let left = remaining(deadline, &self.gateway.now())
-                        .and_then(whole_microseconds)
+                Some(left) => {
+                    let left = whole_microseconds(left)
                         .ok_or_else(|| Failure::interrupted(Interruption::DeadlinePassed))?;
                     let tightened = match CallTimeout::try_from(left) {
                         Ok(timeout) if failures > 0 => call.clone().timeout(timeout),
@@ -174,7 +184,19 @@ impl Client {
                     let wait = NonZeroU32::new(failures).map_or(Duration::ZERO, |failures| {
                         self.gateway.backoff().after(failures)
                     });
-                    sleep(wait.min(left.unwrap_or(wait))).await;
+                    let resume = Instant::now().checked_add(wait);
+                    let ends = [deadline, window_closes].into_iter().flatten().min();
+                    match (resume, ends) {
+                        (Some(resume), Some(ends)) if resume >= ends => sleep_until(ends).await,
+                        _within_the_bounds => sleep(wait).await,
+                    }
+                    let now = Instant::now();
+                    if deadline.is_some_and(|deadline| now >= deadline) {
+                        return Err(Failure::interrupted(Interruption::DeadlinePassed));
+                    }
+                    if window_closes.is_some_and(|closes| now >= closes) {
+                        return Err(failure);
+                    }
                 }
                 answered => return answered,
             }
@@ -318,9 +340,33 @@ fn broke_before_acceptance(failure: &Failure) -> bool {
     match failure.interruption() {
         Some(Interruption::BeforeAccepted { cause }) => match cause {
             StreamBroken::Closed | StreamBroken::Silent { .. } | StreamBroken::Moved { .. } => true,
-            StreamBroken::Rpc { code, .. } => is_transient(*code),
+            StreamBroken::Rpc { code, .. } => resubmits_after(*code),
         },
         _other => false,
+    }
+}
+
+/// Whether an rpc the gateway refused with `code` may have reached a node that admitted the call: only
+/// `UNAVAILABLE`, which says no node answered. Every other status is an answer and reaches the caller.
+fn resubmits_after(code: Code) -> bool {
+    match code {
+        Code::Unavailable => true,
+        Code::Ok
+        | Code::Cancelled
+        | Code::Unknown
+        | Code::InvalidArgument
+        | Code::DeadlineExceeded
+        | Code::NotFound
+        | Code::AlreadyExists
+        | Code::PermissionDenied
+        | Code::ResourceExhausted
+        | Code::FailedPrecondition
+        | Code::Aborted
+        | Code::OutOfRange
+        | Code::Unimplemented
+        | Code::Internal
+        | Code::DataLoss
+        | Code::Unauthenticated => false,
     }
 }
 

@@ -800,7 +800,7 @@ async fn a_keyed_call_a_draining_node_moved_before_accepting_it_is_submitted_aga
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_keyed_call_whose_stream_went_silent_before_accepted_is_submitted_again() {
+async fn a_keyed_call_whose_stream_stayed_silent_past_the_window_is_not_submitted_again() {
     let fake = FakeGateway::answering(vec![
         Answer::Silent(Vec::new()),
         Answer::Closing(vec![
@@ -809,11 +809,22 @@ async fn a_keyed_call_whose_stream_went_silent_before_accepted_is_submitted_agai
         ]),
     ]);
     let client = client(&fake, issuing());
+    let silence = KEEPALIVE_INTERVAL * MISSED_KEEPALIVES;
 
-    let completion = client.call(keyed()).await;
+    let failure = client
+        .start(keyed())
+        .await
+        .expect_err("the silence outlasted the window of resubmission");
 
-    assert_eq!(completion, Completion::Response(b"once".to_vec()));
-    assert_eq!(fake.headers().len(), 2);
+    assert_eq!(
+        failure.interruption(),
+        Some(&Interruption::BeforeAccepted {
+            cause: StreamBroken::Silent {
+                without_a_frame: silence
+            }
+        })
+    );
+    assert_eq!(fake.headers().len(), 1);
 }
 
 #[tokio::test(start_paused = true)]

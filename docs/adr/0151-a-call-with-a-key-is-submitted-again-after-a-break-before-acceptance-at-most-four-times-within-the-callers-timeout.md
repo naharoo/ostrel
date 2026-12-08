@@ -22,13 +22,22 @@ is. The spec gives no bound, and the SDK cannot read a key that is a request fie
   holding only together with a non-empty key. A hand-built `Call` that sets a marking asserts the contract
   itself. Only a keyed call is submitted again; a raw `Call::of`, with or without a named key, is not.
 - A keyed call is submitted **four times at most** (the call and three resubmissions), each after the
-  reconnect backoff the re-attach already uses, and each through the same connection logic, so it reaches the
-  node `Moved` names or the next endpoint like a re-attach does.
+  reconnect backoff the re-attach already uses, on the same `Connection`: a `Moved` before `Accepted` names
+  no other node (it carries only a reason), so a resubmission goes to whichever node the client's one
+  endpoint reaches, which behind a load balancer may be another node, and the node attaches it by the key.
+- A resubmission is written only within `min(the caller's timeout, 60 s)` of the first submission, measured
+  on the monotonic clock. Past it the caller gets the break that ended the last submission, `UNAVAILABLE`
+  with `executed: UNKNOWN`, or `DeadlinePassed` when the caller's timeout is what ran out. The reason is that
+  a late resubmission can start a new execution once the first released its dedup record. A call with no
+  timeout is bounded by the 60 s alone. A silent stream before `Accepted` ends after three missed
+  keepalives (90 s with the default interval), so it is never submitted again.
 - When the caller gave a timeout, every resubmission carries what is left of it, in whole microseconds, and
-  waiting for the rpc is bounded by it: past it the call ends with the interruption `DeadlinePassed`.
+  waiting for the rpc is bounded by it: past it the call ends with the interruption `DeadlinePassed`. A
+  timeout too long to add to the clock is treated as none: nothing panics, the window bounds the call.
 - Only a break the node may have admitted the call through is resubmitted: a closed or silent stream, a
-  `Moved`, and an rpc refused with a status a later attempt may pass. Every other refusal, and every answer
-  of the node (including `IDEMPOTENCY_CONFLICT` and `RESULT_EXPIRED`), reaches the caller as it is.
+  `Moved`, and an rpc refused with `UNAVAILABLE`. Every other status (including `CANCELLED`, `UNKNOWN`,
+  `DEADLINE_EXCEEDED`, `RESOURCE_EXHAUSTED`, `ABORTED` and `INTERNAL`) and every answer of the node
+  (including `IDEMPOTENCY_CONFLICT` and `RESULT_EXPIRED`) reaches the caller as it is.
 - After the last submission the caller gets the last break, `UNAVAILABLE` with `executed: UNKNOWN`.
 - A call without a key is never submitted twice: one `CallHeader` is ever written.
 
