@@ -117,8 +117,10 @@ fn refused_connection() -> std::io::Error {
 }
 
 #[test]
-fn an_error_the_op_does_not_declare_is_reported_undeclared_with_its_chain_for_the_responder_s_log() {
-    let error: HandlerError<OutOfStock> = HandlerError::undeclared(SaveFailed(refused_connection()));
+fn an_error_the_op_does_not_declare_is_reported_undeclared_with_its_chain_for_the_responder_s_log()
+{
+    let error: HandlerError<OutOfStock> =
+        HandlerError::undeclared(SaveFailed(refused_connection()));
 
     assert_eq!(
         error.into_handled(never_called),
@@ -169,7 +171,8 @@ fn saved(result: Result<u8, SaveFailed>) -> Result<u8, HandlerError<OutOfStock>>
 }
 
 #[test]
-fn a_fallible_call_read_as_undeclared_passes_its_value_through_and_turns_its_error_into_a_handler_error() {
+fn a_fallible_call_read_as_undeclared_passes_its_value_through_and_turns_its_error_into_a_handler_error()
+ {
     assert_eq!(saved(Ok(1)), Ok(2));
     assert_eq!(
         saved(Err(SaveFailed(refused_connection())))
