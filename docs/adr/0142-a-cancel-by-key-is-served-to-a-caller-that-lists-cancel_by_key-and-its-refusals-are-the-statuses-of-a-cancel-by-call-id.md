@@ -1,6 +1,6 @@
 # 0142. A cancel by key is served to a caller that lists cancel_by_key, and its refusals are the statuses of a cancel by call id
 
-- Status: Accepted
+- Status: Accepted. Amended by [0171](0171-the-answer-to-a-cancel-carries-the-calls-status-only-for-a-party-the-attach-rule-admits-and-its-state-alone-for-any-other.md)
 - Date: 2026-12-07
 
 ## Context

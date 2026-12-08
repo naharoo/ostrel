@@ -1,6 +1,6 @@
 # 0115. A call waits for a responder where the dispatch finds no group, and a registration dispatches what waits for its op
 
-- Status: Accepted. The interim of the reaper-only wait is superseded by [0159](0159-the-admitting-node-of-a-waiting-call-holds-a-waiter-and-keeps-its-wait-entry-as-a-liveness-lease.md). Amended by [0119](0119-selection-weighs-a-groups-room-a-foreign-resume-is-refused-and-a-session-takes-over-only-the-attempts-of-its-registrations.md) in the selection of a group
+- Status: Accepted. Amended by [0119](0119-selection-weighs-a-groups-room-a-foreign-resume-is-refused-and-a-session-takes-over-only-the-attempts-of-its-registrations.md) in the selection of a group, and by [0159](0159-the-admitting-node-of-a-waiting-call-holds-a-waiter-and-keeps-its-wait-entry-as-a-liveness-lease.md) in who drives the wait of a call delivered at most once
 - Date: 2026-12-06
 
 ## Context

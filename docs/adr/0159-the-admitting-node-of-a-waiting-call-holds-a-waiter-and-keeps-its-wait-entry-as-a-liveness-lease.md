@@ -1,6 +1,6 @@
 # 0159. The admitting node of a waiting call holds a waiter and keeps its Wait entry as a liveness lease
 
-- Status: Accepted
+- Status: Accepted. Amends [0115](0115-a-call-waits-for-a-responder-where-the-dispatch-finds-no-group-and-a-registration-dispatches-what-waits-for-its-op.md)
 - Date: 2026-12-08
 
 ## Context

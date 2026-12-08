@@ -1,11 +1,11 @@
 # 0171. The answer to a cancel carries the call's status only for a party the attach rule admits, and its state alone for any other
 
-- Status: Accepted
+- Status: Accepted. Amends [0142](0142-a-cancel-by-key-is-served-to-a-caller-that-lists-cancel_by_key-and-its-refusals-are-the-statuses-of-a-cancel-by-call-id.md)
 - Date: 2026-12-08
 
 ## Context
 
-A cancel is decided by the op's `authz.cancel`; reading a call is decided by the attach rule (the creating Client, or a party in the same scope), after the listener's `expose`. A party that `authz.cancel` allows and the attach rule refuses, such as a role the cancel rule names, cancelled the call and was answered `NOT_FOUND`, as if it had changed nothing, and the answer hid the call id it had just acted on ([§17.1](../spec/17-cancellation-detach-attach.md)). Answering it with the call's status instead (the first version of this decision) fixed that and opened a worse hole: the status carries the outcome, the response payload, the progress and the branches, so a party allowed to cancel read what it was never allowed to attach to.
+A cancel is decided by the op's `authz.cancel`; reading a call is decided by the attach rule (the creating Client, or a party in the same scope), after the listener's `expose`. A party that `authz.cancel` allows and the attach rule refuses, such as a role the cancel rule names, cancelled the call and was answered `NOT_FOUND`, as if it had changed nothing, and the answer hid the call id it had just acted on ([§17.1](../spec/17-cancellation-detach-attach.md)). Answering it with the call's status instead would fix that and open a worse hole: the status carries the outcome, the response payload, the progress and the branches, so a party allowed to cancel read what it was never allowed to attach to.
 
 ## Decision
 

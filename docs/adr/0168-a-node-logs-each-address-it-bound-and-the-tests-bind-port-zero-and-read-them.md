@@ -15,4 +15,4 @@ The binary tests, the in-process node tests and the end-to-end harness bound a p
 
 ## Consequences
 
-Port reuse between a stopped and a started node is no longer possible to collide on, and the e2e harness's `/readyz` probe cannot meet another process's server. A test that asserted that no port of a refused node accepts asserts that the node logged no bound port.
+Port reuse between a stopped and a started node is no longer possible to collide on, and the e2e harness's `/readyz` probe cannot meet another process that listens on the port. A test that asserted that no port of a refused node accepts asserts that the node logged no bound port.
