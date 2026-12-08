@@ -153,6 +153,27 @@ async fn output_that_did_not_end_after_an_exit_reports_the_status_and_the_lines_
 }
 
 #[tokio::test]
+async fn the_message_of_a_stalled_output_names_the_wait_the_status_and_the_lines_so_far() {
+    let status = exit_status_of("exit 3").await;
+    let stalled = OutputStalled {
+        stalled: Stalled {
+            what: "the output of the process ending",
+            within: Duration::from_millis(100),
+        },
+        status,
+        output: "first\nlast".to_owned(),
+    };
+
+    assert_eq!(
+        stalled.to_string(),
+        format!(
+            "{}: the process exited with {status} and printed so far: first\nlast",
+            stalled.stalled
+        )
+    );
+}
+
+#[tokio::test]
 async fn a_node_that_exited_reports_every_line_it_printed_before_it_exited() {
     let mut child = Command::new("sh")
         .arg("-c")
