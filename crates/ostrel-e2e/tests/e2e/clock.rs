@@ -6,6 +6,8 @@ use ostrel_backend::types::ExpiryKind;
 use ostrel_e2e::cluster::{ClusterError, ClusterOptions};
 use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::node_config::{Extra, Timing};
+use ostrel_e2e::node_records::node_id_of;
+use ostrel_core::node_lease::LEASE_TTL;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use ostrel_sdk::{Executed, OutcomeCode};
@@ -179,5 +181,71 @@ async fn a_clock_moved_while_every_node_waits_on_the_backend_is_moved_at_once_an
     .await??;
 
     assert_eq!(reached, by);
+    Ok(())
+}
+
+const NODE_LOST: &str = "a node stopped heartbeating";
+
+fn nodes_that_logged_the_loss_of(cluster: &ostrel_e2e::cluster::Cluster, lost: &str) -> usize {
+    let needle = format!("\"lost_node_id\":\"{lost}\"");
+    cluster
+        .nodes
+        .iter()
+        .flat_map(|node| node.logs.lines())
+        .filter(|line| line.contains(NODE_LOST) && line.contains(&needle))
+        .count()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_killed_without_a_drain_has_its_lease_given_up_once_by_the_cluster_when_the_clock_passes_it()
+-> Test {
+    let mut cluster = cluster_with(manual_clock(3)).await?;
+    let lost = node_id_of(&cluster.node(0).metrics().await?).ok_or("the node names no id")?;
+    let _responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(2).await?;
+    cluster.until_serving(&caller).await?;
+    cluster.nodes[0].kill().await?;
+
+    cluster
+        .advance_clock(LEASE_TTL + Duration::from_secs(1))
+        .await?;
+    cluster.until_reapers_passed(ExpiryKind::NodeLease).await?;
+    let handle = accepted(&caller, issue_call("o-after-loss", CALL_TIMEOUT)?).await?;
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
+
+    assert_eq!(
+        nodes_that_logged_the_loss_of(&cluster, &lost),
+        1,
+        "exactly one surviving node claimed the lease of the node that was killed"
+    );
+    assert_eq!(invoice_of(completion)?, invoice_number("o-after-loss"));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_in_flight_survives_the_lapse_of_the_leases_of_every_node_that_serves_it() -> Test {
+    let cluster = cluster_with(manual_clock(3)).await?;
+    let mut responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::Gate("lapse".to_owned()).order_id("in-flight");
+    let handle = accepted(&caller, issue_call(&order, LONG_DEADLINE)?).await?;
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+
+    cluster
+        .advance_clock(LEASE_TTL + Duration::from_secs(1))
+        .await?;
+    cluster.until_reapers_passed(ExpiryKind::NodeLease).await?;
+    responder.release("lapse").await?;
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
+
+    assert_eq!(invoice_of(completion)?, invoice_number(&order));
+    assert_eq!(
+        responder.count(&format!("started {order}")),
+        1,
+        "the lapse of the leases did not make the call run again"
+    );
     Ok(())
 }
