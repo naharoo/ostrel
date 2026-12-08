@@ -1536,12 +1536,15 @@ async fn a_call_that_reports_hands_the_progress_of_the_call_to_the_observer_in_o
 #[tokio::test(start_paused = true)]
 async fn a_keyed_call_whose_token_cannot_be_fetched_for_its_resubmission_ends_with_the_break_of_the_submission_it_made()
  {
-    let fake = FakeGateway::answering(vec![Answer::Closing(Vec::new())]);
+    let fake = FakeGateway::answering(vec![Answer::Delayed(
+        Duration::from_secs(1),
+        Box::new(Answer::Closing(Vec::new())),
+    )]);
     let (tokens, asked) = answering_in_turn(vec![
-        issued("at-1", 30),
+        issued("at-1", 1),
         Err(TokenError::UnexpectedStatus { status: 503 }),
     ]);
-    let client = client_with_tokens_waiting(&fake, tokens, Duration::from_secs(40));
+    let client = client_with_tokens_waiting(&fake, tokens, Duration::from_secs(1));
 
     let failure = timeout(UNBOUNDED_WAIT, client.start(keyed()))
         .await
