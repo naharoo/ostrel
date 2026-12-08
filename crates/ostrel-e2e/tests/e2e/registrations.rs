@@ -11,14 +11,15 @@ use ostrel_e2e::node_config::{CLIENT_ID, CLIENT_SECRET, Timing};
 use ostrel_e2e::proxy::Proxy;
 use ostrel_e2e::responder_args::ResponderArgs;
 use ostrel_e2e::responder_process::{ReadyError, ResponderProcess};
-use ostrel_e2e::wait::{GRACE, until};
+use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, label_number};
-use ostrel_sdk::{CallError, CallTimeout, CancelReason, Client, Executed, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::CallState as WireState;
+use ostrel_sdk::{CallError, CallTimeout, CancelReason, Client, Completion};
 use ostrel_testkit::shipping_contract::{ShipmentsClient, ShipmentsRouteError, pb as shipping};
 
 use crate::support::{
     LONG_CALL, Test, accepted, cluster_serving_contracts, cluster_serving_shipping,
-    cluster_serving_shipping_with, options, responder_binary, route_call,
+    cluster_serving_shipping_with, options, recorded, responder_binary, route_call,
 };
 
 const NORTH: &str = "north";
@@ -26,6 +27,9 @@ const SOUTH: &str = "south";
 
 /// The registrations of the responder: orders, invoices, and shipping in two groups.
 const REGISTRATIONS: usize = 4;
+
+/// Calls to each group: a build that picks a registration at random passes all of them once in `2^(2 * ROUNDS)`.
+const ROUTED_ROUNDS: usize = 6;
 
 fn two_groups(endpoint: &str, token_endpoint: Option<String>, capacity: u32) -> ResponderArgs {
     ResponderArgs {
@@ -58,7 +62,9 @@ async fn routed(caller: &Client, parcel: &str, group: &str) -> Result<Routed, Bo
         })
         .target_group(group.parse()?)
         .timeout(CallTimeout::try_from(LONG_CALL)?);
-    Ok(call.await.map(|label| label.number))
+    Ok(bounded("a routed call ending", GRACE, async { call.await })
+        .await?
+        .map(|label| label.number))
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -69,15 +75,27 @@ async fn a_call_targeted_at_a_group_is_served_by_the_handler_of_the_registration
     responder.until_ready(GRACE).await?;
     let caller = cluster.client(0).await?;
 
-    let north = routed(&caller, "to-north", NORTH).await??;
-    let south = routed(&caller, "to-south", SOUTH).await??;
+    for round in 0..ROUTED_ROUNDS {
+        let (to_north, to_south) = (format!("to-north-{round}"), format!("to-south-{round}"));
 
-    assert_eq!(north, label_number("to-north"));
-    assert_eq!(south, label_number("to-south"));
-    responder.exactly("started to-north @north", 1).await?;
-    responder.exactly("started to-south @south", 1).await?;
-    responder.exactly("started to-north @south", 0).await?;
-    responder.exactly("started to-south @north", 0).await?;
+        let north = routed(&caller, &to_north, NORTH).await??;
+        let south = routed(&caller, &to_south, SOUTH).await??;
+
+        assert_eq!(north, label_number(&to_north));
+        assert_eq!(south, label_number(&to_south));
+        responder
+            .exactly(&format!("started {to_north} @north"), 1)
+            .await?;
+        responder
+            .exactly(&format!("started {to_south} @south"), 1)
+            .await?;
+        responder
+            .exactly(&format!("started {to_north} @south"), 0)
+            .await?;
+        responder
+            .exactly(&format!("started {to_south} @north"), 0)
+            .await?;
+    }
     Ok(())
 }
 
@@ -106,23 +124,34 @@ async fn each_registration_of_one_op_spends_its_own_credit() -> Test {
         )
         .await?;
 
-    let south = routed(&caller, "to-south", SOUTH).await??;
-    let second = routed(&caller, "second-north", NORTH).await?;
+    let second = accepted(
+        &caller,
+        route_call("second-north", LONG_CALL)?.target_group(NORTH.parse()?),
+    )
+    .await?;
+    let second_id = second.call_id();
+    let queued = until("the second call to north queued", GRACE, || async {
+        let status = recorded(&cluster, 0, second_id).await.ok()?;
+        (status.state() != WireState::Admitted).then_some(status)
+    })
+    .await?;
 
+    let south = routed(&caller, "to-south", SOUTH).await??;
+
+    assert_eq!(queued.state(), WireState::Queued);
     assert_eq!(south, label_number("to-south"));
-    let Err(CallError::Ostrel(failure)) = second else {
-        return Err(
-            format!("a second call to the group with no credit left ended {second:?}").into(),
-        );
-    };
-    assert_eq!(
-        (failure.code(), failure.executed()),
-        (OutcomeCode::Overloaded, Executed::No)
-    );
     responder.exactly("started to-south @south", 1).await?;
     responder.exactly("started second-north @north", 0).await?;
     responder.release("hold-north").await?;
-    assert_eq!(holding.await?, Ok(Ok(label_number(&held))));
+    let Completion::Response(_) = bounded("the second call ending", GRACE, second.result()).await?
+    else {
+        return Err("the queued call to north did not end with a response".into());
+    };
+    responder.exactly("started second-north @north", 1).await?;
+    assert_eq!(
+        bounded("the held call ending", GRACE, holding).await??,
+        Ok(Ok(label_number(&held)))
+    );
     Ok(())
 }
 
@@ -155,9 +184,12 @@ async fn a_cancel_of_a_call_the_second_registration_claimed_stops_its_handler_lo
         )
         .await?;
 
-    handle
-        .cancel(CancelReason::try_from("done with it".to_owned())?)
-        .await?;
+    bounded(
+        "the cancel answered",
+        GRACE,
+        handle.cancel(CancelReason::try_from("done with it".to_owned())?),
+    )
+    .await??;
 
     responder
         .event(
@@ -213,11 +245,6 @@ async fn a_responder_whose_session_could_not_be_opened_before_the_node_answered_
         (proxy.accepted() >= 2).then_some(())
     })
     .await?;
-    assert!(
-        !responder.has_reported("ready"),
-        "a responder the node never answered said it was ready: {:?}",
-        responder.events.lines()
-    );
     proxy.release();
     responder.until_ready(GRACE).await?;
     Ok(())

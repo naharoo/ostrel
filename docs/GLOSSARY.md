@@ -58,7 +58,7 @@ Rules:
 | **Responder** | Role: a client serving operations. A process may be both caller and responder. |
 | **Handler** | Responder code that executes one operation. |
 | **Drain timeout** | How long a draining Responder waits for its Handlers, set in the SDK when it starts serving; a Handler still running then is stopped and its attempt ends `RESPONDER_FAILED/DRAIN_TIMEOUT`. |
-| **HandlerError** | What a Handler returns instead of a response: a declared error of its op, which may be marked retryable and carry a message, or the report that the Handler stopped because its attempt was cancelled. |
+| **HandlerError** | What a Handler returns instead of a response: a declared error of its op, which may be marked retryable and carry a message, the report that the Handler stopped because its attempt was cancelled, or an undeclared error: any other error the Handler returns, which ends the call `RESPONDER_FAILED` without the error reaching the Caller, and leaves the Responder serving. |
 | **Declared error** | An error an op's contract names, returned by its Handler through a **HandlerError** and delivered to the Caller as `Completion::Declared`, with its message and retryable flag. |
 | **Held cancellation** | A cancellation a Handler returned after the SDK stopped it for the attempt's own deadline while the node had asked nothing: the attempt stays in flight, keeping its lease and its place among the attempts the Responder holds, until the node asks it to stop (the cancel is then acknowledged) or says it is gone (the cancellation is dropped). |
 | **Principal** | An authenticated identity (a client, an end user, or a control-plane user). |
@@ -237,7 +237,7 @@ Rules:
 | **Progress window** | The one second within which a stream is sent at most one progress report; a report held back by it is sent when the window opens. |
 | **Branch result** | What one branch of a Broadcast ended with (its group, outcome and response): the Backend reads every ended branch's result as it stands, and a Caller that lists `broadcast` is sent one as a `branch` frame for every branch of `Final`. |
 | **Decided snapshot** | The branch results as they stood when the Broadcast's outcome was decided: a result that arrives later does not change them, and they are what `Final` carries. |
-| **Moved frame** | The server frame a draining node sends a Caller on a request-response call: after `Accepted` it says to attach elsewhere; before `Accepted` it is a break before acceptance. It is not the Backend's **Moved**. |
+| **Moved frame** | The `InvokeServerFrame` `Moved` message a draining node sends a Caller on a request-response call: after `Accepted` it says to attach elsewhere; before `Accepted` it is a break before acceptance. It is not the Backend's **Moved**. |
 
 ## Observability
 

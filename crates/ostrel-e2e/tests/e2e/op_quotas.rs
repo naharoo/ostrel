@@ -3,9 +3,11 @@
 //! for its share. The cluster's config writes no quota here, so every throttle is the contract's. The window of
 //! a rate quota is crossed on the manual clock of the nodes, never by waiting.
 
+use std::collections::HashSet;
 use std::error::Error;
 use std::time::Duration;
 
+use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::retry_wait::Wait;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_sdk::{CallError, Client};
@@ -53,21 +55,25 @@ async fn an_ops_own_rate_quota_admits_its_burst_throttles_the_next_call_and_admi
     let baseline = written_with_every_call_counted(&cluster).await?;
     let tries_before = admit_tries(&cluster).await?;
 
-    let first = weighed(&shipments, "w0", WHOLE).await?;
-    let spent = weighed(&shipments, "w1", WHOLE).await?;
+    let first = weighed_recording(&cluster, &shipments, "w0", WHOLE).await?;
+    let spent = weighed_recording(&cluster, &shipments, "w1", WHOLE).await?;
     cluster
         .advance_clock_renewing(EARLY, Shipments::WEIGH, 1)
         .await?;
-    let before_the_token = weighed(&shipments, "w2", REST).await?;
+    let before_the_token = weighed_recording(&cluster, &shipments, "w2", REST).await?;
     cluster.advance_clock(REST).await?;
-    let after_the_token = weighed(&shipments, "w3", WHOLE).await?;
-    let spent_again = weighed(&shipments, "w4", WHOLE).await?;
+    let after_the_token = weighed_recording(&cluster, &shipments, "w3", WHOLE).await?;
+    let spent_again = weighed_recording(&cluster, &shipments, "w4", WHOLE).await?;
 
-    assert_eq!(first, ok());
-    assert_eq!(spent, throttled(Wait::Whole));
-    assert_eq!(before_the_token, throttled(Wait::Whole));
-    assert_eq!(after_the_token, ok());
-    assert_eq!(spent_again, throttled(Wait::Whole));
+    assert_eq!(first, (ok(), 1), "an admitted call writes its record");
+    assert_eq!(
+        spent,
+        (throttled(Wait::Whole), 0),
+        "a throttled call writes no record"
+    );
+    assert_eq!(before_the_token, (throttled(Wait::Whole), 0));
+    assert_eq!(after_the_token, (ok(), 1));
+    assert_eq!(spent_again, (throttled(Wait::Whole), 0));
     let end = written_with_every_call_counted(&cluster).await?;
     assert_eq!(end.admitted - baseline.admitted, 2.0, "the calls admitted");
     assert_eq!(
@@ -75,18 +81,32 @@ async fn an_ops_own_rate_quota_admits_its_burst_throttles_the_next_call_and_admi
         5.0,
         "every call asked the Backend once, and three of them were throttled"
     );
-    let written_since: Vec<_> = end
-        .call_keys
-        .iter()
-        .filter(|key| !baseline.call_keys.contains(key))
-        .collect();
-    assert_eq!(
-        written_since.len(),
-        2,
-        "a throttled call writes no call: {written_since:?} of {:?}",
-        end.call_keys
-    );
     Ok(())
+}
+
+/// How `parcel_id` ended and how many call records the call made appear in Redis: the retention of a record
+/// ends on the manual clock, so only a record that was not there before the call is counted, never one that is
+/// missing after it.
+async fn weighed_recording(
+    cluster: &Cluster,
+    shipments: &ShipmentsClient,
+    parcel_id: &str,
+    whole: Duration,
+) -> Result<(Ended, usize), Box<dyn Error>> {
+    let before = call_records(cluster).await?;
+    let ended = weighed(shipments, parcel_id, whole).await?;
+    let after = call_records(cluster).await?;
+    Ok((ended, after.difference(&before).count()))
+}
+
+async fn call_records(cluster: &Cluster) -> Result<HashSet<String>, Box<dyn Error>> {
+    Ok(cluster
+        .redis
+        .call_record_keys()
+        .await?
+        .into_iter()
+        .filter(|key| !key.ends_with(":result"))
+        .collect())
 }
 
 #[tokio::test(flavor = "multi_thread")]

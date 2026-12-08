@@ -120,6 +120,8 @@ impl ResponderProcess {
     /// before that, or ends.
     pub async fn until_ready(&self, within: Duration) -> Result<(), ReadyError> {
         let outcome = until("the responder ready", within, || async {
+            // Read before the lines: once the streams ended, the lines read after hold everything they said.
+            let ended = self.events.ended();
             let lines = self.events.lines();
             for line in &lines {
                 if line == READY_LINE {
@@ -132,9 +134,7 @@ impl ResponderProcess {
                     }));
                 }
             }
-            self.events
-                .ended()
-                .then_some(Err(ReadyError::Ended { seen: lines }))
+            ended.then_some(Err(ReadyError::Ended { seen: lines }))
         })
         .await;
         outcome.unwrap_or_else(|stalled| {
