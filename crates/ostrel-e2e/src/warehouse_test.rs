@@ -30,6 +30,7 @@ fn every_behaviour_reads_back_from_the_order_id_that_scripts_it() {
         Behaviour::UndeclaredError,
         Behaviour::UndecodableReply,
         Behaviour::Fail,
+        Behaviour::FailsUndeclared,
         Behaviour::RetryableOnFirstAttempt,
         Behaviour::Refuse,
         Behaviour::ReturnCancelled,
@@ -53,6 +54,7 @@ fn the_handlers_that_say_something_with_their_error_wait_for_nothing_and_panic_o
     for behaviour in [
         Behaviour::RetryableOnFirstAttempt,
         Behaviour::Refuse,
+        Behaviour::FailsUndeclared,
         Behaviour::ReadContext,
         Behaviour::CancelsUnasked,
         Behaviour::ReportsTwice {

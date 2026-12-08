@@ -54,5 +54,6 @@ mod support;
 mod targeting;
 mod token_endpoint;
 mod tokens;
+mod undeclared_errors;
 mod valkey;
 mod waiting;
