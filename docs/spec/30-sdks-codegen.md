@@ -133,6 +133,7 @@ ostrel.serve(MyOrders { db })
 - Heartbeats are automatic; `ctx.progress` is explicit.
 - A program that serves several contracts declares one registration per contract on the same builder (`.and_serve(handlers)`); the settings that follow narrow that registration, and all of them share the one Session [SD].
 - A responder routes an invocation by the `reg_id` it names, so one op may be served by two registrations of one program (two groups, or two capacities); an invocation whose `reg_id` the responder does not hold, or that is no id, fails that attempt `RESPONDER_FAILED` and leaves the Session open [SD].
+- `Serve::ready()` gives a signal the program awaits (`ready.wait().await`) while the responder runs: it completes once the node accepted every registration, and fails with the error that ended the responder when it ended first, among them the node's refusal of a registration [SD].
 - Java handlers run on virtual threads; TS handlers are async functions; Python handlers are coroutines.
 
 ## 30.8 Codegen plugin (`protoc-gen-ostrel`)
