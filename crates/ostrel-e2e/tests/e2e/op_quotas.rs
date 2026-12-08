@@ -36,7 +36,7 @@ async fn weighed(
             failure.code(),
             failure.executed(),
             failure.detail_code().to_owned(),
-            Wait::of(failure.retry_after(), whole, cluster.since_ready.ran()),
+            Wait::of(failure.retry_after(), whole),
         ),
         Err(declared @ CallError::App(_)) => {
             return Err(format!("the weigh ended with a declared error: {declared}").into());

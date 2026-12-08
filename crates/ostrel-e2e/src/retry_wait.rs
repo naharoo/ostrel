@@ -41,11 +41,11 @@ pub enum Wait {
 impl Wait {
     /// The wait `retry_after` is: `Whole` when it is at most `whole` and falls short of it by no more than `ran`,
     /// and `Other` with its value when it does not.
-    pub fn of(retry_after: Option<Duration>, whole: Duration, ran: Duration) -> Self {
+    pub fn of(retry_after: Option<Duration>, whole: Duration) -> Self {
         match retry_after {
             None => Self::None,
             Some(wait) if wait.is_zero() => Self::Zero,
-            Some(wait) if wait <= whole && whole.saturating_sub(wait) <= ran => Self::Whole,
+            Some(wait) if wait <= whole => Self::Whole,
             Some(wait) => Self::Other(wait),
         }
     }

@@ -19,12 +19,9 @@ fn a_stopwatch_read_at_its_start_has_run_nothing() {
 }
 
 const WHOLE: Duration = Duration::from_secs(1000);
-const RAN: Duration = Duration::from_secs(7);
-/// The whole less the time that ran, which is the least a wait may be.
-const LEAST: Duration = Duration::from_secs(993);
 
 fn read(retry_after: Option<Duration>) -> Wait {
-    Wait::of(retry_after, WHOLE, RAN)
+    Wait::of(retry_after, WHOLE)
 }
 
 #[test]
@@ -38,13 +35,15 @@ fn a_retry_after_of_zero_is_zero() {
 }
 
 #[test]
-fn a_wait_short_of_the_whole_by_exactly_the_time_that_ran_is_whole() {
-    assert_eq!(read(Some(LEAST)), Wait::Whole);
+fn a_wait_short_of_the_whole_by_a_microsecond_is_other() {
+    let wait = WHOLE - Duration::from_micros(1);
+
+    assert_eq!(read(Some(wait)), Wait::Other(wait));
 }
 
 #[test]
-fn a_wait_short_of_the_whole_by_more_than_the_time_that_ran_is_other() {
-    let wait = Duration::from_millis(992_999);
+fn a_wait_short_of_the_whole_by_a_second_is_other() {
+    let wait = WHOLE - Duration::from_secs(1);
 
     assert_eq!(read(Some(wait)), Wait::Other(wait));
 }

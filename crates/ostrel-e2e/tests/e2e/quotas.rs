@@ -122,7 +122,6 @@ fn ended_as(
     completion: Completion,
     whole: Duration,
 ) -> Result<Ended, Box<dyn std::error::Error>> {
-    let ran = cluster.since_ready.ran();
     Ok(match completion {
         Completion::Response(_) => ok(),
         other @ (Completion::Declared(_) | Completion::Failed(_)) => {
@@ -131,7 +130,7 @@ fn ended_as(
                 failure.code(),
                 failure.executed(),
                 failure.detail_code().to_owned(),
-                Wait::of(failure.retry_after(), whole, ran),
+                Wait::of(failure.retry_after(), whole),
             )
         }
     })
