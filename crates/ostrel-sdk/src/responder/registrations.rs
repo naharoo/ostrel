@@ -223,7 +223,8 @@ impl Registrations {
     }
 
     /// An invocation used a credit of the registration it names, or of the only registration the responder
-    /// holds when it names none. Answers which registration that is.
+    /// holds when it names none. Answers which registration that is. A registration the node has not
+    /// confirmed in this Session holds no credit, so naming one is naming a registration not held.
     pub(crate) fn charge(
         &mut self,
         reg_id: Option<&RegId>,
@@ -233,7 +234,7 @@ impl Registrations {
             Some(reg_id) => self
                 .held
                 .iter()
-                .position(|held| held.binding.reg_id().as_ref() == Some(reg_id))
+                .position(|held| matches!(held.binding, Binding::Confirmed(held_id) if held_id == *reg_id))
                 .ok_or(ChargeError::Unknown { reg_id: *reg_id })?,
             None if self.held.len() == 1 => 0,
             None => return Err(ChargeError::Unroutable),
