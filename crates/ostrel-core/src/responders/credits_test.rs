@@ -475,21 +475,6 @@ fn a_session_that_stopped_its_credits_advertises_none_for_any_registration() {
 }
 
 #[test]
-fn a_grant_after_the_credits_stopped_adds_nothing_and_is_all_refused() {
-    let (mut held, reg_id) = holding(4);
-    held.stop_credits();
-
-    assert_eq!(
-        held.grant_more(&reg_id, 3),
-        Ok(Granted {
-            credits: 0,
-            refused: 3
-        })
-    );
-    assert_eq!(claimable(&held, &reg_id), 0);
-}
-
-#[test]
 fn a_grant_for_a_registration_the_session_does_not_hold_is_unknown_even_after_the_credits_stopped()
 {
     let mut held = SessionRegistrations::default();

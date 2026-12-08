@@ -130,14 +130,7 @@ impl SessionRegistrations {
         reg_id: &RegId,
         credits: u32,
     ) -> Result<Granted, UnknownRegistration> {
-        let stopped = self.credits_stopped;
         let held = self.entry_mut(reg_id)?;
-        if stopped {
-            return Ok(Granted {
-                credits: 0,
-                refused: credits,
-            });
-        }
         let free = held.free();
         let wanted = held.credits.saturating_add(credits);
         held.credits = wanted.min(free);
@@ -162,7 +155,11 @@ impl SessionRegistrations {
     }
 
     /// How many invocations the registration may claim now; none while it has no credits.
-    pub fn claimable(&self, reg_id: &RegId) -> Result<Option<NonZeroU32>, UnknownRegistration> {
+    #[cfg(test)]
+    pub(crate) fn claimable(
+        &self,
+        reg_id: &RegId,
+    ) -> Result<Option<NonZeroU32>, UnknownRegistration> {
         Ok(NonZeroU32::new(self.entry(reg_id)?.credits))
     }
 
@@ -262,7 +259,8 @@ impl SessionRegistrations {
     /// carries the same id, so the Backend replays it instead of claiming more invocations. The Session is
     /// in it because a resumed Session counts from zero again, and the Backend keeps a claim's id for a
     /// replay window that outlives the Session it was made on.
-    pub fn claim_id(
+    #[cfg(test)]
+    pub(crate) fn claim_id(
         &self,
         session_id: &SessionId,
         reg_id: &RegId,
@@ -351,6 +349,7 @@ impl SessionRegistrations {
             .collect()
     }
 
+    #[cfg(test)]
     fn entry(&self, reg_id: &RegId) -> Result<&HeldRegistration, UnknownRegistration> {
         self.held
             .get(reg_id)

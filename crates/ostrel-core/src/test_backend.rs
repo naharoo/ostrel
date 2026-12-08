@@ -659,7 +659,7 @@ pub(crate) struct FakeBackend {
     clock: Arc<ManualClock>,
     state: Mutex<FakeState>,
     /// While set, `calls` answers only once the gate is released.
-    calls_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    calls_gate: Mutex<Option<Arc<tokio::sync::watch::Sender<bool>>>>,
 }
 
 impl FakeBackend {
@@ -695,12 +695,14 @@ impl FakeBackend {
         }
     }
 
-    /// From now every `calls` waits, after it was recorded, until `release_calls`.
+    /// From now every `calls` waits, after it was recorded, until `release_calls`; a release that comes before
+    /// the wait begins is not lost, because the gate holds its state.
     pub(crate) fn hold_calls(&self) {
         *self
             .calls_gate
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(tokio::sync::Notify::new()));
+            .unwrap_or_else(PoisonError::into_inner) =
+            Some(Arc::new(tokio::sync::watch::channel(false).0));
     }
 
     /// Answers the `calls` held so far and every later one at once.
@@ -711,7 +713,7 @@ impl FakeBackend {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some(gate) = gate {
-            gate.notify_waiters();
+            gate.send_replace(true);
         }
     }
 
@@ -3749,7 +3751,10 @@ impl Backend for FakeBackend {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         if let Some(gate) = gate {
-            gate.notified().await;
+            let mut receiver = gate.subscribe();
+            if receiver.wait_for(|released| *released).await.is_err() {
+                return scripted(|source| BackendError::NotExecuted { source });
+            }
         }
         if failing(&mut self.state(), FailingMethod::Calls) {
             return scripted(|source| BackendError::NotExecuted { source });
