@@ -58,6 +58,18 @@ fn a_clock_whose_file_does_not_exist_reads_the_system_clock() {
 }
 
 #[test]
+fn a_new_clock_file_records_the_time_every_clock_of_the_cluster_starts_at() {
+    let (_dir, path) = path();
+    let before = SystemClock.now();
+
+    let file = ClockFile::create(path).expect("the file is made");
+
+    let started = file.started_at().expect("the file records its start");
+    let after = SystemClock.now();
+    assert!(micros(before) <= micros(started) && micros(started) <= micros(after));
+}
+
+#[test]
 fn a_new_clock_file_holds_no_offset() {
     let (_dir, path) = path();
 
@@ -257,7 +269,7 @@ mod stands_still {
     use super::*;
 
     fn made(path: &std::path::Path) -> ClockFile {
-        ClockFile::create_frozen(path.to_path_buf()).expect("the file is made")
+        ClockFile::create(path.to_path_buf()).expect("the file is made")
     }
 
     fn read_twice(clock: &FileClock) -> (Ts, Ts) {
