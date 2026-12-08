@@ -401,7 +401,7 @@ async fn starting(
             let stop = ports.signal();
             ports.run("the stop notice follower", async move {
                 tokio::select! {
-                    () = follow_stops(backend, node_id, &following, retry_after) => {}
+                    () = follow_stops(backend, clock.local(), node_id, &following, retry_after) => {}
                     () = stop => {}
                 }
             });

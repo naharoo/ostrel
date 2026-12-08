@@ -1,12 +1,13 @@
 use std::time::Duration;
 
 use ostrel_backend::types::{Channel, Event};
+use ostrel_backend::{Clock, ManualClock};
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, NodeId};
 use tokio::task::JoinHandle;
 
 use super::*;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
-use crate::test_support::backend_clock;
+use crate::test_support::{backend_clock, local_clock};
 
 const RETRY_AFTER: Duration = Duration::from_secs(5);
 const YIELDS: usize = 1000;
@@ -35,6 +36,7 @@ fn notice(attempt: &AttemptRef, reason: &str) -> StopNotice {
 
 struct Listening {
     backend: &'static FakeBackend,
+    clock: &'static ManualClock,
     node_id: NodeId,
     notices: StopNotices,
     listener: JoinHandle<()>,
@@ -43,14 +45,17 @@ struct Listening {
 impl Listening {
     fn start() -> Self {
         let backend: &'static FakeBackend = Box::leak(Box::new(FakeBackend::new(backend_clock())));
+        let clock: &'static ManualClock =
+            Box::leak(Box::new(ManualClock::new(local_clock().now())));
         let node_id = NodeId::generate();
         let notices = StopNotices::new();
         let following = notices.clone();
         let listener = tokio::spawn(async move {
-            follow_stops(backend, node_id, &following, RETRY_AFTER).await;
+            follow_stops(backend, clock, node_id, &following, RETRY_AFTER).await;
         });
         Self {
             backend,
+            clock,
             node_id,
             notices,
             listener,
@@ -65,6 +70,16 @@ impl Listening {
             tokio::task::yield_now().await;
         }
         panic!("the listener never held {subscriptions} subscriptions");
+    }
+
+    async fn until_sleeping(&self, sleepers: usize) {
+        for _ in 0..YIELDS {
+            if self.clock.sleepers() == sleepers {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("the listener never had {sleepers} sleepers on the clock");
     }
 
     async fn publish(&self, event: Event) {
@@ -185,15 +200,21 @@ async fn a_subscription_that_ends_is_made_again_after_the_retry_delay() {
     assert_eq!(listening.subscribes().len(), 1);
 
     listening.backend.end_subscriptions();
-    tokio::task::yield_now().await;
-    tokio::time::advance(RETRY_AFTER.saturating_sub(Duration::from_millis(1))).await;
+    listening.until_sleeping(1).await;
+    listening
+        .clock
+        .advance(RETRY_AFTER.saturating_sub(Duration::from_millis(1)))
+        .unwrap();
     tokio::task::yield_now().await;
     assert_eq!(
-        listening.backend.open_subscriptions(),
-        0,
+        (
+            listening.backend.open_subscriptions(),
+            listening.clock.sleepers()
+        ),
+        (0, 1),
         "not before the delay"
     );
-    tokio::time::advance(Duration::from_millis(1)).await;
+    listening.clock.advance(Duration::from_millis(1)).unwrap();
     listening.until_subscribed(1).await;
     let stopped = attempt(1);
     listening.publish(cancel(&stopped, "CANCEL")).await;
@@ -210,16 +231,19 @@ async fn a_subscription_that_ends_is_made_again_after_the_retry_delay() {
 async fn a_subscription_the_backend_refuses_is_tried_again_after_the_retry_delay() {
     let backend: &'static FakeBackend = Box::leak(Box::new(FakeBackend::new(backend_clock())));
     backend.fail(FailingMethod::Subscribe, 2);
+    let clock: &'static ManualClock = Box::leak(Box::new(ManualClock::new(local_clock().now())));
     let node_id = NodeId::generate();
     let notices = StopNotices::new();
     let mut inbox = notices.listen();
     let following = notices.clone();
-    tokio::spawn(async move { follow_stops(backend, node_id, &following, RETRY_AFTER).await });
+    tokio::spawn(
+        async move { follow_stops(backend, clock, node_id, &following, RETRY_AFTER).await },
+    );
 
-    tokio::task::yield_now().await;
+    until_sleepers(clock, 1).await;
     assert_eq!(backend.take_calls().len(), 1, "the first attempt");
-    tokio::time::advance(RETRY_AFTER).await;
-    tokio::task::yield_now().await;
+    clock.advance(RETRY_AFTER).unwrap();
+    until_sleepers(clock, 1).await;
     assert_eq!(
         backend.take_calls().len(),
         1,
@@ -230,9 +254,8 @@ async fn a_subscription_the_backend_refuses_is_tried_again_after_the_retry_delay
         0,
         "both attempts were refused"
     );
-    tokio::time::advance(RETRY_AFTER).await;
-    tokio::task::yield_now().await;
-    assert_eq!(backend.open_subscriptions(), 1);
+    clock.advance(RETRY_AFTER).unwrap();
+    until_subscribed(backend, 1).await;
     let stopped = attempt(1);
     backend
         .notify(Channel::Node(node_id), cancel(&stopped, "CANCEL"))
@@ -240,6 +263,26 @@ async fn a_subscription_the_backend_refuses_is_tried_again_after_the_retry_delay
         .unwrap();
 
     assert_eq!(inbox.next().await, Some(notice(&stopped, "CANCEL")));
+}
+
+async fn until_sleepers(clock: &ManualClock, sleepers: usize) {
+    for _ in 0..YIELDS {
+        if clock.sleepers() == sleepers {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("the listener never had {sleepers} sleepers on the clock");
+}
+
+async fn until_subscribed(backend: &FakeBackend, subscriptions: usize) {
+    for _ in 0..YIELDS {
+        if backend.open_subscriptions() == subscriptions {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("the listener never held {subscriptions} subscriptions");
 }
 
 #[tokio::test(start_paused = true)]

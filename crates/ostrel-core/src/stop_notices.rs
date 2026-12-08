@@ -78,6 +78,7 @@ impl StopInbox {
 /// the heartbeat answers it.
 pub async fn follow_stops(
     backend: &dyn Backend,
+    _clock: &dyn ostrel_backend::Clock,
     node_id: NodeId,
     notices: &StopNotices,
     retry_after: Duration,
