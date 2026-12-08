@@ -64,6 +64,10 @@ async fn exactly_the_count_wanted_passes_and_one_line_more_fails_saying_what_was
 async fn waiting_for_a_count_the_responder_never_reaches_fails_saying_what_it_said() {
     let responder = echoing();
     said(&responder, "started a").await;
+    responder
+        .event("the one line", "started a", GRACE)
+        .await
+        .expect("the responder says the line it was told to");
 
     let reached = responder
         .until_count("started a", 2, Duration::from_millis(300))
