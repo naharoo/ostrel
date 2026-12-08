@@ -8,7 +8,7 @@ use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
 
 use super::dedup::{KEY, SCOPE, TERMS, concurrently, idempotent, in_flight, keyed_with, record};
-use super::event_stream::{assert_dropped, assert_silent, heartbeat};
+use super::event_stream::{assert_injector_discards, assert_silent, heartbeat};
 use super::events::next_event;
 use super::retrying::{attempt_moved, call_moved, cancel_request, made_again, made_new};
 use super::samples::{
@@ -676,7 +676,7 @@ async fn a_lost_cancel_event_is_made_up_by_the_heartbeat<F: BackendFactory>(
         ),
         "the answer of the second execution is a replay"
     );
-    assert_dropped(&mut node_events, "the event was lost").await;
+    assert_injector_discards(&mut node_events, "the injector discards the cancel event").await;
     let renewed = fixture.clock().advance(Duration::from_secs(1))?;
     assert_eq!(
         backend
