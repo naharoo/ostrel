@@ -28,7 +28,7 @@ use prost::Message as _;
 use crate::support::{
     Test, accepted_frame, assert_frames_are_the_branches_of, broadcast_final_of, cancel_frame,
     cluster_serving_broadcast_with, options, outcome_of, recorded, retry_policy, retrying, summed,
-    triple, until_groups_serve, watching_reapers,
+    triple, until_attempts_ended, until_groups_serve, watching_reapers,
 };
 use crate::waiting::until_in;
 
@@ -669,6 +669,7 @@ async fn a_branch_that_fails_retries_alone_and_the_other_branches_run_once() -> 
     )
     .await?;
     until_started(&responders, &notice).await?;
+    until_attempts_ended(&cluster, "RESPONDER_FAILED", 1.0).await?;
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     let started_before = responders[2]
@@ -1537,6 +1538,7 @@ async fn a_branch_that_retries_is_sent_once_at_its_end_and_not_for_the_attempt_t
     .await?;
     until_started(&responders, &notice).await?;
     let east = next_branch(&mut call.stream).await?;
+    until_attempts_ended(&cluster, "RESPONDER_FAILED", 1.0).await?;
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     let started_before = responders[1]

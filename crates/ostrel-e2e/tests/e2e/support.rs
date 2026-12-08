@@ -473,6 +473,39 @@ pub(crate) async fn per_node(
     Ok(values)
 }
 
+/// Waits until the record of the call shows it backing off: the end of its attempt is recorded and its retry is
+/// scheduled from the clock as it stood then, so a scenario that moves the clock afterwards moves it past nothing
+/// that was not already decided.
+pub(crate) async fn until_backing_off(
+    cluster: &Cluster,
+    call_id: CallId,
+) -> Result<(), Box<dyn Error>> {
+    ostrel_e2e::wait::until("the call backing off", GRACE, || async {
+        let status = recorded(cluster, 0, call_id).await.ok()?;
+        (status.state() == ostrel_proto::ostrel::gateway::v1::CallState::Backoff).then_some(())
+    })
+    .await?;
+    Ok(())
+}
+
+/// Waits until the nodes together have recorded the end of `at_least` attempts with `outcome`, which a node
+/// counts once the Backend holds the end: for a call with several branches, where the state of the call says
+/// nothing of one branch.
+pub(crate) async fn until_attempts_ended(
+    cluster: &Cluster,
+    outcome: &str,
+    at_least: f64,
+) -> Result<(), Box<dyn Error>> {
+    ostrel_e2e::wait::until("an attempt's end recorded", GRACE, || async {
+        let ended = summed(cluster, "ostrel_attempts_total", &[("outcome", outcome)])
+            .await
+            .ok()?;
+        (ended >= at_least).then_some(())
+    })
+    .await?;
+    Ok(())
+}
+
 /// The first backoff of the retries of a [`retrying`] cluster: with equal jitter, the first retry waits at
 /// least half of it and at most all of it. The nodes read the manual clock as an offset on their own time, which
 /// flows while a scenario runs, so a backoff is minutes: the seconds a scenario takes cannot cross its bounds.

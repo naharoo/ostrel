@@ -5,7 +5,6 @@ use std::time::Duration;
 
 use ostrel_backend::types::ExpiryKind;
 use ostrel_e2e::node_config::Timing;
-use ostrel_e2e::wait::until;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::ostrel::gateway::v1::CallState as WireState;
@@ -16,7 +15,8 @@ use prost::Message as _;
 
 use crate::support::{
     FIRST_BACKOFF, LEASE_TTL, LONG_CALL, LONGEST_CALL, Test, accepted, cluster_with, create_call,
-    options, outcome_of, recorded, retry_policy, retrying, summed, triple, watching_reapers,
+    options, outcome_of, recorded, retry_policy, retrying, summed, triple, until_backing_off,
+    watching_reapers,
 };
 
 const REAPER_CLAIMS: &str = "ostrel_reaper_claims_total";
@@ -76,18 +76,6 @@ async fn a_killed_responders_at_least_once_call_is_redelivered_at_once_and_ends_
         0.0,
         "a redelivery waits for no backoff, so no retry came due"
     );
-    Ok(())
-}
-
-async fn until_backing_off(
-    cluster: &ostrel_e2e::cluster::Cluster,
-    call_id: ostrel_proto::identifiers::CallId,
-) -> Result<(), Box<dyn std::error::Error>> {
-    until("the call backing off", GRACE, || async {
-        let status = recorded(cluster, 0, call_id).await.ok()?;
-        (status.state() == WireState::Backoff).then_some(())
-    })
-    .await?;
     Ok(())
 }
 
