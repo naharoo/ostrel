@@ -3,7 +3,7 @@ use ostrel_proto::ostrel::gateway::v1::{
 };
 use prost_types::Timestamp;
 use tokio::sync::mpsc::channel;
-use tokio::time::advance;
+use tokio::time::{advance, timeout};
 
 use super::*;
 use crate::outcome::{Code, Completion, ProtocolViolation, ServerFrameKind, StreamBroken};
@@ -25,7 +25,7 @@ const UNBOUNDED_WAIT: Duration = Duration::from_hours(24);
 /// Reads the next frame of a stream that is to be called broken, which fails the test when the stream is
 /// waited on for ever instead of hanging it: a pending read on a paused clock has no timer to wake it.
 async fn read_within_the_silence(conversation: &mut Conversation) -> Result<Read, Ended> {
-    tokio::time::timeout(UNBOUNDED_WAIT, conversation.read())
+    timeout(UNBOUNDED_WAIT, conversation.read())
         .await
         .expect("a silent stream is called broken instead of being waited on for ever")
 }

@@ -677,7 +677,9 @@ fn a_registration_given_up_with_no_claim_unanswered_is_gone() {
 
 /// The window a claim is repeated within: one microsecond short of it.
 fn just_inside_the_window() -> Duration {
-    ostrel_backend::CLAIM_REPLAY_WINDOW - Duration::from_micros(1)
+    CLAIM_REPLAY_WINDOW
+        .checked_sub(Duration::from_micros(1))
+        .expect("the window is longer than a microsecond")
 }
 
 fn given_up(held: &mut SessionRegistrations, at: Ts) -> Vec<(RegId, ClaimId)> {
@@ -710,10 +712,7 @@ fn a_claim_whose_answer_is_unknown_is_given_up_when_the_replay_window_has_passed
     held.claim_failed(&reg_id, &answer_lost(), first_try())
         .expect("the Session holds it");
 
-    let given = given_up(
-        &mut held,
-        after_the_first_try(ostrel_backend::CLAIM_REPLAY_WINDOW),
-    );
+    let given = given_up(&mut held, after_the_first_try(CLAIM_REPLAY_WINDOW));
 
     assert_eq!(given, vec![(reg_id, claim_id)]);
     assert_eq!(
@@ -730,10 +729,7 @@ fn a_claim_given_up_frees_its_registration_to_claim_afresh_under_a_new_claim_id(
     let (first_id, _max) = pending(&held, &reg_id).expect("it has credits");
     held.claim_failed(&reg_id, &internal_failure(), first_try())
         .expect("the Session holds it");
-    given_up(
-        &mut held,
-        after_the_first_try(ostrel_backend::CLAIM_REPLAY_WINDOW),
-    );
+    given_up(&mut held, after_the_first_try(CLAIM_REPLAY_WINDOW));
 
     let (next_id, max) = pending(&held, &reg_id).expect("the registration still has its credits");
 
@@ -754,10 +750,7 @@ fn a_second_failure_of_the_repeat_does_not_move_the_window() {
     )
     .expect("the Session holds it");
 
-    let given = given_up(
-        &mut held,
-        after_the_first_try(ostrel_backend::CLAIM_REPLAY_WINDOW),
-    );
+    let given = given_up(&mut held, after_the_first_try(CLAIM_REPLAY_WINDOW));
 
     assert_eq!(given.len(), 1, "the window runs from the first try");
 }
@@ -770,10 +763,7 @@ fn a_registration_with_a_claim_whose_answer_is_unknown_advertises_no_credit_unti
         .expect("the Session holds it");
 
     let while_unanswered = held.renewals();
-    given_up(
-        &mut held,
-        after_the_first_try(ostrel_backend::CLAIM_REPLAY_WINDOW),
-    );
+    given_up(&mut held, after_the_first_try(CLAIM_REPLAY_WINDOW));
 
     assert_eq!(
         while_unanswered,
@@ -802,10 +792,7 @@ fn the_unanswered_claim_of_a_registration_given_up_is_repeated_within_the_window
 
     let inside = given_up(&mut held, after_the_first_try(just_inside_the_window()));
     let still_owed = pending(&held, &reg_id);
-    let after = given_up(
-        &mut held,
-        after_the_first_try(ostrel_backend::CLAIM_REPLAY_WINDOW),
-    );
+    let after = given_up(&mut held, after_the_first_try(CLAIM_REPLAY_WINDOW));
 
     assert_eq!(inside, Vec::new());
     assert_eq!(still_owed, Some(first.clone()));

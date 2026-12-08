@@ -1117,7 +1117,11 @@ async fn a_claim_whose_answer_was_lost_is_repeated_as_the_same_claim_up_to_the_e
             .expect_err("the answer of the claim was lost");
     });
     local
-        .advance(ostrel_backend::CLAIM_REPLAY_WINDOW - Duration::from_micros(1))
+        .advance(
+            ostrel_backend::CLAIM_REPLAY_WINDOW
+                .checked_sub(Duration::from_micros(1))
+                .expect("the window is longer than a microsecond"),
+        )
         .expect("the local clock stays in range");
 
     let replayed = with_sessions!(&fixture, |sessions| {

@@ -1322,7 +1322,7 @@ async fn a_call_dropped_while_it_waits_to_be_submitted_again_writes_no_further_h
     let client = client_waiting(&fake, wait);
 
     let dropped = timeout(Duration::from_millis(50), client.start(keyed())).await;
-    tokio::time::sleep(wait * 10).await;
+    sleep(wait * 10).await;
 
     assert!(dropped.is_err(), "the caller gave up during the backoff");
     assert_eq!(

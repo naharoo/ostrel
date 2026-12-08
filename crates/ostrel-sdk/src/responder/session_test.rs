@@ -2232,7 +2232,7 @@ async fn a_heartbeat_answer_that_says_gone_drops_a_held_cancellation_and_frees_i
 
 /// A capacity-one responder whose only attempt is held, and the Session it was held on.
 async fn holding_its_only_attempt() -> (
-    std::sync::Arc<FakeNode>,
+    Arc<FakeNode>,
     crate::responder::test_support::Running,
     crate::responder::test_support::NodeSession,
 ) {
@@ -2253,7 +2253,7 @@ async fn holding_its_only_attempt() -> (
 /// told its registration is still there.
 async fn resumed_with(
     node: &FakeNode,
-    mut broken: crate::responder::test_support::NodeSession,
+    broken: crate::responder::test_support::NodeSession,
     welcome: wire::Welcome,
 ) -> (
     crate::responder::test_support::NodeSession,
