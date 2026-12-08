@@ -1120,27 +1120,52 @@ async fn a_resubmission_is_written_one_instant_before_the_window_closes_and_not_
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn the_window_is_measured_from_the_first_submission_and_not_from_each_break() {
-    let fake = FakeGateway::answering(vec![
+/// The backoff windows are 100 ms after the first break and 200 ms after the second, so a second submission
+/// that starts 100 ms after the first and breaks after `held` leaves the third one due at 300 ms plus `held`
+/// after the first submission: before the window of 60 s from the first submission closes when `held` is
+/// under 59.7 s, and before the window of 60 s from the second submission closes when it is under 59.8 s.
+fn broken_twice_the_second_time_after(held_millis: u64) -> Arc<FakeGateway> {
+    FakeGateway::answering(vec![
         Answer::Closing(Vec::new()),
-        delayed(59_950, Answer::Closing(Vec::new())),
+        delayed(held_millis, Answer::Closing(Vec::new())),
         Answer::Closing(vec![
             accepted_attaching(call_id(), at(DEADLINE)),
             responded(b"once"),
         ]),
-    ]);
+    ])
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_window_is_measured_from_the_first_submission_and_not_from_each_break() {
+    let fake = broken_twice_the_second_time_after(59_750);
     let client = client_waiting(&fake, Duration::from_secs(1));
 
     let failure = timeout(UNBOUNDED_WAIT, client.start(keyed()))
         .await
         .expect("the call ends")
         .expect_err(
-            "the third submission would start 60 s after the first, and 59 s after the second",
+            "the third submission would start 60.05 s after the first, which is 59.95 s after the second",
         );
 
     assert_eq!(fake.headers().len(), 2);
     assert_eq!(failure.code(), OutcomeCode::Unavailable);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_third_submission_due_just_inside_the_window_from_the_first_is_made() {
+    let fake = broken_twice_the_second_time_after(59_650);
+    let client = client_waiting(&fake, Duration::from_secs(1));
+
+    let attachment = timeout(UNBOUNDED_WAIT, client.start(keyed()))
+        .await
+        .expect("the call ends")
+        .expect("the third submission starts 59.95 s after the first");
+
+    let Attachment::Running(handle) = attachment else {
+        panic!("the call was still running");
+    };
+    assert_eq!(fake.headers().len(), 3);
+    assert_eq!(handle.call_id(), call_id());
 }
 
 #[tokio::test(start_paused = true)]
