@@ -2097,3 +2097,135 @@ async fn an_invocation_that_arrives_before_the_node_holds_every_registration_is_
         )))
     );
 }
+
+/// A handler that returns its cancellation as soon as it is stopped, whatever stopped it.
+fn returning_its_cancellation_when_stopped() -> Handler {
+    handler(CREATE, |ctx, _payload| async move {
+        ctx.cancelled().await;
+        Handled::Cancelled
+    })
+}
+
+/// A session of a capacity-one responder whose only attempt returned its cancellation after the deadline the
+/// SDK noticed, answering every heartbeat up to and including the one after that deadline.
+async fn after_the_deadline_stop_of_the_only_attempt(
+    session: &mut crate::responder::test_support::NodeSession,
+) -> wire::Heartbeat {
+    session.established().await;
+    session.send(invocation(CALL, 1, CREATE, b"")).await;
+    for _ in 0..3 {
+        session.heartbeat().await;
+        session
+            .send(heartbeat_ack(vec![running_state(CALL, 1)]))
+            .await;
+    }
+    session.heartbeat().await
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_attempt_that_returned_its_cancellation_after_the_deadline_keeps_its_slot_and_its_lease()
+{
+    let node = FakeNode::new();
+    let _running = running(
+        serving(
+            &node,
+            handlers(vec![returning_its_cancellation_when_stopped()]),
+        )
+        .capacity(1),
+    );
+    let mut session = node.session().await;
+
+    let after_the_deadline = after_the_deadline_stop_of_the_only_attempt(&mut session).await;
+
+    assert_eq!(
+        after_the_deadline.in_flight,
+        vec![wire::AttemptHeartbeat {
+            r#ref: Some(wire_attempt(&attempt(CALL, 1))),
+            progress: None
+        }]
+    );
+    assert_eq!(
+        session.written(),
+        Vec::new(),
+        "no credit is granted for the slot the attempt holds, and no result is sent"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancel_invocation_after_the_handler_returned_its_cancellation_after_the_deadline_is_acknowledged()
+ {
+    let node = FakeNode::new();
+    let _running = running(
+        serving(
+            &node,
+            handlers(vec![returning_its_cancellation_when_stopped()]),
+        )
+        .capacity(1),
+    );
+    let mut session = node.session().await;
+    after_the_deadline_stop_of_the_only_attempt(&mut session).await;
+
+    session.send(cancel(CALL, 1, "the customer gave up")).await;
+    let result = session.result().await;
+    session.send(result_ack(CALL, 1, true, false)).await;
+
+    assert_eq!(result.result, Some(Answer::Cancelled(wire::CancelAck {})),);
+    assert_eq!(
+        session.grant().await.n,
+        1,
+        "the slot is free once acknowledged"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_heartbeat_answer_that_says_cancel_requested_acknowledges_a_held_cancellation() {
+    let node = FakeNode::new();
+    let _running = running(
+        serving(
+            &node,
+            handlers(vec![returning_its_cancellation_when_stopped()]),
+        )
+        .capacity(1),
+    );
+    let mut session = node.session().await;
+    after_the_deadline_stop_of_the_only_attempt(&mut session).await;
+
+    session
+        .send(heartbeat_ack(vec![cancel_requested_state(
+            CALL,
+            1,
+            "the customer gave up",
+        )]))
+        .await;
+    let result = session.result().await;
+
+    assert_eq!(result.result, Some(Answer::Cancelled(wire::CancelAck {})),);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_heartbeat_answer_that_says_gone_drops_a_held_cancellation_and_frees_its_slot() {
+    let node = FakeNode::new();
+    let _running = running(
+        serving(
+            &node,
+            handlers(vec![returning_its_cancellation_when_stopped()]),
+        )
+        .capacity(1),
+    );
+    let mut session = node.session().await;
+    after_the_deadline_stop_of_the_only_attempt(&mut session).await;
+
+    session.send(heartbeat_ack(vec![gone_state(CALL, 1)])).await;
+
+    assert_eq!(
+        session.grant().await.n,
+        1,
+        "the credit of a gone attempt is free"
+    );
+    settled().await;
+    assert_eq!(
+        session.written(),
+        Vec::new(),
+        "nothing is sent for a gone attempt"
+    );
+}
