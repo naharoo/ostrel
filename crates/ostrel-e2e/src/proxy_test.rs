@@ -207,6 +207,14 @@ async fn until_held(proxy: &Proxy, count: usize) {
     .expect("the relay holds exactly what was sent");
 }
 
+async fn accepted_by(backend: &TcpListener) -> TcpStream {
+    bounded("the relay connecting", GRACE, backend.accept())
+        .await
+        .expect("the relay connected")
+        .expect("the listener accepts")
+        .0
+}
+
 async fn read_exactly(stream: &mut TcpStream, count: usize) -> Vec<u8> {
     let mut received = vec![0_u8; count];
     bounded("the bytes", GRACE, stream.read_exact(&mut received))
@@ -272,10 +280,9 @@ async fn a_chunk_on_its_way_back_is_held_and_counted_as_well() {
         .await
         .expect("the proxy starts");
     let mut client = TcpStream::connect(proxy.address()).await.expect("accepted");
-    let (mut server, _peer) = backend.accept().await.expect("the relay connects");
+    let mut server = accepted_by(&backend).await;
     client.write_all(b"q").await.expect("the relay takes bytes");
-    let mut question = [0_u8; 1];
-    server.read_exact(&mut question).await.expect("it arrives");
+    read_exactly(&mut server, 1).await;
 
     proxy.hold().await;
     server.write_all(b"r").await.expect("the relay takes bytes");
@@ -315,7 +322,7 @@ async fn a_held_answer_is_not_counted_as_a_held_command_and_a_held_command_is_no
         .await
         .expect("the proxy starts");
     let mut client = TcpStream::connect(proxy.address()).await.expect("accepted");
-    let (mut server, _peer) = backend.accept().await.expect("the relay connects");
+    let mut server = accepted_by(&backend).await;
 
     proxy.hold().await;
     server.write_all(b"r").await.expect("the relay takes bytes");
@@ -336,8 +343,7 @@ async fn a_held_answer_is_not_counted_as_a_held_command_and_a_held_command_is_no
 
     proxy.release();
     assert_eq!(read_exactly(&mut client, 1).await, b"r");
-    let mut question = [0_u8; 1];
-    server.read_exact(&mut question).await.expect("it arrives");
+    read_exactly(&mut server, 1).await;
 }
 
 async fn until_holding(proxy: &Proxy) {
@@ -358,8 +364,16 @@ async fn a_hold_from_a_command_lets_the_commands_before_it_cross_and_be_answered
     assert_eq!(read_exactly(&mut stream, 1).await, b"0");
     stream.write_all(b"1").await.expect("the relay takes bytes");
     assert_eq!(read_exactly(&mut stream, 1).await, b"1");
-
     assert_eq!(proxy.held_commands(), 0);
+
+    stream
+        .write_all(b"stop")
+        .await
+        .expect("the relay takes bytes");
+    until_holding(&proxy).await;
+    until_held(&proxy, 1).await;
+
+    assert!(would_block(&stream), "the matching command was answered");
 }
 
 #[tokio::test]
@@ -453,7 +467,7 @@ async fn a_hold_from_a_command_is_not_begun_by_what_a_backend_sends() {
         .expect("the proxy starts");
     proxy.hold_from(|chunk| chunk == b"stop");
     let mut client = TcpStream::connect(proxy.address()).await.expect("accepted");
-    let (mut server, _peer) = backend.accept().await.expect("the relay connects");
+    let mut server = accepted_by(&backend).await;
 
     server
         .write_all(b"stop")
@@ -461,8 +475,7 @@ async fn a_hold_from_a_command_is_not_begun_by_what_a_backend_sends() {
         .expect("the relay takes bytes");
     assert_eq!(read_exactly(&mut client, 4).await, b"stop");
     client.write_all(b"q").await.expect("the relay takes bytes");
-    let mut question = [0_u8; 1];
-    server.read_exact(&mut question).await.expect("it arrives");
+    read_exactly(&mut server, 1).await;
 
     assert_eq!(proxy.held_replies(), 0);
     assert_eq!(proxy.held_commands(), 0);
@@ -486,7 +499,7 @@ async fn an_observer_sees_every_chunk_a_client_sends_in_order_including_the_held
             .push(chunk.to_vec());
     });
     let mut client = TcpStream::connect(proxy.address()).await.expect("accepted");
-    let (mut server, _peer) = backend.accept().await.expect("the relay connects");
+    let mut server = accepted_by(&backend).await;
     server
         .write_all(b"pushed")
         .await
@@ -494,8 +507,7 @@ async fn an_observer_sees_every_chunk_a_client_sends_in_order_including_the_held
     assert_eq!(read_exactly(&mut client, 6).await, b"pushed");
 
     client.write_all(b"a").await.expect("the relay takes bytes");
-    let mut first = [0_u8; 1];
-    server.read_exact(&mut first).await.expect("it arrives");
+    read_exactly(&mut server, 1).await;
     proxy.hold().await;
     client.write_all(b"b").await.expect("the relay takes bytes");
     until_held(&proxy, 1).await;
@@ -515,7 +527,7 @@ async fn a_commands_hold_from_a_command_holds_what_clients_send_and_lets_what_a_
         .expect("the proxy starts");
     proxy.hold_commands_from(|chunk| chunk == b"stop");
     let mut client = TcpStream::connect(proxy.address()).await.expect("accepted");
-    let (mut server, _peer) = backend.accept().await.expect("the relay connects");
+    let mut server = accepted_by(&backend).await;
     client
         .write_all(b"stop")
         .await
@@ -531,12 +543,7 @@ async fn a_commands_hold_from_a_command_holds_what_clients_send_and_lets_what_a_
     assert_eq!(proxy.held_replies(), 0);
 
     proxy.release();
-    let mut forwarded = [0_u8; 4];
-    server
-        .read_exact(&mut forwarded)
-        .await
-        .expect("the held commands arrive");
-    assert_eq!(&forwarded, b"stop");
+    assert_eq!(read_exactly(&mut server, 4).await, b"stop");
 }
 
 const PING: &[u8] = b"*1\r\n$4\r\nPING\r\n";
@@ -613,7 +620,7 @@ async fn a_redis_commands_hold_from_a_command_second_in_its_chunk_lets_what_a_ba
         .expect("the proxy starts");
     proxy.hold_redis_commands_from(|command| command == STOP);
     let mut client = TcpStream::connect(proxy.address()).await.expect("accepted");
-    let (mut server, _peer) = backend.accept().await.expect("the relay connects");
+    let mut server = accepted_by(&backend).await;
     let chunk = [PING, STOP].concat();
     client
         .write_all(&chunk)
@@ -629,10 +636,5 @@ async fn a_redis_commands_hold_from_a_command_second_in_its_chunk_lets_what_a_ba
     assert_eq!(read_exactly(&mut client, 6).await, b"pushed");
 
     proxy.release();
-    let mut forwarded = vec![0_u8; chunk.len()];
-    server
-        .read_exact(&mut forwarded)
-        .await
-        .expect("the held chunk arrives");
-    assert_eq!(forwarded, chunk);
+    assert_eq!(read_exactly(&mut server, chunk.len()).await, chunk);
 }

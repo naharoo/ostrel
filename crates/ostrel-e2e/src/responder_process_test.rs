@@ -179,26 +179,31 @@ async fn a_responder_that_ended_without_saying_it_is_ready_fails_with_everything
     assert_eq!(seen, vec!["it broke".to_owned()]);
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_responder_that_says_nothing_fails_at_the_bound_saying_what_it_said() {
+#[tokio::test]
+async fn a_responder_that_says_nothing_more_fails_at_the_bound_saying_what_it_said() {
     let responder = saying("echo started a; cat");
+    responder
+        .event("the first line read", "started a", GRACE)
+        .await
+        .expect("the responder said its first line");
+    let bound = Duration::from_millis(200);
 
-    let ready = responder.until_ready(GRACE).await;
+    let ready = responder.until_ready(bound).await;
 
     let Err(ReadyError::NotReached { within, seen }) = ready else {
         panic!("a silent responder was ready: {ready:?}");
     };
-    assert_eq!(within, GRACE);
+    assert_eq!(within, bound);
     assert_eq!(seen, vec!["started a".to_owned()]);
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_line_that_only_starts_like_the_ready_line_is_not_the_ready_line() {
-    let responder = saying("echo 'ready o-1'; cat");
+    let responder = saying("echo 'ready o-1'");
 
     let ready = responder.until_ready(GRACE).await;
 
-    let Err(ReadyError::NotReached { seen, .. }) = ready else {
+    let Err(ReadyError::Ended { seen }) = ready else {
         panic!("a line that starts like the ready line was taken for it: {ready:?}");
     };
     assert_eq!(seen, vec!["ready o-1".to_owned()]);
