@@ -1352,7 +1352,8 @@ async fn a_branch_frame_on_a_call_that_is_no_broadcast_breaks_the_protocol() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_final_frame_that_lists_branches_on_a_call_that_is_no_broadcast_breaks_the_protocol() {
+async fn a_final_frame_that_lists_branches_to_a_call_that_is_no_broadcast_completes_it_with_the_outcome()
+ {
     let fake = FakeGateway::answering(Vec::new());
     let gateway = gateway(&fake, no_wait(), tokens());
     let (handle, _signals) = waiting_on(
@@ -1360,12 +1361,7 @@ async fn a_final_frame_that_lists_branches_on_a_call_that_is_no_broadcast_breaks
         carrying(vec![decided(b"one", vec![branch_result("east", b"one")])]),
     );
 
-    assert_eq!(
-        handle.result().await,
-        violated(ProtocolViolation::UnexpectedFrame {
-            frame: ServerFrameKind::Branch
-        })
-    );
+    assert_eq!(handle.result().await, Completion::Response(b"one".to_vec()));
 }
 
 #[tokio::test(start_paused = true)]
