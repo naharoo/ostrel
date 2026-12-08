@@ -335,34 +335,48 @@ async fn a_caller_that_detached_finds_the_result_by_attaching_through_another_no
 async fn one_responder_session_serves_two_contracts_and_each_call_reaches_the_handler_of_its_own_contract()
 -> Test {
     let cluster = cluster_serving_contracts(3).await?;
-    let responder = cluster.responder(1, "warehouse", 4)?;
+    let mut responder = cluster.responder(1, "warehouse", 4)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
+    let gate = Behaviour::Gate("both".to_owned());
+    let orders_order = gate.order_id("orders");
+    let billing_order = gate.order_id("billing");
 
-    let (orders, billing) = tokio::join!(
-        caller.call(move_call(
-            &Behaviour::Sleep(Duration::from_millis(500)),
-            "both",
-            CALL_TIMEOUT
-        )?),
-        caller.call(issue_call(
-            &Behaviour::Sleep(Duration::from_millis(500)).order_id("both"),
-            CALL_TIMEOUT
-        )?),
+    let (orders, billing, started_together) = tokio::join!(
+        caller.call(move_call(&gate, "orders", CALL_TIMEOUT)?),
+        caller.call(issue_call(&billing_order, CALL_TIMEOUT)?),
+        async {
+            responder
+                .event(
+                    "the handler of the orders op starting",
+                    &format!("started {orders_order}"),
+                    GRACE,
+                )
+                .await?;
+            responder
+                .event(
+                    "the handler of the billing op starting",
+                    &format!("started {billing_order}"),
+                    GRACE,
+                )
+                .await?;
+            responder.release("both").await?;
+            Ok::<(), Box<dyn std::error::Error>>(())
+        },
     );
 
+    started_together?;
     assert!(matches!(orders, Completion::Response(_)), "{orders:?}");
+    assert_eq!(invoice_of(billing)?, invoice_number(&billing_order));
     assert_eq!(
-        invoice_of(billing)?,
-        invoice_number(&Behaviour::Sleep(Duration::from_millis(500)).order_id("both"))
+        responder.count(&format!("started {orders_order}")),
+        1,
+        "one start for the op of the first contract"
     );
     assert_eq!(
-        responder.count(&format!(
-            "started {}",
-            Behaviour::Sleep(Duration::from_millis(500)).order_id("both")
-        )),
-        2,
-        "one start for the op of each contract"
+        responder.count(&format!("started {billing_order}")),
+        1,
+        "one start for the op of the second contract"
     );
     Ok(())
 }
