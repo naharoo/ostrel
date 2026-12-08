@@ -540,8 +540,9 @@ mod sleeping {
     #[tokio::test(start_paused = true)]
     async fn the_system_clock_does_not_sleep_to_an_instant_not_ahead() {
         let (_counter, waker) = counting();
+        let at = SystemClock.now();
         let mut at_the_epoch = SystemClock.sleep_until(Ts::UNIX_EPOCH);
-        let mut now = SystemClock.sleep_until(SystemClock.now());
+        let mut now = SystemClock.sleep_until(at);
 
         assert_eq!(poll_once(&mut at_the_epoch, &waker), Poll::Ready(()));
         assert_eq!(poll_once(&mut now, &waker), Poll::Ready(()));
@@ -567,6 +568,45 @@ mod sleeping {
         drop(second);
 
         assert_eq!(clock.sleepers(), 0);
+    }
+
+    #[test]
+    fn a_woken_sleeper_that_is_polled_again_leaves_nothing_registered() {
+        let clock = ManualClock::new(ts(0));
+        let (_counter, waker) = counting();
+        let mut sleeper = clock.sleep_until(ts(100));
+        assert_eq!(poll_once(&mut sleeper, &waker), Poll::Pending);
+        clock.advance(Duration::from_micros(100)).unwrap();
+
+        assert_eq!(poll_once(&mut sleeper, &waker), Poll::Ready(()));
+
+        assert_eq!(clock.sleepers(), 0);
+    }
+
+    #[test]
+    fn a_set_wakes_the_sleepers_it_reaches_in_the_order_of_their_instants() {
+        let clock = ManualClock::new(ts(0));
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let mut last = clock.sleep_until(ts(300));
+        let mut first = clock.sleep_until(ts(100));
+        let mut beyond = clock.sleep_until(ts(900));
+        assert_eq!(
+            poll_once(&mut last, &recording("last", &order)),
+            Poll::Pending
+        );
+        assert_eq!(
+            poll_once(&mut first, &recording("first", &order)),
+            Poll::Pending
+        );
+        assert_eq!(
+            poll_once(&mut beyond, &recording("beyond", &order)),
+            Poll::Pending
+        );
+
+        clock.set(ts(300)).unwrap();
+
+        assert_eq!(*order.lock().unwrap(), vec!["first", "last"]);
+        assert_eq!(clock.sleepers(), 1);
     }
 
     #[test]

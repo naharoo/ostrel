@@ -20,6 +20,9 @@ pub trait Clock: Send + Sync {
 }
 
 /// Backend time read from the host's system clock.
+///
+/// Its [`Clock::sleep_until`] for an instant ahead needs a tokio runtime with its timer enabled and panics when
+/// there is none.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SystemClock;
 
@@ -271,7 +274,6 @@ impl Future for ManualSleep<'_> {
     fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
         let mut state = self.clock.lock();
         if state.now >= self.until {
-            state.sleepers.remove(&(self.until, self.id));
             return Poll::Ready(());
         }
         state
