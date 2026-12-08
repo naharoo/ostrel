@@ -178,11 +178,57 @@ async fn h2_client_with_an_unfinished_request(
     Ok(stream)
 }
 
+/// Waits until the node has logged that it cut `connections` connections: the line is the behaviour, so it is
+/// read as a condition, and a node that cut another number is reported with what it did log.
+async fn until_cut_logged(
+    node: &ostrel_e2e::node::Node,
+    within: Duration,
+    connections: u64,
+) -> Test {
+    let cut_lines = || -> Vec<serde_json::Value> {
+        node.logs
+            .lines()
+            .iter()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|line| {
+                line.get("msg")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|msg| msg.starts_with("this node cut the connections still open"))
+            })
+            .collect()
+    };
+    let found = until("the node logging its cut connections", within, || async {
+        let lines = cut_lines();
+        (!lines.is_empty()).then_some(lines)
+    })
+    .await?;
+    let counts: Vec<Option<u64>> = found
+        .iter()
+        .map(|line| line.get("cut").and_then(serde_json::Value::as_u64))
+        .collect();
+    assert_eq!(counts, vec![Some(connections)], "{found:?}");
+    Ok(())
+}
+
+/// Reads `stuck` to its end: the node closed the connection. Frames the node still sends (its `GOAWAY`) are read
+/// past.
+async fn until_closed_by_the_node(stuck: &mut TcpStream) -> Test {
+    bounded("the node closing the connection", GRACE, async {
+        loop {
+            if let Err(closed) = next_frame(stuck).await {
+                return closed.kind();
+            }
+        }
+    })
+    .await?;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn a_client_that_completed_the_http2_handshake_and_ignores_the_go_away_does_not_keep_the_node_from_exiting_zero()
+async fn a_client_that_completed_the_http2_handshake_and_ignores_the_go_away_is_cut_at_the_drain_timeout_and_the_node_exits_zero()
 -> Test {
     let mut cluster = cluster_serving_contracts(3).await?;
-    let stuck = h2_client_with_an_unfinished_request(cluster.data_address(0)).await?;
+    let mut stuck = h2_client_with_an_unfinished_request(cluster.data_address(0)).await?;
     let Timing {
         drain_timeout,
         shutdown_grace,
@@ -190,12 +236,39 @@ async fn a_client_that_completed_the_http2_handshake_and_ignores_the_go_away_doe
     } = cluster.timing();
 
     cluster.nodes[0].terminate()?;
+    until_cut_logged(&cluster.nodes[0], drain_timeout + GRACE, 1).await?;
+    until_closed_by_the_node(&mut stuck).await?;
     let exit = cluster.nodes[0]
         .exited_within(drain_timeout + shutdown_grace + GRACE)
         .await?;
 
     assert_eq!(exit.code(), Some(0));
-    drop(stuck);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_that_completed_the_http2_handshake_on_the_control_port_and_ignores_the_go_away_is_cut_at_the_drain_timeout_and_the_node_exits_zero()
+-> Test {
+    let mut cluster = cluster_serving_contracts(3).await?;
+    let control = cluster.nodes[0]
+        .control_url()
+        .replace("http://", "")
+        .parse()?;
+    let mut stuck = h2_client_with_an_unfinished_request(control).await?;
+    let Timing {
+        drain_timeout,
+        shutdown_grace,
+        ..
+    } = cluster.timing();
+
+    cluster.nodes[0].terminate()?;
+    until_cut_logged(&cluster.nodes[0], drain_timeout + GRACE, 1).await?;
+    until_closed_by_the_node(&mut stuck).await?;
+    let exit = cluster.nodes[0]
+        .exited_within(drain_timeout + shutdown_grace + GRACE)
+        .await?;
+
+    assert_eq!(exit.code(), Some(0));
     Ok(())
 }
 
