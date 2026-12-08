@@ -30,6 +30,16 @@ struct State {
     accepted: AtomicUsize,
     swallowed: AtomicUsize,
     cut: watch::Sender<u64>,
+    begin_hold_at: Mutex<Option<Matcher>>,
+}
+
+/// Decides whether a chunk a client sent is the command a hold begins at.
+struct Matcher(Box<dyn Fn(&[u8]) -> bool + Send + Sync>);
+
+impl std::fmt::Debug for Matcher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Matcher")
+    }
 }
 
 /// A relay on a loopback port of its own, until it is dropped.
@@ -56,6 +66,7 @@ impl Proxy {
             accepted: AtomicUsize::new(0),
             swallowed: AtomicUsize::new(0),
             cut: watch::channel(0).0,
+            begin_hold_at: Mutex::new(None),
         });
         let accepting = tokio::spawn(accept(listener, Arc::clone(&state)));
         Ok(Self {
@@ -107,6 +118,26 @@ impl Proxy {
     pub async fn hold(&self) {
         self.state.holding.send_replace(true);
         drop(self.state.passing.write().await);
+    }
+
+    /// Forwards everything until the first chunk a client sends for which `matching` answers true; that chunk
+    /// and everything after it, in both directions and on every connection, is then held as by [`Proxy::hold`]
+    /// until [`Proxy::release`]. A chunk is what one read of a connection returned, so a command written alone
+    /// is one chunk. The hold begins once: after the release, a matching chunk crosses. A call replaces a hold
+    /// that has not begun.
+    pub fn hold_from(&self, matching: impl Fn(&[u8]) -> bool + Send + Sync + 'static) {
+        *self
+            .state
+            .begin_hold_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Matcher(Box::new(matching)));
+    }
+
+    /// Answers once the relay holds, whether by [`Proxy::hold`] or because a chunk matched [`Proxy::hold_from`],
+    /// and at once if it holds already.
+    pub async fn until_holding(&self) {
+        let mut holding = self.state.holding.subscribe();
+        let _holding = holding.wait_for(|holding| *holding).await;
     }
 
     /// Forwards what is held, then everything after it.
@@ -223,6 +254,9 @@ async fn pump(mut from: OwnedReadHalf, mut to: OwnedWriteHalf, toward: Toward, s
         if read == 0 {
             return;
         }
+        if let (Toward::Backend, Some(chunk)) = (toward, buffer.get(..read)) {
+            begin_the_hold_if_it_matches(&state, chunk);
+        }
         let passing = loop {
             let passing = state.passing.read().await;
             if !*state.holding.borrow() {
@@ -242,6 +276,17 @@ async fn pump(mut from: OwnedReadHalf, mut to: OwnedWriteHalf, toward: Toward, s
             return;
         }
         drop(passing);
+    }
+}
+
+fn begin_the_hold_if_it_matches(state: &State, chunk: &[u8]) {
+    let mut armed = state
+        .begin_hold_at
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if armed.as_ref().is_some_and(|matcher| (matcher.0)(chunk)) {
+        *armed = None;
+        state.holding.send_replace(true);
     }
 }
 
