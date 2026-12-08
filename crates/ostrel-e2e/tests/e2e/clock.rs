@@ -3,11 +3,11 @@
 use std::time::Duration;
 
 use ostrel_backend::types::ExpiryKind;
+use ostrel_core::node_lease::LEASE_TTL;
 use ostrel_e2e::cluster::{ClusterError, ClusterOptions};
 use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::node_records::node_id_of;
-use ostrel_core::node_lease::LEASE_TTL;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use ostrel_sdk::{Executed, OutcomeCode};

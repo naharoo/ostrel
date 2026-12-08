@@ -4,6 +4,7 @@ use ostrel_proto::identifiers::{AttemptRef, CallId, NodeId, Ts};
 use ostrel_proto::ostrel::gateway::v1::Progress;
 
 use super::FaultyBackend;
+use super::event_stream::assert_silent;
 use super::events::next_event;
 use super::samples::{ATTEMPT_LEASE_TTL, earlier, later, new_call, op, session, unicast_attempt};
 use super::scenarios::{call_with_timers, entries_due_for, ok_result, record_of, run};
@@ -133,15 +134,13 @@ pub async fn f43_progress_renews_the_attempt_lease_and_rehomes_the_attempt<F: Ba
         },
         "a cancel reaches the node the attempt moved to"
     );
-    assert!(
-        tokio::time::timeout(
-            Duration::from_millis(100),
-            std::future::poll_fn(|cx| old_node.as_mut().poll_next(cx))
-        )
-        .await
-        .is_err(),
-        "and not the node it left"
-    );
+    assert_silent(
+        backend,
+        Channel::Node(running.responder.node_id),
+        &mut old_node,
+        "and not the node it left",
+    )
+    .await?;
 
     assert_eq!(
         entries_due_for(
