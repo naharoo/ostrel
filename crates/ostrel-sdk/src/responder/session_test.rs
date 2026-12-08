@@ -17,10 +17,11 @@ use crate::responder::serve::{Serve, ServeError};
 use crate::responder::test_support::{
     BILLING_CONTENT_HASH, BILLING_DESCRIPTOR_SET, CALL, CONTENT_HASH, CREATE, DESCRIPTOR_SET,
     FakeNode, HEARTBEAT_INTERVAL, ISSUE, OTHER_CALL, REG, REG_BILLING, SESSION, TRACK, attempt,
-    billing_handlers, cancel, cancel_requested_state, captured, client_of, echoing, gone_state,
-    handler, handlers, heartbeat_ack, invocation, invocation_frame, issued, issuing_tokens,
-    registered, registered_as, result_ack, running, running_state, serving, settled,
-    tokens_that_answer, tokens_that_stop_answering_after, welcome, wire_attempt,
+    billing_handlers, cancel, cancel_requested_state, captured, client_of, drained, echoing,
+    go_away, gone_state, handler, handlers, heartbeat_ack, invocation, invocation_frame, issued,
+    issuing_tokens, registered, registered_as, result_ack, running, running_state, serving,
+    settled, tokens_that_answer, tokens_that_stop_answering_after, welcome,
+    welcome_listing_drain_ack, wire_attempt,
 };
 use crate::token::TokenError;
 
@@ -69,7 +70,11 @@ async fn a_responder_opens_its_session_with_a_hello_that_names_the_sdk_and_its_i
             sdk: SDK_NAME.to_owned(),
             sdk_version: SDK_VERSION.to_owned(),
             protocol: "ostrel.gateway.v1".to_owned(),
-            capabilities: vec!["progress".to_owned(), "resume".to_owned()],
+            capabilities: vec![
+                "drain_ack".to_owned(),
+                "progress".to_owned(),
+                "resume".to_owned()
+            ],
             instance_labels: [("zone".to_owned(), "eu-west-1a".to_owned())].into(),
             resume: None,
         }
@@ -896,6 +901,192 @@ async fn a_drained_responder_returns_when_the_node_never_ends_the_stream_after_a
     drop(session);
 }
 
+const FAILURE_BOUND: Duration = Duration::from_secs(3600);
+
+#[tokio::test(start_paused = true)]
+async fn a_responder_whose_node_lists_drain_ack_gives_up_its_registration_only_once_drained_comes()
+{
+    let node = FakeNode::new();
+    let running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut session = node.session().await;
+    session.established_with(welcome_listing_drain_ack()).await;
+
+    running.shut_down();
+    session.drain().await;
+    settled().await;
+    assert_eq!(
+        session.written(),
+        Vec::new(),
+        "an invocation the node claimed before it read the Drain can still arrive"
+    );
+    session.send(drained()).await;
+
+    assert_eq!(
+        session.deregister().await,
+        wire::Deregister {
+            reg_id: REG.to_owned()
+        }
+    );
+    assert!(session.closed_by_the_sdk().await);
+    assert_eq!(running.ended().await, Ok(()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_responder_whose_node_never_answers_the_drain_closes_at_its_drain_timeout() {
+    let node = FakeNode::new();
+    let running = running(
+        serving(&node, handlers(vec![echoing(CREATE)])).drain_timeout(Duration::from_secs(10)),
+    );
+    let mut session = node.session().await;
+    session.established_with(welcome_listing_drain_ack()).await;
+    let asked = Instant::now();
+
+    running.shut_down();
+    session.drain().await;
+    let deregister = session.deregister_acking_heartbeats().await;
+
+    assert_eq!(asked.elapsed(), Duration::from_secs(10));
+    assert_eq!(deregister.reg_id, REG);
+    assert!(session.closed_by_the_sdk().await);
+    assert_eq!(running.ended().await, Ok(()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invocation_that_arrives_between_the_drain_and_drained_is_served_to_its_end() {
+    let node = FakeNode::new();
+    let running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut session = node.session().await;
+    session.established_with(welcome_listing_drain_ack()).await;
+    running.shut_down();
+    session.drain().await;
+
+    session.send(invocation(CALL, 1, CREATE, b"late")).await;
+    let result = session.result().await;
+    session.send(result_ack(CALL, 1, true, false)).await;
+    settled().await;
+
+    assert_eq!(payload_of(&result), b"late");
+    assert_eq!(
+        session.written(),
+        Vec::new(),
+        "the attempt is over, and the node has not said it claims nothing more"
+    );
+    session.send(drained()).await;
+    assert_eq!(session.deregister().await.reg_id, REG);
+    assert!(session.closed_by_the_sdk().await);
+    assert_eq!(running.ended().await, Ok(()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn drained_does_not_end_the_wait_for_the_handlers_in_flight_and_a_second_one_changes_nothing()
+{
+    let node = FakeNode::new();
+    let gate = Arc::new(Semaphore::new(0));
+    let running = running(serving(&node, handlers(vec![gated(&gate)])));
+    let mut session = node.session().await;
+    session.established_with(welcome_listing_drain_ack()).await;
+    session.send(invocation(CALL, 1, CREATE, b"one")).await;
+    settled().await;
+    running.shut_down();
+    session.drain().await;
+
+    session.send(drained()).await;
+    session.send(drained()).await;
+    settled().await;
+    assert_eq!(session.written(), Vec::new());
+    gate.add_permits(1);
+    let result = session.result().await;
+    session.send(result_ack(CALL, 1, true, false)).await;
+
+    assert_eq!(payload_of(&result), b"one");
+    assert_eq!(session.deregister().await.reg_id, REG);
+    assert!(session.closed_by_the_sdk().await);
+    assert_eq!(running.ended().await, Ok(()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_that_breaks_while_the_responder_waits_for_drained_with_nothing_in_flight_ends_it_at_once()
+ {
+    let node = FakeNode::new();
+    let running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut session = node.session().await;
+    session.established_with(welcome_listing_drain_ack()).await;
+    running.shut_down();
+    session.drain().await;
+    let broke = Instant::now();
+
+    session.fail(Status::unavailable("the node died")).await;
+
+    assert_eq!(
+        tokio::time::timeout(FAILURE_BOUND, running.ended()).await,
+        Ok(Ok(()))
+    );
+    assert_eq!(broke.elapsed(), Duration::ZERO);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_that_breaks_while_an_attempt_is_in_flight_is_drained_again_on_the_next_one() {
+    let node = FakeNode::new();
+    let gate = Arc::new(Semaphore::new(0));
+    let running = running(serving(&node, handlers(vec![gated(&gate)])));
+    let mut first = node.session().await;
+    first.established_with(welcome_listing_drain_ack()).await;
+    first.send(invocation(CALL, 1, CREATE, b"one")).await;
+    settled().await;
+    running.shut_down();
+    first.drain().await;
+
+    first.fail(Status::unavailable("the node died")).await;
+    let mut second = node.session().await;
+    second.hello().await;
+    second
+        .send(server::Frame::Welcome(welcome_listing_drain_ack()))
+        .await;
+
+    assert_eq!(second.drain().await, wire::Drain {});
+    second.send(drained()).await;
+    gate.add_permits(1);
+    second.result().await;
+    second.send(result_ack(CALL, 1, true, false)).await;
+    assert_eq!(second.deregister().await.reg_id, REG);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_go_away_while_the_responder_waits_for_drained_with_nothing_in_flight_ends_it_at_once() {
+    let node = FakeNode::new();
+    let running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut session = node.session().await;
+    session.established_with(welcome_listing_drain_ack()).await;
+    running.shut_down();
+    session.drain().await;
+    let told = Instant::now();
+
+    session.send(go_away(Some(Duration::from_secs(30)))).await;
+
+    assert_eq!(
+        tokio::time::timeout(FAILURE_BOUND, running.ended()).await,
+        Ok(Ok(()))
+    );
+    assert_eq!(told.elapsed(), Duration::ZERO);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_drained_nobody_asked_for_is_a_violation_of_the_protocol() {
+    let node = FakeNode::new();
+    let running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut session = node.session().await;
+    session.established_with(welcome_listing_drain_ack()).await;
+
+    session.send(drained()).await;
+
+    assert_eq!(
+        running.ended().await,
+        Err(ServeError::Violated(SessionViolation::UnexpectedFrame {
+            frame: "a Drained"
+        }))
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_session_is_re_authenticated_once_the_client_s_token_was_renewed() {
     let node = FakeNode::new();
@@ -1497,7 +1688,11 @@ async fn one_registration_writes_these_frames_in_this_order_from_its_hello_to_it
                 sdk: SDK_NAME.to_owned(),
                 sdk_version: SDK_VERSION.to_owned(),
                 protocol: "ostrel.gateway.v1".to_owned(),
-                capabilities: vec!["progress".to_owned(), "resume".to_owned()],
+                capabilities: vec![
+                    "drain_ack".to_owned(),
+                    "progress".to_owned(),
+                    "resume".to_owned()
+                ],
                 instance_labels: std::collections::HashMap::new(),
                 resume: None,
             }),

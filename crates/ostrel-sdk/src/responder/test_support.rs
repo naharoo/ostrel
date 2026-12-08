@@ -295,6 +295,20 @@ impl NodeSession {
         }
     }
 
+    /// The deregistration, answering every heartbeat the sdk writes on the way, as a node that stays alive does.
+    pub(crate) async fn deregister_acking_heartbeats(&mut self) -> wire::Deregister {
+        loop {
+            let frame = self.wanted("a Deregister").await;
+            if let client::Frame::Heartbeat(_) = frame {
+                self.send(heartbeat_ack(Vec::new())).await;
+            } else if let client::Frame::Deregister(deregister) = frame {
+                return deregister;
+            } else {
+                panic!("the test wanted a Deregister, got {frame:?}")
+            }
+        }
+    }
+
     /// Stops reading what the sdk writes, as a node that hung does, and leaves the session open.
     pub(crate) fn stop_reading(&mut self) {
         self.from_sdk.close();
@@ -569,6 +583,22 @@ pub(crate) fn welcome() -> wire::Welcome {
         sdk_status: wire::SdkStatus::Supported.into(),
         gone: Vec::new(),
     }
+}
+
+/// The `Welcome` of a node that answers a `Drain` with `Drained`.
+pub(crate) fn welcome_listing_drain_ack() -> wire::Welcome {
+    wire::Welcome {
+        capabilities: vec![
+            "drain_ack".to_owned(),
+            "progress".to_owned(),
+            "resume".to_owned(),
+        ],
+        ..welcome()
+    }
+}
+
+pub(crate) fn drained() -> server::Frame {
+    server::Frame::Drained(wire::Drained {})
 }
 
 pub(crate) fn registered(reg_ref: &str) -> server::Frame {
