@@ -13,6 +13,7 @@ pub mod serving;
 mod start;
 mod startup;
 pub mod use_cases;
+mod wall_clock;
 
 use std::future::Future;
 use std::io::Write;
