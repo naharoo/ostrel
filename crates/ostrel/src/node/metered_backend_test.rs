@@ -681,8 +681,7 @@ async fn a_pass_that_found_nothing_due_counts_nothing() {
 }
 
 #[tokio::test]
-async fn known_limitation_a_replayed_result_is_counted_again_because_the_port_does_not_say_it_was_a_replay()
- {
+async fn a_replayed_result_counts_nothing_because_the_answer_says_it_is_a_replay() {
     let world = world().await;
     let attempt = running(&world).await;
     world
@@ -701,6 +700,59 @@ async fn known_limitation_a_replayed_result_is_counted_again_because_the_port_do
         matches!(replay, Completion::Accepted { is_final: true, .. }),
         "an exact replay is answered with the original completion"
     );
-    assert_eq!(world.total("ostrel_calls_total", &[]), Some(2.0));
-    assert_eq!(world.total("ostrel_attempts_total", &[]), Some(2.0));
+    assert_eq!(world.total("ostrel_calls_total", &[]), Some(1.0));
+    assert_eq!(world.total("ostrel_attempts_total", &[]), Some(1.0));
+}
+
+#[tokio::test]
+async fn a_cancel_of_a_call_that_had_already_ended_counts_nothing() {
+    let world = world().await;
+    let attempt = running(&world).await;
+    world
+        .metered
+        .complete(&attempt, ok_result(), Next::Final)
+        .await
+        .expect("the result is answered");
+
+    let cancelled = world
+        .metered
+        .cancel(CallSelector::CallId(attempt.call_id), cancel_request())
+        .await
+        .expect("the cancel is answered");
+
+    assert!(
+        matches!(cancelled, CancelResult::Finished { .. }),
+        "the call is finished already: {cancelled:?}"
+    );
+    assert_eq!(
+        world.total("ostrel_calls_total", &[("op", OP), ("outcome", "OK")]),
+        Some(1.0),
+        "the call was counted once, when its result ended it"
+    );
+    assert_eq!(
+        world.total("ostrel_calls_total", &[("outcome", "CANCELLED")]),
+        None
+    );
+}
+
+#[tokio::test]
+async fn an_end_is_counted_from_the_answer_without_reading_the_call_back() {
+    let world = world().await;
+    let attempt = running(&world).await;
+    let reads = || {
+        world.total(
+            "ostrel_backend_requests_seconds_count",
+            &[("method", "call")],
+        )
+    };
+    let before = reads();
+
+    world
+        .metered
+        .complete(&attempt, ok_result(), Next::Final)
+        .await
+        .expect("the result is answered");
+
+    assert_eq!(reads(), before, "the call was not read after the result");
+    assert_eq!(world.total("ostrel_calls_total", &[]), Some(1.0));
 }
