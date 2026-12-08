@@ -1266,3 +1266,206 @@ service Orders {
     );
     assert!(!peek.contains("keyed_by_its_request"), "{peek}");
 }
+
+const BROADCAST_OP: &str = r#"
+message CreateOrderRequest { string order_id = 1; }
+message CreateOrderResponse {}
+service Orders {
+  rpc Create(CreateOrderRequest) returns (CreateOrderResponse) {
+    option (ostrel.op) = { dispatch: BROADCAST };
+  }
+}
+"#;
+
+#[test]
+fn a_broadcast_op_hands_its_call_the_branches_and_the_collected_call_instead_of_awaiting_it() {
+    let stub = orders_stub(BROADCAST_OP);
+
+    assert_declares(
+        &stub,
+        "    pub async fn branches(self) -> Result<OrdersCreateBranches, CallError<OrdersCreateError>> {",
+    );
+    assert_declares(
+        &stub,
+        "    pub async fn collect(self) -> OrdersCreateCollected {",
+    );
+    assert_declares(
+        &stub,
+        "        match self.ostrel.start_broadcast(call).await {\n            \
+         Ok(handle) => Ok(OrdersCreateBranches {\n                handle,\n                \
+         progress: self.progress,\n            }),\n            \
+         Err(failure) => Err(CallError::Ostrel(failure)),\n        }",
+    );
+    assert_does_not_declare(&stub, "impl IntoFuture for OrdersCreateCall");
+}
+
+#[test]
+fn the_branches_of_a_broadcast_come_one_at_a_time_and_typed() {
+    let stub = orders_stub(BROADCAST_OP);
+
+    assert_declares(&stub, "pub struct OrdersCreateBranch {\n    group: String,");
+    assert_declares(
+        &stub,
+        "    pub fn group(&self) -> &str {\n        &self.group\n    }",
+    );
+    assert_declares(
+        &stub,
+        "    pub async fn next_branch(&mut self) -> Option<OrdersCreateBranch> {\n        \
+         let progress = &mut self.progress;\n        self.handle\n            \
+         .next_branch_reporting(progress.observer())\n            .await\n            \
+         .map(orders_create_branch)\n    }",
+    );
+    assert_declares(
+        &stub,
+        "fn orders_create_branch(branch: BranchResult) -> OrdersCreateBranch {\n    \
+         let group = branch.group().to_owned();\n    OrdersCreateBranch {\n        group,\n        \
+         result: completed(branch.into_completion(), orders_create_error),\n    }\n}",
+    );
+}
+
+#[test]
+fn the_collected_call_of_a_broadcast_carries_the_typed_outcome_and_every_branch() {
+    let stub = orders_stub(BROADCAST_OP);
+
+    assert_declares(
+        &stub,
+        "pub struct OrdersCreateCollected {\n    outcome: Result<",
+    );
+    assert_declares(
+        &stub,
+        "    pub async fn collect(self) -> OrdersCreateCollected {\n        \
+         let mut progress = self.progress;\n        \
+         orders_create_collected(self.handle.collect_reporting(progress.observer()).await)\n    }",
+    );
+    assert_declares(
+        &stub,
+        "fn orders_create_collected(collected: Collected) -> OrdersCreateCollected {\n    \
+         let (outcome, branches) = collected.into_parts();\n    OrdersCreateCollected {\n        \
+         outcome: completed(outcome, orders_create_error),\n        \
+         branches: branches.into_iter().map(orders_create_branch).collect(),\n    }\n}",
+    );
+}
+
+#[test]
+fn a_broadcast_the_node_refuses_collects_the_failure_and_no_branch() {
+    let stub = orders_stub(BROADCAST_OP);
+
+    assert_declares(
+        &stub,
+        "        match self.branches().await {\n            Ok(branches) => branches.collect().await,\n            \
+         Err(error) => OrdersCreateCollected {\n                outcome: Err(error),\n                \
+         branches: Vec::new(),\n            },\n        }",
+    );
+}
+
+#[test]
+fn an_op_that_is_no_broadcast_has_no_branches() {
+    let stub = orders_stub(ONE_OP);
+
+    assert_does_not_declare(&stub, "OrdersCreateBranch");
+    assert_does_not_declare(&stub, "start_broadcast");
+    assert_does_not_declare(&stub, "next_branch");
+}
+
+#[test]
+fn a_broadcast_op_with_a_key_field_refuses_an_empty_key_before_it_sends_anything() {
+    let stub = orders_stub(
+        r#"
+message CreateOrderRequest { string order_id = 1; }
+message M {}
+service Orders {
+  rpc Create(CreateOrderRequest) returns (M) {
+    option (ostrel.op) = { dispatch: BROADCAST, idempotency: { key_field: "order_id" } };
+  }
+}
+"#,
+    );
+
+    assert_declares(
+        &stub,
+        "        if self.request.order_id.is_empty() {\n            \
+         return Err(missing_idempotency_key(Orders::CREATE, \"order_id\"));\n        }\n        \
+         let call = Call::of(",
+    );
+}
+
+#[test]
+fn a_broadcast_op_with_a_header_key_tells_the_sdk_how_the_key_is_given() {
+    let stub = orders_stub(
+        r#"
+message M {}
+service Orders {
+  rpc Create(M) returns (M) {
+    option (ostrel.op) = { dispatch: BROADCAST, idempotency: { key_header: true } };
+  }
+}
+"#,
+    );
+
+    assert_declares(
+        &stub,
+        "        let call = self.options.apply(call).deduplicating_on_its_key();",
+    );
+    assert_declares(
+        &stub,
+        "    pub fn idempotency_key(mut self, key: String) -> Self {",
+    );
+}
+
+#[test]
+fn every_call_lets_its_caller_observe_the_progress_of_the_call() {
+    for body in [ONE_OP, BROADCAST_OP] {
+        let stub = orders_stub(body);
+
+        assert_declares(&stub, "    progress: ProgressObserver,\n}");
+        assert_declares(
+            &stub,
+            "    /// Hands every report the call's responder makes while the call is waited on to `observe`.\n    \
+             #[must_use]\n    pub fn on_progress(\n        mut self,\n        observe: impl FnMut(ProgressReport) + Send + 'static,\n    ) -> Self {\n        \
+             self.progress = ProgressObserver::new(observe);\n        self\n    }",
+        );
+        assert_declares(&stub, "            progress: ProgressObserver::default(),");
+    }
+}
+
+#[test]
+fn awaiting_a_call_hands_its_progress_to_the_sdk() {
+    let stub = orders_stub(ONE_OP);
+
+    assert_declares(
+        &stub,
+        "            let mut progress = self.progress;\n            let call = Call::of(self.op, self.request.encode_to_vec())\n                \
+         .request_type(\"acme.orders.v1.CreateOrderRequest\".to_owned());\n            \
+         let call = self.options.apply(call);\n            completed(\n                \
+         self.ostrel.call_reporting(call, progress.observer()).await,\n                \
+         orders_create_error,\n            )",
+    );
+}
+
+#[test]
+fn the_names_a_broadcast_stub_writes_are_taken_from_the_services_that_could_claim_them() {
+    let error = generate(
+        &orders_contract(
+            r"
+message M {}
+service Orders {
+  rpc Create(M) returns (M) { option (ostrel.op) = { dispatch: BROADCAST }; }
+}
+service OrdersCreateBranch {
+  rpc Create(M) returns (M);
+}
+",
+        ),
+        &rust_parameters(),
+    )
+    .expect_err("the branch of one op is the namespace of a service");
+
+    assert_eq!(
+        error,
+        RustStubError::ClashingItems {
+            name: "OrdersCreateBranch".to_owned(),
+            first: "acme.orders.v1.Orders/Create".to_owned(),
+            second: "acme.orders.v1.OrdersCreateBranch".to_owned(),
+        }
+    );
+}

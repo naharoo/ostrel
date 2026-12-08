@@ -374,38 +374,34 @@ fn an_exchange_pattern_this_runtime_cannot_serve_is_refused() {
 }
 
 #[test]
-fn a_broadcast_op_is_refused() {
-    assert_eq!(
-        error_of(
-            r"
+fn a_broadcast_op_is_a_broadcast() {
+    let contract = contract_of(
+        r"
 message M {}
 service Orders {
   rpc Create(M) returns (M) { option (ostrel.op) = { dispatch: BROADCAST }; }
+  rpc Amend(M) returns (M);
 }
-"
-        ),
-        ContractError::UnsupportedDispatch {
-            op: op("acme.orders.v1.Orders/Create")
-        }
+",
     );
+
+    assert!(contract.services()[0].ops()[0].is_broadcast());
+    assert!(!contract.services()[0].ops()[1].is_broadcast());
 }
 
 #[test]
 fn a_broadcast_service_default_reaches_every_op_of_the_service() {
-    assert_eq!(
-        error_of(
-            r"
+    let contract = contract_of(
+        r"
 message M {}
 service Orders {
   option (ostrel.service_defaults) = { dispatch: BROADCAST };
   rpc Create(M) returns (M);
 }
-"
-        ),
-        ContractError::UnsupportedDispatch {
-            op: op("acme.orders.v1.Orders/Create")
-        }
+",
     );
+
+    assert!(contract.services()[0].ops()[0].is_broadcast());
 }
 
 #[test]

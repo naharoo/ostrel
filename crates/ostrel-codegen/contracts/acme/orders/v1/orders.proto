@@ -163,6 +163,13 @@ service Ledger {
     };
   }
 
+  // An idempotency key the caller may give in a header, which the node does not generate.
+  rpc Note(Total) returns (Total) {
+    option (ostrel.op) = {
+      idempotency: {key_header: true}
+    };
+  }
+
   // An optional integer key field: only an absent one is empty.
   rpc Count(Tally) returns (Total) {
     option (ostrel.op) = {
@@ -181,6 +188,24 @@ service Ledger {
   rpc Close(Batch) returns (Total) {
     option (ostrel.op) = {
       idempotency: {key_field: "entry.counter.sequence"}
+    };
+  }
+}
+
+service Notices {
+  // A Broadcast: the caller reads a result for every group.
+  rpc Announce(Total) returns (Total) {
+    option (ostrel.op) = {
+      dispatch: BROADCAST
+    };
+  }
+
+  // A Broadcast that delivers at least once under a key the caller gives in a header.
+  rpc Confirm(Total) returns (Total) {
+    option (ostrel.op) = {
+      dispatch: BROADCAST
+      delivery: AT_LEAST_ONCE
+      idempotency: {key_header: true}
     };
   }
 }

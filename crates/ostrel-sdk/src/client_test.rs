@@ -10,14 +10,14 @@ use tonic::Code;
 use super::*;
 use crate::backoff::ReconnectBackoff;
 use crate::config::{ClientId, ClientSecret, Credentials};
-use crate::conversation::{KEEPALIVE_INTERVAL, MISSED_KEEPALIVES};
+use crate::conversation::{KEEPALIVE_INTERVAL, MISSED_KEEPALIVES, ProgressReport};
 use crate::gateway::Gateway;
 use crate::handle::BranchResult;
 use crate::outcome::{Completion, Interruption, ProtocolViolation, ServerFrameKind, StreamBroken};
 use crate::snapshot::CallState;
 use crate::test_support::{
     Answer, FakeGateway, NOW, accepted, accepted_attaching, at, branch, branch_result, decided,
-    failed, moved, no_assertion, progress, responded,
+    failed, moved, no_assertion, progress, progress_of, responded,
 };
 use crate::token::{ClientTokens, EndpointAnswer, TokenError, TokenSource};
 
@@ -1465,4 +1465,29 @@ async fn a_started_broadcast_answers_a_handle_that_yields_its_branches() -> Resu
         ))
     );
     Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_that_reports_hands_the_progress_of_the_call_to_the_observer_in_order() {
+    let fake = FakeGateway::answering(vec![Answer::Closing(vec![
+        accepted(call_id(), at(DEADLINE)),
+        progress_of(Some(10), "reading", None),
+        progress_of(Some(60), "writing", None),
+        responded(b"the response"),
+    ])]);
+    let client = client(&fake, issuing());
+    let mut reports = Vec::new();
+
+    let completion = client
+        .call_reporting(create(), |report| reports.push(report))
+        .await;
+
+    assert_eq!(completion, Completion::Response(b"the response".to_vec()));
+    assert_eq!(
+        reports,
+        vec![
+            ProgressReport::new(Some(10), "reading", None),
+            ProgressReport::new(Some(60), "writing", None)
+        ]
+    );
 }

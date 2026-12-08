@@ -1078,3 +1078,29 @@ async fn progress_and_branch_frames_interleave_and_a_re_attach_repeats_neither()
         )
     );
 }
+
+#[test]
+fn a_progress_observer_hands_every_report_to_the_function_it_wraps_in_order() {
+    let reports = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&reports);
+    let mut observer = ProgressObserver::new(move |report| {
+        seen.lock().expect("the test's own reports").push(report)
+    });
+
+    let mut observe = observer.observer();
+    observe(report(10, "reading"));
+    observe(report(60, "writing"));
+
+    assert_eq!(
+        *reports.lock().expect("the test's own reports"),
+        vec![report(10, "reading"), report(60, "writing")]
+    );
+}
+
+#[test]
+fn a_progress_observer_nobody_gave_a_function_drops_every_report() {
+    let mut observer = ProgressObserver::default();
+
+    let mut observe = observer.observer();
+    observe(report(10, "reading"));
+}
