@@ -271,6 +271,85 @@ fn a_released_registration_leaves_the_session() {
 }
 
 #[test]
+fn a_released_registration_leaves_the_attempts_it_claimed_with_the_session() {
+    let (mut held, reg_id) = holding(4);
+    held.grant_more(&reg_id, 4).expect("the Session holds it");
+    let running = attempt();
+    held.claimed(&reg_id, [running.clone()])
+        .expect("the Session holds it");
+
+    held.release(&reg_id).expect("the Session holds it");
+
+    assert!(held.holds_attempt(&running));
+    assert_eq!(held.count(), 0);
+    assert_eq!(held.renewals(), Vec::new());
+}
+
+#[test]
+fn an_attempt_of_a_released_registration_ends_once_and_returns_no_credit() {
+    let (mut held, reg_id) = holding(4);
+    held.grant_more(&reg_id, 4).expect("the Session holds it");
+    let running = attempt();
+    held.claimed(&reg_id, [running.clone()])
+        .expect("the Session holds it");
+    held.release(&reg_id).expect("the Session holds it");
+
+    let first = held.ended(&running);
+    let second = held.ended(&running);
+
+    assert!(first);
+    assert!(!second);
+    assert!(!held.holds_attempt(&running));
+    assert_eq!(held.renewals(), Vec::new());
+    assert_eq!(
+        held.grant_more(&reg_id, 1),
+        Err(UnknownRegistration { reg_id })
+    );
+}
+
+#[test]
+fn the_attempts_of_a_registration_released_with_an_unanswered_claim_stay_with_the_session() {
+    let (mut held, reg_id) = holding(4);
+    held.grant_more(&reg_id, 4).expect("the Session holds it");
+    let running = attempt();
+    held.claimed(&reg_id, [running.clone()])
+        .expect("the Session holds it");
+    held.claim_failed(&reg_id, &answer_lost(), first_try())
+        .expect("the Session holds it");
+    held.release(&reg_id).expect("the Session holds it");
+
+    assert!(held.holds_attempt(&running));
+    held.claimed(&reg_id, [attempt()])
+        .expect("the answered claim is booked");
+    assert!(held.holds_attempt(&running));
+    assert!(held.ended(&running));
+    assert!(!held.holds_attempt(&running));
+}
+
+#[test]
+fn a_registration_taken_again_after_its_release_starts_empty_while_the_session_still_holds_the_attempts_of_the_first()
+ {
+    let (mut held, reg_id) = holding(2);
+    held.grant_more(&reg_id, 2).expect("the Session holds it");
+    let running = attempt();
+    held.claimed(&reg_id, [running.clone()])
+        .expect("the Session holds it");
+    held.release(&reg_id).expect("the Session holds it");
+
+    held.hold(reg_id, capacity(2));
+
+    assert_eq!(claimable(&held, &reg_id), 0);
+    assert_eq!(
+        held.grant_more(&reg_id, 2),
+        Ok(Granted {
+            credits: 2,
+            refused: 0
+        })
+    );
+    assert!(held.holds_attempt(&running));
+}
+
+#[test]
 fn a_registrations_claim_id_advances_only_once_a_claim_succeeded() {
     let (mut held, reg_id) = holding(4);
     held.grant_more(&reg_id, 4).expect("the Session holds it");

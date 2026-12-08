@@ -2284,13 +2284,13 @@ async fn a_result_for_an_attempt_whose_registration_was_deregistered_is_still_ac
 }
 
 #[tokio::test]
-async fn a_heartbeat_renews_an_attempt_whose_registration_was_deregistered_and_the_session_holds_it_again()
+async fn a_heartbeat_renews_an_attempt_whose_registration_was_deregistered_and_the_session_keeps_holding_it()
  {
     let mut running = running().await;
     deregistered(&mut running).await;
     assert!(
-        !running.held.holds_attempt(&running.attempt),
-        "the registration took the attempt it claimed with it"
+        running.held.holds_attempt(&running.attempt),
+        "the Session still runs the attempt"
     );
 
     let states = with_sessions!(&running.fixture, |sessions| {
@@ -2320,48 +2320,109 @@ async fn a_heartbeat_renews_an_attempt_whose_registration_was_deregistered_and_t
     assert_eq!(record.lease_expires_at, lease_end(&running.fixture));
 }
 
+async fn told_of_the_stop(running: &mut Running) -> Option<(AttemptRef, AttemptState)> {
+    let attempt = running.attempt.clone();
+    with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .stopped_attempt(&running.fixture.instance, &mut running.held, &attempt)
+            .await
+            .expect("the attempt is read")
+    })
+}
+
+fn cancel_requested(running: &Running) -> Option<(AttemptRef, AttemptState)> {
+    Some((
+        running.attempt.clone(),
+        AttemptState::CancelRequested {
+            reason: "changed my mind".to_owned(),
+        },
+    ))
+}
+
 #[tokio::test]
-async fn a_stop_of_an_attempt_whose_registration_was_deregistered_is_told_only_once_a_heartbeat_re_binds_it()
- {
+async fn a_stop_of_an_attempt_whose_registration_was_deregistered_before_the_stop_is_told_at_once()
+{
     let mut running = running().await;
     deregistered(&mut running).await;
     cancel_the_call(&running).await;
-    let notice = stopped(&running);
 
-    let before = with_sessions!(&running.fixture, |sessions| {
-        sessions
-            .stopped_attempt(
-                &running.fixture.instance,
-                &mut running.held,
-                &notice.attempt,
-            )
-            .await
-            .expect("the attempt is read")
-    });
-    let heartbeat = with_sessions!(&running.fixture, |sessions| {
-        sessions
-            .heartbeat_attempts(
-                &running.fixture.instance,
-                &mut running.held,
-                &[AttemptHeartbeat {
-                    attempt: running.attempt.clone(),
-                    progress: None,
-                }],
-            )
-            .await
-            .expect("the heartbeat is answered")
-    });
+    let told = told_of_the_stop(&mut running).await;
 
-    assert_eq!(before, None, "the Session no longer holds the attempt");
+    assert_eq!(told, cancel_requested(&running));
+}
+
+#[tokio::test]
+async fn a_stop_told_before_its_registration_was_deregistered_is_told_again_only_by_a_new_notice() {
+    let mut running = running().await;
+    cancel_the_call(&running).await;
+    let before = told_of_the_stop(&mut running).await;
+    deregistered(&mut running).await;
+    running.fixture.backend.take_calls();
+
+    assert_eq!(before, cancel_requested(&running));
+    assert!(
+        running.held.holds_attempt(&running.attempt),
+        "the deregistration does not release the attempt"
+    );
     assert_eq!(
-        heartbeat,
-        vec![(
-            running.attempt.clone(),
-            AttemptState::CancelRequested {
-                reason: "changed my mind".to_owned()
-            }
-        )],
-        "the heartbeat tells it"
+        running.fixture.backend.take_calls(),
+        Vec::new(),
+        "the deregistration alone reads and tells nothing more"
+    );
+}
+
+#[tokio::test]
+async fn a_result_after_the_deregistration_releases_the_attempt_from_the_hold_once() {
+    let mut running = running().await;
+    deregistered(&mut running).await;
+
+    let accepted = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .complete(
+                &running.fixture.instance,
+                &mut running.held,
+                &running.attempt,
+                ReportedResult::Response(order_payload("o-1")),
+            )
+            .await
+    });
+
+    assert_eq!(accepted, Ok(()));
+    assert!(!running.held.holds_attempt(&running.attempt));
+    assert!(
+        !running.held.ended(&running.attempt),
+        "the attempt left the hold once"
+    );
+}
+
+#[tokio::test]
+async fn an_attempt_that_ended_after_the_deregistration_is_told_gone_and_released_once() {
+    let mut running = running().await;
+    deregistered(&mut running).await;
+    running.fixture.backend.lose_record(running.call_id);
+
+    let told = told_of_the_stop(&mut running).await;
+
+    assert_eq!(told, Some((running.attempt.clone(), AttemptState::Gone)));
+    assert!(!running.held.holds_attempt(&running.attempt));
+    assert!(!running.held.ended(&running.attempt));
+}
+
+#[tokio::test]
+async fn the_credits_of_a_deregistered_registration_are_not_advertised_or_granted_by_its_surviving_attempt()
+ {
+    let mut running = running().await;
+    deregistered(&mut running).await;
+
+    let ended = running.held.ended(&running.attempt);
+
+    assert!(ended);
+    assert_eq!(running.held.renewals(), Vec::new());
+    assert_eq!(
+        running.held.grant_more(&running.reg_id, 1),
+        Err(UnknownRegistration {
+            reg_id: running.reg_id
+        })
     );
 }
 
