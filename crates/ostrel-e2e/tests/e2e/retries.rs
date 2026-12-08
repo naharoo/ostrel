@@ -235,14 +235,14 @@ async fn a_caller_that_allows_one_attempt_ends_its_call_at_the_first_failure_wha
     Ok(())
 }
 
-/// The clock stands still, so the second the retry keeps the Session that failed away never passes: the retry runs
-/// on the responder that did not fail, whichever of the two failed.
+/// The responder that failed the first attempt is the only one up while the retry is queued, so the second the
+/// Backend keeps the retry from it, which a clock that stands still never ends, is the only thing that stops it
+/// taking the retry: a call queued after the retry, which the claim reaches only by passing over the retry, is
+/// run by it first. The responder that did not fail is started after that and is the one that takes the retry.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_retry_in_a_group_of_two_responders_runs_on_the_responder_that_did_not_fail() -> Test {
-    let mut options = retrying(1, retry_policy());
-    let cluster = cluster_with(options).await?;
-    let first = cluster.responder(0, "warehouse", 1)?;
-    let second = cluster.responder(0, "warehouse", 1)?;
+    let cluster = cluster_with(retrying(1, retry_policy())).await?;
+    let failing = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
     let order = Behaviour::PanicOnFirstAttempt("first".to_owned()).order_id("elsewhere");
@@ -250,11 +250,20 @@ async fn a_retry_in_a_group_of_two_responders_runs_on_the_responder_that_did_not
     let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
     until_in(&cluster, call_id, WireState::Backoff).await?;
-    cluster.until_credits_advertised(Orders::CREATE, 2).await?;
-
+    cluster.until_credits_advertised(Orders::CREATE, 1).await?;
     cluster.advance_clock(FIRST_BACKOFF).await?;
+    until_in(&cluster, call_id, WireState::Queued).await?;
+
+    let marker = Behaviour::Answer.order_id("after-the-retry");
+    let marker_done = accepted(&caller, create_call(&marker, LONGEST_CALL)?).await?;
+    let marker_completion = bounded("the marker call ending", GRACE, marker_done.result()).await?;
+    let other = cluster.responder(0, "warehouse", 1)?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
+    assert!(
+        matches!(marker_completion, Completion::Response(_)),
+        "{marker_completion:?}"
+    );
     assert!(
         matches!(completion, Completion::Response(_)),
         "{completion:?}"
@@ -263,14 +272,10 @@ async fn a_retry_in_a_group_of_two_responders_runs_on_the_responder_that_did_not
     let ended = outcome_of(&status)?;
     assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
     assert_eq!(ended.attempts, 2);
-    assert_eq!(
-        (
-            first.settled_count(&started).await?,
-            second.settled_count(&started).await?
-        ),
-        (1, 1),
-        "each responder ran the order once: the retry did not go back to the one that failed"
-    );
+    failing.exactly(&started, 1).await?;
+    failing.exactly(&format!("started {marker}"), 1).await?;
+    other.exactly(&started, 1).await?;
+    other.exactly(&format!("started {marker}"), 0).await?;
     Ok(())
 }
 
