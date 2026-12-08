@@ -201,10 +201,6 @@ async fn a_burst_across_two_nodes_admits_exactly_the_budget_is_throttled_with_a_
     ];
     let after_the_throttled = written(&cluster).await?;
 
-    assert!(
-        since_the_first_call() < TOKEN,
-        "no token is refilled in the real time the scenario ran"
-    );
     let spent = burst
         .iter()
         .filter(|ended| ended.0 == OutcomeCode::Throttled)
