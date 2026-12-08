@@ -20,8 +20,8 @@ use ostrel_e2e::warehouse::Behaviour;
 use ostrel_sdk::{Call, Client, Completion, Executed, OutcomeCode};
 
 use crate::support::{
-    Test, Written, accepted, cluster_serving_shipping_with, cluster_with, failed, move_call,
-    options, route_call, summed, written,
+    HEARTBEAT_THAT_RENEWS, Test, Written, accepted, cluster_serving_shipping_with, cluster_with,
+    failed, move_call, options, route_call, summed, written,
 };
 
 const MOVE: &str = "acme.orders.v1.Orders/Move";
@@ -104,6 +104,7 @@ fn quota_options(nodes: usize, quotas: &str, config: ConfigOptions) -> ClusterOp
         },
         timing: Timing {
             sweep_interval: Duration::from_millis(100),
+            heartbeat_interval: HEARTBEAT_THAT_RENEWS,
             lease_ttl: Duration::from_hours(2),
             ..Timing::default()
         },

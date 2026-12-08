@@ -38,9 +38,9 @@ use crate::session::{
     heartbeat_reporting_progress, next_frame, open_with_welcome, register, result_frame,
 };
 use crate::support::{
-    FIRST_BACKOFF, LEASE_TTL, LONGEST_CALL, Test, accepted, accepted_call_id, attach_header_frame,
-    cluster_with, create_call, issue_call, options, outcome_of, recorded, retry_policy, retrying,
-    triple, watching_reapers,
+    FIRST_BACKOFF, HEARTBEAT_THAT_RENEWS, LEASE_TTL, LONGEST_CALL, Test, accepted,
+    accepted_call_id, attach_header_frame, cluster_with, create_call, issue_call, options,
+    outcome_of, recorded, retry_policy, retrying, triple, watching_reapers,
 };
 
 const PROGRESS_INTERVAL: Duration = Duration::from_mins(10);
@@ -68,6 +68,7 @@ fn asking_for_progress_on(nodes: usize) -> ClusterOptions {
             ..Extra::default()
         },
         timing: Timing {
+            heartbeat_interval: HEARTBEAT_THAT_RENEWS,
             lease_ttl: LEASE_TTL,
             ..Timing::default()
         },

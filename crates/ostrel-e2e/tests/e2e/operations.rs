@@ -13,15 +13,15 @@ use ostrel_proto::ostrel::gateway::v1::{Executed as WireExecuted, OutcomeCode as
 use ostrel_testkit::billing_contract::Invoices;
 
 use crate::support::{
-    Test, accepted, cluster_serving_contracts, cluster_with, create_call, invoice_of, issue_call,
-    options, outcome_of, recorded, triple,
+    HEARTBEAT_THAT_RENEWS, Test, accepted, cluster_serving_contracts, cluster_with, create_call,
+    invoice_of, issue_call, options, outcome_of, recorded, triple,
 };
 
 /// A lease no real delay of the machine reaches: the outage that is shorter than it lasts one second, and no
-/// scenario that uses it waits for it.
-const LEASE_NO_DELAY_REACHES: Duration = Duration::from_secs(120);
+/// scenario that uses it waits for it. The heartbeat flows, which the renewal that follows the outage needs.
+const LEASE_NO_DELAY_REACHES: Duration = Duration::from_mins(15);
 /// A lease that a clock moved by one second more than it crosses, and that no scenario that holds it waits for.
-const LEASE_OF_AN_OUTAGE: Duration = Duration::from_secs(60);
+const LEASE_OF_AN_OUTAGE: Duration = Duration::from_mins(9);
 const LONG_CALL_TIMEOUT: Duration = ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -59,6 +59,7 @@ async fn sigint_drains_a_node_as_sigterm_does_and_its_caller_moves_to_another_no
 fn long_lease() -> ClusterOptions {
     ClusterOptions {
         timing: Timing {
+            heartbeat_interval: HEARTBEAT_THAT_RENEWS,
             lease_ttl: LEASE_NO_DELAY_REACHES,
             ..Timing::default()
         },
@@ -183,6 +184,7 @@ fn through_relays_on_a_manual_clock() -> ClusterOptions {
     let relays = through_relays();
     ClusterOptions {
         timing: Timing {
+            heartbeat_interval: HEARTBEAT_THAT_RENEWS,
             lease_ttl: LEASE_OF_AN_OUTAGE,
             ..Timing::default()
         },
