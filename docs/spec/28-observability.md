@@ -57,6 +57,8 @@ Call metrics use **only** the labels `op`, `group`, `exchange_pattern`, `outcome
 | `ostrel_kms_requests_total` | counter | operation, outcome, node |
 | `ostrel_build_info` | gauge | version, protocol, node |
 
+A call's duration (`ostrel_call_duration_seconds`) ends when the node read the answer of the transition that finished it, in Backend time [SD]. A call the admission refused is counted in `ostrel_calls_total` under the outcome its caller gets and observed in `ostrel_admission_duration_seconds`, once per request, and has no call duration; only an op a contract registers labels such a refusal, so a request naming any other op is counted under none, and an admission the Backend did not confirm is timed and not counted, as its call may exist and is counted when it ends [SD].
+
 `op` and `group` are bounded by registered contracts/groups; operators with very many groups can disable the `group` label via config `observability.metrics.group_label: false` [SD].
 
 ## 28.4 Audit log
