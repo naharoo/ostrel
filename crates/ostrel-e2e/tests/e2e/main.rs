@@ -55,4 +55,5 @@ mod targeting;
 mod token_endpoint;
 mod tokens;
 mod valkey;
+mod waiters;
 mod waiting;
