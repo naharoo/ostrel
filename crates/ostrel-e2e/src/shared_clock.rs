@@ -6,7 +6,6 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use ostrel_backend::{Clock, ManualClock, SystemClock};
@@ -35,18 +34,13 @@ pub struct ClockFile {
 }
 
 impl ClockFile {
-    /// Makes the file, holding no offset.
+    /// Makes the file, holding no offset, and records beside it the time every clock of the cluster starts at,
+    /// which is now.
     pub fn create(path: PathBuf) -> Result<Self, ClockFileError> {
+        write_whole(&made_at_path(&path), SystemClock.now().unix_micros())?;
         let file = Self { path };
         file.write(0)?;
         Ok(file)
-    }
-
-    /// Makes the file, holding no offset, for a cluster whose clocks stand still between its moves: it also
-    /// holds the time the clocks start at, which is now.
-    pub fn create_frozen(path: PathBuf) -> Result<Self, ClockFileError> {
-        write_whole(&made_at_path(&path), SystemClock.now().unix_micros())?;
-        Self::create(path)
     }
 
     /// The file a cluster already made.
@@ -54,7 +48,7 @@ impl ClockFile {
         Self { path }
     }
 
-    /// The time the clocks of a frozen cluster started at; none for a cluster whose clocks flow.
+    /// The time the clocks of the cluster started at, if the file records it.
     pub fn started_at(&self) -> Option<Ts> {
         made_at(&self.path)
     }
@@ -135,12 +129,9 @@ const LOOK_INTERVAL: Duration = Duration::from_millis(5);
 /// Carries every move of the offset file into this process, and says so in the acknowledgement file of the
 /// process once it has. Run by the end-to-end node binary, which is the only process that reads a manual clock.
 ///
-/// On a clock that stands still the node's local clock is the same clock and the time its scripts hand the
-/// Backend, so one move of it is one move of both. On a clock that flows, the node clock is put ahead first (by
-/// the offset floor), `clock` (the time the scripts of this process hand the Backend) moves second, and the node
-/// clock reads Backend time last, so a reaper that finds an entry due in the moved time never computes an instant
-/// of its own in the time before the move. The node clocks are then asked to read Backend time again, and the move
-/// is acknowledged once every one of them has.
+/// The node's local clock is the same clock as the time its scripts hand the Backend, so one move of it is one
+/// move of both. The node clocks are then asked to read Backend time again, and the move is acknowledged once
+/// every one of them has.
 pub fn follow_advances(path: PathBuf, clock: Arc<FileClock>) {
     let file = ClockFile::at(path);
     let pid = std::process::id();
@@ -150,11 +141,6 @@ pub fn follow_advances(path: PathBuf, clock: Arc<FileClock>) {
             if let Ok(offset) = file.offset()
                 && seen != Some(offset)
             {
-                if !clock.stands_still()
-                    && let Ok(micros) = i64::try_from(offset.as_micros())
-                {
-                    ostrel_core::node_clock::forced_refresh::raise_offset_floor(micros);
-                }
                 clock.adopt(offset);
                 let request = ostrel_core::node_clock::forced_refresh::request();
                 while ostrel_core::node_clock::forced_refresh::refreshed() < request {
@@ -176,46 +162,34 @@ fn parse(content: &str) -> Option<i64> {
         .filter(|micros| *micros >= 0)
 }
 
-/// The time a node process reads.
-///
-/// On a cluster whose file was made frozen it is the node's own local time and the time its scripts hand the
-/// Backend: the time the file was made plus the offset the process has adopted, which never goes back. It
-/// stands still between the moves of the file and moves only when it is told to, so that the process decides when
-/// its time moves, and a sleeper on it ends when an adoption reaches its instant.
-///
-/// On any other cluster it is the system clock plus the adopted offset, so that time still passes by itself
-/// between moves, and a sleeper on it sleeps on the runtime's timer. See [`follow_advances`].
+/// The time a node process reads: the time the file was made plus the offset the process has adopted, which
+/// never goes back. It is the node's own local time and the time its scripts hand the Backend, and it stands
+/// still between the moves of the file and moves only when the process adopts an offset, so a sleeper on it ends
+/// when an adoption reaches its instant. See [`follow_advances`].
 #[derive(Debug)]
 pub struct FileClock {
-    start: Option<Ts>,
+    start: Ts,
     clock: ManualClock,
-    flowing_offset_micros: AtomicI64,
 }
 
 impl FileClock {
-    /// A clock at the offset the file at `path` holds now: from the time the file was made where it was made
-    /// frozen, from the system clock where it was not or is gone.
+    /// A clock at the offset the file at `path` holds now, counted from the time the file was made; from the
+    /// system clock's reading now where the file records none.
     pub fn new(path: impl AsRef<std::path::Path>) -> Self {
         let path = path.as_ref();
         let held = std::fs::read_to_string(path)
             .ok()
             .and_then(|content| parse(&content))
             .unwrap_or(0);
-        let start = made_at(path);
+        let start = made_at(path).unwrap_or_else(|| SystemClock.now());
         let clock = Self {
             start,
-            clock: ManualClock::new(start.unwrap_or(Ts::UNIX_EPOCH)),
-            flowing_offset_micros: AtomicI64::new(0),
+            clock: ManualClock::new(start),
         };
         if let Ok(micros) = u64::try_from(held) {
             clock.adopt(Duration::from_micros(micros));
         }
         clock
-    }
-
-    /// Whether the clock stands still between the moves of the file.
-    pub fn stands_still(&self) -> bool {
-        self.start.is_some()
     }
 
     /// Moves the clock to `offset` ahead of where it started, unless it is further ahead already or no time is
@@ -224,48 +198,26 @@ impl FileClock {
         let Ok(micros) = i64::try_from(offset.as_micros()) else {
             return;
         };
-        match self.start {
-            Some(start) => {
-                let adopted = start
-                    .unix_micros()
-                    .checked_add(micros)
-                    .and_then(|micros| Ts::try_from(micros).ok());
-                if let Some(adopted) = adopted
-                    && adopted > self.clock.now()
-                {
-                    self.clock.set(adopted).unwrap_or_default();
-                }
-            }
-            None => {
-                self.flowing_offset_micros
-                    .fetch_max(micros, Ordering::SeqCst);
-            }
+        let adopted = self
+            .start
+            .unix_micros()
+            .checked_add(micros)
+            .and_then(|micros| Ts::try_from(micros).ok());
+        if let Some(adopted) = adopted
+            && adopted > self.clock.now()
+        {
+            self.clock.set(adopted).unwrap_or_default();
         }
     }
 }
 
 impl Clock for FileClock {
     fn now(&self) -> Ts {
-        if self.start.is_some() {
-            return self.clock.now();
-        }
-        let system = SystemClock.now();
-        system
-            .unix_micros()
-            .checked_add(self.flowing_offset_micros.load(Ordering::SeqCst))
-            .and_then(|micros| Ts::try_from(micros).ok())
-            .unwrap_or(system)
+        self.clock.now()
     }
 
     fn sleep_until(&self, until: Ts) -> ostrel_backend::Sleep<'_> {
-        if self.start.is_some() {
-            return self.clock.sleep_until(until);
-        }
-        let remaining = until.unix_micros().saturating_sub(self.now().unix_micros());
-        match u64::try_from(remaining) {
-            Ok(micros) if micros > 0 => Box::pin(tokio::time::sleep(Duration::from_micros(micros))),
-            _ => Box::pin(std::future::ready(())),
-        }
+        self.clock.sleep_until(until)
     }
 }
 

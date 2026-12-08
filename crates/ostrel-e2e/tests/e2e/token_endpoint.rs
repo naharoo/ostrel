@@ -10,7 +10,7 @@ use ostrel_e2e::wait::{GRACE, until};
 use ostrel_e2e::warehouse::invoice_number;
 
 use crate::support::{LONG_CALL, Test, cluster_with, invoice_of, issue_call};
-use crate::tokens::short_lived_tokens_on_a_frozen_clock;
+use crate::tokens::short_lived_tokens_on_a_manual_clock;
 
 /// How far the clock of the nodes goes to pass the expiry of a token granted at its start.
 const PAST_THE_EXPIRY: Duration = Duration::from_secs(34);
@@ -40,7 +40,7 @@ async fn until_session_ended_unauthenticated(cluster: &Cluster, node: usize) -> 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_responder_whose_token_endpoint_is_cut_loses_its_session_at_the_expiry_and_serves_again_through_a_new_one_once_the_endpoint_is_back()
 -> Test {
-    let cluster = cluster_with(short_lived_tokens_on_a_frozen_clock(2)?).await?;
+    let cluster = cluster_with(short_lived_tokens_on_a_manual_clock(2)?).await?;
     let relay = FrameRelay::start(vec![cluster.data_address(1)]).await?;
     let tokens = Proxy::start(vec![cluster.data_address(1)]).await?;
     let responder = cluster.responder_via(&relay.endpoint(), &tokens.endpoint(), "warehouse", 2)?;
@@ -85,7 +85,7 @@ async fn a_responder_whose_token_endpoint_is_cut_loses_its_session_at_the_expiry
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_that_ends_a_renewed_session_unauthenticated_a_second_time_ends_the_responder_with_the_refusal_it_gave()
 -> Test {
-    let cluster = cluster_with(short_lived_tokens_on_a_frozen_clock(2)?).await?;
+    let cluster = cluster_with(short_lived_tokens_on_a_manual_clock(2)?).await?;
     let relay = FrameRelay::start(vec![cluster.data_address(1)]).await?;
     let mut responder = cluster.responder_through(&relay.endpoint(), 1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;

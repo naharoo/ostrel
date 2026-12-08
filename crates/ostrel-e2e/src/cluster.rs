@@ -153,12 +153,7 @@ impl Cluster {
             extra: options.extra,
         };
         let clock = if launch.extra.options.manual_clock {
-            let path = launch.dir.join(CLOCK_FILE_NAME);
-            Some(if launch.extra.options.frozen_clock {
-                ClockFile::create_frozen(path)?
-            } else {
-                ClockFile::create(path)?
-            })
+            Some(ClockFile::create(launch.dir.join(CLOCK_FILE_NAME))?)
         } else {
             None
         };

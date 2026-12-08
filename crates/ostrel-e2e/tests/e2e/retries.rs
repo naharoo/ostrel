@@ -240,7 +240,6 @@ async fn a_caller_that_allows_one_attempt_ends_its_call_at_the_first_failure_wha
 #[tokio::test(flavor = "multi_thread")]
 async fn a_retry_in_a_group_of_two_responders_runs_on_the_responder_that_did_not_fail() -> Test {
     let mut options = retrying(1, retry_policy());
-    options.extra.options.frozen_clock = true;
     let cluster = cluster_with(options).await?;
     let first = cluster.responder(0, "warehouse", 1)?;
     let second = cluster.responder(0, "warehouse", 1)?;

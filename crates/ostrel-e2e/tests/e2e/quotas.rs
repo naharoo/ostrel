@@ -356,7 +356,6 @@ async fn a_policy_that_retries_throttled_waits_a_rate_quota_out_by_the_clock_and
 -> Test {
     let mut options =
         quota_options_waiting_throttles_out(1, &rate_quota("move-rate", MOVE, 0.01, 1, "exact"));
-    options.extra.options.frozen_clock = true;
     let cluster = cluster_with(options).await?;
     let _responder = cluster.responder(0, "warehouse", 4)?;
     let caller = cluster.client(0).await?;
