@@ -26,8 +26,17 @@ pub fn signing_keys() -> String {
     ConfigOptions::default().signing_keys_json()
 }
 
-/// Every interval a test shrinks, so that no scenario waits for a production timescale. The ratios the spec
-/// requires between them hold: a heartbeat is at most a third of a lease.
+/// A lease no delay of a machine reaches: a scenario whose subject is a lease sets its own and crosses it on
+/// the manual clock.
+pub const LEASE_NO_DELAY_REACHES: Duration = Duration::from_hours(3);
+/// A heartbeat no delay of a machine reaches: a scenario that needs heartbeats to flow says so and sets one.
+pub const HEARTBEAT_NO_DELAY_REACHES: Duration = Duration::from_mins(5);
+/// A dispatch or claim grace no delay of a machine reaches.
+pub const GRACE_NO_DELAY_REACHES: Duration = Duration::from_hours(1);
+
+/// Every interval a test shrinks, so that no scenario waits for a production timescale, except the ones a
+/// stall of the machine could cross (lease, heartbeat, dispatch and claim grace), which are out of reach. The
+/// ratios the spec requires between them hold: a heartbeat is at most a third of a lease.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timing {
     pub heartbeat_interval: Duration,
@@ -50,13 +59,13 @@ pub struct Timing {
 impl Default for Timing {
     fn default() -> Self {
         Self {
-            heartbeat_interval: Duration::from_secs(1),
-            lease_ttl: Duration::from_secs(4),
+            heartbeat_interval: HEARTBEAT_NO_DELAY_REACHES,
+            lease_ttl: LEASE_NO_DELAY_REACHES,
             reaper_interval: Duration::from_secs(1),
             poll_interval: Duration::from_millis(250),
             contracts_poll_interval: Duration::from_secs(1),
-            dispatch_grace: Duration::from_secs(2),
-            claim_grace: Duration::from_secs(2),
+            dispatch_grace: GRACE_NO_DELAY_REACHES,
+            claim_grace: GRACE_NO_DELAY_REACHES,
             drain_timeout: Duration::from_secs(8),
             stream_drain_grace: Duration::from_secs(1),
             sweep_interval: Duration::from_secs(1),
