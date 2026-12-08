@@ -107,3 +107,76 @@ fn a_cancellation_is_not_equal_to_a_declared_error() {
 
     assert_ne!(declared, HandlerError::cancelled());
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("could not save the order")]
+struct SaveFailed(#[source] std::io::Error);
+
+fn refused_connection() -> std::io::Error {
+    std::io::Error::from(std::io::ErrorKind::ConnectionRefused)
+}
+
+#[test]
+fn an_error_the_op_does_not_declare_is_reported_undeclared_with_its_chain_for_the_responder_s_log() {
+    let error: HandlerError<OutOfStock> = HandlerError::undeclared(SaveFailed(refused_connection()));
+
+    assert_eq!(
+        error.into_handled(never_called),
+        Handled::Undeclared {
+            description: "could not save the order: connection refused".to_owned()
+        }
+    );
+}
+
+#[test]
+fn an_undeclared_error_stays_undeclared_whatever_is_said_about_retrying_or_a_message() {
+    let error: HandlerError<OutOfStock> = HandlerError::undeclared(refused_connection())
+        .retryable()
+        .with_message("ignored".to_owned());
+
+    assert_eq!(
+        error.into_handled(never_called),
+        Handled::Undeclared {
+            description: "connection refused".to_owned()
+        }
+    );
+}
+
+#[test]
+fn an_op_that_declares_no_error_can_still_report_an_undeclared_one() {
+    let error: HandlerError<Infallible> = HandlerError::undeclared(refused_connection());
+
+    assert_eq!(
+        error.into_handled(|never| match *never {}),
+        Handled::Undeclared {
+            description: "connection refused".to_owned()
+        }
+    );
+}
+
+#[test]
+fn an_undeclared_error_is_not_equal_to_a_declared_one_or_a_cancellation() {
+    let undeclared: HandlerError<OutOfStock> = HandlerError::undeclared(refused_connection());
+    let declared: HandlerError<OutOfStock> = OutOfStock("sku-1").into();
+
+    assert_ne!(undeclared, declared);
+    assert_ne!(undeclared, HandlerError::cancelled());
+}
+
+fn saved(result: Result<u8, SaveFailed>) -> Result<u8, HandlerError<OutOfStock>> {
+    let order = result.undeclared()?;
+    Ok(order + 1)
+}
+
+#[test]
+fn a_fallible_call_read_as_undeclared_passes_its_value_through_and_turns_its_error_into_a_handler_error() {
+    assert_eq!(saved(Ok(1)), Ok(2));
+    assert_eq!(
+        saved(Err(SaveFailed(refused_connection())))
+            .expect_err("the save failed")
+            .into_handled(never_called),
+        Handled::Undeclared {
+            description: "could not save the order: connection refused".to_owned()
+        }
+    );
+}
