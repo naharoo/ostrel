@@ -216,10 +216,8 @@ async fn outage_longer_than_a_lease(
     })
     .await?;
     until_every_node_is(cluster, false).await?;
-    let alive_while_held = cluster.nodes[0].live_status().await;
-    let reached = cluster
-        .move_clock(cluster.timing().lease_ttl + Duration::from_secs(1))
-        .await?;
+    let alive_while_held = cluster.node(0).live_status().await;
+    let reached = cluster.move_clock(cluster.timing().lease_ttl + Duration::from_secs(1))?;
     for relay in &relays {
         relay.release();
     }

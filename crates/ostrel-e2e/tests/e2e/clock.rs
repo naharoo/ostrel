@@ -152,7 +152,7 @@ async fn a_clock_moved_while_every_node_waits_on_the_backend_is_moved_at_once_an
     .await?;
 
     let by = Duration::from_hours(2);
-    let reached = bounded("the clock moving", GRACE, cluster.move_clock(by)).await??;
+    let reached = cluster.move_clock(by)?;
     for relay in &relays {
         relay.release();
     }

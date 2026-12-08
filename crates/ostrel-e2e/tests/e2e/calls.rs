@@ -295,7 +295,7 @@ async fn a_call_that_ended_ok_is_read_back_whole_by_get_call_and_a_cancel_change
         return Err(format!("the stored result is {:?}", read.completion()).into());
     };
     assert_eq!(
-        ostrel_testkit::billing_contract::pb::Invoice::decode(payload.as_slice())?.number,
+        billing_contract::pb::Invoice::decode(payload.as_slice())?.number,
         invoice_number("done")
     );
     Ok(())
