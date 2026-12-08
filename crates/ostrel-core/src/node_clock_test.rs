@@ -197,6 +197,29 @@ fn an_instant_beyond_the_backend_time_range_is_no_instant() {
     );
 }
 
+/// How many polls a wait for a refresh gets before it fails, counted and not timed: a loop that yields never
+/// moves a paused clock.
+#[cfg(feature = "test-clock")]
+const POLLS_BEFORE_FAILING: u32 = 1_000_000;
+
+/// Returns once a forced refresh numbered `requested` was acknowledged, polling with `pause` between looks, and
+/// fails naming what was last seen if it never is.
+#[cfg(feature = "test-clock")]
+async fn until_refreshed(requested: u64, mut pause: impl AsyncFnMut()) {
+    use crate::node_clock::forced_refresh;
+
+    for _ in 0..POLLS_BEFORE_FAILING {
+        if forced_refresh::refreshed() >= requested {
+            return;
+        }
+        pause().await;
+    }
+    panic!(
+        "refresh {requested} was never acknowledged; the last acknowledged was {}",
+        forced_refresh::refreshed()
+    );
+}
+
 #[cfg(feature = "test-clock")]
 mod forced_refresh_of_a_process {
     use super::*;
@@ -215,11 +238,7 @@ mod forced_refresh_of_a_process {
             () = clock.follow(&backend, BACKEND_TIME_REFRESH_INTERVAL) => {
                 unreachable!("follow runs until it is dropped")
             }
-            () = async {
-                while forced_refresh::refreshed() < requested {
-                    tokio::task::yield_now().await;
-                }
-            } => {}
+            () = until_refreshed(requested, async || tokio::task::yield_now().await) => {}
         }
 
         assert_eq!(requested, 1);
@@ -253,9 +272,7 @@ mod forced_refresh_of_every_clock_of_a_process {
         remote.advance(Duration::from_secs(60)).unwrap();
 
         let requested = forced_refresh::request();
-        while forced_refresh::refreshed() < requested {
-            tokio::task::yield_now().await;
-        }
+        until_refreshed(requested, async || tokio::task::yield_now().await).await;
 
         let moved = ts(LOCAL_START_MICROS + micros(BACKEND_AHEAD) + 60_000_000);
         assert_eq!(
@@ -289,9 +306,10 @@ mod forced_refresh_that_cannot_read_backend_time {
         backend.take_calls();
 
         let requested = forced_refresh::request();
-        while forced_refresh::refreshed() < requested {
+        until_refreshed(requested, async || {
             tokio::time::sleep(Duration::from_millis(1)).await;
-        }
+        })
+        .await;
 
         assert_eq!(
             clock.backend_now(),
@@ -323,9 +341,10 @@ mod forced_refresh_that_cannot_read_backend_time {
         let started = Instant::now();
 
         let requested = forced_refresh::request();
-        while forced_refresh::refreshed() < requested {
+        until_refreshed(requested, async || {
             tokio::time::sleep(Duration::from_millis(1)).await;
-        }
+        })
+        .await;
 
         assert_eq!(
             started.elapsed().as_secs(),
