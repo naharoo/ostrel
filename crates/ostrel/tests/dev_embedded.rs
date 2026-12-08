@@ -142,8 +142,7 @@ async fn a_stopped_embedded_node_lets_its_ports_go() -> Ok {
     node.stop().await??;
 
     for address in [data, control, ports.ops] {
-        std::net::TcpListener::bind(address)
-            .map_err(|error| format!("{address} was not let go: {error}"))?;
+        TcpListener::bind(address).map_err(|error| format!("{address} was not let go: {error}"))?;
     }
     Ok(())
 }

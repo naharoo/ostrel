@@ -195,7 +195,7 @@ fn accepting(port: u16) -> Result<bool, String> {
     let address = SocketAddr::from(([127, 0, 0, 1], port));
     match TcpStream::connect_timeout(&address, ANSWER_DEADLINE) {
         Ok(_connected) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => Ok(false),
         Err(error) => Err(format!("{address} neither accepted nor refused: {error}")),
     }
 }

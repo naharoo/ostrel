@@ -231,7 +231,7 @@ async fn a_node_that_was_shut_down_lets_its_ports_go_and_another_node_starts() -
     let node = Node::start().await?;
     let ports = every_port(&node)?;
     for port in &ports {
-        assert_eq!(accepting(*port)?, true, "{port} does not accept");
+        assert!(accepting(*port)?, "{port} does not accept");
     }
 
     node.shutdown().await?;
