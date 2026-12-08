@@ -76,15 +76,15 @@ message Detach {}
 
 message InvokeServerFrame {
   oneof frame {
-    Accepted accepted = 1;       // first server frame after admission (absent for REJECTED/THROTTLED → Final directly)
+    Accepted accepted = 1;       // first server frame after admission (absent when the call ends at admission: REJECTED/THROTTLED/IDEMPOTENCY_CONFLICT/RESULT_EXPIRED/UNAVAILABLE/INTERNAL → Final directly)
     Item item = 2;               // responder → caller items
     Credits credits = 3;         // grants for caller → responder items
     Progress progress = 4;       // the call's last reported progress; only to a caller that lists the progress capability
-    BranchResult branch = 5;     // broadcast, one per branch as it becomes terminal, before Final; only to a caller that lists the
+    BranchResult branch = 5;     // broadcast, one per branch of Final (as it ends, the rest at the decision), before Final; only to a caller that lists the
                                  // broadcast capability
     Final final = 6;             // last frame
     Moved moved = 7;             // node draining (request-response only): after Accepted, re-attach elsewhere; before Accepted it is a
-                                 // break before acceptance: resubmit with the same idempotency key if the call has one, never otherwise
+                                 // break before acceptance: the SDK resubmits only a call its contract marks resubmittable, never another
     Keepalive keepalive = 8;     // every invoke_keepalive_interval
   }
 }
@@ -124,6 +124,7 @@ message CancelRequest {
 // refuses the party; the answer does not say which, and a caller must not read it as "the call has ended" (a cancel of an unclaimed
 // call completes it and releases its record, so the same cancel sent again finds none). The call this caller cancelled is read by the
 // call_id its first answer carried (CancelResponse.status.call_id), never by the key again.
+// Served to a caller that lists the cancel_by_key capability; any other is answered UNIMPLEMENTED.
 message KeySelector { string op = 1; string idempotency_key = 2; }
 message CancelResponse { CallStatus status = 1; }
 

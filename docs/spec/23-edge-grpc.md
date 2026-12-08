@@ -107,7 +107,7 @@ message InvokeServerFrame {
                                  // broadcast capability
     Final final = 6;             // last frame
     Moved moved = 7;             // node draining (request-response only): after Accepted, re-attach elsewhere; before Accepted it is a
-                                 // break before acceptance: resubmit with the same idempotency key if the call has one, never otherwise
+                                 // break before acceptance: the SDK resubmits only a call its contract marks resubmittable, never another
     Keepalive keepalive = 8;     // every invoke_keepalive_interval (§6.6)
   }
 }
