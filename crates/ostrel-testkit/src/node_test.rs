@@ -436,6 +436,8 @@ async fn a_responder_of_a_contract_the_node_serves_no_revision_of_is_refused_and
     Ok(())
 }
 
+/// The op the call goes to waits for no responder, so a call made before the registration is refused
+/// `NO_RESPONDERS`: only the ready signal makes the first call served.
 #[tokio::test(flavor = "multi_thread")]
 #[expect(
     deprecated,
@@ -465,7 +467,10 @@ async fn a_responder_that_is_ready_is_served_by_the_first_call_it_gets() -> Test
         })
         .into_future()
         .await;
-    assert!(answered.is_ok(), "{answered:?}");
+    assert_eq!(
+        answered.map_err(|error| error.to_string()),
+        Ok(pb::Acknowledgement {})
+    );
     responder.stop().await?;
     node.shutdown().await?;
     Ok(())
