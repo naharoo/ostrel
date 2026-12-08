@@ -484,11 +484,16 @@ async fn starting(
         housekeeping: &mut housekeeping,
         lease,
         timeout: config.node.drain_timeout.as_duration(),
+        shutdown_grace: config.node.shutdown_grace.as_duration(),
     })
     .await;
     tracing::info!(?steps, "this node drained");
-    ops.stopped_within(config.node.shutdown_grace.as_duration(), &ops_connections)
-        .await;
+    ops.stopped_within(
+        config.node.shutdown_grace.as_duration(),
+        tokio::time::Instant::now(),
+        &ops_connections,
+    )
+    .await;
     Ok(Started::Ran)
 }
 

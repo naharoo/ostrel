@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::io;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -23,6 +24,12 @@ use crate::node::serving::Connections;
 use crate::node::{Loops, housekeeping_loops};
 
 const SECOND: Duration = Duration::from_secs(1);
+const GRACE: Duration = Duration::from_secs(5);
+
+/// An instant no test of the ops port's own grace reaches.
+fn far_away() -> tokio::time::Instant {
+    tokio::time::Instant::now() + Duration::from_secs(3600)
+}
 
 fn start() -> Ts {
     Ts::try_from(1_800_000_000_000_000).expect("an instant")
@@ -161,6 +168,7 @@ impl Node {
                 housekeeping: &mut housekeeping,
                 lease: self.lease,
                 timeout,
+                shutdown_grace: GRACE,
             }) => steps,
             () = watching => unreachable!("the watch ends with the test"),
         };
@@ -271,6 +279,7 @@ async fn housekeeping_that_does_not_stop_in_time_is_abandoned_and_said_so() {
         housekeeping: &mut housekeeping,
         lease: node.lease,
         timeout: Duration::from_secs(30),
+        shutdown_grace: GRACE,
     })
     .await;
 
@@ -313,6 +322,7 @@ async fn a_lease_that_cannot_be_given_up_is_said_so_and_does_not_keep_the_node_r
         housekeeping: &mut housekeeping,
         lease: node.lease,
         timeout: Duration::from_secs(30),
+        shutdown_grace: GRACE,
     })
     .await;
 
@@ -554,6 +564,7 @@ async fn a_drain_whose_lease_cannot_be_given_up_says_so_once_and_never_that_it_w
         housekeeping: &mut housekeeping,
         lease: node.lease,
         timeout: Duration::from_secs(30),
+        shutdown_grace: GRACE,
     })
     .await;
 
@@ -713,8 +724,7 @@ async fn an_ops_port_whose_connections_honour_the_go_away_ends_at_once_and_nothi
     let client = a_connection(&mut ops, &connections, Peer::HonoursGoAway);
     let started = tokio::time::Instant::now();
 
-    ops.stopped_within(Duration::from_secs(5), &connections)
-        .await;
+    ops.stopped_within(GRACE, far_away(), &connections).await;
 
     assert_eq!(started.elapsed(), Duration::ZERO);
     assert_eq!(cut_lines(&logs), Vec::<String>::new());
@@ -731,7 +741,7 @@ async fn an_ops_port_whose_connection_ignores_the_go_away_is_cut_at_the_shutdown
     let grace = Duration::from_secs(5);
     let started = tokio::time::Instant::now();
 
-    ops.stopped_within(grace, &connections).await;
+    ops.stopped_within(grace, far_away(), &connections).await;
 
     assert_eq!(started.elapsed(), grace);
     let cut = cut_lines(&logs);
@@ -753,8 +763,7 @@ async fn an_ops_port_with_no_connection_ends_at_once_and_says_nothing() {
     let ops = Switch::new();
     let started = tokio::time::Instant::now();
 
-    ops.stopped_within(Duration::from_secs(5), &connections)
-        .await;
+    ops.stopped_within(GRACE, far_away(), &connections).await;
 
     assert_eq!(started.elapsed(), Duration::ZERO);
     assert_eq!(cut_lines(&logs), Vec::<String>::new());
@@ -787,8 +796,134 @@ async fn an_ops_port_that_ran_out_on_a_task_that_holds_no_connection_cuts_nothin
     let grace = Duration::from_secs(5);
     let started = tokio::time::Instant::now();
 
-    ops.stopped_within(grace, &connections).await;
+    ops.stopped_within(grace, far_away(), &connections).await;
 
     assert_eq!(started.elapsed(), grace);
     assert_eq!(cut_lines(&logs), Vec::<String>::new());
+}
+
+/// A node whose housekeeping is `loops`, drained with `node.drain_timeout` of 30 s and `node.shutdown_grace` of
+/// 5 s: the steps it took, how long it took on the paused clock, and what it logged.
+async fn drained_with<L: Future<Output = ()>>(
+    node: &mut Node,
+    housekeeping: &mut Housekeeping<'_, L>,
+) -> (Vec<DrainStep>, Duration) {
+    let started = tokio::time::Instant::now();
+    let steps = tokio::time::timeout(
+        Duration::from_secs(40),
+        drain(DrainOf {
+            readiness: &node.readiness,
+            streams: &node.streams,
+            listeners: std::mem::take(&mut node.listeners),
+            connections: &node.connections,
+            housekeeping,
+            lease: node.lease,
+            timeout: Duration::from_secs(30),
+            shutdown_grace: GRACE,
+        }),
+    )
+    .await
+    .expect("the drain ended before 40 s, ten past the end of the shutdown");
+    (steps, started.elapsed())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lease_give_up_the_backend_does_not_answer_by_the_end_of_the_shutdown_is_abandoned_and_said_so()
+ {
+    let (logs, _logger) = logging();
+    let mut node = Node::new().await;
+    let mut loops = std::pin::pin!(std::future::ready(()));
+    let mut housekeeping = Housekeeping::new(Switch::new(), loops.as_mut());
+    let held = node.backend.faults().hold_calls();
+
+    let (steps, took) = drained_with(&mut node, &mut housekeeping).await;
+
+    assert_eq!(
+        held.calls(),
+        1,
+        "the leave reached the Backend and was held"
+    );
+    assert_eq!(
+        steps.last(),
+        Some(&DrainStep::LeftTheCluster { given_up: false })
+    );
+    assert_eq!(
+        took,
+        Duration::from_secs(35),
+        "the drain timeout plus the shutdown grace"
+    );
+    let lines = logs.lines();
+    let count = |text: &str| lines.iter().filter(|line| line.contains(text)).count();
+    assert_eq!(
+        count("this node did not give its lease up in time"),
+        1,
+        "{lines:?}"
+    );
+    assert_eq!(count("this node gave its lease up"), 0, "{lines:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn housekeeping_that_does_not_stop_is_abandoned_at_the_end_of_the_shutdown_not_the_drain_timeout()
+ {
+    let mut node = Node::new().await;
+    let mut stuck = std::pin::pin!(std::future::pending::<()>());
+    let mut housekeeping = Housekeeping::new(Switch::new(), stuck.as_mut());
+
+    let (steps, took) = drained_with(&mut node, &mut housekeeping).await;
+
+    assert!(
+        steps.contains(&DrainStep::AbandonedHousekeeping),
+        "{steps:?}"
+    );
+    assert_eq!(took, Duration::from_secs(35));
+}
+
+#[tokio::test(start_paused = true)]
+async fn housekeeping_that_stops_between_the_drain_timeout_and_the_end_of_the_shutdown_is_waited_for()
+ {
+    let mut node = Node::new().await.with_a_connection_that_stays_open();
+    let switch = Switch::new();
+    let stop = switch.stopper().signal();
+    let mut loops = std::pin::pin!(async move {
+        stop.await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    });
+    let mut housekeeping = Housekeeping::new(switch, loops.as_mut());
+
+    let (steps, took) = drained_with(&mut node, &mut housekeeping).await;
+
+    assert!(steps.contains(&DrainStep::StoppedHousekeeping), "{steps:?}");
+    assert_eq!(took, Duration::from_secs(33));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ops_port_is_cut_no_later_than_the_end_of_the_shutdown_even_when_its_own_grace_is_longer()
+ {
+    let connections = Connections::new();
+    let mut ops = Switch::new();
+    let client = a_connection(&mut ops, &connections, Peer::IgnoresGoAway);
+    let started = tokio::time::Instant::now();
+
+    ops.stopped_within(
+        Duration::from_secs(5),
+        started + Duration::from_secs(2),
+        &connections,
+    )
+    .await;
+
+    assert_eq!(started.elapsed(), Duration::from_secs(2));
+    assert_eq!(closed_by_the_node(client).await, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ops_port_stopped_after_the_end_of_the_shutdown_is_cut_at_once() {
+    let connections = Connections::new();
+    let mut ops = Switch::new();
+    let client = a_connection(&mut ops, &connections, Peer::IgnoresGoAway);
+    let started = tokio::time::Instant::now();
+
+    ops.stopped_within(GRACE, started, &connections).await;
+
+    assert_eq!(started.elapsed(), Duration::ZERO);
+    assert_eq!(closed_by_the_node(client).await, 0);
 }

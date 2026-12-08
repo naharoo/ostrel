@@ -84,7 +84,12 @@ impl Switch {
 
     /// Flips the switch and waits for the group's tasks for at most `grace`. If they are still running then,
     /// every connection of `connections` is cut and the node says how many, and the tasks are abandoned.
-    pub async fn stopped_within(mut self, grace: Duration, connections: &Connections) {
+    pub async fn stopped_within(
+        mut self,
+        grace: Duration,
+        _ends_by: Instant,
+        connections: &Connections,
+    ) {
         self.flip();
         if self.joined(grace).await {
             cut_and_say(connections, Bound::ShutdownGrace);
@@ -260,6 +265,8 @@ pub struct DrainOf<'a, 'b, L> {
     /// `node.drain_timeout`: how long the drain takes from its start to the lease given up, whatever it
     /// waits for on the way.
     pub timeout: Duration,
+    /// `node.shutdown_grace`: how long past `timeout` the lease may still take to be given up.
+    pub shutdown_grace: Duration,
 }
 
 /// Drains the node and answers the steps it took.
@@ -278,6 +285,7 @@ pub async fn drain<L: Future<Output = ()>>(node: DrainOf<'_, '_, L>) -> Vec<Drai
         housekeeping,
         lease,
         timeout,
+        shutdown_grace: _,
     } = node;
     let deadline = Instant::now() + timeout;
     readiness.withdraw(ReadinessCheck::NotDraining);
