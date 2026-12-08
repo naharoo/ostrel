@@ -21,17 +21,18 @@ pub(crate) enum Exhaustion {
 /// comprehension would have made of an ordinary error.
 pub(crate) struct EvaluationBudget {
     iteration_allowance: u64,
-    deadline: Instant,
+    /// `None` when the timeout is too large to add to an `Instant`: no deadline can be reached, and the cost
+    /// bound still holds.
+    deadline: Option<Instant>,
     iterations: AtomicU64,
     exhaustion: AtomicU8,
 }
 
 impl EvaluationBudget {
     pub(crate) fn new(iteration_allowance: u64, timeout: Duration) -> Self {
-        let now = Instant::now();
         Self {
             iteration_allowance,
-            deadline: now.checked_add(timeout).unwrap_or(now),
+            deadline: Instant::now().checked_add(timeout),
             iterations: AtomicU64::new(0),
             exhaustion: AtomicU8::new(WITHIN_BUDGET),
         }
@@ -57,7 +58,10 @@ impl Interrupt for EvaluationBudget {
             .saturating_add(1);
         let tripped = if iterations > self.iteration_allowance {
             COST_EXHAUSTED
-        } else if Instant::now() >= self.deadline {
+        } else if self
+            .deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
             TIME_EXHAUSTED
         } else {
             return false;
