@@ -12,6 +12,7 @@ use crate::tokens::{TOKEN_LIFETIME, short_lived_tokens};
 
 /// More renewals than a responder writes in the time its tokens live.
 const RENEWALS_SWALLOWED: usize = 20;
+const HELLOS_OF_THE_FIRST_SESSION_AND_THE_ONE_AFTER_THE_CUT: usize = 2;
 
 async fn until_session_ended_unauthenticated(cluster: &Cluster, node: usize) -> Test {
     until(
@@ -48,7 +49,6 @@ async fn a_responder_whose_token_endpoint_is_cut_loses_its_session_at_the_expiry
     tokens.point_at(Vec::new());
     tokens.cut_connections();
     until_session_ended_unauthenticated(&cluster, 1).await?;
-    let hellos_while_cut = relay.count(Rpc::Session, Direction::ToNode, "Hello")?;
     tokens.point_at(vec![cluster.data_address(1)]);
     relay
         .until_count(
@@ -56,7 +56,7 @@ async fn a_responder_whose_token_endpoint_is_cut_loses_its_session_at_the_expiry
             Rpc::Session,
             Direction::ToNode,
             "Hello",
-            hellos_while_cut + 1,
+            HELLOS_OF_THE_FIRST_SESSION_AND_THE_ONE_AFTER_THE_CUT,
             GRACE,
         )
         .await?;
@@ -66,7 +66,11 @@ async fn a_responder_whose_token_endpoint_is_cut_loses_its_session_at_the_expiry
         .await?;
     let served = caller.call(issue_call("after-the-cut", LONG_CALL)?).await;
 
-    assert_eq!(hellos_while_cut, 1, "no Session opens without a token");
+    assert_eq!(
+        relay.count(Rpc::Session, Direction::ToNode, "Hello")?,
+        HELLOS_OF_THE_FIRST_SESSION_AND_THE_ONE_AFTER_THE_CUT,
+        "no Session opened between the cut and the restored endpoint: a Hello sent while cut would come before the one after the restore, and be counted by now"
+    );
     assert_eq!(invoice_of(served)?, invoice_number("after-the-cut"));
     responder.exactly("started after-the-cut", 1).await?;
     Ok(())
