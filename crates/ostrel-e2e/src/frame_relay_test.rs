@@ -249,3 +249,46 @@ fn the_relay_forwards_to_the_backends_in_turn() {
 fn a_relay_with_no_backend_has_none_to_try() {
     assert_eq!(state().next_backends(), Vec::<SocketAddr>::new());
 }
+
+fn every(seconds: i64) -> prost_types::Duration {
+    prost_types::Duration { seconds, nanos: 0 }
+}
+
+#[test]
+fn an_accepted_frame_is_the_only_frame_that_announces_a_keepalive_interval() {
+    let accepted = InvokeServerFrame {
+        frame: Some(invoke_server_frame::Frame::Accepted(Accepted {
+            keepalive_interval: Some(every(2)),
+            ..Accepted::default()
+        })),
+    };
+    let keepalive = InvokeServerFrame {
+        frame: Some(invoke_server_frame::Frame::Keepalive(Keepalive {})),
+    };
+
+    assert_eq!(
+        accepted.accepted().map(|frame| frame.keepalive_interval),
+        Some(Some(every(2)))
+    );
+    assert_eq!(keepalive.accepted(), None);
+    assert_eq!(InvokeClientFrame { frame: None }.accepted(), None);
+}
+
+#[test]
+fn the_intervals_the_accepted_frames_announced_are_kept_in_the_order_they_crossed() {
+    let state = state();
+
+    state.announce_keepalive(Some(every(2)));
+    state.announce_keepalive(None);
+    state.announce_keepalive(Some(every(5)));
+
+    assert_eq!(
+        state.keepalive_intervals(),
+        [Some(every(2)), None, Some(every(5))]
+    );
+}
+
+#[test]
+fn a_relay_that_carried_no_accepted_frame_announced_no_interval() {
+    assert_eq!(state().keepalive_intervals(), Vec::<Option<prost_types::Duration>>::new());
+}
