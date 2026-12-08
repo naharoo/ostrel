@@ -1,6 +1,7 @@
 //! What a node says of a call: the trace it is in, the log lines it leaves, the counters it adds to, and what
 //! no log may hold.
 
+use ostrel_backend::types::ExpiryKind;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::{ClientSpec, ConfigOptions};
 use ostrel_e2e::metrics;
@@ -216,6 +217,9 @@ async fn the_counters_of_a_known_workload_add_up_to_its_calls_across_the_nodes_a
         },
     )
     .await?;
+    cluster
+        .until_reapers_passed(ExpiryKind::AttemptLease)
+        .await?;
     let after = counted(&cluster).await?;
 
     assert_eq!(added(&after), wanted);

@@ -5,6 +5,7 @@
 
 use std::error::Error;
 
+use ostrel_backend::types::ExpiryKind;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_proto::ostrel::gateway::v1::{
     CallState as WireState, Executed as WireExecuted, Invocation, OutcomeCode as WireCode,
@@ -297,6 +298,10 @@ async fn a_session_that_lists_drain_ack_is_sent_the_invocation_it_claimed_and_th
         "the second call ended OK on the Session that registered after, and the drained one was sent nothing"
     );
     until_attempts_ended(&queued.cluster, "OK", 2.0).await?;
+    queued
+        .cluster
+        .until_reapers_passed(ExpiryKind::AttemptLease)
+        .await?;
     for (outcome, expected) in [("OK", 2.0), ("RESPONDER_LOST", 0.0)] {
         assert_eq!(
             summed(
