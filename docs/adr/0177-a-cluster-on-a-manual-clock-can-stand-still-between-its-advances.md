@@ -1,4 +1,4 @@
-# 0177. A cluster on a manual clock can stand still between its advances
+# 0177. A cluster on a manual clock stands still between its advances
 
 - Status: Accepted
 - Date: 2026-12-08
@@ -13,26 +13,29 @@ and reads its injected clock for those durations; the harness needs a clock that
 
 ## Decision
 
-- `ConfigOptions::frozen_clock`, with `manual_clock`, makes the cluster's clock file hold the time the clocks start
-  at. A node process then reads that time plus the offset it has adopted from the file, as the time its scripts hand
-  the Backend and as its own local clock, and the time never moves between advances. A cluster without the option
-  keeps the flowing clock.
+- A cluster on a manual clock (`ConfigOptions::manual_clock`) has a clock file that records the time the clocks start
+  at, which is the time the file was made. A node process reads that time plus the offset it has adopted from the file,
+  as the time its scripts hand the Backend and as its own local clock, and the time never moves between advances. There
+  is no flowing mode and no option for one.
 - The end-to-end node binary installs that clock as the local clock of every node clock of the process
   (`forced_refresh::install_local_clock`, in the `test-clock` build only); `NodeClock::sync` honours it in place of
   the clock it is given. `ostrel serve` never installs one.
 - A sleeper on the file clock ends when the process adopts an offset that reaches its instant.
-- The option is opt-in. Making a frozen clock the default is not done here: it was tried on the whole suite and 14
-  scenarios stalled at their bounds or ended unauthenticated (in the modules `progress`, `broadcast`,
-  `handler_trait`, `capacity`, `quotas`, `retries` and `retention`); the causes were not all diagnosed, and a
-  large `advance_clock` now also expires the access tokens of the test's own clients, which the SDK renews on its
-  own clock.
+- A scenario crosses a duration by `advance_clock`, placed after the condition that makes the advance meaningful was
+  observed (the failed attempt recorded, the retry queued, the first ask counted). What a frozen clock never passes by
+  itself: the second a retried invocation is kept from the Session that failed (the scenario waits until the retry is
+  queued, then advances past it), the window of Backend time between two progress frames of a stream, the wait of a
+  throttle at admission, the backoff of a retry. The access tokens of a scenario that moves the clock live longer
+  than the sum of its advances, or the scenario is about the tokens and says so.
 
 ## Consequences
 
-A scenario that must hold a duration still opts in and advances explicitly. The 14 scenarios are named in the
-report of the work package that made this decision and are not yet adapted.
+The 14 scenarios that stalled when the frozen clock was tried as the default were each adapted by reading what they
+waited on real flow for (`retention`, `progress`, `capacity`, `quotas`, `retries`, `handler_trait`, `broadcast`). The
+admission reads the clock once before each try and counts both the time spent and its wake-up from that reading, so an
+advance that lands while the Backend call is held is not lost.
 
 ## Alternatives considered
 
-Freezing every manual-clock cluster at once: rejected for now, since it leaves the suite red until each of the 14
-scenarios is rewritten.
+Keeping the flowing clock beside the frozen one: rejected, since time that flows between advances is real time again
+and no scenario can then order two events by it.

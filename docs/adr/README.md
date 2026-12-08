@@ -194,4 +194,4 @@ File names are `NNNN-kebab-case-title.md`.
 | 0170 | Never assigned: the number was skipped, and numbers are never reused | n/a |
 | [0171](0171-the-answer-to-a-cancel-carries-the-calls-status-only-for-a-party-the-attach-rule-admits-and-its-state-alone-for-any-other.md) | The answer to a cancel carries the call's status only for a party the attach rule admits, and its state alone for any other | Accepted. Amends [0142](0142-a-cancel-by-key-is-served-to-a-caller-that-lists-cancel_by_key-and-its-refusals-are-the-statuses-of-a-cancel-by-call-id.md) |
 | [0176](0176-the-clock-port-also-waits-so-that-a-test-holds-every-duration-a-node-waits-on.md) | The Clock port also waits, so that a test holds every duration a node waits on | Accepted |
-| [0177](0177-a-cluster-on-a-manual-clock-can-stand-still-between-its-advances.md) | A cluster on a manual clock can stand still between its advances | Accepted |
+| [0177](0177-a-cluster-on-a-manual-clock-can-stand-still-between-its-advances.md) | A cluster on a manual clock stands still between its advances | Accepted |
