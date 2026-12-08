@@ -37,6 +37,7 @@ mod raw;
 mod reattach;
 mod redelivery;
 mod registration;
+mod registrations;
 mod relay;
 mod responder_drain;
 mod responders;
