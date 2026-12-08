@@ -98,11 +98,7 @@ async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
     };
     let serving = match &args.second_group {
         Some(second_group) => serving
-            .and_serve(OrdersHandler::handlers(warehouse_in(
-                second_group,
-                &gates,
-                true,
-            ))?)
+            .and_serve(warehouse_in(second_group, &gates, true).shipping_handlers()?)
             .group(second_group)
             .capacity(args.capacity)
             .drain_timeout(drain_timeout),

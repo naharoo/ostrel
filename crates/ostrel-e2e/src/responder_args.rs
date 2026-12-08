@@ -36,8 +36,9 @@ pub struct ResponderArgs {
     /// How far the responder's clock runs ahead of the system clock, in milliseconds: the deadlines it reads of
     /// its attempts are measured against it.
     pub clock_ahead_ms: u64,
-    /// The group in which the responder serves the orders contract a second time, in a registration of its own
-    /// beside the first.
+    /// The group in which the responder serves the shipping contract in a registration of its own, beside the one
+    /// `shipping` asks for: one op served in two registrations of one Session. A cluster that pushed the shipping
+    /// contract accepts it; the orders contract has no op a caller can target at a group.
     pub second_group: Option<String>,
 }
 
