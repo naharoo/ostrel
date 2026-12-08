@@ -10,6 +10,7 @@ fn args() -> ResponderArgs {
         drain_timeout_ms: 2_500,
         shipping: true,
         broadcast: true,
+        notices: true,
         token_endpoint: None,
         clock_ahead_ms: 0,
     }
@@ -162,6 +163,35 @@ fn a_broadcast_flag_that_is_not_a_boolean_is_refused() {
         ResponderArgs::parse(line),
         Err(ArgsError::NotABoolean {
             flag: "--broadcast",
+            value: "maybe".to_owned()
+        })
+    );
+}
+
+#[test]
+fn a_responder_serves_no_notices_when_the_command_line_names_none() {
+    let line: Vec<String> = args()
+        .to_args()
+        .into_iter()
+        .take(10)
+        .chain(["--broadcast".to_owned(), "true".to_owned()])
+        .collect();
+
+    assert_eq!(
+        ResponderArgs::parse(line).map(|parsed| parsed.notices),
+        Ok(false)
+    );
+}
+
+#[test]
+fn a_notices_flag_that_is_neither_true_nor_false_is_refused() {
+    let mut line = args().to_args();
+    line.extend(["--notices".to_owned(), "maybe".to_owned()]);
+
+    assert_eq!(
+        ResponderArgs::parse(line),
+        Err(ArgsError::NotABoolean {
+            flag: "--notices",
             value: "maybe".to_owned()
         })
     );

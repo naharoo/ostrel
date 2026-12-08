@@ -22,6 +22,11 @@ fn every_behaviour_reads_back_from_the_order_id_that_scripts_it() {
             report: "report".to_owned(),
             finish: "finish".to_owned(),
         },
+        Behaviour::ReportsTwice {
+            first: "first".to_owned(),
+            second: "second".to_owned(),
+            finish: "finish".to_owned(),
+        },
         Behaviour::DeclaredError,
         Behaviour::UndeclaredError,
         Behaviour::UndecodableReply,
@@ -51,6 +56,11 @@ fn the_handlers_that_say_something_with_their_error_wait_for_nothing_and_panic_o
         Behaviour::Refuse,
         Behaviour::ReadContext,
         Behaviour::CancelsUnasked,
+        Behaviour::ReportsTwice {
+            first: "first".to_owned(),
+            second: "second".to_owned(),
+            finish: "finish".to_owned(),
+        },
     ] {
         assert!(!behaviour.waits_for_cancel_on_attempt(1), "{behaviour:?}");
         assert!(!behaviour.panics_on_attempt(1), "{behaviour:?}");
@@ -234,4 +244,24 @@ fn a_handler_reports_the_same_message_for_every_call_but_names_its_group_in_a_br
     assert_eq!(reported_message("reports:a:b:t", "warehouse"), "half way");
     assert_eq!(reported_message(&scripted, "east"), "half way in east");
     assert_eq!(reported_message(&scripted, "north"), "half way in north");
+}
+
+#[test]
+fn a_notice_of_zero_is_answered_at_once() {
+    assert_eq!(Behaviour::of(&notice_order(0)), Behaviour::Answer);
+}
+
+#[test]
+fn a_notice_of_a_number_waits_at_the_gate_that_number_names() {
+    assert_eq!(notice_gate(7), "notice-7");
+    assert_eq!(
+        Behaviour::of(&notice_order(7)),
+        Behaviour::Gate(notice_gate(7))
+    );
+}
+
+#[test]
+fn the_start_of_a_notice_is_told_from_the_start_of_another() {
+    assert_ne!(notice_order(7), notice_order(8));
+    assert_ne!(notice_order(0), notice_order(8));
 }
