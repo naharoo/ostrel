@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use ostrel_sdk::{CallError, Ctx, OutcomeCode};
 use ostrel_testkit::call_log::CallLog;
-use ostrel_testkit::drive::advancing;
 use ostrel_testkit::example_contract::{
     DESCRIPTOR_SET, Orders, OrdersCancelError, OrdersClient, OrdersCreateError, OrdersHandler,
     OrdersMoveError, OrdersReserveError, OrdersTrackError, PACKAGE, pb,
@@ -65,7 +64,7 @@ impl OrdersHandler for Warehouse {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_generated_call_reaches_the_handler_served_on_a_node_with_a_manual_clock()
 -> Result<(), Box<dyn Error>> {
-    let (node, clock) = Node::start_with_manual_clock().await?;
+    let (node, _clock) = Node::start_with_manual_clock().await?;
     node.push(PACKAGE, DESCRIPTOR_SET).await?;
     let client = node.client().await?;
     let calls = CallLog::new();
@@ -82,9 +81,7 @@ async fn a_generated_call_reaches_the_handler_served_on_a_node_with_a_manual_clo
     let request = pb::CancelOrderRequest {
         order_id: "o-1".to_owned(),
     };
-    let answered = advancing(
-        &clock,
-        Duration::from_secs(1),
+    let answered = within(
         "the call",
         PATIENCE,
         OrdersClient::new(&client)?.r#move(request).into_future(),
