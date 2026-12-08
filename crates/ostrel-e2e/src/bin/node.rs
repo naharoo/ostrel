@@ -14,7 +14,10 @@ use ostrel_e2e::shared_clock::{CLOCK_FILE_VAR, FileClock, follow_advances};
 fn main() -> std::process::ExitCode {
     if let Some(path) = std::env::var_os(CLOCK_FILE_VAR) {
         let path = std::path::PathBuf::from(path);
-        let clock = Arc::new(FileClock::new(path.clone()));
+        let clock = match FileClock::new(path.clone()) {
+            Ok(clock) => Arc::new(clock),
+            Err(error) => return failed(&error),
+        };
         ostrel_backend_redis::install_process_clock(Arc::clone(&clock) as Arc<dyn Clock>);
         ostrel_core::node_clock::forced_refresh::install_local_clock(
             Arc::clone(&clock) as Arc<dyn Clock>
@@ -22,4 +25,13 @@ fn main() -> std::process::ExitCode {
         follow_advances(path, clock);
     }
     ostrel::entry::start()
+}
+
+#[expect(
+    clippy::print_stderr,
+    reason = "the process says why it ended on the one stream a test collects for that"
+)]
+fn failed(why: &dyn std::fmt::Display) -> std::process::ExitCode {
+    eprintln!("the clock of the cluster cannot be used: {why}");
+    std::process::ExitCode::FAILURE
 }

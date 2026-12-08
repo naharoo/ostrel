@@ -25,6 +25,8 @@ pub enum ClockFileError {
     Unreadable { content: String },
     #[error("the advance passes the largest time there is")]
     Overflow,
+    #[error("the clock cannot be moved: {0}")]
+    Move(#[from] ostrel_backend::ManualClockError),
 }
 
 /// The offset file, as the scenario that moves the clock sees it.
@@ -138,20 +140,34 @@ pub fn follow_advances(path: PathBuf, clock: Arc<FileClock>) {
     std::thread::spawn(move || {
         let mut seen = None;
         loop {
-            if let Ok(offset) = file.offset()
-                && seen != Some(offset)
-            {
-                clock.adopt(offset);
+            if let Ok(Some(offset)) = look(&file, &clock, &mut seen) {
                 let request = ostrel_core::node_clock::forced_refresh::request();
                 while ostrel_core::node_clock::forced_refresh::refreshed() < request {
                     std::thread::sleep(LOOK_INTERVAL);
                 }
                 drop(file.acknowledge(pid, offset));
-                seen = Some(offset);
             }
             std::thread::sleep(LOOK_INTERVAL);
         }
     });
+}
+
+/// Reads the offset file once and carries the offset into the clock if it is one this process has not seen;
+/// the offset it carried, if any.
+fn look(
+    file: &ClockFile,
+    clock: &FileClock,
+    seen: &mut Option<Duration>,
+) -> Result<Option<Duration>, ClockFileError> {
+    let Ok(offset) = file.offset() else {
+        return Ok(None);
+    };
+    if *seen == Some(offset) {
+        return Ok(None);
+    }
+    clock.adopt(offset)?;
+    *seen = Some(offset);
+    Ok(Some(offset))
 }
 
 fn parse(content: &str) -> Option<i64> {
@@ -175,7 +191,7 @@ pub struct FileClock {
 impl FileClock {
     /// A clock at the offset the file at `path` holds now, counted from the time the file was made; from the
     /// system clock's reading now where the file records none.
-    pub fn new(path: impl AsRef<std::path::Path>) -> Self {
+    pub fn new(path: impl AsRef<std::path::Path>) -> Result<Self, ClockFileError> {
         let path = path.as_ref();
         let held = std::fs::read_to_string(path)
             .ok()
@@ -187,16 +203,16 @@ impl FileClock {
             clock: ManualClock::new(start),
         };
         if let Ok(micros) = u64::try_from(held) {
-            clock.adopt(Duration::from_micros(micros));
+            clock.adopt(Duration::from_micros(micros))?;
         }
-        clock
+        Ok(clock)
     }
 
     /// Moves the clock to `offset` ahead of where it started, unless it is further ahead already or no time is
     /// that far ahead.
-    pub fn adopt(&self, offset: Duration) {
+    pub fn adopt(&self, offset: Duration) -> Result<(), ostrel_backend::ManualClockError> {
         let Ok(micros) = i64::try_from(offset.as_micros()) else {
-            return;
+            return Ok(());
         };
         let adopted = self
             .start
@@ -208,6 +224,7 @@ impl FileClock {
         {
             self.clock.set(adopted).unwrap_or_default();
         }
+        Ok(())
     }
 }
 
