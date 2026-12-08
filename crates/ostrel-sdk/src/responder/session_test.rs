@@ -2229,3 +2229,187 @@ async fn a_heartbeat_answer_that_says_gone_drops_a_held_cancellation_and_frees_i
         "nothing is sent for a gone attempt"
     );
 }
+
+/// A capacity-one responder whose only attempt is held, and the Session it was held on.
+async fn holding_its_only_attempt() -> (
+    std::sync::Arc<FakeNode>,
+    crate::responder::test_support::Running,
+    crate::responder::test_support::NodeSession,
+) {
+    let node = FakeNode::new();
+    let running = running(
+        serving(
+            &node,
+            handlers(vec![returning_its_cancellation_when_stopped()]),
+        )
+        .capacity(1),
+    );
+    let mut session = node.session().await;
+    after_the_deadline_stop_of_the_only_attempt(&mut session).await;
+    (node, running, session)
+}
+
+/// The next Session of a responder whose Session broke while it held its attempt, welcomed with `welcome` and
+/// told its registration is still there.
+async fn resumed_with(
+    node: &FakeNode,
+    mut broken: crate::responder::test_support::NodeSession,
+    welcome: wire::Welcome,
+) -> (
+    crate::responder::test_support::NodeSession,
+    Option<wire::Resume>,
+) {
+    broken.fail(Status::unavailable("the node died")).await;
+    let mut next = node.session().await;
+    let hello = next.hello().await;
+    next.send(server::Frame::Welcome(welcome)).await;
+    next.send(registered("registration")).await;
+    (next, hello.resume)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_held_cancellation_is_listed_as_in_flight_by_the_session_that_replaces_the_one_it_was_held_on()
+ {
+    let (node, _running, first) = holding_its_only_attempt().await;
+
+    let (mut second, resume) = resumed_with(&node, first, welcome()).await;
+    let heartbeat = second.heartbeat().await;
+
+    assert_eq!(
+        resume.map(|resume| resume.in_flight),
+        Some(vec![wire_attempt(&attempt(CALL, 1))]),
+        "the hello of the new Session names the held attempt"
+    );
+    assert_eq!(
+        heartbeat.in_flight,
+        vec![wire::AttemptHeartbeat {
+            r#ref: Some(wire_attempt(&attempt(CALL, 1))),
+            progress: None
+        }],
+        "and so does its first heartbeat"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_held_cancellation_is_acknowledged_on_the_session_that_replaces_the_one_it_was_held_on_once_the_node_asks()
+ {
+    let (node, _running, first) = holding_its_only_attempt().await;
+    let (mut second, _resume) = resumed_with(&node, first, welcome()).await;
+    settled().await;
+    assert_eq!(
+        second.written(),
+        Vec::new(),
+        "nothing is sent before the node asks"
+    );
+
+    second.send(cancel(CALL, 1, "the customer gave up")).await;
+    let result = second.result().await;
+    second.send(result_ack(CALL, 1, true, false)).await;
+
+    assert_eq!(result.result, Some(Answer::Cancelled(wire::CancelAck {})));
+    assert_eq!(
+        second.grant().await.n,
+        1,
+        "the slot is free once acknowledged"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_held_cancellation_the_welcome_of_the_replacing_session_says_is_gone_is_dropped_and_its_slot_freed()
+ {
+    let (node, _running, first) = holding_its_only_attempt().await;
+    let gone = wire::Welcome {
+        gone: vec![wire_attempt(&attempt(CALL, 1))],
+        ..welcome()
+    };
+
+    let (mut second, _resume) = resumed_with(&node, first, gone).await;
+
+    assert_eq!(
+        second.grant().await.n,
+        1,
+        "the credit of a gone attempt is free"
+    );
+    settled().await;
+    assert_eq!(
+        second.written(),
+        Vec::new(),
+        "nothing is sent for a gone attempt"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_request_to_stop_a_held_attempt_sends_no_second_acknowledgement() {
+    let (_node, _running, mut session) = holding_its_only_attempt().await;
+
+    session.send(cancel(CALL, 1, "the customer gave up")).await;
+    session.result().await;
+    session
+        .send(cancel(CALL, 1, "the customer asked again"))
+        .await;
+    session.send(result_ack(CALL, 1, true, false)).await;
+
+    assert_eq!(
+        session.grant().await.n,
+        1,
+        "the frame after the acknowledgement is the credit it frees, so no second result was written"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_held_attempt_sends_no_progress_its_handler_reported_after_the_first() {
+    let node = FakeNode::new();
+    let gate = Arc::new(Semaphore::new(0));
+    let reporting = {
+        let gate = Arc::clone(&gate);
+        handler(CREATE, move |ctx, _payload| {
+            let gate = Arc::clone(&gate);
+            async move {
+                gate.acquire().await.expect("the gate stays open").forget();
+                ctx.progress(Some(40), "exporting").expect("within bounds");
+                ctx.cancelled().await;
+                ctx.progress(Some(60), "almost").expect("within bounds");
+                Handled::Cancelled
+            }
+        })
+    };
+    let _running = running(serving(&node, handlers(vec![reporting])).capacity(1));
+    let mut session = node.session().await;
+    session.established().await;
+    session.send(invocation(CALL, 1, CREATE, b"")).await;
+    for _ in 0..2 {
+        session.heartbeat().await;
+        session
+            .send(heartbeat_ack(vec![running_state(CALL, 1)]))
+            .await;
+    }
+    advance(Duration::from_millis(9_500)).await;
+    gate.add_permits(1);
+    let first = session.heartbeat().await;
+
+    let regular = session.heartbeat().await;
+    advance(Duration::from_secs(2)).await;
+    settled().await;
+
+    assert_eq!(
+        first.in_flight[0].progress,
+        Some(wire::Progress {
+            percent: Some(40),
+            message: "exporting".to_owned(),
+            at: None
+        }),
+        "the first report goes at once, half a second before the deadline stops the handler"
+    );
+    assert_eq!(
+        regular.in_flight,
+        vec![wire::AttemptHeartbeat {
+            r#ref: Some(wire_attempt(&attempt(CALL, 1))),
+            progress: None
+        }]
+    );
+    assert_eq!(
+        session.written(),
+        Vec::new(),
+        "the report the handler made as it returned its cancellation is not sent once the window opens"
+    );
+}
