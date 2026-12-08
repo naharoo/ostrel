@@ -29,6 +29,30 @@ const ADMITTED_AFTER: Duration = Duration::from_secs(7);
 const QUEUE_FOR: Duration = Duration::from_secs(5);
 const WAIT_FOR: Duration = Duration::from_secs(10);
 
+/// Moves the injected clock forward by an amount no earlier step moved it by, before each transition, so that a
+/// Backend that names the time of the transition in place of the time of admission is told apart at every step.
+struct Passing {
+    steps: u64,
+}
+
+impl Passing {
+    fn new() -> Self {
+        Self { steps: 0 }
+    }
+
+    async fn on<B: Backend>(
+        &mut self,
+        fixture: &ConformanceFixture<B>,
+    ) -> Result<(), ConformanceError> {
+        self.steps += 1;
+        let step = Duration::from_millis(100 * self.steps);
+        fixture
+            .clock()
+            .set(later(fixture.backend().now().await?, step))?;
+        Ok(())
+    }
+}
+
 /// What every move of one call must name.
 struct Whose {
     op: OpId,
@@ -176,28 +200,36 @@ async fn a_wait_a_dispatch_and_a_cancel_name_their_call<F: BackendFactory>(
     let (call, whose) = admitted(&fixture, ExchangePattern::RequestStream, false).await?;
     let id = call.call_id;
     let until = later(whose.admitted_at, WAIT_FOR);
+    let mut time = Passing::new();
 
+    time.on(&fixture).await?;
     let waited = applied(backend.wait(&id, until, None).await?)?;
     whose.is_named_by("a wait", &waited, 0);
+    time.on(&fixture).await?;
     let waited_again = applied(backend.wait(&id, until, None).await?)?;
     whose.is_named_by("a wait sent again", &waited_again, 0);
 
     let responder = responder_in(backend, "billing", BILLING).await?;
+    time.on(&fixture).await?;
     let dispatched = applied(
         backend
             .dispatch(&id, dispatch_to(&group(BILLING), call.deadline))
             .await?,
     )?;
     whose.is_named_by("a dispatch", &dispatched, 0);
+    time.on(&fixture).await?;
     backend
         .claim_invocations(claim_request(&responder, "claim-billing", 1))
         .await?;
 
+    time.on(&fixture).await?;
     let stopping = moved_by_cancel(backend.cancel(by_id(id), cancel_request()).await?)?;
     whose.is_named_by("a cancel of a running call", &stopping, 1);
+    time.on(&fixture).await?;
     let stopping_again = moved_by_cancel(backend.cancel(by_id(id), cancel_request()).await?)?;
     whose.is_named_by("a cancel sent again", &stopping_again, 1);
 
+    time.on(&fixture).await?;
     let ended = accepted(
         backend
             .complete(
@@ -208,6 +240,7 @@ async fn a_wait_a_dispatch_and_a_cancel_name_their_call<F: BackendFactory>(
             .await?,
     )?;
     whose.is_named_by("the acknowledgement of the cancel", &ended, 1);
+    time.on(&fixture).await?;
     let finished_again = moved_by_cancel(backend.cancel(by_id(id), cancel_request()).await?)?;
     whose.is_named_by("a cancel of a finished call", &finished_again, 0);
     Ok(())
@@ -219,13 +252,16 @@ async fn a_result_and_its_replay_name_their_call_and_attempt<F: BackendFactory>(
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let (_call, whose, attempt) = running(&fixture, ExchangePattern::StreamRequest).await?;
+    let mut time = Passing::new();
 
+    time.on(&fixture).await?;
     let first = accepted(
         backend
             .complete(&attempt, ok_result("done"), Next::Final)
             .await?,
     )?;
     whose.is_named_by("a result", &first, 1);
+    time.on(&fixture).await?;
     let replay = accepted(
         backend
             .complete(&attempt, ok_result("done"), Next::Final)
@@ -299,7 +335,9 @@ pub async fn f246_a_move_of_a_broadcast_names_the_group_of_the_branch_whose_atte
     let id = call.call_id;
     let eu = responder_in(backend, "eu", "eu").await?;
     let us = responder_in(backend, "us", "us").await?;
+    let mut time = Passing::new();
 
+    time.on(&fixture).await?;
     let dispatched = applied(
         backend
             .dispatch(
@@ -309,20 +347,24 @@ pub async fn f246_a_move_of_a_broadcast_names_the_group_of_the_branch_whose_atte
             .await?,
     )?;
     whose.is_named_by("the dispatch of a Broadcast", &dispatched, 0);
+    time.on(&fixture).await?;
     backend
         .claim_invocations(claim_request(&eu, "claim-eu", 1))
         .await?;
+    time.on(&fixture).await?;
     backend
         .claim_invocations(claim_request(&us, "claim-us", 1))
         .await?;
 
     let eu_attempt = branch_attempt(id, "eu");
+    time.on(&fixture).await?;
     let eu_ok = accepted(
         backend
             .complete(&eu_attempt, ok_result("eu"), Next::Final)
             .await?,
     )?;
     in_group("the result of the eu branch", &whose, "eu", &eu_ok);
+    time.on(&fixture).await?;
     let eu_again = accepted(
         backend
             .complete(&eu_attempt, ok_result("eu"), Next::Final)
@@ -330,6 +372,7 @@ pub async fn f246_a_move_of_a_broadcast_names_the_group_of_the_branch_whose_atte
     )?;
     in_group("the same result sent again", &whose, "eu", &eu_again);
 
+    time.on(&fixture).await?;
     let stopping = moved_by_cancel(backend.cancel(by_id(id), cancel_request()).await?)?;
     in_group(
         "a cancel of the branch still running",
@@ -337,6 +380,7 @@ pub async fn f246_a_move_of_a_broadcast_names_the_group_of_the_branch_whose_atte
         "us",
         &stopping,
     );
+    time.on(&fixture).await?;
     let finished_again = moved_by_cancel(backend.cancel(by_id(id), cancel_request()).await?)?;
     whose.is_named_by("a cancel sent again", &finished_again, 0);
     Ok(())
