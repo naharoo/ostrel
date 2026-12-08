@@ -581,8 +581,8 @@ async fn a_drain_whose_lease_cannot_be_given_up_says_so_once_and_never_that_it_w
 /// How a connection answers the node's request that it close.
 #[derive(Clone, Copy)]
 enum Peer {
-    HonoursGoAway,
-    IgnoresGoAway,
+    AnswersShutdownPing,
+    IgnoresShutdownPing,
 }
 
 /// A connection as a serving task holds it: its own task, which the node does not own and which ends only when
@@ -595,16 +595,16 @@ fn a_connection(
     use tokio::io::AsyncReadExt as _;
     let (server_end, client_end) = tokio::io::duplex(64);
     let mut server_end = connections.track(server_end);
-    let goaway = switch.signal();
+    let shutdown_asked = switch.signal();
     switch.run("a connection", async move {
         let connection = tokio::spawn(async move {
             let mut byte = [0_u8; 1];
             match peer {
-                Peer::HonoursGoAway => tokio::select! {
-                    () = goaway => {}
+                Peer::AnswersShutdownPing => tokio::select! {
+                    () = shutdown_asked => {}
                     _read = server_end.read(&mut byte) => {}
                 },
-                Peer::IgnoresGoAway => {
+                Peer::IgnoresShutdownPing => {
                     let _read = server_end.read(&mut byte).await;
                 }
             }
@@ -632,10 +632,14 @@ fn cut_lines(logs: &Logs) -> Vec<String> {
 }
 
 #[tokio::test(start_paused = true)]
-async fn connections_that_honour_the_go_away_end_before_the_drain_timeout_and_none_is_cut() {
+async fn connections_that_answer_the_shutdown_ping_end_before_the_drain_timeout_and_none_is_cut() {
     let (logs, _logger) = logging();
     let mut node = Node::new().await;
-    let client = a_connection(&mut node.listeners, &node.connections, Peer::HonoursGoAway);
+    let client = a_connection(
+        &mut node.listeners,
+        &node.connections,
+        Peer::AnswersShutdownPing,
+    );
 
     let drained = node.drained(Duration::from_secs(30)).await;
 
@@ -651,13 +655,21 @@ async fn connections_that_honour_the_go_away_end_before_the_drain_timeout_and_no
 }
 
 #[tokio::test(start_paused = true)]
-async fn connections_that_ignore_the_go_away_are_cut_when_the_drain_timeout_runs_out_and_the_node_says_how_many()
+async fn connections_that_ignore_the_shutdown_ping_are_cut_when_the_drain_timeout_runs_out_and_the_node_says_how_many()
  {
     let (logs, _logger) = logging();
     let timeout = Duration::from_secs(30);
     let mut node = Node::new().await;
-    let first = a_connection(&mut node.listeners, &node.connections, Peer::IgnoresGoAway);
-    let second = a_connection(&mut node.listeners, &node.connections, Peer::IgnoresGoAway);
+    let first = a_connection(
+        &mut node.listeners,
+        &node.connections,
+        Peer::IgnoresShutdownPing,
+    );
+    let second = a_connection(
+        &mut node.listeners,
+        &node.connections,
+        Peer::IgnoresShutdownPing,
+    );
 
     let drained = node.drained(timeout).await;
 
@@ -689,8 +701,16 @@ async fn connections_that_ignore_the_go_away_are_cut_when_the_drain_timeout_runs
 async fn only_the_connections_still_open_at_the_drain_timeout_are_cut_and_counted() {
     let (logs, _logger) = logging();
     let mut node = Node::new().await;
-    let honouring = a_connection(&mut node.listeners, &node.connections, Peer::HonoursGoAway);
-    let ignoring = a_connection(&mut node.listeners, &node.connections, Peer::IgnoresGoAway);
+    let honouring = a_connection(
+        &mut node.listeners,
+        &node.connections,
+        Peer::AnswersShutdownPing,
+    );
+    let ignoring = a_connection(
+        &mut node.listeners,
+        &node.connections,
+        Peer::IgnoresShutdownPing,
+    );
 
     let _drained = node.drained(Duration::from_secs(30)).await;
 
@@ -704,7 +724,11 @@ async fn only_the_connections_still_open_at_the_drain_timeout_are_cut_and_counte
 #[tokio::test(start_paused = true)]
 async fn a_drain_that_cut_connections_still_gives_the_lease_up() {
     let mut node = Node::new().await;
-    let _client = a_connection(&mut node.listeners, &node.connections, Peer::IgnoresGoAway);
+    let _client = a_connection(
+        &mut node.listeners,
+        &node.connections,
+        Peer::IgnoresShutdownPing,
+    );
     let backend = node.backend;
 
     let drained = node.drained(Duration::from_secs(30)).await;
@@ -717,11 +741,11 @@ async fn a_drain_that_cut_connections_still_gives_the_lease_up() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_ops_port_whose_connections_honour_the_go_away_ends_at_once_and_nothing_is_cut() {
+async fn an_ops_port_whose_connections_answer_the_shutdown_ping_ends_at_once_and_nothing_is_cut() {
     let (logs, _logger) = logging();
     let connections = Connections::new();
     let mut ops = Switch::new();
-    let client = a_connection(&mut ops, &connections, Peer::HonoursGoAway);
+    let client = a_connection(&mut ops, &connections, Peer::AnswersShutdownPing);
     let started = tokio::time::Instant::now();
 
     ops.stopped_within(GRACE, far_away(), &connections).await;
@@ -732,12 +756,12 @@ async fn an_ops_port_whose_connections_honour_the_go_away_ends_at_once_and_nothi
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_ops_port_whose_connection_ignores_the_go_away_is_cut_at_the_shutdown_grace_and_the_node_says_so()
+async fn an_ops_port_whose_connection_ignores_the_shutdown_ping_is_cut_at_the_shutdown_grace_and_the_node_says_so()
  {
     let (logs, _logger) = logging();
     let connections = Connections::new();
     let mut ops = Switch::new();
-    let client = a_connection(&mut ops, &connections, Peer::IgnoresGoAway);
+    let client = a_connection(&mut ops, &connections, Peer::IgnoresShutdownPing);
     let grace = Duration::from_secs(5);
     let started = tokio::time::Instant::now();
 
@@ -901,7 +925,7 @@ async fn an_ops_port_is_cut_no_later_than_the_end_of_the_shutdown_even_when_its_
  {
     let connections = Connections::new();
     let mut ops = Switch::new();
-    let client = a_connection(&mut ops, &connections, Peer::IgnoresGoAway);
+    let client = a_connection(&mut ops, &connections, Peer::IgnoresShutdownPing);
     let started = tokio::time::Instant::now();
 
     ops.stopped_within(
@@ -919,7 +943,7 @@ async fn an_ops_port_is_cut_no_later_than_the_end_of_the_shutdown_even_when_its_
 async fn an_ops_port_stopped_after_the_end_of_the_shutdown_is_cut_at_once() {
     let connections = Connections::new();
     let mut ops = Switch::new();
-    let client = a_connection(&mut ops, &connections, Peer::IgnoresGoAway);
+    let client = a_connection(&mut ops, &connections, Peer::IgnoresShutdownPing);
     let started = tokio::time::Instant::now();
 
     ops.stopped_within(GRACE, started, &connections).await;
@@ -928,7 +952,7 @@ async fn an_ops_port_stopped_after_the_end_of_the_shutdown_is_cut_at_once() {
     assert_eq!(closed_by_the_node(client).await, 0);
 }
 
-/// A connection of a serving task that ignores the go-away. When the cut ends its read, the serving task ends
+/// A connection of a serving task that ignores the shutdown ping. When the cut ends its read, the serving task ends
 /// at once, as the task that accepted it does, and a handler the cut interrupted goes on for `lingers` before
 /// the connection is dropped: `lingered` answers whether `node` still held its lease when it was dropped, and
 /// is never answered by a connection that is never dropped.

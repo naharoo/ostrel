@@ -223,7 +223,7 @@ async fn until_cut_logged(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_client_that_completed_the_http2_handshake_and_ignores_the_go_away_is_reported_cut_once_and_the_node_exits_zero()
+async fn a_client_that_completed_the_http2_handshake_and_ignores_the_shutdown_ping_is_reported_cut_once_and_the_node_exits_zero()
 -> Test {
     let mut cluster = cluster_serving_contracts(3).await?;
     let stuck = h2_client_with_an_unfinished_request(cluster.data_address(0)).await?;
@@ -245,7 +245,7 @@ async fn a_client_that_completed_the_http2_handshake_and_ignores_the_go_away_is_
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_client_that_completed_the_http2_handshake_on_the_control_port_and_ignores_the_go_away_is_reported_cut_once_and_the_node_exits_zero()
+async fn a_client_that_completed_the_http2_handshake_on_the_control_port_and_ignores_the_shutdown_ping_is_reported_cut_once_and_the_node_exits_zero()
 -> Test {
     let mut cluster = cluster_serving_contracts(3).await?;
     let control = cluster.nodes[0]

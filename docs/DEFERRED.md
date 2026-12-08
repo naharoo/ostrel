@@ -21,7 +21,7 @@ Cheap now and breaking afterwards, because each changes a public type that users
 
 | Item | What is missing, and why it waits |
 |---|---|
-| Streaming calls on a draining node | Step 4 of the drain in [§6.5](spec/06-deployment-runtime.md) ends them with `STREAM_INTERRUPTED` after `node.stream_drain_grace`, which nothing reads until streams exist. |
+| Streaming calls on a draining node | Step 4 of the drain in [§6.5](spec/06-deployment-runtime.md) ends them with `STREAM_INTERRUPTED` after `node.stream_drain_grace`, which nothing reads until streams exist, and nothing validates it against `node.drain_timeout`. |
 
 ## M4: users, tenancy and the gRPC edge
 
