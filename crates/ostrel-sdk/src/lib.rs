@@ -45,8 +45,8 @@ pub use crate::call::{
     MetadataName, MetadataNameError, UserToken, UserTokenError,
 };
 pub use crate::client::{
-    Attachment, CAPABILITIES, Client, ClientError, RESPONDER_CAPABILITIES, SDK_NAME, SDK_VERSION,
-    StatusRead,
+    Attachment, BroadcastAttachment, CAPABILITIES, Client, ClientError, RESPONDER_CAPABILITIES,
+    SDK_NAME, SDK_VERSION, StatusRead,
 };
 pub use crate::config::{
     AuthMethod, ClientId, ClientIdError, ClientSecret, ClientSecretError, Config, ConfigError,

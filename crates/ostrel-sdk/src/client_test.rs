@@ -1859,10 +1859,7 @@ fn east_and_west() -> Vec<BranchResult> {
 fn east_then_west_listed() -> Frame {
     decided(
         b"one",
-        vec![
-            branch_result("east", b"one"),
-            branch_result("west", b"two"),
-        ],
+        vec![branch_result("east", b"one"), branch_result("west", b"two")],
     )
 }
 
@@ -1968,7 +1965,8 @@ async fn attaching_for_branches_to_a_call_that_ended_without_a_decision_fails_wi
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_finished_broadcast_whose_branch_frame_its_final_frame_does_not_list_breaks_the_protocol() {
+async fn a_finished_broadcast_whose_branch_frame_its_final_frame_does_not_list_breaks_the_protocol()
+{
     let failure = attached_broadcast(vec![
         branch(branch_result("north", b"zero")),
         east_then_west_listed(),
@@ -1978,9 +1976,11 @@ async fn a_finished_broadcast_whose_branch_frame_its_final_frame_does_not_list_b
 
     assert_eq!(
         failure.interruption(),
-        Some(&Interruption::Protocol(ProtocolViolation::BranchNotInFinal {
-            group: "north".to_owned()
-        }))
+        Some(&Interruption::Protocol(
+            ProtocolViolation::BranchNotInFinal {
+                group: "north".to_owned()
+            }
+        ))
     );
 }
 

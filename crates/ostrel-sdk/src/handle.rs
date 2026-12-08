@@ -569,7 +569,7 @@ async fn read_one(mut reader: Box<Reader>) -> (Box<Reader>, Option<BranchResult>
 
 /// The call decided as `outcome` with the branches `listed`, if the frames of its stream were among them. A
 /// final frame that lists no branch decides the call alone, and the branches received are all it has.
-fn decided(
+pub(crate) fn decided(
     received: &[WireBranch],
     outcome: Completion,
     listed: &[WireBranch],
