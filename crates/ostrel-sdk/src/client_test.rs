@@ -1827,10 +1827,13 @@ async fn a_client_attaches_to_a_broadcast_listing_the_broadcast_capability() {
     ])]);
     let client = client(&fake, issuing());
 
-    let handle = client
+    let attachment = client
         .attach_broadcast(call_id(), None)
         .await
         .expect("the running Broadcast is joined");
+    let BroadcastAttachment::Running(handle) = attachment else {
+        panic!("a running Broadcast is answered a handle, got {attachment:?}");
+    };
     let collected = handle.collect().await;
 
     assert_eq!(
@@ -1844,6 +1847,159 @@ async fn a_client_attaches_to_a_broadcast_listing_the_broadcast_capability() {
         )
     );
     assert_eq!(fake.followings(), vec![("attach", Following::Branches)]);
+}
+
+fn east_and_west() -> Vec<BranchResult> {
+    vec![
+        BranchResult::new("east", Completion::Response(b"one".to_vec())),
+        BranchResult::new("west", Completion::Response(b"two".to_vec())),
+    ]
+}
+
+fn east_then_west_listed() -> Frame {
+    decided(
+        b"one",
+        vec![
+            branch_result("east", b"one"),
+            branch_result("west", b"two"),
+        ],
+    )
+}
+
+async fn attached_broadcast(frames: Vec<Frame>) -> Result<BroadcastAttachment, Failure> {
+    let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::Closing(frames)]);
+    client(&fake, issuing())
+        .attach_broadcast(call_id(), None)
+        .await
+}
+
+#[tokio::test(start_paused = true)]
+async fn attaching_to_a_finished_broadcast_for_its_branches_answers_every_branch_the_final_frame_lists()
+-> Result<(), Failure> {
+    let attachment = attached_broadcast(vec![
+        branch(branch_result("west", b"two")),
+        branch(branch_result("east", b"one")),
+        east_then_west_listed(),
+    ])
+    .await?;
+
+    let BroadcastAttachment::Ended(collected) = attachment else {
+        panic!("a finished Broadcast is answered how it ended, got {attachment:?}");
+    };
+    assert_eq!(
+        collected,
+        Collected::new(Completion::Response(b"one".to_vec()), east_and_west())
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn attaching_to_a_finished_broadcast_that_sent_no_branch_frame_answers_the_branches_its_final_frame_lists()
+-> Result<(), Failure> {
+    let attachment = attached_broadcast(vec![east_then_west_listed()]).await?;
+
+    let BroadcastAttachment::Ended(collected) = attachment else {
+        panic!("a finished Broadcast is answered how it ended, got {attachment:?}");
+    };
+    assert_eq!(
+        collected,
+        Collected::new(Completion::Response(b"one".to_vec()), east_and_west())
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn attaching_to_a_finished_broadcast_that_failed_answers_its_branches_with_the_failure()
+-> Result<(), Failure> {
+    let attachment = attached_broadcast(vec![
+        branch(crate::test_support::branch_ended(
+            "east",
+            OutcomeCode::ResponderFailed,
+        )),
+        Frame::Final(ostrel_proto::ostrel::gateway::v1::Final {
+            outcome: Some(ostrel_proto::ostrel::gateway::v1::Outcome {
+                code: OutcomeCode::ResponderFailed as i32,
+                executed: Executed::Yes as i32,
+                ..Default::default()
+            }),
+            payload: Vec::new(),
+            branches: vec![crate::test_support::branch_ended(
+                "east",
+                OutcomeCode::ResponderFailed,
+            )],
+        }),
+    ])
+    .await?;
+
+    let BroadcastAttachment::Ended(collected) = attachment else {
+        panic!("a finished Broadcast is answered how it ended, got {attachment:?}");
+    };
+    assert!(matches!(
+        collected.outcome(),
+        Completion::Failed(failure) if failure.code() == OutcomeCode::ResponderFailed
+    ));
+    assert_eq!(collected.branches().len(), 1);
+    assert_eq!(collected.branches()[0].group(), "east");
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn attaching_for_branches_to_a_finished_call_that_has_none_answers_its_outcome()
+-> Result<(), Failure> {
+    let attachment = attached_broadcast(vec![responded(b"the response")]).await?;
+
+    let BroadcastAttachment::Ended(collected) = attachment else {
+        panic!("a finished call is answered how it ended, got {attachment:?}");
+    };
+    assert_eq!(
+        collected,
+        Collected::of_outcome(Completion::Response(b"the response".to_vec()))
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn attaching_for_branches_to_a_call_that_ended_without_a_decision_fails_with_its_outcome() {
+    let failure = attached_broadcast(vec![failed(OutcomeCode::NoResponders, Executed::No)])
+        .await
+        .expect_err("a call that ended undecided has no branch to follow");
+
+    assert_eq!(failure.code(), OutcomeCode::NoResponders);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_finished_broadcast_whose_branch_frame_its_final_frame_does_not_list_breaks_the_protocol() {
+    let failure = attached_broadcast(vec![
+        branch(branch_result("north", b"zero")),
+        east_then_west_listed(),
+    ])
+    .await
+    .expect_err("a branch the decision does not list is no Broadcast");
+
+    assert_eq!(
+        failure.interruption(),
+        Some(&Interruption::Protocol(ProtocolViolation::BranchNotInFinal {
+            group: "north".to_owned()
+        }))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_finished_broadcast_that_sends_one_branch_twice_breaks_the_protocol() {
+    let failure = attached_broadcast(vec![
+        branch(branch_result("east", b"one")),
+        branch(branch_result("east", b"one")),
+        east_then_west_listed(),
+    ])
+    .await
+    .expect_err("a branch twice on one stream is no Broadcast");
+
+    assert_eq!(
+        failure.interruption(),
+        Some(&Interruption::Protocol(ProtocolViolation::BranchRepeated {
+            group: "east".to_owned()
+        }))
+    );
 }
 
 #[tokio::test(start_paused = true)]
