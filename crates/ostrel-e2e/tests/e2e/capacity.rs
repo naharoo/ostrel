@@ -281,12 +281,34 @@ async fn orders_session(
     Ok((session, registered.reg_id))
 }
 
+/// The longest the clock moves between two heartbeats of a Session whose lease is [`SHORT_LEASE`]: half of it.
+const STEP_UNDER_THE_SHORT_LEASE: Duration = Duration::from_mins(3);
+/// The lease of the registrations of the scenarios that let one lapse while another is kept alive.
+const SHORT_LEASE: Duration = Duration::from_mins(6);
+
+/// Moves the clock by `total` in steps of at most [`STEP_UNDER_THE_SHORT_LEASE`], and has `session` heartbeat after
+/// each, so that its lease, renewed by the test and not by real time, is never less than half a lease from its end.
+async fn advance_keeping_alive(
+    cluster: &Cluster,
+    session: &mut Session,
+    total: Duration,
+) -> Result<(), Box<dyn Error>> {
+    let mut left = total;
+    while !left.is_zero() {
+        let step = left.min(STEP_UNDER_THE_SHORT_LEASE);
+        cluster.advance_clock(step).await?;
+        heartbeat_acked(session).await?;
+        left -= step;
+    }
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_queued_in_a_group_whose_responders_are_gone_is_retried_after_no_responders_and_served_by_the_other_group()
 -> Test {
     let mut options = waiting_for_a_credit()?;
     options.extra.options.retry = Some(retry_policy());
-    options.timing.lease_ttl = Duration::from_mins(6);
+    options.timing.lease_ttl = SHORT_LEASE;
     let cluster = cluster_of(options).await?;
     let (_eu, _eu_reg) = orders_session(&cluster, "eu").await?;
     let caller = cluster.client(0).await?;
@@ -297,18 +319,10 @@ async fn a_call_queued_in_a_group_whose_responders_are_gone_is_retried_after_no_
     grant_credits(&mut us, &us_reg, 1).await?;
     heartbeat_acked(&mut us).await?;
 
-    cluster.advance_clock(Duration::from_mins(5)).await?;
-    heartbeat_acked(&mut us).await?;
-    cluster.advance_clock(Duration::from_mins(2)).await?;
-    heartbeat_acked(&mut us).await?;
-    cluster.advance_clock(Duration::from_mins(3)).await?;
-    heartbeat_acked(&mut us).await?;
+    advance_keeping_alive(&cluster, &mut us, Duration::from_mins(10)).await?;
     until_in(&cluster, 0, call_id, WireState::Backoff).await?;
     let backing_off = recorded(&cluster, 0, call_id).await?;
-    cluster.advance_clock(Duration::from_mins(5)).await?;
-    heartbeat_acked(&mut us).await?;
-    cluster.advance_clock(Duration::from_mins(5)).await?;
-    heartbeat_acked(&mut us).await?;
+    advance_keeping_alive(&cluster, &mut us, Duration::from_mins(10)).await?;
     let attempt = invocation(&mut us).await?;
     us.send(order_result_frame(&attempt, "queued-in-eu"))
         .await?;
