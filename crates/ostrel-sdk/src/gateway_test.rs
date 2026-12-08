@@ -295,6 +295,33 @@ fn every_way_an_rpc_can_fail_before_a_call_was_accepted_says_what_the_caller_may
 }
 
 #[test]
+fn a_status_that_carries_a_transport_error_is_no_answer_of_the_gateway() {
+    let transport = Status::from_error("operation was canceled".into());
+    let mut transport_cancelled = Status::cancelled("operation was canceled");
+    transport_cancelled.set_source(std::sync::Arc::from(Box::<
+        dyn std::error::Error + Send + Sync,
+    >::from("a reset")));
+    let written = Status::cancelled("the gateway wrote this");
+
+    assert_eq!(
+        refused(&transport_cancelled),
+        RpcFailed::Refused {
+            code: Code::Unavailable,
+            message: "operation was canceled".to_owned()
+        }
+    );
+    assert_eq!(
+        refused(&written),
+        RpcFailed::Refused {
+            code: Code::Cancelled,
+            message: "the gateway wrote this".to_owned()
+        }
+    );
+    assert!(carries_transport_error(&transport));
+    assert!(!carries_transport_error(&written));
+}
+
+#[test]
 fn every_way_an_rpc_can_fail_to_attach_says_what_the_caller_may_conclude() {
     assert_eq!(
         RpcFailed::NoToken(TokenError::UnexpectedStatus { status: 503 }).on_attach(),

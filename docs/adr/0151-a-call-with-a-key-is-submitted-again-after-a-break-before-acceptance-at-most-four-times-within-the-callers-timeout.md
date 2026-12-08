@@ -49,7 +49,7 @@ is. The spec gives no bound, and the SDK cannot read a key that is a request fie
 - Only a break the node may have admitted the call through is resubmitted: a closed or silent stream, a
   `Moved`, and an rpc refused with `UNAVAILABLE`. A stream that ends with a status carrying the error of the
   connection under it (a transport reports a cut connection as `UNKNOWN` or `CANCELLED`, with its own error as
-  the status's source) is a closed stream, not an answer of the gateway. Every other status (including `CANCELLED`, `UNKNOWN`,
+  the status's source) is a closed stream, not an answer of the gateway: an rpc that fails to open the stream that way is read as refused `UNAVAILABLE`, and is resubmitted like one. A node never writes `CANCELLED` itself, so a `CANCELLED` without a transport error was written by something between the caller and the node and reaches the caller. Every other status (including `CANCELLED`, `UNKNOWN`,
   `DEADLINE_EXCEEDED`, `RESOURCE_EXHAUSTED`, `ABORTED` and `INTERNAL`) and every answer of the node
   (including `IDEMPOTENCY_CONFLICT` and `RESULT_EXPIRED`) reaches the caller as it is.
 - After the last submission the caller gets the last break, `UNAVAILABLE` with `executed: UNKNOWN`. A

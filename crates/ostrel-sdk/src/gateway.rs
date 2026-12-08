@@ -117,8 +117,10 @@ impl RpcFailed {
 /// Whether an rpc the gateway refused with `code` is worth another attempt, which decides whether a
 /// re-attach waits and tries again or reports the refusal to the caller.
 ///
-/// The gateway never answers `CANCELLED`: the client reports it for a connection that was dropped under an
-/// rpc, as a node that restarts does, so it is as worth another attempt as `UNAVAILABLE`.
+/// A node never writes `CANCELLED` itself: a transport reports it for a connection that was dropped under an
+/// rpc, as a node that restarts does, and `refused` reads that as `UNAVAILABLE`. One that arrives without a
+/// transport error was written by something between the caller and the node, and is as worth another attempt
+/// as `UNAVAILABLE`.
 pub(crate) fn is_transient(code: Code) -> bool {
     match code {
         Code::Cancelled
@@ -267,9 +269,21 @@ impl Gateway {
     }
 }
 
+/// Whether `status` carries the error of the connection under the rpc, which a transport reports as `UNKNOWN` or
+/// `CANCELLED` whatever broke: the gateway answered nothing. Only a status the gateway wrote is its answer.
+pub(crate) fn carries_transport_error(status: &Status) -> bool {
+    std::error::Error::source(status).is_some()
+}
+
+/// What an rpc that ended with `status` says: the status the gateway answered, or, for a connection that broke
+/// under it, that no node answered, `UNAVAILABLE`, which a call that may have been admitted is resubmitted after.
 fn refused(status: &Status) -> RpcFailed {
     RpcFailed::Refused {
-        code: status.code(),
+        code: if carries_transport_error(status) {
+            Code::Unavailable
+        } else {
+            status.code()
+        },
         message: status.message().to_owned(),
     }
 }
