@@ -44,6 +44,8 @@ pub const SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The optional features of the Gateway protocol this caller runtime uses, in the `ostrel-capabilities`
 /// metadata of every rpc.
 pub const CAPABILITIES: &str = "attach,broadcast,cancel_by_key,moved,progress";
+/// The features an rpc lists when the handle that reads its stream follows a Broadcast's branches.
+pub const BROADCAST_CAPABILITIES: &str = "attach,broadcast,cancel_by_key,moved,progress";
 /// The optional features of the Gateway protocol the responder runtime uses, in the `Hello` of a Session and
 /// in the `ostrel-capabilities` metadata of its rpc.
 pub const RESPONDER_CAPABILITIES: [&str; 2] = ["progress", "resume"];
