@@ -73,6 +73,20 @@ impl fmt::Debug for Conversation {
     }
 }
 
+/// Why a stream ended with `status`. A status that carries the error of the connection under it, which a
+/// transport reports as `UNKNOWN` or `CANCELLED` whatever broke, is a stream that closed: the gateway answered
+/// nothing. Only a status the gateway wrote is its answer.
+fn broken_by(status: &Status) -> StreamBroken {
+    if std::error::Error::source(status).is_some() {
+        StreamBroken::Closed
+    } else {
+        StreamBroken::Rpc {
+            code: status.code(),
+            message: status.message().to_owned(),
+        }
+    }
+}
+
 impl Conversation {
     pub(crate) fn new(frames: ServerFrames, detach: Sender<()>) -> Self {
         Self {
@@ -95,12 +109,7 @@ impl Conversation {
                     }));
                 }
                 Ok(None) => return Err(Ended::Broken(StreamBroken::Closed)),
-                Ok(Some(Err(status))) => {
-                    return Err(Ended::Broken(StreamBroken::Rpc {
-                        code: status.code(),
-                        message: status.message().to_owned(),
-                    }));
-                }
+                Ok(Some(Err(status))) => return Err(Ended::Broken(broken_by(&status))),
                 Ok(Some(Ok(frame))) => frame,
             };
             match frame.frame {

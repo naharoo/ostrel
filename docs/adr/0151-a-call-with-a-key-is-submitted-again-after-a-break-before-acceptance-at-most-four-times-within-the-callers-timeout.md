@@ -35,7 +35,9 @@ is. The spec gives no bound, and the SDK cannot read a key that is a request fie
   waiting for the rpc is bounded by it: past it the call ends with the interruption `DeadlinePassed`. A
   timeout too long to add to the clock is treated as none: nothing panics, the window bounds the call.
 - Only a break the node may have admitted the call through is resubmitted: a closed or silent stream, a
-  `Moved`, and an rpc refused with `UNAVAILABLE`. Every other status (including `CANCELLED`, `UNKNOWN`,
+  `Moved`, and an rpc refused with `UNAVAILABLE`. A stream that ends with a status carrying the error of the
+  connection under it (a transport reports a cut connection as `UNKNOWN` or `CANCELLED`, with its own error as
+  the status's source) is a closed stream, not an answer of the gateway. Every other status (including `CANCELLED`, `UNKNOWN`,
   `DEADLINE_EXCEEDED`, `RESOURCE_EXHAUSTED`, `ABORTED` and `INTERNAL`) and every answer of the node
   (including `IDEMPOTENCY_CONFLICT` and `RESULT_EXPIRED`) reaches the caller as it is.
 - After the last submission the caller gets the last break, `UNAVAILABLE` with `executed: UNKNOWN`.
