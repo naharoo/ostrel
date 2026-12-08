@@ -18,7 +18,8 @@ use ostrel::node::embedding::{BoundPorts, Embedding, dev_embedded};
 use ostrel_backend::{Clock, ManualClock, SystemClock};
 use ostrel_registry::pipeline::PushMode;
 use ostrel_sdk::{
-    Client, ClientError, ClientId, ClientSecret, Config, Credentials, Endpoint, Serve, ServeError,
+    Client, ClientError, ClientId, ClientSecret, Config, Credentials, Endpoint, Ready, Serve,
+    ServeError,
 };
 use tokio::sync::oneshot;
 
@@ -314,6 +315,8 @@ fn unused_secret() -> ClientSecret {
 pub struct Responder {
     stop: Option<oneshot::Sender<()>>,
     task: tokio::task::JoinHandle<Result<(), ServeError>>,
+    ready: Option<Ready>,
+    readiness: Option<Result<(), StopError>>,
 }
 
 /// Why a responder did not stop cleanly.
@@ -329,7 +332,8 @@ pub enum StopError {
 
 impl Responder {
     /// Runs `serve`, which the test built through `Client::serve`, on a task of its own.
-    pub fn start(serve: Serve) -> Self {
+    pub fn start(mut serve: Serve) -> Self {
+        let ready = serve.ready();
         let (stop, stopped) = oneshot::channel::<()>();
         let task = tokio::spawn(serve.run_until(async move {
             let _stopped = stopped.await;
@@ -337,7 +341,22 @@ impl Responder {
         Self {
             stop: Some(stop),
             task,
+            ready: Some(ready),
+            readiness: None,
         }
+    }
+
+    /// Waits until the node holds every registration of the responder, or fails with the reason the responder
+    /// ended first, such as the node's refusal. Asked again once it completed, it answers at once.
+    pub async fn until_ready(&mut self) -> Result<(), StopError> {
+        if let Some(ready) = self.ready.take() {
+            let outcome = match within("the responder ready", PATIENCE, ready.wait()).await {
+                Ok(waited) => waited.map_err(StopError::from),
+                Err(stalled) => Err(StopError::from(stalled)),
+            };
+            self.readiness = Some(outcome);
+        }
+        self.readiness.clone().unwrap_or(Ok(()))
     }
 
     /// Drains the responder as `Serve::run_until` does, and answers how it ended.

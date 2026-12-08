@@ -126,25 +126,36 @@ fn a_second_registration_for_one_contract_in_one_group_is_refused() {
 }
 
 #[test]
-fn one_contract_registered_in_two_groups_is_refused_for_the_op_both_would_serve() {
+fn one_op_in_two_groups_is_two_registrations_each_charged_by_its_own_id() {
     let declared = vec![
         (orders_draft(), handlers(vec![echoing(CREATE)])),
         (
             Draft {
                 group: Some("other-group".to_owned()),
+                capacity: Some(1),
                 ..orders_draft()
             },
-            handlers(vec![echoing(CREATE), echoing(TRACK)]),
+            handlers(vec![echoing(CREATE)]),
         ),
     ];
+    let mut registrations = Registrations::of(declared).expect("two registrations of one op");
+    registrations.fresh_registers();
+    registrations.confirm("registration", reg_id(REG));
+    registrations.confirm("registration-1", reg_id(REG_BILLING));
+    grant_of(&mut registrations);
 
-    let error = Registrations::of(declared).expect_err("an invocation names no registration");
+    let second = registrations.charge(Some(&reg_id(REG_BILLING)), Some(&attempt(CALL, 1)));
+    let first = registrations.charge(Some(&reg_id(REG)), Some(&attempt(CALL, 2)));
+    let second_again = registrations.charge(Some(&reg_id(REG_BILLING)), Some(&attempt(CALL, 3)));
 
-    assert_eq!(error, RegistrationError::OpServedTwice { op: op(CREATE) });
+    assert_eq!((second, first), (Ok(1), Ok(0)));
     assert_eq!(
-        error.to_string(),
-        "the op `acme.orders.v1.Orders/Create` is served by two registrations, and an invocation does not say which"
+        second_again,
+        Err(ChargeError::Unrequested(CreditsError::Unrequested)),
+        "the second registration granted one credit, and the first one's are not its own"
     );
+    assert!(registrations.owned_by(&[1], &attempt(CALL, 1)));
+    assert!(registrations.owned_by(&[0], &attempt(CALL, 2)));
 }
 
 #[test]
@@ -276,12 +287,12 @@ fn every_confirmed_registration_is_granted_its_own_capacity() {
 }
 
 #[test]
-fn an_invocation_uses_a_credit_of_the_registration_that_serves_its_op() {
+fn an_invocation_uses_a_credit_of_the_registration_it_names() {
     let mut registrations = held_by_two_contracts();
     grant_of(&mut registrations);
 
-    let billing = registrations.charge(Some(&op(ISSUE)), Some(&attempt(CALL, 1)));
-    let orders = registrations.charge(Some(&op(CREATE)), Some(&attempt(CALL, 2)));
+    let billing = registrations.charge(Some(&reg_id(REG_BILLING)), Some(&attempt(CALL, 1)));
+    let orders = registrations.charge(Some(&reg_id(REG)), Some(&attempt(CALL, 2)));
 
     assert_eq!((billing, orders), (Ok(1), Ok(0)));
     assert_eq!(
@@ -301,10 +312,10 @@ fn a_registration_whose_attempts_finished_is_granted_exactly_those_credits_again
     let mut registrations = held_by_two_contracts();
     grant_of(&mut registrations);
     registrations
-        .charge(Some(&op(CREATE)), Some(&attempt(CALL, 1)))
+        .charge(Some(&reg_id(REG)), Some(&attempt(CALL, 1)))
         .expect("orders holds credits");
     registrations
-        .charge(Some(&op(CREATE)), Some(&attempt(CALL, 2)))
+        .charge(Some(&reg_id(REG)), Some(&attempt(CALL, 2)))
         .expect("orders holds credits");
 
     assert_eq!(
@@ -319,46 +330,61 @@ fn an_invocation_of_a_registration_that_holds_no_credit_is_refused() {
     grant_of(&mut registrations);
     for number in 1..=2 {
         registrations
-            .charge(Some(&op(ISSUE)), Some(&attempt(CALL, number)))
+            .charge(Some(&reg_id(REG_BILLING)), Some(&attempt(CALL, number)))
             .expect("billing holds two credits");
     }
 
     let error = registrations
-        .charge(Some(&op(ISSUE)), Some(&attempt(CALL, 3)))
+        .charge(Some(&reg_id(REG_BILLING)), Some(&attempt(CALL, 3)))
         .expect_err("billing granted no third credit");
 
     assert_eq!(error, ChargeError::Unrequested(CreditsError::Unrequested));
     assert_eq!(
-        registrations.charge(Some(&op(CREATE)), Some(&attempt(CALL, 4))),
+        registrations.charge(Some(&reg_id(REG)), Some(&attempt(CALL, 4))),
         Ok(0),
         "orders still holds its own"
     );
 }
 
 #[test]
-fn an_invocation_no_registration_can_claim_is_unroutable_when_there_are_several() {
+fn an_invocation_naming_a_registration_the_responder_does_not_hold_is_charged_to_none() {
+    let mut registrations = held_by_two_contracts();
+    grant_of(&mut registrations);
+    let stranger = reg_id("r_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e99");
+
+    assert_eq!(
+        registrations.charge(Some(&stranger), Some(&attempt(CALL, 1))),
+        Err(ChargeError::Unknown { reg_id: stranger })
+    );
+    assert_eq!(
+        ChargeError::Unknown { reg_id: stranger }.to_string(),
+        "the invocation names `r_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e99`, which this responder does not hold"
+    );
+    assert!(!registrations.owned_by(&[0, 1], &attempt(CALL, 1)));
+    assert_eq!(
+        registrations.grants(&[]),
+        Vec::new(),
+        "no credit was used, so none is granted again"
+    );
+}
+
+#[test]
+fn an_invocation_naming_no_registration_is_unroutable_when_there_are_several() {
     let mut registrations = held_by_two_contracts();
     grant_of(&mut registrations);
 
-    assert_eq!(
-        registrations.charge(
-            Some(&op("acme.other.v1.Things/Make")),
-            Some(&attempt(CALL, 1))
-        ),
-        Err(ChargeError::Unroutable)
-    );
     assert_eq!(
         registrations.charge(None, Some(&attempt(CALL, 1))),
         Err(ChargeError::Unroutable)
     );
     assert_eq!(
         ChargeError::Unroutable.to_string(),
-        "the invocation names no op of any registration, so the credit it used is unknown"
+        "the invocation names no registration, and the responder holds several"
     );
 }
 
 #[test]
-fn every_invocation_belongs_to_the_only_registration_there_is() {
+fn an_invocation_naming_no_registration_belongs_to_the_only_registration_there_is() {
     let mut registrations =
         Registrations::of(vec![(orders_draft(), handlers(vec![echoing(CREATE)]))])
             .expect("one valid registration");
@@ -366,14 +392,11 @@ fn every_invocation_belongs_to_the_only_registration_there_is() {
     registrations.confirm("registration", reg_id(REG));
     grant_of(&mut registrations);
 
+    assert_eq!(registrations.charge(None, None), Ok(0));
     assert_eq!(
-        registrations.charge(
-            Some(&op("acme.other.v1.Things/Make")),
-            Some(&attempt(CALL, 1))
-        ),
+        registrations.charge(Some(&reg_id(REG)), Some(&attempt(CALL, 1))),
         Ok(0)
     );
-    assert_eq!(registrations.charge(None, None), Ok(0));
 }
 
 #[test]
@@ -500,10 +523,10 @@ fn the_attempts_of_a_registration_are_the_ones_charged_to_it() {
     let mut registrations = held_by_two_contracts();
     grant_of(&mut registrations);
     registrations
-        .charge(Some(&op(CREATE)), Some(&attempt(CALL, 1)))
+        .charge(Some(&reg_id(REG)), Some(&attempt(CALL, 1)))
         .expect("orders holds credits");
     registrations
-        .charge(Some(&op(ISSUE)), Some(&attempt(CALL, 2)))
+        .charge(Some(&reg_id(REG_BILLING)), Some(&attempt(CALL, 2)))
         .expect("billing holds credits");
 
     assert!(registrations.owned_by(&[0], &attempt(CALL, 1)));

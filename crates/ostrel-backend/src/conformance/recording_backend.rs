@@ -2,7 +2,7 @@
 //! answers each claim with one entry, delivers the events notified before a subscription, and refuses every
 //! other method.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
@@ -13,7 +13,7 @@ use futures_core::Stream;
 use ostrel_proto::identifiers::{
     AttemptNumber, AttemptRef, Branch, CallId, ContractPackage, DekId, NodeId, OpId, RegId, Ts,
 };
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
+use ostrel_proto::ostrel::gateway::v1::{BranchResult, ExchangePattern, TraceContext};
 
 use crate::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
@@ -247,6 +247,14 @@ impl Backend for RecordingBackend {
 
     async fn result(&self, _id: &CallId) -> Result<Option<StoredResult>> {
         self.refuse("result")
+    }
+
+    async fn branch_results(
+        &self,
+        _id: &CallId,
+        _excluded: &BTreeSet<String>,
+    ) -> Result<Option<Vec<BranchResult>>> {
+        self.refuse("branch_results")
     }
 
     async fn dedup_record(

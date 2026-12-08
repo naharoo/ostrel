@@ -15,11 +15,12 @@ use crate::responder::handlers::{Handled, Handler};
 use crate::responder::labels::InstanceLabelsError;
 use crate::responder::registration::RegistrationError;
 use crate::responder::test_support::{
-    CALL, CONTENT_HASH, CREATE, DESCRIPTOR_SET, FakeNode, ISSUE, REG, SESSION, TRACK, attempt,
-    billing_handlers, captured, client_of, echoing, go_away, gone_state, handler, handlers,
-    heartbeat_ack, invocation, issued, issuing_tokens, registered, result_ack, running, serving,
-    settled, tokens_that_answer, welcome, wire_attempt,
+    CALL, CONTENT_HASH, CREATE, DESCRIPTOR_SET, FakeNode, ISSUE, REG, REG_BILLING, SESSION, TRACK,
+    attempt, billing_handlers, captured, client_of, echoing, go_away, gone_state, handler,
+    handlers, heartbeat_ack, invocation, issued, issuing_tokens, registered, registered_as,
+    result_ack, running, serving, settled, tokens_that_answer, welcome, wire_attempt,
 };
+use crate::test_support::within_real_time;
 use crate::token::{EndpointAnswer, TokenError};
 
 fn gated(gate: &Arc<Semaphore>) -> Handler {
@@ -299,9 +300,11 @@ async fn a_session_whose_connection_was_cancelled_while_it_opened_is_opened_agai
     let started = Instant::now();
     let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
 
-    tokio::time::timeout(Duration::from_secs(5), node.session())
-        .await
-        .expect("a responder whose connection was cancelled opens a session again");
+    within_real_time(
+        "a responder whose connection was cancelled opens a session again",
+        node.session(),
+    )
+    .await;
 
     assert_eq!(started.elapsed(), Duration::from_millis(100));
 }
@@ -319,9 +322,11 @@ async fn a_session_whose_connection_was_cancelled_while_it_was_open_is_reconnect
         .fail(Status::cancelled("operation was canceled"))
         .await;
 
-    tokio::time::timeout(Duration::from_secs(5), node.session())
-        .await
-        .expect("a responder whose session was cancelled reconnects");
+    within_real_time(
+        "a responder whose session was cancelled reconnects",
+        node.session(),
+    )
+    .await;
     assert_eq!(broke.elapsed(), Duration::from_millis(100));
 }
 
@@ -429,11 +434,11 @@ async fn a_session_the_node_ended_unauthenticated_again_after_the_renewal_ends_t
         .await;
 
     assert_eq!(
-        tokio::time::timeout(Duration::from_secs(3600), running.ended()).await,
-        Ok(Err(ServeError::Refused {
+        within_real_time("the responder ends", running.ended()).await,
+        Err(ServeError::Refused {
             code: Code::Unauthenticated,
             message: "the renewed token is refused too".to_owned()
-        }))
+        })
     );
     assert_eq!(node.tokens(), ["at-1", "at-2"]);
 }
@@ -639,9 +644,11 @@ async fn a_responder_that_shuts_down_with_attempts_it_cannot_deliver_gives_up_wh
     let asked = Instant::now();
 
     running.shut_down();
-    let ended = tokio::time::timeout(Duration::from_secs(60), running.ended())
-        .await
-        .expect("a responder that cannot reach its node gives up at its drain timeout");
+    let ended = within_real_time(
+        "a responder that cannot reach its node gives up at its drain timeout",
+        running.ended(),
+    )
+    .await;
 
     assert_eq!(ended, Ok(()));
     assert_eq!(asked.elapsed(), Duration::from_secs(5));
@@ -797,4 +804,190 @@ async fn the_settings_after_a_registration_is_declared_narrow_that_registration_
         (second.group, second.ops, second.capacity),
         ("invoicing".to_owned(), vec![ISSUE.to_owned()], 7)
     );
+}
+
+fn two_registrations(node: &Arc<FakeNode>) -> Serve {
+    client_of(node, issuing_tokens())
+        .serve(handlers(vec![echoing(CREATE)]))
+        .group("orders-group")
+        .capacity(2)
+        .and_serve(billing_handlers(vec![echoing(ISSUE)]))
+        .group("billing-group")
+        .capacity(1)
+}
+
+/// Whether the future has not completed, after one poll of it.
+async fn is_waiting<T>(waiting: &mut std::pin::Pin<Box<impl Future<Output = T>>>) -> bool {
+    std::future::poll_fn(|context| {
+        std::task::Poll::Ready(waiting.as_mut().poll(context).is_pending())
+    })
+    .await
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_ready_signal_completes_once_the_node_accepted_every_registration_and_not_before() {
+    let node = FakeNode::new();
+    let mut serve = two_registrations(&node);
+    let mut waiting = Box::pin(serve.ready().wait());
+    let _running = running(serve);
+    let mut session = node.session().await;
+    session.hello().await;
+    session.send(server::Frame::Welcome(welcome())).await;
+    session.register().await;
+    session.register().await;
+
+    session.send(registered_as("registration", REG)).await;
+    settled().await;
+    let before_the_second = is_waiting(&mut waiting).await;
+    session
+        .send(registered_as("registration-1", REG_BILLING))
+        .await;
+    let first_grant = session.grant().await;
+
+    assert!(
+        before_the_second,
+        "one registration answered is not every registration"
+    );
+    assert_eq!(first_grant.reg_id, REG);
+    assert_eq!(waiting.as_mut().await, Ok(()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_ready_signal_waits_while_one_registration_is_still_unanswered() {
+    let node = FakeNode::new();
+    let mut serve = two_registrations(&node);
+    let mut waiting = Box::pin(serve.ready().wait());
+    let _running = running(serve);
+    let mut session = node.session().await;
+    session.hello().await;
+    session.send(server::Frame::Welcome(welcome())).await;
+    session.register().await;
+    session.register().await;
+
+    session.send(registered_as("registration", REG)).await;
+    settled().await;
+    let before_the_second = is_waiting(&mut waiting).await;
+    session
+        .send(registered_as("registration-1", REG_BILLING))
+        .await;
+    session.grant().await;
+    session.grant().await;
+
+    assert!(before_the_second);
+    assert_eq!(waiting.await, Ok(()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_ready_signal_fails_with_the_refusal_that_ends_the_responder() {
+    let node = FakeNode::new();
+    let mut serve = serving(&node, handlers(vec![echoing(CREATE)]));
+    let waiting = serve.ready().wait();
+    let running = running(serve);
+    let mut session = node.session().await;
+    session.hello().await;
+    session.send(server::Frame::Welcome(welcome())).await;
+    let register = session.register().await;
+
+    session
+        .send(server::Frame::RegisterFailed(wire::RegisterFailed {
+            reg_ref: register.reg_ref,
+            reason: RejectReason::IncompatibleContract.into(),
+            violations: vec!["acme.orders.v1.Orders/Create#FIELD_DELETED".to_owned()],
+        }))
+        .await;
+
+    let refused = Err(ServeError::RegistrationRefused {
+        reason: RejectReason::IncompatibleContract,
+        violations: vec!["acme.orders.v1.Orders/Create#FIELD_DELETED".to_owned()],
+    });
+    assert_eq!(waiting.await, refused);
+    assert_eq!(running.ended().await, refused);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_ready_signal_fails_with_the_build_refusal_of_a_responder_that_never_reached_the_node()
+{
+    let node = FakeNode::new();
+    let mut serve = client_of(&node, issuing_tokens())
+        .serve(handlers(vec![echoing(CREATE)]))
+        .capacity(2);
+    let waiting = serve.ready().wait();
+
+    let ended = serve.run().await;
+
+    let refused = Err(ServeError::Registration(RegistrationError::GroupMissing));
+    assert_eq!(ended, refused);
+    assert_eq!(waiting.await, refused);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_ready_signal_fails_when_the_responder_is_stopped_before_it_was_ready() {
+    let node = FakeNode::new();
+    let mut serve = serving(&node, handlers(vec![echoing(CREATE)]));
+    let waiting = serve.ready().wait();
+    let running = running(serve);
+    let mut session = node.session().await;
+    session.hello().await;
+    session.send(server::Frame::Welcome(welcome())).await;
+    session.register().await;
+
+    running.shut_down();
+
+    assert_eq!(waiting.await, Err(ServeError::StoppedBeforeReady));
+    assert_eq!(running.ended().await, Ok(()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_ready_signal_of_a_responder_that_was_dropped_unrun_fails_instead_of_waiting_forever() {
+    let node = FakeNode::new();
+    let mut serve = serving(&node, handlers(vec![echoing(CREATE)]));
+    let waiting = serve.ready().wait();
+
+    drop(serve);
+
+    assert_eq!(waiting.await, Err(ServeError::StoppedBeforeReady));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_ready_signal_waits_through_a_session_that_broke_and_completes_on_the_one_that_registered()
+ {
+    let node = FakeNode::new();
+    let mut serve = serving(&node, handlers(vec![echoing(CREATE)]));
+    let mut waiting = Box::pin(serve.ready().wait());
+    let _running = running(serve);
+    let mut first = node.session().await;
+    first.hello().await;
+    first.send(server::Frame::Welcome(welcome())).await;
+    first.register().await;
+    first.fail(Status::unavailable("the node died")).await;
+    let mut second = node.session().await;
+    second.hello().await;
+    second.send(server::Frame::Welcome(welcome())).await;
+    let register = second.register().await;
+    settled().await;
+    let before_registered = is_waiting(&mut waiting).await;
+
+    second.send(registered(&register.reg_ref)).await;
+    second.grant().await;
+
+    assert!(before_registered);
+    assert_eq!(waiting.await, Ok(()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_responder_that_ends_for_another_reason_before_it_was_ready_fails_the_signal_with_that_reason()
+ {
+    let node = FakeNode::new();
+    node.refuses(Status::permission_denied("no"));
+    let mut serve = serving(&node, handlers(vec![echoing(CREATE)]));
+    let waiting = serve.ready().wait();
+
+    let ended = serve.run().await;
+
+    let refused = Err(ServeError::Refused {
+        code: Code::PermissionDenied,
+        message: "no".to_owned(),
+    });
+    assert_eq!(ended, refused);
+    assert_eq!(waiting.await, refused);
 }

@@ -19,10 +19,12 @@ use tonic::metadata::MetadataValue;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig};
 use tonic::{Request, Status};
 
-use crate::client::{CAPABILITIES, RESPONDER_CAPABILITIES, SDK_NAME, SDK_VERSION};
+use crate::client::{
+    BROADCAST_CAPABILITIES, CAPABILITIES, RESPONDER_CAPABILITIES, SDK_NAME, SDK_VERSION,
+};
 use crate::config::Endpoint;
 use crate::conversation::Conversation;
-use crate::gateway::{GatewayRpcs, SessionStream};
+use crate::gateway::{Following, GatewayRpcs, SessionStream};
 use crate::token::{
     AccessToken, AskForToken, EndpointAnswer, ReadFile, TokenError, TokenForm, TokenSource,
 };
@@ -89,7 +91,7 @@ impl Connection {
         let sessioning = self.0.clone();
         let reading = self.0;
         GatewayRpcs {
-            invoke: Arc::new(move |header, token| {
+            invoke: Arc::new(move |header, token, following| {
                 let mut client = GatewayClient::new(invoking.clone());
                 Box::pin(async move {
                     let (detach, signals) = channel(DETACHES);
@@ -99,12 +101,12 @@ impl Connection {
                         signals,
                     );
                     let answer = client
-                        .invoke(identified(frames, &token, CAPABILITIES)?)
+                        .invoke(identified(frames, &token, capabilities_of(following))?)
                         .await?;
                     Ok(Conversation::new(Box::pin(answer.into_inner()), detach))
                 })
             }),
-            attach: Arc::new(move |header: AttachHeader, token| {
+            attach: Arc::new(move |header: AttachHeader, token, following| {
                 let mut client = GatewayClient::new(attaching.clone());
                 Box::pin(async move {
                     let (detach, signals) = channel(DETACHES);
@@ -114,7 +116,7 @@ impl Connection {
                         signals,
                     );
                     let answer = client
-                        .attach(identified(frames, &token, CAPABILITIES)?)
+                        .attach(identified(frames, &token, capabilities_of(following))?)
                         .await?;
                     Ok(Conversation::new(Box::pin(answer.into_inner()), detach))
                 })
@@ -159,6 +161,14 @@ impl Connection {
                 })
             }),
         }
+    }
+}
+
+/// What an rpc that opens a call's stream lists as the features the caller uses.
+fn capabilities_of(following: Following) -> &'static str {
+    match following {
+        Following::Result => CAPABILITIES,
+        Following::Branches => BROADCAST_CAPABILITIES,
     }
 }
 

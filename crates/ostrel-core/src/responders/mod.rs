@@ -9,6 +9,7 @@ pub mod completion;
 pub mod credits;
 pub mod detail;
 pub mod heartbeat;
+pub mod invocation_types;
 pub mod registration;
 pub mod responder_contract;
 pub mod result;
@@ -32,8 +33,11 @@ use ostrel_registry::op_policy::ClusterPolicy;
 use tokio::sync::mpsc;
 
 pub use self::completion::{ResultAck, ResultRefused, UnreadableRecord, complete_attempt};
-pub use self::credits::{Granted, SessionRegistrations, UnknownRegistration};
+pub use self::credits::{
+    GivenUpClaim, Granted, PendingClaim, SessionRegistrations, UnknownRegistration,
+};
 pub use self::heartbeat::{AttemptHeartbeat, InvalidProgressReport, ProgressReport};
+pub use self::invocation_types::InvocationTypes;
 pub use self::registration::{
     AcceptedRegistration, RegisterRefused, RegistrationRequest, RegistrationRules,
     accept_registration,
@@ -490,34 +494,54 @@ impl<'a> ResponderSessions<'a> {
     }
 
     /// Claims as many invocations as the registration has credits, and nothing at all while it has none. Each
-    /// invocation claimed spends a credit and counts as in flight until its attempt ends.
+    /// invocation claimed spends a credit and counts as in flight until its attempt ends. A claim whose answer
+    /// the Backend lost is repeated as it was made, with no credit needed, while the Backend can still replay it,
+    /// and given up when it cannot: one `error!` says so, and the registration claims afresh. A repeat that fails
+    /// again is not an error to report: the failure of the claim was reported once.
     pub async fn claim(
         &self,
         instance: &ResponderInstance,
         held: &mut SessionRegistrations,
         reg_id: &RegId,
     ) -> Result<Vec<Invocation>, RegistrationError> {
-        let Some(max) = held
-            .claimable(reg_id)
+        let now = tokio::time::Instant::now();
+        for given_up in held.give_up_stale_claims(&instance.session_id, now) {
+            tracing::error!(
+                claim_id = %given_up.claim_id,
+                reg_id = %given_up.reg_id,
+                "a claim whose answer stayed unknown past its replay window was given up; the attempts it may have taken end with their leases"
+            );
+        }
+        let Some(pending) = held
+            .pending_claim(&instance.session_id, reg_id)
             .map_err(RegistrationError::UnknownRegistration)?
         else {
             return Ok(Vec::new());
         };
-        let claim_id = held
-            .claim_id(&instance.session_id, reg_id)
-            .map_err(RegistrationError::UnknownRegistration)?;
-        let invocations = self
+        let claimed = self
             .backend
             .claim_invocations(ostrel_backend::types::ClaimRequest {
-                claim_id,
+                claim_id: pending.claim_id,
                 reg_id: *reg_id,
                 session_id: instance.session_id.clone(),
                 node_id: self.node_id,
-                max: max.get(),
+                max: pending.max.get(),
                 lease_ttl: self.lease_ttl(),
             })
-            .await
-            .map_err(RegistrationError::Backend)?;
+            .await;
+        let invocations = match claimed {
+            Ok(invocations) => invocations,
+            Err(error) => {
+                let repeated = held
+                    .claim_failed(reg_id, &error, now)
+                    .map_err(RegistrationError::UnknownRegistration)?;
+                if repeated {
+                    tracing::debug!(reason = %error, %reg_id, "the repeat of a claim whose answer is unknown failed again");
+                    return Ok(Vec::new());
+                }
+                return Err(RegistrationError::Backend(error));
+            }
+        };
         held.claimed(
             reg_id,
             invocations
@@ -528,7 +552,15 @@ impl<'a> ResponderSessions<'a> {
         Ok(invocations)
     }
 
+    /// The message types of an op, as the revision a call was admitted under declares them. Empty where this
+    /// node cannot read them, which never keeps an invocation from its responder.
+    pub async fn invocation_types(&self, op: &OpId, revision: RevisionNumber) -> InvocationTypes {
+        invocation_types::invocation_types(self.backend, self.latest, op, revision).await
+    }
+
     /// Records the result the Session reported for one of its attempts, freeing the capacity the attempt held.
+    /// An attempt the Backend refuses as unknown, or whose branch or own result is already final, is over, so
+    /// it leaves the Session as one that ended. Any other refusal leaves it running, to be reported again.
     pub async fn complete(
         &self,
         instance: &ResponderInstance,
@@ -544,7 +576,10 @@ impl<'a> ResponderSessions<'a> {
             reported,
         )
         .await;
-        if recorded.is_ok() {
+        if matches!(
+            recorded,
+            Ok(()) | Err(ResultRefused::UnknownAttempt | ResultRefused::AlreadyCompleted)
+        ) {
             held.ended(attempt);
         }
         recorded

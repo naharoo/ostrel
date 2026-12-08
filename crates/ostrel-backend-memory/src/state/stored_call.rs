@@ -298,10 +298,6 @@ impl StoredCall {
         self.branch.outcome.as_ref()
     }
 
-    pub(crate) fn progress(&self) -> Option<Progress> {
-        self.record.progress.clone()
-    }
-
     /// The outcome the branch takes once its last live attempt ends.
     pub(crate) fn pending_outcome(&self) -> Option<&Outcome> {
         self.branch.pending_outcome.as_ref()

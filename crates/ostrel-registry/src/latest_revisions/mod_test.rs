@@ -505,6 +505,182 @@ async fn a_call_on_an_older_revision_that_does_not_load_gets_the_latest_revision
     assert_eq!(for_call.meta().revision, revision(2));
 }
 
+// The revision a call was admitted under, and no other.
+
+#[tokio::test]
+async fn an_admitted_revision_that_is_the_latest_is_the_loaded_latest_and_costs_no_read() {
+    let backend = FakeBackend::new();
+    backend.store(revision_write(&package(), &orders_set(V1)));
+    let revisions = LatestRevisions::new(rules());
+    revisions.sync(&backend).await.unwrap();
+
+    let admitted = revisions
+        .admitted_revision(&backend, &package(), revision(1))
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert!(Arc::ptr_eq(
+        &admitted,
+        &revisions.contract(&package()).unwrap()
+    ));
+    assert_eq!(backend.revision_reads(), 0);
+}
+
+#[tokio::test]
+async fn an_admitted_older_revision_is_that_revision_and_is_read_once() {
+    let backend = FakeBackend::new();
+    backend.store(revision_write(&package(), &orders_set(V1)));
+    backend.store(revision_write(&package(), &orders_set(V1_ADDITIVE)));
+    let revisions = LatestRevisions::new(rules());
+    revisions.sync(&backend).await.unwrap();
+
+    let mut numbers = Vec::new();
+    for _call in 0..3 {
+        numbers.push(
+            revisions
+                .admitted_revision(&backend, &package(), revision(1))
+                .await
+                .unwrap()
+                .map(|loaded| loaded.meta().revision),
+        );
+    }
+
+    assert_eq!(numbers, vec![Some(revision(1)); 3]);
+    assert_eq!(backend.revision_reads(), 1);
+}
+
+#[tokio::test]
+async fn an_admitted_revision_the_backend_no_longer_has_is_unreadable_and_read_once() {
+    let backend = FakeBackend::new();
+    backend.store(revision_write(&package(), &orders_set(V1)));
+    backend.store(revision_write(&package(), &orders_set(V1_ADDITIVE)));
+    backend.forget(&package(), revision(1));
+    let revisions = LatestRevisions::new(rules());
+    revisions.sync(&backend).await.unwrap();
+
+    let mut answers = Vec::new();
+    for _call in 0..3 {
+        answers.push(
+            revisions
+                .admitted_revision(&backend, &package(), revision(1))
+                .await
+                .unwrap()
+                .map(|loaded| loaded.meta().revision),
+        );
+    }
+
+    assert_eq!(answers, vec![None; 3], "never the latest, revision 2");
+    assert_eq!(backend.revision_reads(), 1);
+    assert_eq!(revisions.older_revision_count(), 1);
+}
+
+#[tokio::test]
+async fn an_admitted_revision_that_does_not_load_is_unreadable_and_read_once() {
+    let backend = FakeBackend::new();
+    backend.store(revision_write(&package(), &orders_set(V1)));
+    backend.store(revision_write(&package(), &orders_set(V1_ADDITIVE)));
+    backend.corrupt(&package(), revision(1));
+    let revisions = LatestRevisions::new(rules());
+    revisions.sync(&backend).await.unwrap();
+
+    let mut answers = Vec::new();
+    for _call in 0..3 {
+        answers.push(
+            revisions
+                .admitted_revision(&backend, &package(), revision(1))
+                .await
+                .unwrap()
+                .map(|loaded| loaded.meta().revision),
+        );
+    }
+
+    assert_eq!(answers, vec![None; 3]);
+    assert_eq!(backend.revision_reads(), 1);
+}
+
+#[tokio::test]
+async fn an_admitted_revision_the_backend_failed_to_read_is_an_error_and_is_read_again() {
+    let backend = FakeBackend::new();
+    backend.store(revision_write(&package(), &orders_set(V1)));
+    backend.store(revision_write(&package(), &orders_set(V1_ADDITIVE)));
+    let revisions = LatestRevisions::new(rules());
+    revisions.sync(&backend).await.unwrap();
+    backend.fail_revision_reads(1);
+
+    let failed = revisions
+        .admitted_revision(&backend, &package(), revision(1))
+        .await;
+    let again = revisions
+        .admitted_revision(&backend, &package(), revision(1))
+        .await
+        .unwrap();
+
+    assert!(failed.is_err());
+    assert_eq!(
+        again.map(|loaded| loaded.meta().revision),
+        Some(revision(1))
+    );
+    assert_eq!(backend.revision_reads(), 2);
+}
+
+#[tokio::test]
+async fn an_admitted_revision_of_a_contract_the_node_does_not_hold_is_unreadable_and_costs_no_read()
+{
+    let backend = FakeBackend::new();
+    let revisions = LatestRevisions::new(rules());
+
+    assert!(
+        revisions
+            .admitted_revision(&backend, &package(), revision(1))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(backend.revision_reads(), 0);
+}
+
+#[tokio::test]
+async fn a_call_on_a_revision_that_is_gone_is_read_once_though_it_is_served_by_the_latest() {
+    let backend = FakeBackend::new();
+    backend.store(revision_write(&package(), &orders_set(V1)));
+    backend.store(revision_write(&package(), &orders_set(V1_ADDITIVE)));
+    backend.forget(&package(), revision(1));
+    let revisions = LatestRevisions::new(rules());
+    revisions.sync(&backend).await.unwrap();
+
+    for _call in 0..3 {
+        let served = revisions
+            .revision_for_call(&backend, &package(), revision(1))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(served.meta().revision, revision(2));
+    }
+
+    assert_eq!(backend.revision_reads(), 1);
+}
+
+#[tokio::test]
+async fn a_deleted_contract_drops_the_unreadable_revisions_it_remembered() {
+    let backend = FakeBackend::new();
+    backend.store(revision_write(&package(), &orders_set(V1)));
+    backend.store(revision_write(&package(), &orders_set(V1_ADDITIVE)));
+    backend.forget(&package(), revision(1));
+    let revisions = LatestRevisions::new(rules());
+    revisions.sync(&backend).await.unwrap();
+    revisions
+        .admitted_revision(&backend, &package(), revision(1))
+        .await
+        .unwrap();
+    assert_eq!(revisions.older_revision_count(), 1);
+
+    backend.delete(&package());
+    revisions.sync(&backend).await.unwrap();
+
+    assert_eq!(revisions.older_revision_count(), 0);
+}
+
 #[tokio::test]
 async fn a_deleted_contract_drops_the_older_revisions_loaded_for_its_calls() {
     let backend = FakeBackend::new();
@@ -537,4 +713,96 @@ async fn a_call_on_a_contract_the_node_does_not_know_gets_nothing() {
             .map(|loaded| loaded.meta().revision),
         None
     );
+}
+
+/// Lets the read the test started begin, which a held Backend read does before it answers.
+async fn until_a_revision_read_began(backend: &FakeBackend, reads: u32) {
+    for _ in 0..10_000 {
+        if backend.revision_reads() >= reads {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("the node never read the revision {reads} times");
+}
+
+#[tokio::test]
+async fn a_revision_read_while_its_contract_is_deleted_is_not_remembered_when_the_read_answers() {
+    let backend = FakeBackend::new();
+    backend.store(revision_write(&package(), &orders_set(V1)));
+    backend.store(revision_write(&package(), &orders_set(V1_ADDITIVE)));
+    let revisions = LatestRevisions::new(rules());
+    revisions.sync(&backend).await.unwrap();
+    let gate = backend.hold_revision_reads();
+
+    let contract = package();
+
+    let (served, ()) = tokio::join!(
+        revisions.admitted_revision(&backend, &contract, revision(1)),
+        async {
+            until_a_revision_read_began(&backend, 1).await;
+            backend.delete(&contract);
+            revisions.sync(&backend).await.unwrap();
+            gate.add_permits(1);
+        }
+    );
+
+    assert_eq!(
+        served.unwrap().map(|revision| revision.meta().revision),
+        Some(revision(1)),
+        "the call that read it is served what it read"
+    );
+    assert_eq!(
+        revisions.older_revision_count(),
+        0,
+        "the delete forgot the contract's revisions and the late answer did not bring one back"
+    );
+}
+
+#[tokio::test]
+async fn a_revision_read_while_a_backend_behind_the_seen_sequence_replaces_everything_is_not_remembered()
+ {
+    let first = FakeBackend::new();
+    first.store(revision_write(&package(), &orders_set(V1)));
+    first.store(revision_write(&package(), &orders_set(V1_ADDITIVE)));
+    let revisions = LatestRevisions::new(rules());
+    revisions.sync(&first).await.unwrap();
+    let failed_over = FakeBackend::new();
+    failed_over.store(revision_write(&package(), &orders_set(V1)));
+    let gate = first.hold_revision_reads();
+
+    let contract = package();
+
+    let (served, ()) = tokio::join!(
+        revisions.admitted_revision(&first, &contract, revision(1)),
+        async {
+            until_a_revision_read_began(&first, 1).await;
+            revisions.sync(&failed_over).await.unwrap();
+            gate.add_permits(1);
+        }
+    );
+
+    assert!(served.unwrap().is_some());
+    assert_eq!(revisions.older_revision_count(), 0);
+}
+
+#[tokio::test]
+async fn a_revision_read_that_no_delete_overtakes_is_remembered_and_read_once() {
+    let backend = FakeBackend::new();
+    backend.store(revision_write(&package(), &orders_set(V1)));
+    backend.store(revision_write(&package(), &orders_set(V1_ADDITIVE)));
+    let revisions = LatestRevisions::new(rules());
+    revisions.sync(&backend).await.unwrap();
+    let gate = backend.hold_revision_reads();
+    gate.add_permits(2);
+
+    for _call in 0..2 {
+        revisions
+            .admitted_revision(&backend, &package(), revision(1))
+            .await
+            .unwrap();
+    }
+
+    assert_eq!(revisions.older_revision_count(), 1);
+    assert_eq!(backend.revision_reads(), 1);
 }

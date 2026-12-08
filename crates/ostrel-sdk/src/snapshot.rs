@@ -2,7 +2,7 @@
 
 use std::time::SystemTime;
 
-use ostrel_proto::identifiers::OpId;
+use ostrel_proto::identifiers::{CallId, OpId};
 use ostrel_proto::ostrel::gateway::v1::{CallStatus, Final};
 
 use crate::outcome::{Completion, ProtocolViolation};
@@ -12,6 +12,7 @@ pub use ostrel_proto::ostrel::gateway::v1::CallState;
 /// Where one call stands, with the result a finished one kept if it was asked for.
 #[derive(Debug, PartialEq, Eq)]
 pub struct CallSnapshot {
+    call_id: CallId,
     op: OpId,
     state: CallState,
     cancel_requested: bool,
@@ -20,6 +21,11 @@ pub struct CallSnapshot {
 }
 
 impl CallSnapshot {
+    /// The call the status is about, which a cancel by key tells the caller it found.
+    pub fn call_id(&self) -> CallId {
+        self.call_id
+    }
+
     pub fn op(&self) -> &OpId {
         &self.op
     }
@@ -54,6 +60,11 @@ impl CallSnapshot {
             | CallState::Backoff
             | CallState::Completed) => readable,
         };
+        let call_id = status.call_id.parse().map_err(|_not_a_call| {
+            ProtocolViolation::StatusCallNotACallId {
+                call_id: status.call_id.clone(),
+            }
+        })?;
         let op = status
             .op
             .parse()
@@ -73,6 +84,7 @@ impl CallSnapshot {
             })
         });
         Ok(Self {
+            call_id,
             op,
             state,
             cancel_requested: status.cancel_requested,

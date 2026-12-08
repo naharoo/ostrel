@@ -29,7 +29,11 @@ fn a_welcome_carries_the_session_the_node_and_the_terms_of_its_leases() {
         Welcome {
             session_id: SESSION.to_owned(),
             node_id: node_id().to_string(),
-            capabilities: vec!["progress".to_owned(), "resume".to_owned()],
+            capabilities: vec![
+                "drain_ack".to_owned(),
+                "progress".to_owned(),
+                "resume".to_owned()
+            ],
             lease_ttl: Some(prost_types::Duration {
                 seconds: 30,
                 nanos: 0,
@@ -42,6 +46,16 @@ fn a_welcome_carries_the_session_the_node_and_the_terms_of_its_leases() {
             sdk_status: SdkStatus::Supported.into(),
             gone: Vec::new(),
         }
+    );
+}
+
+#[test]
+fn a_welcome_lists_drain_ack_among_the_capabilities_the_node_serves() {
+    let listed = welcomed(SdkSupport::Supported, &[]).capabilities;
+
+    assert!(
+        listed.iter().any(|name| name == "drain_ack"),
+        "the node answers a Drain with Drained, so it lists drain_ack: {listed:?}"
     );
 }
 

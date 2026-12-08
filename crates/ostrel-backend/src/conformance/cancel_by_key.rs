@@ -8,7 +8,7 @@ use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
 
 use super::dedup::{KEY, SCOPE, TERMS, concurrently, idempotent, in_flight, keyed_with, record};
-use super::event_stream::{assert_silent, heartbeat};
+use super::event_stream::{assert_injector_discards, assert_silent, heartbeat};
 use super::events::next_event;
 use super::retrying::{attempt_moved, call_moved, cancel_request, made_again, made_new};
 use super::samples::{
@@ -128,7 +128,13 @@ async fn a_running_call_stops_as_by_its_id<F: BackendFactory>(
         },
         "a cancel by key sent again finds the attempt stopping and reports a replay"
     );
-    assert_silent(&mut node_events, "the replay told the node nothing").await;
+    assert_silent(
+        backend,
+        Channel::Node(running.responder.node_id),
+        &mut node_events,
+        "the replay told the node nothing",
+    )
+    .await?;
     assert_eq!(
         backend
             .progress(&[heartbeat(
@@ -237,8 +243,20 @@ async fn another_scope_op_or_key_finds_nothing_and_changes_nothing<F: BackendFac
         held,
         "and so is its record"
     );
-    assert_silent(&mut node_events, "no node was told to cancel").await;
-    assert_silent(&mut call_events, "nothing was published on the call").await;
+    assert_silent(
+        backend,
+        Channel::Node(running.responder.node_id),
+        &mut node_events,
+        "no node was told to cancel",
+    )
+    .await?;
+    assert_silent(
+        backend,
+        Channel::Call(running.call_id()),
+        &mut call_events,
+        "nothing was published on the call",
+    )
+    .await?;
     Ok(())
 }
 
@@ -462,7 +480,13 @@ async fn parallel_cancels_make_one_cancel<F: BackendFactory>(
         },
         "the node is told once"
     );
-    assert_silent(&mut node_events, "and only once").await;
+    assert_silent(
+        backend,
+        Channel::Node(running.responder.node_id),
+        &mut node_events,
+        "and only once",
+    )
+    .await?;
     Ok(())
 }
 
@@ -516,7 +540,13 @@ async fn a_running_call_cancelled_twice_publishes_once<F: BackendFactory>(
         },
         "the node was told by the first execution"
     );
-    assert_silent(&mut node_events, "and not by the second").await;
+    assert_silent(
+        backend,
+        Channel::Node(running.responder.node_id),
+        &mut node_events,
+        "and not by the second",
+    )
+    .await?;
     assert_eq!(
         next_event(&mut call_events).await?,
         Event::CallChanged {
@@ -525,7 +555,13 @@ async fn a_running_call_cancelled_twice_publishes_once<F: BackendFactory>(
         },
         "the call's watchers learned of the cancel"
     );
-    assert_silent(&mut call_events, "once").await;
+    assert_silent(
+        backend,
+        Channel::Call(running.call_id()),
+        &mut call_events,
+        "once",
+    )
+    .await?;
     Ok(())
 }
 
@@ -557,7 +593,13 @@ async fn an_unclaimed_call_cancelled_twice_is_cancelled_once<F: BackendFactory>(
         },
         "the end of the call was published"
     );
-    assert_silent(&mut call_events, "once").await;
+    assert_silent(
+        backend,
+        Channel::Call(call.call_id),
+        &mut call_events,
+        "once",
+    )
+    .await?;
     assert_eq!(
         backend
             .cancel(CallSelector::CallId(call.call_id), cancel_request())
@@ -598,7 +640,13 @@ async fn a_cancel_not_executed_changes_nothing_and_is_sent_again<F: BackendFacto
         before,
         "nothing changed"
     );
-    assert_silent(&mut node_events, "and nothing was published").await;
+    assert_silent(
+        backend,
+        Channel::Node(running.responder.node_id),
+        &mut node_events,
+        "and nothing was published",
+    )
+    .await?;
     assert!(
         matches!(
             backend.cancel(sample_key(), cancel_request()).await?,
@@ -628,7 +676,7 @@ async fn a_lost_cancel_event_is_made_up_by_the_heartbeat<F: BackendFactory>(
         ),
         "the answer of the second execution is a replay"
     );
-    assert_silent(&mut node_events, "the event was lost").await;
+    assert_injector_discards(&mut node_events, "the injector discards the cancel event").await;
     let renewed = fixture.clock().advance(Duration::from_secs(1))?;
     assert_eq!(
         backend

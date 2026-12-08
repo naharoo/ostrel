@@ -2,6 +2,7 @@
 //! sequence: on every `contracts` notification and on every poll.
 
 mod loaded;
+mod older;
 
 use std::collections::BTreeMap;
 use std::future;
@@ -16,6 +17,7 @@ use ostrel_proto::identifiers::ContractPackage;
 use tokio::time::MissedTickBehavior;
 
 use crate::ContractRules;
+use older::{CAPACITY, OlderRevisions};
 
 pub use loaded::{
     InvalidOp, InvalidReason, LoadedOp, LoadedRevision, OpValidity, RevisionLoadError, ValidOp,
@@ -25,8 +27,9 @@ pub use loaded::{
 pub struct LatestRevisions {
     rules: Arc<ContractRules>,
     latest: RwLock<Arc<Snapshot>>,
-    /// Revisions older than the latest that calls still use, loaded on first use.
-    older: Mutex<BTreeMap<(ContractPackage, RevisionNumber), Arc<LoadedRevision>>>,
+    /// Revisions older than the latest that calls still use, read on first use, and the ones the node cannot
+    /// read, so that a revision costs one Backend read while it is remembered.
+    older: Mutex<OlderRevisions>,
 }
 
 /// A contract's new latest revision, or `None` when it was deleted or its latest revision does not load.
@@ -52,7 +55,7 @@ impl LatestRevisions {
         Self {
             rules,
             latest: RwLock::new(Arc::new(Snapshot::default())),
-            older: Mutex::new(BTreeMap::new()),
+            older: Mutex::new(OlderRevisions::new(CAPACITY)),
         }
     }
 
@@ -133,8 +136,8 @@ impl LatestRevisions {
     }
 
     /// The revision a call snapshotted: the latest when it is that one, else the stored revision, loaded once.
-    /// A revision the Backend no longer has is served by the latest revision of its contract, which is
-    /// compatible within the major version. `None` for a contract the node does not hold.
+    /// A revision the Backend no longer has, or that does not load, is served by the latest revision of its
+    /// contract, which is compatible within the major version. `None` for a contract the node does not hold.
     pub async fn revision_for_call(
         &self,
         backend: &dyn Backend,
@@ -147,11 +150,44 @@ impl LatestRevisions {
         if latest.meta().revision == number {
             return Ok(Some(latest));
         }
-        let key = (package.clone(), number);
-        if let Some(older) = self.older_revisions().get(&key) {
-            return Ok(Some(Arc::clone(older)));
+        let older = self.older_revision(backend, package, number).await?;
+        Ok(Some(older.unwrap_or(latest)))
+    }
+
+    /// The revision a call was admitted under, and no other: the latest when it is that one, else the stored
+    /// revision, loaded once. `None` where the node cannot read it: the contract is not held, the Backend no
+    /// longer has the revision, or what it has does not load. That answer is remembered like a loaded
+    /// revision; a failed read of the Backend is not.
+    pub async fn admitted_revision(
+        &self,
+        backend: &dyn Backend,
+        package: &ContractPackage,
+        number: RevisionNumber,
+    ) -> Result<Option<Arc<LoadedRevision>>, BackendError> {
+        let Some(latest) = self.contract(package) else {
+            return Ok(None);
+        };
+        if latest.meta().revision == number {
+            return Ok(Some(latest));
         }
-        let older = backend
+        self.older_revision(backend, package, number).await
+    }
+
+    async fn older_revision(
+        &self,
+        backend: &dyn Backend,
+        package: &ContractPackage,
+        number: RevisionNumber,
+    ) -> Result<Option<Arc<LoadedRevision>>, BackendError> {
+        let key = (package.clone(), number);
+        let began_at = {
+            let older = self.older_revisions();
+            if let Some(known) = older.get(&key) {
+                return Ok(known);
+            }
+            older.generation()
+        };
+        let read = backend
             .revision(package, number)
             .await?
             .and_then(|revision| {
@@ -160,9 +196,7 @@ impl LatestRevisions {
                     .ok()
             })
             .map(Arc::new);
-        Ok(Some(older.map_or(latest, |older| {
-            Arc::clone(self.older_revisions().entry(key).or_insert(older))
-        })))
+        Ok(self.older_revisions().remember(key, read, began_at))
     }
 
     async fn sync_or_log(&self, backend: &dyn Backend) {
@@ -218,7 +252,7 @@ impl LatestRevisions {
             if let Some(revision) = revision {
                 contracts.insert(package, revision);
             } else {
-                older.retain(|(older_package, _), _| *older_package != package);
+                older.forget_package(&package);
                 contracts.remove(&package);
             }
         }
@@ -228,10 +262,7 @@ impl LatestRevisions {
         });
     }
 
-    fn older_revisions(
-        &self,
-    ) -> std::sync::MutexGuard<'_, BTreeMap<(ContractPackage, RevisionNumber), Arc<LoadedRevision>>>
-    {
+    fn older_revisions(&self) -> std::sync::MutexGuard<'_, OlderRevisions> {
         self.older.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }

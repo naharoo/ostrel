@@ -1,12 +1,15 @@
 //! What a node says of a call: the trace it is in, the log lines it leaves, the counters it adds to, and what
 //! no log may hold.
 
+use ostrel_backend::types::ExpiryKind;
+use std::time::Duration;
+
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::{ClientSpec, ConfigOptions};
 use ostrel_e2e::metrics;
 use ostrel_e2e::node_config::Extra;
 use ostrel_e2e::raw_client::call_header;
-use ostrel_e2e::wait::GRACE;
+use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::ostrel::gateway::v1::{
     GrantInvocations, InvokeClientFrame, TraceContext, invoke_client_frame, session_client_frame,
@@ -20,8 +23,9 @@ use crate::session::{
     Answer, billing_registration, frame, next_frame, open, register, result_frame,
 };
 use crate::support::{
-    LONG_CALL, Test, accepted, accepted_call_id, cancel_frame, cluster_serving_shipping,
-    cluster_with, dispatch_call, final_of, issue_call, options, summed,
+    LEASE_TTL, LONG_CALL, LONGEST_CALL, Test, accepted, accepted_call_id, cancel_frame,
+    cluster_serving_shipping_with, cluster_with, dispatch_call, final_of, issue_call,
+    on_a_manual_clock, options, summed,
 };
 
 const TRACE_ID: &str = "0af7651916cd43dd8448eb211c80319c";
@@ -166,7 +170,7 @@ async fn counted(cluster: &Cluster) -> Result<Counted, Box<dyn std::error::Error
 #[tokio::test(flavor = "multi_thread")]
 async fn the_counters_of_a_known_workload_add_up_to_its_calls_across_the_nodes_and_carry_no_identity_label()
 -> Test {
-    let cluster = cluster_serving_shipping(3).await?;
+    let cluster = cluster_serving_shipping_with(on_a_manual_clock(3)).await?;
     let callers = [
         cluster.client(0).await?,
         cluster.client(1).await?,
@@ -177,34 +181,54 @@ async fn the_counters_of_a_known_workload_add_up_to_its_calls_across_the_nodes_a
     let before = counted(&cluster).await?;
 
     for caller in &callers[..2] {
-        caller.call(dispatch_call("unserved", LONG_CALL)?).await;
+        caller.call(dispatch_call("unserved", LONGEST_CALL)?).await;
     }
     for (index, caller) in callers.iter().enumerate() {
         caller
-            .call(issue_call(&format!("answered-{index}"), LONG_CALL)?)
+            .call(issue_call(&format!("answered-{index}"), LONGEST_CALL)?)
             .await;
     }
     let lost = Behaviour::Hang.order_id("lost");
-    let hanging = accepted(&callers[2], issue_call(&lost, LONG_CALL)?).await?;
+    let hanging = accepted(&callers[2], issue_call(&lost, LONGEST_CALL)?).await?;
     responder
         .event("the handler starting", &format!("started {lost}"), GRACE)
         .await?;
     responder.kill().await?;
-    hanging.result().await;
+    cluster
+        .advance_clock(LEASE_TTL + Duration::from_secs(1))
+        .await?;
+    bounded("the lost call ending", GRACE, hanging.result()).await?;
+    let added = |now: &Counted| {
+        [
+            now.ok - before.ok,
+            now.no_responders - before.no_responders,
+            now.responder_lost - before.responder_lost,
+            now.calls - before.calls,
+            now.admitted - before.admitted,
+            now.attempts_ok - before.attempts_ok,
+            now.attempts_lost - before.attempts_lost,
+        ]
+    };
+    let wanted = [3.0, 2.0, 1.0, 6.0, 6.0, 3.0, 1.0];
+    until(
+        "every counter of the workload reaching its count",
+        GRACE,
+        || async {
+            let now = counted(&cluster).await.ok()?;
+            added(&now)
+                .iter()
+                .zip(wanted)
+                .all(|(counted, wanted)| *counted >= wanted)
+                .then_some(())
+        },
+    )
+    .await?;
+    cluster
+        .until_reapers_passed(ExpiryKind::AttemptLease)
+        .await?;
     let after = counted(&cluster).await?;
 
-    assert_eq!(
-        (
-            after.ok - before.ok,
-            after.no_responders - before.no_responders,
-            after.responder_lost - before.responder_lost,
-            after.calls - before.calls,
-            after.admitted - before.admitted,
-            after.attempts_ok - before.attempts_ok,
-            after.attempts_lost - before.attempts_lost,
-        ),
-        (3.0, 2.0, 1.0, 6.0, 6.0, 3.0, 1.0)
-    );
+    assert_eq!(added(&after), wanted);
     for node in &cluster.nodes {
         for sample in metrics::parse(&node.metrics().await?) {
             for label in FORBIDDEN_LABELS {

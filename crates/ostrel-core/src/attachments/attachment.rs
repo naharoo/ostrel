@@ -7,6 +7,7 @@ use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use crate::admission::AdmittedCall;
+use crate::dispatch::DispatchPlan;
 
 /// One party waiting on a call, with its own deadline. An attachment is node-local and the Backend holds no
 /// record of it, so letting one go — a Detach, a closed stream, a node that died — leaves the call untouched.
@@ -14,16 +15,41 @@ use crate::admission::AdmittedCall;
 pub struct Attachment {
     call_id: CallId,
     deadline: Ts,
+    broadcast: bool,
 }
 
 impl Attachment {
+    /// The attachment to a call that is not a Broadcast.
     pub fn new(call_id: CallId, deadline: Ts) -> Self {
-        Self { call_id, deadline }
+        Self {
+            call_id,
+            deadline,
+            broadcast: false,
+        }
+    }
+
+    /// The attachment to a call that is a Broadcast, whose branches its party may be sent as they end.
+    pub fn of_broadcast(call_id: CallId, deadline: Ts) -> Self {
+        Self {
+            call_id,
+            deadline,
+            broadcast: true,
+        }
     }
 
     /// The attachment of the caller the call was admitted for, which waits exactly as long as the call.
     pub fn of_caller(admitted: &AdmittedCall) -> Self {
-        Self::new(admitted.call_id, admitted.deadline)
+        match admitted.plan {
+            DispatchPlan::Unicast => Self::new(admitted.call_id, admitted.deadline),
+            DispatchPlan::Branch(_) | DispatchPlan::Broadcast(_) => {
+                Self::of_broadcast(admitted.call_id, admitted.deadline)
+            }
+        }
+    }
+
+    /// Whether the call is a Broadcast, known from what the party's admission or attach already read.
+    pub fn is_broadcast(&self) -> bool {
+        self.broadcast
     }
 
     pub fn call_id(&self) -> CallId {

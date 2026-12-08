@@ -6,7 +6,7 @@
 //! everything else crosses unchanged. It forwards the credentials of the caller and nothing else of its
 //! headers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -16,13 +16,13 @@ use std::time::Duration;
 use ostrel_proto::ostrel::gateway::v1::gateway_client::GatewayClient;
 use ostrel_proto::ostrel::gateway::v1::gateway_server::{Gateway, GatewayServer};
 use ostrel_proto::ostrel::gateway::v1::{
-    AttachClientFrame, CallStatus, CancelRequest, CancelResponse, GetCallRequest,
+    Accepted, AttachClientFrame, CallStatus, CancelRequest, CancelResponse, GetCallRequest,
     InvokeClientFrame, InvokeServerFrame, SessionClientFrame, SessionServerFrame,
     attach_client_frame, invoke_client_frame, invoke_server_frame, session_client_frame,
     session_server_frame,
 };
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tonic::transport::server::TcpIncoming;
 use tonic::transport::{Channel, Server};
@@ -81,6 +81,11 @@ pub enum Verdict {
 /// The name of the kind of a frame, which is the name of its variant in the protocol.
 trait Kinded {
     fn kind(&self) -> &'static str;
+
+    /// The frame as an `Accepted`, which announces the keepalive interval of the stream.
+    fn accepted(&self) -> Option<&Accepted> {
+        None
+    }
 }
 
 impl Kinded for InvokeClientFrame {
@@ -111,6 +116,13 @@ impl Kinded for InvokeServerFrame {
             Some(Frame::Moved(_)) => "Moved",
             Some(Frame::Keepalive(_)) => "Keepalive",
             None => EMPTY,
+        }
+    }
+
+    fn accepted(&self) -> Option<&Accepted> {
+        match &self.frame {
+            Some(invoke_server_frame::Frame::Accepted(accepted)) => Some(accepted),
+            _other => None,
         }
     }
 }
@@ -164,6 +176,7 @@ impl Kinded for SessionServerFrame {
             Some(Frame::StreamEnd(_)) => "StreamEnd",
             Some(Frame::ReauthOk(_)) => "ReauthOk",
             Some(Frame::GoAway(_)) => "GoAway",
+            Some(Frame::Drained(_)) => "Drained",
             None => EMPTY,
         }
     }
@@ -233,6 +246,7 @@ pub fn kinds(rpc: Rpc, direction: Direction) -> &'static [&'static str] {
             "StreamEnd",
             "ReauthOk",
             "GoAway",
+            "Drained",
             EMPTY,
         ],
         (Rpc::Cancel | Rpc::GetCall, Direction::ToNode) => &["Request"],
@@ -245,6 +259,7 @@ struct Tally {
     seen: BTreeMap<Key, usize>,
     swallowed: BTreeMap<Key, usize>,
     armed: Vec<Key>,
+    keepalive_intervals: Vec<Option<prost_types::Duration>>,
 }
 
 /// What the relay counts and which frames it is to swallow, with the backends it forwards to.
@@ -253,6 +268,7 @@ struct State {
     backends: Mutex<Vec<SocketAddr>>,
     next: AtomicUsize,
     tally: Mutex<Tally>,
+    held: watch::Sender<BTreeSet<(Rpc, Direction)>>,
 }
 
 impl State {
@@ -261,7 +277,29 @@ impl State {
             backends: Mutex::new(backends),
             next: AtomicUsize::new(0),
             tally: Mutex::default(),
+            held: watch::Sender::new(BTreeSet::new()),
         }
+    }
+
+    fn hold(&self, rpc: Rpc, direction: Direction) {
+        self.held.send_modify(|held| {
+            held.insert((rpc, direction));
+        });
+    }
+
+    fn release(&self, rpc: Rpc, direction: Direction) {
+        self.held.send_modify(|held| {
+            held.remove(&(rpc, direction));
+        });
+    }
+
+    /// Answers once frames of `rpc` may cross in `direction`.
+    async fn until_released(&self, rpc: Rpc, direction: Direction) {
+        let mut held = self.held.subscribe();
+        drop(
+            held.wait_for(|held| !held.contains(&(rpc, direction)))
+                .await,
+        );
     }
 
     fn tally(&self) -> std::sync::MutexGuard<'_, Tally> {
@@ -281,6 +319,14 @@ impl State {
             }
             None => Verdict::Forward,
         }
+    }
+
+    fn announce_keepalive(&self, interval: Option<prost_types::Duration>) {
+        self.tally().keepalive_intervals.push(interval);
+    }
+
+    fn keepalive_intervals(&self) -> Vec<Option<prost_types::Duration>> {
+        self.tally().keepalive_intervals.clone()
     }
 
     fn check(rpc: Rpc, direction: Direction, kind: &'static str) -> Result<Key, RelayError> {
@@ -413,6 +459,18 @@ impl FrameRelay {
         self.state.swallow_next(rpc, direction, kind)
     }
 
+    /// Stops the frames of a stream rpc crossing in `direction`: from now on each one the relay reads waits, in order and
+    /// with every frame behind it, until [`FrameRelay::release`]. A frame is counted when it is read, so
+    /// [`FrameRelay::until_count`] sees a frame that is held.
+    pub fn hold(&self, rpc: Rpc, direction: Direction) {
+        self.state.hold(rpc, direction);
+    }
+
+    /// Lets what [`FrameRelay::hold`] stopped cross, in order, and everything after it.
+    pub fn release(&self, rpc: Rpc, direction: Direction) {
+        self.state.release(rpc, direction);
+    }
+
     /// How many frames of `kind` the relay has read, which includes the ones it swallowed.
     pub fn count(
         &self,
@@ -432,6 +490,11 @@ impl FrameRelay {
     ) -> Result<usize, RelayError> {
         State::check(rpc, direction, kind)?;
         Ok(self.state.swallowed(rpc, direction, kind))
+    }
+
+    /// The keepalive interval each `Accepted` frame the relay read announced, in the order they crossed.
+    pub fn keepalive_intervals(&self) -> Vec<Option<prost_types::Duration>> {
+        self.state.keepalive_intervals()
     }
 
     /// Waits until the relay has read `at_least` frames of `kind`.
@@ -491,6 +554,7 @@ impl Relay {
         let (metadata, _extensions, mut inbound) = request.into_parts();
         let client = self.connect().await?;
         let (to_node, node_frames) = mpsc::channel(FRAMES);
+        let to_node = gated(&self.state, rpc, Direction::ToNode, to_node);
         let mut outbound = Request::new(Frames(node_frames));
         forward_credentials(&metadata, outbound.metadata_mut());
         let state = Arc::clone(&self.state);
@@ -504,11 +568,15 @@ impl Relay {
         });
         let mut answered = call(client, outbound).await?.into_inner();
         let (to_client, client_frames) = mpsc::channel(FRAMES);
+        let to_client = gated(&self.state, rpc, Direction::ToClient, to_client);
         let state = Arc::clone(&self.state);
         tokio::spawn(async move {
             loop {
                 match answered.message().await {
                     Ok(Some(frame)) => {
+                        if let Some(accepted) = frame.accepted() {
+                            state.announce_keepalive(accepted.keepalive_interval);
+                        }
                         let verdict = state.observe(rpc, Direction::ToClient, frame.kind());
                         if verdict == Verdict::Forward && to_client.send(Ok(frame)).await.is_err() {
                             break;
@@ -558,6 +626,27 @@ impl Relay {
         }
         Ok(answer)
     }
+}
+
+/// A queue in front of `onward` that passes a frame on only while its direction is not held. It is read
+/// ahead of the hold, so the frames behind a held one are read and counted.
+fn gated<T: Send + 'static>(
+    state: &Arc<State>,
+    rpc: Rpc,
+    direction: Direction,
+    onward: mpsc::Sender<T>,
+) -> mpsc::Sender<T> {
+    let (queue, mut waiting) = mpsc::channel(FRAMES);
+    let state = Arc::clone(state);
+    tokio::spawn(async move {
+        while let Some(frame) = waiting.recv().await {
+            state.until_released(rpc, direction).await;
+            if onward.send(frame).await.is_err() {
+                break;
+            }
+        }
+    });
+    queue
 }
 
 type Answered<In> = Result<Response<Frames<Result<In, Status>>>, Status>;

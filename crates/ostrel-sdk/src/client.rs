@@ -2,37 +2,54 @@
 //! tokens, and the calls made over them.
 
 use std::fmt;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use ostrel_proto::identifiers::CallId;
+use ostrel_proto::identifiers::{CallId, OpId};
 use ostrel_proto::ostrel::gateway::v1::{
-    AttachHeader, CancelRequest, GetCallRequest, cancel_request,
+    AttachHeader, BranchResult as BranchFrame, CancelRequest, GetCallRequest, KeySelector,
+    cancel_request,
 };
+use tonic::Code;
 
 use crate::backoff::ReconnectBackoff;
 use crate::call::{Call, CallTimeout, CancelReason};
 use crate::config::{Config, ConfigError};
-use crate::conversation::{Conversation, Ended, Read};
-use crate::gateway::{Gateway, RpcFailed};
-use crate::handle::CallHandle;
-use crate::outcome::{Completion, Failure, Interruption, ProtocolViolation, ServerFrameKind};
+use crate::conversation::{Conversation, Ended, ProgressReport, Read};
+use crate::gateway::{Following, Gateway, RpcFailed, WallClock};
+use crate::handle::whole_microseconds;
+use crate::handle::{BroadcastHandle, CallHandle, Collected, decided};
+use crate::outcome::{
+    Completion, Failure, Interruption, ProtocolViolation, ServerFrameKind, StreamBroken,
+};
 use crate::responder::handlers::Handlers;
 use crate::responder::serve::Serve;
 use crate::snapshot::CallSnapshot;
 use crate::token::{ClientTokens, TokenError};
 use crate::transport::{ConnectError, Connection};
+use tokio::time::{Duration, Instant, sleep, sleep_until, timeout};
+
+/// How many times a call with a key is submitted in all, the first time and every one after a break before
+/// acceptance.
+const SUBMISSIONS: u32 = 4;
+
+/// How long after the first submission of a call with a key it may still be submitted again: a later
+/// submission can start a new execution once the first released its dedup record.
+const RESUBMISSION_WINDOW: Duration = Duration::from_secs(60);
 
 /// What every rpc of this runtime names itself with in the `ostrel-sdk` metadata.
 pub const SDK_NAME: &str = "ostrel-rust";
 /// The version of this runtime, which a release applies its support window to.
 pub const SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The optional features of the Gateway protocol this caller runtime uses, in the `ostrel-capabilities`
-/// metadata of every rpc.
-pub const CAPABILITIES: &str = "attach,moved,progress";
+/// metadata of every rpc whose stream is read for one result.
+pub const CAPABILITIES: &str = "attach,cancel_by_key,moved,progress";
+/// The features an rpc lists when the handle that reads its stream follows a Broadcast's branches.
+pub(crate) const BROADCAST_CAPABILITIES: &str = "attach,broadcast,cancel_by_key,moved,progress";
 /// The optional features of the Gateway protocol the responder runtime uses, in the `Hello` of a Session and
 /// in the `ostrel-capabilities` metadata of its rpc.
-pub const RESPONDER_CAPABILITIES: [&str; 2] = ["progress", "resume"];
+pub const RESPONDER_CAPABILITIES: [&str; 3] = ["drain_ack", "progress", "resume"];
 
 /// The client a caller reaches Ostrel through. Cloning it shares the connection and the access token.
 #[derive(Clone)]
@@ -58,6 +75,61 @@ pub enum Attachment {
     Ended(Completion),
 }
 
+/// What a caller that joined a Broadcast holds: the handle it reads the branches from, or how the Broadcast
+/// had already ended, with every branch of it.
+#[derive(Debug)]
+pub enum BroadcastAttachment {
+    Running(Box<BroadcastHandle>),
+    Ended(Collected),
+}
+
+/// What the first frames of a joined stream settled: a call that is running, or one that had finished, which a
+/// node answers with the branches it owes and the `Final` frame, and no `Accepted`.
+enum Joined {
+    Running(CallHandle),
+    Finished {
+        outcome: Completion,
+        received: Vec<BranchFrame>,
+        listed: Vec<BranchFrame>,
+    },
+}
+
+impl Joined {
+    fn into_attachment(self) -> Attachment {
+        match self {
+            Self::Running(handle) => Attachment::Running(handle),
+            Self::Finished { outcome, .. } => Attachment::Ended(outcome),
+        }
+    }
+
+    fn into_broadcast(self) -> Result<BroadcastAttachment, Failure> {
+        match self {
+            Self::Running(handle) => Ok(BroadcastAttachment::Running(Box::new(
+                handle.broadcasting(),
+            ))),
+            Self::Finished {
+                outcome: Completion::Failed(failure),
+                received,
+                listed,
+            } if received.is_empty() && listed.is_empty() => Err(failure),
+            Self::Finished {
+                outcome,
+                received,
+                listed,
+            } if received.is_empty() && listed.is_empty() => {
+                Ok(BroadcastAttachment::Ended(Collected::of_outcome(outcome)))
+            }
+            Self::Finished {
+                outcome,
+                received,
+                listed,
+            } => decided(&received, outcome, &listed)
+                .map(BroadcastAttachment::Ended)
+                .map_err(|violation| Failure::interrupted(Interruption::Protocol(violation))),
+        }
+    }
+}
+
 /// Whether a status read asks for the result a finished call kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusRead {
@@ -80,17 +152,34 @@ impl Client {
     /// The client a configuration describes, with its first access token fetched, so a caller learns of a
     /// credential the token endpoint refuses before its first call.
     pub async fn connect(config: &Config) -> Result<Self, ClientError> {
+        Self::connect_on(config, Arc::new(SystemTime::now), None).await
+    }
+
+    /// The client [`Client::connect`] makes, which measures every deadline against `now` instead of the system
+    /// clock, and renews its access tokens by it too: a scenario that runs a responder whose clock differs from
+    /// its nodes' says so here.
+    pub async fn connect_with_clock(config: &Config, now: WallClock) -> Result<Self, ClientError> {
+        Self::connect_on(config, Arc::clone(&now), Some(now)).await
+    }
+
+    async fn connect_on(
+        config: &Config,
+        now: WallClock,
+        renewal: Option<WallClock>,
+    ) -> Result<Self, ClientError> {
         let connection =
             Connection::to(&config.endpoint, config.certificate_authority.as_deref()).await?;
-        let tokens = ClientTokens::new(
-            config.credentials.clone(),
-            crate::transport::token_source(&config.token_endpoint),
-        );
+        let credentials = config.credentials.clone();
+        let source = crate::transport::token_source(&config.token_endpoint);
+        let tokens = match renewal {
+            Some(clock) => ClientTokens::with_clock(credentials, source, clock),
+            None => ClientTokens::new(credentials, source),
+        };
         let client = Self::over(Arc::new(Gateway::new(
             connection.rpcs(),
             tokens,
             ReconnectBackoff::uniform(),
-            Arc::new(SystemTime::now),
+            now,
         )));
         client.gateway.authenticate().await?;
         Ok(client)
@@ -108,25 +197,192 @@ impl Client {
 
     /// Submits the call and answers once Ostrel accepted it, or with how it ended before that.
     ///
-    /// A call whose stream broke before Ostrel accepted it is **never submitted again**: the node may have
-    /// admitted it, so a second submission could run the caller's op twice. The failure says
-    /// `UNAVAILABLE` with an execution of `UNKNOWN`, and the caller decides.
+    /// A call whose stream closed before Ostrel accepted it, or that a draining node moved, is submitted again
+    /// with the same key if the contract marks it as keyed (naming a key does not), so the node attaches the
+    /// submission to the call it may have admitted: at most `SUBMISSIONS` submissions in all, and only while
+    /// the caller's timeout leaves room. Any other call is **never submitted again**: a second submission
+    /// could run the caller's op twice. The failure says `UNAVAILABLE` with an execution of `UNKNOWN`, and the
+    /// caller decides.
     pub async fn start(&self, call: Call) -> Result<Attachment, Failure> {
-        let stream = self
-            .gateway
-            .invoke(call.header())
+        self.start_following(call, Following::Result).await
+    }
+
+    async fn start_following(
+        &self,
+        call: Call,
+        following: Following,
+    ) -> Result<Attachment, Failure> {
+        if call.names_an_empty_key() {
+            return Err(Failure::interrupted(Interruption::InvalidRequest {
+                detail: format!("the idempotency key of `{}` is empty", call.op()),
+            }));
+        }
+        if call.is_keyed() {
+            self.start_keyed(call, following).await
+        } else {
+            self.submit(call, following).await
+        }
+    }
+
+    async fn submit(&self, call: Call, following: Following) -> Result<Attachment, Failure> {
+        let stream = self.open(call, following).await?;
+        self.joined(stream, None, following)
             .await
-            .map_err(|failed| Failure::interrupted(failed.before_accepted()))?;
-        self.joined(stream, None).await
+            .map(Joined::into_attachment)
+    }
+
+    async fn open(&self, call: Call, following: Following) -> Result<Conversation, Failure> {
+        self.gateway
+            .invoke(call.header(), following)
+            .await
+            .map_err(|failed| Failure::interrupted(failed.before_accepted()))
+    }
+
+    /// [`Client::submit`], giving up on opening the stream when `window` is over, which is before the call's
+    /// header is written when the token or the connection is what is slow: nothing answers then. After the
+    /// stream is open it is followed as any other.
+    async fn submit_within(
+        &self,
+        call: Call,
+        following: Following,
+        window: Option<Duration>,
+    ) -> Option<Result<Attachment, Failure>> {
+        let opened = match window {
+            None => self.open(call, following).await,
+            Some(window) => timeout(window, self.open(call, following)).await.ok()?,
+        };
+        Some(match opened {
+            Ok(stream) => self
+                .joined(stream, None, following)
+                .await
+                .map(Joined::into_attachment),
+            Err(failure) => Err(failure),
+        })
+    }
+
+    /// Submits a call the node can recognise, again while it broke before acceptance and the window of
+    /// resubmission is open. Every bound is measured on the monotonic clock from the first submission.
+    async fn start_keyed(&self, call: Call, following: Following) -> Result<Attachment, Failure> {
+        let started = Instant::now();
+        let deadline = call
+            .timeout_limit()
+            .and_then(|limit| started.checked_add(limit));
+        let window_closes = started.checked_add(RESUBMISSION_WINDOW);
+        let mut failures = 0_u32;
+        let mut last_break = None;
+        loop {
+            let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+            let (next, left) = match left {
+                None => (call.clone(), None),
+                Some(left) => {
+                    let left = whole_microseconds(left)
+                        .ok_or_else(|| Failure::interrupted(Interruption::DeadlinePassed))?;
+                    let tightened = match CallTimeout::try_from(left) {
+                        Ok(timeout) if failures > 0 => call.clone().timeout(timeout),
+                        _first_or_unrepresentable => call.clone(),
+                    };
+                    (tightened, Some(left))
+                }
+            };
+            let window = (failures > 0)
+                .then_some(window_closes)
+                .flatten()
+                .map(|closes| closes.saturating_duration_since(Instant::now()));
+            let submitted = match left {
+                None => self.submit_within(next, following, window).await,
+                Some(left) => timeout(left, self.submit_within(next, following, window))
+                    .await
+                    .map_err(|_elapsed| Failure::interrupted(Interruption::DeadlinePassed))?,
+            };
+            let Some(answered) = submitted else {
+                return Err(last_break
+                    .take()
+                    .unwrap_or_else(|| Failure::interrupted(Interruption::DeadlinePassed)));
+            };
+            failures = failures.saturating_add(1);
+            match answered {
+                Err(failure) if failures < SUBMISSIONS && broke_before_acceptance(&failure) => {
+                    let wait = NonZeroU32::new(failures).map_or(Duration::ZERO, |failures| {
+                        self.gateway.backoff().after(failures)
+                    });
+                    let resume = Instant::now().checked_add(wait);
+                    let ends = [deadline, window_closes].into_iter().flatten().min();
+                    match (resume, ends) {
+                        (Some(resume), Some(ends)) if resume >= ends => sleep_until(ends).await,
+                        _within_the_bounds => sleep(wait).await,
+                    }
+                    let now = Instant::now();
+                    if deadline.is_some_and(|deadline| now >= deadline) {
+                        return Err(Failure::interrupted(Interruption::DeadlinePassed));
+                    }
+                    if window_closes.is_some_and(|closes| now >= closes) {
+                        return Err(failure);
+                    }
+                    last_break = Some(failure);
+                }
+                Err(failure) if never_written(&failure) => {
+                    return Err(last_break.take().unwrap_or(failure));
+                }
+                answered => return answered,
+            }
+        }
     }
 
     /// Submits the call and waits for how it ends, re-attaching through whatever breaks for as long as the
     /// call's deadline leaves room.
     pub async fn call(&self, call: Call) -> Completion {
+        self.call_reporting(call, |_report| {}).await
+    }
+
+    /// [`Client::call`], handing `observe` every report the call's responder makes while it is waited on.
+    pub async fn call_reporting(
+        &self,
+        call: Call,
+        observe: impl FnMut(ProgressReport),
+    ) -> Completion {
         match self.start(call).await {
-            Ok(Attachment::Running(handle)) => handle.result().await,
+            Ok(Attachment::Running(handle)) => handle.result_reporting(observe).await,
             Ok(Attachment::Ended(completion)) => completion,
             Err(failure) => Completion::Failed(failure),
+        }
+    }
+
+    /// Submits a call of an op that dispatches to every group and waits for Ostrel to accept it, answering
+    /// the handle that yields each branch as it ends. A Broadcast the node refuses before accepting it
+    /// fails with the outcome it ended with.
+    pub async fn start_broadcast(&self, call: Call) -> Result<BroadcastHandle, Failure> {
+        Self::broadcast_of(self.start_following(call, Following::Branches).await?)
+    }
+
+    /// Joins the Broadcast another stream or another process started, as [`Client::start_broadcast`] does
+    /// for one it starts: its branches as they end, with those that ended already. A Broadcast that had
+    /// finished is answered how it ended, with every branch of it.
+    pub async fn attach_broadcast(
+        &self,
+        call_id: CallId,
+        timeout: Option<CallTimeout>,
+    ) -> Result<BroadcastAttachment, Failure> {
+        self.attach_following(call_id, timeout, Following::Branches)
+            .await?
+            .into_broadcast()
+    }
+
+    fn broadcast_of(attachment: Attachment) -> Result<BroadcastHandle, Failure> {
+        match attachment {
+            Attachment::Running(handle) => Ok(handle.broadcasting()),
+            Attachment::Ended(Completion::Failed(failure)) => Err(failure),
+            Attachment::Ended(_decided) => Err(Failure::interrupted(Interruption::Protocol(
+                ProtocolViolation::CompletedBeforeAccepted,
+            ))),
+        }
+    }
+
+    /// Submits a Broadcast and waits for it to be decided, answering the outcome of the call with every
+    /// branch of it.
+    pub async fn broadcast(&self, call: Call) -> Collected {
+        match self.start_broadcast(call).await {
+            Ok(handle) => handle.collect().await,
+            Err(failure) => Collected::of_outcome(Completion::Failed(failure)),
         }
     }
 
@@ -137,17 +393,31 @@ impl Client {
         call_id: CallId,
         timeout: Option<CallTimeout>,
     ) -> Result<Attachment, Failure> {
+        self.attach_following(call_id, timeout, Following::Result)
+            .await
+            .map(Joined::into_attachment)
+    }
+
+    async fn attach_following(
+        &self,
+        call_id: CallId,
+        timeout: Option<CallTimeout>,
+        following: Following,
+    ) -> Result<Joined, Failure> {
         let stream = self
             .gateway
-            .attach(AttachHeader {
-                call_id: call_id.to_string(),
-                timeout: timeout.map(CallTimeout::into_wire),
-                trace: None,
-                on_behalf_of: String::new(),
-            })
+            .attach(
+                AttachHeader {
+                    call_id: call_id.to_string(),
+                    timeout: timeout.map(CallTimeout::into_wire),
+                    trace: None,
+                    on_behalf_of: String::new(),
+                },
+                following,
+            )
             .await
-            .map_err(|failed| Failure::interrupted(failed.before_accepted()))?;
-        self.joined(stream, Some(call_id)).await
+            .map_err(|failed| Failure::interrupted(failed.on_attach()))?;
+        self.joined(stream, Some(call_id), following).await
     }
 
     /// Asks Ostrel to stop the call, for every party waiting on it, and answers where it stands afterwards.
@@ -159,6 +429,31 @@ impl Client {
         self.gateway
             .cancel(CancelRequest {
                 selector: Some(cancel_request::Selector::CallId(call_id.to_string())),
+                reason: reason.as_str().to_owned(),
+                on_behalf_of: String::new(),
+            })
+            .await
+    }
+
+    /// Asks Ostrel to stop the call that `key` names for `op`, in the scope of the identity this client acts
+    /// as, and answers where it stands afterwards, which carries the call's id.
+    ///
+    /// `NOT_FOUND` says that no call this caller may cancel holds the key now: the key is unused, held in
+    /// another scope, or held by a call this caller may not cancel, and the answer does not say which. It is
+    /// not a statement about whether a call ever existed or has ended. A node that does not serve a cancel by
+    /// key answers `UNIMPLEMENTED`, and the call id from `Accepted` is what to cancel by instead.
+    pub async fn cancel_by_key(
+        &self,
+        op: OpId,
+        key: String,
+        reason: CancelReason,
+    ) -> Result<CallSnapshot, RpcFailed> {
+        self.gateway
+            .cancel(CancelRequest {
+                selector: Some(cancel_request::Selector::Key(KeySelector {
+                    op: op.to_string(),
+                    idempotency_key: key,
+                })),
                 reason: reason.as_str().to_owned(),
                 on_behalf_of: String::new(),
             })
@@ -181,12 +476,15 @@ impl Client {
     }
 
     /// Reads the first frame of a stream that was to join a call: the accepted call, or how the call had
-    /// already ended. `joining` is the call an attachment named, which the gateway must answer about.
+    /// already ended. `joining` is the call an attachment named, which the gateway must answer about: a node
+    /// answers an attachment to a finished call with no `Accepted`, only the branches it owes a caller that
+    /// follows them and the `Final` frame.
     async fn joined(
         &self,
         mut stream: Conversation,
         joining: Option<CallId>,
-    ) -> Result<Attachment, Failure> {
+        following: Following,
+    ) -> Result<Joined, Failure> {
         match stream.read().await {
             Ok(Read::Accepted(accepted))
                 if joining.is_some_and(|named| named != accepted.call_id()) =>
@@ -197,25 +495,32 @@ impl Client {
                     },
                 )))
             }
-            Ok(Read::Accepted(accepted)) => Ok(Attachment::Running(CallHandle::accepted(
+            Ok(Read::Accepted(accepted)) => Ok(Joined::Running(CallHandle::accepted(
                 Arc::clone(&self.gateway),
                 accepted,
                 stream,
             ))),
-            Ok(Read::Completed(Completion::Failed(failure))) => {
-                Ok(Attachment::Ended(Completion::Failed(failure)))
-            }
+            Ok(Read::Completed(Completion::Failed(failure))) => Ok(finished(
+                Completion::Failed(failure),
+                Vec::new(),
+                Vec::new(),
+            )),
             Ok(Read::Completed(completion)) if joining.is_some() => {
-                Ok(Attachment::Ended(completion))
+                Ok(finished(completion, Vec::new(), Vec::new()))
             }
-            Ok(Read::Completed(_response)) => Err(Failure::interrupted(Interruption::Protocol(
-                ProtocolViolation::CompletedBeforeAccepted,
-            ))),
-            Ok(Read::Progress) => Err(Failure::interrupted(Interruption::Protocol(
-                ProtocolViolation::BeforeAccepted {
-                    frame: ServerFrameKind::Progress,
-                },
-            ))),
+            Ok(Read::Decided(completion, listed)) if joining.is_some() => {
+                Ok(finished(completion, Vec::new(), listed))
+            }
+            Ok(Read::Completed(_) | Read::Decided(..)) => Err(Failure::interrupted(
+                Interruption::Protocol(ProtocolViolation::CompletedBeforeAccepted),
+            )),
+            Ok(Read::Branch(first))
+                if joining.is_some() && matches!(following, Following::Branches) =>
+            {
+                Self::finished_after(stream, first).await
+            }
+            Ok(Read::Branch(_branch)) => Err(before_accepted(ServerFrameKind::Branch)),
+            Ok(Read::Progress(_report)) => Err(before_accepted(ServerFrameKind::Progress)),
             Err(Ended::Broken(cause)) => {
                 Err(Failure::interrupted(Interruption::BeforeAccepted { cause }))
             }
@@ -223,6 +528,112 @@ impl Client {
                 Err(Failure::interrupted(Interruption::Protocol(violation)))
             }
         }
+    }
+
+    /// Reads the rest of the stream of a finished Broadcast that began with a branch: the other branches it
+    /// owes, then the `Final` frame.
+    async fn finished_after(
+        mut stream: Conversation,
+        first: BranchFrame,
+    ) -> Result<Joined, Failure> {
+        let mut received = vec![first];
+        loop {
+            match stream.read().await {
+                Ok(Read::Branch(branch)) => {
+                    if received.iter().any(|seen| seen.group == branch.group) {
+                        return Err(Failure::interrupted(Interruption::Protocol(
+                            ProtocolViolation::BranchRepeated {
+                                group: branch.group,
+                            },
+                        )));
+                    }
+                    received.push(branch);
+                }
+                Ok(Read::Completed(outcome)) => {
+                    return Ok(finished(outcome, received, Vec::new()));
+                }
+                Ok(Read::Decided(outcome, listed)) => {
+                    return Ok(finished(outcome, received, listed));
+                }
+                Ok(Read::Accepted(_call)) => {
+                    return Err(Failure::interrupted(Interruption::Protocol(
+                        ProtocolViolation::AcceptedAfterBranch,
+                    )));
+                }
+                Ok(Read::Progress(_report)) => {
+                    return Err(before_accepted(ServerFrameKind::Progress));
+                }
+                Err(Ended::Broken(cause)) => {
+                    return Err(Failure::interrupted(Interruption::BeforeAccepted { cause }));
+                }
+                Err(Ended::Violated(violation)) => {
+                    return Err(Failure::interrupted(Interruption::Protocol(violation)));
+                }
+            }
+        }
+    }
+}
+
+fn finished(outcome: Completion, received: Vec<BranchFrame>, listed: Vec<BranchFrame>) -> Joined {
+    Joined::Finished {
+        outcome,
+        received,
+        listed,
+    }
+}
+
+fn before_accepted(frame: ServerFrameKind) -> Failure {
+    Failure::interrupted(Interruption::Protocol(ProtocolViolation::BeforeAccepted {
+        frame,
+    }))
+}
+
+/// Whether a failure says the submission never reached a node, because the sdk had no token to write it with.
+/// For a resubmission that says nothing of the call: an earlier submission may have been admitted, and its break
+/// is what the caller is told.
+fn never_written(failure: &Failure) -> bool {
+    matches!(
+        failure.interruption(),
+        Some(Interruption::Unauthenticated { .. })
+    )
+}
+
+/// Whether a failure says the node may have admitted the call without telling the caller, in a way another
+/// submission may not meet again: a stream that closed or moved, or an rpc a later try may pass.
+fn broke_before_acceptance(failure: &Failure) -> bool {
+    match failure.interruption() {
+        Some(Interruption::BeforeAccepted { cause }) => match cause {
+            StreamBroken::Closed | StreamBroken::Moved { .. } => true,
+            // The silence that ends a stream outlasts the window of resubmission, so a resubmission would
+            // always be written past it.
+            StreamBroken::Silent { .. } => false,
+            StreamBroken::Rpc { code, .. } => resubmits_after(*code),
+        },
+        _other => false,
+    }
+}
+
+/// Whether an rpc the gateway refused with `code` may have reached a node that admitted the call: only
+/// `UNAVAILABLE`, which says no node answered. Every other status is an answer and reaches the caller.
+fn resubmits_after(code: Code) -> bool {
+    match code {
+        Code::Unavailable => true,
+        Code::Ok
+        | Code::Cancelled
+        | Code::Unknown
+        | Code::InvalidArgument
+        | Code::DeadlineExceeded
+        | Code::NotFound
+        | Code::AlreadyExists
+        | Code::PermissionDenied
+        | Code::ResourceExhausted
+        | Code::FailedPrecondition
+        | Code::Aborted
+        | Code::OutOfRange
+        | Code::Unimplemented
+        | Code::Internal
+        | Code::DataLoss
+        | Code::Unauthenticated => false,
     }
 }
 

@@ -3,10 +3,11 @@ use ostrel_auth::cel::{Attributes, CelCompiler, CelLimits};
 use ostrel_auth::control::{ControlPrincipal, ControlRole};
 use ostrel_backend::SystemClock;
 use ostrel_backend_memory::MemoryBackend;
-use ostrel_config::{CelLimitsConfig, ClusterConfig};
+use ostrel_config::ClusterConfig;
 use ostrel_registry::ContractRules;
 use ostrel_registry::op_policy::ClusterPolicy;
 use ostrel_registry::pipeline::{PipelineError, PushMode, PushRequest};
+use std::time::Duration;
 
 use super::*;
 
@@ -28,7 +29,7 @@ control:
 fn endpoints() -> (ContractCheck, ContractPush) {
     let config = ClusterConfig::from_yaml(CONFIG).expect("the fixture's config parses");
     let cel = CelCompiler::new(
-        CelLimits::try_from(&CelLimitsConfig::default()).expect("the default limits hold"),
+        CelLimits::new(4096, 100_000, Duration::from_hours(1)).expect("the limits hold"),
     );
     let rules = Arc::new(ContractRules::new(
         ClusterPolicy::from_config(&config).expect("the default policy holds"),

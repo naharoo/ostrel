@@ -11,7 +11,7 @@ use tonic::Status;
 use tracing::Instrument as _;
 
 use crate::gateway::GatewayService;
-use crate::gateway::accepted_call::{self, Request};
+use crate::gateway::accepted_call::{self, BranchFrames, ProgressFrames, Request};
 use crate::gateway::authentication::AuthenticatedCaller;
 use crate::gateway::frame_stream::{
     ClientFrames, FrameSink, FrameStream, frame_channel, next_frame,
@@ -25,12 +25,24 @@ use crate::gateway::status::{ProtocolViolation, parse_cancel_reason};
 pub(crate) async fn serve(
     service: &GatewayService,
     authenticated: AuthenticatedCaller,
+    branches: BranchFrames,
+    progress: ProgressFrames,
     mut frames: ClientFrames<InvokeClientFrame>,
 ) -> Result<FrameStream<InvokeServerFrame>, Status> {
     let header = first_header(&mut frames).await?;
     let (sink, stream) = frame_channel();
     let service = service.clone();
-    tokio::spawn(async move { converse(&service, &authenticated, header, frames, &sink).await });
+    tokio::spawn(async move {
+        converse(
+            &service,
+            &authenticated,
+            header,
+            (branches, progress),
+            frames,
+            &sink,
+        )
+        .await;
+    });
     Ok(stream)
 }
 
@@ -74,6 +86,7 @@ async fn converse(
     service: &GatewayService,
     authenticated: &AuthenticatedCaller,
     header: CallHeader,
+    (branches, progress): (BranchFrames, ProgressFrames),
     frames: ClientFrames<InvokeClientFrame>,
     sink: &FrameSink<InvokeServerFrame>,
 ) {
@@ -82,7 +95,11 @@ async fn converse(
         Ok(admitted) => admitted,
         Err(refused) => return sink.end_with(final_outcome(refused.outcome(), &[])).await,
     };
-    if sink.send(accepted(&admitted)).await.is_err() {
+    if sink
+        .send(accepted(&admitted, service.keepalive_interval))
+        .await
+        .is_err()
+    {
         return;
     }
     let party = authenticated.caller();
@@ -96,6 +113,7 @@ async fn converse(
         Attachment::of_caller(&admitted),
         frames,
         asked_of_invoke,
+        (branches, progress),
         sink,
     )
     .instrument(context.span())

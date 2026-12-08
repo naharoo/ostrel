@@ -7,14 +7,19 @@ use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, BufReader};
 use tokio::process::{Child, Command};
+use tokio::sync::watch;
 
 use crate::node_config::{Extra, NodeConfig, REDIS_URL_VAR, SIGNING_KEYS_VAR, Timing};
 use crate::ports::Ports;
+use crate::proxy::Proxy;
 use crate::shared_clock::{CLOCK_FILE_NAME, CLOCK_FILE_VAR};
 use crate::wait::{GRACE, POLL_INTERVAL, Stalled, bounded};
 
-/// How many times a node that exits while it starts is started again on other ports, before the start fails.
-const START_ATTEMPTS: u32 = 3;
+/// How long any read of a node's ops port is given before it fails: the suite's own failure bound.
+pub const HTTP_READ_BOUND: Duration = GRACE;
+
+/// The name of the one data listener every node of a cluster has.
+const DATA_LISTENER: &str = "internal";
 
 /// The message a node logs once every port it serves is bound and every condition of its readiness holds.
 const READY_MESSAGE: &str = "this node is ready";
@@ -35,10 +40,10 @@ pub struct Launch {
 /// Why a node did not start.
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
-    #[error("no ports to give the node: {0}")]
-    Ports(std::io::Error),
     #[error("the config file cannot be written: {0}")]
     Config(std::io::Error),
+    #[error("the relay between the node and Redis cannot be started: {0}")]
+    Relay(std::io::Error),
     #[error("the node cannot be started: {0}")]
     Spawn(std::io::Error),
     #[error("the node was not ready: {0}")]
@@ -48,12 +53,73 @@ pub enum StartError {
 }
 
 /// What a node printed, line by line, on either stream.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Logs {
     lines: Arc<Mutex<Vec<String>>>,
+    open_streams: Arc<watch::Sender<usize>>,
+}
+
+impl Default for Logs {
+    fn default() -> Self {
+        Self {
+            lines: Arc::default(),
+            open_streams: Arc::new(watch::Sender::new(0)),
+        }
+    }
+}
+
+/// A process that exited whose output did not end in time: what it exited with and what it printed so far.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{stalled}: the process exited with {status} and printed so far: {output}")]
+pub struct OutputStalled {
+    pub stalled: Stalled,
+    pub status: ExitStatus,
+    pub output: String,
+}
+
+/// Why a process was not seen to exit with all its output: it did not exit in time, or its output did not end.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ExitError {
+    #[error("{0}")]
+    Exit(#[from] Stalled),
+    #[error("{0}")]
+    Output(#[from] OutputStalled),
 }
 
 impl Logs {
+    /// Returns once every collected stream reached its end, so that the lines hold all the process printed, and
+    /// returns again, at once, for as long as they stay ended; a stall leaves the streams as they were, so that a
+    /// later call waits for them again. The streams of a process end when it exits.
+    pub async fn completed(&self, within: Duration) -> Result<(), Stalled> {
+        let mut open = self.open_streams.subscribe();
+        bounded("the output of the process ending", within, async {
+            drop(open.wait_for(|streams| *streams == 0).await);
+        })
+        .await
+    }
+
+    /// As [`Logs::completed`] for the output of a process that exited with `status`: a stall reports the status
+    /// and the lines collected so far.
+    pub async fn completed_after_exit(
+        &self,
+        status: ExitStatus,
+        within: Duration,
+    ) -> Result<ExitStatus, OutputStalled> {
+        match self.completed(within).await {
+            Ok(()) => Ok(status),
+            Err(stalled) => Err(OutputStalled {
+                stalled,
+                status,
+                output: self.lines().join("\n"),
+            }),
+        }
+    }
+
+    /// Whether every stream collected from has reached its end, so that nothing more will be added.
+    pub fn ended(&self) -> bool {
+        *self.open_streams.borrow() == 0
+    }
+
     pub fn lines(&self) -> Vec<String> {
         self.lines
             .lock()
@@ -70,12 +136,23 @@ impl Logs {
 
     pub(crate) fn collect_from(&self, stream: impl AsyncRead + Unpin + Send + 'static) {
         let logs = self.clone();
+        self.open_streams.send_modify(|streams| *streams += 1);
         tokio::spawn(async move {
+            let _ended = StreamEnded(Arc::clone(&logs.open_streams));
             let mut lines = BufReader::new(stream).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 logs.push(line);
             }
         });
+    }
+}
+
+/// Counts a stream as ended when its reader ends, however it ends.
+struct StreamEnded(Arc<watch::Sender<usize>>);
+
+impl Drop for StreamEnded {
+    fn drop(&mut self) {
+        self.0.send_modify(|streams| *streams -= 1);
     }
 }
 
@@ -86,33 +163,42 @@ pub struct Node {
     pub logs: Logs,
     config_path: PathBuf,
     http: reqwest::Client,
+    redis_relay: Option<Proxy>,
 }
 
 impl Node {
-    /// Starts a node and returns once it answers `/readyz` with 200.
+    /// Starts a node that binds ports of its own choosing and returns once it is ready.
     pub async fn start(launch: &Launch, redis_url: &str) -> Result<Self, StartError> {
-        let mut last = None;
-        for _attempt in 0..START_ATTEMPTS {
-            match Self::start_once(launch, redis_url).await {
-                Ok(node) => return Ok(node),
-                Err(exited @ StartError::Exited { .. }) => last = Some(exited),
-                Err(other) => return Err(other),
-            }
-        }
-        Err(last.unwrap_or_else(|| StartError::Spawn(std::io::Error::other("no attempt was made"))))
+        Self::start_on(launch, redis_url, Ports::ANY).await
     }
 
-    async fn start_once(launch: &Launch, redis_url: &str) -> Result<Self, StartError> {
-        let ports = Ports::allocate().map_err(StartError::Ports)?;
+    /// Starts a node whose ports are `binds`, where port zero leaves a port to the node, and says why it did not
+    /// start. A node that exits while it starts is not started again.
+    pub async fn start_on(
+        launch: &Launch,
+        redis_url: &str,
+        binds: Ports,
+    ) -> Result<Self, StartError> {
+        let redis_relay = if launch.extra.redis_relay {
+            Some(relay_to(redis_url).await.map_err(StartError::Relay)?)
+        } else {
+            None
+        };
+        let redis_url = redis_relay.as_ref().map_or_else(
+            || redis_url.to_owned(),
+            |relay| format!("redis://{}", relay.address()),
+        );
         let config = NodeConfig {
             cluster_name: launch.cluster_name.clone(),
-            ports,
+            ports: binds,
             timing: launch.timing,
             control_issuer: launch.control_issuer.clone(),
             control_jwks_uri: launch.control_jwks_uri.clone(),
             extra: launch.extra.clone(),
         };
-        let config_path = launch.dir.join(format!("node-{}.yaml", ports.data));
+        let config_path = launch
+            .dir
+            .join(format!("node-{}.yaml", uuid::Uuid::now_v7()));
         std::fs::write(&config_path, config.render()).map_err(StartError::Config)?;
         let mut command = Command::new(&launch.binary);
         if let Some(level) = &launch.extra.log_level {
@@ -122,7 +208,7 @@ impl Node {
             .arg("--config")
             .arg(&config_path)
             .arg("serve")
-            .env(REDIS_URL_VAR, redis_url)
+            .env(REDIS_URL_VAR, &redis_url)
             .env(SIGNING_KEYS_VAR, launch.extra.options.signing_keys_json())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -141,10 +227,11 @@ impl Node {
         }
         let mut node = Self {
             child: Mutex::new(child),
-            ports,
+            ports: Ports::ANY,
             logs,
             config_path,
             http: reqwest::Client::new(),
+            redis_relay,
         };
         node.until_ready().await?;
         Ok(node)
@@ -154,14 +241,14 @@ impl Node {
         let within = GRACE * 3;
         let deadline = tokio::time::Instant::now() + within;
         loop {
-            if let Some(status) = self.child().try_wait().map_err(StartError::Spawn)? {
-                return Err(StartError::Exited {
-                    status,
-                    output: self.logs.lines().join("\n"),
-                });
+            if let Some(exited) = self.exited_while_starting().await? {
+                return Err(exited);
             }
-            if self.is_ready().await {
-                return Ok(());
+            if let Some(bound) = Ports::bound_in(&self.logs.lines(), DATA_LISTENER) {
+                self.ports = bound;
+                if self.is_ready().await {
+                    return Ok(());
+                }
             }
             if tokio::time::Instant::now() >= deadline {
                 return Err(StartError::Unready(Stalled {
@@ -173,11 +260,21 @@ impl Node {
         }
     }
 
-    /// Whether the node said it is ready on its own streams and its ops port answers `/readyz` with 200: the
-    /// ports are allocated before the node binds them, so another process can hold the ops port, and its 200
-    /// says nothing of this node. The node says it is ready only after every port it serves is bound.
+    /// The exit of the node, with everything it printed, or none while it runs.
+    async fn exited_while_starting(&mut self) -> Result<Option<StartError>, StartError> {
+        let Some(status) = self.child().try_wait().map_err(StartError::Spawn)? else {
+            return Ok(None);
+        };
+        let output = match self.logs.completed_after_exit(status, GRACE).await {
+            Ok(_exited) => self.logs.lines().join("\n"),
+            Err(stalled) => stalled.to_string(),
+        };
+        Ok(Some(StartError::Exited { status, output }))
+    }
+
+    /// Whether the node said it is ready on its own streams and its ops port answers `/readyz` with 200.
     async fn is_ready(&self) -> bool {
-        self.said_it_is_ready() && self.ready_status().await == Some(200)
+        self.said_it_is_ready() && matches!(self.ready_status().await, Ok(Some(200)))
     }
 
     fn said_it_is_ready(&self) -> bool {
@@ -203,31 +300,45 @@ impl Node {
         format!("http://127.0.0.1:{}", self.ports.ops)
     }
 
-    /// The status `/readyz` answers, or none if the port does not answer.
-    pub async fn ready_status(&self) -> Option<u16> {
-        self.status_of("/readyz").await
+    /// The status `/readyz` answers, none if the port does not answer at all, or the stall if it answers
+    /// nothing within [`HTTP_READ_BOUND`].
+    pub async fn ready_status(&self) -> Result<Option<u16>, Stalled> {
+        self.status_within("/readyz", HTTP_READ_BOUND).await
     }
 
-    pub async fn live_status(&self) -> Option<u16> {
-        self.status_of("/livez").await
+    pub async fn live_status(&self) -> Result<Option<u16>, Stalled> {
+        self.status_within("/livez", HTTP_READ_BOUND).await
     }
 
-    async fn status_of(&self, path: &str) -> Option<u16> {
-        let answer = self
+    async fn status_within(
+        &self,
+        path: &'static str,
+        bound: Duration,
+    ) -> Result<Option<u16>, Stalled> {
+        let sent = self
             .http
             .get(format!("{}{path}", self.ops_url()))
-            .timeout(Duration::from_secs(2))
+            .timeout(bound)
             .send()
-            .await
-            .ok()?;
-        Some(answer.status().as_u16())
+            .await;
+        match sent {
+            Ok(answer) => Ok(Some(answer.status().as_u16())),
+            Err(failed) if failed.is_timeout() => Err(Stalled {
+                what: match path {
+                    "/readyz" => "the answer of /readyz",
+                    _ => "the answer of /livez",
+                },
+                within: bound,
+            }),
+            Err(_unreachable) => Ok(None),
+        }
     }
 
-    /// The text of `/metrics`.
+    /// The text of `/metrics`; a node that answers nothing within [`HTTP_READ_BOUND`] is an error.
     pub async fn metrics(&self) -> Result<String, reqwest::Error> {
         self.http
             .get(format!("{}/metrics", self.ops_url()))
-            .timeout(Duration::from_secs(5))
+            .timeout(HTTP_READ_BOUND)
             .send()
             .await?
             .text()
@@ -238,7 +349,11 @@ impl Node {
     pub async fn kill(&mut self) -> std::io::Result<ExitStatus> {
         let child = self.child();
         child.kill().await?;
-        child.wait().await
+        let status = child.wait().await?;
+        self.logs
+            .completed_after_exit(status, GRACE)
+            .await
+            .map_err(std::io::Error::other)
     }
 
     /// Asks the node to drain, as an orchestrator does: `SIGTERM`.
@@ -265,12 +380,13 @@ impl Node {
     }
 
     /// The exit of a node that was asked to drain, within `within`.
-    pub async fn exited_within(&mut self, within: Duration) -> Result<ExitStatus, Stalled> {
+    pub async fn exited_within(&mut self, within: Duration) -> Result<ExitStatus, ExitError> {
         let ended = bounded("the node exiting", within, self.child().wait()).await?;
-        ended.map_err(|_unwaitable| Stalled {
+        let status = ended.map_err(|_unwaitable| Stalled {
             what: "the node exiting",
             within,
-        })
+        })?;
+        Ok(self.logs.completed_after_exit(status, GRACE).await?)
     }
 
     /// The process id of the node, until it has exited: a process that exited and was not yet waited for has
@@ -288,9 +404,26 @@ impl Node {
         matches!(self.child().try_wait(), Ok(None))
     }
 
+    /// The relay this node reaches Redis through, when the launch asked for one.
+    pub fn redis_relay(&self) -> Option<&Proxy> {
+        self.redis_relay.as_ref()
+    }
+
     fn child(&mut self) -> &mut Child {
         self.child.get_mut().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// A relay in front of the Redis at `url`.
+async fn relay_to(url: &str) -> std::io::Result<Proxy> {
+    let authority = url
+        .strip_prefix("redis://")
+        .ok_or_else(|| std::io::Error::other(format!("`{url}` is not a redis:// URL")))?;
+    let address = tokio::net::lookup_host(authority)
+        .await?
+        .next()
+        .ok_or_else(|| std::io::Error::other(format!("`{authority}` names no address")))?;
+    Proxy::start(vec![address]).await
 }
 
 #[cfg(test)]

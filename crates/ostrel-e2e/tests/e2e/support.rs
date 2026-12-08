@@ -9,14 +9,14 @@ use ostrel_e2e::metrics;
 use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::raw_client::{RawStream, call_header};
 use ostrel_e2e::responder_process::ResponderProcess;
-use ostrel_e2e::wait::GRACE;
+use ostrel_e2e::wait::{CALL_TIMEOUT_NO_DELAY_REACHES, GRACE};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::Jitter;
 use ostrel_proto::ostrel::gateway::v1::{
-    Accepted, AttachClientFrame, AttachHeader, CallStatus, CancelCall, Executed as WireExecuted,
-    Final, GetCallRequest, InvokeClientFrame, InvokeServerFrame, Outcome, OutcomeCode as WireCode,
-    attach_client_frame, invoke_client_frame, invoke_server_frame,
+    Accepted, AttachClientFrame, AttachHeader, BranchResult, CallStatus, CancelCall,
+    Executed as WireExecuted, Final, GetCallRequest, InvokeClientFrame, InvokeServerFrame, Outcome,
+    OutcomeCode as WireCode, attach_client_frame, invoke_client_frame, invoke_server_frame,
 };
 use ostrel_sdk::{Attachment, Call, CallHandle, CallTimeout, Client, Completion, Failure};
 use ostrel_testkit::billing_contract::{self, Invoices};
@@ -59,6 +59,15 @@ pub(crate) async fn cluster_with(options: ClusterOptions) -> Result<Cluster, Box
         assert_eq!(pushed.status, 200, "{package}: {:?}", pushed.body);
     }
     Ok(cluster)
+}
+
+/// A cluster of three nodes serving the example contracts, and the index of a fourth whose data listener
+/// exposes only a label no op carries, so that it hides every op the other three serve.
+pub(crate) async fn cluster_with_a_listener_that_hides_every_op()
+-> Result<(Cluster, usize), Box<dyn Error>> {
+    let mut cluster = cluster_serving_contracts(3).await?;
+    let hiding = cluster.spawn_node_exposing(&["elsewhere"]).await?;
+    Ok((cluster, hiding))
 }
 
 /// A cluster of `nodes` nodes with the shipping contract pushed too, on every node.
@@ -159,6 +168,11 @@ pub(crate) fn dispatch_call(parcel_id: &str, timeout: Duration) -> Result<Call, 
 /// A `Shipments/Route` call for `parcel_id`, which names no group yet.
 pub(crate) fn route_call(parcel_id: &str, timeout: Duration) -> Result<Call, Box<dyn Error>> {
     parcel_call(Shipments::ROUTE, parcel_id, timeout)
+}
+
+/// A `Shipments/Sort` call for `parcel_id`, which behaves as the parcel id scripts.
+pub(crate) fn sort_call(parcel_id: &str, timeout: Duration) -> Result<Call, Box<dyn Error>> {
+    parcel_call(Shipments::SORT, parcel_id, timeout)
 }
 
 fn parcel_call(op: &str, parcel_id: &str, timeout: Duration) -> Result<Call, Box<dyn Error>> {
@@ -264,17 +278,21 @@ pub(crate) fn failed(completion: Completion) -> Result<Failure, Box<dyn Error>> 
 const HEARTBEAT: Duration = Duration::from_mins(2);
 const LEASE: Duration = Duration::from_mins(6);
 /// How long a claimed call may wait for a responder with a free credit before a node ends it.
-const QUEUE_HOLD: Duration = Duration::from_secs(10);
+const QUEUE_HOLD: Duration = CALL_TIMEOUT_NO_DELAY_REACHES;
 /// The deadline of the calls a scenario makes where the deadline plays no part.
-pub(crate) const LONG_CALL: Duration = Duration::from_secs(60);
+pub(crate) const LONG_CALL: Duration = CALL_TIMEOUT_NO_DELAY_REACHES;
 
-/// A cluster whose only responder has one credit and spends it on a call that never ends, so that every call
-/// after it waits in the queue, unclaimed.
+/// A cluster whose only responder registers the Orders and Invoices contracts, each with one credit of its own,
+/// and spends both on calls that never end, so that every call of either contract after them waits in the queue,
+/// unclaimed.
 pub(crate) struct Busy {
     pub cluster: Cluster,
     pub responder: ResponderProcess,
     pub caller: Client,
+    /// The `Invoices/Issue` call that holds the Invoices registration's credit.
     pub occupying: CallHandle,
+    /// The `Orders/Create` call that holds the Orders registration's credit.
+    pub occupying_orders: CallHandle,
 }
 
 pub(crate) async fn busy_responder_cluster() -> Result<Busy, Box<dyn Error>> {
@@ -294,13 +312,27 @@ pub(crate) async fn busy_responder_cluster() -> Result<Busy, Box<dyn Error>> {
     let order = Behaviour::Hang.order_id("occupying");
     let occupying = accepted(&caller, issue_call(&order, LONG_CALL)?).await?;
     responder
-        .event("the credit taken", &format!("started {order}"), GRACE)
+        .event(
+            "the Invoices credit taken",
+            &format!("started {order}"),
+            GRACE,
+        )
+        .await?;
+    let orders = Behaviour::Hang.order_id("occupying-orders");
+    let occupying_orders = accepted(&caller, create_call(&orders, LONG_CALL)?).await?;
+    responder
+        .event(
+            "the Orders credit taken",
+            &format!("started {orders}"),
+            GRACE,
+        )
         .await?;
     Ok(Busy {
         cluster,
         responder,
         caller,
         occupying,
+        occupying_orders,
     })
 }
 
@@ -368,7 +400,8 @@ pub(crate) async fn accepted_frame<Out>(
     }
 }
 
-/// The `Final` frame the node writes next, skipping every frame before it.
+/// The `Final` frame the node writes next, skipping the frames of a call that is not a Broadcast before it.
+/// A `branch` frame is a failure: only a Broadcast is sent them.
 pub(crate) async fn final_of<Out>(
     stream: &mut RawStream<Out, InvokeServerFrame>,
 ) -> Result<Final, Box<dyn Error>> {
@@ -381,6 +414,50 @@ pub(crate) async fn final_of<Out>(
             other => return Err(format!("the stream answered {other:?} before Final").into()),
         }
     }
+}
+
+/// The `Final` frame of a Broadcast, after the `branch` frames of a caller that lists `broadcast`, which must
+/// be exactly one per branch the `Final` carries, each equal to the entry of its group, all before the
+/// `Final`, and nothing after it.
+pub(crate) async fn broadcast_final_of<Out>(
+    stream: &mut RawStream<Out, InvokeServerFrame>,
+) -> Result<Final, Box<dyn Error>> {
+    let mut frames = Vec::new();
+    let done = loop {
+        match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
+            Some(invoke_server_frame::Frame::Final(done)) => break done,
+            Some(invoke_server_frame::Frame::Branch(branch)) => frames.push(branch),
+            Some(
+                invoke_server_frame::Frame::Keepalive(_) | invoke_server_frame::Frame::Accepted(_),
+            ) => {}
+            other => return Err(format!("the stream answered {other:?} before Final").into()),
+        }
+    };
+    if stream.next(GRACE).await?.is_some() {
+        return Err("a frame followed the Final frame".into());
+    }
+    assert_frames_are_the_branches_of(&frames, &done)?;
+    Ok(done)
+}
+
+/// That `frames` are one per branch of `done`, each equal to its entry.
+pub(crate) fn assert_frames_are_the_branches_of(
+    frames: &[BranchResult],
+    done: &Final,
+) -> Result<(), Box<dyn Error>> {
+    let mut sent: Vec<&BranchResult> = frames.iter().collect();
+    sent.sort_by(|left, right| left.group.cmp(&right.group));
+    let mut carried: Vec<&BranchResult> = done.branches.iter().collect();
+    carried.sort_by(|left, right| left.group.cmp(&right.group));
+    if sent != carried {
+        return Err(format!(
+            "the branch frames are not one per branch of the Final frame, each equal to its entry: \
+             frames {frames:?}, Final {:?}",
+            done.branches
+        )
+        .into());
+    }
+    Ok(())
 }
 
 /// The first frame of an `Attach` to `call_id`, which asks for the call's own timeout.
@@ -419,14 +496,71 @@ pub(crate) async fn per_node(
     Ok(values)
 }
 
+/// Waits until the record of the call shows it backing off: the end of its attempt is recorded and its retry is
+/// scheduled from the clock as it stood then, so a scenario that moves the clock afterwards moves it past nothing
+/// that was not already decided.
+pub(crate) async fn until_backing_off(
+    cluster: &Cluster,
+    call_id: CallId,
+) -> Result<(), Box<dyn Error>> {
+    ostrel_e2e::wait::until("the call backing off", GRACE, || async {
+        let status = recorded(cluster, 0, call_id).await.ok()?;
+        (status.state() == ostrel_proto::ostrel::gateway::v1::CallState::Backoff).then_some(())
+    })
+    .await?;
+    Ok(())
+}
+
+/// Waits until the nodes together have recorded the end of `at_least` attempts with `outcome`, which a node
+/// counts once the Backend holds the end: for a call with several branches, where the state of the call says
+/// nothing of one branch.
+pub(crate) async fn until_attempts_ended(
+    cluster: &Cluster,
+    outcome: &str,
+    at_least: f64,
+) -> Result<(), Box<dyn Error>> {
+    ostrel_e2e::wait::until("an attempt's end recorded", GRACE, || async {
+        let ended = summed(cluster, "ostrel_attempts_total", &[("outcome", outcome)])
+            .await
+            .ok()?;
+        (ended >= at_least).then_some(())
+    })
+    .await?;
+    Ok(())
+}
+
 /// The first backoff of the retries of a [`retrying`] cluster: with equal jitter, the first retry waits at
 /// least half of it and at most all of it. The nodes read the manual clock as an offset on their own time, which
 /// flows while a scenario runs, so a backoff is minutes: the seconds a scenario takes cannot cross its bounds.
 pub(crate) const FIRST_BACKOFF: Duration = Duration::from_mins(10);
 /// How long an attempt lease of a [`retrying`] cluster lasts on its manual clock.
 pub(crate) const LEASE_TTL: Duration = Duration::from_mins(15);
+/// A heartbeat that flows in real time: a scenario that moves the clock by more than a lease and waits for the
+/// registrations to be renewed (`advance_clock_renewing`) needs the responders' heartbeats to land inside the
+/// failure bound. Far below a third of [`LEASE_TTL`], which no stall of a machine crosses.
+pub(crate) const HEARTBEAT_THAT_RENEWS: Duration = Duration::from_secs(1);
 /// The longest call of a [`retrying`] cluster.
 pub(crate) const LONGEST_CALL: Duration = Duration::from_hours(1);
+
+/// `nodes` nodes on a manual clock, with the longest call of a [`retrying`] cluster and its lease.
+pub(crate) fn on_a_manual_clock(nodes: usize) -> ClusterOptions {
+    ClusterOptions {
+        extra: Extra {
+            options: ConfigOptions {
+                manual_clock: true,
+                op_timeout: Some(LONGEST_CALL),
+                ..ConfigOptions::default()
+            },
+            ..Extra::default()
+        },
+        timing: Timing {
+            heartbeat_interval: HEARTBEAT_THAT_RENEWS,
+            lease_ttl: LEASE_TTL,
+            ..Timing::default()
+        },
+        ..options(nodes)
+    }
+}
 
 /// The retry the nodes of a [`retrying`] cluster apply: four attempts, a backoff of ten minutes doubling up to
 /// half an hour with equal jitter, one redelivery, and a retry that prefers another responder.
@@ -457,6 +591,7 @@ pub(crate) fn retrying(nodes: usize, retry: RetrySpec) -> ClusterOptions {
             ..Extra::default()
         },
         timing: Timing {
+            heartbeat_interval: HEARTBEAT_THAT_RENEWS,
             lease_ttl: LEASE_TTL,
             ..Timing::default()
         },
@@ -464,20 +599,33 @@ pub(crate) fn retrying(nodes: usize, retry: RetrySpec) -> ClusterOptions {
     }
 }
 
-/// `options` with the nodes logging what their reapers do, which is what `Cluster::until_reapers_passed` reads.
-pub(crate) fn watching_reapers(mut options: ClusterOptions) -> ClusterOptions {
-    options.extra.log_level = Some("debug".to_owned());
-    options
-}
-
 /// An `Orders/Create` call of `order_id`, which behaves as the order id scripts.
 pub(crate) fn create_call(order_id: &str, timeout: Duration) -> Result<Call, Box<dyn Error>> {
+    order_call(Orders::CREATE, order_id, timeout)
+}
+
+/// A call of `op`, one of the ops of `Orders` that take an order and answer with it, for `order_id`, which
+/// behaves as the order id scripts.
+pub(crate) fn order_call(
+    op: &str,
+    order_id: &str,
+    timeout: Duration,
+) -> Result<Call, Box<dyn Error>> {
     let request = example_contract::pb::CreateOrderRequest {
         order_id: order_id.to_owned(),
         sku: "A-1".to_owned(),
         quantity: 1,
     };
-    Ok(Call::of(Orders::CREATE.parse()?, request.encode_to_vec())
+    Ok(Call::of(op.parse()?, request.encode_to_vec())
         .request_type("acme.orders.v1.CreateOrderRequest".to_owned())
         .timeout(CallTimeout::try_from(timeout)?))
+}
+
+/// The condition "this node does not answer `/readyz` with 200": a read that stalled is no answer, so it is not
+/// the condition either, and the wait it feeds fails at its own bound.
+pub(crate) fn not_ready(status: Result<Option<u16>, ostrel_e2e::wait::Stalled>) -> Option<()> {
+    status
+        .ok()
+        .filter(|status| *status != Some(200))
+        .map(|_not_200| ())
 }

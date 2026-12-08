@@ -24,10 +24,9 @@ use crate::Backend;
 use crate::types::{
     AttemptProgress, AttemptResult, AttemptState, CallSelector, CallState, CancelRequest,
     CancelResult, Channel, CollectRule, DispatchSpec, Event, EventStream, ExpiryKind, NewCall,
-    Next, QueueGroup, ResolveReason, Target, Transition,
+    Next, QueueGroup, ResolveReason, StreamDirection, StreamRef, Target, Transition,
 };
 
-const SILENCE: Duration = Duration::from_millis(100);
 const TIMER: Duration = Duration::from_secs(5);
 const RESPONDER_SESSION: &str = "responder-session";
 const RESUMED_SESSION: &str = "resumed-session";
@@ -55,16 +54,44 @@ pub(super) fn heartbeat(
     }
 }
 
-/// Asserts that nothing arrives on `events` for a moment.
-pub(super) async fn assert_silent(events: &mut EventStream, what: &str) {
-    let arrived = tokio::time::timeout(
-        SILENCE,
-        std::future::poll_fn(|cx| events.as_mut().poll_next(cx)),
-    )
-    .await
-    .ok()
-    .flatten();
-    assert_eq!(arrived, None, "{what}");
+/// Asserts that nothing arrives on `events` before a sentinel the suite publishes on `channel` after the action
+/// under test, which the subscription must deliver after everything the action caused. The silence is proved by
+/// the event that comes next, never by a wait.
+pub(super) async fn assert_silent(
+    backend: &dyn Backend,
+    channel: Channel,
+    events: &mut EventStream,
+    what: &str,
+) -> Result<(), ConformanceError> {
+    let sentinel = match &channel {
+        Channel::Call(call_id) => Event::StreamActivity {
+            stream: StreamRef {
+                call_id: *call_id,
+                direction: StreamDirection::Up,
+            },
+        },
+        Channel::Node(_) | Channel::Contracts | Channel::Membership | Channel::Queue { .. } => {
+            Event::CancelAttempt {
+                attempt: unicast_attempt(CallId::generate(), 1),
+                reason: "conformance silence sentinel".to_owned(),
+            }
+        }
+    };
+    backend.notify(channel, sentinel.clone()).await?;
+    let first = next_event(events).await?;
+    assert_eq!(first, sentinel, "{what}");
+    Ok(())
+}
+
+/// Checks the harness, and nothing of the adapter: a subscription whose notifications the fault injector drops
+/// answers one poll with nothing, because the faulty stream discards what it is polled for. It pins that the
+/// injector is armed before a test goes on to show what recovers a lost notification (a heartbeat); no
+/// adapter code is exercised by it.
+pub(super) async fn assert_injector_discards(events: &mut EventStream, what: &str) {
+    let delivered =
+        std::future::poll_fn(|cx| std::task::Poll::Ready(events.as_mut().poll_next(cx).is_ready()))
+            .await;
+    assert!(!delivered, "{what}");
 }
 
 fn cancel_attempt(attempt: &AttemptRef, reason: &str) -> Event {
@@ -229,9 +256,8 @@ async fn a_cause_reaches_the_attempts_node<F: BackendFactory>(
             "a heartbeat from the new node re-homes the attempt"
         );
     }
-    let mut elsewhere = backend
-        .subscribe(&[Channel::Node(NodeId::generate())])
-        .await?;
+    let other_node = NodeId::generate();
+    let mut elsewhere = backend.subscribe(&[Channel::Node(other_node)]).await?;
     let mut left_behind = backend.subscribe(&[Channel::Node(claimer)]).await?;
     let mut listener = match listening {
         Listening::Late => None,
@@ -258,19 +284,39 @@ async fn a_cause_reaches_the_attempts_node<F: BackendFactory>(
             );
         }
         Listening::Lossy => {
-            assert_silent(&mut listener, "a lost notification never arrives").await;
+            assert_injector_discards(
+                &mut listener,
+                "the injector discards the notification the transition published",
+            )
+            .await;
         }
         // A connection may still hand a late subscriber a hint published just before it subscribed; only a
         // subscriber that gets no hint at all is pinned, by `Lossy`.
         Listening::Late => {}
     }
-    assert_silent(&mut elsewhere, "another node is told nothing").await;
+    if listening == Listening::Lossy {
+        assert_injector_discards(
+            &mut elsewhere,
+            "the injector discards the notification for the other node too",
+        )
+        .await;
+    } else {
+        assert_silent(
+            backend,
+            Channel::Node(other_node),
+            &mut elsewhere,
+            "another node is told nothing",
+        )
+        .await?;
+    }
     if listening == Listening::NewNode {
         assert_silent(
+            backend,
+            Channel::Node(claimer),
             &mut left_behind,
             "the node the attempt left is told nothing",
         )
-        .await;
+        .await?;
     }
     assert_eq!(
         backend
@@ -351,7 +397,13 @@ pub async fn f185_the_events_of_one_attempt_arrive_in_the_order_its_reasons_came
         matches!(again, CancelResult::Stopping { .. }),
         "the attempt is still stopping: {again:?}"
     );
-    assert_silent(&mut node_events, "a second cancel adds no event").await;
+    assert_silent(
+        backend,
+        Channel::Node(node_id),
+        &mut node_events,
+        "a second cancel adds no event",
+    )
+    .await?;
     assert_eq!(
         backend
             .progress(&[heartbeat(&attempt, RESPONDER_SESSION, node_id)])

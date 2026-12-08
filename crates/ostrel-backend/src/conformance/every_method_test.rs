@@ -4,7 +4,7 @@ use super::*;
 use crate::ManualClock;
 use crate::conformance::recording_backend::RecordingBackend;
 
-const ASYNC_METHODS: [&str; 42] = [
+const ASYNC_METHODS: [&str; 43] = [
     "now",
     "layout_version",
     "migrate",
@@ -32,6 +32,7 @@ const ASYNC_METHODS: [&str; 42] = [
     "call",
     "calls",
     "result",
+    "branch_results",
     "dedup_record",
     "grant",
     "stream_state",

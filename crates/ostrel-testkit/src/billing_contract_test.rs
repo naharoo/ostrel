@@ -1,6 +1,6 @@
 use ostrel_proto::canonical_descriptor_set::{ContentHash, canonicalize};
 use ostrel_proto::identifiers::OpId;
-use ostrel_sdk::{Client, Ctx, HandlersError, Serve};
+use ostrel_sdk::{Client, Ctx, HandlerError, HandlersError, Serve};
 
 use super::*;
 use crate::example_contract::{self, QuotesCreateError, QuotesHandler, QuotesPriceError};
@@ -12,7 +12,7 @@ impl InvoicesHandler for Biller {
         &self,
         _ctx: Ctx,
         request: pb::IssueRequest,
-    ) -> impl Future<Output = Result<pb::Invoice, InvoicesIssueError>> + Send {
+    ) -> impl Future<Output = Result<pb::Invoice, HandlerError<InvoicesIssueError>>> + Send {
         std::future::ready(Ok(pb::Invoice {
             number: request.order_id,
         }))
@@ -26,8 +26,9 @@ impl QuotesHandler for Pricing {
         &self,
         _ctx: Ctx,
         _request: example_contract::pb::Quote,
-    ) -> impl Future<Output = Result<example_contract::pb::QuoteResponse, QuotesCreateError>> + Send
-    {
+    ) -> impl Future<
+        Output = Result<example_contract::pb::QuoteResponse, HandlerError<QuotesCreateError>>,
+    > + Send {
         std::future::ready(Ok(example_contract::pb::QuoteResponse { total: 0 }))
     }
 
@@ -35,8 +36,9 @@ impl QuotesHandler for Pricing {
         &self,
         _ctx: Ctx,
         _request: example_contract::pb::quote::Line,
-    ) -> impl Future<Output = Result<example_contract::pb::QuoteResponse, QuotesPriceError>> + Send
-    {
+    ) -> impl Future<
+        Output = Result<example_contract::pb::QuoteResponse, HandlerError<QuotesPriceError>>,
+    > + Send {
         std::future::ready(Ok(example_contract::pb::QuoteResponse { total: 0 }))
     }
 }

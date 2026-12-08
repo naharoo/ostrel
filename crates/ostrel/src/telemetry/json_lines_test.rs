@@ -36,7 +36,7 @@ fn lines_of(emit: impl FnOnce()) -> Vec<Value> {
     let captured = Captured::default();
     let subscriber =
         tracing_subscriber::registry().with(JsonLines::new(captured.clone(), Naming::default()));
-    tracing::subscriber::with_default(subscriber, emit);
+    crate::test_support::with_logger(subscriber, emit);
     let bytes = captured.0.lock().unwrap_or_else(PoisonError::into_inner);
     String::from_utf8_lossy(&bytes)
         .lines()

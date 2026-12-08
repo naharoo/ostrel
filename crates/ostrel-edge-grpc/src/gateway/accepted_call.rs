@@ -1,16 +1,22 @@
 //! The frames an accepted request-response call exchanges until its `Final`.
 
+use std::collections::BTreeSet;
+
 use ostrel_core::admission::caller::Caller;
-use ostrel_core::attachments::{Attachment, CallWatch, Waiting};
+use ostrel_core::attachments::{
+    Attachment, CallWatch, Finished, Offer, Polled, ProgressFeed, Reported, Waiting,
+};
 use ostrel_core::cancellation::CancelReason;
 use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::InvokeServerFrame;
+use ostrel_proto::ostrel::gateway::v1::{BranchResult, InvokeServerFrame};
 use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep};
 use tonic::Status;
 
 use crate::gateway::GatewayService;
 use crate::gateway::frame_stream::{ClientFrames, FrameSink, next_frame};
-use crate::gateway::frames::{final_outcome, finished_frame, keepalive, moved};
+use crate::gateway::frames::{
+    branch_frame, final_outcome, finished_frame, keepalive, moved, progress_frame,
+};
 use crate::gateway::status::ProtocolViolation;
 
 /// What a client frame of an accepted call asks for. A request-response call takes no others.
@@ -18,6 +24,22 @@ use crate::gateway::status::ProtocolViolation;
 pub(crate) enum Request {
     Cancel(CancelReason),
     Detach,
+}
+
+/// Whether the caller lists the `broadcast` capability, which is what it takes to be sent a frame per branch of
+/// a Broadcast as the branch ends. A caller that does not is sent the `Final` frame alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BranchFrames {
+    Wanted,
+    Declined,
+}
+
+/// Whether the caller lists the `progress` capability, which is what it takes to be sent the call's latest
+/// progress report. A caller that does not is never sent one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProgressFrames {
+    Wanted,
+    Declined,
 }
 
 /// Reads the call for the party waiting on it until it has its outcome, serving the frames of its stream
@@ -30,6 +52,7 @@ pub(crate) async fn serve<F>(
     attachment: Attachment,
     mut frames: ClientFrames<F>,
     asked: fn(F) -> Result<Request, ProtocolViolation>,
+    (branches, progress): (BranchFrames, ProgressFrames),
     sink: &FrameSink<InvokeServerFrame>,
 ) {
     let mut keepalives = interval_at(
@@ -38,11 +61,16 @@ pub(crate) async fn serve<F>(
     );
     keepalives.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut drain = service.drain.clone();
-    let Some(mut watch) = open_watch_while_reading(service, &attachment, sink).await else {
+    let mut sent = Sent {
+        given: Given::of(branches),
+        feed: Feed::of(progress),
+    };
+    let Some(mut watch) = open_watch_while_reading(service, &attachment, &mut sent, sink).await
+    else {
         return;
     };
     loop {
-        let after = match read(service, &attachment, sink).await {
+        let after = match read(service, &attachment, &mut sent, sink).await {
             Read::Answered => return,
             Read::Again { after } => after,
         };
@@ -72,10 +100,11 @@ pub(crate) async fn serve<F>(
 async fn open_watch_while_reading(
     service: &GatewayService,
     attachment: &Attachment,
+    sent: &mut Sent,
     sink: &FrameSink<InvokeServerFrame>,
 ) -> Option<CallWatch> {
     let mut opening = std::pin::pin!((service.calls.watch)(attachment.call_id()));
-    let mut reading = std::pin::pin!(read(service, attachment, sink));
+    let mut reading = std::pin::pin!(read(service, attachment, sent, sink));
     let mut opened = None;
     let mut first_read_done = false;
     while opened.is_none() || !first_read_done {
@@ -99,22 +128,146 @@ enum Read {
     },
 }
 
+/// The groups of the branches this stream was sent, kept for as long as the stream lives and so lost with it:
+/// an attachment that moves to another node, or attaches again, is sent the ended branches from the start.
+/// `None` for a caller that is not sent branches.
+pub(crate) struct Given(Option<BTreeSet<String>>);
+
+impl Given {
+    pub(crate) fn of(branches: BranchFrames) -> Self {
+        Self(match branches {
+            BranchFrames::Wanted => Some(BTreeSet::new()),
+            BranchFrames::Declined => None,
+        })
+    }
+
+    /// The branches of a finished call this stream owes its party before the `Final` frame: every one for a
+    /// party that is sent branches, as it was given none, and none for one that is not.
+    pub(crate) fn owed_by(&self, finished: &Finished) -> Vec<BranchResult> {
+        self.0
+            .as_ref()
+            .map_or_else(Vec::new, |sent| finished.unsent_branches(sent))
+    }
+}
+
+/// What this stream has sent its party: the branches and the progress reports.
+struct Sent {
+    given: Given,
+    feed: Feed,
+}
+
+/// The progress frames of a stream, none for a caller that is not sent them.
+struct Feed(Option<ProgressFeed>);
+
+impl Feed {
+    fn of(progress: ProgressFrames) -> Self {
+        Self(match progress {
+            ProgressFrames::Wanted => Some(ProgressFeed::new()),
+            ProgressFrames::Declined => None,
+        })
+    }
+}
+
+/// Reads the call once for the party, and sends it the branches the read says it is owed before anything the
+/// read answers with, so that no branch is sent after the `Final` frame and every branch the `Final` frame
+/// carries was sent before it.
 async fn read(
     service: &GatewayService,
     attachment: &Attachment,
+    sent: &mut Sent,
     sink: &FrameSink<InvokeServerFrame>,
 ) -> Read {
-    match (service.calls.poll)(attachment.clone()).await {
-        Ok(Waiting::Answered(finished)) => {
+    let polled = if let Some(given) = &sent.given.0 {
+        (service.calls.poll_branches)(attachment.clone(), given.clone()).await
+    } else if sent.feed.0.is_some() {
+        (service.calls.poll_progress)(attachment.clone()).await
+    } else {
+        (service.calls.poll)(attachment.clone())
+            .await
+            .map(|waiting| Polled {
+                branches: Vec::new(),
+                waiting,
+                progress: None,
+            })
+    };
+    let Polled {
+        branches,
+        waiting,
+        progress,
+    } = match polled {
+        Ok(polled) => polled,
+        Err(refused) => {
+            sink.end_with(final_outcome(refused.outcome(), &[])).await;
+            return Read::Answered;
+        }
+    };
+    if let Open::No = send_branches(&mut sent.given, branches, sink).await {
+        return Read::Answered;
+    }
+    match waiting {
+        Waiting::Answered(finished) => {
             sink.end_with(finished_frame(finished)).await;
             Read::Answered
         }
-        Ok(Waiting::Poll { after }) => Read::Again { after },
-        Err(refused) => {
-            sink.end_with(final_outcome(refused.outcome(), &[])).await;
-            Read::Answered
+        Waiting::Poll { after } => match send_progress(&mut sent.feed, progress, sink).await {
+            Err(Closed) => Read::Answered,
+            Ok(held_for) => Read::Again {
+                after: held_for.map_or(after, |opens_in| after.min(opens_in)),
+            },
+        },
+    }
+}
+
+/// The stream is closed to the party.
+struct Closed;
+
+/// Sends the report the wake found if the feed owes it, marking it sent only after its frame was. How long the
+/// window holds back a report that changed, so the stream reads the call again when it opens.
+async fn send_progress(
+    feed: &mut Feed,
+    found: Option<Reported>,
+    sink: &FrameSink<InvokeServerFrame>,
+) -> Result<Option<std::time::Duration>, Closed> {
+    let Some(feed) = feed.0.as_mut() else {
+        return Ok(None);
+    };
+    match feed.offer(found.as_ref()) {
+        Offer::Nothing => Ok(None),
+        Offer::Hold { opens_in } => Ok(Some(opens_in)),
+        Offer::Send(report) => {
+            sink.send(progress_frame(report))
+                .await
+                .map_err(|_gone| Closed)?;
+            if let Some(found) = &found {
+                feed.sent(found);
+            }
+            Ok(None)
         }
     }
+}
+
+/// Sends the branches in the order given, each marked as given once its frame was sent. Whether the stream is
+/// still open to the party.
+pub(crate) async fn send_branches(
+    given: &mut Given,
+    branches: Vec<BranchResult>,
+    sink: &FrameSink<InvokeServerFrame>,
+) -> Open {
+    for result in branches {
+        let group = result.group.clone();
+        if sink.send(branch_frame(result)).await.is_err() {
+            return Open::No;
+        }
+        if let Some(sent) = given.0.as_mut() {
+            sent.insert(group);
+        }
+    }
+    Open::Yes
+}
+
+pub(crate) enum Open {
+    Yes,
+    No,
 }
 
 /// What the client of an accepted call did with its stream.

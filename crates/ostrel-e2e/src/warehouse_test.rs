@@ -7,7 +7,6 @@ use super::*;
 fn every_behaviour_reads_back_from_the_order_id_that_scripts_it() {
     for behaviour in [
         Behaviour::Answer,
-        Behaviour::Sleep(Duration::from_millis(1_500)),
         Behaviour::Hang,
         Behaviour::AfterCancelled("after".to_owned()),
         Behaviour::Gate("first".to_owned()),
@@ -22,23 +21,56 @@ fn every_behaviour_reads_back_from_the_order_id_that_scripts_it() {
             report: "report".to_owned(),
             finish: "finish".to_owned(),
         },
+        Behaviour::ReportsTwice {
+            first: "first".to_owned(),
+            second: "second".to_owned(),
+            finish: "finish".to_owned(),
+        },
         Behaviour::DeclaredError,
         Behaviour::UndeclaredError,
         Behaviour::UndecodableReply,
         Behaviour::Fail,
+        Behaviour::FailsUndeclared,
+        Behaviour::RetryableOnFirstAttempt,
+        Behaviour::Refuse,
+        Behaviour::ReturnCancelled,
+        Behaviour::ReadContext,
+        Behaviour::CancelsUnasked,
     ] {
         assert_eq!(Behaviour::of(&behaviour.order_id("o-1")), behaviour);
     }
 }
 
 #[test]
-fn an_order_id_that_scripts_nothing_is_answered_at_once() {
-    assert_eq!(Behaviour::of("o-1"), Behaviour::Answer);
+fn a_handler_that_returns_its_cancellation_waits_for_the_cancel_on_every_attempt() {
+    let behaviour = Behaviour::ReturnCancelled;
+
+    assert!(behaviour.waits_for_cancel_on_attempt(1));
+    assert!(behaviour.waits_for_cancel_on_attempt(2));
 }
 
 #[test]
-fn a_sleep_with_no_number_of_milliseconds_is_answered_at_once() {
-    assert_eq!(Behaviour::of("sleep:soon:o-1"), Behaviour::Answer);
+fn the_handlers_that_say_something_with_their_error_wait_for_nothing_and_panic_on_no_attempt() {
+    for behaviour in [
+        Behaviour::RetryableOnFirstAttempt,
+        Behaviour::Refuse,
+        Behaviour::FailsUndeclared,
+        Behaviour::ReadContext,
+        Behaviour::CancelsUnasked,
+        Behaviour::ReportsTwice {
+            first: "first".to_owned(),
+            second: "second".to_owned(),
+            finish: "finish".to_owned(),
+        },
+    ] {
+        assert!(!behaviour.waits_for_cancel_on_attempt(1), "{behaviour:?}");
+        assert!(!behaviour.panics_on_attempt(1), "{behaviour:?}");
+    }
+}
+
+#[test]
+fn an_order_id_that_scripts_nothing_is_answered_at_once() {
+    assert_eq!(Behaviour::of("o-1"), Behaviour::Answer);
 }
 
 #[test]
@@ -198,4 +230,34 @@ fn an_id_that_names_no_group_scripts_every_group_alike() {
     let id = Behaviour::Hang.order_id("t-1");
 
     assert_eq!(Behaviour::of_group(&id, "north"), Behaviour::Hang);
+}
+
+#[test]
+fn a_handler_reports_the_same_message_for_every_call_but_names_its_group_in_a_broadcast_scripted_by_group()
+ {
+    let scripted = Behaviour::by_group("t", &[("east", &Behaviour::Answer)]);
+
+    assert_eq!(reported_message("reports:a:b:t", "warehouse"), "half way");
+    assert_eq!(reported_message(&scripted, "east"), "half way in east");
+    assert_eq!(reported_message(&scripted, "north"), "half way in north");
+}
+
+#[test]
+fn a_notice_of_zero_is_answered_at_once() {
+    assert_eq!(Behaviour::of(&notice_order(0)), Behaviour::Answer);
+}
+
+#[test]
+fn a_notice_of_a_number_waits_at_the_gate_that_number_names() {
+    assert_eq!(notice_gate(7), "notice-7");
+    assert_eq!(
+        Behaviour::of(&notice_order(7)),
+        Behaviour::Gate(notice_gate(7))
+    );
+}
+
+#[test]
+fn the_start_of_a_notice_is_told_from_the_start_of_another() {
+    assert_ne!(notice_order(7), notice_order(8));
+    assert_ne!(notice_order(0), notice_order(8));
 }

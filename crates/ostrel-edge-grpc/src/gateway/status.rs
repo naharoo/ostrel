@@ -7,7 +7,7 @@ use ostrel_core::admission::rejection::Rejection;
 use ostrel_core::cancellation::{CancelReason, CancelReasonError};
 use ostrel_core::responders::{InstanceLabelsError, InvalidProgressReport};
 use ostrel_core::sdk_support::SdkError;
-use ostrel_proto::identifiers::{AttemptNumberError, CallId, GroupNameError, IdError};
+use ostrel_proto::identifiers::{AttemptNumberError, CallId, GroupNameError, IdError, OpIdError};
 use ostrel_proto::ostrel::gateway::v1::RejectReason;
 use tonic::{Code, Status};
 
@@ -25,10 +25,13 @@ pub enum ProtocolViolation {
     NotACallId(IdError),
     ReasonNotAReason(CancelReasonError),
     NoSelector,
+    NotAnOpId(OpIdError),
     FirstFrameNotHello,
     NoHello,
     FrameBeforeWelcome,
     SecondHello,
+    /// A `Register` after the Session's `Drain`.
+    RegisterAfterDrain,
     NoSessionFrame,
     /// The `Hello` and the `ostrel-sdk` metadata of one Session name two SDKs.
     SdkDisagrees {
@@ -76,6 +79,9 @@ impl fmt::Display for ProtocolViolation {
             ),
             Self::NotACallId(error) => write!(f, "the frame names no call: {error}"),
             Self::NoSelector => f.write_str("the cancel request names no call"),
+            Self::NotAnOpId(error) => {
+                write!(f, "the op of a key selector is not an op id: {error}")
+            }
             Self::ReasonNotAReason(error) => {
                 write!(f, "the cancel reason is not one a call keeps: {error}")
             }
@@ -85,6 +91,9 @@ impl fmt::Display for ProtocolViolation {
             Self::NoHello => f.write_str("the session stream ended before its hello frame"),
             Self::FrameBeforeWelcome => f.write_str("a session sends no frame before its welcome"),
             Self::SecondHello => f.write_str("a session is opened by one hello"),
+            Self::RegisterAfterDrain => {
+                f.write_str("a session registers nothing once it has sent its drain")
+            }
             Self::NoSessionFrame => f.write_str("the session frame carries no frame"),
             Self::SdkDisagrees { hello, metadata } => write!(
                 f,

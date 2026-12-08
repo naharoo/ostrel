@@ -1,6 +1,6 @@
 //! The fake Backend refuses every method the core's use cases do not need, loudly.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
@@ -30,7 +30,8 @@ use super::{
     AdmitGate, AdmitReply, CompleteReply, FailingMethod, FakeBackend, FakeCall, TransitionReply,
 };
 use crate::test_support::{
-    BACKEND_AHEAD, LOCAL_START_MICROS, ORDERS_CONTRACT, backend_clock, next_event, orders_revision,
+    BACKEND_AHEAD, LOCAL_START_MICROS, ORDERS_CONTRACT, backend_clock, event_now, next_event,
+    orders_revision,
 };
 
 fn call_id() -> CallId {
@@ -389,6 +390,26 @@ async fn a_held_read_of_a_call_answers_what_it_read_before_the_hold() {
 
     assert_eq!(read.unwrap().unwrap().state, CallState::Admitted);
     assert_eq!(after.state, CallState::Completed);
+}
+
+#[tokio::test]
+async fn a_held_wait_applies_only_after_the_hold_is_released() {
+    let backend = FakeBackend::new(backend_clock());
+    let call = admitted_call();
+    backend.admit(call.clone()).await.unwrap();
+    let gate = backend.hold_next_wait();
+    let until = Ts::try_from(5_000_000).unwrap();
+
+    let (waited, during) = tokio::join!(backend.wait(&call.call_id, until, None), async {
+        gate.entered().await;
+        let during = backend.state_of(&call.call_id);
+        gate.release();
+        during
+    });
+
+    assert!(matches!(waited.unwrap(), Transition::Applied(_)));
+    assert_eq!(during, Some(CallState::Admitted));
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Waiting));
 }
 
 #[tokio::test(start_paused = true)]
@@ -2134,6 +2155,20 @@ async fn the_fake_replays_a_claim_by_its_claim_id() {
 
     assert_eq!(first.len(), 1);
     assert_eq!(replay, first);
+}
+
+#[tokio::test]
+async fn a_claim_the_fake_forgot_is_claimed_afresh_by_its_claim_id() {
+    let backend = FakeBackend::new(backend_clock());
+    let (_, registration) = queued(&backend, "eu").await;
+    let request = claim(registration.reg_id, &registration.session_id, "c-1", 4);
+    let first = backend.claim_invocations(request.clone()).await.unwrap();
+
+    backend.forget_claim_replays();
+    let again = backend.claim_invocations(request).await.unwrap();
+
+    assert_eq!(first.len(), 1);
+    assert_eq!(again, Vec::new(), "the queue holds nothing more to claim");
 }
 
 #[tokio::test]
@@ -4317,8 +4352,11 @@ async fn a_subscriber_that_falls_behind_loses_the_oldest_events_as_every_adapter
     }
     assert_eq!(kept.first(), Some(&contracts_changed(3)));
     assert_eq!(kept.last(), Some(&contracts_changed(overflow)));
-    let more = tokio::time::timeout(Duration::from_millis(10), next_event(&mut events)).await;
-    assert!(more.is_err(), "the two oldest events are gone: {more:?}");
+    let more = event_now(&mut events);
+    assert!(
+        more.is_pending(),
+        "the two oldest events are gone: {more:?}"
+    );
 }
 
 #[tokio::test]
@@ -4380,7 +4418,7 @@ async fn a_subscription_without_channels_and_an_unsubscribe_without_channels_are
     );
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn an_event_the_channel_does_not_carry_is_refused_and_delivered_to_no_one() {
     let backend = FakeBackend::new(backend_clock());
     let mut events = backend.subscribe(&[Channel::Membership]).await.unwrap();
@@ -4394,8 +4432,11 @@ async fn an_event_the_channel_does_not_carry_is_refused_and_delivered_to_no_one(
         "{refused:?}"
     );
     assert_eq!(backend.published(), Vec::new());
-    let delivered = tokio::time::timeout(Duration::from_secs(1), next_event(&mut events)).await;
-    assert!(delivered.is_err(), "nothing was delivered: {delivered:?}");
+    let delivered = event_now(&mut events);
+    assert!(
+        delivered.is_pending(),
+        "nothing was delivered: {delivered:?}"
+    );
 }
 
 #[tokio::test]
@@ -4536,6 +4577,116 @@ fn lost_lease(attempt: &AttemptRef, next: Next) -> Resolve {
         target: ResolveTarget::Attempt(attempt.clone()),
         next,
     }
+}
+
+fn branch_report(percent: u32) -> Progress {
+    Progress {
+        percent: Some(percent),
+        message: format!("{percent}% done"),
+        at: None,
+    }
+}
+
+impl ClaimedBroadcast {
+    async fn heartbeat_of(
+        &self,
+        group: &str,
+        node_id: NodeId,
+        progress: Option<Progress>,
+    ) -> AttemptState {
+        let states = self
+            .backend
+            .progress(&[AttemptProgress {
+                attempt_ref: self.attempt(&group.parse().unwrap(), 1),
+                session_id: SessionId::try_from(format!("session-{group}")).unwrap(),
+                node_id,
+                lease_ttl: Duration::from_secs(60),
+                progress,
+            }])
+            .await
+            .unwrap();
+        states.into_iter().next().unwrap()
+    }
+
+    async fn reported(&self) -> Option<Progress> {
+        self.backend
+            .call(&self.call.call_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .progress
+    }
+}
+
+#[tokio::test]
+async fn the_fake_renews_a_branch_attempt_and_records_the_latest_report_of_any_branch_on_the_call()
+{
+    let fleet = claimed_broadcast(|_policy| {}).await;
+    let node = NodeId::generate();
+    assert_eq!(fleet.reported().await, None);
+
+    let first = fleet
+        .heartbeat_of("eu", node, Some(branch_report(10)))
+        .await;
+    let eu_report = fleet.reported().await;
+    let second = fleet
+        .heartbeat_of("us", node, Some(branch_report(20)))
+        .await;
+    let us_report = fleet.reported().await;
+    let third = fleet
+        .heartbeat_of("eu", node, Some(branch_report(30)))
+        .await;
+    let eu_again = fleet.reported().await;
+    let bare = fleet.heartbeat_of("us", node, None).await;
+    let after_bare = fleet.reported().await;
+
+    assert_eq!(
+        [first, second, third, bare],
+        [
+            AttemptState::Running,
+            AttemptState::Running,
+            AttemptState::Running,
+            AttemptState::Running
+        ],
+        "a branch's attempt is renewed by its heartbeat"
+    );
+    assert_eq!(eu_report, Some(branch_report(10)));
+    assert_eq!(us_report, Some(branch_report(20)));
+    assert_eq!(eu_again, Some(branch_report(30)));
+    assert_eq!(after_bare, Some(branch_report(30)));
+    let eu_attempt = &fleet.branch(&eu_group()).await.attempts[0];
+    assert_eq!(
+        (
+            eu_attempt.node_id,
+            eu_attempt.lease_expires_at.unix_micros()
+        ),
+        (node, backend_now().unix_micros() + 60_000_000),
+        "the branch's attempt is rehomed and its lease renewed"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_tells_a_heartbeat_of_a_branch_attempt_that_is_not_live_it_is_gone_and_records_no_report()
+ {
+    let fleet = claimed_broadcast(|_policy| {}).await;
+    fleet
+        .backend
+        .complete(
+            &fleet.attempt(&eu_group(), 1),
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"done"),
+            },
+            Next::Final,
+        )
+        .await
+        .unwrap();
+
+    let ended = fleet
+        .heartbeat_of("eu", NodeId::generate(), Some(branch_report(10)))
+        .await;
+
+    assert_eq!(ended, AttemptState::Gone);
+    assert_eq!(fleet.reported().await, None);
 }
 
 #[tokio::test]
@@ -5112,4 +5263,554 @@ async fn the_fake_answers_stale_to_the_failure_of_a_branch_that_names_another_at
         backend.resolve(named(&eu(), 2)).await.unwrap(),
         Transition::Applied(_)
     ));
+}
+
+fn branch_result(
+    group: &str,
+    outcome: Option<Outcome>,
+    payload: &[u8],
+) -> ostrel_proto::ostrel::gateway::v1::BranchResult {
+    ostrel_proto::ostrel::gateway::v1::BranchResult {
+        group: group.to_owned(),
+        outcome,
+        payload: payload.to_vec(),
+    }
+}
+
+async fn ended_outcome(
+    fleet: &ClaimedBroadcast,
+    group: &ostrel_proto::identifiers::GroupName,
+) -> Option<Outcome> {
+    fleet.branch(group).await.outcome
+}
+
+#[tokio::test]
+async fn the_fake_reads_no_result_of_a_call_it_does_not_hold() {
+    let backend = FakeBackend::new(backend_clock());
+    let unknown = call_id();
+
+    assert_eq!(
+        backend
+            .branch_results(&unknown, &BTreeSet::new())
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        backend.take_calls(),
+        vec![FakeCall::BranchResults {
+            call_id: unknown,
+            excluded: BTreeSet::new()
+        }],
+        "the read is recorded"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_reads_no_branch_of_a_unicast_call_running_or_completed() {
+    let backend = FakeBackend::new(backend_clock());
+    let (call, _attempt) = running(&backend).await;
+    assert_eq!(
+        backend
+            .branch_results(&call.call_id, &BTreeSet::new())
+            .await
+            .unwrap(),
+        Some(Vec::new()),
+        "a running unicast call"
+    );
+
+    let backend = FakeBackend::new(backend_clock());
+    let done = completed(&backend).await;
+    assert_eq!(
+        backend
+            .branch_results(&done.call_id, &BTreeSet::new())
+            .await
+            .unwrap(),
+        Some(Vec::new()),
+        "a completed unicast call has the one result `result` reads and no branch"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_reads_no_branch_of_a_broadcast_before_its_dispatch_or_while_no_branch_ended() {
+    let backend = FakeBackend::new(backend_clock());
+    let call = broadcast_call();
+    backend.admit(call.clone()).await.unwrap();
+    assert_eq!(
+        backend
+            .branch_results(&call.call_id, &BTreeSet::new())
+            .await
+            .unwrap(),
+        Some(Vec::new()),
+        "not dispatched"
+    );
+
+    backend
+        .dispatch(&call.call_id, broadcast_spec(call.deadline))
+        .await
+        .unwrap();
+    assert_eq!(
+        backend
+            .branch_results(&call.call_id, &BTreeSet::new())
+            .await
+            .unwrap(),
+        Some(Vec::new()),
+        "dispatched, every branch queued"
+    );
+
+    let fleet = claimed_broadcast(|_policy| {}).await;
+    assert_eq!(
+        fleet
+            .backend
+            .branch_results(&fleet.call.call_id, &BTreeSet::new())
+            .await
+            .unwrap(),
+        Some(Vec::new()),
+        "every branch running"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_reads_the_branch_that_ended_with_its_response_and_not_the_one_that_runs() {
+    let fleet = claimed_broadcast(|_policy| {}).await;
+    fleet
+        .backend
+        .complete(
+            &fleet.attempt(&us(), 1),
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"us-response"),
+            },
+            Next::Final,
+        )
+        .await
+        .unwrap();
+
+    let read = fleet
+        .backend
+        .branch_results(&fleet.call.call_id, &BTreeSet::new())
+        .await
+        .unwrap();
+
+    let outcome = ended_outcome(&fleet, &us_group()).await;
+    assert_eq!(
+        outcome.as_ref().map(|outcome| outcome.code),
+        Some(i32::from(OutcomeCode::Ok))
+    );
+    assert_eq!(
+        read,
+        Some(vec![branch_result("us", outcome, b"us-response")]),
+        "the branch that answered, with its own outcome and response; the running branch is not read"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_reads_the_ended_branches_in_the_order_of_the_dispatch_and_a_failed_one_without_response()
+ {
+    let fleet = claimed_broadcast(|_policy| {}).await;
+    fleet
+        .backend
+        .complete(
+            &fleet.attempt(&us(), 1),
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"us"),
+            },
+            Next::Final,
+        )
+        .await
+        .unwrap();
+    fleet
+        .backend
+        .complete(
+            &fleet.attempt(&eu(), 1),
+            AttemptResult::Failed {
+                detail: String::new(),
+                detail_code: String::new(),
+            },
+            Next::Final,
+        )
+        .await
+        .unwrap();
+
+    let read = fleet
+        .backend
+        .branch_results(&fleet.call.call_id, &BTreeSet::new())
+        .await
+        .unwrap();
+
+    let failed = ended_outcome(&fleet, &eu_group()).await;
+    assert_ne!(
+        failed.as_ref().map(|outcome| outcome.code),
+        Some(i32::from(OutcomeCode::Ok))
+    );
+    let answered = ended_outcome(&fleet, &us_group()).await;
+    assert_eq!(
+        read,
+        Some(vec![
+            branch_result("eu", failed, b""),
+            branch_result("us", answered, b"us"),
+        ]),
+        "dispatch order, whatever the order of the ends; a branch that did not answer carries no response"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_does_not_read_a_branch_that_backs_off_for_a_retry_or_waits_queued_for_it() {
+    let fleet = claimed_broadcast(|_policy| {}).await;
+    let retry_at = Ts::try_from(backend_now().unix_micros() + 5_000_000).unwrap();
+    fleet
+        .backend
+        .complete(
+            &fleet.attempt(&eu(), 1),
+            AttemptResult::Failed {
+                detail: String::new(),
+                detail_code: String::new(),
+            },
+            Next::RetryAt(retry_at),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        fleet
+            .backend
+            .branch_results(&fleet.call.call_id, &BTreeSet::new())
+            .await
+            .unwrap(),
+        Some(Vec::new()),
+        "a branch that backs off for a retry has not ended"
+    );
+
+    fleet.clock.set(retry_at).unwrap();
+    fleet
+        .backend
+        .dispatch(
+            &fleet.call.call_id,
+            DispatchSpec {
+                target: Target::Group {
+                    branch: Branch::Group(eu()),
+                    group: eu(),
+                },
+                attempt: AttemptNumber::try_from(2).unwrap(),
+                collect: None,
+                ..spec("eu", fleet.call.deadline)
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        fleet
+            .backend
+            .branch_results(&fleet.call.call_id, &BTreeSet::new())
+            .await
+            .unwrap(),
+        Some(Vec::new()),
+        "nor has a branch whose retry is queued"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_leaves_the_excluded_groups_out_of_what_it_reads_and_ignores_unknown_ones() {
+    let fleet = claimed_broadcast(|_policy| {}).await;
+    fleet
+        .backend
+        .complete(
+            &fleet.attempt(&us(), 1),
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"us-response"),
+            },
+            Next::Final,
+        )
+        .await
+        .unwrap();
+    let id = fleet.call.call_id;
+    let excluding = |groups: &[&str]| -> BTreeSet<String> {
+        groups.iter().map(|group| (*group).to_owned()).collect()
+    };
+
+    let all = fleet
+        .backend
+        .branch_results(&id, &BTreeSet::new())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(
+        fleet
+            .backend
+            .branch_results(&id, &excluding(&[all[0].group.as_str()]))
+            .await
+            .unwrap(),
+        Some(Vec::new()),
+        "the group the reader has is not returned"
+    );
+    assert_eq!(
+        fleet
+            .backend
+            .branch_results(&id, &excluding(&["nowhere"]))
+            .await
+            .unwrap(),
+        Some(all),
+        "a group the call lacks is ignored"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_reads_the_branch_that_ended_before_any_claim_without_response() {
+    let backend = FakeBackend::new(backend_clock());
+    let retry_at = Ts::try_from(LOCAL_START_MICROS + 60_000_000).unwrap();
+    let call = broadcast_with_eu_backing_off(&backend, retry_at).await;
+    backend
+        .resolve(fail_branch(call.call_id, &eu(), Next::Final))
+        .await
+        .unwrap();
+
+    let read = backend
+        .branch_results(&call.call_id, &BTreeSet::new())
+        .await
+        .unwrap();
+
+    let outcome = branch_of(&backend, call.call_id, &eu()).await.outcome;
+    assert_eq!(
+        outcome.as_ref().map(|outcome| outcome.code),
+        Some(i32::from(OutcomeCode::NoResponders))
+    );
+    assert_eq!(read, Some(vec![branch_result("eu", outcome, b"")]));
+}
+
+mod broadcast_decision {
+    use std::collections::BTreeSet;
+
+    use ostrel_backend::types::{AttemptResult, DecidedOutcome, Next};
+    use ostrel_backend::{Backend, BackendError};
+    use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode};
+
+    use crate::test_support::{BroadcastFixture, CallSettings};
+
+    fn outcome(code: OutcomeCode) -> Outcome {
+        Outcome {
+            code: code.into(),
+            executed: Executed::Unknown.into(),
+            ..Outcome::default()
+        }
+    }
+
+    async fn answer(fleet: &BroadcastFixture, group: &str, response: &'static [u8]) {
+        fleet
+            .backend
+            .complete(
+                &fleet.attempt(group, 1),
+                AttemptResult::Ok {
+                    result: bytes::Bytes::from_static(response),
+                },
+                Next::Final,
+            )
+            .await
+            .expect("the branch accepts its result");
+    }
+
+    #[tokio::test]
+    async fn the_fake_reads_the_branches_in_the_order_they_were_dispatched_not_in_the_order_of_their_names()
+     {
+        let fleet = BroadcastFixture::running_in(
+            &["us", "eu", "ap"],
+            CallSettings::default(),
+            |_policy| {},
+        )
+        .await;
+        answer(&fleet, "ap", b"a").await;
+        answer(&fleet, "eu", b"e").await;
+        answer(&fleet, "us", b"u").await;
+
+        let read = fleet
+            .backend
+            .branch_results(&fleet.call_id, &BTreeSet::new())
+            .await
+            .unwrap()
+            .expect("the call is held");
+
+        assert_eq!(
+            read.iter()
+                .map(|result| result.group.as_str())
+                .collect::<Vec<_>>(),
+            vec!["us", "eu", "ap"]
+        );
+        let record = fleet.record().await;
+        assert_eq!(
+            record
+                .branches
+                .iter()
+                .map(|branch| branch.branch.to_string())
+                .collect::<Vec<_>>(),
+            vec!["us", "eu", "ap"],
+            "the record lists them in the same order"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_decided_broadcast_reads_its_snapshot_with_every_branch_and_the_record_carries_the_decision()
+     {
+        let fleet =
+            BroadcastFixture::running_in(&["us", "eu"], CallSettings::default(), |_policy| {})
+                .await;
+        answer(&fleet, "eu", b"e").await;
+        let eu = fleet.branch("eu").await.outcome;
+        let stopping = outcome(OutcomeCode::Cancelled);
+
+        fleet
+            .backend
+            .decide(fleet.call_id, outcome(OutcomeCode::Ok), &stopping);
+
+        let snapshot = vec![
+            BranchResult {
+                group: "us".to_owned(),
+                outcome: Some(stopping),
+                payload: Vec::new(),
+            },
+            BranchResult {
+                group: "eu".to_owned(),
+                outcome: eu,
+                payload: b"e".to_vec(),
+            },
+        ];
+        assert_eq!(
+            fleet
+                .backend
+                .branch_results(&fleet.call_id, &BTreeSet::new())
+                .await
+                .unwrap(),
+            Some(snapshot.clone())
+        );
+        assert_eq!(
+            fleet.record().await.decided_outcome,
+            Some(DecidedOutcome {
+                outcome: outcome(OutcomeCode::Ok),
+                branches: snapshot,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_of_the_branches_of_a_decided_broadcast_is_the_scripted_failure() {
+        let fleet = BroadcastFixture::running(CallSettings::default(), |_policy| {}).await;
+        fleet.backend.decide(
+            fleet.call_id,
+            outcome(OutcomeCode::Ok),
+            &outcome(OutcomeCode::Cancelled),
+        );
+        fleet
+            .backend
+            .fail(crate::test_backend::FailingMethod::BranchResults, 1);
+
+        let error = fleet
+            .backend
+            .branch_results(&fleet.call_id, &BTreeSet::new())
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(error, BackendError::NotExecuted { .. }),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_held_read_of_the_branches_answers_what_it_read_before_the_hold() {
+        let fleet = BroadcastFixture::running(CallSettings::default(), |_policy| {}).await;
+        answer(&fleet, "eu", b"e").await;
+        let gate = fleet.backend.hold_next_branch_read();
+        let nothing_excluded = BTreeSet::new();
+
+        let (read, ()) = tokio::join!(
+            fleet
+                .backend
+                .branch_results(&fleet.call_id, &nothing_excluded),
+            async {
+                gate.entered().await;
+                answer(&fleet, "us", b"u").await;
+                gate.release();
+            }
+        );
+
+        assert_eq!(
+            read.unwrap().expect("the call is held").len(),
+            1,
+            "the branch that ended while the read was held is not in it"
+        );
+        assert_eq!(
+            fleet
+                .backend
+                .branch_results(&fleet.call_id, &BTreeSet::new())
+                .await
+                .unwrap()
+                .expect("the call is held")
+                .len(),
+            2,
+            "the hold is spent: the next read is not held and sees both"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_fake_keeps_the_latest_report_of_a_live_attempt_on_the_call_record_and_a_heartbeat_without_one_leaves_it()
+ {
+    use crate::test_support::{CallFixture, CallSettings};
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let heartbeat = |progress: Option<Progress>| AttemptProgress {
+        attempt_ref: fixture.attempt.clone(),
+        session_id: fixture.session.clone(),
+        node_id: fixture.node_id,
+        lease_ttl: LEASE_TTL,
+        progress,
+    };
+    let first = Progress {
+        percent: Some(10),
+        message: "first".to_owned(),
+        at: None,
+    };
+    let second = Progress {
+        percent: None,
+        message: String::new(),
+        at: None,
+    };
+    let recorded = || async { fixture.record().await.progress };
+
+    assert_eq!(recorded().await, None, "nothing was reported yet");
+    fixture
+        .backend
+        .progress(&[heartbeat(Some(first.clone()))])
+        .await
+        .expect("the heartbeat is accepted");
+    assert_eq!(recorded().await, Some(first.clone()));
+    fixture
+        .backend
+        .progress(&[heartbeat(None)])
+        .await
+        .expect("the heartbeat is accepted");
+    assert_eq!(recorded().await, Some(first), "a heartbeat reports nothing");
+    fixture
+        .backend
+        .progress(&[heartbeat(Some(second.clone()))])
+        .await
+        .expect("the heartbeat is accepted");
+    assert_eq!(recorded().await, Some(second), "the latest report wins");
+}
+
+#[tokio::test]
+async fn the_fake_answers_the_waits_a_test_scripts_and_then_waits_as_it_does_unscripted() {
+    let backend = FakeBackend::new(backend_clock());
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+    backend.script_waits([TransitionReply::Stale, TransitionReply::NotExecuted]);
+    let until = call.deadline;
+
+    let stale = backend.wait(&call.call_id, until, None).await.unwrap();
+    let failed = backend.wait(&call.call_id, until, None).await;
+    let applied = backend.wait(&call.call_id, until, None).await.unwrap();
+
+    assert_eq!(stale, Transition::Stale);
+    assert!(
+        matches!(failed, Err(BackendError::NotExecuted { .. })),
+        "{failed:?}"
+    );
+    assert!(matches!(applied, Transition::Applied(_)), "{applied:?}");
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Waiting));
 }

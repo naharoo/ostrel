@@ -12,19 +12,6 @@ use super::*;
 
 const TRACEPARENT: &str = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
 
-/// Every test runs in a process of its own, so installing the logger here installs it once.
-#[test]
-fn the_logger_is_installed_in_the_format_the_command_line_asks_for() {
-    assert!(
-        install(LogFormat::Text, LogLevel::Debug).is_ok(),
-        "the text logger installs"
-    );
-    assert!(
-        install(LogFormat::Json, LogLevel::Info).is_err(),
-        "a process installs one logger"
-    );
-}
-
 #[derive(Clone, Default)]
 struct Captured(Arc<Mutex<Vec<u8>>>);
 
@@ -53,7 +40,7 @@ impl MakeWriter<'_> for Captured {
 /// The text a logger wrote while `emit` ran.
 fn written(level: LevelFilter, emit: impl FnOnce()) -> String {
     let captured = Captured::default();
-    tracing::subscriber::with_default(json_subscriber(level, captured.clone()), emit);
+    crate::test_support::with_logger(json_subscriber(level, captured.clone()), emit);
     let bytes = captured.0.lock().expect("the capture is not poisoned");
     String::from_utf8(bytes.clone()).expect("the logger writes text")
 }
@@ -170,7 +157,7 @@ fn a_line_names_its_node_once_the_node_is_named() {
 fn naming_a_node_is_refused_by_a_logger_that_is_not_the_json_one() {
     let text = fmt::Subscriber::builder().with_writer(io::sink).finish();
 
-    let named = tracing::subscriber::with_default(text, || {
+    let named = crate::test_support::with_logger(text, || {
         announce_node(NodeId::generate(), &LogsConfig::default())
     });
 

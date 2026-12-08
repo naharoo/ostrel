@@ -14,7 +14,7 @@ use tonic::Status;
 use tracing::Instrument as _;
 
 use crate::gateway::GatewayService;
-use crate::gateway::accepted_call::{self, Request};
+use crate::gateway::accepted_call::{self, BranchFrames, Given, Open, ProgressFrames, Request};
 use crate::gateway::authentication::AuthenticatedCaller;
 use crate::gateway::frame_stream::{
     ClientFrames, FrameSink, FrameStream, frame_channel, next_frame,
@@ -28,6 +28,8 @@ use crate::gateway::status::{ProtocolViolation, parse_call_id, parse_cancel_reas
 pub(crate) async fn serve(
     service: &GatewayService,
     authenticated: AuthenticatedCaller,
+    branches: BranchFrames,
+    progress: ProgressFrames,
     mut frames: ClientFrames<AttachClientFrame>,
 ) -> Result<FrameStream<InvokeServerFrame>, Status> {
     let header = first_header(&mut frames).await?;
@@ -35,7 +37,16 @@ pub(crate) async fn serve(
     let (sink, stream) = frame_channel();
     let service = service.clone();
     tokio::spawn(async move {
-        converse(&service, &authenticated, header, call_id, frames, &sink).await;
+        converse(
+            &service,
+            &authenticated,
+            header,
+            call_id,
+            (branches, progress),
+            frames,
+            &sink,
+        )
+        .await;
     });
     Ok(stream)
 }
@@ -72,6 +83,7 @@ async fn converse(
     authenticated: &AuthenticatedCaller,
     header: AttachHeader,
     call_id: CallId,
+    caller_frames: (BranchFrames, ProgressFrames),
     frames: ClientFrames<AttachClientFrame>,
     sink: &FrameSink<InvokeServerFrame>,
 ) {
@@ -86,7 +98,16 @@ async fn converse(
         Ok(timeout) => timeout,
         Err(rejection) => return refuse(sink, rejection).await,
     };
-    wait(service, party, call_id, timeout, frames, sink).await;
+    wait(
+        service,
+        party,
+        call_id,
+        timeout,
+        caller_frames,
+        frames,
+        sink,
+    )
+    .await;
 }
 
 async fn wait(
@@ -94,24 +115,49 @@ async fn wait(
     party: Caller,
     call_id: CallId,
     timeout: Option<Duration>,
+    (branches, progress): (BranchFrames, ProgressFrames),
     frames: ClientFrames<AttachClientFrame>,
     sink: &FrameSink<InvokeServerFrame>,
 ) {
-    match (service.calls.attach)(party.clone(), call_id, timeout).await {
+    match (service.calls.attach)(
+        party.clone(),
+        call_id,
+        timeout,
+        service.authentication.listener().clone(),
+    )
+    .await
+    {
         Ok(Attached::Finished(finished)) => {
+            let mut given = Given::of(branches);
+            let owed = given.owed_by(&finished);
+            if let Open::No = accepted_call::send_branches(&mut given, owed, sink).await {
+                return;
+            }
             sink.end_with(finished_frame(finished)).await;
         }
         Ok(Attached::Waiting(attachment)) => {
-            if sink.send(attached(&attachment)).await.is_err() {
+            if sink
+                .send(attached(&attachment, service.keepalive_interval))
+                .await
+                .is_err()
+            {
                 return;
             }
-            accepted_call::serve(service, &party, attachment, frames, asked_of_attach, sink)
-                .instrument(
-                    CallLogContext::of(call_id)
-                        .caller(&party.client.id, &party.tenant)
-                        .span(),
-                )
-                .await;
+            accepted_call::serve(
+                service,
+                &party,
+                attachment,
+                frames,
+                asked_of_attach,
+                (branches, progress),
+                sink,
+            )
+            .instrument(
+                CallLogContext::of(call_id)
+                    .caller(&party.client.id, &party.tenant)
+                    .span(),
+            )
+            .await;
         }
         Err(refused) => sink.end_with(final_outcome(refused.outcome(), &[])).await,
     }

@@ -187,6 +187,108 @@ async fn a_compatible_push_writes_the_next_revision_checked_against_the_latest()
 }
 
 #[tokio::test]
+async fn a_push_that_returned_is_the_latest_revision_of_the_node_that_took_it() {
+    let cluster = Cluster::new();
+
+    let report = cluster.pushed(V1).await;
+
+    assert_eq!(
+        cluster
+            .revisions
+            .contract(&package())
+            .map(|loaded| loaded.meta().revision),
+        Some(report.revision),
+        "a responder registering the moment the push returns finds the contract, without waiting for a notification"
+    );
+}
+
+#[derive(Clone, Default)]
+struct LogBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogBuffer {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl LogBuffer {
+    fn text(&self) -> String {
+        String::from_utf8(
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+        )
+        .expect("a log is text")
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuffer {
+    type Writer = Self;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+#[tokio::test]
+async fn a_push_whose_written_revision_the_node_cannot_read_back_is_still_ok_and_names_the_revision_and_the_next_sync_follows_it()
+ {
+    let cluster = Cluster::new();
+    let log = LogBuffer::default();
+    let _installed = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_writer(log.clone())
+            .with_ansi(false)
+            .finish(),
+    );
+    cluster.backend.fail_contracts_reads_after_the_next_write(1);
+
+    let report = cluster
+        .push(&admin(), &request(V1))
+        .await
+        .expect("the write happened, so the push is not reported as failed");
+
+    assert_eq!(report.change, RevisionChange::Written { seq: Seq::from(1) });
+    assert!(
+        log.text()
+            .contains(&format!("revision={}", report.revision)),
+        "the warning names the revision that was written: {}",
+        log.text()
+    );
+    assert_eq!(
+        cluster
+            .revisions
+            .contract(&package())
+            .map(|loaded| loaded.meta().revision),
+        None,
+        "the node did not read the revision back"
+    );
+
+    cluster
+        .revisions
+        .sync(&cluster.backend)
+        .await
+        .expect("the next sync reads it");
+    assert_eq!(
+        cluster
+            .revisions
+            .contract(&package())
+            .map(|loaded| loaded.meta().revision),
+        Some(report.revision),
+        "and the revision becomes the node's latest"
+    );
+}
+
+#[tokio::test]
 async fn an_identical_push_is_a_no_op_returning_the_existing_revision() {
     let cluster = Cluster::new();
     cluster.pushed(V1).await;

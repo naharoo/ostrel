@@ -1,6 +1,6 @@
 # 0112. The core reads, writes and scopes an idempotency key, and answers a duplicate from what `admit` says
 
-- Status: Accepted. Amends [0038](0038-attach-and-cancel-by-creating-client.md)
+- Status: Accepted. Amends [0038](0038-attach-and-cancel-by-creating-client.md). Amended by [0136](0136-a-not_found-of-a-cancel-by-key-does-not-say-that-the-call-has-ended.md)
 - Date: 2026-12-05
 
 ## Context

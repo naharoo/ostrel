@@ -41,6 +41,18 @@ impl CelLimits {
         })
     }
 
+    /// Limits whose evaluation time is spent before an evaluation starts, which [`Self::new`] refuses: the
+    /// deadline of such an evaluation is its own start, which the monotonic clock never reads as earlier, so the
+    /// time bound trips at its first poll with no clock to tick.
+    #[cfg(test)]
+    pub(crate) fn already_spent(max_expression_length: usize, max_cost: u64) -> Self {
+        Self {
+            max_expression_length,
+            max_cost,
+            eval_timeout: Duration::ZERO,
+        }
+    }
+
     pub fn max_expression_length(&self) -> usize {
         self.max_expression_length
     }

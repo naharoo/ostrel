@@ -66,7 +66,7 @@ impl<S: tracing::Subscriber> Layer<S> for Captured {
 fn seen_span(build: impl FnOnce() -> Span) -> SpanSeen {
     let captured = Captured::default();
     let subscriber = Registry::default().with(captured.clone());
-    tracing::subscriber::with_default(subscriber, || {
+    crate::test_support::with_logger(subscriber, || {
         let span = build();
         drop(span);
     });

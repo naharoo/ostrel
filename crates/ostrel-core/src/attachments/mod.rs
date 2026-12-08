@@ -6,22 +6,30 @@
 //! converge without one.
 
 pub mod attachment;
+mod branches;
 mod call_watch;
 pub mod lookup;
+mod progress_feed;
 mod waiting;
 
 use std::time::Duration;
 
 use ostrel_backend::Backend;
-use ostrel_config::HousekeepingConfig;
+use ostrel_backend::types::CallRecord;
+use ostrel_config::{HousekeepingConfig, ListenerConfig};
 use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::Outcome;
 
 pub use self::attachment::{Attachment, attachment_deadline, gave_up};
+pub use self::branches::{Polled, Reported};
 pub use self::call_watch::CallWatch;
 use self::lookup::Found;
 pub(crate) use self::lookup::result_expired_outcome;
-pub use self::lookup::{CallLookup, CallRefused, CallState, Finished, InProgress, TtlError};
+pub use self::lookup::{
+    CallLookup, CallRefused, CallState, CancelAnswer, Finished, InProgress, Standing, TtlError,
+    UNKNOWN_CALL,
+};
+pub use self::progress_feed::{Offer, PROGRESS_WINDOW, ProgressFeed};
 use self::waiting::{Step, step};
 use crate::admission::caller::Caller;
 use crate::call_authz::{CallAuthz, NotAuthorized, log_refusal};
@@ -56,6 +64,13 @@ pub enum Waiting {
     Answered(Finished),
     /// Nothing yet; the call is read again after the duration, or as soon as it changes.
     Poll { after: Duration },
+}
+
+/// What one read of an attachment's call found.
+struct Read {
+    step: Step,
+    /// The latest report of the record, only while the call goes on undecided.
+    progress: Option<Reported>,
 }
 
 /// The attachments of one node: it reads calls for the parties waiting on them, and makes the transition a
@@ -95,14 +110,19 @@ impl<'a> Attachments<'a> {
         party: &Caller,
         call_id: CallId,
         timeout: Option<Duration>,
+        listener: &ListenerConfig,
     ) -> Result<Attached, CallRefused> {
-        match self.look_up(party, call_id).await? {
-            CallLookup::Finished { finished, .. } => Ok(Attached::Finished(finished)),
-            CallLookup::InProgress { progress, .. } => {
+        match self.look_up_of_kind(party, call_id, listener).await? {
+            (CallLookup::Finished { finished, .. }, _) => Ok(Attached::Finished(finished)),
+            (CallLookup::InProgress { progress, .. }, broadcast) => {
                 let now = self.backend_now(call_id)?;
                 let deadline = attachment_deadline(now, timeout, progress.timeout)
                     .map_err(|error| CallRefused::Deadline { call_id, error })?;
-                Ok(Attached::Waiting(Attachment::new(call_id, deadline)))
+                Ok(Attached::Waiting(if broadcast {
+                    Attachment::of_broadcast(call_id, deadline)
+                } else {
+                    Attachment::new(call_id, deadline)
+                }))
             }
         }
     }
@@ -113,7 +133,55 @@ impl<'a> Attachments<'a> {
         &self,
         party: &Caller,
         call_id: CallId,
+        listener: &ListenerConfig,
     ) -> Result<CallLookup, CallRefused> {
+        Ok(self.look_up_of_kind(party, call_id, listener).await?.0)
+    }
+
+    /// The answer to a cancel the op's `authz.cancel` allowed the party to make. The attach rule is the only
+    /// one that lets a party read a call, so a party it admits is answered with the call's status, and one it
+    /// refuses with the call's state alone: nothing its own cancel could not tell it, and no read of the
+    /// result. The listener still decides first which calls it shows: one it hides, and an unknown call, are
+    /// not found.
+    pub async fn look_up_after_cancel(
+        &self,
+        party: &Caller,
+        call_id: CallId,
+        listener: &ListenerConfig,
+    ) -> Result<CancelAnswer, CallRefused> {
+        let record = self.record_seen_on(call_id, listener).await?;
+        match self.authz.authorize_attach(party, call_id, &record) {
+            Ok(()) => Ok(CancelAnswer::Status(
+                self.described(call_id, &record).await?.0,
+            )),
+            Err(not_authorized) => {
+                log_refusal(&not_authorized);
+                let found = Found::of_record(call_id, Some(&record))?;
+                Ok(CancelAnswer::Standing(Standing::of(&found)))
+            }
+        }
+    }
+
+    /// [`Self::look_up`], with whether the call is a Broadcast, which the record it read already says.
+    async fn look_up_of_kind(
+        &self,
+        party: &Caller,
+        call_id: CallId,
+        listener: &ListenerConfig,
+    ) -> Result<(CallLookup, bool), CallRefused> {
+        let record = self.record_seen_on(call_id, listener).await?;
+        self.authz
+            .authorize_attach(party, call_id, &record)
+            .map_err(|not_authorized| refusing(call_id, &not_authorized))?;
+        self.described(call_id, &record).await
+    }
+
+    /// The record of the call, if the listener shows it.
+    async fn record_seen_on(
+        &self,
+        call_id: CallId,
+        listener: &ListenerConfig,
+    ) -> Result<CallRecord, CallRefused> {
         let record = self
             .backend
             .call(&call_id)
@@ -121,9 +189,19 @@ impl<'a> Attachments<'a> {
             .map_err(CallRefused::Backend)?
             .ok_or(CallRefused::NotFound { call_id })?;
         self.authz
-            .authorize_attach(party, call_id, &record)
+            .ensure_seen_on(listener, call_id, &record)
             .map_err(|not_authorized| refusing(call_id, &not_authorized))?;
-        Ok(match Found::of_record(call_id, Some(&record))? {
+        Ok(record)
+    }
+
+    /// The call a record describes, with the result a finished one kept, and whether it is a Broadcast.
+    async fn described(
+        &self,
+        call_id: CallId,
+        record: &CallRecord,
+    ) -> Result<(CallLookup, bool), CallRefused> {
+        let broadcast = lookup::is_broadcast(record);
+        let found = match Found::of_record(call_id, Some(record))? {
             Found::Completed {
                 op,
                 outcome,
@@ -134,7 +212,8 @@ impl<'a> Attachments<'a> {
                 cancel_requested,
             },
             Found::InProgress { op, progress } => CallLookup::InProgress { op, progress },
-        })
+        };
+        Ok((found, broadcast))
     }
 
     /// The result a finished call kept, which answers every party waiting on it.
@@ -158,24 +237,34 @@ impl<'a> Attachments<'a> {
     /// answer of `Stale` means the Backend's own clock disagrees or another node is handling it, so the
     /// attachment simply reads again.
     pub async fn poll(&self, attachment: &Attachment) -> Result<Waiting, CallRefused> {
+        Ok(self.poll_reporting(attachment).await?.0)
+    }
+
+    /// [`Self::poll`], with the latest progress report the call's record held at the read that produced the
+    /// result, which is the one read of the call the poll makes anyway. A wake that ends in an answer, a
+    /// give-up or a refusal carries none: the party is sent no progress after its last frame.
+    pub(crate) async fn poll_reporting(
+        &self,
+        attachment: &Attachment,
+    ) -> Result<(Waiting, Option<Reported>), CallRefused> {
         let call_id = attachment.call_id();
         let read = self.read(attachment).await?;
-        if let Some(answer) = self.answer(call_id, &read).await? {
-            return Ok(Waiting::Answered(answer));
+        if let Some(answer) = self.answer(call_id, &read.step).await? {
+            return Ok((Waiting::Answered(answer), None));
         }
-        if let Step::Poll { after } = read {
-            return Ok(Waiting::Poll { after });
+        if let Step::Poll { after } = read.step {
+            return Ok((Waiting::Poll { after }, read.progress));
         }
         let reached = reach_deadline(self.backend, call_id)
             .await
             .map_err(CallRefused::Backend)?;
         if reached == DeadlineReached::Stale {
-            return Ok(self.read_again());
+            return Ok((self.read_again(), None));
         }
         let decided = self.read(attachment).await?;
-        Ok(match self.answer(call_id, &decided).await? {
-            Some(answer) => Waiting::Answered(answer),
-            None => self.read_again(),
+        Ok(match self.answer(call_id, &decided.step).await? {
+            Some(answer) => (Waiting::Answered(answer), None),
+            None => (self.read_again(), decided.progress),
         })
     }
 
@@ -191,7 +280,7 @@ impl<'a> Attachments<'a> {
 
     /// What the attachment does with its call as this node reads both. Holding the attachment is the proof
     /// that the rules let this party wait on the call, so a read does not apply them again.
-    async fn read(&self, attachment: &Attachment) -> Result<Step, CallRefused> {
+    async fn read(&self, attachment: &Attachment) -> Result<Read, CallRefused> {
         let call_id = attachment.call_id();
         let record = self
             .backend
@@ -200,7 +289,17 @@ impl<'a> Attachments<'a> {
             .map_err(CallRefused::Backend)?;
         let found = Found::of_record(call_id, record.as_ref())?;
         let now = self.backend_now(call_id)?;
-        Ok(step(&found, attachment, now, self.poll_interval))
+        let step = step(&found, attachment, now, self.poll_interval);
+        let progress = match (&step, &found) {
+            (Step::Poll { .. }, Found::InProgress { progress, .. }) => {
+                progress.progress.clone().map(|report| Reported {
+                    report,
+                    read_at: now,
+                })
+            }
+            _ => None,
+        };
+        Ok(Read { step, progress })
     }
 
     /// What the step tells the attachment, reading the call's stored result where the answer is its response;

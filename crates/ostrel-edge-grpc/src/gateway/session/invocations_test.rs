@@ -1,3 +1,4 @@
+use ostrel_core::responders::InvocationTypes;
 use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
     ExchangePattern, Identity, TraceContext, session_server_frame::Frame,
@@ -6,12 +7,13 @@ use prost_types::Timestamp;
 
 use super::*;
 use crate::gateway::session::frames::wire_attempt;
-use crate::gateway::test_support::{CLIENT, attempt_of, forwarded, invocation as claimed};
+use crate::gateway::test_support::{CLIENT, attempt_of, forwarded, invocation as claimed, reg_id};
 
 fn delivered(claimed: &Invocation) -> wire::Invocation {
-    let Some(Frame::Invocation(invocation)) = invocation(claimed)
-        .expect("the call's own data decodes")
-        .frame
+    let Some(Frame::Invocation(invocation)) =
+        invocation(claimed, reg_id(), &InvocationTypes::default())
+            .expect("the call's own data decodes")
+            .frame
     else {
         panic!("an invocation frame");
     };
@@ -62,6 +64,7 @@ fn an_invocation_delivers_the_attempt_the_op_and_the_request_of_the_call_it_clai
             request_type: String::new(),
             response_type: String::new(),
             stream: None,
+            reg_id: reg_id().to_string(),
         }
     );
 }
@@ -109,7 +112,7 @@ fn an_invocation_whose_call_forwards_an_unreadable_token_is_refused() {
     };
 
     assert_eq!(
-        invocation(&claimed),
+        invocation(&claimed, reg_id(), &InvocationTypes::default()),
         Err(UnreadableInvocation::ForwardedToken)
     );
 }
@@ -121,7 +124,10 @@ fn an_invocation_whose_calls_custom_metadata_does_not_decode_is_refused() {
         ..claimed(attempt_of(CallId::generate()))
     };
 
-    assert_eq!(invocation(&claimed), Err(UnreadableInvocation::Metadata));
+    assert_eq!(
+        invocation(&claimed, reg_id(), &InvocationTypes::default()),
+        Err(UnreadableInvocation::Metadata)
+    );
 }
 
 #[test]
@@ -131,7 +137,10 @@ fn an_invocation_whose_calls_identities_do_not_decode_is_refused() {
         ..claimed(attempt_of(CallId::generate()))
     };
 
-    assert_eq!(invocation(&claimed), Err(UnreadableInvocation::Identities));
+    assert_eq!(
+        invocation(&claimed, reg_id(), &InvocationTypes::default()),
+        Err(UnreadableInvocation::Identities)
+    );
 }
 
 #[test]
@@ -195,4 +204,46 @@ fn an_invocation_delivers_the_tenant_of_its_call() {
     };
 
     assert_eq!(delivered(&claimed).tenant, "acme");
+}
+
+#[test]
+fn an_invocation_delivers_the_request_and_response_types_it_is_given() {
+    let types = InvocationTypes {
+        request: "acme.orders.v1.CreateOrder".to_owned(),
+        response: "acme.orders.v1.Order".to_owned(),
+    };
+    let Some(Frame::Invocation(delivered)) =
+        invocation(&claimed(attempt_of(CallId::generate())), reg_id(), &types)
+            .expect("the call's own data decodes")
+            .frame
+    else {
+        panic!("an invocation frame");
+    };
+
+    assert_eq!(
+        (delivered.request_type, delivered.response_type),
+        (
+            "acme.orders.v1.CreateOrder".to_owned(),
+            "acme.orders.v1.Order".to_owned()
+        )
+    );
+}
+
+#[test]
+fn an_invocation_given_no_types_delivers_empty_ones() {
+    let Some(Frame::Invocation(delivered)) = invocation(
+        &claimed(attempt_of(CallId::generate())),
+        reg_id(),
+        &InvocationTypes::default(),
+    )
+    .expect("the call's own data decodes")
+    .frame
+    else {
+        panic!("an invocation frame");
+    };
+
+    assert_eq!(
+        (delivered.request_type, delivered.response_type),
+        (String::new(), String::new())
+    );
 }

@@ -86,6 +86,13 @@ pub enum ViolationKind {
         heartbeat_interval: ConfigDuration,
         lease_ttl: ConfigDuration,
     },
+    #[error(
+        "{interval} is more than {ceiling}: a caller reads a longer keepalive interval as {ceiling} and breaks the stream after three keepalives missed"
+    )]
+    KeepaliveTooLong {
+        interval: ConfigDuration,
+        ceiling: ConfigDuration,
+    },
     #[error("required when {when}")]
     Required { when: Condition },
     #[error("not allowed when {when}")]

@@ -4,12 +4,10 @@
 use std::fmt;
 use std::time::Duration;
 
+use ostrel_proto::detail_code::{INVALID_RESPONSE, UNDECLARED_ERROR};
 use ostrel_proto::ostrel::gateway::v1::{AppError, Final, Outcome};
 
 use crate::token::TokenError;
-
-const INVALID_RESPONSE: &str = "INVALID_RESPONSE";
-pub(crate) const UNDECLARED_ERROR: &str = "UNDECLARED_ERROR";
 
 pub use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode, RejectReason};
 pub use tonic::Code;
@@ -32,10 +30,11 @@ impl Completion {
         let Some(outcome) = frame.outcome else {
             return Self::violated(ProtocolViolation::FinalWithoutOutcome);
         };
+        let executed = outcome.executed();
         match outcome.code() {
             OutcomeCode::Ok => Self::Response(frame.payload),
             OutcomeCode::AppError => match outcome.app_error {
-                Some(declared) => Self::Declared(DeclaredError::of(declared)),
+                Some(declared) => Self::Declared(DeclaredError::of(declared, executed)),
                 None => Self::violated(ProtocolViolation::AppErrorWithoutError),
             },
             OutcomeCode::Unspecified => Self::violated(ProtocolViolation::OutcomeUnreadable),
@@ -68,6 +67,7 @@ pub struct DeclaredError {
     payload: Vec<u8>,
     retryable: bool,
     message: String,
+    executed: Executed,
 }
 
 impl DeclaredError {
@@ -89,13 +89,75 @@ impl DeclaredError {
         &self.message
     }
 
-    fn of(error: AppError) -> Self {
+    /// Whether the op's handler ran, as the outcome of the call said: a retryable error the handler vouched
+    /// committed nothing is not executed.
+    pub fn executed(&self) -> Executed {
+        self.executed
+    }
+
+    /// The op's own error type `error`, decoded from this one, with what the wire carried beside it.
+    pub fn declared<E>(&self, error: E) -> Declared<E> {
+        Declared::new(error, self.retryable, self.message.clone(), self.executed)
+    }
+
+    fn of(error: AppError, executed: Executed) -> Self {
         Self {
             type_name: error.r#type,
             payload: error.payload,
             retryable: error.retryable,
             message: error.message,
+            executed,
         }
+    }
+}
+
+/// An error an op declares, decoded into the op's own error type `E`, with what the wire carried beside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Declared<E> {
+    error: E,
+    retryable: bool,
+    message: String,
+    executed: Executed,
+}
+
+impl<E> Declared<E> {
+    pub fn new(error: E, retryable: bool, message: String, executed: Executed) -> Self {
+        Self {
+            error,
+            retryable,
+            message,
+            executed,
+        }
+    }
+
+    /// The op's own error, the union of the errors it declares.
+    pub fn error(&self) -> &E {
+        &self.error
+    }
+
+    pub fn into_error(self) -> E {
+        self.error
+    }
+
+    /// Whether the responder marked the error worth another attempt.
+    pub fn is_retryable(&self) -> bool {
+        self.retryable
+    }
+
+    /// The message the responder gave the error, after the node sanitized it; empty when it gave none.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// Whether the op's handler ran, as the outcome of the call said.
+    pub fn executed(&self) -> Executed {
+        self.executed
+    }
+}
+
+impl<E: fmt::Display> fmt::Display for Declared<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.error.fmt(f)
     }
 }
 
@@ -171,7 +233,9 @@ impl Failure {
     /// may conclude from each interruption, the execution above all.
     pub fn interrupted(interruption: Interruption) -> Self {
         let (code, executed, reject_reason, detail_code) = match &interruption {
-            Interruption::BeforeAccepted { .. } | Interruption::Reattach { .. } => (
+            Interruption::BeforeAccepted { .. }
+            | Interruption::Reattach { .. }
+            | Interruption::AttachUnauthenticated { .. } => (
                 OutcomeCode::Unavailable,
                 Executed::Unknown,
                 RejectReason::Unspecified,
@@ -201,15 +265,15 @@ impl Failure {
                 RejectReason::InvalidArgument,
                 "",
             ),
-            Interruption::UnreadableResponse { .. } => (
+            Interruption::UnreadableResponse { executed, .. } => (
                 OutcomeCode::Internal,
-                Executed::Yes,
+                *executed,
                 RejectReason::Unspecified,
                 INVALID_RESPONSE,
             ),
-            Interruption::UndeclaredError { .. } => (
+            Interruption::UndeclaredError { executed, .. } => (
                 OutcomeCode::ResponderFailed,
-                Executed::Yes,
+                *executed,
                 RejectReason::Unspecified,
                 UNDECLARED_ERROR,
             ),
@@ -218,7 +282,7 @@ impl Failure {
             code,
             executed,
             reject_reason,
-            detail: interruption.to_string(),
+            detail: flattened(&interruption),
             detail_code: detail_code.to_owned(),
             attempts: 0,
             retry_after: None,
@@ -227,11 +291,22 @@ impl Failure {
     }
 }
 
+/// An error and its causes as one line, for the `detail` of a failure whose outcome no frame of the gateway
+/// carried.
+fn flattened(error: &(dyn std::error::Error + 'static)) -> String {
+    std::iter::successors(Some(error), |level| level.source())
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(": ")
+}
+
+/// A failure says its own level: the code and the execution, and the detail the gateway gave. What the sdk
+/// stood in for is its source, which a chain prints after it.
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let code = self.code.as_str_name();
         let executed = self.executed.as_str_name();
-        if self.detail.is_empty() {
+        if self.detail.is_empty() || self.interruption.is_some() {
             return write!(f, "the call ended {code}, executed {executed}");
         }
         write!(
@@ -251,31 +326,49 @@ impl std::error::Error for Failure {
 }
 
 /// What the sdk stood in for: the `Final` frame the gateway never sent, or the call or result it could not
-/// pass on.
+/// pass on. Each message says its own level; the cause of an interruption is its source.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Interruption {
     #[error(
-        "the call's stream broke before Ostrel accepted the call, which may have admitted it \
-         already: {cause}"
+        "the call's stream broke before Ostrel accepted the call, which may have admitted it already"
     )]
-    BeforeAccepted { cause: StreamBroken },
-    #[error("the sdk could not re-attach to the accepted call: {cause}")]
-    Reattach { cause: StreamBroken },
+    BeforeAccepted {
+        #[source]
+        cause: StreamBroken,
+    },
+    #[error("the sdk could not re-attach to the accepted call")]
+    Reattach {
+        #[source]
+        cause: StreamBroken,
+    },
     #[error("the call's deadline passed while the sdk was re-attaching to it")]
     DeadlinePassed,
-    #[error("the gateway broke the call protocol: {0}")]
-    Protocol(ProtocolViolation),
-    #[error("the caller has no access token: {cause}")]
-    Unauthenticated { cause: TokenError },
+    #[error("the gateway broke the call protocol")]
+    Protocol(#[source] ProtocolViolation),
+    #[error("the caller has no access token")]
+    Unauthenticated {
+        #[source]
+        cause: TokenError,
+    },
+    /// A caller that has no token cannot attach to a call Ostrel accepted, so what the call did stays unknown.
+    #[error("the sdk could not attach to the accepted call: the caller has no access token")]
+    AttachUnauthenticated {
+        #[source]
+        cause: TokenError,
+    },
     #[error("the sdk refused the request before sending it: {detail}")]
     InvalidRequest { detail: String },
     /// The responder's handler returned a result, a response or an error the op declares, whose payload the
     /// caller's revision of the contract cannot decode. `reason` is the decoder's own message: the sdk
-    /// carries payloads as bytes and has no codec to take an error from.
+    /// carries payloads as bytes and has no codec to take an error from. `executed` is the execution the
+    /// outcome carried, which no reading of the payload changes.
     #[error("the result the responder sent cannot be read: {reason}")]
-    UnreadableResponse { reason: String },
+    UnreadableResponse { reason: String, executed: Executed },
     #[error("the responder reported `{type_name}`, which the op does not declare")]
-    UndeclaredError { type_name: String },
+    UndeclaredError {
+        type_name: String,
+        executed: Executed,
+    },
 }
 
 /// Why a call's stream carries no more frames, with no outcome of the call on it.
@@ -303,8 +396,22 @@ pub enum ProtocolViolation {
     UnexpectedFrame { frame: ServerFrameKind },
     #[error("the call's stream carried {frame} before Ostrel accepted the call")]
     BeforeAccepted { frame: ServerFrameKind },
+    #[error("the call reports progress of {percent} percent, which is more than a hundred")]
+    ProgressOutOfRange { percent: u32 },
+    #[error("the branch `{group}` of the call carries no outcome")]
+    BranchWithoutOutcome { group: String },
+    #[error("one stream of the call carried the branch `{group}` twice")]
+    BranchRepeated { group: String },
+    #[error("a stream of the call carried the branch `{group}` with another result than before")]
+    BranchChanged { group: String },
+    #[error("the call's stream carried the branch `{group}`, which its final frame does not list")]
+    BranchNotInFinal { group: String },
+    #[error("the call's final frame lists the branch `{group}` with another result than its frame")]
+    BranchDiffersFromFinal { group: String },
     #[error("the gateway accepted the call twice")]
     AcceptedTwice,
+    #[error("the gateway accepted the call after it sent a branch of it")]
+    AcceptedAfterBranch,
     #[error("the gateway attached the caller to `{call_id}`, which is another call")]
     AttachedAnotherCall { call_id: String },
     #[error("the call's stream completed the call before Ostrel accepted it")]
@@ -321,6 +428,8 @@ pub enum ProtocolViolation {
     AppErrorWithoutError,
     #[error("its final frame reports an outcome this sdk cannot read")]
     OutcomeUnreadable,
+    #[error("the gateway reports the status of a call whose id `{call_id}` is no call id")]
+    StatusCallNotACallId { call_id: String },
     #[error("the call `{op}` the gateway reports the status of is of no op id")]
     StatusOpNotAnOpId { op: String },
     #[error("the deadline of the call the gateway reports the status of is no point in time")]
@@ -368,16 +477,16 @@ impl fmt::Display for ServerFrameKind {
 #[derive(Debug, thiserror::Error)]
 pub enum CallError<E> {
     #[error("the op reported an error it declares: {0}")]
-    App(E),
+    App(Declared<E>),
     #[error(transparent)]
     Ostrel(Failure),
 }
 
 impl<E> CallError<E> {
-    /// Whether the op's handler ran. An error the op declares is one its handler decided, so it ran.
+    /// Whether the op's handler ran, as the outcome of the call said.
     pub fn executed(&self) -> Executed {
         match self {
-            Self::App(_) => Executed::Yes,
+            Self::App(declared) => declared.executed(),
             Self::Ostrel(failure) => failure.executed(),
         }
     }

@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use ostrel_proto::identifiers::{ContractPackage, GroupName};
 use ostrel_proto::ostrel::gateway::v1::RejectReason;
+use tokio::sync::oneshot;
 use tokio::time::{Instant, sleep_until};
 use tonic::Code;
 
@@ -53,6 +54,32 @@ pub enum ServeError {
     },
     #[error("the node broke the session protocol: {0}")]
     Violated(SessionViolation),
+    /// What only [`Ready::wait`] answers: the responder stopped without an error before the node accepted every
+    /// registration, or was dropped without being run. [`Serve::run`] and [`Serve::run_until`] never return it.
+    #[error("the responder stopped before the node accepted every registration")]
+    StoppedBeforeReady,
+}
+
+/// What a responder tells the program that waits for it: the node accepted every registration, or why it
+/// never will.
+pub(crate) type ReadySender = oneshot::Sender<Result<(), ServeError>>;
+
+/// Completes when the node holds every registration of a responder, and fails with the reason the responder
+/// ended when it ended first. It completes once: a Session that is lost later does not undo it.
+#[derive(Debug)]
+pub struct Ready(oneshot::Receiver<Result<(), ServeError>>);
+
+impl Ready {
+    /// Waits for the responder, which must be run meanwhile, to be registered.
+    ///
+    /// # Errors
+    ///
+    /// The error that ended the responder before it was registered, among them the node's refusal of a
+    /// registration, or [`ServeError::StoppedBeforeReady`] when it stopped without one or was dropped
+    /// without being run.
+    pub async fn wait(self) -> Result<(), ServeError> {
+        self.0.await.unwrap_or(Err(ServeError::StoppedBeforeReady))
+    }
 }
 
 /// One registration the program declared: the handlers it serves, and the settings that narrow it.
@@ -79,6 +106,7 @@ pub struct Serve {
     gateway: Arc<Gateway>,
     first: Declared,
     later: Vec<Declared>,
+    ready: Option<ReadySender>,
 }
 
 impl Serve {
@@ -87,6 +115,7 @@ impl Serve {
             gateway,
             first: Declared::of(handlers),
             later: Vec::new(),
+            ready: None,
         }
     }
 
@@ -141,6 +170,18 @@ impl Serve {
         self
     }
 
+    /// A signal that completes once the node accepted every registration of the responder, which a program
+    /// awaits before it relies on being served. It is the signal of the responder that runs: asking again
+    /// replaces the one given before, which then fails as a responder that never ran does.
+    ///
+    /// It takes `&mut self` and not `self`: a by-value form would hand the responder back together with its
+    /// signal, which reads worse than asking for the signal and then running the responder.
+    pub fn ready(&mut self) -> Ready {
+        let (sender, receiver) = oneshot::channel();
+        self.ready = Some(sender);
+        Ready(receiver)
+    }
+
     /// Serves until a failure no other node would answer differently ends the responder.
     pub async fn run(self) -> Result<(), ServeError> {
         self.run_until(std::future::pending()).await
@@ -155,84 +196,110 @@ impl Serve {
         self,
         shutdown: impl Future<Output = ()> + Send + 'static,
     ) -> Result<(), ServeError> {
+        let gateway = self.gateway;
+        let ready = self.ready;
         let declared = std::iter::once(self.first)
             .chain(self.later)
             .map(|declared| (declared.draft, declared.handlers))
             .collect();
-        let registrations = Registrations::of(declared)?;
-        let mut shutdown = Shutdown::new(shutdown, registrations.longest_drain_timeout());
-        let mut responder = Responder::new(Arc::clone(&self.gateway), registrations);
-        let mut failures = 0_u32;
-        let mut renewed = false;
-        loop {
-            let deadline = shutdown.deadline();
-            if deadline
-                .is_some_and(|deadline| !responder.has_attempts() || Instant::now() >= deadline)
-            {
-                return Ok(());
+        let registrations = match Registrations::of(declared) {
+            Ok(registrations) => registrations,
+            Err(error) => {
+                let error = ServeError::from(error);
+                if let Some(ready) = ready {
+                    drop(ready.send(Err(error.clone())));
+                }
+                return Err(error);
             }
-            let Opening { hello, resuming } = responder.opening();
-            let opened = tokio::select! {
-                opened = self.gateway.session(hello) => opened,
-                () = shutdown.requested() => continue,
-                () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => continue,
-            };
-            let session_opened = Instant::now();
-            let ended = match opened {
-                Ok(stream) => {
-                    responder
-                        .serve_session(stream, resuming, &mut shutdown)
-                        .await
+        };
+        let mut shutdown = Shutdown::new(shutdown, registrations.longest_drain_timeout());
+        let mut responder = Responder::new(Arc::clone(&gateway), registrations, ready);
+        let ended = drive(&gateway, &mut responder, &mut shutdown).await;
+        responder.not_ready(&ended);
+        ended
+    }
+}
+
+async fn drive(
+    gateway: &Gateway,
+    responder: &mut Responder,
+    shutdown: &mut Shutdown,
+) -> Result<(), ServeError> {
+    let mut failures = 0_u32;
+    let mut renewed = false;
+    loop {
+        let deadline = shutdown.deadline();
+        if deadline.is_some_and(|deadline| !responder.has_attempts() || Instant::now() >= deadline)
+        {
+            return Ok(());
+        }
+        let Opening { hello, resuming } = responder.opening();
+        let opened = tokio::select! {
+            opened = gateway.session(hello) => opened,
+            () = shutdown.requested() => continue,
+            () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => continue,
+        };
+        let session_opened = Instant::now();
+        let ended = match opened {
+            Ok(stream) => responder.serve_session(stream, resuming, shutdown).await,
+            Err(failed) => {
+                transient(failed)?;
+                backoff(gateway, &mut failures, shutdown).await;
+                continue;
+            }
+        };
+        match ended {
+            Ended::Drained => return Ok(()),
+            Ended::Failed(error) => return Err(error),
+            Ended::GoAway { wait } => {
+                failures = 0;
+                if !drained_of_everything(shutdown, responder) {
+                    pause(wait, shutdown).await;
                 }
-                Err(failed) => {
-                    transient(failed)?;
-                    backoff(&self.gateway, &mut failures, &mut shutdown).await;
-                    continue;
-                }
-            };
-            match ended {
-                Ended::Drained => return Ok(()),
-                Ended::Failed(error) => return Err(error),
-                Ended::GoAway { wait } => {
+            }
+            Ended::Broken(broken) => {
+                if responder.was_registered() {
                     failures = 0;
-                    pause(wait, &mut shutdown).await;
                 }
-                Ended::Broken(broken) => {
-                    if responder.was_registered() {
-                        failures = 0;
-                    }
-                    tracing::info!("the responder reconnects: {broken}");
-                    if session_opened.elapsed() >= RENEWED_TOKEN_HELD {
-                        renewed = false;
-                    }
-                    match broken {
-                        Broken::Rpc {
-                            code: Code::Unauthenticated,
-                            message,
-                        } => {
-                            if renewed {
-                                return Err(ServeError::Refused {
-                                    code: Code::Unauthenticated,
-                                    message,
-                                });
-                            }
-                            renewed = true;
-                            self.gateway.renew_token();
+                tracing::info!("the responder reconnects: {broken}");
+                if session_opened.elapsed() >= RENEWED_TOKEN_HELD {
+                    renewed = false;
+                }
+                match broken {
+                    Broken::Rpc {
+                        code: Code::Unauthenticated,
+                        message,
+                    } => {
+                        if renewed {
+                            return Err(ServeError::Refused {
+                                code: Code::Unauthenticated,
+                                message,
+                            });
                         }
-                        Broken::Rpc { code, message } if !is_transient(code) => {
-                            return Err(ServeError::Refused { code, message });
-                        }
-                        Broken::Rpc { .. }
-                        | Broken::Closed
-                        | Broken::Silent { .. }
-                        | Broken::Stalled
-                        | Broken::RegistrationLost => {}
+                        renewed = true;
+                        gateway.renew_token();
                     }
-                    backoff(&self.gateway, &mut failures, &mut shutdown).await;
+                    Broken::Rpc { code, message } if !is_transient(code) => {
+                        return Err(ServeError::Refused { code, message });
+                    }
+                    Broken::Rpc { .. }
+                    | Broken::Closed
+                    | Broken::Silent { .. }
+                    | Broken::Stalled
+                    | Broken::RegistrationLost => {}
+                }
+                if !drained_of_everything(shutdown, responder) {
+                    backoff(gateway, &mut failures, shutdown).await;
                 }
             }
         }
     }
+}
+
+/// Whether a responder that shut down has no attempt left to wait for, so that nothing is gained by waiting
+/// to reconnect.
+fn drained_of_everything(shutdown: &Shutdown, responder: &Responder) -> bool {
+    shutdown.requested_at().is_some() && !responder.has_attempts()
 }
 
 /// Whether a session that could not be opened is worth opening again, which only what no other attempt would

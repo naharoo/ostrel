@@ -27,9 +27,19 @@ pub struct ResponderArgs {
     pub shipping: bool,
     /// Whether the responder also serves the broadcast contract, which only a cluster that pushed it accepts.
     pub broadcast: bool,
+    /// Whether the responder also serves the `Notices` ops of the orders contract, which are Broadcasts a generated
+    /// client calls.
+    pub notices: bool,
     /// Where the responder asks for its tokens, when that is not the token endpoint its endpoint serves: a
     /// relay in front of the gateway does not serve one.
     pub token_endpoint: Option<String>,
+    /// How far the responder's clock runs ahead of the system clock, in milliseconds: the deadlines it reads of
+    /// its attempts are measured against it.
+    pub clock_ahead_ms: u64,
+    /// The group in which the responder serves the shipping contract in a registration of its own, beside the one
+    /// `shipping` asks for: one op served in two registrations of one Session. A cluster that pushed the shipping
+    /// contract accepts it; the orders contract has no op a caller can target at a group.
+    pub second_group: Option<String>,
 }
 
 impl ResponderArgs {
@@ -42,7 +52,10 @@ impl ResponderArgs {
         let mut drain_timeout_ms = None;
         let mut shipping = false;
         let mut broadcast = false;
+        let mut notices = false;
         let mut token_endpoint = None;
+        let mut clock_ahead_ms = 0;
+        let mut second_group = None;
         let mut args = args.into_iter();
         while let Some(flag) = args.next() {
             let value = args
@@ -59,7 +72,10 @@ impl ResponderArgs {
                 }
                 "--shipping" => shipping = boolean("--shipping", &value)?,
                 "--broadcast" => broadcast = boolean("--broadcast", &value)?,
+                "--notices" => notices = boolean("--notices", &value)?,
                 "--token-endpoint" => token_endpoint = Some(value),
+                "--clock-ahead-ms" => clock_ahead_ms = number("--clock-ahead-ms", &value)?,
+                "--second-group" => second_group = Some(value),
                 _unknown => return Err(ArgsError::Unknown(flag)),
             }
         }
@@ -72,7 +88,10 @@ impl ResponderArgs {
             drain_timeout_ms: drain_timeout_ms.unwrap_or(5_000),
             shipping,
             broadcast,
+            notices,
             token_endpoint,
+            clock_ahead_ms,
+            second_group,
         })
     }
 
@@ -95,9 +114,20 @@ impl ResponderArgs {
             self.shipping.to_string(),
             "--broadcast".to_owned(),
             self.broadcast.to_string(),
+            "--notices".to_owned(),
+            self.notices.to_string(),
         ];
         if let Some(token_endpoint) = &self.token_endpoint {
             args.extend(["--token-endpoint".to_owned(), token_endpoint.clone()]);
+        }
+        if self.clock_ahead_ms > 0 {
+            args.extend([
+                "--clock-ahead-ms".to_owned(),
+                self.clock_ahead_ms.to_string(),
+            ]);
+        }
+        if let Some(second_group) = &self.second_group {
+            args.extend(["--second-group".to_owned(), second_group.clone()]);
         }
         args
     }

@@ -2,18 +2,21 @@
 //!
 //! It serves the warehouse of the orders contract. It says what its handlers do on its standard output, one
 //! `<event> <order_id>` line each, and releases a gate when a line `release <name>` arrives on its standard
-//! input. It drains and exits when it is sent `SIGTERM`.
+//! input and moves its clock ahead by `<milliseconds>` when a line `advance <milliseconds>` does; it answers a line `fence <token>` with the same line on its standard output, so that a scenario knows
+//! everything the handlers said before is in the output it collects. It drains and exits when it is sent `SIGTERM`.
 
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
 
 use ostrel_e2e::gates::Gates;
 use ostrel_e2e::responder_args::ResponderArgs;
+use ostrel_e2e::responder_process::{NOT_READY_PREFIX, READY_LINE};
 use ostrel_e2e::warehouse::Warehouse;
 use ostrel_sdk::{Client, Config, Credentials, Endpoint};
 use ostrel_testkit::billing_contract::InvoicesHandler;
-use ostrel_testkit::example_contract::{Orders, OrdersHandler};
+use ostrel_testkit::example_contract::{Notices, NoticesHandler, Orders, OrdersHandler};
 use tokio::io::{AsyncBufReadExt as _, BufReader};
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -42,33 +45,43 @@ async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
         Some(token_endpoint) => token_endpoint.parse()?,
         None => endpoint.serving_tokens(),
     };
-    let client = Client::connect(&Config {
-        token_endpoint,
-        endpoint,
-        credentials: Credentials::ClientSecret {
-            client_id: args.client_id.parse()?,
-            secret: args.secret.clone().try_into()?,
+    let ahead = Arc::new(AtomicU64::new(args.clock_ahead_ms));
+    let clock = Arc::clone(&ahead);
+    let client = Client::connect_with_clock(
+        &Config {
+            token_endpoint,
+            endpoint,
+            credentials: Credentials::ClientSecret {
+                client_id: args.client_id.parse()?,
+                secret: args.secret.clone().try_into()?,
+            },
+            certificate_authority: None,
         },
-        certificate_authority: None,
-    })
+        Arc::new(move || SystemTime::now() + Duration::from_millis(clock.load(Ordering::SeqCst))),
+    )
     .await?;
     let gates = Gates::default();
-    let warehouse = Warehouse {
-        group: args.group.clone(),
-        gates: gates.clone(),
-        report: Arc::new(|event, order_id| say(&format!("{event} {order_id}"))),
-    };
-    tokio::spawn(releasing(gates));
+    let warehouse = warehouse_in(&args.group, &gates, args.second_group.is_some());
+    tokio::spawn(reading_commands(gates.clone(), ahead));
     let mut terminated = signal(SignalKind::terminate())?;
     let drain_timeout = Duration::from_millis(args.drain_timeout_ms);
+    let mut orders = OrdersHandler::handlers(warehouse.clone())?;
+    let mut served = vec![
+        Orders::AMEND,
+        Orders::CANCEL,
+        Orders::CREATE,
+        Orders::MOVE,
+        Orders::RESERVE,
+        Orders::RESTOCK,
+        Orders::TRACK,
+    ];
+    if args.notices {
+        orders = orders.and(NoticesHandler::handlers(warehouse.clone())?)?;
+        served.extend([Notices::ANNOUNCE, Notices::CONFIRM]);
+    }
     let serving = client
-        .serve(OrdersHandler::handlers(warehouse.clone())?)
-        .only(&[
-            Orders::CANCEL,
-            Orders::CREATE,
-            Orders::MOVE,
-            Orders::RESERVE,
-        ])
+        .serve(orders)
+        .only(&served)
         .group(&args.group)
         .capacity(args.capacity)
         .drain_timeout(drain_timeout)
@@ -85,6 +98,14 @@ async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
     } else {
         serving
     };
+    let serving = match &args.second_group {
+        Some(second_group) => serving
+            .and_serve(warehouse_in(second_group, &gates, true).shipping_handlers()?)
+            .group(second_group)
+            .capacity(args.capacity)
+            .drain_timeout(drain_timeout),
+        None => serving,
+    };
     let serving = if args.broadcast {
         serving
             .and_serve(warehouse.broadcast_handlers()?)
@@ -94,19 +115,52 @@ async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
     } else {
         serving
     };
-    serving
+    let mut serving = serving;
+    let ready = serving.ready();
+    let announcing = tokio::spawn(async move {
+        match ready.wait().await {
+            Ok(()) => say(READY_LINE),
+            Err(not_ready) => say(&format!("{NOT_READY_PREFIX}{not_ready}")),
+        }
+    });
+    let served = serving
         .run_until(async move {
             terminated.recv().await;
         })
-        .await?;
+        .await;
+    announcing.await?;
+    served?;
     Ok(())
 }
 
-async fn releasing(gates: Gates) {
+/// The warehouse of the registration in `group`, whose reports name the group when the responder has two.
+fn warehouse_in(group: &str, gates: &Gates, names_group: bool) -> Warehouse {
+    let group_named = group.to_owned();
+    Warehouse {
+        group: group.to_owned(),
+        gates: gates.clone(),
+        report: Arc::new(move |event, order_id| {
+            if names_group {
+                say(&format!("{event} {order_id} @{group_named}"));
+            } else {
+                say(&format!("{event} {order_id}"));
+            }
+        }),
+    }
+}
+
+async fn reading_commands(gates: Gates, ahead: Arc<AtomicU64>) {
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         if let Some(name) = line.strip_prefix("release ") {
             gates.release(name);
+        } else if let Some(milliseconds) = line
+            .strip_prefix("advance ")
+            .and_then(|milliseconds| milliseconds.parse::<u64>().ok())
+        {
+            ahead.fetch_add(milliseconds, Ordering::SeqCst);
+        } else if line.starts_with("fence ") {
+            say(&line);
         }
     }
 }

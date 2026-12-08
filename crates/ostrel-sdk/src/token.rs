@@ -7,10 +7,12 @@ use std::io;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
 
 use tokio::time::{Duration, Instant};
 
 use crate::config::{ClientId, Credentials};
+use crate::gateway::WallClock;
 
 /// The only grant Ostrel's token endpoint serves.
 const CLIENT_CREDENTIALS: &str = "client_credentials";
@@ -193,19 +195,58 @@ fn renew_after(lifetime: Duration) -> Duration {
 pub struct ClientTokens {
     credentials: Credentials,
     source: TokenSource,
+    clock: RenewalClock,
     held: Mutex<Option<HeldToken>>,
+}
+
+/// What the renewal of a token is measured by.
+enum RenewalClock {
+    /// The runtime's monotonic clock, read as the wall time it started at plus what it has counted since, so
+    /// that a wall clock that steps cannot move it.
+    Runtime { wall: SystemTime, started: Instant },
+    /// A wall clock the caller supplies.
+    Given(WallClock),
+}
+
+impl RenewalClock {
+    fn now(&self) -> SystemTime {
+        match self {
+            Self::Runtime { wall, started } => {
+                *wall + Instant::now().saturating_duration_since(*started)
+            }
+            Self::Given(now) => now(),
+        }
+    }
 }
 
 struct HeldToken {
     token: AccessToken,
-    renew_at: Instant,
+    renew_at: SystemTime,
 }
 
 impl ClientTokens {
     pub fn new(credentials: Credentials, source: TokenSource) -> Self {
+        Self::on(
+            credentials,
+            source,
+            RenewalClock::Runtime {
+                wall: SystemTime::now(),
+                started: Instant::now(),
+            },
+        )
+    }
+
+    /// Tokens that are renewed by `now` instead of the runtime's clock, so that a scenario decides when a
+    /// token is due.
+    pub fn with_clock(credentials: Credentials, source: TokenSource, now: WallClock) -> Self {
+        Self::on(credentials, source, RenewalClock::Given(now))
+    }
+
+    fn on(credentials: Credentials, source: TokenSource, clock: RenewalClock) -> Self {
         Self {
             credentials,
             source,
+            clock,
             held: Mutex::new(None),
         }
     }
@@ -215,14 +256,14 @@ impl ClientTokens {
     /// fetch.
     pub async fn token(&self) -> Result<AccessToken, TokenError> {
         if let Some(held) = self.held().as_ref()
-            && Instant::now() < held.renew_at
+            && self.clock.now() < held.renew_at
         {
             return Ok(held.token.clone());
         }
         let (token, lifetime) = self.fetch().await?;
         *self.held() = Some(HeldToken {
             token: token.clone(),
-            renew_at: Instant::now() + renew_after(lifetime),
+            renew_at: self.clock.now() + renew_after(lifetime),
         });
         Ok(token)
     }

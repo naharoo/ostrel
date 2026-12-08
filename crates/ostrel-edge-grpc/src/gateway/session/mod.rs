@@ -13,6 +13,7 @@ use ostrel_proto::identifiers::AttemptRef;
 use ostrel_proto::ostrel::gateway::v1 as wire;
 use tonic::Status;
 
+use self::frames::DRAIN_ACK;
 use self::hello::{MetadataSdk, agreed_sdk, first_hello, resumed};
 use self::use_cases::Session;
 use crate::gateway::GatewayService;
@@ -28,6 +29,8 @@ pub(crate) struct Opened {
     registrations: Vec<(String, Result<Registered, RegisterRefused>)>,
     /// The attempts a resume named that have already ended.
     gone: Vec<AttemptRef>,
+    /// Whether the `Hello` lists `drain_ack`, which is what makes the node answer a `Drain`.
+    drain_ack: bool,
 }
 
 /// Serves one `Session` of a responder the node authenticated: it reads the `Hello`, opens the Session,
@@ -76,14 +79,16 @@ async fn open(
         instance,
         registrations: SessionRegistrations::default(),
     };
+    let drain_ack = hello.capabilities.iter().any(|listed| listed == DRAIN_ACK);
     match hello.resume {
         None => Ok(Opened {
             session,
             sdk,
             registrations: Vec::new(),
             gone: Vec::new(),
+            drain_ack,
         }),
-        Some(resume) => resume_session(service, session, sdk, resume).await,
+        Some(resume) => resume_session(service, session, sdk, drain_ack, resume).await,
     }
 }
 
@@ -93,6 +98,7 @@ async fn resume_session(
     service: &GatewayService,
     session: Session,
     sdk: SdkSupport,
+    drain_ack: bool,
     resume: wire::Resume,
 ) -> Result<Opened, Status> {
     let references: Vec<String> = resume
@@ -116,6 +122,7 @@ async fn resume_session(
         sdk,
         registrations: references.into_iter().zip(rebound.registrations).collect(),
         gone: gone(&rebound.attempts),
+        drain_ack,
     })
 }
 

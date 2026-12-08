@@ -6,12 +6,15 @@ use std::time::SystemTime;
 use ostrel_auth::authz::{AuthzDecision, AuthzDefaultRules, CancelRule, Denial, authorize_attach};
 use ostrel_auth::cel::{CallIdentity, CallerIdentity, CelCompiler, CompileError};
 use ostrel_backend::types::CallRecord;
+use ostrel_config::ListenerConfig;
 use ostrel_proto::identifiers::{CallId, OpId, OpIdError};
 use ostrel_registry::latest_revisions::{LatestRevisions, LoadedOp, LoadedRevision};
 use ostrel_registry::op_policy::{EffectiveOpPolicy, SourceLayer};
 
 use crate::admission::caller::Caller;
 use crate::admission::op_expressions::resolve_scope;
+use crate::admission::op_resolution::ensure_visible_on;
+use crate::admission::rejection::Rejection;
 
 /// Why a party may not touch the call it named.
 ///
@@ -28,6 +31,9 @@ pub enum NotAuthorized {
         named: String,
         error: OpIdError,
     },
+    /// The listener the party is on does not show the call's op.
+    #[error("the listener does not show the op of call {call_id}")]
+    OpHidden { call_id: CallId },
     /// The node holds no valid policy for the call's op, so it can evaluate no rule and compute no scope.
     #[error("this node holds no policy for the op of call {call_id}")]
     NoPolicy { call_id: CallId },
@@ -42,10 +48,11 @@ pub enum NotAuthorized {
 }
 
 /// Why a party has no dedup scope for an op.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ScopeRefused {
-    /// The node holds no valid policy for the op.
-    UnknownOp,
+    /// The listener does not show the op, or the op holds no policy: the party is refused as an `Invoke` of it
+    /// would be.
+    Op(Rejection),
     /// The op's scope expression failed for the party.
     Unresolved,
 }
@@ -68,6 +75,28 @@ impl<'a> CallAuthz<'a> {
             cel,
             defaults,
         }
+    }
+
+    /// Whether a party on `listener` may be shown the call at all: the listener shows the call's op, as it
+    /// would for an `Invoke` of it, and an op that can no longer be called is still shown. It comes before
+    /// either rule, so a party the rules would allow is refused alike. An op this node does not know is left
+    /// to the rules, which refuse it for want of a policy.
+    pub fn ensure_seen_on(
+        &self,
+        listener: &ListenerConfig,
+        call_id: CallId,
+        record: &CallRecord,
+    ) -> Result<(), NotAuthorized> {
+        let Ok(op) = record.init.op_id.parse::<OpId>() else {
+            return Ok(());
+        };
+        let Some(revision) = self.latest.contract(op.package()) else {
+            return Ok(());
+        };
+        let Some(loaded) = revision.op(&op) else {
+            return Ok(());
+        };
+        ensure_visible_on(loaded, listener).map_err(|_hidden| NotAuthorized::OpHidden { call_id })
     }
 
     /// The fixed rule for attaching to a call and for reading where it stands: the Client that made it, or a
@@ -118,13 +147,27 @@ impl<'a> CallAuthz<'a> {
         )
     }
 
-    /// The dedup scope `party` has for the calls of `op`, which is also the scope it names a key in.
-    pub fn dedup_scope(&self, party: &Caller, op: &OpId) -> Result<String, ScopeRefused> {
+    /// The dedup scope `party` has for the calls of `op` on `listener`, which is also the scope it names a key
+    /// in. Of an `Invoke`'s resolution only what hides an op applies: an op the listener does not show is
+    /// refused as one nobody knows. An op that can no longer be called keeps its scope wherever the listener
+    /// shows it, so that a call already made stays reachable; one whose options do not read has none.
+    pub fn dedup_scope(
+        &self,
+        party: &Caller,
+        op: &OpId,
+        listener: &ListenerConfig,
+    ) -> Result<String, ScopeRefused> {
         let revision = self
             .latest
             .contract(op.package())
-            .ok_or(ScopeRefused::UnknownOp)?;
-        let policy = Reading::policy_of(&revision, op).ok_or(ScopeRefused::UnknownOp)?;
+            .ok_or(ScopeRefused::Op(Rejection::UnknownOp))?;
+        let loaded = revision
+            .op(op)
+            .ok_or(ScopeRefused::Op(Rejection::UnknownOp))?;
+        ensure_visible_on(loaded, listener).map_err(ScopeRefused::Op)?;
+        let policy = loaded
+            .policy()
+            .ok_or(ScopeRefused::Op(Rejection::OpInvalid))?;
         resolve_scope(policy, party, op, self.cel).map_err(|_unresolved| ScopeRefused::Unresolved)
     }
 

@@ -1,7 +1,7 @@
 //! A responder's Session written by hand: what a scenario needs to open one, register on it and answer for it.
 
 use ostrel_e2e::cluster::Cluster;
-use ostrel_e2e::raw_client::{RawClient, RawStream, hello};
+use ostrel_e2e::raw_client::{RawClient, RawStream, hello, hello_listing};
 use ostrel_e2e::wait::GRACE;
 use ostrel_proto::ostrel::gateway::v1::{
     AttemptHeartbeat, AttemptRef, GrantInvocations, Heartbeat, Progress, Register, RegisterFailed,
@@ -43,6 +43,20 @@ pub(crate) async fn open_with_welcome(
 ) -> Result<(Session, Welcome), Box<dyn std::error::Error>> {
     let mut session = raw.session();
     session.send(hello()).await?;
+    let answered = next_frame(&mut session).await?;
+    let session_server_frame::Frame::Welcome(welcome) = answered else {
+        return Err(format!("the session was answered {answered:?}, not welcomed").into());
+    };
+    Ok((session, welcome))
+}
+
+/// Opens a Session whose `Hello` lists exactly `capabilities`, and answers the Welcome.
+pub(crate) async fn open_listing(
+    raw: &RawClient,
+    capabilities: &[&str],
+) -> Result<(Session, Welcome), Box<dyn std::error::Error>> {
+    let mut session = raw.session();
+    session.send(hello_listing(capabilities)).await?;
     let answered = next_frame(&mut session).await?;
     let session_server_frame::Frame::Welcome(welcome) = answered else {
         return Err(format!("the session was answered {answered:?}, not welcomed").into());
@@ -142,7 +156,6 @@ async fn heartbeat_carrying(
                     progress: progress.clone(),
                 })
                 .collect(),
-            regs: Vec::new(),
         })))
         .await?;
     loop {

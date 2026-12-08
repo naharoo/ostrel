@@ -8,9 +8,9 @@ use ostrel_proto::identifiers::AttemptRef;
 use ostrel_proto::ostrel::gateway::v1 as wire;
 use ostrel_proto::ostrel::gateway::v1::result::Result as Answer;
 
-use crate::outcome::UNDECLARED_ERROR;
 use crate::responder::frames::wire_attempt;
 use crate::responder::handlers::{DeclaredReply, Handled};
+use ostrel_proto::detail_code::UNDECLARED_ERROR;
 
 /// The detail code of an attempt the responder stopped for outliving its drain timeout.
 const DRAIN_TIMEOUT: &str = "DRAIN_TIMEOUT";
@@ -20,6 +20,7 @@ const DRAIN_TIMEOUT: &str = "DRAIN_TIMEOUT";
 pub(crate) enum Reported {
     Response(Vec<u8>),
     Declared(DeclaredReply),
+    Cancelled,
     Failed(Failed),
 }
 
@@ -31,6 +32,7 @@ pub(crate) enum Failed {
     DrainTimeout,
     NoHandler,
     UnreadableInvocation,
+    UnknownRegistration,
 }
 
 impl Failed {
@@ -41,6 +43,7 @@ impl Failed {
             Self::DrainTimeout => "the responder stopped before the handler finished",
             Self::NoHandler => "the responder serves no handler for the op",
             Self::UnreadableInvocation => "the responder cannot read the invocation",
+            Self::UnknownRegistration => "the responder holds no registration of the invocation",
         }
     }
 
@@ -48,7 +51,10 @@ impl Failed {
         match self {
             Self::Undeclared => UNDECLARED_ERROR,
             Self::DrainTimeout => DRAIN_TIMEOUT,
-            Self::Panicked | Self::NoHandler | Self::UnreadableInvocation => "",
+            Self::Panicked
+            | Self::NoHandler
+            | Self::UnreadableInvocation
+            | Self::UnknownRegistration => "",
         }
     }
 }
@@ -59,6 +65,7 @@ impl Reported {
             Handled::Response(payload) => Self::Response(payload),
             Handled::Declared(reply) => Self::Declared(reply),
             Handled::Undeclared { description: _ } => Self::Failed(Failed::Undeclared),
+            Handled::Cancelled => Self::Cancelled,
         }
     }
 
@@ -71,6 +78,7 @@ impl Reported {
                 retryable: reply.is_retryable(),
                 message: reply.message().to_owned(),
             }),
+            Self::Cancelled => Answer::Cancelled(wire::CancelAck {}),
             Self::Failed(failed) => Answer::Failure(wire::Failure {
                 detail: failed.detail().to_owned(),
                 detail_code: failed.detail_code().to_owned(),

@@ -114,7 +114,7 @@ async fn connect_warns_when_the_eviction_policy_cannot_be_verified() {
         .without_time()
         .with_writer(move || writer.clone())
         .finish();
-    let _default = tracing::subscriber::set_default(subscriber);
+    let _default = crate::test_support::set_logger(subscriber);
 
     let connected = RedisBackend::connect(crate::test_support::settings_for(
         &redis.url_for("ostrel", "pw"),
@@ -157,7 +157,8 @@ async fn connect_fails_when_redis_refuses_the_pub_sub_connection() {
 
 #[tokio::test]
 async fn connect_fails_when_redis_is_unreachable() {
-    let settings = crate::test_support::settings_for("redis://127.0.0.1:1", PREFIX);
+    let (_held, address) = crate::test_support::refusing();
+    let settings = crate::test_support::settings_for(&format!("redis://{address}"), PREFIX);
     let error = RedisBackend::connect(settings).await.err().unwrap();
 
     let ConnectError::Unreachable { source } = &error else {
@@ -364,6 +365,7 @@ async fn every_method_not_implemented_yet_fails_as_an_internal_error_naming_it()
         "call",
         "calls",
         "result",
+        "branch_results",
         "dedup_record",
         "claim_expired",
         "ack_expired",

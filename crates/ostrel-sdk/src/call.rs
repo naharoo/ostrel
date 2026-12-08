@@ -8,7 +8,7 @@ use std::time::Duration;
 use ostrel_proto::canonical_descriptor_set::ContentHash;
 use ostrel_proto::identifiers::{GroupName, OpId};
 use ostrel_proto::ostrel::gateway::v1::CallHeader;
-use uuid::Uuid;
+use uuid::{Builder, Uuid};
 
 /// The names Ostrel keeps for itself, which no caller's metadata may use.
 const RESERVED_NAMES: [&str; 4] = ["authorization", "traceparent", "tracestate", "baggage"];
@@ -27,6 +27,9 @@ pub struct Call {
     timeout: Option<CallTimeout>,
     target_group: Option<GroupName>,
     metadata: BTreeMap<MetadataName, String>,
+    idempotency_key: Option<String>,
+    keyed_by_request: bool,
+    deduplicates_on_header_key: bool,
     client_request_id: ClientRequestId,
 }
 
@@ -42,6 +45,9 @@ impl Call {
             timeout: None,
             target_group: None,
             metadata: BTreeMap::new(),
+            idempotency_key: None,
+            keyed_by_request: false,
+            deduplicates_on_header_key: false,
             client_request_id: ClientRequestId::generate(),
         }
     }
@@ -76,6 +82,78 @@ impl Call {
         self
     }
 
+    /// The idempotency key of a call whose op takes its key from the call's header. A node ignores it on an
+    /// op whose key is a request field or that has no key source, so naming a key never makes the sdk
+    /// submit the call again: only the contract's marking does (`deduplicating_on_its_key`).
+    #[must_use]
+    pub fn idempotency_key(mut self, key: String) -> Self {
+        self.idempotency_key = Some(key);
+        self
+    }
+
+    /// Gives the call a random key unless the caller named one, for an op that requires a key in its header.
+    /// The key is generated here, once, so every submission of this call carries the same one. Setting it
+    /// marks the call as one the op deduplicates on that key, which a hand-built call asserts itself.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn generating_a_missing_key(self) -> Self {
+        self.generating_a_missing_key_from(Uuid::new_v4().into_bytes())
+    }
+
+    /// `generating_a_missing_key` with the random bytes of the key given, so a test fixes the draw.
+    pub(crate) fn generating_a_missing_key_from(mut self, random: [u8; 16]) -> Self {
+        self.idempotency_key.get_or_insert_with(|| {
+            Builder::from_random_bytes(random)
+                .into_uuid()
+                .as_hyphenated()
+                .to_string()
+        });
+        self.deduplicates_on_header_key = true;
+        self
+    }
+
+    /// Says the contract has the op deduplicate on the key in the call's header. It holds only together with
+    /// a non-empty key, named or generated. Generated code reaches the same marking through
+    /// `generating_a_missing_key`; a hand-built call that sets it asserts the contract itself.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn deduplicating_on_its_key(mut self) -> Self {
+        self.deduplicates_on_header_key = true;
+        self
+    }
+
+    /// Says the op reads the call's key from the request, which the stub checked is there. The sdk cannot read
+    /// the key itself, and only a call that has one may be submitted again. A hand-built call that sets it
+    /// asserts the contract itself.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn keyed_by_its_request(mut self) -> Self {
+        self.keyed_by_request = true;
+        self
+    }
+
+    /// Whether the node can tell a second submission of this call from a new one, which is the only kind of
+    /// call the sdk submits again.
+    pub(crate) fn is_keyed(&self) -> bool {
+        self.keyed_by_request
+            || (self.deduplicates_on_header_key
+                && self
+                    .idempotency_key
+                    .as_deref()
+                    .is_some_and(|key| !key.is_empty()))
+    }
+
+    /// How long the caller gave the call, if it tightened that.
+    pub(crate) fn timeout_limit(&self) -> Option<Duration> {
+        self.timeout
+            .and_then(|timeout| Duration::try_from(timeout.into_wire()).ok())
+    }
+
+    /// Whether the caller named a key and named it empty, which no node reads as a key.
+    pub(crate) fn names_an_empty_key(&self) -> bool {
+        self.idempotency_key.as_deref() == Some("")
+    }
+
     /// One custom metadata entry, which reaches the responder unchanged.
     #[must_use]
     pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
@@ -105,7 +183,7 @@ impl Call {
             op: self.op.to_string(),
             payload: Some(self.request),
             on_behalf_of: self.on_behalf_of.map_or_default(|user| user.0),
-            idempotency_key: String::new(),
+            idempotency_key: self.idempotency_key.unwrap_or_default(),
             timeout: self.timeout.map(CallTimeout::into_wire),
             wait_for_responder: None,
             max_attempts: 0,

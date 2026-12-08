@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
 use ostrel_backend::types::{ClaimId, RegRenewal, SessionId};
+use ostrel_backend::{BackendError, CLAIM_REPLAY_WINDOW};
 use ostrel_proto::identifiers::{AttemptRef, RegId};
+use tokio::time::Instant;
 
 use super::settings::Capacity;
 
@@ -17,6 +19,8 @@ pub struct SessionRegistrations {
     /// The attempts the Backend re-homed to this Session by a resume or a heartbeat, which no claim of its own
     /// booked.
     rebound: Vec<AttemptRef>,
+    /// Whether the responder said it takes no more invocations: no registration holds a credit from then on.
+    credits_stopped: bool,
 }
 
 #[derive(Debug)]
@@ -27,6 +31,39 @@ struct HeldRegistration {
     in_flight: Vec<AttemptRef>,
     /// How many claims the Backend has answered, which numbers the next claim.
     claims: u32,
+    /// The claim whose answer is unknown: the Backend may have claimed invocations for it that only a repeat
+    /// of that claim returns, which it does only within its replay window.
+    unanswered: Option<UnansweredClaim>,
+    /// Whether the responder gave the registration up. It is kept only for the claim in `unanswered`, until a
+    /// repeat of it is answered: it counts as no registration, holds no credit and takes no grant.
+    released: bool,
+}
+
+/// A claim the Backend did not answer in a way that says what it took.
+#[derive(Debug, Clone, Copy)]
+struct UnansweredClaim {
+    max: NonZeroU32,
+    /// The monotonic time when the claim was first tried, from which its replay window runs. The Backend's
+    /// window is a duration it keeps the claim for, so it is counted on a clock a step of the node's wall
+    /// clock cannot move, and the node's window ends no later than the Backend's. A repeat sent just inside the
+    /// node's window can still reach the Backend after its own ended, which takes it as a new claim with the
+    /// old `max`: what that answer returns is booked and sent like any claim's, so nothing claimed is dropped.
+    first_tried: Instant,
+}
+
+/// A claim the node stopped repeating because the Backend can no longer replay it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GivenUpClaim {
+    pub reg_id: RegId,
+    pub claim_id: ClaimId,
+}
+
+/// The next claim of a registration: a new one while it has credits, or the repeat of one whose answer is
+/// unknown, which asks for the invocations it first asked for whatever the credits are now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingClaim {
+    pub claim_id: ClaimId,
+    pub max: NonZeroU32,
 }
 
 /// What a grant of credits did to a registration.
@@ -48,11 +85,11 @@ pub struct UnknownRegistration {
 impl SessionRegistrations {
     /// How many registrations the Session holds, which `responders.max_registrations_per_session` caps.
     pub fn count(&self) -> usize {
-        self.held.len()
+        self.held.values().filter(|held| !held.released).count()
     }
 
     pub fn holds(&self, reg_id: &RegId) -> bool {
-        self.held.contains_key(reg_id)
+        self.held.get(reg_id).is_some_and(|held| !held.released)
     }
 
     /// Takes the registration into the Session with no credits, or gives one it already holds its new
@@ -60,20 +97,35 @@ impl SessionRegistrations {
     pub fn hold(&mut self, reg_id: RegId, capacity: Capacity) {
         self.held
             .entry(reg_id)
-            .and_modify(|held| held.capacity = capacity)
+            .and_modify(|held| {
+                held.capacity = capacity;
+                held.released = false;
+            })
             .or_insert_with(|| HeldRegistration {
                 capacity,
                 credits: 0,
                 in_flight: Vec::new(),
                 claims: 0,
+                unanswered: None,
+                released: false,
             });
     }
 
+    /// Gives the registration up. The attempts it claimed keep running on the Session, which still holds them
+    /// as re-homed ones: a stop of one reaches the responder at once, and its end frees nothing of the
+    /// registration. A claim of it whose answer is unknown outlives it, to be repeated until the Backend
+    /// answers: it may have claimed invocations that only the repeat returns.
     pub fn release(&mut self, reg_id: &RegId) -> Result<(), UnknownRegistration> {
-        self.held
-            .remove(reg_id)
-            .map(|_released| ())
-            .ok_or(UnknownRegistration { reg_id: *reg_id })
+        let held = self.entry_mut(reg_id)?;
+        let running = std::mem::take(&mut held.in_flight);
+        if held.unanswered.is_some() {
+            held.released = true;
+            held.credits = 0;
+        } else {
+            self.held.remove(reg_id);
+        }
+        self.rebound.extend(running);
+        Ok(())
     }
 
     /// Adds `credits` to the registration's, up to the capacity the attempts in flight leave free. A
@@ -93,32 +145,156 @@ impl SessionRegistrations {
         })
     }
 
+    /// Takes every credit back, as a responder that drains asks: the registrations advertise none from the
+    /// next renewal on, and what a claim whose answer is unknown asks for is not affected. Whether a grant
+    /// that follows is refused is the edge's to decide, from `credits_stopped`.
+    pub fn stop_credits(&mut self) {
+        self.credits_stopped = true;
+        for held in self.held.values_mut() {
+            held.credits = 0;
+        }
+    }
+
+    pub fn credits_stopped(&self) -> bool {
+        self.credits_stopped
+    }
+
     /// How many invocations the registration may claim now; none while it has no credits.
-    pub fn claimable(&self, reg_id: &RegId) -> Result<Option<NonZeroU32>, UnknownRegistration> {
+    #[cfg(test)]
+    pub(crate) fn claimable(
+        &self,
+        reg_id: &RegId,
+    ) -> Result<Option<NonZeroU32>, UnknownRegistration> {
         Ok(NonZeroU32::new(self.entry(reg_id)?.credits))
+    }
+
+    /// The claim the registration makes next: the repeat of one whose answer is unknown, else a new one with
+    /// as many invocations as it has credits; none while it has neither.
+    pub fn pending_claim(
+        &self,
+        session_id: &SessionId,
+        reg_id: &RegId,
+    ) -> Result<Option<PendingClaim>, UnknownRegistration> {
+        let held = self.claim_entry(reg_id)?;
+        Ok(held
+            .unanswered
+            .map(|unanswered| unanswered.max)
+            .or_else(|| NonZeroU32::new(held.credits))
+            .map(|max| PendingClaim {
+                claim_id: claim_id_of(session_id, reg_id, held.claims),
+                max,
+            }))
+    }
+
+    /// Notes that the Backend failed a claim of the registration, tried at the monotonic time `now`. Only
+    /// an error that says the claim was not applied says it took nothing. A lost answer, and an internal
+    /// failure, which the Redis adapter reports for a script that failed after it wrote and which a script
+    /// does not roll back, leave the answer unknown, from the first try of the claim on. Whether the claim was
+    /// already unknown before this failure.
+    pub fn claim_failed(
+        &mut self,
+        reg_id: &RegId,
+        error: &BackendError,
+        now: Instant,
+    ) -> Result<bool, UnknownRegistration> {
+        let held = self.claim_entry_mut(reg_id)?;
+        let was_unanswered = held.unanswered.is_some();
+        match error {
+            BackendError::Ambiguous { .. } | BackendError::Internal { .. } => {
+                if held.unanswered.is_none() {
+                    held.unanswered = NonZeroU32::new(held.credits).map(|max| UnansweredClaim {
+                        max,
+                        first_tried: now,
+                    });
+                }
+            }
+            BackendError::NotExecuted { .. }
+            | BackendError::Conflict { .. }
+            | BackendError::Invalid { .. } => {}
+        }
+        Ok(was_unanswered)
+    }
+
+    /// Stops repeating every claim whose replay window has passed at the monotonic time `now`: what such a
+    /// claim may have taken is recovered by the attempt's lease, as any lost delivery is. The registration then
+    /// claims afresh under a new claim id, and a registration the responder gave up is gone.
+    pub fn give_up_stale_claims(
+        &mut self,
+        session_id: &SessionId,
+        now: Instant,
+    ) -> Vec<GivenUpClaim> {
+        let stale: Vec<RegId> = self
+            .held
+            .iter()
+            .filter(|(_, held)| {
+                held.unanswered
+                    .is_some_and(|unanswered| window_has_passed(unanswered.first_tried, now))
+            })
+            .map(|(reg_id, _)| *reg_id)
+            .collect();
+        let mut given_up = Vec::with_capacity(stale.len());
+        for reg_id in stale {
+            let Some(held) = self.held.get_mut(&reg_id) else {
+                continue;
+            };
+            given_up.push(GivenUpClaim {
+                reg_id,
+                claim_id: claim_id_of(session_id, &reg_id, held.claims),
+            });
+            held.unanswered = None;
+            held.claims = held.claims.wrapping_add(1);
+            if held.released {
+                self.held.remove(&reg_id);
+            }
+        }
+        given_up
+    }
+
+    /// The registrations whose last claim has no answer, which a repeat of it settles: also one the responder
+    /// gave up since.
+    pub fn unanswered_claims(&self) -> Vec<RegId> {
+        self.held
+            .iter()
+            .filter(|(_, held)| held.unanswered.is_some())
+            .map(|(reg_id, _)| *reg_id)
+            .collect()
     }
 
     /// The id of the registration's next claim. A claim the node repeats before the Backend answered one
     /// carries the same id, so the Backend replays it instead of claiming more invocations. The Session is
     /// in it because a resumed Session counts from zero again, and the Backend keeps a claim's id for a
     /// replay window that outlives the Session it was made on.
-    pub fn claim_id(
+    #[cfg(test)]
+    pub(crate) fn claim_id(
         &self,
         session_id: &SessionId,
         reg_id: &RegId,
     ) -> Result<ClaimId, UnknownRegistration> {
-        Ok(claim_id_of(session_id, reg_id, self.entry(reg_id)?.claims))
+        Ok(claim_id_of(
+            session_id,
+            reg_id,
+            self.claim_entry(reg_id)?.claims,
+        ))
     }
 
     /// Books what a claim the Backend answered took: each attempt spends a credit and counts as in flight,
-    /// and the registration's next claim takes a new claim id.
+    /// and the registration's next claim takes a new claim id. What the answered claim of a registration the
+    /// responder gave up took is held by the Session as re-homed, and nothing is left of the registration.
     pub fn claimed(
         &mut self,
         reg_id: &RegId,
         attempts: impl IntoIterator<Item = AttemptRef>,
     ) -> Result<(), UnknownRegistration> {
-        let held = self.entry_mut(reg_id)?;
+        let held = self.claim_entry_mut(reg_id)?;
         held.claims = held.claims.wrapping_add(1);
+        held.unanswered = None;
+        if held.released {
+            self.held.remove(reg_id);
+            for attempt in attempts {
+                self.rebind(&attempt);
+            }
+            return Ok(());
+        }
         for attempt in attempts {
             held.credits = held.credits.saturating_sub(1);
             held.in_flight.push(attempt);
@@ -160,10 +336,17 @@ impl SessionRegistrations {
             .is_some()
     }
 
+    /// The registrations a claim is due for: the ones the Session holds, and the ones given up that a claim
+    /// whose answer is unknown is still owed.
+    pub fn claim_targets(&self) -> Vec<RegId> {
+        self.held.keys().copied().collect()
+    }
+
     /// The credits every registration of the Session advertises, for one `renew`.
     pub fn renewals(&self) -> Vec<RegRenewal> {
         self.held
             .iter()
+            .filter(|(_, held)| !held.released)
             .map(|(reg_id, held)| RegRenewal {
                 reg_id: *reg_id,
                 advertised_credits: held.credits,
@@ -171,17 +354,41 @@ impl SessionRegistrations {
             .collect()
     }
 
+    #[cfg(test)]
     fn entry(&self, reg_id: &RegId) -> Result<&HeldRegistration, UnknownRegistration> {
         self.held
             .get(reg_id)
+            .filter(|held| !held.released)
             .ok_or(UnknownRegistration { reg_id: *reg_id })
     }
 
     fn entry_mut(&mut self, reg_id: &RegId) -> Result<&mut HeldRegistration, UnknownRegistration> {
         self.held
             .get_mut(reg_id)
+            .filter(|held| !held.released)
             .ok_or(UnknownRegistration { reg_id: *reg_id })
     }
+
+    /// The registration a claim is made for, which includes one given up while its claim is unanswered.
+    fn claim_entry(&self, reg_id: &RegId) -> Result<&HeldRegistration, UnknownRegistration> {
+        self.held
+            .get(reg_id)
+            .ok_or(UnknownRegistration { reg_id: *reg_id })
+    }
+
+    fn claim_entry_mut(
+        &mut self,
+        reg_id: &RegId,
+    ) -> Result<&mut HeldRegistration, UnknownRegistration> {
+        self.held
+            .get_mut(reg_id)
+            .ok_or(UnknownRegistration { reg_id: *reg_id })
+    }
+}
+
+/// Whether the Backend can no longer replay a claim first tried at `first_tried`, at the time `now`.
+fn window_has_passed(first_tried: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(first_tried) >= CLAIM_REPLAY_WINDOW
 }
 
 /// A registration's claim id: its Session, its reg id and the number of claims the Backend has answered.

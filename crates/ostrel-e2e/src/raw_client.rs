@@ -17,7 +17,11 @@ use ostrel_proto::ostrel::gateway::v1::{
     Hello, InvokeClientFrame, InvokeServerFrame, SessionClientFrame, SessionServerFrame,
     session_client_frame,
 };
-use ostrel_sdk::{CAPABILITIES, RESPONDER_CAPABILITIES, SDK_NAME, SDK_VERSION};
+use ostrel_sdk::{RESPONDER_CAPABILITIES, SDK_NAME, SDK_VERSION};
+
+/// What a hand-written caller lists: every optional feature of the protocol a node serves a caller, so that
+/// a scenario sees each frame the node sends to one that can read it.
+const CAPABILITIES: &str = "attach,broadcast,cancel_by_key,moved,progress";
 use tokio::sync::{mpsc, oneshot};
 use tonic::metadata::{Ascii, MetadataValue};
 use tonic::transport::Channel;
@@ -30,7 +34,7 @@ const FRAMES: usize = 64;
 /// How long a request to the token endpoint may take.
 const TOKEN_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// The deadline of a call the helper writes a header for.
-const CALL_TIMEOUT: Duration = Duration::from_secs(20);
+const CALL_TIMEOUT: Duration = crate::wait::CALL_TIMEOUT_NO_DELAY_REACHES;
 /// What the node is told the client speaks.
 const PROTOCOL: &str = "ostrel.gateway.v1";
 const WAITED_FOR_A_FRAME: &str = "the next frame of the stream";
@@ -93,6 +97,17 @@ impl RawClient {
     /// The caller stream of a new call. Nothing is sent until the scenario sends a frame.
     pub fn invoke(&self) -> RawStream<InvokeClientFrame, InvokeServerFrame> {
         self.open(CAPABILITIES, |mut client, request| async move {
+            client.invoke(request).await
+        })
+    }
+
+    /// The caller stream of a new call whose rpc lists only `capabilities`, for a caller that cannot read
+    /// everything a node can send.
+    pub fn invoke_listing(
+        &self,
+        capabilities: &str,
+    ) -> RawStream<InvokeClientFrame, InvokeServerFrame> {
+        self.open(capabilities, |mut client, request| async move {
             client.invoke(request).await
         })
     }
@@ -265,6 +280,18 @@ pub fn hello() -> SessionClientFrame {
             ..Hello::default()
         })),
     }
+}
+
+/// The `Hello` of [`hello`] listing exactly `capabilities`.
+pub fn hello_listing(capabilities: &[&str]) -> SessionClientFrame {
+    let mut opening = hello();
+    if let Some(session_client_frame::Frame::Hello(hello)) = &mut opening.frame {
+        hello.capabilities = capabilities
+            .iter()
+            .map(|capability| (*capability).to_owned())
+            .collect();
+    }
+    opening
 }
 
 /// A header for a call of `op` with `payload`, whose deadline is generous and which sets nothing else.

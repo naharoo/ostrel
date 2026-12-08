@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
+use ostrel_core::admission::AdmittedCall;
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
-use ostrel_core::attachments::{CallRefused, Finished, Waiting};
+use ostrel_core::attachments::{CallRefused, Finished, Polled, Waiting};
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
     CallHeader, CancelCall, Credits, Detach, InvokeClientFrame, InvokeServerFrame, Item,
@@ -12,10 +13,10 @@ use tonic::Code;
 
 use super::*;
 use crate::gateway::frame_stream::{FrameSink, FrameStream, frame_channel, next_frame};
-use crate::gateway::frames::{accepted, final_outcome};
+use crate::gateway::frames::{accepted, branch_frame, final_outcome};
 use crate::gateway::test_support::{
     CLIENT, FakeNode, access_token, admitted_call, authenticated_client, cancel_stopping,
-    capturing_logs, listener, node_id, ok_outcome,
+    capturing_logs, conversation_ended, listener, node_id, ok_outcome,
 };
 
 /// One `Invoke`: the client frames the test sends, and what the conversation answered.
@@ -25,11 +26,31 @@ struct Invoke {
 }
 
 async fn invoke(node: &FakeNode, first: InvokeClientFrame) -> Invoke {
+    invoke_sending(node, first, BranchFrames::Declined).await
+}
+
+async fn invoke_sending(
+    node: &FakeNode,
+    first: InvokeClientFrame,
+    branches: BranchFrames,
+) -> Invoke {
+    invoke_listing(node, first, branches, ProgressFrames::Declined).await
+}
+
+/// A call whose caller lists, or not, the capabilities that make it a frame per branch and its progress.
+async fn invoke_listing(
+    node: &FakeNode,
+    first: InvokeClientFrame,
+    branches: BranchFrames,
+    progress: ProgressFrames,
+) -> Invoke {
     let (client, frames) = frame_channel::<InvokeClientFrame>();
     client.send(first).await.expect("the conversation reads");
     let server = serve(
         &node.service(),
         authenticated_client().await,
+        branches,
+        progress,
         Box::pin(frames),
     )
     .await;
@@ -43,6 +64,8 @@ async fn invoke_without_frames(node: &FakeNode) -> Status {
     serve(
         &node.service(),
         authenticated_client().await,
+        BranchFrames::Declined,
+        ProgressFrames::Declined,
         Box::pin(frames),
     )
     .await
@@ -157,6 +180,8 @@ async fn an_invoke_whose_client_stream_fails_carries_the_failure() {
     let refused = serve(
         &node.service(),
         authenticated_client().await,
+        BranchFrames::Declined,
+        ProgressFrames::Declined,
         Box::pin(frames),
     )
     .await
@@ -323,12 +348,83 @@ async fn an_admitted_call_is_accepted_and_then_final() {
 
     let mut invoke = invoke(&node, header(create())).await;
 
-    assert_eq!(invoke.next_frame().await, accepted(&admitted_call(call_id)));
+    assert_eq!(
+        invoke.next_frame().await,
+        accepted(&admitted_call(call_id), node.keepalive_interval())
+    );
     assert_eq!(
         invoke.next_frame().await,
         final_outcome(ok_outcome(), b"the response")
     );
     assert!(invoke.ended().await, "the rpc completes OK after its final");
+}
+
+fn branch_of(group: &str, payload: &[u8]) -> ostrel_proto::ostrel::gateway::v1::BranchResult {
+    ostrel_proto::ostrel::gateway::v1::BranchResult {
+        group: group.to_owned(),
+        outcome: Some(ok_outcome()),
+        payload: payload.to_vec(),
+    }
+}
+
+#[tokio::test]
+async fn a_caller_that_lists_broadcast_is_sent_a_branch_between_its_accepted_and_its_final() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_admit(Ok(admitted_call(call_id)))
+        .will_poll_with_branches(Ok(Polled {
+            progress: None,
+            branches: vec![branch_of("eu", b"e")],
+            waiting: Waiting::Answered(Finished {
+                outcome: ok_outcome(),
+                response: Vec::new().into(),
+                branches: vec![branch_of("eu", b"e")],
+            }),
+        }));
+
+    let mut invoke = invoke_sending(&node, header(create()), BranchFrames::Wanted).await;
+
+    assert_eq!(
+        invoke.next_frame().await,
+        accepted(&admitted_call(call_id), node.keepalive_interval())
+    );
+    assert_eq!(
+        invoke.next_frame().await,
+        branch_frame(branch_of("eu", b"e"))
+    );
+    let last = invoke.next_frame().await;
+    let Some(Frame::Final(ending)) = last.frame else {
+        panic!("the call ends with a final frame, got {last:?}");
+    };
+    assert_eq!(ending.branches, vec![branch_of("eu", b"e")]);
+    assert!(invoke.ended().await, "the rpc completes OK after its final");
+}
+
+#[tokio::test]
+async fn a_caller_that_does_not_list_broadcast_is_sent_its_final_alone() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_admit(Ok(admitted_call(call_id)))
+        .will_poll(Ok(Waiting::Answered(Finished {
+            outcome: ok_outcome(),
+            response: Vec::new().into(),
+            branches: vec![branch_of("eu", b"e")],
+        })));
+
+    let mut invoke = invoke(&node, header(create())).await;
+
+    invoke.next_frame().await;
+    let last = invoke.next_frame().await;
+    let Some(Frame::Final(ending)) = last.frame else {
+        panic!("the call ends with a final frame, got {last:?}");
+    };
+    assert_eq!(ending.branches, vec![branch_of("eu", b"e")]);
+    assert!(invoke.ended().await);
+    assert_eq!(
+        node.asked().branch_polled,
+        Vec::new(),
+        "the branches of a caller that did not ask for them are not read"
+    );
 }
 
 #[tokio::test]
@@ -368,7 +464,7 @@ async fn an_admitted_call_whose_caller_stopped_reading_is_not_waited_on() {
 
     let invoke = invoke(&node, header(create())).await;
     drop(invoke.server);
-    tokio::task::yield_now().await;
+    conversation_ended(&invoke.client).await;
 
     assert_eq!(
         node.asked().admitted.len(),
@@ -537,4 +633,125 @@ async fn what_an_invoke_logs_is_in_the_context_of_its_call_and_holds_neither_its
         !everything.contains(&access_token().await),
         "the token of a call is never logged: {everything}"
     );
+}
+
+fn accepted_of(frame: InvokeServerFrame) -> ostrel_proto::ostrel::gateway::v1::Accepted {
+    match frame.frame {
+        Some(Frame::Accepted(accepted)) => accepted,
+        other => panic!("expected an accepted frame, got {other:?}"),
+    }
+}
+
+fn finished_ok() -> Waiting {
+    Waiting::Answered(Finished {
+        outcome: ok_outcome(),
+        response: "the response".into(),
+        branches: Vec::new(),
+    })
+}
+
+#[tokio::test]
+async fn accepted_tells_the_caller_the_keepalive_interval_the_node_keeps() {
+    let node = FakeNode::keeping_alive_every(Duration::from_millis(7_500));
+    node.will_admit(Ok(admitted_call(CallId::generate())))
+        .will_poll(Ok(finished_ok()));
+
+    let mut invoke = invoke(&node, header(create())).await;
+
+    assert_eq!(
+        accepted_of(invoke.next_frame().await).keepalive_interval,
+        Some(prost_types::Duration {
+            seconds: 7,
+            nanos: 500_000_000
+        })
+    );
+}
+
+#[tokio::test]
+async fn accepted_names_the_interval_of_the_node_that_admitted_not_a_constant() {
+    let node = FakeNode::keeping_alive_every(Duration::from_secs(3));
+    node.will_admit(Ok(admitted_call(CallId::generate())))
+        .will_poll(Ok(finished_ok()));
+
+    let mut invoke = invoke(&node, header(create())).await;
+
+    assert_eq!(
+        accepted_of(invoke.next_frame().await).keepalive_interval,
+        Some(prost_types::Duration {
+            seconds: 3,
+            nanos: 0
+        })
+    );
+}
+
+#[tokio::test]
+async fn accepted_says_attached_for_a_duplicate_and_not_for_a_new_call() {
+    let node = FakeNode::new();
+    node.will_admit(Ok(AdmittedCall {
+        attached: true,
+        ..admitted_call(CallId::generate())
+    }))
+    .will_poll(Ok(finished_ok()))
+    .will_admit(Ok(admitted_call(CallId::generate())))
+    .will_poll(Ok(finished_ok()));
+
+    let mut duplicate = invoke(&node, header(create())).await;
+    let mut original = invoke(&node, header(create())).await;
+
+    assert!(accepted_of(duplicate.next_frame().await).attached);
+    assert!(!accepted_of(original.next_frame().await).attached);
+}
+
+fn reported(percent: u32, message: &str) -> ostrel_core::attachments::Reported {
+    ostrel_core::attachments::Reported {
+        report: ostrel_proto::ostrel::gateway::v1::Progress {
+            percent: Some(percent),
+            message: message.to_owned(),
+            at: None,
+        },
+        read_at: ostrel_proto::identifiers::Ts::try_from(10_000_000_i64).expect("an instant"),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_caller_that_lists_progress_is_sent_the_report_of_its_call_between_its_accepted_and_its_final()
+ {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_admit(Ok(admitted_call(call_id)))
+        .will_poll_with_progress(Ok(Polled {
+            branches: Vec::new(),
+            waiting: Waiting::Poll {
+                after: Duration::from_secs(1),
+            },
+            progress: Some(reported(40, "exporting")),
+        }))
+        .will_poll_with_progress(Ok(Polled {
+            branches: Vec::new(),
+            waiting: Waiting::Answered(Finished {
+                outcome: ok_outcome(),
+                response: Vec::new().into(),
+                branches: Vec::new(),
+            }),
+            progress: None,
+        }));
+
+    let mut invoke = invoke_listing(
+        &node,
+        header(create()),
+        BranchFrames::Declined,
+        ProgressFrames::Wanted,
+    )
+    .await;
+
+    assert_eq!(
+        invoke.next_frame().await,
+        accepted(&admitted_call(call_id), node.keepalive_interval())
+    );
+    assert_eq!(
+        invoke.next_frame().await,
+        crate::gateway::frames::progress_frame(reported(40, "exporting").report)
+    );
+    let last = invoke.next_frame().await;
+    assert!(matches!(last.frame, Some(Frame::Final(_))), "{last:?}");
 }

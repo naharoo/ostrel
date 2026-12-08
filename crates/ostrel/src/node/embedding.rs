@@ -9,6 +9,7 @@ use ostrel_backend::Clock;
 use tokio::sync::oneshot;
 
 use super::start::Start;
+use super::startup::StartStep;
 use super::{StartupAbort, run};
 use crate::dev::settings::DevSettings;
 
@@ -45,6 +46,7 @@ pub struct Embedding {
     ops: Option<SocketAddr>,
     control: Option<SocketAddr>,
     listeners: Vec<(String, SocketAddr)>,
+    stop_at: Option<StartStep>,
 }
 
 impl Embedding {
@@ -59,8 +61,23 @@ impl Embedding {
             ops: None,
             control: None,
             listeners: Vec::new(),
+            stop_at: None,
         };
         (embedding, bound)
+    }
+
+    /// Has the node stop at `step` of its start, whether or not its shutdown was asked for. It is public only
+    /// because the sweep over every step is an integration test, a crate of its own that no `pub(crate)` or
+    /// `cfg(test)` reaches, and a feature would make `cargo nextest run -p ostrel` skip that test unseen.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn stopping_at(mut self, step: StartStep) -> Self {
+        self.stop_at = Some(step);
+        self
+    }
+
+    pub(super) fn stop_step(&self) -> Option<StartStep> {
+        self.stop_at
     }
 
     #[must_use]

@@ -157,10 +157,7 @@ async fn fetch_sends_the_bearer_token_read_from_its_file_on_every_fetch() {
 #[tokio::test]
 async fn fetch_reports_an_unreadable_bearer_token_file() {
     let missing = PathBuf::from("/nonexistent/ostrel/token");
-    let mut jwks_source = source(
-        "http://127.0.0.1:9",
-        Some("http://127.0.0.1:9/keys".to_owned()),
-    );
+    let mut jwks_source = source("http://unused", Some("http://unused/keys".to_owned()));
     jwks_source.bearer_token_file = Some(missing.clone());
     assert_eq!(
         fetcher(jwks_source).fetch().await.unwrap_err(),
@@ -218,9 +215,9 @@ async fn fetch_reports_a_document_that_is_not_a_key_set() {
 
 #[tokio::test]
 async fn fetch_reports_a_connection_failure() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/keys", listener.local_addr().unwrap());
-    drop(listener);
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let url = format!("http://{}/keys", held.local_addr().unwrap());
     assert_eq!(
         fetcher(source("http://unused", Some(url.clone())))
             .fetch()

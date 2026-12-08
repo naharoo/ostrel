@@ -1,33 +1,87 @@
 //! The use cases of the call lifecycle the Gateway service drives.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ostrel_config::ListenerConfig;
 use ostrel_core::admission::caller::Caller;
 use ostrel_core::admission::rejection::AdmissionError;
 use ostrel_core::admission::{AdmissionRequest, AdmittedCall};
-use ostrel_core::attachments::{Attached, Attachment, CallLookup, CallRefused, CallWatch, Waiting};
-use ostrel_core::cancellation::{CancelReason, CancelResult};
-use ostrel_proto::identifiers::CallId;
+use ostrel_core::attachments::{
+    Attached, Attachment, CallLookup, CallRefused, CallWatch, CancelAnswer, Polled, Waiting,
+};
+use ostrel_core::cancellation::{CancelReason, CancelResult, KeyCancelRefused};
+use ostrel_proto::identifiers::{CallId, OpId};
 
 /// What a use case answers once it has read the Backend.
 type Answer<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 pub type Admit =
     Arc<dyn Fn(AdmissionRequest) -> Answer<Result<AdmittedCall, AdmissionError>> + Send + Sync>;
+/// An attach of a party on a listener, which only shows it the calls of the ops that listener exposes.
 pub type AttachToCall = Arc<
-    dyn Fn(Caller, CallId, Option<Duration>) -> Answer<Result<Attached, CallRefused>> + Send + Sync,
+    dyn Fn(
+            Caller,
+            CallId,
+            Option<Duration>,
+            ListenerConfig,
+        ) -> Answer<Result<Attached, CallRefused>>
+        + Send
+        + Sync,
 >;
 /// A watch of the call a party waits on, opened before its first read.
 pub type WatchCall = Arc<dyn Fn(CallId) -> Answer<CallWatch> + Send + Sync>;
 pub type PollAttachment =
     Arc<dyn Fn(Attachment) -> Answer<Result<Waiting, CallRefused>> + Send + Sync>;
-pub type LookUpCall =
-    Arc<dyn Fn(Caller, CallId) -> Answer<Result<CallLookup, CallRefused>> + Send + Sync>;
+/// A read of the attachment's call that also says which branches of a Broadcast to send the party, given
+/// the groups it was already sent.
+pub type PollAttachmentWithBranches =
+    Arc<dyn Fn(Attachment, BTreeSet<String>) -> Answer<Result<Polled, CallRefused>> + Send + Sync>;
+/// A read of the attachment's call that also carries the call's latest progress report, and no branch.
+pub type PollAttachmentWithProgress =
+    Arc<dyn Fn(Attachment) -> Answer<Result<Polled, CallRefused>> + Send + Sync>;
+/// Where a call stands for a party on a listener, which only shows it the calls of the ops that listener
+/// exposes.
+pub type LookUpCall = Arc<
+    dyn Fn(Caller, CallId, ListenerConfig) -> Answer<Result<CallLookup, CallRefused>> + Send + Sync,
+>;
+/// Where a call stands after a cancel the party was allowed to make: the attach rule does not apply, and the
+/// listener still decides which calls it shows.
+pub type LookUpAfterCancel = Arc<
+    dyn Fn(Caller, CallId, ListenerConfig) -> Answer<Result<CancelAnswer, CallRefused>>
+        + Send
+        + Sync,
+>;
+/// A cancel the call's own stream sends: the stream was opened through its listener's check.
 pub type RequestCancel = Arc<
     dyn Fn(Caller, CallId, CancelReason) -> Answer<Result<CancelResult, CallRefused>> + Send + Sync,
+>;
+/// A standalone cancel by call id of a party on a listener, which only reaches the calls of the ops that
+/// listener exposes.
+pub type RequestCancelOnListener = Arc<
+    dyn Fn(
+            Caller,
+            CallId,
+            CancelReason,
+            ListenerConfig,
+        ) -> Answer<Result<CancelResult, CallRefused>>
+        + Send
+        + Sync,
+>;
+/// A cancel of the call a party's own dedup scope holds under a key, for an op.
+pub type RequestCancelByKey = Arc<
+    dyn Fn(
+            Caller,
+            OpId,
+            String,
+            CancelReason,
+            ListenerConfig,
+        ) -> Answer<Result<CancelResult, KeyCancelRefused>>
+        + Send
+        + Sync,
 >;
 
 /// The call lifecycle as the gRPC listener drives it: one function per use case, so the listener holds
@@ -39,6 +93,11 @@ pub struct CallUseCases {
     pub attach: AttachToCall,
     pub watch: WatchCall,
     pub poll: PollAttachment,
+    pub poll_branches: PollAttachmentWithBranches,
+    pub poll_progress: PollAttachmentWithProgress,
     pub look_up: LookUpCall,
+    pub look_up_after_cancel: LookUpAfterCancel,
     pub cancel: RequestCancel,
+    pub cancel_on: RequestCancelOnListener,
+    pub cancel_by_key: RequestCancelByKey,
 }

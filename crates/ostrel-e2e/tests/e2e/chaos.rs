@@ -8,8 +8,8 @@ use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 
 use crate::support::{Test, accepted, cluster_serving_contracts, invoice_of, issue_call};
 
-const LONG_CALL_TIMEOUT: Duration = Duration::from_secs(120);
-const CALL_TIMEOUT: Duration = Duration::from_secs(20);
+const LONG_CALL_TIMEOUT: Duration = ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES;
+const CALL_TIMEOUT: Duration = ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_nodes_of_both_the_caller_and_the_responder_die_and_a_third_node_carries_the_one_result()
@@ -34,7 +34,7 @@ async fn the_nodes_of_both_the_caller_and_the_responder_die_and_a_third_node_car
     let completion = bounded("the result", GRACE * 3, handle.result()).await?;
 
     assert_eq!(invoice_of(completion)?, invoice_number(&order));
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     Ok(())
 }
 
@@ -53,6 +53,6 @@ async fn a_responder_that_resumed_on_another_node_is_given_the_calls_made_after_
 
     let completion = caller.call(issue_call("after-resume", CALL_TIMEOUT)?).await;
     assert_eq!(invoice_of(completion)?, invoice_number("after-resume"));
-    assert_eq!(responder.count("started after-resume"), 1);
+    responder.exactly("started after-resume", 1).await?;
     Ok(())
 }

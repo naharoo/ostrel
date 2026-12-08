@@ -1,7 +1,5 @@
 //! What a node answers to frames and bytes no well-formed client writes, and that it serves on.
 
-use std::time::Duration;
-
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::raw_client::{RawError, RawStream, hello};
 use ostrel_e2e::wait::GRACE;
@@ -58,14 +56,17 @@ async fn serves_on(cluster: &Cluster) -> Result<(), Box<dyn std::error::Error>> 
     let after = cluster
         .client(0)
         .await?
-        .call(issue_call("after-the-abuse", Duration::from_secs(20))?)
+        .call(issue_call(
+            "after-the-abuse",
+            ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES,
+        )?)
         .await;
     let after = failed(after)?;
     assert_eq!(
         (after.code(), after.executed()),
         (OutcomeCode::NoResponders, Executed::No)
     );
-    assert_eq!(cluster.node(0).ready_status().await, Some(200));
+    assert_eq!(cluster.node(0).ready_status().await, Ok(Some(200)));
     Ok(())
 }
 
@@ -157,10 +158,13 @@ async fn a_call_stream_that_breaks_the_protocol_ends_with_the_status_it_names_an
     let after = cluster
         .client(0)
         .await?
-        .call(issue_call("after-the-abuse", Duration::from_secs(20))?)
+        .call(issue_call(
+            "after-the-abuse",
+            ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES,
+        )?)
         .await;
     assert_eq!(invoice_of(after)?, invoice_number("after-the-abuse"));
-    assert_eq!(cluster.node(0).ready_status().await, Some(200));
+    assert_eq!(cluster.node(0).ready_status().await, Ok(Some(200)));
     Ok(())
 }
 

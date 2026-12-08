@@ -12,7 +12,7 @@ use prost::Message as _;
 
 use crate::support::{Test, cluster_serving_shipping, dispatch_call, failed, route_call, written};
 
-const CALL_TIMEOUT: Duration = Duration::from_secs(20);
+const CALL_TIMEOUT: Duration = ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES;
 
 fn label_of(completion: Completion) -> Result<String, Box<dyn std::error::Error>> {
     match completion {
@@ -67,10 +67,18 @@ async fn a_targeted_call_reaches_only_the_responder_of_the_group_it_names() -> T
         assert_eq!(label, &label_number(parcel));
     }
     for round in 0..4 {
-        assert_eq!(north.count(&format!("started to-north-{round}")), 1);
-        assert_eq!(north.count(&format!("started to-south-{round}")), 0);
-        assert_eq!(south.count(&format!("started to-south-{round}")), 1);
-        assert_eq!(south.count(&format!("started to-north-{round}")), 0);
+        north
+            .exactly(&format!("started to-north-{round}"), 1)
+            .await?;
+        north
+            .exactly(&format!("started to-south-{round}"), 0)
+            .await?;
+        south
+            .exactly(&format!("started to-south-{round}"), 1)
+            .await?;
+        south
+            .exactly(&format!("started to-north-{round}"), 0)
+            .await?;
     }
     Ok(())
 }
@@ -91,7 +99,7 @@ async fn a_targeted_call_to_a_group_nobody_serves_ends_no_responders_with_execut
         (failure.code(), failure.executed(), failure.detail_code()),
         (OutcomeCode::NoResponders, Executed::No, "")
     );
-    assert_eq!(north.count("started to-nowhere"), 0);
+    north.exactly("started to-nowhere", 0).await?;
     Ok(())
 }
 

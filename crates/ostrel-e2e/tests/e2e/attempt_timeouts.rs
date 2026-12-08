@@ -28,7 +28,7 @@ use ostrel_proto::ostrel::gateway::v1::{CancelRequest, GetCallRequest, cancel_re
 use crate::support::{
     FIRST_BACKOFF, LEASE_TTL, LONGEST_CALL, Test, accepted, accepted_call_id, cluster_with,
     create_call, create_header_frame, final_of, outcome_of, recorded, retry_policy, retrying,
-    triple, watching_reapers,
+    triple,
 };
 
 /// How long an attempt of these clusters may run.
@@ -109,7 +109,7 @@ async fn an_attempt_that_outlives_its_timeout_is_told_to_stop_and_ends_its_call_
         )
     );
     assert_eq!(ended.attempts, 1);
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     Ok(())
 }
 
@@ -145,7 +145,7 @@ async fn an_attempt_that_outlives_its_timeout_is_retried_after_the_backoff_and_t
     })
     .await?;
     cluster.until_credits_advertised(Orders::CREATE, 2).await?;
-    let started_while_waiting = serving.count(&started);
+    let started_while_waiting = serving.settled_count(&started).await?;
     cluster.advance_clock(FIRST_BACKOFF).await?;
     serving.event("the retry starting", &started, GRACE).await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
@@ -160,18 +160,15 @@ async fn an_attempt_that_outlives_its_timeout_is_retried_after_the_backoff_and_t
     let ended = outcome_of(&status)?;
     assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
     assert_eq!(ended.attempts, 2);
-    assert_eq!((stalled.count(&started), serving.count(&started)), (1, 1));
+    stalled.exactly(&started, 1).await?;
+    serving.exactly(&started, 1).await?;
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stopping_attempt_that_answers_ok_before_its_retry_is_dispatched_wins_and_the_retry_never_starts()
 -> Test {
-    let cluster = cluster_with(watching_reapers(timing_out_after_six_minutes(
-        1,
-        retry_policy(),
-    )))
-    .await?;
+    let cluster = cluster_with(timing_out_after_six_minutes(1, retry_policy())).await?;
     let mut responder = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
@@ -211,7 +208,7 @@ async fn a_stopping_attempt_that_answers_ok_before_its_retry_is_dispatched_wins_
     let ended = outcome_of(&status)?;
     assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
     assert_eq!(ended.attempts, 1, "the retry was never dispatched");
-    assert_eq!(responder.count(&started), 1);
+    responder.exactly(&started, 1).await?;
     Ok(())
 }
 
@@ -296,10 +293,10 @@ async fn a_stopping_attempt_whose_responder_is_killed_ends_only_itself_and_the_c
     let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
     until("an attempt starting", GRACE, || async {
-        (first.count(&started) + second.count(&started) == 1).then_some(())
+        (first.has_reported(&started) || second.has_reported(&started)).then_some(())
     })
     .await?;
-    let (victim, survivor) = if first.count(&started) == 1 {
+    let (victim, survivor) = if first.has_reported(&started) {
         (&mut first, &mut second)
     } else {
         (&mut second, &mut first)
@@ -345,6 +342,7 @@ async fn a_stopping_attempt_whose_responder_is_killed_ends_only_itself_and_the_c
     let ended = outcome_of(&status)?;
     assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
     assert_eq!(ended.attempts, 2);
-    assert_eq!((victim.count(&started), survivor.count(&started)), (1, 1));
+    victim.exactly(&started, 1).await?;
+    survivor.exactly(&started, 1).await?;
     Ok(())
 }

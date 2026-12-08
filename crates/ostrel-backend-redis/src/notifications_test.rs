@@ -29,7 +29,7 @@ async fn open_at(url: &str, prefix: &str, connections: u32) -> Notifications {
     let pool = CommandPool::open(
         RedisTarget::standalone(url).unwrap(),
         NonZeroU32::new(1).unwrap(),
-        WAIT,
+        crate::test_support::COMMAND_TIMEOUT,
     )
     .await
     .unwrap();
@@ -492,7 +492,7 @@ fn a_message_that_is_no_event_is_dropped_with_a_warning_naming_its_channel() {
         .without_time()
         .with_writer(move || writer.clone())
         .finish();
-    let _default = tracing::subscriber::set_default(subscriber);
+    let _default = crate::test_support::set_logger(subscriber);
 
     hub.receive(PushInfo {
         kind: redis::PushKind::Message,
@@ -1097,7 +1097,7 @@ async fn a_pub_sub_connection_that_cannot_be_reopened_is_tried_again_until_it_op
         .without_time()
         .with_writer(move || writer.clone())
         .finish();
-    let _default = tracing::subscriber::set_default(subscriber);
+    let _default = crate::test_support::set_logger(subscriber);
     let notifications = open_at(&redis.url_for("node", "secret"), "test:", 1).await;
     let mut events = notifications
         .subscribe(&[Channel::Contracts])

@@ -121,6 +121,8 @@ pub(crate) fn details() -> CallDetails {
     CallDetails {
         attempt: attempt(CALL, 1),
         deadline: at(DEADLINE),
+        attempt_deadline: None,
+        declared_errors: Vec::new(),
         idempotency_key: None,
         metadata: BTreeMap::new(),
         client: identity("billing-worker"),
@@ -290,6 +292,20 @@ impl NodeSession {
                 return deregister;
             }
             panic!("the test wanted a Deregister, got {frame:?}")
+        }
+    }
+
+    /// The deregistration, answering every heartbeat the sdk writes on the way, as a node that stays alive does.
+    pub(crate) async fn deregister_acking_heartbeats(&mut self) -> wire::Deregister {
+        loop {
+            let frame = self.wanted("a Deregister").await;
+            if let client::Frame::Heartbeat(_) = frame {
+                self.send(heartbeat_ack(Vec::new())).await;
+            } else if let client::Frame::Deregister(deregister) = frame {
+                return deregister;
+            } else {
+                panic!("the test wanted a Deregister, got {frame:?}")
+            }
         }
     }
 
@@ -569,6 +585,22 @@ pub(crate) fn welcome() -> wire::Welcome {
     }
 }
 
+/// The `Welcome` of a node that answers a `Drain` with `Drained`.
+pub(crate) fn welcome_listing_drain_ack() -> wire::Welcome {
+    wire::Welcome {
+        capabilities: vec![
+            "drain_ack".to_owned(),
+            "progress".to_owned(),
+            "resume".to_owned(),
+        ],
+        ..welcome()
+    }
+}
+
+pub(crate) fn drained() -> server::Frame {
+    server::Frame::Drained(wire::Drained {})
+}
+
 pub(crate) fn registered(reg_ref: &str) -> server::Frame {
     server::Frame::Registered(wire::Registered {
         reg_ref: reg_ref.to_owned(),
@@ -594,6 +626,7 @@ pub(crate) fn invocation_frame(
 ) -> wire::Invocation {
     wire::Invocation {
         r#ref: Some(wire_attempt(&attempt(call, number))),
+        reg_id: if op == ISSUE { REG_BILLING } else { REG }.to_owned(),
         op: op.to_owned(),
         revision: 1,
         exchange_pattern: wire::ExchangePattern::RequestResponse.into(),
@@ -610,6 +643,20 @@ pub(crate) fn invocation_frame(
 
 pub(crate) fn invocation(call: &str, number: u32, op: &str, payload: &[u8]) -> server::Frame {
     server::Frame::Invocation(invocation_frame(call, number, op, payload))
+}
+
+/// An invocation the node claimed through the registration it holds as `reg_id`.
+pub(crate) fn invocation_through(
+    reg_id: &str,
+    call: &str,
+    number: u32,
+    op: &str,
+    payload: &[u8],
+) -> server::Frame {
+    server::Frame::Invocation(wire::Invocation {
+        reg_id: reg_id.to_owned(),
+        ..invocation_frame(call, number, op, payload)
+    })
 }
 
 fn attempt_state(
@@ -678,6 +725,7 @@ pub(crate) fn go_away(reconnect_after: Option<Duration>) -> server::Frame {
 /// The invocation of the attempt `number` of `call`, which asks `CREATE` to handle `the request`.
 pub(crate) fn invoked(call: &str, number: u32) -> Invoked {
     Invoked {
+        reg_id: REG.parse().expect("the test's own registration id"),
         op: CREATE.parse().expect("the test's own op id"),
         payload: b"the request".to_vec(),
         details: CallDetails {
@@ -721,7 +769,7 @@ pub(crate) fn captured() -> (Logs, tracing::subscriber::DefaultGuard) {
         .with_ansi(false)
         .with_writer(move || Sink(Arc::clone(&sink)))
         .finish();
-    (Logs(buffer), tracing::subscriber::set_default(subscriber))
+    (Logs(buffer), crate::test_support::set_logger(subscriber))
 }
 
 /// What every frame a test collected carries, encoded, so a test can look for bytes that must not be

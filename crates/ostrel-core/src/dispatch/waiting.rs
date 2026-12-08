@@ -54,7 +54,8 @@ impl Dispatcher<'_> {
         if delivered_at_least_once(&record) && !matches!(call.plan(), DispatchPlan::Broadcast(_)) {
             self.queue_for_any_group(call).await
         } else {
-            self.wait(call, now).await
+            self.wait(call, now, !delivered_at_least_once(&record))
+                .await
         }
     }
 
@@ -88,18 +89,34 @@ impl Dispatcher<'_> {
         }
     }
 
-    /// Makes the call wait, with its `Wait` entry due at the next check: a recheck interval from now, and never
-    /// after the end of the wait.
-    async fn wait(&self, call: &DispatchableCall, now: Ts) -> Result<Dispatched, DispatchError> {
+    /// Makes the call wait, with its `Wait` entry due at the next check, and never after the end of the wait: a
+    /// recheck interval from now, or, where this node holds a waiter for a call whose wait is node-driven
+    /// (`leased`), the two intervals its liveness lease lasts, which the waiter renews.
+    async fn wait(
+        &self,
+        call: &DispatchableCall,
+        now: Ts,
+        leased: bool,
+    ) -> Result<Dispatched, DispatchError> {
         let until = call.wait_until();
-        let recheck_at =
-            instant_after(now, self.recheck_interval).map_or(until, |at| at.min(until));
+        let place = self.reserve_waiter(call);
+        let lease = if place.is_some() && leased {
+            self.recheck_interval.saturating_mul(2)
+        } else {
+            self.recheck_interval
+        };
+        let recheck_at = instant_after(now, lease).map_or(until, |at| at.min(until));
         match self
             .backend
             .wait(&call.call_id(), until, Some(recheck_at))
             .await?
         {
-            Transition::Applied(_) => Ok(Dispatched::Waiting { until }),
+            Transition::Applied(_) => {
+                if let Some(place) = place {
+                    place.hold(call, until, leased);
+                }
+                Ok(Dispatched::Waiting { until })
+            }
             Transition::Stale => Ok(Dispatched::Stale),
         }
     }
@@ -140,7 +157,7 @@ impl Dispatcher<'_> {
 
     /// Whether the call has a group to go to: any group with a live registration for a Broadcast, which goes
     /// to all of them, else the group its selection draws.
-    fn has_usable_group(&self, call: &DispatchableCall, members: &[GroupInfo]) -> bool {
+    pub(super) fn has_usable_group(&self, call: &DispatchableCall, members: &[GroupInfo]) -> bool {
         match call.plan() {
             DispatchPlan::Broadcast(_) => members.iter().any(|info| info.live_registrations > 0),
             DispatchPlan::Unicast | DispatchPlan::Branch(_) => call
@@ -245,8 +262,26 @@ impl Dispatcher<'_> {
         Ok(dispatched)
     }
 
+    /// Dispatches one call a waiter holds on the membership its caller already read, unless the call is gone or
+    /// no longer waits. The membership is not read again: a group that appears after the read is announced to
+    /// the waiter, which the call keeps, or found by the next pass.
+    pub(super) async fn wake_on(
+        &self,
+        call_id: CallId,
+        members: &[GroupInfo],
+    ) -> Result<Option<Dispatched>, DispatchError> {
+        let Some(record) = self.backend.call(&call_id).await? else {
+            return Ok(None);
+        };
+        if record.state != CallState::Waiting {
+            return Ok(None);
+        }
+        let call = DispatchableCall::of_record(call_id, &record)?;
+        self.dispatch_on(&call, members).await.map(Some)
+    }
+
     /// Dispatches one call a listing found waiting, unless it is gone or no longer waits.
-    async fn wake(&self, call_id: CallId) -> Result<Option<Dispatched>, DispatchError> {
+    pub(super) async fn wake(&self, call_id: CallId) -> Result<Option<Dispatched>, DispatchError> {
         let Some(record) = self.backend.call(&call_id).await? else {
             return Ok(None);
         };

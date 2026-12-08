@@ -5,12 +5,15 @@
 
 use std::future::Future;
 use std::sync::Arc;
-use std::time::Duration;
 
-use ostrel_sdk::{Ctx, DeclaredReply, Handled, Handler, Handlers, HandlersError};
+use ostrel_sdk::{
+    Ctx, DeclaredReply, Handled, Handler, HandlerError, Handlers, HandlersError,
+    UndeclaredResult as _,
+};
 use ostrel_testkit::billing_contract::{InvoicesHandler, InvoicesIssueError, pb as billing};
 use ostrel_testkit::example_contract::{
-    OrdersCancelError, OrdersCreateError, OrdersHandler, OrdersMoveError, OrdersReserveError,
+    NoticesAnnounceError, NoticesConfirmError, NoticesHandler, OrdersAmendError, OrdersCancelError,
+    OrdersCreateError, OrdersHandler, OrdersMoveError, OrdersReserveError, OrdersRestockError,
     OrdersTrackError, pb,
 };
 
@@ -26,14 +29,38 @@ pub const CARRIER: &str = "e2e-carrier";
 const UNLISTED_ERROR: &str = "acme.shipping.v1.Label";
 /// Bytes that are not a protobuf message at all: a field number of zero.
 const UNDECODABLE: [u8; 3] = [0x00, 0x00, 0x00];
+/// The message of the declared error a refused order fails with.
+pub const REFUSAL_MESSAGE: &str = "the shelf is empty";
+/// The message of the retryable declared error a warehouse fails with.
+pub const RETRY_MESSAGE: &str = "the shelf is being recounted";
+
+/// What `Behaviour::ReportsTwice` reports, each report once its gate is released.
+pub const FIRST_PERCENT: u8 = 30;
+pub const FIRST_REPORT: &str = "the shelves are being counted";
+pub const SECOND_PERCENT: u8 = 60;
+pub const SECOND_REPORT: &str = "the shelves are counted";
+
+/// The gate a notice of `value` waits at, which a scenario releases to let its branches answer.
+pub fn notice_gate(value: u32) -> String {
+    format!("notice-{value}")
+}
+
+/// The id that scripts what a handler does with a notice of `value`: a notice of zero is answered at once, any
+/// other waits at its own gate. The id is what the responder says it started, so two notices of two values start
+/// as two events.
+pub fn notice_order(value: u32) -> String {
+    if value == 0 {
+        Behaviour::Answer.order_id("notice-0")
+    } else {
+        Behaviour::Gate(notice_gate(value)).order_id(&format!("notice-{value}"))
+    }
+}
 
 /// What a handler does with the call it is given.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Behaviour {
     /// Answers at once.
     Answer,
-    /// Answers after `Duration`, whatever happens to the call meanwhile.
-    Sleep(Duration),
     /// Never answers.
     Hang,
     /// Says `cancelled` once the call is cancelled, and answers once the named gate is released, so that
@@ -49,6 +76,13 @@ pub enum Behaviour {
     /// Reports its progress once the `report` gate is released, then answers once the `finish` gate is released,
     /// or says `cancelled` and returns if the attempt is stopped first.
     ReportsProgress { report: String, finish: String },
+    /// Reports its progress once the `first` gate is released and again once the `second` gate is released, then
+    /// answers once the `finish` gate is released, or says `cancelled` and returns if the attempt is stopped first.
+    ReportsTwice {
+        first: String,
+        second: String,
+        finish: String,
+    },
     /// Panics with the named marker.
     Panic(String),
     /// Panics with the named marker on the first attempt of a call, and answers on every other.
@@ -56,6 +90,9 @@ pub enum Behaviour {
     /// Answers with the error the op declares. Only the shipping ops can reply this way; any other op
     /// answers.
     DeclaredError,
+    /// Answers with the error the op declares, marked retryable and carrying a message. Only the shipping ops can
+    /// reply this way; any other op answers.
+    RetryableDeclaredError,
     /// Answers with an error type the op does not declare. Only the shipping ops can reply this way.
     UndeclaredError,
     /// Answers with bytes that are no response of the op. Only the shipping ops can reply this way.
@@ -63,6 +100,23 @@ pub enum Behaviour {
     /// Fails with an error the handler cannot name as one of the op's declared errors, as a handler does
     /// that hit a database error. Only the shipping ops can fail this way.
     Fail,
+    /// Ends `Invoices/Issue` with `HandlerError::undeclared`, through `.undeclared()?` on the error of its own work. Any
+    /// other op answers.
+    FailsUndeclared,
+    /// Fails the first attempt with the declared error of `Orders/Create` marked retryable, and answers every
+    /// other attempt. Only `Orders/Create` can reply this way; any other op answers.
+    RetryableOnFirstAttempt,
+    /// Fails with the declared error of `Orders/Create`, not retryable, carrying a message. Any other op
+    /// answers.
+    Refuse,
+    /// Waits for the cancel and returns its cancellation. Only `Orders/Create` can reply this way; any other
+    /// op answers once the call is cancelled.
+    ReturnCancelled,
+    /// Reports what it reads of its context, then answers.
+    ReadContext,
+    /// Returns its cancellation at once, though nothing cancelled the call. Only `Orders/Create` can reply this
+    /// way; any other op answers.
+    CancelsUnasked,
 }
 
 impl Behaviour {
@@ -70,7 +124,6 @@ impl Behaviour {
     pub fn order_id(&self, tag: &str) -> String {
         match self {
             Self::Answer => format!("answer:{tag}"),
-            Self::Sleep(duration) => format!("sleep:{}:{tag}", duration.as_millis()),
             Self::Hang => format!("hang:{tag}"),
             Self::AfterCancelled(name) => format!("after-cancelled:{name}:{tag}"),
             Self::AfterCancelledOnFirstAttempt(name) => {
@@ -81,12 +134,24 @@ impl Behaviour {
             Self::ReportsProgress { report, finish } => {
                 format!("reports:{report}:{finish}:{tag}")
             }
+            Self::ReportsTwice {
+                first,
+                second,
+                finish,
+            } => format!("reports-twice:{first}:{second}:{finish}:{tag}"),
             Self::Panic(marker) => format!("panic:{marker}:{tag}"),
             Self::PanicOnFirstAttempt(marker) => format!("panic-first:{marker}:{tag}"),
             Self::DeclaredError => format!("declared:{tag}"),
+            Self::RetryableDeclaredError => format!("declared-retryable:{tag}"),
             Self::UndeclaredError => format!("undeclared:{tag}"),
             Self::UndecodableReply => format!("undecodable:{tag}"),
             Self::Fail => format!("fail:{tag}"),
+            Self::FailsUndeclared => format!("fails-undeclared:{tag}"),
+            Self::RetryableOnFirstAttempt => format!("retryable-first:{tag}"),
+            Self::Refuse => format!("refuse:{tag}"),
+            Self::ReturnCancelled => format!("returns-cancelled:{tag}"),
+            Self::ReadContext => format!("reads-context:{tag}"),
+            Self::CancelsUnasked => format!("cancels-unasked:{tag}"),
         }
     }
 
@@ -94,9 +159,6 @@ impl Behaviour {
     pub fn of(order_id: &str) -> Self {
         let mut parts = order_id.splitn(3, ':');
         match (parts.next(), parts.next()) {
-            (Some("sleep"), Some(millis)) => millis.parse().map_or(Self::Answer, |millis| {
-                Self::Sleep(Duration::from_millis(millis))
-            }),
             (Some("hang"), _) => Self::Hang,
             (Some("after-cancelled"), Some(name)) => Self::AfterCancelled(name.to_owned()),
             (Some("after-cancelled-first"), Some(name)) => {
@@ -119,12 +181,27 @@ impl Behaviour {
                     .unwrap_or_default()
                     .to_owned(),
             },
+            (Some("reports-twice"), Some(first)) => {
+                let mut rest = parts.next().unwrap_or_default().split(':');
+                Self::ReportsTwice {
+                    first: first.to_owned(),
+                    second: rest.next().unwrap_or_default().to_owned(),
+                    finish: rest.next().unwrap_or_default().to_owned(),
+                }
+            }
             (Some("panic"), Some(marker)) => Self::Panic(marker.to_owned()),
             (Some("panic-first"), Some(marker)) => Self::PanicOnFirstAttempt(marker.to_owned()),
+            (Some("declared-retryable"), _) => Self::RetryableDeclaredError,
             (Some("declared"), _) => Self::DeclaredError,
             (Some("undeclared"), _) => Self::UndeclaredError,
             (Some("undecodable"), _) => Self::UndecodableReply,
             (Some("fail"), _) => Self::Fail,
+            (Some("fails-undeclared"), _) => Self::FailsUndeclared,
+            (Some("retryable-first"), _) => Self::RetryableOnFirstAttempt,
+            (Some("refuse"), _) => Self::Refuse,
+            (Some("returns-cancelled"), _) => Self::ReturnCancelled,
+            (Some("reads-context"), _) => Self::ReadContext,
+            (Some("cancels-unasked"), _) => Self::CancelsUnasked,
             _other => Self::Answer,
         }
     }
@@ -168,16 +245,23 @@ impl Behaviour {
             Self::Panic(_) | Self::PanicAfterGate { .. } => true,
             Self::PanicOnFirstAttempt(_marker) => attempt == 1,
             Self::Answer
-            | Self::Sleep(_)
             | Self::Hang
             | Self::AfterCancelled(_)
             | Self::AfterCancelledOnFirstAttempt(_)
             | Self::Gate(_)
             | Self::ReportsProgress { .. }
+            | Self::ReportsTwice { .. }
             | Self::DeclaredError
+            | Self::RetryableDeclaredError
             | Self::UndeclaredError
             | Self::UndecodableReply
-            | Self::Fail => false,
+            | Self::Fail
+            | Self::FailsUndeclared
+            | Self::RetryableOnFirstAttempt
+            | Self::Refuse
+            | Self::ReturnCancelled
+            | Self::ReadContext
+            | Self::CancelsUnasked => false,
         }
     }
 }
@@ -187,21 +271,37 @@ impl Behaviour {
     /// answers.
     pub fn waits_for_cancel_on_attempt(&self, attempt: u32) -> bool {
         match self {
-            Self::AfterCancelled(_name) => true,
+            Self::AfterCancelled(_) | Self::ReturnCancelled => true,
             Self::AfterCancelledOnFirstAttempt(_name) => attempt == 1,
             Self::Answer
-            | Self::Sleep(_)
             | Self::Hang
             | Self::Gate(_)
             | Self::ReportsProgress { .. }
+            | Self::ReportsTwice { .. }
             | Self::Panic(_)
             | Self::PanicAfterGate { .. }
             | Self::PanicOnFirstAttempt(_)
             | Self::DeclaredError
+            | Self::RetryableDeclaredError
             | Self::UndeclaredError
             | Self::UndecodableReply
-            | Self::Fail => false,
+            | Self::Fail
+            | Self::FailsUndeclared
+            | Self::RetryableOnFirstAttempt
+            | Self::Refuse
+            | Self::ReadContext
+            | Self::CancelsUnasked => false,
         }
+    }
+}
+
+/// The message a handler reports: the same for every call, except that a Broadcast scripted by group tells the
+/// group, so that the reports of two groups differ.
+pub fn reported_message(order_id: &str, group: &str) -> String {
+    if order_id.starts_with(BY_GROUP) {
+        format!("half way in {group}")
+    } else {
+        "half way".to_owned()
     }
 }
 
@@ -233,7 +333,6 @@ impl Warehouse {
         }
         let waits_for_cancel = behaviour.waits_for_cancel_on_attempt(ctx.attempt().get());
         match behaviour {
-            Behaviour::Sleep(duration) => tokio::time::sleep(duration).await,
             Behaviour::Hang => std::future::pending().await,
             Behaviour::AfterCancelled(name) | Behaviour::AfterCancelledOnFirstAttempt(name) => {
                 if waits_for_cancel {
@@ -243,8 +342,30 @@ impl Warehouse {
             Behaviour::Gate(name) => self.gates.wait(&name).await,
             Behaviour::ReportsProgress { report, finish } => {
                 self.gates.wait(&report).await;
-                if ctx.progress(Some(50), "half way").is_err() {
+                if ctx
+                    .progress(Some(50), &reported_message(order_id, &self.group))
+                    .is_err()
+                {
                     (self.report)("progress refused", order_id);
+                }
+                tokio::select! {
+                    () = self.gates.wait(&finish) => {}
+                    _stopped = ctx.cancelled() => (self.report)("cancelled", order_id),
+                }
+            }
+            Behaviour::ReportsTwice {
+                first,
+                second,
+                finish,
+            } => {
+                for (gate, percent, message) in [
+                    (&first, FIRST_PERCENT, FIRST_REPORT),
+                    (&second, SECOND_PERCENT, SECOND_REPORT),
+                ] {
+                    self.gates.wait(gate).await;
+                    if ctx.progress(Some(percent), message).is_err() {
+                        (self.report)("progress refused", order_id);
+                    }
                 }
                 tokio::select! {
                     () = self.gates.wait(&finish) => {}
@@ -256,12 +377,22 @@ impl Warehouse {
                 self.gates.wait(&gate).await;
                 panic!("{marker}");
             }
+            Behaviour::ReturnCancelled => {
+                ctx.cancelled().await;
+                (self.report)("cancelled", order_id);
+            }
+            Behaviour::ReadContext => (self.report)("context", &context_of(ctx, order_id)),
             Behaviour::Answer
             | Behaviour::PanicOnFirstAttempt(_)
             | Behaviour::DeclaredError
+            | Behaviour::RetryableDeclaredError
             | Behaviour::UndeclaredError
             | Behaviour::UndecodableReply
-            | Behaviour::Fail => {}
+            | Behaviour::Fail
+            | Behaviour::FailsUndeclared
+            | Behaviour::RetryableOnFirstAttempt
+            | Behaviour::Refuse
+            | Behaviour::CancelsUnasked => {}
         }
         (self.report)("finished", order_id);
     }
@@ -271,6 +402,63 @@ impl Warehouse {
         (self.report)("cancelled", order_id);
         (self.report)("stopped", &format!("{order_id}: {stopped}"));
         self.gates.wait(gate).await;
+    }
+}
+
+/// What a handler read of its context, in a line the scenario that scripted it compares whole.
+fn context_of(ctx: &Ctx, order_id: &str) -> String {
+    let attempt_deadline = ctx.attempt_deadline();
+    format!(
+        "{order_id}: errors={} attempt_deadline={} is_the_deadline={}",
+        ctx.declared_errors().join(","),
+        if attempt_deadline.is_some() {
+            "set"
+        } else {
+            "none"
+        },
+        attempt_deadline == Some(ctx.deadline()),
+    )
+}
+
+/// What the ops that declare `InsufficientStock` fail with for the call they are given, as the order id scripts
+/// it; `stock` makes the op's own union of the error.
+fn create_failure<E>(
+    ctx: &Ctx,
+    order_id: &str,
+    stock: fn(pb::InsufficientStock) -> E,
+) -> Option<HandlerError<E>> {
+    let out_of_stock = || {
+        HandlerError::from(stock(pb::InsufficientStock {
+            sku: "A-1".to_owned(),
+            available: 0,
+        }))
+    };
+    match Behaviour::of(order_id) {
+        Behaviour::RetryableOnFirstAttempt if ctx.attempt().get() == 1 => Some(
+            out_of_stock()
+                .retryable()
+                .with_message(RETRY_MESSAGE.to_owned()),
+        ),
+        Behaviour::Refuse => Some(out_of_stock().with_message(REFUSAL_MESSAGE.to_owned())),
+        Behaviour::ReturnCancelled | Behaviour::CancelsUnasked => Some(ctx.cancelled_error()),
+        Behaviour::RetryableOnFirstAttempt
+        | Behaviour::Answer
+        | Behaviour::Hang
+        | Behaviour::AfterCancelled(_)
+        | Behaviour::AfterCancelledOnFirstAttempt(_)
+        | Behaviour::Gate(_)
+        | Behaviour::PanicAfterGate { .. }
+        | Behaviour::ReportsProgress { .. }
+        | Behaviour::ReportsTwice { .. }
+        | Behaviour::Panic(_)
+        | Behaviour::PanicOnFirstAttempt(_)
+        | Behaviour::DeclaredError
+        | Behaviour::RetryableDeclaredError
+        | Behaviour::UndeclaredError
+        | Behaviour::UndecodableReply
+        | Behaviour::Fail
+        | Behaviour::FailsUndeclared
+        | Behaviour::ReadContext => None,
     }
 }
 
@@ -289,6 +477,17 @@ pub fn shipping_reply(parcel_id: &str) -> Handled {
             }
             .encode_to_vec(),
         )),
+        Behaviour::RetryableDeclaredError => Handled::Declared(
+            DeclaredReply::new(
+                "acme.shipping.v1.CarrierUnavailable",
+                shipping::CarrierUnavailable {
+                    carrier: CARRIER.to_owned(),
+                }
+                .encode_to_vec(),
+            )
+            .retryable()
+            .with_message(RETRY_MESSAGE.to_owned()),
+        ),
         Behaviour::UndeclaredError => Handled::Declared(DeclaredReply::new(
             UNLISTED_ERROR,
             shipping::Label::default().encode_to_vec(),
@@ -298,21 +497,34 @@ pub fn shipping_reply(parcel_id: &str) -> Handled {
             description: format!("the handler failed on {parcel_id}"),
         },
         Behaviour::Answer
-        | Behaviour::Sleep(_)
         | Behaviour::Hang
         | Behaviour::AfterCancelled(_)
         | Behaviour::AfterCancelledOnFirstAttempt(_)
         | Behaviour::Gate(_)
         | Behaviour::ReportsProgress { .. }
+        | Behaviour::ReportsTwice { .. }
         | Behaviour::Panic(_)
         | Behaviour::PanicAfterGate { .. }
-        | Behaviour::PanicOnFirstAttempt(_) => Handled::Response(
+        | Behaviour::PanicOnFirstAttempt(_)
+        | Behaviour::FailsUndeclared
+        | Behaviour::RetryableOnFirstAttempt
+        | Behaviour::Refuse
+        | Behaviour::ReturnCancelled
+        | Behaviour::ReadContext
+        | Behaviour::CancelsUnasked => Handled::Response(
             shipping::Label {
                 number: label_number(parcel_id),
             }
             .encode_to_vec(),
         ),
     }
+}
+
+/// The error of the handler's own work that its op does not declare.
+fn storage_unavailable(order_id: &str) -> Result<(), std::io::Error> {
+    Err(std::io::Error::other(format!(
+        "storage unavailable for {order_id}"
+    )))
 }
 
 /// The number of the receipt the warehouse issues for a notice.
@@ -330,16 +542,21 @@ impl Warehouse {
     /// by hand, not through the generated trait, because a responder of the trait can answer only what the
     /// op declares.
     pub fn shipping_handlers(&self) -> Result<Handlers, HandlersError> {
-        let handlers = [Shipments::DISPATCH, Shipments::ROUTE]
-            .into_iter()
-            .map(|op| {
-                let warehouse = self.clone();
-                Handler::of(op, move |ctx, payload| {
-                    let warehouse = warehouse.clone();
-                    Box::pin(async move { warehouse.ship(ctx, payload).await })
-                })
+        let handlers = [
+            Shipments::DISPATCH,
+            Shipments::ROUTE,
+            Shipments::WEIGH,
+            Shipments::SORT,
+        ]
+        .into_iter()
+        .map(|op| {
+            let warehouse = self.clone();
+            Handler::of(op, move |ctx, payload| {
+                let warehouse = warehouse.clone();
+                Box::pin(async move { warehouse.ship(ctx, payload).await })
             })
-            .collect::<Result<Vec<_>, _>>()?;
+        })
+        .collect::<Result<Vec<_>, _>>()?;
         Handlers::new(
             shipping_contract::DESCRIPTOR_SET,
             shipping_contract::CONTENT_HASH,
@@ -411,11 +628,61 @@ impl InvoicesHandler for Warehouse {
         &self,
         ctx: Ctx,
         request: billing::IssueRequest,
-    ) -> Result<billing::Invoice, InvoicesIssueError> {
+    ) -> Result<billing::Invoice, HandlerError<InvoicesIssueError>> {
         self.behave(&ctx, &request.order_id).await;
+        if Behaviour::of(&request.order_id) == Behaviour::FailsUndeclared {
+            storage_unavailable(&request.order_id).undeclared::<InvoicesIssueError>()?;
+        }
         Ok(billing::Invoice {
             number: invoice_number(&request.order_id),
         })
+    }
+}
+
+impl Warehouse {
+    /// What the ops that take an order and answer with it do: the behaviour the order id scripts, then its
+    /// answer or its failure.
+    async fn serve_order<E>(
+        &self,
+        ctx: Ctx,
+        request: pb::CreateOrderRequest,
+        stock: fn(pb::InsufficientStock) -> E,
+    ) -> Result<pb::CreateOrderResponse, HandlerError<E>> {
+        self.behave(&ctx, &request.order_id).await;
+        if let Some(failure) = create_failure(&ctx, &request.order_id, stock) {
+            if matches!(Behaviour::of(&request.order_id), Behaviour::ReturnCancelled) {
+                (self.report)("returned cancelled", &request.order_id);
+            }
+            return Err(failure);
+        }
+        Ok(pb::CreateOrderResponse {
+            order_id: request.order_id,
+        })
+    }
+}
+
+impl Warehouse {
+    async fn serve_notice(&self, ctx: Ctx, request: pb::Total) -> pb::Total {
+        self.behave(&ctx, &notice_order(request.value)).await;
+        request
+    }
+}
+
+impl NoticesHandler for Warehouse {
+    async fn announce(
+        &self,
+        ctx: Ctx,
+        request: pb::Total,
+    ) -> Result<pb::Total, HandlerError<NoticesAnnounceError>> {
+        Ok(self.serve_notice(ctx, request).await)
+    }
+
+    async fn confirm(
+        &self,
+        ctx: Ctx,
+        request: pb::Total,
+    ) -> Result<pb::Total, HandlerError<NoticesConfirmError>> {
+        Ok(self.serve_notice(ctx, request).await)
     }
 }
 
@@ -424,35 +691,56 @@ impl OrdersHandler for Warehouse {
         &self,
         ctx: Ctx,
         request: pb::CreateOrderRequest,
-    ) -> Result<pb::CreateOrderResponse, OrdersCreateError> {
-        self.behave(&ctx, &request.order_id).await;
-        Ok(pb::CreateOrderResponse {
-            order_id: request.order_id,
-        })
+    ) -> Result<pb::CreateOrderResponse, HandlerError<OrdersCreateError>> {
+        self.serve_order(ctx, request, OrdersCreateError::InsufficientStock)
+            .await
+    }
+
+    async fn amend(
+        &self,
+        ctx: Ctx,
+        request: pb::CreateOrderRequest,
+    ) -> Result<pb::CreateOrderResponse, HandlerError<OrdersAmendError>> {
+        self.serve_order(ctx, request, OrdersAmendError::InsufficientStock)
+            .await
+    }
+
+    async fn restock(
+        &self,
+        ctx: Ctx,
+        request: pb::CreateOrderRequest,
+    ) -> Result<pb::CreateOrderResponse, HandlerError<OrdersRestockError>> {
+        self.serve_order(ctx, request, OrdersRestockError::InsufficientStock)
+            .await
     }
 
     async fn cancel(
         &self,
         ctx: Ctx,
         request: pb::CancelOrderRequest,
-    ) -> Result<pb::Acknowledgement, OrdersCancelError> {
+    ) -> Result<pb::Acknowledgement, HandlerError<OrdersCancelError>> {
         self.behave(&ctx, &request.order_id).await;
         Ok(pb::Acknowledgement {})
     }
 
-    fn reserve(
+    async fn reserve(
         &self,
-        _ctx: Ctx,
-        _request: pb::ReserveRequest,
-    ) -> impl Future<Output = Result<pb::Acknowledgement, OrdersReserveError>> + Send {
-        std::future::ready(Ok(pb::Acknowledgement {}))
+        ctx: Ctx,
+        request: pb::ReserveRequest,
+    ) -> Result<pb::Acknowledgement, HandlerError<OrdersReserveError>> {
+        if let Some(reservation_id) = &request.reservation_id {
+            self.behave(&ctx, reservation_id).await;
+        }
+        Ok(pb::Acknowledgement {})
     }
 
     fn track(
         &self,
         _ctx: Ctx,
-        _request: pb::TrackRequest,
-    ) -> impl Future<Output = Result<pb::Acknowledgement, OrdersTrackError>> + Send {
+        request: pb::TrackRequest,
+    ) -> impl Future<Output = Result<pb::Acknowledgement, HandlerError<OrdersTrackError>>> + Send
+    {
+        (self.report)("started", &format!("sequence:{}", request.sequence));
         std::future::ready(Ok(pb::Acknowledgement {}))
     }
 
@@ -460,7 +748,7 @@ impl OrdersHandler for Warehouse {
         &self,
         ctx: Ctx,
         request: pb::CancelOrderRequest,
-    ) -> Result<pb::Acknowledgement, OrdersMoveError> {
+    ) -> Result<pb::Acknowledgement, HandlerError<OrdersMoveError>> {
         self.behave(&ctx, &request.order_id).await;
         Ok(pb::Acknowledgement {})
     }

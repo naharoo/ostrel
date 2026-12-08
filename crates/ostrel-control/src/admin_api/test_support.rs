@@ -48,7 +48,9 @@ fn key_set() -> KeySet {
 }
 
 fn compiler() -> CelCompiler {
-    CelCompiler::new(CelLimits::try_from(&ostrel_config::CelLimitsConfig::default()).unwrap())
+    CelCompiler::new(
+        CelLimits::new(4096, 100_000, Duration::from_hours(1)).expect("the limits hold"),
+    )
 }
 
 fn issuer() -> TokenIssuer {
@@ -280,8 +282,21 @@ impl CapturedLog {
 
     /// Makes this log the one the current thread writes to, until the guard is dropped.
     pub(crate) fn guard(&self) -> DefaultGuard {
+        enable_every_callsite_for_every_thread();
         tracing::dispatcher::set_default(self.dispatch.as_ref())
     }
+}
+
+/// Tracing caches whether a callsite is enabled from the first thread that reaches it, and with one logger
+/// alive that is the logger of that thread alone: a thread of another test that has none would cache
+/// "disabled" for every test of the process. A logger every thread has, which writes nothing, keeps every
+/// callsite enabled, so that the logger a test sets for its own thread sees what it should.
+fn enable_every_callsite_for_every_thread() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        tracing::subscriber::set_global_default(tracing_subscriber::registry())
+            .expect("no other logger is the default of the process");
+    });
 }
 
 #[derive(Clone)]
@@ -301,3 +316,7 @@ impl Write for LogWriter {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "test_support_test.rs"]
+mod test_support_test;

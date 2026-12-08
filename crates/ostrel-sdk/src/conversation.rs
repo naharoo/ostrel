@@ -9,16 +9,26 @@ use std::time::SystemTime;
 use futures_core::Stream;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::invoke_server_frame::Frame;
-use ostrel_proto::ostrel::gateway::v1::{Accepted as AcceptedFrame, InvokeServerFrame};
+use ostrel_proto::ostrel::gateway::v1::{
+    Accepted as AcceptedFrame, BranchResult as BranchFrame, InvokeServerFrame,
+    Progress as ProgressFrame,
+};
 use tokio::sync::mpsc::Sender;
 use tokio::time::{Duration, timeout};
 use tonic::Status;
 
+use crate::gateway::carries_transport_error;
 use crate::outcome::{Completion, ProtocolViolation, ServerFrameKind, StreamBroken};
 
 /// How often a gateway carries a `Keepalive` on an open call stream
 /// (`housekeeping.invoke_keepalive_interval`).
 pub const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
+/// The shortest keepalive interval a caller believes: a node that names less is read as naming this, so no
+/// caller spins on a silence of no time.
+const SHORTEST_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(1);
+/// The longest keepalive interval a caller believes: a node that names more is read as naming this, so no
+/// caller waits days on a stream whose node is gone.
+const LONGEST_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(3_600);
 /// How many keepalives in a row may be missed before the stream counts as broken.
 pub const MISSED_KEEPALIVES: u32 = 3;
 /// How long a detaching caller waits for the gateway to close the stream after the detach.
@@ -32,16 +42,21 @@ pub type ServerFrames = Pin<Box<dyn Stream<Item = Result<InvokeServerFrame, Stat
 pub(crate) struct Conversation {
     frames: ServerFrames,
     detach: Sender<()>,
+    keepalive_interval: Duration,
 }
 
 /// What one frame of a call stream told a request-response caller.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Read {
     Accepted(AcceptedCall),
-    /// The call is alive. The caller api has nowhere to report a percentage while it waits for the call, so
-    /// nothing of the frame is kept.
-    Progress,
+    /// The latest report of the call's responder.
+    Progress(ProgressReport),
+    /// One branch of a Broadcast, as its frame carried it.
+    Branch(BranchFrame),
+    /// How a call that lists no branch ended.
     Completed(Completion),
+    /// How a call ended, with the branches its final frame lists, which only a Broadcast has.
+    Decided(Completion, Vec<BranchFrame>),
 }
 
 /// Why a call stream carries nothing more, with no outcome of the call on it.
@@ -59,16 +74,34 @@ impl fmt::Debug for Conversation {
     }
 }
 
+/// Why a stream ended with `status`. A status that carries the error of the connection under it, which a
+/// transport reports as `UNKNOWN` or `CANCELLED` whatever broke, is a stream that closed: the gateway answered
+/// nothing. Only a status the gateway wrote is its answer.
+fn broken_by(status: &Status) -> StreamBroken {
+    if carries_transport_error(status) {
+        StreamBroken::Closed
+    } else {
+        StreamBroken::Rpc {
+            code: status.code(),
+            message: status.message().to_owned(),
+        }
+    }
+}
+
 impl Conversation {
     pub(crate) fn new(frames: ServerFrames, detach: Sender<()>) -> Self {
-        Self { frames, detach }
+        Self {
+            frames,
+            detach,
+            keepalive_interval: KEEPALIVE_INTERVAL,
+        }
     }
 
     /// The next frame a request-response caller acts on. A keepalive is read and dropped: it says only that
     /// the gateway is alive, which every other frame says too.
     pub(crate) async fn read(&mut self) -> Result<Read, Ended> {
-        let silence = KEEPALIVE_INTERVAL * MISSED_KEEPALIVES;
         loop {
+            let silence = self.keepalive_interval * MISSED_KEEPALIVES;
             let next = poll_fn(|context| self.frames.as_mut().poll_next(context));
             let frame = match timeout(silence, next).await {
                 Err(_elapsed) => {
@@ -77,25 +110,30 @@ impl Conversation {
                     }));
                 }
                 Ok(None) => return Err(Ended::Broken(StreamBroken::Closed)),
-                Ok(Some(Err(status))) => {
-                    return Err(Ended::Broken(StreamBroken::Rpc {
-                        code: status.code(),
-                        message: status.message().to_owned(),
-                    }));
-                }
+                Ok(Some(Err(status))) => return Err(Ended::Broken(broken_by(&status))),
                 Ok(Some(Ok(frame))) => frame,
             };
             match frame.frame {
                 None => return Err(Ended::Violated(ProtocolViolation::EmptyFrame)),
                 Some(Frame::Keepalive(_alive)) => {}
                 Some(Frame::Accepted(accepted)) => {
-                    return AcceptedCall::of(&accepted)
-                        .map(Read::Accepted)
+                    let call = AcceptedCall::of(&accepted).map_err(Ended::Violated)?;
+                    self.keepalive_interval = call.keepalive_interval();
+                    return Ok(Read::Accepted(call));
+                }
+                Some(Frame::Progress(progress)) => {
+                    return ProgressReport::of(progress)
+                        .map(Read::Progress)
                         .map_err(Ended::Violated);
                 }
-                Some(Frame::Progress(_progress)) => return Ok(Read::Progress),
-                Some(Frame::Final(ending)) => {
-                    return Ok(Read::Completed(Completion::of_final(ending)));
+                Some(Frame::Final(mut ending)) => {
+                    let branches = std::mem::take(&mut ending.branches);
+                    let completion = Completion::of_final(ending);
+                    return Ok(if branches.is_empty() {
+                        Read::Completed(completion)
+                    } else {
+                        Read::Decided(completion, branches)
+                    });
                 }
                 Some(Frame::Moved(moved)) => {
                     return Err(Ended::Broken(StreamBroken::Moved {
@@ -104,7 +142,7 @@ impl Conversation {
                 }
                 Some(Frame::Item(_item)) => return Err(unexpected(ServerFrameKind::Item)),
                 Some(Frame::Credits(_credits)) => return Err(unexpected(ServerFrameKind::Credits)),
-                Some(Frame::Branch(_branch)) => return Err(unexpected(ServerFrameKind::Branch)),
+                Some(Frame::Branch(branch)) => return Ok(Read::Branch(branch)),
             }
         }
     }
@@ -134,6 +172,57 @@ fn unexpected(frame: ServerFrameKind) -> Ended {
     Ended::Violated(ProtocolViolation::UnexpectedFrame { frame })
 }
 
+/// What a call's responder reported about how far it is, as a caller that asked for progress reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgressReport {
+    percent: Option<u8>,
+    message: String,
+    at: Option<SystemTime>,
+}
+
+impl ProgressReport {
+    /// A report of `percent` (0 to 100, if the responder gave one) and `message`.
+    #[cfg(test)]
+    pub(crate) fn new(percent: Option<u8>, message: &str, at: Option<SystemTime>) -> Self {
+        Self {
+            percent,
+            message: message.to_owned(),
+            at,
+        }
+    }
+
+    fn of(frame: ProgressFrame) -> Result<Self, ProtocolViolation> {
+        let percent = match frame.percent {
+            None => None,
+            Some(percent) => Some(
+                u8::try_from(percent)
+                    .ok()
+                    .filter(|percent| *percent <= 100)
+                    .ok_or(ProtocolViolation::ProgressOutOfRange { percent })?,
+            ),
+        };
+        Ok(Self {
+            percent,
+            message: frame.message,
+            at: frame.at.and_then(|at| SystemTime::try_from(at).ok()),
+        })
+    }
+
+    /// How far the call is, from 0 to 100, if the responder said.
+    pub fn percent(&self) -> Option<u8> {
+        self.percent
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// When the node recorded the report, if it said.
+    pub fn at(&self) -> Option<SystemTime> {
+        self.at
+    }
+}
+
 /// The call Ostrel accepted, as a caller acts on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AcceptedCall {
@@ -141,6 +230,7 @@ pub struct AcceptedCall {
     deadline: SystemTime,
     attached: bool,
     deprecated: bool,
+    keepalive_interval: Duration,
 }
 
 impl AcceptedCall {
@@ -157,6 +247,12 @@ impl AcceptedCall {
     /// Whether the call joined one an earlier caller had already made.
     pub fn attached(&self) -> bool {
         self.attached
+    }
+
+    /// How often the node serving the call sends a keepalive on its stream, as the node said, kept between
+    /// the shortest and the longest interval a caller believes; the default of an older node that said none.
+    pub(crate) fn keepalive_interval(&self) -> Duration {
+        self.keepalive_interval
     }
 
     /// Whether the contract marks the op deprecated.
@@ -182,6 +278,13 @@ impl AcceptedCall {
             deadline,
             attached: frame.attached,
             deprecated: frame.deprecated,
+            keepalive_interval: frame
+                .keepalive_interval
+                .and_then(|named| Duration::try_from(named).ok())
+                .filter(|named| !named.is_zero())
+                .map_or(KEEPALIVE_INTERVAL, |named| {
+                    named.clamp(SHORTEST_KEEPALIVE_INTERVAL, LONGEST_KEEPALIVE_INTERVAL)
+                }),
         })
     }
 }

@@ -8,7 +8,7 @@ use tokio::time::{Instant, advance};
 
 use super::*;
 use crate::responder::ctx::{Cancelled, Ctx, Progress};
-use crate::responder::handlers::{Handled, Handler};
+use crate::responder::handlers::{DeclaredReply, Handled, Handler};
 use crate::responder::reported::{Failed, Reported};
 use crate::responder::test_support::{
     CALL, CREATE, DEADLINE, OTHER_CALL, attempt, captured, echoing, handler, invoked,
@@ -481,6 +481,146 @@ async fn a_handler_started_after_its_deadline_is_told_so_at_once() {
     );
 }
 
+/// A handler that returns its cancellation once it is stopped, whatever stopped it.
+fn returning_its_cancellation_when_stopped() -> Handler {
+    handler(CREATE, |ctx, _payload| async move {
+        ctx.cancelled().await;
+        Handled::Cancelled
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancellation_returned_after_the_node_cancelled_the_attempt_is_reported_as_the_cancel_ack()
+ {
+    let mut attempts = Attempts::new();
+    started(
+        &mut attempts,
+        CALL,
+        1,
+        returning_its_cancellation_when_stopped(),
+    );
+
+    attempts.stop(
+        &attempt(CALL, 1),
+        Cancelled::Requested {
+            reason: "no longer wanted".to_owned(),
+        },
+    );
+    let finished = attempts.finish_next().await;
+
+    assert_eq!(finished, Some(attempt(CALL, 1)));
+    assert_eq!(
+        due(&mut attempts),
+        vec![(attempt(CALL, 1), Reported::Cancelled)]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancellation_returned_by_a_handler_started_after_its_deadline_is_held_not_reported() {
+    let mut attempts = Attempts::new();
+    let mut late = invoked(CALL, 1);
+    late.details.deadline = at(NOW - 1);
+    attempts
+        .start(late, returning_its_cancellation_when_stopped(), now())
+        .expect("a new attempt");
+
+    nothing_finishes(&mut attempts).await;
+
+    assert_eq!(due(&mut attempts), Vec::new());
+    assert_eq!(attempts.in_flight(), vec![attempt(CALL, 1)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancel_the_node_asked_for_is_acknowledged_whichever_stop_came_first() {
+    let mut cancelled_first = Attempts::new();
+    started(
+        &mut cancelled_first,
+        CALL,
+        1,
+        returning_its_cancellation_when_stopped(),
+    );
+    cancelled_first.stop(
+        &attempt(CALL, 1),
+        Cancelled::Requested {
+            reason: String::new(),
+        },
+    );
+    cancelled_first.stop(&attempt(CALL, 1), Cancelled::DeadlinePassed);
+    cancelled_first.finish_next().await;
+
+    let release = Arc::new(Notify::new());
+    let mut timed_out_first = Attempts::new();
+    started(
+        &mut timed_out_first,
+        CALL,
+        1,
+        returning_its_cancellation_once_released(&release),
+    );
+    timed_out_first.stop(&attempt(CALL, 1), Cancelled::DeadlinePassed);
+    timed_out_first.stop(
+        &attempt(CALL, 1),
+        Cancelled::Requested {
+            reason: String::new(),
+        },
+    );
+    release.notify_one();
+    timed_out_first.finish_next().await;
+
+    assert_eq!(
+        due(&mut cancelled_first),
+        vec![(attempt(CALL, 1), Reported::Cancelled)]
+    );
+    assert_eq!(
+        due(&mut timed_out_first),
+        vec![(attempt(CALL, 1), Reported::Cancelled)]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancellation_returned_though_nothing_stopped_the_attempt_is_reported_as_it_is() {
+    let mut attempts = Attempts::new();
+    started(
+        &mut attempts,
+        CALL,
+        1,
+        handler(CREATE, |_ctx, _payload| async move { Handled::Cancelled }),
+    );
+
+    attempts.finish_next().await;
+
+    assert_eq!(
+        due(&mut attempts),
+        vec![(attempt(CALL, 1), Reported::Cancelled)]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_error_returned_after_the_deadline_stop_is_still_reported() {
+    let mut attempts = Attempts::new();
+    let reply = DeclaredReply::new("acme.orders.v1.InsufficientStock", Vec::new());
+    let returned = reply.clone();
+    started(
+        &mut attempts,
+        CALL,
+        1,
+        handler(CREATE, move |ctx, _payload| {
+            let returned = returned.clone();
+            async move {
+                ctx.cancelled().await;
+                Handled::Declared(returned)
+            }
+        }),
+    );
+
+    advance(Duration::from_secs(DEADLINE - NOW)).await;
+    attempts.finish_next().await;
+
+    assert_eq!(
+        due(&mut attempts),
+        vec![(attempt(CALL, 1), Reported::Declared(reply))]
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_attempts_still_running_when_the_drain_timeout_passes_are_stopped_and_reported_as_failed()
  {
@@ -501,7 +641,7 @@ async fn the_attempts_still_running_when_the_drain_timeout_passes_are_stopped_an
             .expect("the test's own cell")
             .as_ref()
             .expect("the handler holds its context")
-            .cancelled_error(),
+            .cancellation(),
         Some(Cancelled::DrainTimeout)
     );
     assert_eq!(
@@ -684,5 +824,131 @@ async fn a_handler_that_finished_before_the_drain_timeout_keeps_the_result_it_an
             attempt(CALL, 1),
             Reported::Response(b"the request".to_vec())
         )]
+    );
+}
+
+/// A handler that returns its cancellation once it was stopped and the test lets it.
+fn returning_its_cancellation_once_released(release: &Arc<Notify>) -> Handler {
+    let release = Arc::clone(release);
+    handler(CREATE, move |ctx, _payload| {
+        let release = Arc::clone(&release);
+        async move {
+            ctx.cancelled().await;
+            release.notified().await;
+            Handled::Cancelled
+        }
+    })
+}
+
+/// An attempt whose handler returned its cancellation after the deadline the SDK itself noticed.
+async fn held_after_its_deadline() -> Attempts {
+    let mut attempts = Attempts::new();
+    started(
+        &mut attempts,
+        CALL,
+        1,
+        returning_its_cancellation_when_stopped(),
+    );
+    tokio::task::yield_now().await;
+    advance(Duration::from_secs(DEADLINE - NOW)).await;
+    nothing_finishes(&mut attempts).await;
+    attempts
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancellation_returned_after_the_sdks_own_deadline_stop_stays_in_flight_unsent() {
+    let mut attempts = held_after_its_deadline().await;
+
+    assert_eq!(due(&mut attempts), Vec::new());
+    assert_eq!(attempts.in_flight(), vec![attempt(CALL, 1)]);
+    assert_eq!(attempts.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_held_cancellation_is_reported_as_the_cancel_ack_once_the_node_asks_the_attempt_to_stop()
+{
+    let mut attempts = held_after_its_deadline().await;
+
+    attempts.stop(
+        &attempt(CALL, 1),
+        Cancelled::Requested {
+            reason: "no longer wanted".to_owned(),
+        },
+    );
+
+    assert_eq!(
+        due(&mut attempts),
+        vec![(attempt(CALL, 1), Reported::Cancelled)]
+    );
+    assert_eq!(attempts.in_flight(), vec![attempt(CALL, 1)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_held_cancellation_is_dropped_with_its_slot_when_the_node_says_the_attempt_is_gone() {
+    let mut attempts = held_after_its_deadline().await;
+
+    attempts.gone(&attempt(CALL, 1));
+
+    assert_eq!(due(&mut attempts), Vec::new());
+    assert_eq!(attempts.in_flight(), Vec::<AttemptRef>::new());
+    assert_eq!(attempts.len(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_held_cancellation_is_acknowledged_like_any_cancel_ack_and_frees_its_slot() {
+    let mut attempts = held_after_its_deadline().await;
+    attempts.stop(
+        &attempt(CALL, 1),
+        Cancelled::Requested {
+            reason: String::new(),
+        },
+    );
+    due(&mut attempts);
+
+    let acknowledged = attempts.acknowledged(&attempt(CALL, 1), Ack::ACCEPTED);
+
+    assert_eq!(acknowledged, Acknowledged::Accepted);
+    assert_eq!(attempts.len(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_node_cancel_that_arrives_after_the_sdks_deadline_stop_but_before_the_handler_returns_is_acknowledged()
+ {
+    let release = Arc::new(Notify::new());
+    let mut attempts = Attempts::new();
+    started(
+        &mut attempts,
+        CALL,
+        1,
+        returning_its_cancellation_once_released(&release),
+    );
+    attempts.stop(&attempt(CALL, 1), Cancelled::DeadlinePassed);
+    attempts.stop(
+        &attempt(CALL, 1),
+        Cancelled::Requested {
+            reason: String::new(),
+        },
+    );
+    release.notify_one();
+
+    let finished = attempts.finish_next().await;
+
+    assert_eq!(finished, Some(attempt(CALL, 1)));
+    assert_eq!(
+        due(&mut attempts),
+        vec![(attempt(CALL, 1), Reported::Cancelled)]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_held_cancellation_whose_drain_timeout_passes_is_reported_failed_like_any_attempt_still_held()
+ {
+    let mut attempts = held_after_its_deadline().await;
+
+    attempts.stop_for_drain(|_| true);
+
+    assert_eq!(
+        due(&mut attempts),
+        vec![(attempt(CALL, 1), Reported::Failed(Failed::DrainTimeout))]
     );
 }

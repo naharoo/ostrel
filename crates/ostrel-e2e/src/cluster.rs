@@ -18,7 +18,7 @@ use tokio::process::Command;
 
 use crate::config_options::{ADMIN_SUBJECT, OptionsError, SigningKey};
 use crate::issuer::{Issuer, IssuerError};
-use crate::node::{Launch, Node, StartError};
+use crate::node::{ExitError, Launch, Node, StartError};
 use crate::node_config::{
     CLIENT_ID, CLIENT_SECRET, Extra, NodeConfig, REDIS_URL_VAR, SIGNING_KEYS_VAR, Timing,
 };
@@ -29,6 +29,7 @@ use crate::redis::{Redis, RedisUnavailable, Server};
 use crate::registration_credits::{renewed, served};
 use crate::responder_args::ResponderArgs;
 use crate::responder_process::ResponderProcess;
+use crate::retry_wait::Stopwatch;
 use crate::shared_clock::{CLOCK_FILE_NAME, CLOCK_FILE_VAR, ClockFile, ClockFileError};
 use crate::wait::{GRACE, Stalled, until};
 
@@ -83,6 +84,8 @@ pub enum ClusterError {
     #[error(transparent)]
     Stalled(#[from] Stalled),
     #[error(transparent)]
+    Exit(#[from] ExitError),
+    #[error(transparent)]
     Client(#[from] ClientError),
     #[error("{0}")]
     Io(#[from] std::io::Error),
@@ -114,6 +117,8 @@ pub struct Cluster {
     /// The issuer of the client assertions, when the options name a federation.
     pub federated_issuer: Option<Issuer>,
     clock: Option<ClockFile>,
+    /// Started when the nodes are ready, before any scenario call writes state a `retry_after` is read against.
+    pub since_ready: Stopwatch,
     pub nodes: Vec<Node>,
     launch: Launch,
     responder_binary: PathBuf,
@@ -159,6 +164,7 @@ impl Cluster {
             issuer,
             federated_issuer,
             clock,
+            since_ready: Stopwatch::start(),
             nodes,
             launch,
             responder_binary: options.responder_binary,
@@ -171,9 +177,21 @@ impl Cluster {
     /// deadline of a call it admits among them, are in the new time as well. A node that exited is not waited
     /// for; one that starts later reads the moved clock as it starts. The Backend's own expiries follow at once.
     pub async fn advance_clock(&self, by: Duration) -> Result<(), ClusterError> {
+        let reached = self.move_clock(by)?;
+        self.until_every_node_read_clock(reached).await
+    }
+
+    /// Moves the clock by `by` and answers with the offset it reached, without waiting for any node to read it:
+    /// a node whose Backend command is held cannot.
+    pub fn move_clock(&self, by: Duration) -> Result<Duration, ClusterError> {
         let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
         clock.advance(by)?;
-        let reached = clock.offset()?;
+        Ok(clock.offset()?)
+    }
+
+    /// Answers once every running node has read Backend time with the clock at `reached` or later.
+    pub async fn until_every_node_read_clock(&self, reached: Duration) -> Result<(), ClusterError> {
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
         for node in &self.nodes {
             until("a node reading the advanced clock", GRACE, || async move {
                 match node.pid() {
@@ -299,6 +317,23 @@ impl Cluster {
         Ok(self.nodes.len() - 1)
     }
 
+    /// Starts one more node on `ports` without adding it to the cluster, and says why it did not start. A node
+    /// that exits while it starts is not started again.
+    pub async fn try_node_on(&self, ports: Ports) -> Result<Node, StartError> {
+        Node::start_on(&self.launch, self.redis.url(), ports).await
+    }
+
+    /// Starts one more node whose data listener exposes only `labels`, so that it hides every op whose
+    /// `expose` names none of them, and answers its index. The other nodes keep the listener the cluster
+    /// was started with.
+    pub async fn spawn_node_exposing(&mut self, labels: &[&str]) -> Result<usize, ClusterError> {
+        let mut launch = self.launch.clone();
+        launch.extra.listener_expose = labels.iter().map(|label| (*label).to_owned()).collect();
+        let node = Node::start(&launch, self.redis.url()).await?;
+        self.nodes.push(node);
+        Ok(self.nodes.len() - 1)
+    }
+
     /// Replaces the node at `index` with one started on `signing_keys`, as a rolling restart onto a new key set
     /// does: the old node is asked to drain and must exit zero before the new one starts. Every node started
     /// from now on gets the same keys.
@@ -321,6 +356,28 @@ impl Cluster {
             ))));
         }
         self.launch.extra.options.signing_keys = signing_keys;
+        let started = Node::start(&self.launch, self.redis.url()).await?;
+        if let Some(slot) = self.nodes.get_mut(index) {
+            *slot = started;
+        }
+        Ok(())
+    }
+
+    /// Replaces the node at `index`, which was asked to drain, by a new one on the same keys: the old node must
+    /// exit zero within its drain timeout, and the new one is returned once it is ready.
+    pub async fn replace_drained_node(&mut self, index: usize) -> Result<(), ClusterError> {
+        let drain_timeout = self.launch.timing.drain_timeout;
+        let node = self.nodes.get_mut(index).ok_or_else(|| {
+            ClusterError::Io(std::io::Error::other(format!(
+                "the cluster has no node {index}"
+            )))
+        })?;
+        let exit = node.exited_within(drain_timeout + GRACE).await?;
+        if exit.code() != Some(0) {
+            return Err(ClusterError::Io(std::io::Error::other(format!(
+                "the node drained and exited with {exit}"
+            ))));
+        }
         let started = Node::start(&self.launch, self.redis.url()).await?;
         if let Some(slot) = self.nodes.get_mut(index) {
             *slot = started;
@@ -352,6 +409,11 @@ impl Cluster {
     /// The timing every node of the cluster was started with.
     pub fn timing(&self) -> Timing {
         self.launch.timing
+    }
+
+    /// The name of the cluster, which is the audience of its client tokens.
+    pub fn cluster_name(&self) -> &str {
+        &self.launch.cluster_name
     }
 
     /// The directory of the config files, which goes when the cluster does.
@@ -489,6 +551,21 @@ impl Cluster {
         self.responder_at(&self.node(node).data_endpoint(), group, capacity)
     }
 
+    /// Starts a responder process whose clock runs `ahead` of the system clock the nodes' clocks flow with, so
+    /// that it reads the deadline of every attempt it is given `ahead` earlier than the nodes do.
+    pub fn responder_clock_ahead(
+        &self,
+        node: usize,
+        group: &str,
+        capacity: u32,
+        ahead: Duration,
+    ) -> Result<ResponderProcess, ClusterError> {
+        let mut args =
+            Self::responder_args(&self.node(node).data_endpoint(), group, capacity, false);
+        args.clock_ahead_ms = u64::try_from(ahead.as_millis()).map_err(io_error)?;
+        Ok(ResponderProcess::start(&self.responder_binary, &args)?)
+    }
+
     /// Starts a responder process that also serves the shipping contract, which the cluster must have pushed.
     pub fn shipping_responder(
         &self,
@@ -509,6 +586,19 @@ impl Cluster {
         let mut args =
             Self::responder_args(&self.node(node).data_endpoint(), group, capacity, false);
         args.broadcast = true;
+        Ok(ResponderProcess::start(&self.responder_binary, &args)?)
+    }
+
+    /// Starts a responder process that also serves the `Notices` ops of the orders contract, which are Broadcasts.
+    pub fn notices_responder(
+        &self,
+        node: usize,
+        group: &str,
+        capacity: u32,
+    ) -> Result<ResponderProcess, ClusterError> {
+        let mut args =
+            Self::responder_args(&self.node(node).data_endpoint(), group, capacity, false);
+        args.notices = true;
         Ok(ResponderProcess::start(&self.responder_binary, &args)?)
     }
 
@@ -571,7 +661,10 @@ impl Cluster {
             drain_timeout_ms: 3_000,
             shipping,
             broadcast: false,
+            notices: false,
             token_endpoint: None,
+            clock_ahead_ms: 0,
+            second_group: None,
         }
     }
 
@@ -784,10 +877,9 @@ fn io_error(error: impl std::fmt::Display) -> ClusterError {
 
 /// Runs `ostrel migrate` against the cluster's Redis.
 async fn migrate(launch: &Launch) -> Result<(), ClusterError> {
-    let ports = Ports::allocate()?;
     let config = NodeConfig {
         cluster_name: launch.cluster_name.clone(),
-        ports,
+        ports: Ports::ANY,
         timing: launch.timing,
         control_issuer: launch.control_issuer.clone(),
         control_jwks_uri: launch.control_jwks_uri.clone(),

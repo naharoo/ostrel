@@ -7,12 +7,12 @@ use std::sync::Arc;
 
 use ostrel_core::admission::rejection::Rejection;
 use ostrel_core::responders::{
-    AttemptHeartbeat, AttemptState, BackendError, InstanceLabelsError, Invocation, LeaseState,
-    RegisterError, Registered, RegistrationError, RegistrationRequest, ReportedResult,
-    ResponderInstance, ResultRefused, ResumeRequest, Resumed, SessionRegistrations, SessionTerms,
-    SessionToken, Unauthenticated,
+    AttemptHeartbeat, AttemptState, BackendError, InstanceLabelsError, Invocation, InvocationTypes,
+    LeaseState, RegisterError, Registered, RegistrationError, RegistrationRequest, ReportedResult,
+    ResponderInstance, ResultRefused, ResumeRequest, Resumed, RevisionNumber, SessionRegistrations,
+    SessionTerms, SessionToken, Unauthenticated,
 };
-use ostrel_proto::identifiers::{AttemptRef, RegId};
+use ostrel_proto::identifiers::{AttemptRef, OpId, RegId};
 
 /// The Session one node keeps for a responder instance: the instance its `Hello` named and the
 /// registrations it holds with their credits.
@@ -76,6 +76,10 @@ pub type RebindAttempts = Arc<
 pub type ClaimInvocations = Arc<
     dyn Fn(Session, RegId) -> Answered<Result<Vec<Invocation>, RegistrationError>> + Send + Sync,
 >;
+/// The request and response message types of an op in the revision a call was admitted under, empty where the
+/// node cannot read them.
+pub type DeclareInvocationTypes =
+    Arc<dyn Fn(OpId, RevisionNumber) -> Answer<InvocationTypes> + Send + Sync>;
 pub type CompleteAttempt = Arc<
     dyn Fn(Session, AttemptRef, ReportedResult) -> Answered<Result<(), ResultRefused>>
         + Send
@@ -99,5 +103,6 @@ pub struct ResponderUseCases {
     pub rebind: RebindAttempts,
     pub stopped: StoppedAttempt,
     pub claim: ClaimInvocations,
+    pub types: DeclareInvocationTypes,
     pub complete: CompleteAttempt,
 }

@@ -12,7 +12,9 @@ use ostrel_backend::types::ExpiryKind;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::{ClientSpec, ConfigOptions};
 use ostrel_e2e::node_config::{Extra, Timing};
+use ostrel_e2e::session_frames::invocation_in;
 use ostrel_e2e::wait::{GRACE, bounded};
+use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
     AttemptRef, CallState as WireState, CancelRequest, Executed as WireExecuted,
@@ -27,8 +29,8 @@ use crate::session::{
     orders_registration, refusal, register, result_frame,
 };
 use crate::support::{
-    FIRST_BACKOFF, LEASE_TTL, LONGEST_CALL, Test, accepted, create_call, invoice_of, issue_call,
-    options, outcome_of, recorded, retry_policy, triple, watching_reapers,
+    FIRST_BACKOFF, LEASE_TTL, LONG_CALL, LONGEST_CALL, Test, accepted, busy_responder_cluster,
+    create_call, invoice_of, issue_call, options, outcome_of, recorded, retry_policy, triple,
 };
 use crate::waiting::until_in;
 
@@ -71,7 +73,7 @@ fn capacity(group_limit: Option<u32>) -> Result<ClusterOptions, Box<dyn Error>> 
 }
 
 async fn cluster_of(options: ClusterOptions) -> Result<Cluster, Box<dyn Error>> {
-    crate::support::cluster_with(watching_reapers(options)).await
+    crate::support::cluster_with(options).await
 }
 
 /// A Session with one registration of `Invoices/Issue` that has been given no credit, whose heartbeat has been
@@ -107,8 +109,9 @@ async fn call_of(
 }
 
 async fn invocation(session: &mut Session) -> Result<AttemptRef, Box<dyn Error>> {
-    let session_server_frame::Frame::Invocation(invocation) = next_frame(session).await? else {
-        return Err("the session was given no invocation".into());
+    let frame = next_frame(session).await?;
+    let session_server_frame::Frame::Invocation(invocation) = frame else {
+        return Err(format!("the session was given {frame:?}, not an invocation").into());
     };
     invocation
         .r#ref
@@ -281,12 +284,50 @@ async fn orders_session(
     Ok((session, registered.reg_id))
 }
 
+/// The longest the clock moves between two heartbeats of a Session whose lease is [`SHORT_LEASE`]: half of it.
+const STEP_UNDER_THE_SHORT_LEASE: Duration = Duration::from_mins(3);
+/// The lease of the registrations of the scenarios that let one lapse while another is kept alive.
+const SHORT_LEASE: Duration = Duration::from_mins(6);
+
+/// Moves the clock by `total` in steps of at most [`STEP_UNDER_THE_SHORT_LEASE`], and has `session` heartbeat after
+/// each, so that its lease, renewed by the test and not by real time, is never less than half a lease from its end.
+/// Answers the frames the node wrote ahead of the acknowledgements: what the clock made due may be written before
+/// one of them or after the last, and an invocation among them is the Session's.
+async fn advance_keeping_alive(
+    cluster: &Cluster,
+    session: &mut Session,
+    total: Duration,
+) -> Result<Vec<session_server_frame::Frame>, Box<dyn Error>> {
+    let mut left = total;
+    let mut written = Vec::new();
+    while !left.is_zero() {
+        let step = left.min(STEP_UNDER_THE_SHORT_LEASE);
+        cluster.advance_clock(step).await?;
+        written.extend(heartbeat_acked(session).await?);
+        left -= step;
+    }
+    Ok(written)
+}
+
+/// The invocation the node gave the Session: among `written`, the frames it wrote ahead of acknowledgements, or
+/// else the next frame it writes.
+async fn invocation_among(
+    written: Vec<session_server_frame::Frame>,
+    session: &mut Session,
+) -> Result<AttemptRef, Box<dyn Error>> {
+    match invocation_in(&written) {
+        Some(attempt) => Ok(attempt),
+        None => invocation(session).await,
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_queued_in_a_group_whose_responders_are_gone_is_retried_after_no_responders_and_served_by_the_other_group()
 -> Test {
     let mut options = waiting_for_a_credit()?;
     options.extra.options.retry = Some(retry_policy());
-    options.timing.lease_ttl = Duration::from_mins(6);
+    options.timing.lease_ttl = SHORT_LEASE;
+    options.timing.heartbeat_interval = SHORT_LEASE / 3;
     let cluster = cluster_of(options).await?;
     let (_eu, _eu_reg) = orders_session(&cluster, "eu").await?;
     let caller = cluster.client(0).await?;
@@ -297,19 +338,11 @@ async fn a_call_queued_in_a_group_whose_responders_are_gone_is_retried_after_no_
     grant_credits(&mut us, &us_reg, 1).await?;
     heartbeat_acked(&mut us).await?;
 
-    cluster.advance_clock(Duration::from_mins(5)).await?;
-    heartbeat_acked(&mut us).await?;
-    cluster.advance_clock(Duration::from_mins(2)).await?;
-    heartbeat_acked(&mut us).await?;
-    cluster.advance_clock(Duration::from_mins(3)).await?;
-    heartbeat_acked(&mut us).await?;
+    advance_keeping_alive(&cluster, &mut us, Duration::from_mins(10)).await?;
     until_in(&cluster, 0, call_id, WireState::Backoff).await?;
     let backing_off = recorded(&cluster, 0, call_id).await?;
-    cluster.advance_clock(Duration::from_mins(5)).await?;
-    heartbeat_acked(&mut us).await?;
-    cluster.advance_clock(Duration::from_mins(5)).await?;
-    heartbeat_acked(&mut us).await?;
-    let attempt = invocation(&mut us).await?;
+    let written = advance_keeping_alive(&cluster, &mut us, Duration::from_mins(10)).await?;
+    let attempt = invocation_among(written, &mut us).await?;
     us.send(order_result_frame(&attempt, "queued-in-eu"))
         .await?;
 
@@ -380,6 +413,54 @@ async fn a_group_limit_of_one_runs_the_second_call_only_once_the_first_has_ended
         given_while_the_first_runs,
         Vec::new(),
         "a group at its limit gives its second responder nothing, though it has a credit and asked"
+    );
+    assert_eq!(
+        invoice_of(bounded("the first result", GRACE, running.result()).await?)?,
+        "INV-running"
+    );
+    assert_eq!(
+        invoice_of(bounded("the second result", GRACE, waiting.result()).await?)?,
+        "INV-waiting"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_limit_of_one_holds_for_two_registrations_of_one_session_in_that_group() -> Test {
+    let cluster = cluster_of(capacity(Some(1))?).await?;
+    let mut session = open(&cluster.raw_client(0).await?).await?;
+    let mut registered = Vec::new();
+    for reg_ref in ["one", "two"] {
+        let Answer::Registered(answer) =
+            register(&mut session, billing_registration(reg_ref, "raw")).await?
+        else {
+            return Err("the registration was refused".into());
+        };
+        registered.push(answer.reg_id);
+    }
+    let caller = cluster.client(0).await?;
+    grant_credits(&mut session, &registered[0], 1).await?;
+    let running = accepted(&caller, issue_call("running", LONGEST_CALL)?).await?;
+    let held = invocation(&mut session).await?;
+    let (waiting, _call_id) = call_of(&cluster, &caller, "waiting").await?;
+
+    grant_credits(&mut session, &registered[1], 1).await?;
+    let given_while_the_first_runs = heartbeat_acked(&mut session).await?;
+    session.send(result_frame(&held, "INV-running")).await?;
+    let acknowledged = next_frame(&mut session).await?;
+    let given_after = invocation(&mut session).await?;
+    session
+        .send(result_frame(&given_after, "INV-waiting"))
+        .await?;
+
+    assert!(
+        matches!(acknowledged, session_server_frame::Frame::ResultAck(_)),
+        "{acknowledged:?}"
+    );
+    assert_eq!(
+        given_while_the_first_runs,
+        Vec::new(),
+        "the limit is the group's: the second registration of the Session has a credit and gets nothing while the first runs"
     );
     assert_eq!(
         invoice_of(bounded("the first result", GRACE, running.result()).await?)?,
@@ -628,5 +709,56 @@ async fn a_call_goes_to_a_group_with_room_while_the_others_hold_their_limit_thou
         (0..GROUPS).collect::<Vec<_>>(),
         "each call ran in a group of its own, though every group advertised a credit"
     );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_responder_whose_every_registration_is_occupied_leaves_a_call_of_either_contract_queued()
+-> Test {
+    let busy = busy_responder_cluster().await?;
+    let orders = accepted(
+        &busy.caller,
+        create_call(&Behaviour::Answer.order_id("queued-orders"), LONG_CALL)?,
+    )
+    .await?;
+    let invoices = accepted(
+        &busy.caller,
+        issue_call(&Behaviour::Answer.order_id("queued-invoices"), LONG_CALL)?,
+    )
+    .await?;
+
+    busy.cluster.until_reapers_passed(ExpiryKind::Queue).await?;
+    let occupying = recorded(&busy.cluster, 0, busy.occupying.call_id()).await?;
+    let occupying_orders = recorded(&busy.cluster, 0, busy.occupying_orders.call_id()).await?;
+    let orders = recorded(&busy.cluster, 0, orders.call_id()).await?;
+    let invoices = recorded(&busy.cluster, 0, invoices.call_id()).await?;
+
+    assert_eq!(
+        (occupying.state(), occupying_orders.state()),
+        (WireState::Running, WireState::Running),
+        "each registration's credit is held by a call that never ends"
+    );
+    assert_eq!(
+        (
+            orders.state(),
+            orders.outcome.as_ref().map(|outcome| outcome.code)
+        ),
+        (WireState::Queued, None),
+        "the Orders call was served: {orders:?}"
+    );
+    assert_eq!(
+        (
+            invoices.state(),
+            invoices.outcome.as_ref().map(|outcome| outcome.code)
+        ),
+        (WireState::Queued, None),
+        "the Invoices call was served: {invoices:?}"
+    );
+    busy.responder
+        .exactly("started answer:queued-orders", 0)
+        .await?;
+    busy.responder
+        .exactly("started answer:queued-invoices", 0)
+        .await?;
     Ok(())
 }

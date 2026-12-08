@@ -26,8 +26,17 @@ pub fn signing_keys() -> String {
     ConfigOptions::default().signing_keys_json()
 }
 
-/// Every interval a test shrinks, so that no scenario waits for a production timescale. The ratios the spec
-/// requires between them hold: a heartbeat is at most a third of a lease.
+/// A lease no delay of a machine reaches: a scenario whose subject is a lease sets its own and crosses it on
+/// the manual clock.
+pub const LEASE_NO_DELAY_REACHES: Duration = Duration::from_hours(3);
+/// A heartbeat no delay of a machine reaches: a scenario that needs heartbeats to flow says so and sets one.
+pub const HEARTBEAT_NO_DELAY_REACHES: Duration = Duration::from_mins(5);
+/// A dispatch or claim grace no delay of a machine reaches.
+pub const GRACE_NO_DELAY_REACHES: Duration = Duration::from_hours(1);
+
+/// Every interval a test shrinks, so that no scenario waits for a production timescale, except the ones a
+/// stall of the machine could cross (lease, heartbeat, dispatch and claim grace), which are out of reach. The
+/// ratios the spec requires between them hold: a heartbeat is at most a third of a lease.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timing {
     pub heartbeat_interval: Duration,
@@ -50,13 +59,13 @@ pub struct Timing {
 impl Default for Timing {
     fn default() -> Self {
         Self {
-            heartbeat_interval: Duration::from_secs(1),
-            lease_ttl: Duration::from_secs(4),
+            heartbeat_interval: HEARTBEAT_NO_DELAY_REACHES,
+            lease_ttl: LEASE_NO_DELAY_REACHES,
             reaper_interval: Duration::from_secs(1),
             poll_interval: Duration::from_millis(250),
             contracts_poll_interval: Duration::from_secs(1),
-            dispatch_grace: Duration::from_secs(2),
-            claim_grace: Duration::from_secs(2),
+            dispatch_grace: GRACE_NO_DELAY_REACHES,
+            claim_grace: GRACE_NO_DELAY_REACHES,
             drain_timeout: Duration::from_secs(8),
             stream_drain_grace: Duration::from_secs(1),
             sweep_interval: Duration::from_secs(1),
@@ -88,9 +97,19 @@ pub struct Extra {
     pub auth_lines: Vec<String>,
     /// Whole top-level sections appended at the end of the file.
     pub sections: Vec<String>,
+    /// The labels the node's one data listener exposes; empty leaves the listener on its default label.
+    pub listener_expose: Vec<String>,
     /// The `--log-level` the node starts with, where a scenario needs more than the default.
     pub log_level: Option<String>,
+    /// How long a node waits for the answer of one Redis command; unset is `REDIS_COMMAND_TIMEOUT_NO_DELAY_REACHES`.
+    pub redis_command_timeout: Option<Duration>,
+    /// Whether each node reaches Redis through a relay of its own that the scenario can hold.
+    pub redis_relay: bool,
 }
+
+/// Long enough that no delay of a machine reaches it: no scenario has a node give up on a Backend command by the
+/// clock unless it names a timeout itself.
+pub const REDIS_COMMAND_TIMEOUT_NO_DELAY_REACHES: Duration = Duration::from_secs(600);
 
 fn millis(duration: Duration) -> String {
     format!("{}ms", duration.as_millis())
@@ -125,11 +144,12 @@ backend:
   kind: redis
   redis:
     url_env: {REDIS_URL_VAR}
+    command_timeout: {redis_command_timeout}
 listeners:
   - name: internal
     kind: grpc
     bind: 127.0.0.1:{data}
-control:
+{listener_expose}control:
   bind: 127.0.0.1:{control}
   ui:
     enabled: false
@@ -172,6 +192,12 @@ housekeeping:
             claim = millis(claim_grace),
             sweep = millis(sweep_interval),
             keepalive = millis(invoke_keepalive_interval),
+            redis_command_timeout = millis(
+                self.extra
+                    .redis_command_timeout
+                    .unwrap_or(REDIS_COMMAND_TIMEOUT_NO_DELAY_REACHES)
+            ),
+            listener_expose = listener_expose(&self.extra.listener_expose),
             housekeeping_extra = housekeeping_extra(wait_recheck_interval, stop_grace),
             client_lines = self.extra.options.client_lines(SIGNING_KEYS_VAR),
             role_lines = self.extra.options.role_lines(),
@@ -186,6 +212,14 @@ housekeeping:
         }
         yaml
     }
+}
+
+/// The `expose` key of the data listener, ending its line; none for the listener's default label.
+fn listener_expose(labels: &[String]) -> String {
+    if labels.is_empty() {
+        return String::new();
+    }
+    format!("    expose: [{}]\n", labels.join(", "))
 }
 
 /// The housekeeping keys only a scenario that sets them writes, each already ending its line.

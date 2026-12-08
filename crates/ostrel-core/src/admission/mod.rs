@@ -51,7 +51,7 @@ use crate::admission::rejection::{AdmissionError, Rejection};
 use crate::admission::request_hash::request_hash;
 use crate::admission::request_payload::validate_request;
 use crate::dispatch::DispatchPlan;
-use crate::dispatch::{DispatchableCall, Dispatcher, GroupDraw, GroupSelection};
+use crate::dispatch::{DispatchableCall, Dispatcher, GroupDraw, GroupSelection, Waiters};
 use crate::metrics::Metrics;
 use crate::node_clock::{NodeClock, instant_after, system_time};
 use crate::policy_snapshot::policy_snapshot;
@@ -116,6 +116,7 @@ pub struct AdmissionPipeline<'a> {
     local_quotas: LocalQuotas,
     node_id: NodeId,
     metrics: Option<Arc<Metrics>>,
+    waiters: Option<&'a Waiters>,
 }
 
 impl<'a> AdmissionPipeline<'a> {
@@ -146,6 +147,7 @@ impl<'a> AdmissionPipeline<'a> {
             local_quotas: LocalQuotas::default(),
             node_id,
             metrics: None,
+            waiters: None,
         }
     }
 
@@ -154,6 +156,13 @@ impl<'a> AdmissionPipeline<'a> {
     #[must_use]
     pub fn measured_by(mut self, metrics: Arc<Metrics>) -> Self {
         self.metrics = Some(metrics);
+        self
+    }
+
+    /// A call this pipeline makes wait gets a waiter in `waiters`.
+    #[must_use]
+    pub fn holding_waiters(mut self, waiters: &'a Waiters) -> Self {
+        self.waiters = Some(waiters);
         self
     }
 
@@ -183,6 +192,10 @@ impl<'a> AdmissionPipeline<'a> {
             &self.housekeeping,
             GroupDraw::UNIFORM,
         );
+        let dispatcher = match self.waiters {
+            Some(waiters) => dispatcher.holding(waiters),
+            None => dispatcher,
+        };
         let result = match DispatchableCall::admitted(admitted) {
             Ok(call) => dispatcher.dispatch(&call).await,
             Err(not_dispatchable) => Err(not_dispatchable.into()),

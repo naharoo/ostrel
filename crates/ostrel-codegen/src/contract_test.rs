@@ -374,38 +374,34 @@ fn an_exchange_pattern_this_runtime_cannot_serve_is_refused() {
 }
 
 #[test]
-fn a_broadcast_op_is_refused() {
-    assert_eq!(
-        error_of(
-            r"
+fn a_broadcast_op_is_a_broadcast() {
+    let contract = contract_of(
+        r"
 message M {}
 service Orders {
   rpc Create(M) returns (M) { option (ostrel.op) = { dispatch: BROADCAST }; }
+  rpc Amend(M) returns (M);
 }
-"
-        ),
-        ContractError::UnsupportedDispatch {
-            op: op("acme.orders.v1.Orders/Create")
-        }
+",
     );
+
+    assert!(contract.services()[0].ops()[0].is_broadcast());
+    assert!(!contract.services()[0].ops()[1].is_broadcast());
 }
 
 #[test]
 fn a_broadcast_service_default_reaches_every_op_of_the_service() {
-    assert_eq!(
-        error_of(
-            r"
+    let contract = contract_of(
+        r"
 message M {}
 service Orders {
   option (ostrel.service_defaults) = { dispatch: BROADCAST };
   rpc Create(M) returns (M);
 }
-"
-        ),
-        ContractError::UnsupportedDispatch {
-            op: op("acme.orders.v1.Orders/Create")
-        }
+",
     );
+
+    assert!(contract.services()[0].ops()[0].is_broadcast());
 }
 
 #[test]
@@ -582,6 +578,87 @@ service Orders {
     );
 
     assert!(contract.services()[0].ops()[0].key_field().is_none());
+}
+
+#[test]
+fn an_op_takes_its_key_from_the_header_only_when_its_idempotency_says_so() {
+    let contract = contract_of(
+        r#"
+message M { string order_id = 1; }
+service Orders {
+  rpc Header(M) returns (M) {
+    option (ostrel.op) = { idempotency: { key_header: true } };
+  }
+  rpc Field(M) returns (M) {
+    option (ostrel.op) = { idempotency: { key_field: "order_id" } };
+  }
+  rpc Neither(M) returns (M);
+}
+"#,
+    );
+
+    let takes: Vec<(&str, bool)> = contract.services()[0]
+        .ops()
+        .iter()
+        .map(|op| (op.method(), op.takes_key_from_header()))
+        .collect();
+    assert_eq!(
+        takes,
+        [("Header", true), ("Field", false), ("Neither", false)]
+    );
+}
+
+#[test]
+fn an_op_inherits_the_header_key_of_its_service_defaults() {
+    let contract = contract_of(
+        r"
+message M {}
+service Orders {
+  option (ostrel.service_defaults) = { idempotency: { key_header: true } };
+  rpc Create(M) returns (M);
+}
+",
+    );
+
+    assert!(contract.services()[0].ops()[0].takes_key_from_header());
+}
+
+#[test]
+fn a_key_field_can_be_empty_unless_it_is_an_integer_with_no_presence_to_lose() {
+    for (declaration, path, can_be_empty) in [
+        ("string key = 1;", "key", true),
+        ("bytes key = 1;", "key", true),
+        ("optional string key = 1;", "key", true),
+        ("uint64 key = 1;", "key", false),
+        ("sfixed64 key = 1;", "key", false),
+        ("optional uint32 key = 1;", "key", true),
+        ("Inner inner = 2;", "inner.key", true),
+        ("int64 key = 1;", "key", false),
+        ("sint32 key = 1;", "key", false),
+        ("fixed32 key = 1;", "key", false),
+        ("optional sint64 key = 1;", "key", true),
+        ("Optional inner = 2;", "inner.key", true),
+        ("Outer outer = 2;", "outer.inner.key", true),
+    ] {
+        let contract = contract_of(&format!(
+            r#"
+message Inner {{ uint64 key = 1; }}
+message Optional {{ optional uint64 key = 1; }}
+message Outer {{ Optional inner = 1; }}
+message M {{ {declaration} }}
+service Orders {{
+  rpc Create(M) returns (M) {{
+    option (ostrel.op) = {{ idempotency: {{ key_field: "{path}" }} }};
+  }}
+}}
+"#
+        ));
+
+        let key = contract.services()[0].ops()[0]
+            .key_field()
+            .expect("the op has a key field");
+        assert_eq!(key.can_be_empty(), can_be_empty, "{declaration} at {path}");
+    }
 }
 
 #[test]
@@ -904,13 +981,6 @@ fn every_contract_error_says_what_to_change() {
         .to_string(),
         "this release generates no stub for `acme.orders.v1.Orders/Watch`, whose exchange pattern is \
          REQUEST_STREAM"
-    );
-    assert_eq!(
-        ContractError::UnsupportedDispatch {
-            op: op("acme.orders.v1.Orders/Create")
-        }
-        .to_string(),
-        "this release generates no stub for `acme.orders.v1.Orders/Create`, whose dispatch is BROADCAST"
     );
     assert_eq!(
         ContractError::TypeOutsideContract {

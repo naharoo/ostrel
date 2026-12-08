@@ -58,6 +58,9 @@ Rules:
 | **Responder** | Role: a client serving operations. A process may be both caller and responder. |
 | **Handler** | Responder code that executes one operation. |
 | **Drain timeout** | How long a draining Responder waits for its Handlers, set in the SDK when it starts serving; a Handler still running then is stopped and its attempt ends `RESPONDER_FAILED/DRAIN_TIMEOUT`. |
+| **HandlerError** | What a Handler returns instead of a response: a declared error of its op, which may be marked retryable and carry a message, the report that the Handler stopped because its attempt was cancelled, or an undeclared error: any other error the Handler returns, which ends the call `RESPONDER_FAILED` without the error reaching the Caller, and leaves the Responder serving. |
+| **Declared error** | An error an op's contract names, returned by its Handler through a **HandlerError** and delivered to the Caller as `Completion::Declared`, with its message and retryable flag. |
+| **Held cancellation** | A cancellation a Handler returned after the SDK stopped it for the attempt's own deadline while the node had asked nothing: the attempt stays in flight, keeping its lease and its place among the attempts the Responder holds, until the node asks it to stop (the cancel is then acknowledged) or says it is gone (the cancellation is dropped). |
 | **Principal** | An authenticated identity (a client, an end user, or a control-plane user). |
 | **Session** | A responder process's long-lived `Session` stream to one node. |
 | **Responder instance** | One Session; identified by `session_id`; carries instance labels. |
@@ -150,6 +153,8 @@ Rules:
 | **Continuation** | What a transition that ends an attempt is told to do next, decided by the core's one retry rule: `Final`, `RetryAt`, `Redeliver`, `Stop`, `StopAndRetryAt` (`Next` in code). The Backend applies it only inside its own transition and only where the attempt is still the one it was decided for. |
 | **Dispatch plan** | What a dispatch is of: a unicast call, a Broadcast that has no branch yet, or one branch of a Broadcast that backed off for a retry (`DispatchPlan` in code). |
 | **Wake** | The dispatch of the calls waiting for an op that a node makes when it accepts a registration of the op, through the Backend's listing of calls by op and state; best effort, the `Wait` reaper being the guarantee. |
+| **Waiter** | The in-memory entry of the admitting node for a call that waits for a responder and is delivered at most once (unicast or Broadcast): call id, op, end of the wait, and whether the node renews the call's `Wait` entry. A node holds at most `WAITER_CAP` of them; a call beyond the cap waits for the `Wait` reaper alone, and a node that dies leaves its calls to the reaper of another node. |
+| **Wait lease** | The due time of a held call's `Wait` entry while its node holds a waiter for it: two recheck intervals (`wait_recheck_interval`) from the last renewal, capped at the end of the wait. The node renews it at every pass; a node that stops renewing lets it come due, and the `Wait` reaper of any node takes the call over. |
 | **Stop notice** | The notification on `Node(node_id)` that an attempt held by one of the node's Sessions must stop; the node reads the call and sends the responder a `CancelInvocation` (`StopNotice` in code). |
 | **Call watch** | The notification subscription a party waiting on a call holds on `Call(call_id)`, which wakes its reads before the poll interval (`CallWatch` in code). |
 | **Queue expiry** | When an unclaimed invocation leaves its queue (`queue_expires_at`), after which its attempt ends with a pre-claim outcome, unless the call's deadline has passed first. |
@@ -226,6 +231,15 @@ Rules:
 | **Item** | One message on a stream channel, numbered by a contiguous `seq` starting at 1 per direction. |
 | **Half-close** | One side ending its sending direction of a stream (an `END` marker on its channel). |
 | **Drain** | Graceful shutdown of a node (or a responder SDK): stop accepting work, move clients elsewhere, then exit. |
+| **Drained** | The frame a node sends a Responder's Session once, in answer to its first `Drain`, when the Session's `Hello` lists `drain_ack`: every invocation the node claimed for the Session before it read `Drain` has been sent before it, and none follows it. A Session without `drain_ack` is sent nothing, and `Drain` stops its claims all the same. |
+| **Claim replay window** | How long the Backend can still return what a claim returned (`CLAIM_REPLAY_WINDOW`, 60 s, on the node's clock from the first try): within it a claim sent again with the same claim id and `max` gets the same invocations; after it the node gives the claim up and the attempt leases recover what it took. |
+| **Unanswered claim** | A claim whose answer the node never learned (`Ambiguous` or `Internal`): it may have taken invocations, so the node repeats it as made, at each claim tick, until it is answered or its claim replay window has passed. A drain sends `Drained` only once no claim of the Session is unanswered. |
+| **Resubmission** | A Caller's SDK submitting a call again after a break before `Accepted`, which it does only for a call its contract marks resubmittable: an `AT_LEAST_ONCE` op that has an idempotency key source, within a window and a count of submissions. The resubmission joins the first call through its Dedup Record. |
+| **Progress report** | What a running attempt says of itself (a percent and a message): the call's record keeps the latest, and a Caller that lists `progress` is sent it as a `Progress` frame. |
+| **Progress window** | The one second within which a stream is sent at most one progress report; a report held back by it is sent when the window opens. |
+| **Branch result** | What one branch of a Broadcast ended with (its group, outcome and response): the Backend reads every ended branch's result as it stands, and a Caller that lists `broadcast` is sent one as a `branch` frame for every branch of `Final`. |
+| **Decided snapshot** | The branch results as they stood when the Broadcast's outcome was decided: a result that arrives later does not change them, and they are what `Final` carries. |
+| **Moved frame** | The `InvokeServerFrame` `Moved` message a draining node sends a Caller on a request-response call: after `Accepted` it says to attach elsewhere; before `Accepted` it is a break before acceptance. It is not the Backend's **Moved**. |
 
 ## Observability
 
@@ -233,7 +247,8 @@ Rules:
 |---|---|
 | **Call context** | The fields a node's log line carries while the node works on a call (`trace_id`, `call_id`, `op`, `group`, `attempt`, `client_id`, `tenant`, `outcome`), set by the `call` span; `CallLogContext` in code. |
 | **Metered Backend** | The Backend of a node wrapped so that every method call is timed and counted and the end of an attempt or of a call is measured once the transition that made it applied; `MeteredBackend` in code. |
-| **Moved** | What a Backend transition reports it made: whether it made the change itself or an earlier send of the same request had (`Made`), the states the call and its attempts left and entered, and the outcomes they ended with; a node counts an outcome once, when it reads one that is new. |
+| **Moved** | (Not the **Moved frame**.) What a Backend transition reports it made: whether it made the change itself or an earlier send of the same request had (`Made`), the states the call and its attempts left and entered, and the outcomes they ended with; a node counts an outcome once, when it reads one that is new. |
+| **Fence** | In a test harness, a line a test sends a Responder process that the process answers with the same line once it has handled every line before it, so the test knows the process has seen them. |
 | **Owning client** | The client that owns a registration, recorded when it is made: only that client re-binds the registration to a new Session. |
 | **Replay** | A request the Backend finds already made, as a transition sent again after its answer was lost: it moves nothing and its answer says so. |
 | **Scrape** | A read of `/metrics` on the ops port. A gauge that is sampled rather than measured along the way, such as the invalid ops of the registry, is read at it. |

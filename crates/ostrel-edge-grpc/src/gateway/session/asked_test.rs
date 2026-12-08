@@ -2,8 +2,8 @@ use ostrel_core::responders::{AttemptHeartbeat as ReportedAttempt, ProgressRepor
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
     AppError, AttemptHeartbeat, CancelAck, Deregister, Failure, GrantInvocations, Heartbeat,
-    Progress, ReAuth, RegCredits, SessionClientFrame, SessionCredits, SessionHalfClose,
-    SessionItem, session_client_frame::Frame,
+    Progress, ReAuth, SessionClientFrame, SessionCredits, SessionHalfClose, SessionItem,
+    session_client_frame::Frame,
 };
 use tonic::Code;
 
@@ -105,7 +105,6 @@ fn a_heartbeat_reports_the_attempts_its_responder_still_runs() {
                 r#ref: Some(wire_attempt(&attempt)),
                 progress: None,
             }],
-            regs: Vec::new(),
         })),
         Ok(Asked::Heartbeat(vec![ReportedAttempt {
             attempt,
@@ -128,16 +127,42 @@ fn a_heartbeat_that_carries_progress_reports_it_with_its_attempt() {
                     at: None,
                 }),
             }],
-            regs: vec![RegCredits {
-                reg_id: reg_id().to_string(),
-                free_credits: 2,
-            }],
         })),
         Ok(Asked::Heartbeat(vec![ReportedAttempt {
             attempt,
             progress: Some(
                 ProgressReport::new(Some(40), "halfway".to_owned()).expect("a valid report")
             ),
+        }]))
+    );
+}
+
+#[test]
+fn a_heartbeat_that_still_carries_the_removed_regs_is_handled_as_one_without_them() {
+    use prost::Message;
+
+    let attempt = attempt_of(CallId::generate());
+    let mut heartbeat = Heartbeat {
+        in_flight: vec![AttemptHeartbeat {
+            r#ref: Some(wire_attempt(&attempt)),
+            progress: None,
+        }],
+    }
+    .encode_to_vec();
+    heartbeat.extend_from_slice(&[0x12, 0x07, 0x0a, 0x03, b'a', b'b', b'c', 0x10, 0x02]);
+    let mut frame = vec![
+        0x2a,
+        u8::try_from(heartbeat.len()).expect("a short heartbeat"),
+    ];
+    frame.extend_from_slice(&heartbeat);
+
+    let received = SessionClientFrame::decode(frame.as_slice()).expect("regs is skipped");
+
+    assert_eq!(
+        asked_of(received),
+        Ok(Asked::Heartbeat(vec![ReportedAttempt {
+            attempt,
+            progress: None
         }]))
     );
 }
@@ -152,7 +177,6 @@ fn heartbeat_reporting(percent: Option<u32>, message: String) -> Frame {
                 at: None,
             }),
         }],
-        regs: Vec::new(),
     })
 }
 
@@ -209,7 +233,6 @@ fn a_heartbeat_with_one_invalid_report_among_valid_ones_is_refused_whole() {
 
     let refusal = asked(Frame::Heartbeat(Heartbeat {
         in_flight: vec![valid, invalid],
-        regs: Vec::new(),
     }))
     .expect_err("one report is invalid");
 
@@ -223,7 +246,6 @@ fn a_heartbeat_that_reports_an_attempt_of_no_call_is_refused() {
             r#ref: None,
             progress: None,
         }],
-        regs: Vec::new(),
     }))
     .expect_err("a heartbeat reports attempts");
 

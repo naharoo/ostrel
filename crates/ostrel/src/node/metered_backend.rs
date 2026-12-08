@@ -2,6 +2,7 @@
 //! by the kind of its failure, and the transitions that end an attempt or a call are measured once they
 //! applied.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,6 +22,7 @@ use ostrel_core::observation::measure_end;
 use ostrel_proto::identifiers::{
     AttemptRef, CallId, ContractPackage, DekId, NodeId, OpId, RegId, Ts,
 };
+use ostrel_proto::ostrel::gateway::v1::BranchResult;
 use tokio::time::Instant;
 
 /// A Backend that measures what passes through it.
@@ -277,6 +279,15 @@ impl Backend for MeteredBackend {
 
     async fn result(&self, id: &CallId) -> Result<Option<StoredResult>> {
         self.measured("result", self.inner.result(id)).await
+    }
+
+    async fn branch_results(
+        &self,
+        id: &CallId,
+        excluded: &BTreeSet<String>,
+    ) -> Result<Option<Vec<BranchResult>>> {
+        self.measured("branch_results", self.inner.branch_results(id, excluded))
+            .await
     }
 
     async fn dedup_record(&self, op: &OpId, scope: &str, key: &str) -> Result<Option<DedupRecord>> {

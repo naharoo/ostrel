@@ -430,7 +430,7 @@ pub async fn f80_claim_invocations_replayed_by_claim_id_returns_the_same_invocat
     Ok(())
 }
 
-const REPLAY_WINDOW: Duration = Duration::from_secs(60);
+const REPLAY_WINDOW: Duration = crate::CLAIM_REPLAY_WINDOW;
 
 pub async fn f117_claim_takes_only_for_the_claimers_live_registration_and_rejects_bad_requests<
     F: BackendFactory,

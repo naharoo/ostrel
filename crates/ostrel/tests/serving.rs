@@ -4,9 +4,8 @@
 use std::error::Error;
 use std::ffi::OsString;
 use std::io;
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clap::Parser as _;
 use ostrel::cli::Cli;
@@ -36,12 +35,17 @@ fn secrets() -> SecretSource<'static> {
     }
 }
 
-/// A port nothing is listening on, taken by binding it and letting it go again.
-fn free_port() -> Result<u16, Box<dyn Error>> {
-    Ok(TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
-}
+#[path = "common/captured.rs"]
+mod captured;
+#[path = "common/ports.rs"]
+mod ports;
+#[path = "common/waiting.rs"]
+mod waiting;
 
-/// The ports one node of these tests serves.
+use captured::Captured;
+use tracing::instrument::WithSubscriber as _;
+
+/// The ports one node of these tests serves, as the node logged them: every node binds port zero.
 struct Ports {
     data: u16,
     control: u16,
@@ -49,17 +53,23 @@ struct Ports {
 }
 
 impl Ports {
-    fn free() -> Result<Self, Box<dyn Error>> {
+    /// The ports of the node that logged `logs`, once it said it is ready.
+    async fn of_the_ready_node(logs: &Captured) -> Result<Self, Box<dyn Error>> {
+        logs.until_logged("this node is ready").await?;
+        let bound = |port: &'static str| {
+            logs.port(port)
+                .ok_or_else(|| format!("the node did not log its {port} port"))
+        };
         Ok(Self {
-            data: free_port()?,
-            control: free_port()?,
-            ops: free_port()?,
+            ops: bound("ops")?,
+            control: bound("control")?,
+            data: bound("listener")?,
         })
     }
 }
 
 /// A node with the in-memory Backend, client auth, control auth and one gRPC Listener.
-fn config(ports: &Ports) -> String {
+fn config() -> String {
     format!(
         "\
 cluster:
@@ -69,13 +79,13 @@ backend:
 listeners:
   - name: internal
     kind: grpc
-    bind: 127.0.0.1:{data}
+    bind: 127.0.0.1:0
 control:
-  bind: 127.0.0.1:{control}
+  bind: 127.0.0.1:0
   ui:
     enabled: false
 ops:
-  bind: 127.0.0.1:{ops}
+  bind: 127.0.0.1:0
 auth:
   client:
     issuer: https://ostrel.internal.acme.com
@@ -87,15 +97,13 @@ auth:
         audiences: [ostrel]
     roles:
       admin: 'true'
-",
-        data = ports.data,
-        control = ports.control,
-        ops = ports.ops,
+"
     )
 }
 
 fn config_file(name: &str, yaml: &str) -> Result<PathBuf, Box<dyn Error>> {
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.yaml"));
+    let path =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}.yaml", std::process::id()));
     std::fs::write(&path, yaml)?;
     Ok(path)
 }
@@ -109,58 +117,64 @@ fn cli(path: &Path) -> Result<Cli, Box<dyn Error>> {
     ])?)
 }
 
+/// How long a wait for the node to answer lasts before the test fails, saying what it last saw.
+const FAILURE_BOUND: Duration = Duration::from_secs(30);
+
 /// Posts to a port of the node, which is how the Admin API is asked anything.
 async fn posted(url: &str) -> Result<u16, Box<dyn Error>> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(2))
-        .build()?;
+    let client = reqwest::Client::builder().timeout(FAILURE_BOUND).build()?;
     Ok(client.post(url).send().await?.status().as_u16())
 }
 
-/// Reads a port of the node until it answers, or gives up.
+/// Reads a port of the node until it answers, or fails at `FAILURE_BOUND` saying why the last try failed.
 async fn answered(url: &str) -> Result<(u16, String), Box<dyn Error>> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(2))
-        .build()?;
-    for _try in 0..100u32 {
+    let client = reqwest::Client::builder().timeout(FAILURE_BOUND).build()?;
+    let deadline = Instant::now() + FAILURE_BOUND;
+    loop {
         match client.get(url).send().await {
             Ok(answer) => {
                 let status = answer.status().as_u16();
                 return Ok((status, answer.text().await?));
             }
+            Err(not_yet) if Instant::now() >= deadline => {
+                return Err(format!("{url} never answered: {not_yet}").into());
+            }
             Err(_not_yet) => tokio::time::sleep(Duration::from_millis(50)).await,
         }
     }
-    Err(format!("{url} never answered").into())
 }
 
-/// Reads `/readyz` of the node until it answers 200, or gives up with the last answer. A port the node has
-/// bound answers before the node is ready, and then it answers 503 with what it still waits for.
+/// Reads `/readyz` of the node until it answers 200, or fails at `FAILURE_BOUND` with the last answer. A port
+/// the node has bound answers before the node is ready, and then it answers 503 with what it still waits for.
 async fn ready(url: &str) -> Result<(u16, String), Box<dyn Error>> {
-    let mut last = answered(url).await?;
-    for _try in 0..100u32 {
+    let deadline = Instant::now() + FAILURE_BOUND;
+    loop {
+        let last = answered(url).await?;
         if last.0 == 200 {
             return Ok(last);
         }
+        if Instant::now() >= deadline {
+            return Err(format!("{url} never became ready, and last answered {last:?}").into());
+        }
         tokio::time::sleep(Duration::from_millis(50)).await;
-        last = answered(url).await?;
     }
-    Err(format!("{url} never became ready, and last answered {last:?}").into())
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_serves_its_probes_and_its_ports_and_drains_with_a_zero_exit() -> Ok {
-    let ports = Ports::free()?;
-    let path = config_file("serving", &config(&ports))?;
+    let path = config_file("serving", &config())?;
     let cli = cli(&path)?;
     let secrets = secrets();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let ops = format!("http://127.0.0.1:{}", ports.ops);
+    let logs = Captured::default();
 
     let serving = serve(&cli, &secrets, async move {
         let _asked = stopped.await;
-    });
+    })
+    .with_subscriber(logger_of(&logs));
     let probing = async {
+        let ports = Ports::of_the_ready_node(&logs).await?;
+        let ops = format!("http://127.0.0.1:{}", ports.ops);
         let ready = ready(&format!("{ops}/readyz")).await?;
         let alive = answered(&format!("{ops}/livez")).await?;
         let metrics = answered(&format!("{ops}/metrics")).await?;
@@ -189,11 +203,132 @@ async fn a_node_serves_its_probes_and_its_ports_and_drains_with_a_zero_exit() ->
     Ok(())
 }
 
+const SERVES: &str = "this node serves a port";
+const BOUND: &str = "this node bound a port";
+const LISTENS: &str = "this node listens on a port";
+
+/// The `address` of each line of `lines` that says `msg`, in the order they were logged.
+fn addresses_of(lines: &[serde_json::Value], msg: &str) -> Vec<String> {
+    lines
+        .iter()
+        .filter(|line| line["msg"] == msg)
+        .filter_map(|line| line["address"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Where the first line of `lines` that says `msg` of `address` is.
+fn position_of(lines: &[serde_json::Value], msg: &str, address: &str) -> Option<usize> {
+    lines
+        .iter()
+        .position(|line| line["msg"] == msg && line["address"] == address)
+}
+
+/// A config of two gRPC Listeners, the second on `second`.
+fn config_with_second_listener(second: &str) -> String {
+    config().replacen(
+        "control:\n  bind",
+        &format!("  - name: second\n    kind: grpc\n    bind: {second}\ncontrol:\n  bind"),
+        1,
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_binds_every_port_before_any_of_its_control_and_data_ports_serves() -> Ok {
+    let path = config_file(
+        "serving-bind-before-serve",
+        &config_with_second_listener("127.0.0.1:0"),
+    )?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let logs = Captured::default();
+
+    let serving = serve(&cli, &secrets, async move {
+        let _asked = stopped.await;
+    })
+    .with_subscriber(logger_of(&logs));
+    let watching = async {
+        logs.until_logged("this node is ready").await?;
+        let _asked = stop.send(());
+        Ok::<_, Box<dyn Error>>(())
+    };
+    let (served, watched) = tokio::join!(Box::pin(serving), watching);
+    served?;
+    watched?;
+
+    let lines = logs.lines();
+    let bound = addresses_of(&lines, BOUND);
+    assert_eq!(
+        bound.len(),
+        4,
+        "ops, control and two data listeners: {bound:?}"
+    );
+    let last_bound = bound
+        .iter()
+        .filter_map(|address| position_of(&lines, BOUND, address))
+        .max()
+        .ok_or("no port was bound")?;
+    for address in &bound[1..] {
+        let listening_at = position_of(&lines, LISTENS, address)
+            .ok_or_else(|| format!("{address} was bound and never listened: {lines:?}"))?;
+        let serving_at = position_of(&lines, SERVES, address)
+            .ok_or_else(|| format!("{address} was bound and never served: {lines:?}"))?;
+        assert!(
+            last_bound < listening_at,
+            "{address} listened before every port was bound: {lines:?}"
+        );
+        assert!(
+            listening_at < serving_at,
+            "{address} served before it listened: {lines:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_whose_second_data_listener_cannot_bind_served_on_none_of_its_control_and_data_ports()
+-> Ok {
+    let held = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let path = config_file(
+        "serving-second-listener-held",
+        &config_with_second_listener(&held.local_addr()?.to_string()),
+    )?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let logs = Captured::default();
+
+    let aborted = Box::pin(serve(&cli, &secrets, std::future::pending()))
+        .with_subscriber(logger_of(&logs))
+        .await;
+
+    assert_eq!(
+        aborted.err().map(|abort| abort.to_string()),
+        Some(format!(
+            "cannot bind {}: Address already in use (os error 98)",
+            held.local_addr()?
+        ))
+    );
+    let lines = logs.lines();
+    let bound = addresses_of(&lines, BOUND);
+    assert_eq!(
+        bound.len(),
+        3,
+        "ops, control and the first data listener: {bound:?}"
+    );
+    assert_eq!(
+        addresses_of(&lines, SERVES)
+            .into_iter()
+            .filter(|address| bound[1..].contains(address))
+            .count(),
+        0,
+        "a control or data port served although the node did not start: {lines:?}"
+    );
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_refuses_to_start_on_a_listener_this_release_cannot_serve() -> Ok {
-    let ports = Ports::free()?;
-    let with_http = format!(
-        "\
+    let with_http = "\
 cluster:
   name: test-cluster
 backend:
@@ -201,14 +336,12 @@ backend:
 listeners:
   - name: public
     kind: http
-    bind: 127.0.0.1:{}
+    bind: 127.0.0.1:0
 control:
   ui:
     enabled: false
-",
-        ports.data
-    );
-    let path = config_file("serving-http-listener", &with_http)?;
+";
+    let path = config_file("serving-http-listener", with_http)?;
     let cli = cli(&path)?;
     let secrets = secrets();
 
@@ -230,8 +363,7 @@ control:
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_refuses_to_start_a_listener_that_needs_client_auth_the_config_has_not_got() -> Ok {
-    let without_client_auth = format!(
-        "\
+    let without_client_auth = "\
 cluster:
   name: test-cluster
 backend:
@@ -239,14 +371,12 @@ backend:
 listeners:
   - name: internal
     kind: grpc
-    bind: 127.0.0.1:{}
+    bind: 127.0.0.1:0
 control:
   ui:
     enabled: false
-",
-        free_port()?
-    );
-    let path = config_file("serving-no-client-auth", &without_client_auth)?;
+";
+    let path = config_file("serving-no-client-auth", without_client_auth)?;
     let cli = cli(&path)?;
     let secrets = secrets();
 
@@ -282,44 +412,9 @@ async fn a_node_refuses_to_start_on_a_config_it_would_not_check() -> Ok {
     Ok(())
 }
 
-/// The JSON lines a logger wrote to a buffer the test reads back.
-#[derive(Clone, Default)]
-struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-
-impl io::Write for Captured {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-impl tracing_subscriber::fmt::MakeWriter<'_> for Captured {
-    type Writer = Self;
-
-    fn make_writer(&self) -> Self {
-        self.clone()
-    }
-}
-
-impl Captured {
-    fn lines(&self) -> Vec<serde_json::Value> {
-        let bytes = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        String::from_utf8_lossy(&bytes)
-            .lines()
-            .filter_map(|line| serde_json::from_str(line).ok())
-            .collect()
-    }
+/// A logger that writes the lines of a node to `logs`.
+fn logger_of(logs: &Captured) -> impl tracing::Subscriber + Send + Sync + 'static {
+    ostrel::telemetry::json_subscriber(tracing_subscriber::filter::LevelFilter::INFO, logs.clone())
 }
 
 /// Runs a node of `config`, with `extra` appended to it, until its ops port has answered `/metrics`, and
@@ -328,26 +423,19 @@ async fn scraped_and_logged(
     name: &str,
     extra: &str,
 ) -> Result<(String, Vec<serde_json::Value>), Box<dyn Error>> {
-    use tracing::instrument::WithSubscriber as _;
-
-    let ports = Ports::free()?;
-    let path = config_file(name, &format!("{}{extra}", config(&ports)))?;
+    let path = config_file(name, &format!("{}{extra}", config()))?;
     let cli = cli(&path)?;
     let secrets = secrets();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let ops = format!("http://127.0.0.1:{}", ports.ops);
     let captured = Captured::default();
-    let logger = ostrel::telemetry::json_subscriber(
-        tracing_subscriber::filter::LevelFilter::INFO,
-        captured.clone(),
-    );
 
     let serving = serve(&cli, &secrets, async move {
         let _asked = stopped.await;
     })
-    .with_subscriber(logger);
+    .with_subscriber(logger_of(&captured));
     let scraping = async {
-        answered(&format!("{ops}/readyz")).await?;
+        let ports = Ports::of_the_ready_node(&captured).await?;
+        let ops = format!("http://127.0.0.1:{}", ports.ops);
         let metrics = answered(&format!("{ops}/metrics")).await?;
         let _asked = stop.send(());
         Ok::<_, Box<dyn Error>>(metrics.1)

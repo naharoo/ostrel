@@ -19,8 +19,10 @@ use crate::responder::registration::{Draft, REG_REF, Registration, RegistrationE
 pub(crate) enum ChargeError {
     #[error(transparent)]
     Unrequested(CreditsError),
-    #[error("the invocation names no op of any registration, so the credit it used is unknown")]
+    #[error("the invocation names no registration, and the responder holds several")]
     Unroutable,
+    #[error("the invocation names `{reg_id}`, which this responder does not hold")]
+    Unknown { reg_id: RegId },
 }
 
 /// What the node has made of a registration in the Session that is open.
@@ -51,10 +53,6 @@ struct Held {
 }
 
 impl Held {
-    fn serves(&self, op: &OpId) -> bool {
-        self.handlers.contains_key(op)
-    }
-
     fn register(&self, reg_ref: String) -> wire::Register {
         wire::Register {
             reg_ref,
@@ -83,8 +81,8 @@ fn reg_ref_of(index: usize) -> String {
 
 impl Registrations {
     /// The registrations the program declared, each with the handlers it serves, which are refused unless
-    /// they are one registration per contract and group, serve no op twice, and declare the instance labels
-    /// of the Session without repeating one.
+    /// they are one registration per contract and group and declare the instance labels of the Session
+    /// without repeating one.
     pub(crate) fn of(declared: Vec<(Draft, Handlers)>) -> Result<Self, RegistrationError> {
         let mut labels = Vec::new();
         let mut held: Vec<Held> = Vec::new();
@@ -114,12 +112,6 @@ impl Registrations {
                     contract: registration.contract().clone(),
                     group: registration.group().clone(),
                 });
-            }
-            if let Some(op) = served
-                .keys()
-                .find(|op| held.iter().any(|earlier| earlier.serves(op)))
-            {
-                return Err(RegistrationError::OpServedTwice { op: op.clone() });
             }
             held.push(Held {
                 credits: Credits::new(registration.capacity()),
@@ -230,16 +222,20 @@ impl Registrations {
             .collect()
     }
 
-    /// An invocation used a credit of the registration that serves its op, which is every registration's
-    /// when the responder has only one. Answers which registration that is.
+    /// An invocation used a credit of the registration it names, or of the only registration the responder
+    /// holds when it names none. Answers which registration that is. A registration the node has not
+    /// confirmed in this Session holds no credit, so naming one is naming a registration not held.
     pub(crate) fn charge(
         &mut self,
-        op: Option<&OpId>,
+        reg_id: Option<&RegId>,
         attempt: Option<&AttemptRef>,
     ) -> Result<usize, ChargeError> {
-        let serving = op.and_then(|op| self.held.iter().position(|held| held.serves(op)));
-        let index = match serving {
-            Some(index) => index,
+        let index = match reg_id {
+            Some(reg_id) => self
+                .held
+                .iter()
+                .position(|held| matches!(held.binding, Binding::Confirmed(held_id) if held_id == *reg_id))
+                .ok_or(ChargeError::Unknown { reg_id: *reg_id })?,
             None if self.held.len() == 1 => 0,
             None => return Err(ChargeError::Unroutable),
         };

@@ -2,8 +2,7 @@
 //! on, the clock their tokens are read against, and a use case of the call lifecycle for each one that
 //! answers what the test programmed and remembers what it was asked.
 
-use std::collections::{BTreeMap, VecDeque};
-use std::num::NonZeroU32;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
@@ -12,26 +11,31 @@ use ostrel_auth::cel::{Attributes, CelCompiler, CelLimits, ClientIdentity};
 use ostrel_auth::client::{AuthenticatedClient, ClientSecret, TokenEndpointLimits, TokenRequest};
 use ostrel_auth::tenancy::TenantExpression;
 use ostrel_config::{
-    AuthzDefaults, CapsConfig, CelLimitsConfig, HostPort, HousekeepingConfig, KeepaliveConfig,
-    ListenerConfig, ListenerKind, RespondersConfig, SdkConfig, TenancyConfig,
+    AuthzDefaults, CapsConfig, HostPort, HousekeepingConfig, KeepaliveConfig, ListenerConfig,
+    ListenerKind, RespondersConfig, SdkConfig, TenancyConfig,
 };
 use ostrel_core::admission::caller::{Caller, CallerAuth};
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::admission::{AdmissionRequest, AdmittedCall, GroupLimits};
 use ostrel_core::attachments::{
-    Attached, Attachment, CallLookup, CallRefused, CallState, CallWatch, Waiting,
+    Attached, Attachment, CallLookup, CallRefused, CallState, CallWatch, CancelAnswer, Polled,
+    Waiting,
 };
-use ostrel_core::cancellation::{CallMove, CancelReason, CancelResult, Made, Moved};
+use ostrel_core::cancellation::{
+    CallMove, CancelReason, CancelResult, KeyCancelRefused, Made, Moved,
+};
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_core::responders::{
-    AttemptHeartbeat, AttemptState, BackendError, Capacity, InstanceLabelsError, Invocation,
-    LeaseState, RegisterError, Registered, RegistrationError, RegistrationRequest, ReportedResult,
-    ResponderInstance, ResultRefused, ResumeRequest, Resumed, RevisionNumber, SessionId,
-    SessionTerms, SessionToken, Unauthenticated,
+    AttemptHeartbeat, AttemptState, BackendError, Capacity, GivenUpClaim, InstanceLabelsError,
+    Invocation, InvocationTypes, LeaseState, PendingClaim, RegisterError, Registered,
+    RegistrationError, RegistrationRequest, ReportedResult, ResponderInstance, ResultRefused,
+    ResumeRequest, Resumed, RevisionNumber, SessionId, SessionTerms, SessionToken, Unauthenticated,
 };
 use ostrel_core::sdk_support::{SdkSupport, SupportWindow};
 use ostrel_core::stop_notices::StopNotices;
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, NodeId, RegId, Ts};
+use ostrel_proto::identifiers::{
+    AttemptNumber, AttemptRef, Branch, CallId, NodeId, OpId, RegId, Ts,
+};
 use ostrel_proto::ostrel::gateway::v1 as wire;
 use ostrel_proto::ostrel::gateway::v1::{
     ExchangePattern, Executed, Hello, Identity, Outcome, OutcomeCode, Register, Resume,
@@ -51,11 +55,14 @@ use crate::gateway::frame_stream::{FrameSink, FrameStream, frame_channel, next_f
 use crate::gateway::session::frames::wire_attempt;
 use crate::gateway::session::hello::MetadataSdk;
 use crate::gateway::session::use_cases::{
-    AuthenticateSession, ClaimInvocations, CompleteAttempt, Deregister as DeregisterUseCase,
-    NameInstance, RebindAttempts, Register as RegisterUseCase, RenewRegistrations,
-    RenewSessionToken, ResponderUseCases, Resume as ResumeUseCase, Session, StoppedAttempt,
+    AuthenticateSession, ClaimInvocations, CompleteAttempt, DeclareInvocationTypes,
+    Deregister as DeregisterUseCase, NameInstance, RebindAttempts, Register as RegisterUseCase,
+    RenewRegistrations, RenewSessionToken, ResponderUseCases, Resume as ResumeUseCase, Session,
+    StoppedAttempt,
 };
-use crate::gateway::use_cases::{CallUseCases, WatchCall};
+use crate::gateway::use_cases::{
+    CallUseCases, LookUpAfterCancel, PollAttachmentWithProgress, RequestCancelOnListener, WatchCall,
+};
 use crate::oauth::test_support::{NOW, at, client_auth};
 
 /// The Client every fixture authenticates as.
@@ -89,7 +96,7 @@ pub(crate) fn listener() -> ListenerConfig {
 
 fn cel_compiler() -> CelCompiler {
     CelCompiler::new(
-        CelLimits::try_from(&CelLimitsConfig::default()).expect("the default limits hold"),
+        CelLimits::new(4096, 100_000, Duration::from_hours(1)).expect("the limits hold"),
     )
 }
 
@@ -101,6 +108,15 @@ pub(crate) fn caller_auth() -> CallerAuth {
         AuthzDefaultRules::compile(&cel, &AuthzDefaults::default())
             .expect("the default authz rules compile"),
     )
+}
+
+/// The wake of a party that is sent nothing but the answer to its read.
+fn waiting_only(waiting: Waiting) -> Polled {
+    Polled {
+        branches: Vec::new(),
+        waiting,
+        progress: None,
+    }
 }
 
 /// A clock fixed at the instant the fixtures issue their tokens at.
@@ -301,6 +317,17 @@ pub(crate) fn hello_resuming(resume: Resume) -> SessionClientFrame {
     hello_of(Some(resume))
 }
 
+/// A `Hello` of the fixtures' SDK that lists exactly `capabilities`.
+pub(crate) fn hello_listing(capabilities: &[&str]) -> SessionClientFrame {
+    let session_client_frame::Frame::Hello(hello) = hello_of(None).frame.expect("a frame") else {
+        unreachable!("hello_of builds a Hello");
+    };
+    session_frame(session_client_frame::Frame::Hello(Hello {
+        capabilities: capabilities.iter().map(|&name| name.to_owned()).collect(),
+        ..hello
+    }))
+}
+
 fn hello_of(resume: Option<Resume>) -> SessionClientFrame {
     session_frame(session_client_frame::Frame::Hello(Hello {
         sdk: "ostrel-rust".to_owned(),
@@ -389,8 +416,12 @@ struct Programmed {
     admits: VecDeque<Result<AdmittedCall, AdmissionError>>,
     attaches: VecDeque<Result<Attached, CallRefused>>,
     polls: VecDeque<Result<Waiting, CallRefused>>,
+    branch_polls: VecDeque<Result<Polled, CallRefused>>,
+    progress_polls: VecDeque<Result<Polled, CallRefused>>,
     look_ups: VecDeque<Result<CallLookup, CallRefused>>,
+    look_ups_after_cancel: VecDeque<Result<CancelAnswer, CallRefused>>,
     cancels: VecDeque<Result<CancelResult, CallRefused>>,
+    key_cancels: VecDeque<Result<CancelResult, KeyCancelRefused>>,
     authentications: VecDeque<Result<SessionToken, Rejection>>,
     token_renewals: VecDeque<Result<SessionToken, Unauthenticated>>,
     registers: VecDeque<Result<Registered, RegisterError>>,
@@ -400,19 +431,32 @@ struct Programmed {
     rebindings: VecDeque<Result<Vec<(AttemptRef, AttemptState)>, BackendError>>,
     claims: VecDeque<Result<Vec<Invocation>, RegistrationError>>,
     completions: VecDeque<Result<(), ResultRefused>>,
+    type_names: BTreeMap<OpId, InvocationTypes>,
     stops: VecDeque<Result<Option<(AttemptRef, AttemptState)>, BackendError>>,
     watches: VecDeque<CallWatch>,
     watch_gate: Option<Arc<tokio::sync::Semaphore>>,
+    claim_gate: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 /// What the fake use cases were asked, in the order they were asked.
 #[derive(Default)]
 pub(crate) struct Asked {
+    /// The claims the node gave up, in order.
+    pub(crate) given_up: Vec<GivenUpClaim>,
     pub(crate) admitted: Vec<AdmissionRequest>,
     pub(crate) attached: Vec<(String, CallId, Option<Duration>)>,
     pub(crate) polled: Vec<Attachment>,
+    /// The attachment and the groups already given of each poll that also reads branches, in order.
+    pub(crate) branch_polled: Vec<(Attachment, BTreeSet<String>)>,
+    /// The attachment of each poll that reads the report alone, in order.
+    pub(crate) progress_polled: Vec<Attachment>,
     pub(crate) looked_up: Vec<(String, CallId)>,
+    pub(crate) looked_up_after_cancel: Vec<(String, CallId)>,
     pub(crate) cancelled: Vec<(String, CallId, CancelReason)>,
+    /// The party, the name of the listener, the op, the key and the reason of each cancel by key.
+    pub(crate) cancelled_by_key: Vec<(Caller, String, OpId, String, CancelReason)>,
+    /// The listener each attach, look-up and standalone cancel by call id was asked for, in order.
+    pub(crate) listeners_of_named_calls: Vec<String>,
     pub(crate) authenticated: Vec<String>,
     pub(crate) named: Vec<BTreeMap<String, String>>,
     pub(crate) token_renewals: Vec<String>,
@@ -420,8 +464,15 @@ pub(crate) struct Asked {
     pub(crate) resumed: Vec<ResumeRequest>,
     pub(crate) deregistered: Vec<RegId>,
     pub(crate) renewed: usize,
+    /// The credits each registration of the Session advertised at each renewal, in order.
+    pub(crate) advertised: Vec<Vec<(RegId, u32)>>,
     pub(crate) rebound: Vec<Vec<AttemptHeartbeat>>,
     pub(crate) claimed: Vec<RegId>,
+    /// The claim each of those was, as the Session's registrations numbered it: none while the registration had
+    /// no credit and no unanswered claim to make.
+    pub(crate) claims: Vec<(RegId, Option<PendingClaim>)>,
+    /// The op and revision of each invocation the node was asked the types of, in order.
+    pub(crate) typed: Vec<(OpId, RevisionNumber)>,
     pub(crate) completed: Vec<(AttemptRef, ReportedResult)>,
     pub(crate) stopped: Vec<AttemptRef>,
     pub(crate) watched: Vec<CallId>,
@@ -495,6 +546,11 @@ impl FakeNode {
         }
     }
 
+    /// The interval at which this node's open call streams carry a `Keepalive`.
+    pub(crate) fn keepalive_interval(&self) -> Duration {
+        self.keepalive_interval
+    }
+
     pub(crate) fn will_admit(&self, answer: Result<AdmittedCall, AdmissionError>) -> &Self {
         self.programmed().admits.push_back(answer);
         self
@@ -507,6 +563,36 @@ impl FakeNode {
 
     pub(crate) fn will_poll(&self, answer: Result<Waiting, CallRefused>) -> &Self {
         self.programmed().polls.push_back(answer);
+        self
+    }
+
+    /// The next poll that also reads branches answers `answer`; one with nothing programmed answers the next
+    /// programmed poll with no branch to send.
+    pub(crate) fn will_poll_with_branches(&self, answer: Result<Polled, CallRefused>) -> &Self {
+        self.programmed().branch_polls.push_back(answer);
+        self
+    }
+
+    /// The next poll that reads the report alone answers `answer`; one with nothing programmed answers the next
+    /// programmed poll with no branch to send.
+    pub(crate) fn will_poll_with_progress(&self, answer: Result<Polled, CallRefused>) -> &Self {
+        self.programmed().progress_polls.push_back(answer);
+        self
+    }
+
+    pub(crate) fn will_cancel_by_key(
+        &self,
+        answer: Result<CancelResult, KeyCancelRefused>,
+    ) -> &Self {
+        self.programmed().key_cancels.push_back(answer);
+        self
+    }
+
+    pub(crate) fn will_look_up_after_cancel(
+        &self,
+        answer: Result<CancelAnswer, CallRefused>,
+    ) -> &Self {
+        self.programmed().look_ups_after_cancel.push_back(answer);
         self
     }
 
@@ -586,6 +672,13 @@ impl FakeNode {
         WatchGate(gate)
     }
 
+    /// Every claim is held, once asked, until the returned gate lets one through.
+    pub(crate) fn will_hold_the_claims(&self) -> ClaimGate {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        self.programmed().claim_gate = Some(Arc::clone(&gate));
+        ClaimGate(gate)
+    }
+
     /// Where the node's listener publishes the cancels of its attempts.
     pub(crate) fn stop_notices(&self) -> &StopNotices {
         &self.stops
@@ -593,6 +686,19 @@ impl FakeNode {
 
     pub(crate) fn will_claim(&self, answer: Result<Vec<Invocation>, RegistrationError>) -> &Self {
         self.programmed().claims.push_back(answer);
+        self
+    }
+
+    /// The node declares `request` and `response` as the message types of `op`; an op it was told nothing of has
+    /// none.
+    pub(crate) fn will_declare_types(&self, op: &str, request: &str, response: &str) -> &Self {
+        self.programmed().type_names.insert(
+            op.parse().expect("an op id"),
+            InvocationTypes {
+                request: request.to_owned(),
+                response: response.to_owned(),
+            },
+        );
         self
     }
 
@@ -651,6 +757,7 @@ impl FakeNode {
             rebind: self.rebinding(),
             stopped: self.stopping(),
             claim: self.claiming(),
+            types: self.declaring_types(),
             complete: self.completing(),
         }
     }
@@ -744,6 +851,14 @@ impl FakeNode {
             let node = node.clone();
             Box::pin(async move {
                 node.asked().renewed += 1;
+                node.asked().advertised.push(
+                    session
+                        .registrations
+                        .renewals()
+                        .into_iter()
+                        .map(|renewal| (renewal.reg_id, renewal.advertised_credits))
+                        .collect(),
+                );
                 let answer = node
                     .programmed()
                     .renewals
@@ -766,6 +881,25 @@ impl FakeNode {
                     .pop_front()
                     .unwrap_or_else(|| Ok(Vec::new()));
                 (session, answer)
+            })
+        })
+    }
+
+    fn polling_progress(&self) -> PollAttachmentWithProgress {
+        let node = self.clone();
+        Arc::new(move |attachment| {
+            let node = node.clone();
+            Box::pin(async move {
+                node.asked().progress_polled.push(attachment);
+                let mut programmed = node.programmed();
+                match programmed.progress_polls.pop_front() {
+                    Some(answer) => answer,
+                    None => programmed
+                        .polls
+                        .pop_front()
+                        .expect("the test programmed a poll")
+                        .map(waiting_only),
+                }
             })
         })
     }
@@ -802,16 +936,46 @@ impl FakeNode {
 
     fn claiming(&self) -> ClaimInvocations {
         let node = self.clone();
-        Arc::new(move |session, reg_id| {
+        Arc::new(move |mut session, reg_id| {
             let node = node.clone();
             Box::pin(async move {
+                let given_up = session.registrations.give_up_stale_claims(
+                    &session.instance.session_id,
+                    tokio::time::Instant::now(),
+                );
+                node.asked().given_up.extend(given_up);
+                let claim = session
+                    .registrations
+                    .pending_claim(&session.instance.session_id, &reg_id)
+                    .ok()
+                    .flatten();
                 node.asked().claimed.push(reg_id);
+                node.asked().claims.push((reg_id, claim));
+                let gate = node.programmed().claim_gate.clone();
+                if let Some(gate) = gate {
+                    gate.acquire().await.expect("the gate stays open").forget();
+                }
                 let answer = node
                     .programmed()
                     .claims
                     .pop_front()
                     .unwrap_or_else(|| Ok(Vec::new()));
-                claimed(session, reg_id, answer)
+                claimed(session, reg_id, answer, tokio::time::Instant::now())
+            })
+        })
+    }
+
+    fn declaring_types(&self) -> DeclareInvocationTypes {
+        let node = self.clone();
+        Arc::new(move |op, revision| {
+            let node = node.clone();
+            Box::pin(async move {
+                node.asked().typed.push((op.clone(), revision));
+                node.programmed()
+                    .type_names
+                    .get(&op)
+                    .cloned()
+                    .unwrap_or_default()
             })
         })
     }
@@ -835,12 +999,48 @@ impl FakeNode {
         })
     }
 
+    fn cancelling_on_listener(&self) -> RequestCancelOnListener {
+        let node = self.clone();
+        Arc::new(move |party, call_id, reason, listener| {
+            let node = node.clone();
+            Box::pin(async move {
+                node.asked().listeners_of_named_calls.push(listener.name);
+                node.asked()
+                    .cancelled
+                    .push((party.client.id.clone(), call_id, reason));
+                node.programmed()
+                    .cancels
+                    .pop_front()
+                    .expect("the test programmed a cancel")
+            })
+        })
+    }
+
+    fn looking_up_after_cancel(&self) -> LookUpAfterCancel {
+        let node = self.clone();
+        Arc::new(move |party, call_id, listener| {
+            let node = node.clone();
+            Box::pin(async move {
+                node.asked().listeners_of_named_calls.push(listener.name);
+                node.asked()
+                    .looked_up_after_cancel
+                    .push((party.client.id.clone(), call_id));
+                node.programmed()
+                    .look_ups_after_cancel
+                    .pop_front()
+                    .expect("the test programmed a lookup after a cancel")
+            })
+        })
+    }
+
     fn use_cases(&self) -> CallUseCases {
         let admitting = self.clone();
         let attaching = self.clone();
         let polling = self.clone();
+        let reading_branches = self.clone();
         let looking_up = self.clone();
         let cancelling = self.clone();
+        let cancelling_by_key = self.clone();
         let watching = self.watching();
         CallUseCases {
             watch: watching,
@@ -854,9 +1054,10 @@ impl FakeNode {
                         .expect("the test programmed an admission")
                 })
             }),
-            attach: Arc::new(move |party, call_id, timeout| {
+            attach: Arc::new(move |party, call_id, timeout, listener| {
                 let node = attaching.clone();
                 Box::pin(async move {
+                    node.asked().listeners_of_named_calls.push(listener.name);
                     node.asked()
                         .attached
                         .push((party.client.id.clone(), call_id, timeout));
@@ -876,9 +1077,26 @@ impl FakeNode {
                         .expect("the test programmed a poll")
                 })
             }),
-            look_up: Arc::new(move |party, call_id| {
+            poll_branches: Arc::new(move |attachment, given| {
+                let node = reading_branches.clone();
+                Box::pin(async move {
+                    node.asked().branch_polled.push((attachment, given));
+                    let mut programmed = node.programmed();
+                    match programmed.branch_polls.pop_front() {
+                        Some(answer) => answer,
+                        None => programmed
+                            .polls
+                            .pop_front()
+                            .expect("the test programmed a poll")
+                            .map(waiting_only),
+                    }
+                })
+            }),
+            poll_progress: self.polling_progress(),
+            look_up: Arc::new(move |party, call_id, listener| {
                 let node = looking_up.clone();
                 Box::pin(async move {
+                    node.asked().listeners_of_named_calls.push(listener.name);
                     node.asked()
                         .looked_up
                         .push((party.client.id.clone(), call_id));
@@ -888,6 +1106,7 @@ impl FakeNode {
                         .expect("the test programmed a lookup")
                 })
             }),
+            look_up_after_cancel: self.looking_up_after_cancel(),
             cancel: Arc::new(move |party, call_id, reason| {
                 let node = cancelling.clone();
                 Box::pin(async move {
@@ -898,6 +1117,19 @@ impl FakeNode {
                         .cancels
                         .pop_front()
                         .expect("the test programmed a cancel")
+                })
+            }),
+            cancel_on: self.cancelling_on_listener(),
+            cancel_by_key: Arc::new(move |party, op, key, reason, listener| {
+                let node = cancelling_by_key.clone();
+                Box::pin(async move {
+                    node.asked()
+                        .cancelled_by_key
+                        .push((party, listener.name, op, key, reason));
+                    node.programmed()
+                        .key_cancels
+                        .pop_front()
+                        .expect("the test programmed a cancel by key")
                 })
             }),
         }
@@ -926,35 +1158,50 @@ fn resumed(mut session: Session, answer: &Result<Resumed, RegisterError>) -> Ses
     session
 }
 
-/// The invocations a claim answers: at most what the registration's credits allow, each spending one, as
-/// `ResponderSessions::claim` does.
+/// The invocations a claim answers: at most what the claim may take, each spending one credit, and the
+/// failure of a claim noted as `ResponderSessions::claim` notes it.
 fn claimed(
     mut session: Session,
     reg_id: RegId,
     answer: Result<Vec<Invocation>, RegistrationError>,
+    now: tokio::time::Instant,
 ) -> (Session, Result<Vec<Invocation>, RegistrationError>) {
     let allowed = session
         .registrations
-        .claimable(&reg_id)
+        .pending_claim(&session.instance.session_id, &reg_id)
         .ok()
         .flatten()
-        .map_or(0, NonZeroU32::get);
-    let answer = answer.map(|invocations| {
-        let claimed: Vec<Invocation> = invocations
-            .into_iter()
-            .take(usize::try_from(allowed).unwrap_or(usize::MAX))
-            .collect();
-        session
-            .registrations
-            .claimed(
-                &reg_id,
-                claimed
-                    .iter()
-                    .map(|invocation| invocation.attempt_ref.clone()),
-            )
-            .expect("the registration a claim answered is held");
-        claimed
-    });
+        .map_or(0, |pending| pending.max.get());
+    let answer = match answer {
+        Ok(invocations) => {
+            let claimed: Vec<Invocation> = invocations
+                .into_iter()
+                .take(usize::try_from(allowed).unwrap_or(usize::MAX))
+                .collect();
+            session
+                .registrations
+                .claimed(
+                    &reg_id,
+                    claimed
+                        .iter()
+                        .map(|invocation| invocation.attempt_ref.clone()),
+                )
+                .expect("the registration a claim answered is held");
+            Ok(claimed)
+        }
+        Err(RegistrationError::Backend(error)) => {
+            let repeated = session
+                .registrations
+                .claim_failed(&reg_id, &error, now)
+                .expect("the registration a claim failed for is held");
+            if repeated {
+                Ok(Vec::new())
+            } else {
+                Err(RegistrationError::Backend(error))
+            }
+        }
+        Err(other) => Err(other),
+    };
     (session, answer)
 }
 
@@ -1017,9 +1264,11 @@ impl ResponderSession {
         self.server.as_mut().expect("the session was opened")
     }
 
+    /// The next frame, which the node writes within the five minutes the paused clock lets pass.
     pub(crate) async fn next_frame(&mut self) -> SessionServerFrame {
-        next_frame(self.stream())
+        tokio::time::timeout(Duration::from_mins(5), next_frame(self.stream()))
             .await
+            .expect("the node wrote a frame")
             .expect("a server frame")
             .expect("a frame, not a status")
     }
@@ -1077,6 +1326,14 @@ impl ResponderSession {
     }
 }
 
+/// Waits until the conversation reading `client` has ended, which it does after it saw its caller gone. A
+/// failure bound on real time, for a test that does not pause the clock.
+pub(crate) async fn conversation_ended<T>(client: &FrameSink<T>) {
+    tokio::time::timeout(Duration::from_secs(10), client.closed())
+        .await
+        .expect("the conversation ended once its caller was gone");
+}
+
 /// The code and the message a refusal carries.
 pub(crate) fn refused(status: &Status) -> (Code, &str) {
     (status.code(), status.message())
@@ -1127,9 +1384,22 @@ impl Logs {
     }
 }
 
+/// Tracing caches whether a callsite is enabled from the first thread that reaches it, and with one logger
+/// alive that is the logger of that thread alone: a thread of another test that has none would cache
+/// "disabled" for every test of the process. A logger every thread has, which writes nothing, keeps every
+/// callsite enabled, so that the logger a test sets for its own thread sees what it should.
+fn enable_every_callsite_for_every_thread() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        tracing::subscriber::set_global_default(tracing_subscriber::registry())
+            .expect("no other logger is the default of the process");
+    });
+}
+
 /// A logger that writes every event of every level into the returned buffer, for the thread that holds the
 /// guard: the one thread a `current_thread` test runs all its tasks on, the ones it spawns included.
 pub(crate) fn capturing_logs() -> (Logs, tracing::subscriber::DefaultGuard) {
+    enable_every_callsite_for_every_thread();
     let logs = Logs::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(logs.clone())
@@ -1143,6 +1413,15 @@ pub(crate) fn capturing_logs() -> (Logs, tracing::subscriber::DefaultGuard) {
 pub(crate) struct WatchGate(Arc<tokio::sync::Semaphore>);
 
 impl WatchGate {
+    pub(crate) fn open_one(&self) {
+        self.0.add_permits(1);
+    }
+}
+
+/// Lets the claims a test held open, one at a time.
+pub(crate) struct ClaimGate(Arc<tokio::sync::Semaphore>);
+
+impl ClaimGate {
     pub(crate) fn open_one(&self) {
         self.0.add_permits(1);
     }
@@ -1176,3 +1455,7 @@ impl futures_core::Stream for Announcements {
         self.0.poll_recv(context)
     }
 }
+
+#[cfg(test)]
+#[path = "test_support_test.rs"]
+mod test_support_test;

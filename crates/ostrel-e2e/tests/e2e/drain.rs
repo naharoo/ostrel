@@ -8,9 +8,11 @@ use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use tokio::net::TcpStream;
 
-use crate::support::{Test, accepted, cluster_serving_contracts, invoice_of, issue_call};
+use crate::support::{
+    Test, accepted, cluster_serving_contracts, invoice_of, issue_call, not_ready,
+};
 
-const LONG_CALL_TIMEOUT: Duration = Duration::from_secs(120);
+const LONG_CALL_TIMEOUT: Duration = ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_draining_node_stops_being_ready_and_moves_its_caller_to_another_node_which_still_gets_the_result()
@@ -29,7 +31,7 @@ async fn a_draining_node_stops_being_ready_and_moves_its_caller_to_another_node_
     cluster.nodes[0].terminate()?;
     in_front_of_caller.point_at(vec![cluster.data_address(2)]);
     until("the draining node refusing readiness", GRACE, || async {
-        (cluster.nodes[0].ready_status().await != Some(200)).then_some(())
+        not_ready(cluster.nodes[0].ready_status().await)
     })
     .await?;
     responder.release("held").await?;
@@ -64,7 +66,7 @@ async fn a_responder_follows_the_go_away_of_a_draining_node_and_its_attempt_ends
     let completion = bounded("the result", GRACE * 3, handle.result()).await?;
 
     assert_eq!(invoice_of(completion)?, invoice_number(&order));
-    assert_eq!(responder.count(&format!("started {order}")), 1);
+    responder.exactly(&format!("started {order}"), 1).await?;
     let drain_timeout = cluster.timing().drain_timeout;
     let exit = cluster.nodes[1]
         .exited_within(drain_timeout + GRACE)

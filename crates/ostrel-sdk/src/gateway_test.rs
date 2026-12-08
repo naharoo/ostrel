@@ -6,6 +6,7 @@ use tonic::Code;
 use super::*;
 use crate::backoff::ReconnectBackoff;
 use crate::config::{ClientId, ClientSecret, Credentials};
+use crate::gateway::Following;
 use crate::outcome::{Interruption, ProtocolViolation, StreamBroken};
 use crate::responder::test_support::FakeNode;
 use crate::snapshot::CallState;
@@ -112,7 +113,9 @@ async fn every_rpc_carries_the_client_s_access_token() -> Result<(), RpcFailed> 
         })]);
     let gateway = gateway(fake.rpcs(), issuing_tokens(&issued));
 
-    gateway.invoke(CallHeader::default()).await?;
+    gateway
+        .invoke(CallHeader::default(), Following::Result)
+        .await?;
     gateway.cancel(cancelling()).await?;
 
     assert_eq!(fake.tokens(), vec!["at-1".to_owned(), "at-1".to_owned()]);
@@ -129,7 +132,9 @@ async fn an_rpc_the_gateway_answers_unauthenticated_runs_once_more_with_a_renewe
     ]);
     let gateway = gateway(fake.rpcs(), issuing_tokens(&issued));
 
-    gateway.invoke(CallHeader::default()).await?;
+    gateway
+        .invoke(CallHeader::default(), Following::Result)
+        .await?;
 
     assert_eq!(fake.tokens(), vec!["at-1".to_owned(), "at-2".to_owned()]);
     assert_eq!(*issued.lock().expect("the test's own count"), 2);
@@ -147,7 +152,7 @@ async fn a_second_unauthenticated_answer_reaches_the_caller_rather_than_looping(
     let gateway = gateway(fake.rpcs(), issuing_tokens(&issued));
 
     let refused = gateway
-        .invoke(CallHeader::default())
+        .invoke(CallHeader::default(), Following::Result)
         .await
         .expect_err("the gateway refuses the renewed token too");
 
@@ -168,7 +173,7 @@ async fn an_rpc_of_a_caller_that_has_no_token_never_reaches_the_gateway() {
     let gateway = gateway(fake.rpcs(), no_tokens());
 
     let refused = gateway
-        .invoke(CallHeader::default())
+        .invoke(CallHeader::default(), Following::Result)
         .await
         .expect_err("the token endpoint issues nothing");
 
@@ -189,7 +194,7 @@ async fn an_rpc_the_gateway_refuses_reports_the_status_it_answered() {
     let gateway = gateway(fake.rpcs(), issuing_tokens(&issued));
 
     let refused = gateway
-        .invoke(CallHeader::default())
+        .invoke(CallHeader::default(), Following::Result)
         .await
         .expect_err("the node is draining");
 
@@ -289,6 +294,60 @@ fn every_way_an_rpc_can_fail_before_a_call_was_accepted_says_what_the_caller_may
     );
 }
 
+#[test]
+fn a_status_that_carries_a_transport_error_is_no_answer_of_the_gateway() {
+    let transport = Status::from_error("operation was canceled".into());
+    let mut transport_cancelled = Status::cancelled("operation was canceled");
+    transport_cancelled.set_source(Arc::from(Box::<dyn std::error::Error + Send + Sync>::from(
+        "a reset",
+    )));
+    let written = Status::cancelled("the gateway wrote this");
+
+    assert_eq!(
+        refused(&transport_cancelled),
+        RpcFailed::Refused {
+            code: Code::Unavailable,
+            message: "operation was canceled".to_owned()
+        }
+    );
+    assert_eq!(
+        refused(&written),
+        RpcFailed::Refused {
+            code: Code::Cancelled,
+            message: "the gateway wrote this".to_owned()
+        }
+    );
+    assert!(carries_transport_error(&transport));
+    assert!(!carries_transport_error(&written));
+}
+
+#[test]
+fn every_way_an_rpc_can_fail_to_attach_says_what_the_caller_may_conclude() {
+    assert_eq!(
+        RpcFailed::NoToken(TokenError::UnexpectedStatus { status: 503 }).on_attach(),
+        Interruption::AttachUnauthenticated {
+            cause: TokenError::UnexpectedStatus { status: 503 }
+        }
+    );
+    assert_eq!(
+        RpcFailed::Refused {
+            code: Code::Unavailable,
+            message: "the node is draining".to_owned()
+        }
+        .on_attach(),
+        Interruption::BeforeAccepted {
+            cause: StreamBroken::Rpc {
+                code: Code::Unavailable,
+                message: "the node is draining".to_owned()
+            }
+        }
+    );
+    assert_eq!(
+        RpcFailed::Violated(ProtocolViolation::EmptyFrame).on_attach(),
+        Interruption::Protocol(ProtocolViolation::EmptyFrame)
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_rpc_of_a_federated_client_whose_assertion_is_not_projected_sends_nothing() {
     let fake = FakeGateway::answering(vec![Answer::Closing(vec![responded(b"never")])]);
@@ -296,7 +355,7 @@ async fn an_rpc_of_a_federated_client_whose_assertion_is_not_projected_sends_not
     let gateway = of_client(fake.rpcs(), issuing_tokens(&issued), federated());
 
     let refused = gateway
-        .invoke(CallHeader::default())
+        .invoke(CallHeader::default(), Following::Result)
         .await
         .expect_err("nothing is projected");
 

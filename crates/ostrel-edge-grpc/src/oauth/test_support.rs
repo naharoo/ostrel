@@ -10,8 +10,8 @@ use ostrel_auth::client::{
     SigningKeySet,
 };
 use ostrel_config::{
-    CelLimitsConfig, ClientAuthConfig, ClientEntry, ClientMethods, ClientSecretHash,
-    ClientSecretMethod, ConfigDuration, SecretRef, SecretSource,
+    ClientAuthConfig, ClientEntry, ClientMethods, ClientSecretHash, ClientSecretMethod,
+    ConfigDuration, SecretRef, SecretSource,
 };
 use serde_json::{Value, json};
 
@@ -98,7 +98,9 @@ pub(crate) fn client_auth() -> ClientAuth {
     let settings = AccessTokenSettings::from_config(&config, "cluster").unwrap();
     let federation = Federation::new(
         Vec::new(),
-        &CelCompiler::new(CelLimits::try_from(&CelLimitsConfig::default()).unwrap()),
+        &CelCompiler::new(
+            CelLimits::new(4096, 100_000, Duration::from_hours(1)).expect("the limits hold"),
+        ),
         JwksRefreshPolicy::new(Duration::from_mins(10), Duration::from_secs(30)).unwrap(),
     )
     .unwrap();

@@ -13,8 +13,9 @@ use ostrel_proto::ostrel::gateway::v1::{
 use ostrel_sdk::{Executed, OutcomeCode};
 
 use crate::support::{
-    LONG_CALL, Test, accepted, cluster_serving_contracts, cluster_with, failed, invoice_of,
-    issue_call, options, outcome_of, per_node, recorded, summed, triple,
+    LEASE_TTL, LONG_CALL, LONGEST_CALL, Test, accepted, cluster_serving_contracts, cluster_with,
+    failed, invoice_of, issue_call, on_a_manual_clock, options, outcome_of, per_node, recorded,
+    summed, triple,
 };
 
 #[tokio::test(flavor = "multi_thread")]
@@ -31,7 +32,7 @@ async fn a_call_whose_admitting_node_dies_right_after_accepting_it_runs_once_and
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
     assert_eq!(invoice_of(completion)?, invoice_number("o-after-accept"));
-    assert_eq!(responder.count("started o-after-accept"), 1);
+    responder.exactly("started o-after-accept", 1).await?;
     Ok(())
 }
 
@@ -72,35 +73,27 @@ async fn a_call_queued_on_a_node_that_dies_is_claimed_once_the_responder_has_a_c
 
     assert_eq!(invoice_of(served)?, invoice_number("o-queued"));
     assert_eq!(invoice_of(occupying_served)?, invoice_number(&occupying));
-    assert_eq!(responder.count("started o-queued"), 1);
+    responder.exactly("started o-queued", 1).await?;
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn three_nodes_reaping_one_lost_responder_make_one_transition_between_them() -> Test {
-    let cluster = cluster_serving_contracts(3).await?;
+    let cluster = cluster_with(on_a_manual_clock(3)).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
     let order = Behaviour::Hang.order_id("o-reaped");
-    let handle = accepted(&caller, issue_call(&order, LONG_CALL)?).await?;
+    let handle = accepted(&caller, issue_call(&order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
     responder
         .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
-    let Timing {
-        lease_ttl,
-        reaper_interval,
-        ..
-    } = cluster.timing();
-
     responder.kill().await?;
-    let completion = bounded(
-        "the call ending",
-        lease_ttl + reaper_interval + GRACE,
-        handle.result(),
-    )
-    .await?;
+    cluster
+        .advance_clock(LEASE_TTL + Duration::from_secs(1))
+        .await?;
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
     let passes_when_ended = per_node(
         &cluster,
         "ostrel_backend_requests_seconds_count",

@@ -24,8 +24,10 @@
 //! # }
 //! ```
 //!
-//! A call whose stream breaks **before** Ostrel accepted it is never submitted again: the node may have
-//! admitted it, so the failure reports `UNAVAILABLE` with an execution of `UNKNOWN` and the caller decides.
+//! A call whose stream breaks **before** Ostrel accepted it is submitted again only if the contract marks it
+//! as one the node can recognise by its key (the generated client marks the calls of an `AT_LEAST_ONCE` op that
+//! has a key source), at most four submissions in all. Any other call is never submitted again: the node may
+//! have admitted it, so the failure reports `UNAVAILABLE` with an execution of `UNKNOWN` and the caller decides.
 
 pub mod backoff;
 pub mod call;
@@ -45,34 +47,40 @@ pub use crate::call::{
     MetadataName, MetadataNameError, UserToken, UserTokenError,
 };
 pub use crate::client::{
-    Attachment, CAPABILITIES, Client, ClientError, RESPONDER_CAPABILITIES, SDK_NAME, SDK_VERSION,
-    StatusRead,
+    Attachment, BroadcastAttachment, CAPABILITIES, Client, ClientError, RESPONDER_CAPABILITIES,
+    SDK_NAME, SDK_VERSION, StatusRead,
 };
 pub use crate::config::{
     AuthMethod, ClientId, ClientIdError, ClientSecret, ClientSecretError, Config, ConfigError,
     Credentials, Endpoint, EndpointError, Settings, UnknownAuthMethod,
 };
-pub use crate::conversation::AcceptedCall;
-pub use crate::gateway::RpcFailed;
-pub use crate::handle::CallHandle;
+pub use crate::conversation::{AcceptedCall, ProgressReport};
+pub use crate::gateway::{RpcFailed, WallClock};
+pub use crate::handle::{
+    BranchResult, BranchStream, BroadcastHandle, CallHandle, Collected, ProgressObserver,
+};
 pub use crate::outcome::{
-    CallError, Code, Completion, DeclaredError, Executed, Failure, Interruption, OutcomeCode,
-    ProtocolViolation, RejectReason, ServerFrameKind, StreamBroken,
+    CallError, Code, Completion, Declared, DeclaredError, Executed, Failure, Interruption,
+    OutcomeCode, ProtocolViolation, RejectReason, ServerFrameKind, StreamBroken,
 };
 pub use crate::responder::ctx::{Cancelled, Ctx, ForwardedToken, Identity, ProgressError};
 pub use crate::responder::frames::SessionViolation;
+pub use crate::responder::handler_error::{HandlerError, UndeclaredResult};
 pub use crate::responder::handlers::{
     DeclaredReply, Handled, Handler, HandlerFuture, Handlers, HandlersError,
 };
 pub use crate::responder::labels::{InstanceLabels, InstanceLabelsError};
 pub use crate::responder::registration::RegistrationError;
-pub use crate::responder::serve::{Serve, ServeError};
+pub use crate::responder::serve::{Ready, Serve, ServeError};
 pub use crate::snapshot::{CallSnapshot, CallState};
 pub use crate::token::TokenError;
 pub use crate::transport::ConnectError;
+pub use futures_core::Stream;
 
 /// Identifies the calls, ops and groups a caller names.
 pub use ostrel_proto::identifiers;
+/// The checked literals a generated stub builds its op ids with.
+pub use ostrel_proto::{content_hash, op_id};
 
 #[cfg(test)]
 mod test_support;

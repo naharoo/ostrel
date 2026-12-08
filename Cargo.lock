@@ -2017,6 +2017,7 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "futures-core",
+ "futures-util",
  "ostrel-auth",
  "ostrel-backend",
  "ostrel-config",
@@ -2133,6 +2134,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

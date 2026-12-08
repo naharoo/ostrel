@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::error::Error;
 use std::future::{Future, IntoFuture};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,7 +11,10 @@ use ostrel::node::serving::BindFailed;
 use ostrel_backend::{Clock, ManualClock, SystemClock};
 use ostrel_proto::ostrel::gateway::v1::gateway_client::GatewayClient;
 use ostrel_proto::ostrel::gateway::v1::{GetCallRequest, RejectReason};
-use ostrel_sdk::{CallError, CallTimeout, ClientId, Ctx, Executed, OutcomeCode, RegistrationError};
+use ostrel_sdk::{
+    CallError, CallTimeout, ClientId, Ctx, Executed, HandlerError, OutcomeCode, RegistrationError,
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tonic::Code;
 use tonic::transport::Channel;
 
@@ -19,8 +22,9 @@ use super::*;
 use crate::call_log::CallLog;
 use crate::drive::advancing;
 use crate::example_contract::{
-    CONTENT_HASH, DESCRIPTOR_SET, Orders, OrdersCancelError, OrdersClient, OrdersCreateError,
-    OrdersHandler, OrdersMoveError, OrdersReserveError, OrdersTrackError, PACKAGE, pb,
+    CONTENT_HASH, DESCRIPTOR_SET, Orders, OrdersAmendError, OrdersCancelError, OrdersClient,
+    OrdersCreateError, OrdersHandler, OrdersMoveError, OrdersReserveError, OrdersRestockError,
+    OrdersTrackError, PACKAGE, pb,
 };
 use crate::stall::{Stalled, within};
 
@@ -33,8 +37,9 @@ type TestResult = Result<(), Box<dyn Error>>;
     reason = "Cancel is the only op of the example contract that takes no idempotency key and is not the one under test"
 )]
 async fn until_served(client: &Client) -> TestResult {
+    let deadline = tokio::time::Instant::now() + PATIENCE;
     loop {
-        let probe = OrdersClient::new(client)?
+        let probe = OrdersClient::new(client)
             .cancel(pb::CancelOrderRequest {
                 order_id: "probe".to_owned(),
             })
@@ -43,6 +48,12 @@ async fn until_served(client: &Client) -> TestResult {
         match probe {
             Ok(_) => return Ok(()),
             Err(CallError::Ostrel(failure)) if failure.code() == OutcomeCode::NoResponders => {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(format!(
+                        "no responder was served within {PATIENCE:?}, the last answer was {failure:?}"
+                    )
+                    .into());
+                }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             Err(other) => return Err(other.into()),
@@ -57,6 +68,25 @@ const DRIVEN_PATIENCE: Duration = Duration::from_secs(40);
 /// every 10 s of real time, come well before the lease passes.
 const SLOW_STEP: Duration = Duration::from_millis(100);
 
+/// The time a call of the deadline test is given on the clock.
+const CALL_TIME: Duration = Duration::from_secs(20);
+
+/// The time the deadline test moves the clock past the deadline of its call, which is all that clock moves.
+const PAST_THE_DEADLINE: Duration = Duration::from_secs(21);
+
+/// A responder lease and an attempt lease longer than every move of the deadline test's clock together (the
+/// drive's steps and the jump), so that the deadline is the only thing the clock crosses and no heartbeat,
+/// which runs on real time, decides which of two reapers ends the call.
+const LEASE_OUTLASTING_THE_CLOCK: &str = "3h";
+
+/// The clock that moves while the drive waits for the handler never reaches the deadline of the call: the
+/// drive gives up after `DRIVEN_PATIENCE`, having moved the clock one step every tick, which is less than the
+/// time the call is given. So no slow machine can end the call before its handler starts.
+const _: () = assert!(
+    DRIVEN_PATIENCE.as_millis() / crate::drive::TICK.as_millis() * SLOW_STEP.as_millis()
+        < CALL_TIME.as_millis()
+);
+
 /// A warehouse whose `move` starts and never finishes, so that only the node ends the call.
 struct Stuck {
     started: CallLog<String>,
@@ -67,7 +97,8 @@ impl OrdersHandler for Stuck {
         &self,
         _ctx: Ctx,
         request: pb::CreateOrderRequest,
-    ) -> impl Future<Output = Result<pb::CreateOrderResponse, OrdersCreateError>> + Send {
+    ) -> impl Future<Output = Result<pb::CreateOrderResponse, HandlerError<OrdersCreateError>>> + Send
+    {
         std::future::ready(Ok(pb::CreateOrderResponse {
             order_id: request.order_id,
         }))
@@ -77,7 +108,8 @@ impl OrdersHandler for Stuck {
         &self,
         _ctx: Ctx,
         _request: pb::CancelOrderRequest,
-    ) -> impl Future<Output = Result<pb::Acknowledgement, OrdersCancelError>> + Send {
+    ) -> impl Future<Output = Result<pb::Acknowledgement, HandlerError<OrdersCancelError>>> + Send
+    {
         std::future::ready(Ok(pb::Acknowledgement {}))
     }
 
@@ -85,7 +117,8 @@ impl OrdersHandler for Stuck {
         &self,
         _ctx: Ctx,
         _request: pb::ReserveRequest,
-    ) -> impl Future<Output = Result<pb::Acknowledgement, OrdersReserveError>> + Send {
+    ) -> impl Future<Output = Result<pb::Acknowledgement, HandlerError<OrdersReserveError>>> + Send
+    {
         std::future::ready(Ok(pb::Acknowledgement {}))
     }
 
@@ -93,7 +126,8 @@ impl OrdersHandler for Stuck {
         &self,
         _ctx: Ctx,
         _request: pb::TrackRequest,
-    ) -> impl Future<Output = Result<pb::Acknowledgement, OrdersTrackError>> + Send {
+    ) -> impl Future<Output = Result<pb::Acknowledgement, HandlerError<OrdersTrackError>>> + Send
+    {
         std::future::ready(Ok(pb::Acknowledgement {}))
     }
 
@@ -101,14 +135,33 @@ impl OrdersHandler for Stuck {
         &self,
         _ctx: Ctx,
         request: pb::CancelOrderRequest,
-    ) -> impl Future<Output = Result<pb::Acknowledgement, OrdersMoveError>> + Send {
+    ) -> impl Future<Output = Result<pb::Acknowledgement, HandlerError<OrdersMoveError>>> + Send
+    {
         self.started.record(request.order_id);
         std::future::pending()
     }
-}
 
-fn accepting(address: SocketAddr) -> bool {
-    TcpStream::connect_timeout(&address, Duration::from_millis(500)).is_ok()
+    fn amend(
+        &self,
+        _ctx: Ctx,
+        request: pb::CreateOrderRequest,
+    ) -> impl Future<Output = Result<pb::CreateOrderResponse, HandlerError<OrdersAmendError>>> + Send
+    {
+        std::future::ready(Ok(pb::CreateOrderResponse {
+            order_id: request.order_id,
+        }))
+    }
+
+    fn restock(
+        &self,
+        _ctx: Ctx,
+        request: pb::CreateOrderRequest,
+    ) -> impl Future<Output = Result<pb::CreateOrderResponse, HandlerError<OrdersRestockError>>> + Send
+    {
+        std::future::ready(Ok(pb::CreateOrderResponse {
+            order_id: request.order_id,
+        }))
+    }
 }
 
 fn every_port(node: &Node) -> Result<[SocketAddr; 3], Box<dyn Error>> {
@@ -119,10 +172,16 @@ fn every_port(node: &Node) -> Result<[SocketAddr; 3], Box<dyn Error>> {
     ])
 }
 
+/// What the caller that stays attached is answered when the clock passes the deadline of its call: the attached
+/// stream reaches the deadline itself, so this scenario holds with the deadline reaper removed. The reaper is
+/// pinned by `the_call_deadline_reaper_ends_a_call_at_its_deadline` of `ostrel-core`.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_running_call_ends_deadline_exceeded_when_the_manual_clock_passes_its_deadline()
+async fn an_attached_caller_of_a_running_call_is_answered_deadline_exceeded_when_the_manual_clock_passes_its_deadline()
 -> TestResult {
-    let (node, clock) = Node::start_with_manual_clock().await?;
+    let clock = Arc::new(ManualClock::new(SystemClock.now()));
+    let mut settings = DevSettings::built_in().on_free_ports();
+    settings.config.responders.lease_ttl = LEASE_OUTLASTING_THE_CLOCK.parse()?;
+    let node = Node::start_on(settings, Arc::clone(&clock) as Arc<dyn Clock>).await?;
     node.push(PACKAGE, DESCRIPTOR_SET).await?;
     let client = node.client().await?;
     let started = CallLog::new();
@@ -130,7 +189,7 @@ async fn a_running_call_ends_deadline_exceeded_when_the_manual_clock_passes_its_
         started: started.clone(),
     }
     .handlers()?;
-    let responder = Responder::start(
+    let mut responder = Responder::start(
         client
             .serve(handlers)
             .only(&[Orders::CANCEL, Orders::MOVE])
@@ -138,13 +197,13 @@ async fn a_running_call_ends_deadline_exceeded_when_the_manual_clock_passes_its_
             .capacity(1)
             .drain_timeout(Duration::from_millis(100)),
     );
-    within("the responder serving", PATIENCE, until_served(&client)).await??;
+    responder.until_ready().await?;
     let call = tokio::spawn(
-        OrdersClient::new(&client)?
+        OrdersClient::new(&client)
             .r#move(pb::CancelOrderRequest {
                 order_id: "o-1".to_owned(),
             })
-            .timeout(CallTimeout::try_from(Duration::from_secs(20))?)
+            .timeout(CallTimeout::try_from(CALL_TIME)?)
             .into_future(),
     );
     advancing(
@@ -156,7 +215,7 @@ async fn a_running_call_ends_deadline_exceeded_when_the_manual_clock_passes_its_
     )
     .await?;
 
-    clock.advance(Duration::from_secs(21))?;
+    clock.advance(PAST_THE_DEADLINE)?;
 
     let ended = within("the call ending", PATIENCE, call).await??;
     let Err(CallError::Ostrel(failure)) = ended else {
@@ -188,33 +247,143 @@ async fn two_nodes_started_at_once_serve_on_different_ports() -> TestResult {
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_node_that_was_shut_down_lets_its_ports_go_and_another_node_starts() -> TestResult {
-    let node = Node::start().await?;
-    let ports = every_port(&node)?;
-    assert!(ports.iter().all(|port| accepting(*port)));
+const H2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+const FRAME_SETTINGS: u8 = 4;
+const FRAME_PING: u8 = 6;
+const FRAME_GOAWAY: u8 = 7;
+const FLAG_ACK: u8 = 1;
 
-    node.shutdown().await?;
+/// An HTTP/2 connection the test owns, opened to one port of a node. It never reconnects, and it honours what a
+/// node's graceful shutdown asks of it (acknowledging settings and pings), so the node's wait for its
+/// connections ends and no other process can answer in its place.
+struct HeldConnection(tokio::net::TcpStream);
 
-    for port in ports {
-        assert!(!accepting(port), "{port} still accepts");
-        TcpListener::bind(port)?;
+fn frame(kind: u8, flags: u8, payload: &[u8]) -> Result<Vec<u8>, Box<dyn Error>> {
+    let length = u32::try_from(payload.len())?.to_be_bytes();
+    let mut bytes = vec![length[1], length[2], length[3], kind, flags, 0, 0, 0, 0];
+    bytes.extend_from_slice(payload);
+    Ok(bytes)
+}
+
+impl HeldConnection {
+    /// Opens the connection and returns once the node has sent its settings, which shows that the node accepted
+    /// it and serves it as HTTP/2.
+    async fn open(address: SocketAddr) -> Result<Self, Box<dyn Error>> {
+        let mut stream = within(
+            "the connection opening",
+            PATIENCE,
+            tokio::net::TcpStream::connect(address),
+        )
+        .await??;
+        stream.write_all(H2_PREFACE).await?;
+        stream.write_all(&frame(FRAME_SETTINGS, 0, &[])?).await?;
+        let mut held = Self(stream);
+        loop {
+            let (kind, flags, _payload) =
+                within("the node's settings", PATIENCE, held.read_frame()).await??;
+            if kind == FRAME_SETTINGS && flags & FLAG_ACK == 0 {
+                held.0
+                    .write_all(&frame(FRAME_SETTINGS, FLAG_ACK, &[])?)
+                    .await?;
+                return Ok(held);
+            }
+        }
     }
-    Node::start().await?.shutdown().await?;
+
+    async fn read_frame(&mut self) -> Result<(u8, u8, Vec<u8>), std::io::Error> {
+        let mut header = [0_u8; 9];
+        self.0.read_exact(&mut header).await?;
+        let length = u32::from_be_bytes([0, header[0], header[1], header[2]]);
+        let mut payload = vec![0_u8; usize::try_from(length).unwrap_or(usize::MAX)];
+        self.0.read_exact(&mut payload).await?;
+        Ok((header[3], header[4], payload))
+    }
+
+    /// Answers the node until it closes the connection, and says whether the node announced that it was going
+    /// away (`GOAWAY`) before it closed.
+    async fn until_closed(mut self) -> Result<bool, Box<dyn Error + Send + Sync>> {
+        let mut told_it_was_going = false;
+        loop {
+            match self.read_frame().await {
+                Ok((FRAME_GOAWAY, _flags, _payload)) => told_it_was_going = true,
+                Ok((FRAME_PING, flags, payload)) if flags & FLAG_ACK == 0 => {
+                    self.0
+                        .write_all(
+                            &frame(FRAME_PING, FLAG_ACK, &payload).map_err(|e| e.to_string())?,
+                        )
+                        .await?;
+                }
+                Ok((FRAME_SETTINGS, flags, _payload)) if flags & FLAG_ACK == 0 => {
+                    self.0
+                        .write_all(
+                            &frame(FRAME_SETTINGS, FLAG_ACK, &[]).map_err(|e| e.to_string())?,
+                        )
+                        .await?;
+                }
+                Ok(_other) => {}
+                Err(ended) if ended.kind() == std::io::ErrorKind::UnexpectedEof => {
+                    return Ok(told_it_was_going);
+                }
+                Err(failed) => return Err(failed.into()),
+            }
+        }
+    }
+}
+
+/// One held connection to each port of `node`, each answering the node until it closes it.
+async fn connections_held_to_every_port(
+    node: &Node,
+) -> Result<Vec<tokio::task::JoinHandle<Result<bool, Box<dyn Error + Send + Sync>>>>, Box<dyn Error>>
+{
+    let mut ending = Vec::new();
+    for port in every_port(node)? {
+        ending.push(tokio::spawn(
+            HeldConnection::open(port).await?.until_closed(),
+        ));
+    }
+    Ok(ending)
+}
+
+/// Every connection of `ending` was told the node was going away and then closed: the node ended what it held
+/// on all three of its ports, with no connection of the test's to a port that another process could answer on.
+async fn assert_every_connection_closed_after_goaway(
+    ending: Vec<tokio::task::JoinHandle<Result<bool, Box<dyn Error + Send + Sync>>>>,
+) -> TestResult {
+    for closing in ending {
+        let told_it_was_going = within("a held connection closing", PATIENCE, closing)
+            .await?
+            .map_err(|joined| joined.to_string())?
+            .map_err(|failed| failed.to_string())?;
+        assert!(told_it_was_going, "the node closed without a GOAWAY");
+    }
     Ok(())
 }
 
+/// A node owns its listeners and the connections it accepted, on a thread that `shutdown` joins, so what one
+/// process can prove of "letting its ports go" is that a connection held on each port before the shutdown is
+/// ended and that the serving future, which owns its listeners and so drops them, returned. A client that
+/// reconnected could be answered by another process that took the port, so each connection is held and none
+/// reconnects, and no test binds a port.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_node_dropped_without_a_shutdown_lets_its_ports_go() -> TestResult {
+async fn a_node_that_was_shut_down_ends_the_connection_held_on_each_of_its_ports_and_returns()
+-> TestResult {
     let node = Node::start().await?;
-    let ports = every_port(&node)?;
+    let ending = connections_held_to_every_port(&node).await?;
+
+    node.shutdown().await?;
+
+    assert_every_connection_closed_after_goaway(ending).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_dropped_without_a_shutdown_ends_the_connection_held_on_each_of_its_ports()
+-> TestResult {
+    let node = Node::start().await?;
+    let ending = connections_held_to_every_port(&node).await?;
 
     drop(node);
 
-    for port in ports {
-        TcpListener::bind(port)?;
-    }
-    Ok(())
+    assert_every_connection_closed_after_goaway(ending).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -344,6 +513,116 @@ async fn a_responder_of_a_contract_the_node_serves_no_revision_of_is_refused_and
     Ok(())
 }
 
+/// The op the call goes to waits for no responder, so a call made before the registration is refused
+/// `NO_RESPONDERS`: only the ready signal makes the first call served.
+#[tokio::test(flavor = "multi_thread")]
+#[expect(
+    deprecated,
+    reason = "Cancel is the only op of the example contract that the stuck handler answers"
+)]
+async fn a_responder_that_is_ready_is_served_by_the_first_call_it_gets() -> TestResult {
+    let node = Node::start().await?;
+    node.push(PACKAGE, DESCRIPTOR_SET).await?;
+    let client = node.client().await?;
+    let handlers = Stuck {
+        started: CallLog::new(),
+    }
+    .handlers()?;
+    let mut responder = Responder::start(
+        client
+            .serve(handlers)
+            .only(&[Orders::CANCEL, Orders::MOVE])
+            .group("warehouse")
+            .capacity(1),
+    );
+
+    responder.until_ready().await?;
+
+    let answered = OrdersClient::new(&client)
+        .cancel(pb::CancelOrderRequest {
+            order_id: "first".to_owned(),
+        })
+        .into_future()
+        .await;
+    assert_eq!(
+        answered.map_err(|error| error.to_string()),
+        Ok(pb::Acknowledgement {})
+    );
+    responder.stop().await?;
+    node.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_responder_the_node_refuses_is_never_ready_and_fails_with_the_refusal() -> TestResult {
+    let node = Node::start().await?;
+    let client = node.client().await?;
+    let handlers = Stuck {
+        started: CallLog::new(),
+    }
+    .handlers()?;
+    let mut responder = Responder::start(client.serve(handlers).group("warehouse").capacity(1));
+
+    let ready = responder.until_ready().await;
+
+    assert_eq!(
+        ready,
+        Err(StopError::Serve(ServeError::RegistrationRefused {
+            reason: RejectReason::NotFound,
+            violations: vec!["this node serves no revision of acme.orders.v1".to_owned()],
+        }))
+    );
+    node.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_responder_the_node_refuses_is_asked_again_and_answers_the_refusal_again() -> TestResult {
+    let node = Node::start().await?;
+    let client = node.client().await?;
+    let handlers = Stuck {
+        started: CallLog::new(),
+    }
+    .handlers()?;
+    let mut responder = Responder::start(client.serve(handlers).group("warehouse").capacity(1));
+
+    let first = responder.until_ready().await;
+    let again = responder.until_ready().await;
+
+    let refusal = Err(StopError::Serve(ServeError::RegistrationRefused {
+        reason: RejectReason::NotFound,
+        violations: vec!["this node serves no revision of acme.orders.v1".to_owned()],
+    }));
+    assert_eq!(first, refusal);
+    assert_eq!(again, refusal);
+    node.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ready_responder_is_asked_again_and_answers_ready_again() -> TestResult {
+    let node = Node::start().await?;
+    node.push(PACKAGE, DESCRIPTOR_SET).await?;
+    let client = node.client().await?;
+    let handlers = Stuck {
+        started: CallLog::new(),
+    }
+    .handlers()?;
+    let mut responder = Responder::start(
+        client
+            .serve(handlers)
+            .only(&[Orders::CANCEL, Orders::MOVE])
+            .group("warehouse")
+            .capacity(1),
+    );
+
+    assert_eq!(responder.until_ready().await, Ok(()));
+    assert_eq!(responder.until_ready().await, Ok(()));
+    responder.stop().await?;
+    node.shutdown().await?;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_on_a_manual_clock_gives_the_test_the_clock_it_reads_and_serves_clients()
 -> TestResult {
@@ -425,7 +704,7 @@ async fn a_call_nobody_serves_ends_no_responders_at_once_and_not_after_the_dispa
     let ended = within(
         "the call ending",
         PATIENCE,
-        OrdersClient::new(&client)?
+        OrdersClient::new(&client)
             .r#move(pb::CancelOrderRequest {
                 order_id: "o-1".to_owned(),
             })
@@ -443,41 +722,26 @@ async fn a_call_nobody_serves_ends_no_responders_at_once_and_not_after_the_dispa
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_responder_that_registers_right_after_a_push_is_never_refused_for_want_of_the_revision()
--> TestResult {
-    for _round in 0..15 {
-        let node = Node::start().await?;
-        node.push(PACKAGE, DESCRIPTOR_SET).await?;
-        let client = node.client().await?;
-        let handlers = Stuck {
-            started: CallLog::new(),
-        }
-        .handlers()?;
-        let responder = Responder::start(
-            client
-                .serve(handlers)
-                .only(&[Orders::MOVE])
-                .group("warehouse")
-                .capacity(1),
-        );
-
-        let ended = within(
-            "the responder ending",
-            Duration::from_millis(300),
-            responder.ended(),
-        )
-        .await;
-
-        assert_eq!(
-            ended,
-            Err(Stalled {
-                what: "the responder ending".to_owned(),
-                after: Duration::from_millis(300),
-            }),
-            "a responder that serves ends only when it is refused"
-        );
-        node.shutdown().await?;
+async fn a_responder_that_registers_right_after_a_push_is_served() -> TestResult {
+    let node = Node::start().await?;
+    node.push(PACKAGE, DESCRIPTOR_SET).await?;
+    let client = node.client().await?;
+    let handlers = Stuck {
+        started: CallLog::new(),
     }
+    .handlers()?;
+    let responder = Responder::start(
+        client
+            .serve(handlers)
+            .only(&[Orders::CANCEL, Orders::MOVE])
+            .group("warehouse")
+            .capacity(1),
+    );
+
+    within("the responder serving", PATIENCE, until_served(&client)).await??;
+
+    responder.stop().await?;
+    node.shutdown().await?;
     Ok(())
 }
 

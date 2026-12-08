@@ -508,6 +508,7 @@ async fn the_call_id_is_generated_before_the_call_is_admitted_and_kept_across_re
             | FakeCall::Cancel { .. }
             | FakeCall::Call { .. }
             | FakeCall::Result { .. }
+            | FakeCall::BranchResults { .. }
             | FakeCall::ClaimExpired { .. }
             | FakeCall::AckExpired { .. }
             | FakeCall::Sweep { .. }
@@ -2893,4 +2894,62 @@ async fn a_call_admitted_after_a_throttle_keeps_every_attempt_the_caller_allowed
             "the record the Backend counts retries against is not reduced by the tries of the admission"
         );
     }
+}
+
+#[tokio::test]
+async fn a_call_the_pipeline_makes_wait_gets_a_waiter_and_the_lease_of_its_place() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Patient".to_owned();
+    fixture
+        .backend
+        .set_members(&op(fixture.request.op.as_str()), Vec::new());
+    let waiters = Waiters::new(4);
+
+    let admitted = pipeline(&fixture)
+        .holding_waiters(&waiters)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    let due = fixture
+        .backend
+        .expiry_entry(ExpiryKind::Wait, &ExpirySubject::Call(admitted.call_id))
+        .expect("a waiting call has a Wait entry")
+        .1;
+    let now = Ts::try_from(fixture.backend.now_micros()).unwrap();
+    let lease = housekeeping().wait_recheck_interval.as_duration() * 2;
+    assert_eq!(
+        (waiters.len(), due),
+        (
+            1,
+            Ts::try_from(now.unix_micros() + i64::try_from(lease.as_micros()).unwrap()).unwrap()
+        ),
+        "the pipeline hands its waiters to the dispatcher, which holds the call and leases its entry"
+    );
+}
+
+#[tokio::test]
+async fn a_pipeline_without_waiters_leaves_the_wait_to_the_reaper() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Patient".to_owned();
+    fixture
+        .backend
+        .set_members(&op(fixture.request.op.as_str()), Vec::new());
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    let due = fixture
+        .backend
+        .expiry_entry(ExpiryKind::Wait, &ExpirySubject::Call(admitted.call_id))
+        .expect("a waiting call has a Wait entry")
+        .1;
+    let now = Ts::try_from(fixture.backend.now_micros()).unwrap();
+    let interval = housekeeping().wait_recheck_interval.as_duration();
+    assert_eq!(
+        due,
+        Ts::try_from(now.unix_micros() + i64::try_from(interval.as_micros()).unwrap()).unwrap()
+    );
 }

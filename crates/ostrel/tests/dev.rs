@@ -3,7 +3,7 @@
 
 use std::error::Error;
 use std::io::{self, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -23,41 +23,70 @@ use tonic::transport::Channel;
 
 type Ok = Result<(), Box<dyn Error>>;
 
-fn free_port() -> Result<u16, Box<dyn Error>> {
-    Ok(TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
+#[path = "common/captured.rs"]
+mod captured;
+#[path = "common/ports.rs"]
+mod ports;
+#[path = "common/waiting.rs"]
+mod waiting;
+
+use captured::Captured;
+use tracing::instrument::WithSubscriber as _;
+
+/// How many ports the node that logged `logs` said it bound.
+fn bound_count(logs: &Captured) -> usize {
+    logs.lines()
+        .iter()
+        .filter(|line| ports::says(line, "this node bound a port"))
+        .count()
 }
 
-/// The ports one node of these tests serves.
+/// A logger that writes the lines of a node to `logs`.
+fn logger_of(logs: &Captured) -> impl tracing::Subscriber + Send + Sync + 'static {
+    ostrel::telemetry::json_subscriber(tracing_subscriber::filter::LevelFilter::INFO, logs.clone())
+}
+
+/// The ports one node of these tests serves, as the node logged them: every node binds port zero.
 struct Ports {
     data: u16,
-    control: u16,
+    control: Option<u16>,
     ops: u16,
 }
 
 impl Ports {
-    fn free() -> Result<Self, Box<dyn Error>> {
-        Ok(Self {
-            data: free_port()?,
-            control: free_port()?,
-            ops: free_port()?,
-        })
+    /// Every port the node bound.
+    fn all(&self) -> Vec<u16> {
+        [Some(self.ops), self.control, Some(self.data)]
+            .into_iter()
+            .flatten()
+            .collect()
     }
 
-    fn all(&self) -> [u16; 3] {
-        [self.ops, self.control, self.data]
+    /// The ports of the node that logged `logs`, once it said it is ready.
+    async fn of_the_ready_node(logs: &Captured) -> Result<Self, Box<dyn Error>> {
+        logs.until_logged("this node is ready").await?;
+        let bound = |port: &'static str| {
+            logs.port(port)
+                .ok_or_else(|| format!("the node did not log its {port} port"))
+        };
+        Ok(Self {
+            ops: bound("ops")?,
+            control: logs.port("control"),
+            data: bound("listener")?,
+        })
     }
 }
 
 fn config_file(name: &str, yaml: &str) -> Result<PathBuf, Box<dyn Error>> {
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("dev-{name}.yaml"));
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("dev-{name}-{}.yaml", std::process::id()));
     std::fs::write(&path, yaml)?;
     Ok(path)
 }
 
 /// What a deployment's config names: a real Redis, its own auth, and loopback binds for these tests.
-fn production(ports: &Ports) -> String {
-    format!(
-        "\
+fn production() -> String {
+    "\
 cluster:
   name: production
 backend:
@@ -67,13 +96,13 @@ backend:
 listeners:
   - name: internal
     kind: grpc
-    bind: 127.0.0.1:{data}
+    bind: 127.0.0.1:0
 control:
-  bind: 127.0.0.1:{control}
+  bind: 127.0.0.1:0
   ui:
     enabled: false
 ops:
-  bind: 127.0.0.1:{ops}
+  bind: 127.0.0.1:0
 auth:
   client:
     issuer: https://ostrel.production.acme.com
@@ -85,11 +114,8 @@ auth:
         audiences: [ostrel]
     roles:
       admin: 'true'
-",
-        data = ports.data,
-        control = ports.control,
-        ops = ports.ops,
-    )
+"
+    .to_owned()
 }
 
 fn dev_cli(path: &Path) -> Result<Cli, Box<dyn Error>> {
@@ -163,29 +189,34 @@ async fn answered(url: &str) -> Result<(u16, String), Box<dyn Error>> {
     }
 }
 
-fn accepting(port: u16) -> bool {
-    TcpStream::connect_timeout(
-        &SocketAddr::from(([127, 0, 0, 1], port)),
-        Duration::from_millis(200),
-    )
-    .is_ok()
+/// Whether something accepts connections on `port`. A refusal is the answer "no"; any other failure, including
+/// taking longer than [`ANSWER_DEADLINE`], is a failure of the test.
+fn accepting(port: u16) -> Result<bool, String> {
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    match TcpStream::connect_timeout(&address, ANSWER_DEADLINE) {
+        Ok(_connected) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => Ok(false),
+        Err(error) => Err(format!("{address} neither accepted nor refused: {error}")),
+    }
 }
 
-/// Runs a dev node until `body` has finished with it, and answers what the node and the body returned.
-async fn running<T>(
+/// Runs a dev node until `body` has finished with it, and answers what the node and the body returned. The body
+/// is given the ports the node logged once it said it is ready.
+async fn running<T, F: Future<Output = Result<T, Box<dyn Error>>>>(
     cli: &Cli,
     secrets: &SecretSource<'_>,
     banner: &mut dyn Write,
-    ops_port: u16,
-    body: impl Future<Output = Result<T, Box<dyn Error>>>,
+    logs: &Captured,
+    body: impl FnOnce(Ports) -> F,
 ) -> Result<(Result<(), StartupAbort>, T), Box<dyn Error>> {
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let node = dev(cli, secrets, banner, async move {
         let _asked = stopped.await;
-    });
+    })
+    .with_subscriber(logger_of(logs));
     let driving = async {
-        answered(&format!("http://127.0.0.1:{ops_port}/readyz")).await?;
-        let driven = body.await;
+        let ports = Ports::of_the_ready_node(logs).await?;
+        let driven = body(ports).await;
         let _asked = stop.send(());
         driven
     };
@@ -196,16 +227,19 @@ async fn running<T>(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_dev_node_runs_the_in_memory_backend_whatever_the_config_names_and_reads_no_secret() -> Ok
 {
-    let ports = Ports::free()?;
-    let path = config_file("production", &production(&ports))?;
+    let path = config_file("production", &production())?;
     let cli = dev_cli(&path)?;
     let asked = Asked::new();
     let secrets = recording!(asked);
     let mut banner = Vec::new();
 
-    let (served, ready) = running(&cli, &secrets, &mut banner, ports.ops, async {
-        answered(&format!("http://127.0.0.1:{}/readyz", ports.ops)).await
-    })
+    let (served, ready) = running(
+        &cli,
+        &secrets,
+        &mut banner,
+        &Captured::default(),
+        |ports| async move { answered(&format!("http://127.0.0.1:{}/readyz", ports.ops)).await },
+    )
     .await?;
 
     assert!(served.is_ok(), "a node that drained exits zero");
@@ -220,17 +254,16 @@ async fn a_dev_node_runs_the_in_memory_backend_whatever_the_config_names_and_rea
     Ok(())
 }
 
-/// A banner stream that notes, every time it is written to, which of the node's ports already accept.
+/// A banner stream that notes, every time it is written to, how many ports the node has logged that it bound.
 struct ProbingBanner {
-    ports: Vec<u16>,
-    accepting_while_written: Vec<bool>,
+    logs: Captured,
+    bound_while_written: Vec<usize>,
     written: Vec<u8>,
 }
 
 impl Write for ProbingBanner {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.accepting_while_written
-            .extend(self.ports.iter().map(|port| accepting(*port)));
+        self.bound_while_written.push(bound_count(&self.logs));
         self.written.extend_from_slice(bytes);
         Ok(bytes.len())
     }
@@ -242,23 +275,28 @@ impl Write for ProbingBanner {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_dev_node_prints_its_banner_before_any_of_its_ports_accepts() -> Ok {
-    let ports = Ports::free()?;
-    let path = config_file("order", &production(&ports))?;
+    let path = config_file("order", &production())?;
     let cli = dev_cli(&path)?;
     let secrets = recording!(Asked::new());
+    let logs = Captured::default();
     let mut banner = ProbingBanner {
-        ports: ports.all().to_vec(),
-        accepting_while_written: Vec::new(),
+        logs: logs.clone(),
+        bound_while_written: Vec::new(),
         written: Vec::new(),
     };
 
-    let (served, accepting_after) = running(&cli, &secrets, &mut banner, ports.ops, async {
-        Ok(ports.all().map(accepting))
-    })
-    .await?;
+    let (served, accepting_after) =
+        running(&cli, &secrets, &mut banner, &logs, |ports| async move {
+            Ok(ports
+                .all()
+                .into_iter()
+                .map(accepting)
+                .collect::<Result<Vec<_>, _>>()?)
+        })
+        .await?;
 
     assert!(served.is_ok());
-    assert_eq!(banner.accepting_while_written, [false, false, false]);
+    assert_eq!(banner.bound_while_written, [0]);
     assert_eq!(accepting_after, [true, true, true]);
     assert_eq!(
         String::from_utf8(banner.written)?,
@@ -269,16 +307,21 @@ async fn a_dev_node_prints_its_banner_before_any_of_its_ports_accepts() -> Ok {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_dev_node_prints_its_banner_on_every_start() -> Ok {
-    let ports = Ports::free()?;
-    let path = config_file("every-start", &production(&ports))?;
+    let path = config_file("every-start", &production())?;
     let cli = dev_cli(&path)?;
     let secrets = recording!(Asked::new());
     let mut banners = Vec::new();
 
     for _start in 0..2 {
         let mut banner = Vec::new();
-        let (served, ()) =
-            running(&cli, &secrets, &mut banner, ports.ops, async { Ok(()) }).await?;
+        let (served, ()) = running(
+            &cli,
+            &secrets,
+            &mut banner,
+            &Captured::default(),
+            |_ports| async { Ok(()) },
+        )
+        .await?;
         assert!(served.is_ok());
         banners.push(String::from_utf8(banner)?);
     }
@@ -301,12 +344,15 @@ async fn a_dev_node_that_cannot_show_its_banner_binds_no_port() -> Ok {
             Err(io::Error::other("the stream is closed"))
         }
     }
-    let ports = Ports::free()?;
-    let path = config_file("closed-banner", &production(&ports))?;
+    let path = config_file("closed-banner", &production())?;
     let cli = dev_cli(&path)?;
     let secrets = recording!(Asked::new());
+    let logs = Captured::default();
 
-    let aborted = Box::pin(dev(&cli, &secrets, &mut Closed, std::future::pending())).await;
+    let aborted = Box::pin(
+        dev(&cli, &secrets, &mut Closed, std::future::pending()).with_subscriber(logger_of(&logs)),
+    )
+    .await;
 
     assert_eq!(
         aborted.err().map(|abort| abort.to_string()),
@@ -315,43 +361,47 @@ async fn a_dev_node_that_cannot_show_its_banner_binds_no_port() -> Ok {
                 .to_owned()
         )
     );
-    assert_eq!(ports.all().map(accepting), [false, false, false]);
+    assert_eq!(
+        bound_count(&logs),
+        0,
+        "the node bound no port before it ended: a start that refused has no port to probe, and every bind goes through the one place that logs it"
+    );
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_dev_node_refuses_a_bind_that_is_not_loopback_before_it_prints_or_binds_anything() -> Ok {
-    let ports = Ports::free()?;
-    let open = production(&ports).replace(
-        &format!("127.0.0.1:{}", ports.data),
-        &format!("0.0.0.0:{}", ports.data),
-    );
+    let open = production().replacen("127.0.0.1:0", "0.0.0.0:0", 1);
     let path = config_file("not-loopback", &open)?;
     let cli = dev_cli(&path)?;
     let secrets = recording!(Asked::new());
     let mut banner = Vec::new();
+    let logs = Captured::default();
 
-    let aborted = Box::pin(dev(&cli, &secrets, &mut banner, std::future::pending())).await;
+    let aborted = Box::pin(
+        dev(&cli, &secrets, &mut banner, std::future::pending()).with_subscriber(logger_of(&logs)),
+    )
+    .await;
 
     assert_eq!(
         aborted.err().map(|abort| abort.to_string()),
-        Some(format!(
-            "`listeners[0].bind` is `0.0.0.0:{}`, but `ostrel dev` serves loopback addresses only (127.0.0.1, [::1] or localhost)",
-            ports.data
-        ))
+        Some(
+            "`listeners[0].bind` is `0.0.0.0:0`, but `ostrel dev` serves loopback addresses only (127.0.0.1, [::1] or localhost)"
+                .to_owned()
+        )
     );
     assert_eq!(banner, Vec::<u8>::new());
-    assert_eq!(ports.all().map(accepting), [false, false, false]);
+    assert_eq!(
+        bound_count(&logs),
+        0,
+        "the node bound no port before it ended: a start that refused has no port to probe, and every bind goes through the one place that logs it"
+    );
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_dev_subcommand_leaves_a_refusal_on_the_error_stream_and_exits_one() -> Ok {
-    let ports = Ports::free()?;
-    let open = production(&ports).replace(
-        &format!("127.0.0.1:{}", ports.ops),
-        &format!("0.0.0.0:{}", ports.ops),
-    );
+    let open = production().replace("ops:\n  bind: 127.0.0.1:0", "ops:\n  bind: 0.0.0.0:0");
     let path = config_file("refused-subcommand", &open)?;
     let cli = dev_cli(&path)?;
     let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -371,24 +421,24 @@ async fn the_dev_subcommand_leaves_a_refusal_on_the_error_stream_and_exits_one()
     assert_eq!(out, Vec::<u8>::new());
     assert_eq!(
         String::from_utf8(err)?,
-        format!(
-            "`ops.bind` is `0.0.0.0:{}`, but `ostrel dev` serves loopback addresses only (127.0.0.1, [::1] or localhost)\n",
-            ports.ops
-        )
+        "`ops.bind` is `0.0.0.0:0`, but `ostrel dev` serves loopback addresses only (127.0.0.1, [::1] or localhost)\n"
     );
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_dev_node_issues_a_token_to_any_client_id_and_lets_a_caller_without_one_in() -> Ok {
-    let ports = Ports::free()?;
-    let path = config_file("open-door", &production(&ports))?;
+    let path = config_file("open-door", &production())?;
     let cli = dev_cli(&path)?;
     let secrets = recording!(Asked::new());
     let mut banner = Vec::new();
 
-    let (served, (token_status, with_token, without_token)) =
-        running(&cli, &secrets, &mut banner, ports.ops, async {
+    let (served, (token_status, with_token, without_token)) = running(
+        &cli,
+        &secrets,
+        &mut banner,
+        &Captured::default(),
+        |ports| async move {
             let issued = reqwest::Client::new()
                 .post(format!("http://127.0.0.1:{}/oauth2/token", ports.data))
                 .form(&[
@@ -406,8 +456,9 @@ async fn a_dev_node_issues_a_token_to_any_client_id_and_lets_a_caller_without_on
             let with_token = get_call(ports.data, Some(&token)).await?;
             let without_token = get_call(ports.data, None).await?;
             Ok((token_status, with_token, without_token))
-        })
-        .await?;
+        },
+    )
+    .await?;
 
     assert!(served.is_ok());
     assert_eq!(token_status, 200);
@@ -447,26 +498,32 @@ async fn get_call(port: u16, token: Option<&str>) -> Result<Code, Box<dyn Error>
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_dev_control_port_accepts_any_bearer_token_and_refuses_a_request_with_none() -> Ok {
-    let ports = Ports::free()?;
-    let path = config_file("control", &production(&ports))?;
+    let path = config_file("control", &production())?;
     let cli = dev_cli(&path)?;
     let secrets = recording!(Asked::new());
     let mut banner = Vec::new();
 
-    let (served, (anything, none)) = running(&cli, &secrets, &mut banner, ports.ops, async {
-        let url = format!("http://127.0.0.1:{}/api/v1/contracts:check", ports.control);
-        let client = reqwest::Client::new();
-        let anything = client
-            .post(&url)
-            .bearer_auth("whatever")
-            .json(&serde_json::json!({}))
-            .send()
-            .await?
-            .status()
-            .as_u16();
-        let none = client.post(&url).send().await?.status().as_u16();
-        Ok((anything, none))
-    })
+    let (served, (anything, none)) = running(
+        &cli,
+        &secrets,
+        &mut banner,
+        &Captured::default(),
+        |ports| async move {
+            let control = ports.control.ok_or("the dev node binds a control port")?;
+            let url = format!("http://127.0.0.1:{control}/api/v1/contracts:check");
+            let client = reqwest::Client::new();
+            let anything = client
+                .post(&url)
+                .bearer_auth("whatever")
+                .json(&serde_json::json!({}))
+                .send()
+                .await?
+                .status()
+                .as_u16();
+            let none = client.post(&url).send().await?.status().as_u16();
+            Ok((anything, none))
+        },
+    )
     .await?;
 
     assert!(served.is_ok());
@@ -480,7 +537,7 @@ const P256_X: &str = "ZB0md2npgeeb7K35D6Oy_KQGIJm8n0O-dSN17ECY1g4";
 const P256_Y: &str = "mDLYHogWVoDB_F8kP7DS6-JQULUDP_NCVWruFsZKxdw";
 const SIGNING_KEYS_VAR: &str = "OSTREL_TEST_SIGNING_KEYS";
 
-fn serve_config(ports: &Ports, extra: &str) -> String {
+fn serve_config(extra: &str) -> String {
     format!(
         "\
 {extra}cluster:
@@ -490,21 +547,18 @@ backend:
 listeners:
   - name: internal
     kind: grpc
-    bind: 127.0.0.1:{data}
+    bind: 127.0.0.1:0
 control:
-  bind: 127.0.0.1:{control}
+  bind: 127.0.0.1:0
   ui:
     enabled: false
 ops:
-  bind: 127.0.0.1:{ops}
+  bind: 127.0.0.1:0
 auth:
   client:
     issuer: https://ostrel.internal.acme.com
     signing_keys_env: {SIGNING_KEYS_VAR}
 ",
-        data = ports.data,
-        control = ports.control,
-        ops = ports.ops,
     )
 }
 
@@ -519,8 +573,7 @@ fn serve_cli(path: &Path) -> Result<Cli, Box<dyn Error>> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_serve_node_refuses_a_client_id_nobody_registered_and_a_caller_without_a_token() -> Ok {
-    let ports = Ports::free()?;
-    let path = config_file("serve-closed-door", &serve_config(&ports, ""))?;
+    let path = config_file("serve-closed-door", &serve_config(""))?;
     let cli = serve_cli(&path)?;
     let keys = format!(
         r#"{{"keys":[{{"kid":"sk-1","status":"active","jwk":{{"kty":"EC","crv":"P-256","x":"{P256_X}","y":"{P256_Y}","d":"{P256_D}"}}}}]}}"#
@@ -530,11 +583,13 @@ async fn a_serve_node_refuses_a_client_id_nobody_registered_and_a_caller_without
         read_file: &|_| Err(io::Error::from(io::ErrorKind::NotFound)),
     };
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let logs = Captured::default();
     let node = serve(&cli, &secrets, async move {
         let _asked = stopped.await;
-    });
+    })
+    .with_subscriber(logger_of(&logs));
     let probing = async {
-        answered(&format!("http://127.0.0.1:{}/readyz", ports.ops)).await?;
+        let ports = Ports::of_the_ready_node(&logs).await?;
         let issued = reqwest::Client::new()
             .post(format!("http://127.0.0.1:{}/oauth2/token", ports.data))
             .form(&[
@@ -562,7 +617,6 @@ async fn a_serve_node_refuses_a_client_id_nobody_registered_and_a_caller_without
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_serve_config_cannot_ask_for_dev_mode() -> Ok {
-    let ports = Ports::free()?;
     let secrets = SecretSource {
         env_var: &|_| None,
         read_file: &|_| Err(io::Error::from(io::ErrorKind::NotFound)),
@@ -570,9 +624,9 @@ async fn a_serve_config_cannot_ask_for_dev_mode() -> Ok {
 
     for (name, extra) in [("top-level", "dev: true\n"), ("auth", "")] {
         let yaml = if name == "auth" {
-            serve_config(&ports, "").replace("auth:\n", "auth:\n  dev: true\n")
+            serve_config("").replace("auth:\n", "auth:\n  dev: true\n")
         } else {
-            serve_config(&ports, extra)
+            serve_config(extra)
         };
         let path = config_file(&format!("serve-dev-key-{name}"), &yaml)?;
         let cli = serve_cli(&path)?;
@@ -742,5 +796,250 @@ fn no_crate_names_a_permissive_constructor_or_the_embedded_entry_point_where_it_
         "the scan reaches the dev module"
     );
     assert_eq!(offenders_of(&files), Vec::<String>::new());
+    Ok(())
+}
+
+/// The one function that takes a socket address for a node's port, and the one that logs what it took.
+const SOCKET_OWNER: &str = "ostrel/src/node/serving.rs";
+const BIND_LOGGER: &str = "ostrel/src/node/start.rs";
+
+/// Whether `text` reaches `bound` or `Bound` of the module that holds them, however the `use` is written: on
+/// one line or several, in braces, renamed, or with a glob, or by a path in the code.
+fn imports_bound(text: &str) -> bool {
+    let words = |statement: &str| {
+        statement
+            .split(|character: char| !character.is_alphanumeric() && character != '_')
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let reaches = |statement: &str| {
+        let names = words(statement);
+        statement.contains("serving")
+            && (statement.contains("::*")
+                || names.iter().any(|word| word == "bound" || word == "Bound"))
+    };
+    text.split(';')
+        .any(|statement| statement.contains("use ") && reaches(statement))
+        || text.contains("serving::bound")
+        || text.contains("serving::Bound")
+        || text.contains("serving::*")
+}
+
+/// What binds a socket of its own, or a server that binds one internally, whichever crate it is in.
+const BINDING_NAMES: [&str; 12] = [
+    "Listener::bind",
+    "TcpSocket",
+    "UdpSocket",
+    "socket2",
+    "Server::bind",
+    "axum_server",
+    "axum::serve",
+    ".serve(addr",
+    "tonic::transport::Server",
+    "Server::builder",
+    "libc::bind",
+    "nix::sys::socket",
+];
+
+/// The crates the `ostrel` binary links, directly or through another, which could bind a port. Every crate
+/// the workspace holds is either here or in `NOT_LINKED_BY_THE_NODE`, so a new crate must be placed.
+const LINKED_BY_THE_NODE: [&str; 13] = [
+    "ostrel",
+    "ostrel-auth",
+    "ostrel-backend",
+    "ostrel-backend-memory",
+    "ostrel-backend-redis",
+    "ostrel-codegen",
+    "ostrel-config",
+    "ostrel-control",
+    "ostrel-core",
+    "ostrel-crypto",
+    "ostrel-edge-grpc",
+    "ostrel-proto",
+    "ostrel-registry",
+];
+
+/// The crates the binary does not link: the HTTP edge the node does not serve yet, the client SDK, and the
+/// test crates. They are scanned all the same, except the end-to-end harness, which binds on purpose.
+const NOT_LINKED_BY_THE_NODE: [&str; 4] = [
+    "ostrel-edge-http",
+    "ostrel-e2e",
+    "ostrel-sdk",
+    "ostrel-testkit",
+];
+
+/// Every file of `files` that takes a socket address where the node's ports are not taken, or reaches the
+/// function that takes one without the code that logs the address.
+fn unlogged_binds_of(files: &[(String, String)]) -> Vec<String> {
+    let mut offenders = Vec::new();
+    for (relative, text) in files {
+        if is_test_code(relative) || relative.starts_with("ostrel-e2e/") {
+            continue;
+        }
+        if relative != SOCKET_OWNER
+            && let Some(name) = BINDING_NAMES.iter().find(|name| text.contains(**name))
+        {
+            offenders.push(format!("{relative}: binds a socket by `{name}`"));
+        }
+        if relative != SOCKET_OWNER && relative != BIND_LOGGER && imports_bound(text) {
+            offenders.push(format!("{relative}: takes a port without logging it"));
+        }
+    }
+    offenders
+}
+
+#[test]
+fn a_file_that_binds_a_socket_outside_the_one_that_logs_it_is_an_offender() {
+    let files = [
+        file("ostrel/src/node/serving.rs", "TcpListener::bind(&address)"),
+        file("ostrel/src/node/start.rs", "use super::serving::{bound}"),
+        file("ostrel/src/node/mod.rs", "tokio::net::TcpListener::bind(x)"),
+        file("ostrel-core/src/lib.rs", "use ostrel::node::serving::bound"),
+        file(
+            "ostrel-edge-grpc/src/lib.rs",
+            "use ostrel::node::serving::{BindFailed, bound};",
+        ),
+        file("ostrel-core/src/lib_test.rs", "TcpListener::bind(x)"),
+        file("ostrel-e2e/src/proxy.rs", "TcpListener::bind(x)"),
+    ];
+
+    assert_eq!(
+        unlogged_binds_of(&files),
+        vec![
+            "ostrel/src/node/mod.rs: binds a socket by `Listener::bind`".to_owned(),
+            "ostrel-core/src/lib.rs: takes a port without logging it".to_owned(),
+            "ostrel-edge-grpc/src/lib.rs: takes a port without logging it".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn every_other_way_to_bind_or_to_reach_the_binding_helper_is_an_offender() {
+    let files = [
+        file(
+            "ostrel-control/src/a.rs",
+            "let socket = TcpSocket::new_v4()?;",
+        ),
+        file("ostrel-control/src/b.rs", "use socket2::Socket;"),
+        file("ostrel-control/src/c.rs", "let udp = UdpSocket::bind(x);"),
+        file("ostrel-control/src/d.rs", "axum_server::bind(addr)"),
+        file("ostrel-control/src/e.rs", "hyper::Server::bind(&addr)"),
+        file("ostrel-control/src/f.rs", "router.serve(addr).await"),
+        file("ostrel-control/src/g.rs", "axum::serve(listener, app)"),
+        file(
+            "ostrel-control/src/h.rs",
+            "tonic::transport::Server::builder()",
+        ),
+        file(
+            "ostrel-control/src/n.rs",
+            "use tonic::transport::{Channel, Server};\nServer::builder()",
+        ),
+        file(
+            "ostrel-control/src/o.rs",
+            "use axum::serve;\nserve(listener, app)",
+        ),
+        file(
+            "ostrel-control/src/p.rs",
+            "unsafe { libc::bind(fd, addr, len) }",
+        ),
+        file("ostrel-control/src/q.rs", "use nix::sys::socket::bind;"),
+        file(
+            "ostrel-control/src/i.rs",
+            "use ostrel::node::serving::{\n    BindFailed,\n    bound,\n};",
+        ),
+        file("ostrel-control/src/j.rs", "use ostrel::node::serving::*;"),
+        file(
+            "ostrel-control/src/k.rs",
+            "use ostrel::node::serving::bound as take;",
+        ),
+        file(
+            "ostrel-control/src/l.rs",
+            "let b = ostrel::node::serving::bound(&a);",
+        ),
+        file(
+            "ostrel-control/src/m.rs",
+            "use ostrel::node::serving::Bound;",
+        ),
+        file(
+            "ostrel-control/src/ok.rs",
+            "use ostrel::node::serving::BindFailed;",
+        ),
+        file("ostrel/src/node/serving.rs", "TcpSocket::new_v4()"),
+        file(
+            "ostrel/src/node/start.rs",
+            "use super::serving::{BindFailed, Bound, bound};",
+        ),
+    ];
+
+    let offenders: Vec<String> = unlogged_binds_of(&files)
+        .into_iter()
+        .map(|offender| offender.split(':').next().unwrap_or_default().to_owned())
+        .collect();
+
+    assert_eq!(
+        offenders,
+        [
+            "ostrel-control/src/a.rs",
+            "ostrel-control/src/b.rs",
+            "ostrel-control/src/c.rs",
+            "ostrel-control/src/d.rs",
+            "ostrel-control/src/e.rs",
+            "ostrel-control/src/f.rs",
+            "ostrel-control/src/g.rs",
+            "ostrel-control/src/h.rs",
+            "ostrel-control/src/n.rs",
+            "ostrel-control/src/o.rs",
+            "ostrel-control/src/p.rs",
+            "ostrel-control/src/q.rs",
+            "ostrel-control/src/i.rs",
+            "ostrel-control/src/j.rs",
+            "ostrel-control/src/k.rs",
+            "ostrel-control/src/l.rs",
+            "ostrel-control/src/m.rs",
+        ]
+    );
+}
+
+#[test]
+fn every_crate_of_the_workspace_is_placed_as_linked_by_the_node_or_not() -> Ok {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut members = Vec::new();
+    for member in std::fs::read_dir(&crates)? {
+        let member = member?;
+        if member.path().join("Cargo.toml").is_file() {
+            members.push(member.file_name().to_string_lossy().into_owned());
+        }
+    }
+    members.sort();
+    let mut placed: Vec<String> = LINKED_BY_THE_NODE
+        .iter()
+        .chain(NOT_LINKED_BY_THE_NODE.iter())
+        .map(|name| (*name).to_owned())
+        .collect();
+    placed.sort();
+
+    assert_eq!(members, placed);
+    Ok(())
+}
+
+#[test]
+fn every_socket_the_node_binds_in_any_crate_it_links_goes_through_the_one_place_that_logs_it() -> Ok
+{
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut files = Vec::new();
+    for member in std::fs::read_dir(&crates)? {
+        let sources = member?.path().join("src");
+        if sources.is_dir() {
+            collect_sources(&crates, &sources, &mut files)?;
+        }
+    }
+
+    for owner in [SOCKET_OWNER, BIND_LOGGER] {
+        assert!(
+            files.iter().any(|(relative, _)| relative == owner),
+            "the scan reaches {owner}"
+        );
+    }
+    assert_eq!(unlogged_binds_of(&files), Vec::<String>::new());
     Ok(())
 }

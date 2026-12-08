@@ -83,6 +83,63 @@ fn a_final_frame_of_an_app_error_is_the_error_the_op_declares() {
     assert_eq!(declared.payload(), b"the error");
     assert!(declared.is_retryable());
     assert_eq!(declared.message(), "only 2 left");
+    assert_eq!(declared.executed(), Executed::Yes);
+}
+
+fn declared_with(executed: Executed) -> DeclaredError {
+    let completion = Completion::of_final(ended(
+        Outcome {
+            code: OutcomeCode::AppError.into(),
+            executed: executed.into(),
+            app_error: Some(insufficient_stock()),
+            attempts: 1,
+            ..Outcome::default()
+        },
+        &[],
+    ));
+    let Completion::Declared(declared) = completion else {
+        panic!("an app error is a declared error, got {completion:?}");
+    };
+    declared
+}
+
+#[test]
+fn a_declared_error_carries_the_execution_its_outcome_said() {
+    for executed in [Executed::Yes, Executed::No, Executed::Unknown] {
+        assert_eq!(declared_with(executed).executed(), executed);
+    }
+}
+
+#[test]
+fn a_decoded_declared_error_keeps_what_the_wire_carried_and_the_execution_of_its_outcome() {
+    let wire = declared_with(Executed::No);
+
+    let error: CallError<&str> = CallError::App(wire.declared("only 2 left"));
+
+    assert_eq!(error.executed(), Executed::No);
+    let CallError::App(declared) = &error else {
+        panic!("a declared error is CallError::App, got {error:?}");
+    };
+    assert_eq!(declared.error(), &"only 2 left");
+    assert!(declared.is_retryable());
+    assert_eq!(declared.message(), "only 2 left");
+    assert_eq!(declared.executed(), Executed::No);
+    assert_eq!(declared.clone().into_error(), "only 2 left");
+}
+
+#[test]
+fn a_declared_error_built_by_hand_answers_what_it_was_given() {
+    let declared = Declared::new(
+        "out of stock",
+        false,
+        "the shelf is empty".to_owned(),
+        Executed::Yes,
+    );
+
+    assert_eq!(declared.error(), &"out of stock");
+    assert!(!declared.is_retryable());
+    assert_eq!(declared.message(), "the shelf is empty");
+    assert_eq!(declared.executed(), Executed::Yes);
 }
 
 #[test]
@@ -95,7 +152,7 @@ fn a_final_frame_of_an_app_error_that_carries_no_error_is_a_broken_protocol() {
     assert_eq!(failure.code(), OutcomeCode::Internal);
     assert_eq!(failure.executed(), Executed::Unknown);
     assert_eq!(
-        failure.to_string(),
+        chain(&failure).join(": "),
         "the call ended INTERNAL, executed UNKNOWN: the gateway broke the call protocol: \
          its final frame reports an error the op declares and no error"
     );
@@ -160,7 +217,7 @@ fn a_final_frame_of_a_failure_carries_every_field_of_its_outcome() {
     assert_eq!(failure.retry_after(), None);
     assert_eq!(failure.interruption(), None, "Ostrel decided this call");
     assert_eq!(
-        failure.to_string(),
+        chain(&failure).join(": "),
         "the call ended REJECTED, executed NO: the caller may not call this op"
     );
 }
@@ -232,7 +289,7 @@ fn a_stream_that_broke_before_the_call_was_accepted_never_says_the_call_did_not_
         "the node may have admitted the call already"
     );
     assert_eq!(
-        failure.to_string(),
+        chain(&failure).join(": "),
         "the call ended UNAVAILABLE, executed UNKNOWN: the call's stream broke before Ostrel \
          accepted the call, which may have admitted it already: the gateway closed the call's \
          stream without a final frame"
@@ -246,9 +303,46 @@ fn a_deadline_that_passed_while_re_attaching_ends_the_call_deadline_exceeded() {
     assert_eq!(failure.code(), OutcomeCode::DeadlineExceeded);
     assert_eq!(failure.executed(), Executed::Unknown);
     assert_eq!(
-        failure.to_string(),
+        chain(&failure).join(": "),
         "the call ended DEADLINE_EXCEEDED, executed UNKNOWN: the call's deadline passed while the \
          sdk was re-attaching to it"
+    );
+}
+
+#[test]
+fn a_caller_that_cannot_authenticate_an_attach_does_not_know_whether_the_call_ran() {
+    let failure = Failure::interrupted(Interruption::AttachUnauthenticated {
+        cause: TokenError::UnexpectedStatus { status: 503 },
+    });
+
+    assert_eq!(failure.code(), OutcomeCode::Unavailable);
+    assert_eq!(failure.reject_reason(), RejectReason::Unspecified);
+    assert_eq!(failure.executed(), Executed::Unknown);
+}
+
+#[test]
+fn an_accepted_call_after_a_branch_of_it_says_so() {
+    assert_eq!(
+        ProtocolViolation::AcceptedAfterBranch.to_string(),
+        "the gateway accepted the call after it sent a branch of it"
+    );
+}
+
+#[test]
+fn a_caller_that_cannot_authenticate_an_attach_prints_the_token_error_as_the_last_level_of_its_chain()
+ {
+    let failure = Failure::interrupted(Interruption::AttachUnauthenticated {
+        cause: TokenError::UnexpectedStatus { status: 503 },
+    });
+
+    assert_eq!(
+        chain(&failure),
+        vec![
+            "the call ended UNAVAILABLE, executed UNKNOWN".to_owned(),
+            "the sdk could not attach to the accepted call: the caller has no access token"
+                .to_owned(),
+            "the token endpoint answered 503, which is no token response".to_owned(),
+        ]
     );
 }
 
@@ -266,7 +360,7 @@ fn a_caller_that_cannot_authenticate_never_ran_its_call() {
         "a call with no token is never sent"
     );
     assert_eq!(
-        failure.to_string(),
+        chain(&failure).join(": "),
         "the call ended REJECTED, executed NO: the caller has no access token: the token endpoint \
          answered 503, which is no token response"
     );
@@ -288,7 +382,7 @@ fn a_failure_the_sdk_stood_in_for_names_what_interrupted_the_call() {
         ))
     );
     assert_eq!(
-        failure.to_string(),
+        chain(&failure).join(": "),
         "the call ended INTERNAL, executed UNKNOWN: the gateway broke the call protocol: a \
          request-response call's stream carried an item"
     );
@@ -354,6 +448,10 @@ fn every_protocol_violation_of_a_call_stream_names_what_was_wrong() {
             "the call's stream carried progress before Ostrel accepted the call",
         ),
         (
+            ProtocolViolation::ProgressOutOfRange { percent: 101 },
+            "the call reports progress of 101 percent, which is more than a hundred",
+        ),
+        (
             ProtocolViolation::AcceptedTwice,
             "the gateway accepted the call twice",
         ),
@@ -405,10 +503,19 @@ fn every_kind_of_server_frame_reads_back_its_name() {
 }
 
 #[test]
-fn an_error_the_op_declares_means_its_handler_ran() {
-    let declared: CallError<&str> = CallError::App("only 2 left");
+fn an_error_the_op_declares_reports_the_execution_its_outcome_said_and_is_never_a_constant() {
+    for executed in [Executed::Yes, Executed::No, Executed::Unknown] {
+        let declared: CallError<&str> =
+            CallError::App(Declared::new("only 2 left", false, String::new(), executed));
 
-    assert_eq!(declared.executed(), Executed::Yes);
+        assert_eq!(declared.executed(), executed);
+    }
+    let declared: CallError<&str> = CallError::App(Declared::new(
+        "only 2 left",
+        false,
+        String::new(),
+        Executed::Yes,
+    ));
     assert_eq!(
         declared.to_string(),
         "the op reported an error it declares: only 2 left"
@@ -423,7 +530,7 @@ fn a_call_error_that_carries_a_failure_reports_the_execution_of_that_failure() {
 
     assert_eq!(refused.executed(), Executed::Unknown);
     assert_eq!(
-        refused.to_string(),
+        chain(&refused).join(": "),
         "the call ended INTERNAL, executed UNKNOWN: the gateway broke the call protocol: a server \
          frame of the call's stream carries no frame"
     );
@@ -444,7 +551,7 @@ fn a_failure_whose_outcome_said_nothing_more_reports_only_its_code_and_its_execu
         panic!("an overloaded call is a failure, got {completion:?}");
     };
     assert_eq!(
-        failure.to_string(),
+        chain(&failure).join(": "),
         "the call ended OVERLOADED, executed NO"
     );
 }
@@ -486,7 +593,7 @@ fn a_request_the_sdk_refused_to_send_never_ran_its_call() {
     );
     assert_eq!(failure.detail_code(), "");
     assert_eq!(
-        failure.to_string(),
+        chain(&failure).join(": "),
         "the call ended REJECTED, executed NO: the sdk refused the request before sending it: the \
          idempotency key field `order_id` of `acme.orders.v1.Orders/Create` is empty"
     );
@@ -496,6 +603,7 @@ fn a_request_the_sdk_refused_to_send_never_ran_its_call() {
 fn a_result_the_sdk_cannot_read_was_produced_by_a_handler_that_ran() {
     let failure = Failure::interrupted(Interruption::UnreadableResponse {
         reason: "the response does not decode".to_owned(),
+        executed: Executed::Yes,
     });
 
     assert_eq!(failure.code(), OutcomeCode::Internal);
@@ -507,7 +615,7 @@ fn a_result_the_sdk_cannot_read_was_produced_by_a_handler_that_ran() {
         "the handler returned the result the sdk cannot read"
     );
     assert_eq!(
-        failure.to_string(),
+        chain(&failure).join(": "),
         "the call ended INTERNAL, executed YES: the result the responder sent cannot be read: the \
          response does not decode"
     );
@@ -517,6 +625,7 @@ fn a_result_the_sdk_cannot_read_was_produced_by_a_handler_that_ran() {
 fn an_error_the_op_does_not_declare_was_reported_by_a_handler_that_ran() {
     let failure = Failure::interrupted(Interruption::UndeclaredError {
         type_name: "acme.orders.v1.Teapot".to_owned(),
+        executed: Executed::Yes,
     });
 
     assert_eq!(failure.code(), OutcomeCode::ResponderFailed);
@@ -524,7 +633,7 @@ fn an_error_the_op_does_not_declare_was_reported_by_a_handler_that_ran() {
     assert_eq!(failure.detail_code(), "UNDECLARED_ERROR");
     assert_eq!(failure.executed(), Executed::Yes);
     assert_eq!(
-        failure.to_string(),
+        chain(&failure).join(": "),
         "the call ended RESPONDER_FAILED, executed YES: the responder reported \
          `acme.orders.v1.Teapot`, which the op does not declare"
     );
@@ -538,9 +647,11 @@ fn a_failure_of_each_new_interruption_names_it_and_chains_it_as_its_source() {
         },
         Interruption::UnreadableResponse {
             reason: "the response does not decode".to_owned(),
+            executed: Executed::Yes,
         },
         Interruption::UndeclaredError {
             type_name: "acme.orders.v1.Teapot".to_owned(),
+            executed: Executed::Yes,
         },
     ] {
         let message = interruption.to_string();
@@ -570,12 +681,14 @@ fn a_call_error_reports_the_execution_of_every_interruption_that_stood_in_for_a_
         (
             Interruption::UnreadableResponse {
                 reason: "the response does not decode".to_owned(),
+                executed: Executed::Yes,
             },
             Executed::Yes,
         ),
         (
             Interruption::UndeclaredError {
                 type_name: "acme.orders.v1.Teapot".to_owned(),
+                executed: Executed::Yes,
             },
             Executed::Yes,
         ),
@@ -584,4 +697,127 @@ fn a_call_error_reports_the_execution_of_every_interruption_that_stood_in_for_a_
 
         assert_eq!(error.executed(), executed);
     }
+}
+
+/// What a program that prints an error and each of its causes down the chain prints, one line each.
+fn chain(error: &(dyn std::error::Error + 'static)) -> Vec<String> {
+    std::iter::successors(Some(error), |level| level.source())
+        .map(ToString::to_string)
+        .collect()
+}
+
+#[test]
+fn a_failure_that_stood_in_for_a_final_frame_prints_each_level_of_its_chain_once() {
+    let failure = Failure::interrupted(Interruption::BeforeAccepted {
+        cause: StreamBroken::Closed,
+    });
+
+    assert_eq!(
+        chain(&failure),
+        vec![
+            "the call ended UNAVAILABLE, executed UNKNOWN".to_owned(),
+            "the call's stream broke before Ostrel accepted the call, which may have admitted it \
+             already"
+                .to_owned(),
+            "the gateway closed the call's stream without a final frame".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn a_failure_of_a_caller_with_no_token_keeps_the_token_error_in_its_chain() {
+    let failure = Failure::interrupted(Interruption::Unauthenticated {
+        cause: TokenError::UnexpectedStatus { status: 503 },
+    });
+
+    assert_eq!(
+        chain(&failure),
+        vec![
+            "the call ended REJECTED, executed NO".to_owned(),
+            "the caller has no access token".to_owned(),
+            "the token endpoint answered 503, which is no token response".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn a_failure_of_a_broken_protocol_keeps_the_violation_in_its_chain() {
+    let failure = Failure::interrupted(Interruption::Protocol(ProtocolViolation::AcceptedTwice));
+
+    assert_eq!(
+        chain(&failure),
+        vec![
+            "the call ended INTERNAL, executed UNKNOWN".to_owned(),
+            "the gateway broke the call protocol".to_owned(),
+            "the gateway accepted the call twice".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn a_failure_of_a_re_attach_keeps_the_break_in_its_chain() {
+    let failure = Failure::interrupted(Interruption::Reattach {
+        cause: StreamBroken::Moved {
+            reason: "DRAINING".to_owned(),
+        },
+    });
+
+    assert_eq!(
+        chain(&failure),
+        vec![
+            "the call ended UNAVAILABLE, executed UNKNOWN".to_owned(),
+            "the sdk could not re-attach to the accepted call".to_owned(),
+            "the node serving the call moved it elsewhere: DRAINING".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn a_failure_the_sdk_stood_in_for_without_a_cause_prints_its_own_level_and_the_interruption() {
+    let failure = Failure::interrupted(Interruption::DeadlinePassed);
+
+    assert_eq!(
+        chain(&failure),
+        vec![
+            "the call ended DEADLINE_EXCEEDED, executed UNKNOWN".to_owned(),
+            "the call's deadline passed while the sdk was re-attaching to it".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn a_failure_the_gateway_decided_prints_its_detail_on_its_own_level() {
+    let completion = Completion::of_final(ended(
+        Outcome {
+            detail: "no responder serves the op".to_owned(),
+            ..outcome(OutcomeCode::NoResponders)
+        },
+        &[],
+    ));
+    let Completion::Failed(failure) = completion else {
+        panic!("a decided failure is a failure, got {completion:?}");
+    };
+
+    assert_eq!(
+        chain(&failure),
+        vec![
+            "the call ended NO_RESPONDERS, executed UNKNOWN: no responder serves the op".to_owned()
+        ]
+    );
+}
+
+#[test]
+fn a_call_error_of_an_outcome_prints_the_failure_chain_once() {
+    let error: CallError<&str> = CallError::Ostrel(Failure::interrupted(Interruption::Protocol(
+        ProtocolViolation::AcceptedTwice,
+    )));
+
+    assert_eq!(
+        chain(&error),
+        vec![
+            "the call ended INTERNAL, executed UNKNOWN".to_owned(),
+            "the gateway broke the call protocol".to_owned(),
+            "the gateway accepted the call twice".to_owned(),
+        ]
+    );
 }

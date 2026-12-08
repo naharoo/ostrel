@@ -22,7 +22,7 @@
 ## 28.2 Logs
 
 - Structured JSON lines to stdout (`--log-format text` for dev).
-- Standard fields: `ts`, `level`, `target`, `msg`, `node_id`, and when in call context: `trace_id`, `span_id`, `call_id`, `op`, `group`, `attempt`, `client_id`, `tenant` (if `logs.include_tenant`), `outcome`; user attributes only those in `log_user_attributes`.
+- Standard fields: `ts`, `level`, `target`, `msg`, `node_id`, and when in call context: `trace_id`, `span_id`, `call_id`, `op`, `group`, `attempt`, `client_id`, `tenant` (if `logs.include_tenant`), `outcome`; `lost_node_id` on the one line that says the cluster gave up the lease of a node that stopped heartbeating (the `node_id` of that line is the node that logs it); user attributes only those in `log_user_attributes`.
 - Payloads are never logged, except when the op sets `log_payloads: true` **and** the log level is DEBUG: then request/response payloads are logged as JSON, truncated to 4 KiB [SD], after decryption. Tokens are never logged.
 
 ## 28.3 Metrics (Prometheus/OpenMetrics on the ops port)

@@ -78,6 +78,19 @@ pub use broadcast::{
     f229_a_cancel_before_the_deadline_replaces_the_pending_outcome_a_timer_set_on_a_branch,
     f230_a_cancel_at_or_after_the_deadline_leaves_a_branch_a_timer_stopped_deadline_exceeded,
     f231_a_waiting_broadcast_failed_incomplete_ends_at_once_where_any_other_failure_waits_for_the_end_of_the_wait,
+    f232_the_results_of_the_branches_that_ended_are_readable_while_the_broadcast_runs_in_the_order_of_the_dispatch,
+    f233_a_branch_that_retried_is_read_once_with_its_final_outcome_and_not_while_it_backs_off,
+    f234_once_the_collect_is_decided_the_read_is_the_decided_snapshot_which_a_late_result_does_not_change,
+    f235_a_call_that_is_not_a_dispatched_broadcast_has_no_ended_branch_and_an_unknown_call_has_no_record,
+    f236_a_response_over_the_cached_result_limit_is_read_whole_and_a_branch_end_announces_itself_on_the_call_channel,
+    f237_the_step_that_decides_a_broadcast_announces_the_call_once_whether_or_not_a_branch_ended,
+    f238_a_branch_read_before_the_decision_has_the_outcome_and_the_response_the_decision_and_the_stored_result_carry,
+    f239_the_progress_a_broadcast_records_is_the_latest_report_of_any_of_its_branches,
+    f240_a_branch_that_retries_keeps_the_report_it_made_until_its_new_attempt_reports,
+    f241_a_stopping_attempt_and_a_branch_the_decision_stopped_still_report_and_an_ended_attempt_does_not,
+    f242_the_groups_a_reader_already_has_are_not_read_again_and_the_rest_keep_their_order,
+    f243_one_progress_call_announces_a_call_once_however_many_of_its_branches_reported,
+    f244_the_events_of_a_channel_arrive_in_the_order_their_publishing_calls_returned,
 };
 pub use call_listing::{
     f129_calls_lists_the_calls_matching_every_field_of_its_filter_by_call_id,
@@ -178,7 +191,7 @@ pub use fault_tolerance::{
     f67_a_claim_whose_node_died_before_sending_it_ends_by_the_attempt_lease,
     f68_duplicated_method_invocations_have_no_double_effect,
 };
-pub use faults::{Faults, InjectedFault};
+pub use faults::{Faults, Hold, InjectedFault};
 pub use faulty_backend::FaultyBackend;
 pub use fixture::{ConformanceFixture, conformance_start};
 pub use group_concurrency::{
@@ -553,6 +566,19 @@ macro_rules! run_conformance {
             f229_a_cancel_before_the_deadline_replaces_the_pending_outcome_a_timer_set_on_a_branch,
             f230_a_cancel_at_or_after_the_deadline_leaves_a_branch_a_timer_stopped_deadline_exceeded,
             f231_a_waiting_broadcast_failed_incomplete_ends_at_once_where_any_other_failure_waits_for_the_end_of_the_wait,
+            f232_the_results_of_the_branches_that_ended_are_readable_while_the_broadcast_runs_in_the_order_of_the_dispatch,
+            f233_a_branch_that_retried_is_read_once_with_its_final_outcome_and_not_while_it_backs_off,
+            f234_once_the_collect_is_decided_the_read_is_the_decided_snapshot_which_a_late_result_does_not_change,
+            f235_a_call_that_is_not_a_dispatched_broadcast_has_no_ended_branch_and_an_unknown_call_has_no_record,
+            f236_a_response_over_the_cached_result_limit_is_read_whole_and_a_branch_end_announces_itself_on_the_call_channel,
+            f237_the_step_that_decides_a_broadcast_announces_the_call_once_whether_or_not_a_branch_ended,
+            f238_a_branch_read_before_the_decision_has_the_outcome_and_the_response_the_decision_and_the_stored_result_carry,
+            f239_the_progress_a_broadcast_records_is_the_latest_report_of_any_of_its_branches,
+            f240_a_branch_that_retries_keeps_the_report_it_made_until_its_new_attempt_reports,
+            f241_a_stopping_attempt_and_a_branch_the_decision_stopped_still_report_and_an_ended_attempt_does_not,
+            f243_one_progress_call_announces_a_call_once_however_many_of_its_branches_reported,
+            f244_the_events_of_a_channel_arrive_in_the_order_their_publishing_calls_returned,
+            f242_the_groups_a_reader_already_has_are_not_read_again_and_the_rest_keep_their_order,
             f48_cancel_by_key_cancels_the_call_its_record_names_within_its_scope,
             f182_a_cancel_by_key_executed_twice_or_whose_answer_was_lost_takes_effect_once,
             f183_every_cause_that_stops_an_attempt_tells_the_node_holding_it_its_reason,

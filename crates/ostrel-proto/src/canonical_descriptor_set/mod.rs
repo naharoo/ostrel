@@ -7,6 +7,7 @@ mod json_name;
 use prost::Message as _;
 use prost_reflect::{DynamicMessage, ReflectMessage as _, Value};
 
+pub use crate::literals::ContentHashLiteral;
 pub use content_hash::{ContentHash, ContentHashError};
 use json_name::default_json_name;
 

@@ -10,7 +10,10 @@ fn args() -> ResponderArgs {
         drain_timeout_ms: 2_500,
         shipping: true,
         broadcast: true,
+        notices: true,
         token_endpoint: None,
+        clock_ahead_ms: 0,
+        second_group: None,
     }
 }
 
@@ -27,6 +30,50 @@ fn a_token_endpoint_other_than_the_endpoints_own_reads_back_from_the_command_lin
     };
 
     assert_eq!(ResponderArgs::parse(apart.to_args()), Ok(apart));
+}
+
+#[test]
+fn a_clock_that_runs_ahead_reads_back_from_the_command_line() {
+    let ahead = ResponderArgs {
+        clock_ahead_ms: 720_000,
+        ..args()
+    };
+
+    assert_eq!(ResponderArgs::parse(ahead.to_args()), Ok(ahead));
+}
+
+#[test]
+fn a_second_group_reads_back_from_the_command_line() {
+    let twice = ResponderArgs {
+        second_group: Some("cold-store".to_owned()),
+        ..args()
+    };
+
+    assert_eq!(ResponderArgs::parse(twice.to_args()), Ok(twice));
+}
+
+#[test]
+fn a_responder_serves_one_group_when_the_command_line_names_no_second_group() {
+    assert!(!args().to_args().contains(&"--second-group".to_owned()));
+}
+
+#[test]
+fn a_responder_reads_the_time_as_it_is_when_the_command_line_names_no_clock_offset() {
+    assert!(!args().to_args().contains(&"--clock-ahead-ms".to_owned()));
+}
+
+#[test]
+fn a_clock_offset_that_is_not_a_number_is_refused() {
+    let mut line = args().to_args();
+    line.extend(["--clock-ahead-ms".to_owned(), "soon".to_owned()]);
+
+    assert_eq!(
+        ResponderArgs::parse(line),
+        Err(ArgsError::NotANumber {
+            flag: "--clock-ahead-ms",
+            value: "soon".to_owned()
+        })
+    );
 }
 
 #[test]
@@ -132,6 +179,35 @@ fn a_broadcast_flag_that_is_not_a_boolean_is_refused() {
         ResponderArgs::parse(line),
         Err(ArgsError::NotABoolean {
             flag: "--broadcast",
+            value: "maybe".to_owned()
+        })
+    );
+}
+
+#[test]
+fn a_responder_serves_no_notices_when_the_command_line_names_none() {
+    let line: Vec<String> = args()
+        .to_args()
+        .into_iter()
+        .take(10)
+        .chain(["--broadcast".to_owned(), "true".to_owned()])
+        .collect();
+
+    assert_eq!(
+        ResponderArgs::parse(line).map(|parsed| parsed.notices),
+        Ok(false)
+    );
+}
+
+#[test]
+fn a_notices_flag_that_is_neither_true_nor_false_is_refused() {
+    let mut line = args().to_args();
+    line.extend(["--notices".to_owned(), "maybe".to_owned()]);
+
+    assert_eq!(
+        ResponderArgs::parse(line),
+        Err(ArgsError::NotABoolean {
+            flag: "--notices",
             value: "maybe".to_owned()
         })
     );

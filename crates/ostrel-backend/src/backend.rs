@@ -1,11 +1,12 @@
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use ostrel_proto::identifiers::{
     AttemptRef, CallId, ContractPackage, DekId, NodeId, OpId, RegId, Ts,
 };
 
-#[cfg(doc)]
-use crate::BackendError;
+use ostrel_proto::ostrel::gateway::v1::BranchResult;
+
 use crate::Result;
 use crate::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
@@ -19,6 +20,11 @@ use crate::types::{
 #[cfg(doc)]
 use crate::types::{Made, Moved};
 
+/// How long a claim is replayed by its claim id after it was made: a repeat of the claim within it returns the
+/// same invocations, and after it the claim id is a new claim. A node that does not know whether its claim was
+/// applied repeats it only within this window.
+pub const CLAIM_REPLAY_WINDOW: Duration = Duration::from_secs(60);
+
 /// The port to the Backend, which holds all state shared by the nodes of a cluster.
 ///
 /// Every method is one atomic state transition. The core owns policy and passes its decisions in (`Next`);
@@ -30,7 +36,7 @@ use crate::types::{Made, Moved};
 /// earlier send of the same request ([`Made`]), and the states the call and its attempts left and entered
 /// ([`Moved`]), so an observer counts outcomes without reading the call back.
 ///
-/// A failed call returns a [`BackendError`]; results the spec defines, such as `SeqMismatch` or `Stale`, are
+/// A failed call returns a [`crate::BackendError`]; results the spec defines, such as `SeqMismatch` or `Stale`, are
 /// values, not errors.
 #[async_trait::async_trait]
 pub trait Backend: Send + Sync + 'static {
@@ -63,8 +69,8 @@ pub trait Backend: Send + Sync + 'static {
     async fn nodes(&self) -> Result<Vec<NodeInfo>>;
 
     /// Idempotent by `r.reg_id`; registering again re-binds the registration to its new Session and node. A live
-    /// registration belongs to `r.client_id`: another client naming its `reg_id` is a [`BackendError::Conflict`],
-    /// and an empty `client_id` is [`BackendError::Invalid`].
+    /// registration belongs to `r.client_id`: another client naming its `reg_id` is a [`crate::BackendError::Conflict`],
+    /// and an empty `client_id` is [`crate::BackendError::Invalid`].
     async fn register(&self, r: Registration) -> Result<RegId>;
     /// One lease state per renewal, in order.
     async fn renew(&self, session: &SessionId, regs: &[RegRenewal]) -> Result<Vec<LeaseState>>;
@@ -93,6 +99,20 @@ pub trait Backend: Send + Sync + 'static {
     async fn call(&self, id: &CallId) -> Result<Option<CallRecord>>;
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>>;
     async fn result(&self, id: &CallId) -> Result<Option<StoredResult>>;
+    /// The results of a Broadcast's branches as they stand, readable while the call runs: before the decision the
+    /// branches that are terminal, each with its outcome and, for an `OK`, its response, in the order of the
+    /// dispatch; once the outcome is decided the snapshot it fixed, with every branch, which a branch result that
+    /// arrives later does not change. Empty for a call that is not a dispatched Broadcast; `None` for a call that
+    /// is unknown or has expired.
+    ///
+    /// The groups in `excluded` are left out of the answer, whatever their state: a reader names the groups it
+    /// already has so that a read on which nothing new ended returns no response. A group the call does not
+    /// have is ignored, and the groups left keep their order, so the excluded ones added back make the whole.
+    async fn branch_results(
+        &self,
+        id: &CallId,
+        excluded: &BTreeSet<String>,
+    ) -> Result<Option<Vec<BranchResult>>>;
     async fn dedup_record(&self, op: &OpId, scope: &str, key: &str) -> Result<Option<DedupRecord>>;
 
     /// Raises the grant to the given cumulative values; never lowers it.

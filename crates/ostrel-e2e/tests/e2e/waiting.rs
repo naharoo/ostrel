@@ -27,7 +27,7 @@ use prost::Message as _;
 use crate::support::{
     LEASE_TTL, LONGEST_CALL, Test, accepted_call_id, accepted_frame, cancel_frame,
     cluster_serving_shipping_with, cluster_with, final_of, options, outcome_of, recorded, triple,
-    watching_reapers, written,
+    written,
 };
 
 /// How long a call waits for a responder, in a cluster of this module.
@@ -202,7 +202,7 @@ async fn a_second_registration_on_a_node_dispatches_the_call_waiting_for_an_op_o
 #[tokio::test(flavor = "multi_thread")]
 async fn an_at_most_once_call_no_responder_registers_for_ends_no_responders_at_the_end_of_its_wait_and_not_before()
 -> Test {
-    let cluster = cluster_with(watching_reapers(waiting(1))).await?;
+    let cluster = cluster_with(waiting(1)).await?;
     let mut call = move_order(&cluster, 0, "moved-2", LONGEST_CALL).await?;
     until_in(&cluster, 0, call.call_id, WireState::Waiting).await?;
 
@@ -327,7 +327,7 @@ async fn the_deadline_outranks_the_wait_of_a_call() -> Test {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cancel_of_an_at_most_once_call_that_waits_ends_it_cancelled_nothing_executed_and_the_end_of_its_wait_changes_nothing()
 -> Test {
-    let cluster = cluster_with(watching_reapers(waiting(1))).await?;
+    let cluster = cluster_with(waiting(1)).await?;
     let mut call = move_order(&cluster, 0, "moved-6", LONGEST_CALL).await?;
     until_in(&cluster, 0, call.call_id, WireState::Waiting).await?;
 
@@ -350,7 +350,7 @@ async fn a_cancel_of_an_at_most_once_call_that_waits_ends_it_cancelled_nothing_e
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cancel_of_an_at_least_once_call_that_waits_queued_ends_it_cancelled_nothing_executed_and_the_end_of_its_wait_changes_nothing()
 -> Test {
-    let cluster = cluster_with(watching_reapers(waiting(1))).await?;
+    let cluster = cluster_with(waiting(1)).await?;
     let order = Behaviour::Answer.order_id("queued-cancelled");
     let mut call = create(&cluster, 0, &order, LONGEST_CALL).await?;
     until_in(&cluster, 0, call.call_id, WireState::Queued).await?;

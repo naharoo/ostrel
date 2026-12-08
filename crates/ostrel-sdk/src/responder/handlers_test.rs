@@ -24,6 +24,49 @@ fn a_handler_names_the_op_it_serves() {
 }
 
 #[test]
+fn a_handler_of_an_op_id_names_the_op_it_serves_and_cannot_be_refused() {
+    let handler = Handler::for_op(op(CREATE), |_ctx, _payload| {
+        Box::pin(async { Handled::Response(Vec::new()) })
+    });
+
+    assert_eq!(handler.op(), &op(CREATE));
+}
+
+#[test]
+fn handlers_made_of_a_content_hash_serve_the_ops_they_were_made_of() {
+    let hash = CONTENT_HASH
+        .parse::<ContentHash>()
+        .expect("the test's own content hash");
+
+    let handlers = Handlers::for_contract(
+        DESCRIPTOR_SET,
+        hash.clone(),
+        vec![echoing(TRACK), echoing(CREATE)],
+    )
+    .expect("two handlers of two ops form a contract");
+
+    assert_eq!(ops(&handlers), [CREATE, TRACK]);
+    assert_eq!(handlers.content_hash(), &hash);
+    assert_eq!(handlers.descriptor_set(), DESCRIPTOR_SET);
+}
+
+#[test]
+fn handlers_made_of_a_content_hash_refuse_nothing_to_serve_and_an_op_handled_twice() {
+    let hash = CONTENT_HASH
+        .parse::<ContentHash>()
+        .expect("the test's own content hash");
+
+    let none = Handlers::for_contract(DESCRIPTOR_SET, hash.clone(), Vec::new())
+        .expect_err("no handler serves nothing");
+    let twice =
+        Handlers::for_contract(DESCRIPTOR_SET, hash, vec![echoing(CREATE), echoing(CREATE)])
+            .expect_err("one op has one handler");
+
+    assert_eq!(none, HandlersError::NoHandlers);
+    assert_eq!(twice, HandlersError::OpHandledTwice { op: op(CREATE) });
+}
+
+#[test]
 fn a_handler_of_text_that_is_no_op_id_is_refused() {
     let error = Handler::of("not an op", |_ctx, _payload| {
         Box::pin(async { Handled::Response(Vec::new()) })

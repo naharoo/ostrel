@@ -2,7 +2,7 @@
 //!
 //! One invocation writes the stubs of **one** contract: the files to generate all belong to one protobuf
 //! package, whose transitive closure becomes the canonical descriptor set the stub embeds. Everything a
-//! stub cannot express — a streaming exchange pattern, a broadcast op, a type of another package — is
+//! stub cannot express — a streaming exchange pattern, a type of another package — is
 //! refused here, so the emitter only ever writes code that compiles.
 
 use std::sync::LazyLock;
@@ -13,7 +13,7 @@ use ostrel_proto::canonical_descriptor_set::{
 use ostrel_proto::identifiers::{ContractPackage, ContractPackageError, OpId, OpIdError};
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_proto::ostrel::{
-    Dispatch, FILE_DESCRIPTOR_SET, Idempotency, OpOptions, group_selection, idempotency,
+    Delivery, Dispatch, FILE_DESCRIPTOR_SET, Idempotency, OpOptions, group_selection, idempotency,
 };
 use prost::Message as _;
 use prost_reflect::prost::DecodeError;
@@ -50,7 +50,17 @@ pub struct Op {
     declared_errors: Vec<MessageType>,
     deprecated: bool,
     key_field: Option<KeyField>,
+    key_header: Option<HeaderKey>,
     caller_targets_group: bool,
+    broadcast: bool,
+    delivery: Delivery,
+}
+
+/// Whether an op that reads its key from the call's header requires one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeaderKey {
+    Required,
+    Optional,
 }
 
 /// A message type of a contract, named both as protobuf knows it and as the messages it is nested in
@@ -136,11 +146,6 @@ pub enum ContractError {
         pattern.as_str_name()
     )]
     UnsupportedExchangePattern { op: OpId, pattern: ExchangePattern },
-    #[error(
-        "this release generates no stub for `{op}`, whose dispatch is {}",
-        Dispatch::Broadcast.as_str_name()
-    )]
-    UnsupportedDispatch { op: OpId },
     #[error(
         "`{op}` names the type `{type_name}` of another package, which the generated stub cannot reach"
     )]
@@ -265,6 +270,29 @@ impl Op {
         self.key_field.as_ref()
     }
 
+    /// Whether the op reads its idempotency key from the call's header, which a caller may set.
+    pub fn takes_key_from_header(&self) -> bool {
+        self.key_header.is_some()
+    }
+
+    /// Whether the op requires a key and reads it from the call's header, so a call that names none is given
+    /// one.
+    pub fn requires_a_generated_key_in_header(&self) -> bool {
+        self.key_header == Some(HeaderKey::Required)
+    }
+
+    /// Whether a second execution of the op is its contract: `AT_LEAST_ONCE`. An at-most-once op's record of a
+    /// key is deleted when its call ends `RESPONDER_LOST`, `RESPONDER_FAILED`, `UNAVAILABLE` and the like, so
+    /// that a later request with the key executes: a caller may repeat such a call, the sdk never does.
+    pub fn delivers_at_least_once(&self) -> bool {
+        self.delivery == Delivery::AtLeastOnce
+    }
+
+    /// Whether the op dispatches to every group, so its caller reads a result for each.
+    pub fn is_broadcast(&self) -> bool {
+        self.broadcast
+    }
+
     /// Whether the caller names the group: `TARGETED` without a target in the op's own policy.
     pub fn caller_targets_group(&self) -> bool {
         self.caller_targets_group
@@ -308,6 +336,13 @@ impl KeyField {
     pub fn leaf(&self) -> &KeyFieldLeaf {
         &self.leaf
     }
+
+    /// Whether a request can leave the key empty: any request can where a message on the path may be
+    /// absent or the field is text, bytes or optional, and none can where the field is an integer that is
+    /// always there, since every integer, 0 included, is a key.
+    pub fn can_be_empty(&self) -> bool {
+        !self.messages.is_empty() || self.leaf.can_be_empty()
+    }
 }
 
 impl KeyFieldLeaf {
@@ -322,6 +357,13 @@ impl KeyFieldLeaf {
     /// Whether the field tells an absent key from an empty one, as an `optional` field does.
     pub fn has_explicit_presence(&self) -> bool {
         self.explicit_presence
+    }
+
+    pub(crate) fn can_be_empty(&self) -> bool {
+        !matches!(
+            (self.kind, self.explicit_presence),
+            (ScalarKind::Integer, false)
+        )
     }
 }
 
@@ -420,16 +462,22 @@ fn op_of(
     if pattern != ExchangePattern::RequestResponse {
         return Err(ContractError::UnsupportedExchangePattern { op: id, pattern });
     }
-    if options.dispatch() == Dispatch::Broadcast {
-        return Err(ContractError::UnsupportedDispatch { op: id });
-    }
     Ok(Op {
         request: message_type(&method.input(), &id, package)?,
         response: message_type(&method.output(), &id, package)?,
         declared_errors: declared_errors(&options, method, &id, package)?,
         deprecated: is_deprecated(method),
         key_field: key_field(&options, method, &id)?,
+        key_header: takes_key_from_header(&options).then(|| {
+            if options.delivery() == Delivery::AtLeastOnce {
+                HeaderKey::Required
+            } else {
+                HeaderKey::Optional
+            }
+        }),
         caller_targets_group: caller_targets_group(&options),
+        broadcast: options.dispatch() == Dispatch::Broadcast,
+        delivery: options.delivery(),
         method: method.name().to_owned(),
         id,
     })
@@ -498,6 +546,16 @@ fn caller_targets_group(options: &OpOptions) -> bool {
     options.group_selection.as_ref().is_some_and(|selection| {
         selection.mode() == group_selection::Mode::Targeted && selection.target.is_none()
     })
+}
+
+fn takes_key_from_header(options: &OpOptions) -> bool {
+    matches!(
+        options
+            .idempotency
+            .as_ref()
+            .and_then(|idempotency| idempotency.source.as_ref()),
+        Some(idempotency::Source::KeyHeader(true))
+    )
 }
 
 fn key_field(

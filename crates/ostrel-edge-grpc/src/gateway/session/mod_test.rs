@@ -49,7 +49,11 @@ async fn a_session_opens_with_the_terms_of_its_leases_and_the_status_of_its_sdk(
     assert_eq!(welcome.node_id, node_id().to_string());
     assert_eq!(
         welcome.capabilities,
-        vec!["progress".to_owned(), "resume".to_owned()]
+        vec![
+            "drain_ack".to_owned(),
+            "progress".to_owned(),
+            "resume".to_owned()
+        ]
     );
     assert_eq!(
         welcome.token_expires_at,

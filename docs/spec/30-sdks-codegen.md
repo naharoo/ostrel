@@ -23,12 +23,12 @@ Programmatic configuration overrides env vars.
 
 ## 30.3 Token management
 
-Fetch a token at startup; refresh at 2/3 of its lifetime (federation: re-read the projected token file each time); push `ReAuth` on open Sessions after refresh; on `UNAUTHENTICATED` from an RPC start, refresh once and retry the RPC start once.
+Fetch a token at startup; refresh at 2/3 of its lifetime (federation: re-read the projected token file each time); push `ReAuth` on open Sessions after refresh; on `UNAUTHENTICATED` from an RPC start, refresh once and retry the RPC start once. A token response always carries `expires_in` (seconds, positive): the node sends it and an SDK refuses a response without it.
 
 ## 30.4 Reliability behaviour
 
 - Reconnect with exponential backoff (100 ms → 10 s, full jitter).
-- **Unary calls**: if the `Invoke` stream breaks (or `Moved` is received) after `Accepted`, the SDK attaches (`Attach`) on a new stream with the same call_id and the remaining time to the original deadline, transparently to the application. If it breaks before `Accepted`: resubmit only if the call has an idempotency key (field or SDK-generated header key) — the resubmission attaches via dedup; otherwise surface an `UNAVAILABLE`-class error (`executed` unknown) [SD].
+- **Unary calls**: if the `Invoke` stream breaks (or `Moved` is received) after `Accepted`, the SDK attaches (`Attach`) on a new stream with the same call_id and the remaining time to the original deadline, transparently to the application. If it breaks before `Accepted` (or `Moved` is received before it): resubmit only if the call has an idempotency key (field or SDK-generated header key) — the resubmission attaches via dedup; otherwise surface an `UNAVAILABLE`-class error (`executed` unknown) [SD]. The contract marks a call resubmittable, and the generated stub marks only the call of an op whose delivery is `AT_LEAST_ONCE` and that has a key source: the dedup record of an `AT_MOST_ONCE` op is deleted when its call ends `RESPONDER_LOST`, `RESPONDER_FAILED`, a retryable `APP_ERROR`, `UNAVAILABLE` or `INTERNAL` ([§14.6](14-idempotency-dedup.md)), so a resubmission would be a second execution the caller never asked for, and the SDK never submits such a call again, whatever its key; the caller gets the interruption with `executed` unknown and may repeat it with the same key knowingly [SD]. A call is resubmitted only after a stream that closed before `Accepted`, an `UNAVAILABLE` rpc, or a `Moved`, at most four submissions in all, each only within the window of the smaller of the caller's timeout and 60 s from the first submission, which also bounds the token fetch and the connect of a resubmission up to the write of its header; a stream that was silent before `Accepted` is not resubmitted, since the silence outlasts the window [SD].
 - **Streams**: no transparent recovery; surface `STREAM_INTERRUPTED`.
 - **Sessions**: reconnect and resume ([§18.2](18-responders.md)); keep running in-flight unary handlers; abort streaming handlers; re-send pending results (`ResultAck{retry:true}` handling).
 - The SDK never retries calls on its own beyond the above; retries are Ostrel's job (policy-driven).
@@ -38,7 +38,7 @@ Fetch a token at startup; refresh at 2/3 of its lifetime (federation: re-read th
 Rust:
 ```rust
 let ostrel = ostrel_sdk::Client::from_env().await?;
-let orders = OrdersClient::new(&ostrel);
+let orders = OrdersClient::new(&ostrel);                 // infallible: the op ids and content hash are checked when the generated code is compiled
 
 // request-response
 let res: Result<CreateOrderResponse, CallError<CreateError>> = orders
@@ -49,7 +49,10 @@ let res: Result<CreateOrderResponse, CallError<CreateError>> = orders
     .await;
 match res {
     Ok(r) => …,
-    Err(CallError::App(CreateError::InsufficientStock(e))) => …,   // declared, typed
+    Err(CallError::App(declared)) => match declared.error() {      // declared, typed
+        CreateError::InsufficientStock(e) => …,                    // declared.message(), .is_retryable(), .executed() carry the rest
+        …
+    },
     Err(CallError::Ostrel(o)) => match o.code { OutcomeCode::DeadlineExceeded => …, _ => … },
 }
 
@@ -62,6 +65,9 @@ let h2 = ostrel.attach::<ExportResponse>(call_id).await?;
 // broadcast
 let mut branches = quotes.quote_all(req).branches().await?;   // Stream<Item = BranchResult<QuoteResponse, QuoteError>>
 let all = quotes.quote_all(req).collect().await?;             // Collected { outcome, branches: Vec<…> }
+
+// progress of any call
+let r = orders.export(req).on_progress(|report| println!("{:?}", report.percent())).await;
 
 // request-stream
 let mut s = orders.watch(req).await?;              // impl Stream<Item = Result<OrderEvent, _>>; credits granted as consumed
@@ -77,6 +83,9 @@ Python 3.10+: asyncio API (`await orders.create(req, on_behalf_of=…)`), async 
 
 ## 30.6 Generated client stubs
 
+Generated clients build their op ids and content hashes with `ostrel_proto::op_id!` and `ostrel_proto::content_hash!` (Rust), which refuse an invalid literal at build time.
+
+- Every call has `on_progress(..)`, handing the responder's reports to the function given ([ADR 0153](../adr/0153-a-call-of-a-generated-client-hands-the-reports-of-its-responder-to-the-function-its-caller-gives.md)). A Broadcast op's call has `branches()` and `collect()` and no `.await` of its own ([ADR 0154](../adr/0154-a-broadcast-caller-reads-branches-as-a-stream-and-collects-the-decided-call-as-a-result-that-keeps-the-branches.md)).
 - One method per op; request-response methods return the typed response or `CallError<OpError>` where `OpError` is the union of declared errors.
 - **Idempotency**: for `key_field` ops, the stub validates the field is present/non-empty before sending (local `INVALID_ARGUMENT` otherwise). For `key_header` ops with `AT_LEAST_ONCE`, the stub requires either an explicit `.idempotency_key(..)` or auto-generates a UUIDv4 per logical call (reused on SDK resubmission).
 - `TARGETED` ops expose `.target_group(..)` (omitted when the op's policy defines `target`).
@@ -89,22 +98,22 @@ Rust:
 ```rust
 struct MyOrders { db: Db }
 
-#[async_trait]
 impl OrdersHandler for MyOrders {
-    async fn create(&self, ctx: Ctx, req: CreateOrderRequest) -> Result<CreateOrderResponse, CreateError> {
+    async fn create(&self, ctx: Ctx, req: CreateOrderRequest) -> Result<CreateOrderResponse, HandlerError<CreateError>> {
         // ctx.call_id(), ctx.attempt(), ctx.idempotency_key(), ctx.deadline(),
-        // ctx.client(), ctx.user(), ctx.tenant(), ctx.metadata(), ctx.forwarded_token()
-        if self.db.exists(&req.order_id).await? { return Err(CreateError::OrderAlreadyExists(..)); }
+        // ctx.client(), ctx.user(), ctx.tenant(), ctx.metadata(), ctx.forwarded_token(),
+        // ctx.attempt_deadline(), ctx.declared_errors()
+        if self.db.exists(&req.order_id).await? { return Err(CreateError::OrderAlreadyExists(..).into()); }
         …
     }
-    async fn export(&self, ctx: Ctx, req: ExportRequest) -> Result<ExportResponse, ExportError> {
+    async fn export(&self, ctx: Ctx, req: ExportRequest) -> Result<ExportResponse, HandlerError<ExportError>> {
         for (i, chunk) in work.enumerate() {
-            if ctx.is_cancelled() { return Err(ctx.cancelled_error()); }   // reports CANCELLED
+            if ctx.is_cancelled() { return Err(ctx.cancelled_error()); }   // reports CANCELLED when the node asked for the cancel
             ctx.progress(Some(pct(i)), "exporting");                       // counts for progress_interval
             …
         }
     }
-    async fn watch(&self, ctx: Ctx, req: WatchRequest, out: Sender<OrderEvent>) -> Result<(), WatchError> {
+    async fn watch(&self, ctx: Ctx, req: WatchRequest, out: Sender<OrderEvent>) -> Result<(), HandlerError<WatchError>> {
         while let Some(ev) = feed.next().await { out.send(ev).await?; }    // send awaits credits
         Ok(())
     }
@@ -119,10 +128,12 @@ ostrel.serve(MyOrders { db })
     .run().await?;
 ```
 
-- Errors: returning a declared error → `APP_ERROR`; `.retryable()` on the error value marks it retryable; panics/exceptions/undeclared errors → `RESPONDER_FAILED` (stack trace logged locally, sanitized detail sent).
-- Cancellation: `ctx.cancelled()` (future/token/`CancellationToken`/`AbortSignal`/`asyncio.Event`) fires on `CancelInvocation`, `StreamEnd`, deadline, or `GONE`.
+- Errors: returning a declared error → `APP_ERROR`; `.retryable()` on the error value marks it retryable and `.with_message(..)` carries a message the caller reads; panics/exceptions/undeclared errors → `RESPONDER_FAILED` (stack trace logged locally, sanitized detail sent).
+- Cancellation: `ctx.cancelled()` (future/token/`CancellationToken`/`AbortSignal`/`asyncio.Event`) fires on `CancelInvocation`, `StreamEnd`, deadline, or `GONE`. A handler that stops returns `ctx.cancelled_error()`: sent as a cancel ack when the node asked for the cancel (before or after the handler returned), held when only the runtime stopped the handler for the deadline (the attempt stays in flight, its lease renewed and its capacity slot kept, until the node asks it to stop, when the ack is sent, or says it is gone, when it is dropped; the node's own deadline ends the call `DEADLINE_EXCEEDED`), and sent as it is when nothing stopped the attempt (the node ends that call `RESPONDER_FAILED/UNREQUESTED_CANCEL`) [SD].
 - Heartbeats are automatic; `ctx.progress` is explicit.
 - A program that serves several contracts declares one registration per contract on the same builder (`.and_serve(handlers)`); the settings that follow narrow that registration, and all of them share the one Session [SD].
+- A responder routes an invocation by the `reg_id` it names, so one op may be served by two registrations of one program (two groups, or two capacities); an invocation whose `reg_id` the responder does not hold, or that is no id, fails that attempt `RESPONDER_FAILED` and leaves the Session open [SD].
+- `Serve::ready()` gives a signal the program awaits (`ready.wait().await`) while the responder runs: it completes once the node accepted every registration, and fails with the error that ended the responder when it ended first, among them the node's refusal of a registration [SD].
 - Java handlers run on virtual threads; TS handlers are async functions; Python handlers are coroutines.
 
 ## 30.8 Codegen plugin (`protoc-gen-ostrel`)
@@ -138,7 +149,7 @@ ostrel.serve(MyOrders { db })
 
 - Ostrel binary and all SDKs share one semver version line.
 - Gateway protocol: `ostrel.gateway.v1`; only compatible changes within v1; a breaking change introduces `ostrel.gateway.v2` served side by side during a deprecation period.
-- **Capability negotiation**: `Hello.capabilities` / `Welcome.capabilities`, and the `ostrel-sdk` / `ostrel-capabilities` metadata headers on every RPC ([§23.1](23-edge-grpc.md)), list optional features; a feature is used only if both sides list it. v1 capability names: `resume`, `progress`, `broadcast`, `streams`, `stream_bytes_credits`, `cancel_by_key`, `moved`, `attach`. Older SDKs keep working without newer features.
+- **Capability negotiation**: `Hello.capabilities` / `Welcome.capabilities`, and the `ostrel-sdk` / `ostrel-capabilities` metadata headers on every RPC ([§23.1](23-edge-grpc.md)), list optional features; a feature is used only if both sides list it. v1 capability names: `resume`, `progress`, `broadcast`, `streams`, `stream_bytes_credits`, `cancel_by_key`, `moved`, `attach`, `drain_ack`. Older SDKs keep working without newer features.
 - **Support window**: an Ostrel release with minor `M` (same major) treats SDK minors `≥ M−4` as `SUPPORTED`; `M−6 ≤ minor < M−4` as `DEPRECATED` (works, `Welcome.sdk_status = DEPRECATED`, logged, shown in UI) [SD tiering]; older as unsupported → rejected with `REJECTED/SDK_UNSUPPORTED`. SDK versions per client are visible in the Control plane (registrations list, nodes' connection stats).
 - Generated code declares its required runtime range and fails fast on mismatch.
 

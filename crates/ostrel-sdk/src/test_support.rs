@@ -1,6 +1,7 @@
 //! The call streams and frames the unit tests of this crate build, so each test says only what it is about.
 
 use std::collections::VecDeque;
+use std::future::Future;
 use std::io;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -11,16 +12,38 @@ use std::time::{Duration, SystemTime};
 use futures_core::Stream;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
-    Accepted, AppError, AttachHeader, CallHeader, CallStatus, CancelRequest, Executed, Final,
-    GetCallRequest, InvokeServerFrame, Keepalive, Moved, Outcome, OutcomeCode, Progress,
-    invoke_server_frame,
+    Accepted, AppError, AttachHeader, BranchResult, CallHeader, CallStatus, CancelRequest,
+    Executed, Final, GetCallRequest, InvokeServerFrame, Keepalive, Moved, Outcome, OutcomeCode,
+    Progress, invoke_server_frame,
 };
 use tokio::sync::mpsc::{Receiver, Sender, channel};
 use tonic::{Code, Status};
 
 use crate::conversation::{AcceptedCall, Conversation, ServerFrames};
-use crate::gateway::{GatewayRpcs, Rpc};
+use crate::gateway::{Following, GatewayRpcs, Opening, Rpc};
 use crate::token::{AccessToken, ReadFile};
+
+/// The failure bound of a wait in a paused-time test: generous, and measured on real time outside the paused
+/// clock, because paused time does not advance while a task spins, so a `tokio::time::timeout` would never
+/// fire on one.
+pub(crate) const REAL_TIME_FAILURE_BOUND: Duration = Duration::from_secs(60);
+
+/// Waits for `wait`, and fails saying `what` if it takes longer than the failure bound of real time.
+pub(crate) async fn within_real_time<T>(what: &str, wait: impl Future<Output = T>) -> T {
+    within(REAL_TIME_FAILURE_BOUND, what, wait).await
+}
+
+async fn within<T>(bound: Duration, what: &str, wait: impl Future<Output = T>) -> T {
+    let (expired, reached) = tokio::sync::oneshot::channel::<()>();
+    std::thread::spawn(move || {
+        std::thread::sleep(bound);
+        let _delivered = expired.send(());
+    });
+    tokio::select! {
+        waited = wait => waited,
+        _bound_reached = reached => panic!("{what} did not end within {bound:?} of real time"),
+    }
+}
 
 /// The point in time the tests of this crate call their wall clock's now.
 pub(crate) const NOW: u64 = 1_800_000_000;
@@ -47,6 +70,11 @@ impl Gateway {
 
     pub(crate) async fn fails(&self, status: Status) {
         self.send(Err(status)).await;
+    }
+
+    /// Whether the caller dropped the stream: nothing is read from it any more.
+    pub(crate) fn is_dropped(&self) -> bool {
+        self.frames.is_closed()
     }
 
     async fn send(&self, frame: Result<InvokeServerFrame, Status>) {
@@ -118,6 +146,8 @@ pub(crate) enum Answer {
     Refused(Code, &'static str),
     /// The rpc never answers at all, as one to a node that stopped reading does.
     NeverAnswers,
+    /// The rpc answers the other answer only after this long, on the clock of the test.
+    Delayed(Duration, Box<Answer>),
 }
 
 /// Reads nothing: no platform projected an assertion for the clients of the tests that use it.
@@ -125,12 +155,15 @@ pub(crate) fn no_assertion() -> ReadFile {
     Arc::new(|_path: PathBuf| Box::pin(async { Err(io::Error::from(io::ErrorKind::NotFound)) }))
 }
 
-/// Logs at debug while the test runs, so what the runtime reports on its way is formatted at least once.
-pub(crate) fn logging() {
-    let _already_installed = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::DEBUG)
-        .with_test_writer()
-        .try_init();
+/// Logs at debug on the thread that holds the guard, so what the runtime reports on its way is formatted at
+/// least once.
+pub(crate) fn logging() -> tracing::subscriber::DefaultGuard {
+    set_logger(
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_test_writer()
+            .finish(),
+    )
 }
 
 /// Whatever a test's own lock holds; nothing in these helpers panics while one is held.
@@ -156,6 +189,7 @@ pub(crate) struct FakeGateway {
     pub(crate) cancels: Mutex<Vec<CancelRequest>>,
     pub(crate) reads: Mutex<Vec<GetCallRequest>>,
     pub(crate) tokens: Mutex<Vec<String>>,
+    pub(crate) followings: Mutex<Vec<(&'static str, Following)>>,
     detachments: Mutex<Vec<Receiver<()>>>,
 }
 
@@ -194,6 +228,12 @@ impl FakeGateway {
         self.cancels.lock().expect("the test's own cancels").clone()
     }
 
+    /// What each `Invoke` (`"invoke"`) and `Attach` (`"attach"`) said its stream's reader can follow, in the
+    /// order the rpcs were made.
+    pub(crate) fn followings(&self) -> Vec<(&'static str, Following)> {
+        locked(&self.followings).clone()
+    }
+
     pub(crate) fn tokens(&self) -> Vec<String> {
         self.tokens.lock().expect("the test's own tokens").clone()
     }
@@ -205,9 +245,10 @@ impl FakeGateway {
         let cancelled = Arc::clone(self);
         let read = Arc::clone(self);
         GatewayRpcs {
-            invoke: Arc::new(move |header, token| {
+            invoke: Arc::new(move |header, token, following| {
                 let gateway = Arc::clone(&invoked);
                 Box::pin(async move {
+                    locked(&gateway.followings).push(("invoke", following));
                     gateway
                         .headers
                         .lock()
@@ -217,9 +258,10 @@ impl FakeGateway {
                     gateway.stream(&gateway.invokes).await
                 })
             }),
-            attach: Arc::new(move |header, token| {
+            attach: Arc::new(move |header, token, following| {
                 let gateway = Arc::clone(&attached);
                 Box::pin(async move {
+                    locked(&gateway.followings).push(("attach", following));
                     gateway
                         .attachments
                         .lock()
@@ -262,12 +304,18 @@ impl FakeGateway {
     }
 
     async fn stream(&self, answers: &Mutex<VecDeque<Answer>>) -> Result<Conversation, Status> {
-        let answer = next(answers).unwrap_or(Answer::Refused(Code::Unavailable, "no answer left"));
+        let mut answer =
+            next(answers).unwrap_or(Answer::Refused(Code::Unavailable, "no answer left"));
+        while let Answer::Delayed(wait, later) = answer {
+            tokio::time::sleep(wait).await;
+            answer = *later;
+        }
         let frames = match answer {
             Answer::Closing(frames) => carrying(frames),
             Answer::Silent(frames) => then_silent(frames),
             Answer::Refused(code, message) => return Err(Status::new(code, message)),
             Answer::NeverAnswers => std::future::pending().await,
+            Answer::Delayed(..) => unreachable!("every delay was waited out above"),
         };
         let (detach, signals) = channel(1);
         locked(&self.detachments).push(signals);
@@ -283,6 +331,29 @@ impl FakeGateway {
 
 pub(crate) fn accepted(call_id: CallId, deadline: SystemTime) -> invoke_server_frame::Frame {
     invoke_server_frame::Frame::Accepted(accepted_frame(call_id, deadline))
+}
+
+/// An `Accepted` that tells the caller how often the node's keepalives come, as the node wrote it.
+pub(crate) fn accepted_every(
+    call_id: CallId,
+    deadline: SystemTime,
+    keepalive_interval: prost_types::Duration,
+) -> invoke_server_frame::Frame {
+    invoke_server_frame::Frame::Accepted(Accepted {
+        keepalive_interval: Some(keepalive_interval),
+        ..accepted_frame(call_id, deadline)
+    })
+}
+
+/// The frame a node answers a resubmission of a call with when it joined the call an earlier submission made.
+pub(crate) fn accepted_attaching(
+    call_id: CallId,
+    deadline: SystemTime,
+) -> invoke_server_frame::Frame {
+    invoke_server_frame::Frame::Accepted(Accepted {
+        attached: true,
+        ..accepted_frame(call_id, deadline)
+    })
 }
 
 /// The call a test's own handle waits on, read from the frame a gateway would have sent.
@@ -307,6 +378,66 @@ pub(crate) fn progress() -> invoke_server_frame::Frame {
         percent: Some(40),
         message: "exporting".to_owned(),
         at: None,
+    })
+}
+
+/// A `Progress` frame as a node wrote it.
+pub(crate) fn progress_of(
+    percent: Option<u32>,
+    message: &str,
+    at: Option<SystemTime>,
+) -> invoke_server_frame::Frame {
+    invoke_server_frame::Frame::Progress(Progress {
+        percent,
+        message: message.to_owned(),
+        at: at.map(Into::into),
+    })
+}
+
+/// A branch of a Broadcast that ended `OK` with `payload`, as a node wrote it.
+pub(crate) fn branch_result(group: &str, payload: &[u8]) -> BranchResult {
+    BranchResult {
+        group: group.to_owned(),
+        outcome: Some(Outcome {
+            code: OutcomeCode::Ok.into(),
+            executed: Executed::Yes.into(),
+            attempts: 1,
+            ..Outcome::default()
+        }),
+        payload: payload.to_vec(),
+    }
+}
+
+/// A branch of a Broadcast that ended with `code`, as a node wrote it.
+pub(crate) fn branch_ended(group: &str, code: OutcomeCode) -> BranchResult {
+    BranchResult {
+        group: group.to_owned(),
+        outcome: Some(Outcome {
+            code: code.into(),
+            executed: Executed::Unknown.into(),
+            attempts: 1,
+            ..Outcome::default()
+        }),
+        payload: Vec::new(),
+    }
+}
+
+/// The frame that carries one branch of a Broadcast.
+pub(crate) fn branch(result: BranchResult) -> invoke_server_frame::Frame {
+    invoke_server_frame::Frame::Branch(result)
+}
+
+/// The `Final` frame of a Broadcast decided `OK` with `payload`, listing `branches`.
+pub(crate) fn decided(payload: &[u8], branches: Vec<BranchResult>) -> invoke_server_frame::Frame {
+    invoke_server_frame::Frame::Final(Final {
+        outcome: Some(Outcome {
+            code: OutcomeCode::Ok.into(),
+            executed: Executed::Yes.into(),
+            attempts: 1,
+            ..Outcome::default()
+        }),
+        payload: payload.to_vec(),
+        branches,
     })
 }
 
@@ -368,13 +499,44 @@ fn refused<Request: 'static, Answer: 'static>() -> Rpc<Request, Answer> {
     })
 }
 
+/// An rpc that opens a call's stream, which no test of the call lifecycle uses.
+fn refused_opening<Request: 'static>() -> Opening<Request> {
+    Arc::new(|_request, _token, _following| {
+        Box::pin(async { Err(Status::unimplemented("this test serves no such rpc")) })
+    })
+}
+
 /// Rpcs that answer `UNIMPLEMENTED` to every call, which a test overrides for the ones it is about.
 pub(crate) fn refusing_every_call() -> GatewayRpcs {
     GatewayRpcs {
-        invoke: refused(),
-        attach: refused(),
+        invoke: refused_opening(),
+        attach: refused_opening(),
         cancel: refused(),
         call_status: refused(),
         session: refused(),
     }
 }
+
+/// Tracing caches whether a callsite is enabled from the first thread that reaches it, and with one logger
+/// alive that is the logger of that thread alone: a thread of another test that has none would cache
+/// "disabled" for every test of the process. A logger every thread has, which writes nothing, keeps every
+/// callsite enabled, so that the logger a test sets for its own thread sees what it should.
+fn enable_every_callsite_for_every_thread() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        tracing::subscriber::set_global_default(tracing_subscriber::registry())
+            .expect("no other logger is the default of the process");
+    });
+}
+
+/// Makes `subscriber` the logger of the current thread until the guard is dropped.
+pub(crate) fn set_logger(
+    subscriber: impl tracing::Subscriber + Send + Sync + 'static,
+) -> tracing::subscriber::DefaultGuard {
+    enable_every_callsite_for_every_thread();
+    tracing::subscriber::set_default(subscriber)
+}
+
+#[cfg(test)]
+#[path = "test_support_test.rs"]
+mod test_support_test;

@@ -856,3 +856,255 @@ fn reservations_cover_a_removed_entry_only_when_both_its_number_and_name_are_res
     assert!(!reserved.covers("old", 7));
     assert!(!reserved.covers("other", 5));
 }
+
+fn gateway_message(name: &str) -> Option<DescriptorProto> {
+    file("ostrel/gateway/v1/gateway.proto")
+        .message_type
+        .into_iter()
+        .find(|message| message.name() == name)
+}
+
+fn gateway_field(message: &str, field: &str) -> (i32, String) {
+    let message = gateway_message(message).unwrap_or_else(|| panic!("{message} is declared"));
+    let field = message
+        .field
+        .iter()
+        .find(|candidate| candidate.name() == field)
+        .unwrap_or_else(|| panic!("{} has a field {field}", message.name()));
+    (field.number(), field_shape(field))
+}
+
+#[test]
+fn an_invocation_names_its_registration_in_field_23() {
+    assert_eq!(
+        gateway_field("Invocation", "reg_id"),
+        (23, "singular TYPE_STRING".to_owned())
+    );
+}
+
+#[test]
+fn accepted_carries_the_keepalive_interval_in_field_9() {
+    assert_eq!(
+        gateway_field("Accepted", "keepalive_interval"),
+        (9, "singular .google.protobuf.Duration".to_owned())
+    );
+}
+
+#[test]
+fn a_heartbeat_carries_only_its_in_flight_attempts() {
+    let heartbeat = gateway_message("Heartbeat").expect("Heartbeat is declared");
+
+    let fields: Vec<_> = heartbeat
+        .field
+        .iter()
+        .map(|field| (field.name(), field.number()))
+        .collect();
+    assert_eq!(fields, [("in_flight", 1)]);
+}
+
+#[test]
+fn a_heartbeat_reserves_the_number_and_the_name_of_the_removed_regs() {
+    let heartbeat = gateway_message("Heartbeat").expect("Heartbeat is declared");
+
+    let numbers: Vec<_> = heartbeat
+        .reserved_range
+        .iter()
+        .map(|range| (range.start(), range.end()))
+        .collect();
+    assert_eq!(numbers, [(2, 3)]);
+    assert_eq!(heartbeat.reserved_name, ["regs"]);
+}
+
+#[test]
+fn the_per_registration_credit_report_is_gone_from_the_wire() {
+    assert!(gateway_message("RegCredits").is_none());
+}
+
+#[test]
+fn the_node_answers_a_drain_with_a_drained_frame_in_field_14_of_the_session_server_frame() {
+    assert_eq!(
+        gateway_field("SessionServerFrame", "drained"),
+        (14, "singular .ostrel.gateway.v1.Drained".to_owned())
+    );
+    let drained = gateway_message("Drained").expect("Drained is declared");
+    assert_eq!(
+        drained.field,
+        Vec::<prost_types::FieldDescriptorProto>::new()
+    );
+}
+
+#[test]
+fn the_drain_frame_a_responder_sends_keeps_field_11() {
+    assert_eq!(
+        gateway_field("SessionClientFrame", "drain"),
+        (11, "singular .ostrel.gateway.v1.Drain".to_owned())
+    );
+}
+
+#[test]
+fn the_frames_a_caller_is_sent_as_a_call_proceeds_keep_their_fields() {
+    for (field, expected) in [
+        ("accepted", (1, "singular .ostrel.gateway.v1.Accepted")),
+        ("progress", (4, "singular .ostrel.gateway.v1.Progress")),
+        ("branch", (5, "singular .ostrel.gateway.v1.BranchResult")),
+        ("final", (6, "singular .ostrel.gateway.v1.Final")),
+        ("moved", (7, "singular .ostrel.gateway.v1.Moved")),
+    ] {
+        assert_eq!(
+            gateway_field("InvokeServerFrame", field),
+            (expected.0, expected.1.to_owned()),
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn accepted_says_whether_the_call_was_attached_to_an_existing_one() {
+    assert_eq!(
+        gateway_field("Accepted", "attached"),
+        (2, "singular TYPE_BOOL".to_owned())
+    );
+}
+
+#[test]
+fn a_declared_error_carries_a_retryable_flag_and_a_message() {
+    assert_eq!(
+        gateway_field("AppError", "retryable"),
+        (3, "singular TYPE_BOOL".to_owned())
+    );
+    assert_eq!(
+        gateway_field("AppError", "message"),
+        (4, "singular TYPE_STRING".to_owned())
+    );
+}
+
+#[test]
+fn an_invocation_carries_the_contracts_own_request_and_response_types() {
+    assert_eq!(
+        gateway_field("Invocation", "request_type"),
+        (20, "singular TYPE_STRING".to_owned())
+    );
+    assert_eq!(
+        gateway_field("Invocation", "response_type"),
+        (21, "singular TYPE_STRING".to_owned())
+    );
+}
+
+#[test]
+fn a_cancel_request_selects_a_call_by_id_or_by_idempotency_key() {
+    let request = gateway_message("CancelRequest").expect("CancelRequest is declared");
+
+    let selector: Vec<_> = request
+        .field
+        .iter()
+        .filter(|field| field.oneof_index.is_some())
+        .map(|field| (field.name(), field.number(), field_shape(field)))
+        .collect();
+    assert_eq!(
+        selector,
+        [
+            ("call_id", 1, "singular TYPE_STRING".to_owned()),
+            (
+                "key",
+                2,
+                "singular .ostrel.gateway.v1.KeySelector".to_owned()
+            ),
+        ]
+    );
+    assert_eq!(
+        gateway_field("KeySelector", "idempotency_key"),
+        (2, "singular TYPE_STRING".to_owned())
+    );
+}
+
+#[test]
+fn a_cancel_response_carries_the_status_that_names_the_call() {
+    assert_eq!(
+        gateway_field("CancelResponse", "status"),
+        (1, "singular .ostrel.gateway.v1.CallStatus".to_owned())
+    );
+    assert_eq!(
+        gateway_field("CallStatus", "call_id"),
+        (1, "singular TYPE_STRING".to_owned())
+    );
+}
+
+#[test]
+fn the_node_sends_a_responder_a_cancel_invocation_in_field_7() {
+    assert_eq!(
+        gateway_field("SessionServerFrame", "cancel"),
+        (7, "singular .ostrel.gateway.v1.CancelInvocation".to_owned())
+    );
+}
+
+fn gateway_oneof(message: &str, field: &str) -> Option<String> {
+    let message = gateway_message(message).unwrap_or_else(|| panic!("{message} is declared"));
+    let field = message
+        .field
+        .iter()
+        .find(|candidate| candidate.name() == field)
+        .unwrap_or_else(|| panic!("{} has a field {field}", message.name()));
+    field.oneof_index.map(|index| {
+        let index = usize::try_from(index).expect("a oneof index is not negative");
+        message.oneof_decl[index].name().to_owned()
+    })
+}
+
+#[test]
+fn a_key_selector_names_the_op_in_field_1() {
+    assert_eq!(
+        gateway_field("KeySelector", "op"),
+        (1, "singular TYPE_STRING".to_owned())
+    );
+}
+
+#[test]
+fn a_cancel_invocation_names_its_attempt_and_its_reason() {
+    assert_eq!(
+        gateway_field("CancelInvocation", "ref"),
+        (1, "singular .ostrel.gateway.v1.AttemptRef".to_owned())
+    );
+    assert_eq!(
+        gateway_field("CancelInvocation", "reason"),
+        (2, "singular TYPE_STRING".to_owned())
+    );
+}
+
+#[test]
+fn the_frames_added_to_the_streams_are_members_of_the_oneof_of_their_message() {
+    for (message, field) in [
+        ("SessionServerFrame", "drained"),
+        ("SessionServerFrame", "cancel"),
+        ("InvokeServerFrame", "progress"),
+        ("InvokeServerFrame", "branch"),
+        ("InvokeServerFrame", "moved"),
+    ] {
+        assert_eq!(
+            gateway_oneof(message, field),
+            Some("frame".to_owned()),
+            "{message}.{field}"
+        );
+    }
+}
+
+const REMOVED_REGS_FIELD: [u8; 9] = [0x12, 0x07, 0x0a, 0x03, b'a', b'b', b'c', 0x10, 0x02];
+
+#[test]
+fn a_heartbeat_that_still_carries_the_removed_regs_is_read_as_one_without_them() {
+    let without = gateway::v1::Heartbeat {
+        in_flight: vec![gateway::v1::AttemptHeartbeat {
+            r#ref: Some(gateway::v1::AttemptRef {
+                call_id: "the-call".to_owned(),
+                branch: String::new(),
+                attempt: 1,
+            }),
+            progress: None,
+        }],
+    };
+    let mut bytes = without.encode_to_vec();
+    bytes.extend_from_slice(&REMOVED_REGS_FIELD);
+
+    let decoded = gateway::v1::Heartbeat::decode(bytes.as_slice()).expect("regs is skipped");
+
+    assert_eq!(decoded, without);
+}

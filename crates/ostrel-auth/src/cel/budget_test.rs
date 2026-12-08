@@ -28,13 +28,25 @@ fn zero_allowance_interrupts_the_first_iteration() {
 
 #[test]
 fn an_iteration_after_the_deadline_exhausts_time() {
-    let budget = EvaluationBudget::new(10, Duration::from_nanos(1));
-    let deadline = budget.deadline;
-    while Instant::now() < deadline {
-        std::hint::spin_loop();
-    }
+    let budget = EvaluationBudget::new(10, Duration::ZERO);
     assert!(budget.is_interrupted());
     assert_eq!(budget.exhaustion(), Some(Exhaustion::Time));
+}
+
+#[test]
+fn a_timeout_too_large_to_add_to_an_instant_never_expires_by_time() {
+    let budget = EvaluationBudget::new(2, Duration::MAX);
+    assert!(!budget.is_interrupted());
+    assert!(!budget.is_interrupted());
+    assert_eq!(budget.exhaustion(), None);
+}
+
+#[test]
+fn a_timeout_too_large_to_add_to_an_instant_still_bounds_cost() {
+    let budget = EvaluationBudget::new(1, Duration::MAX);
+    assert!(!budget.is_interrupted());
+    assert!(budget.is_interrupted());
+    assert_eq!(budget.exhaustion(), Some(Exhaustion::Cost));
 }
 
 #[test]

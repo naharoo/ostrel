@@ -166,3 +166,114 @@ fn the_result_of_a_broadcast_lists_the_decided_result_of_each_branch() {
         Some(CALL)
     );
 }
+
+#[test]
+fn a_call_without_a_record_has_no_branch_results() {
+    assert_eq!(
+        stored_branch_results(&call_id(), Value::Array(vec![text("absent")])).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn the_branches_that_ended_are_read_in_the_order_the_script_lists_them() {
+    let reply = Value::Array(vec![
+        text("branches"),
+        Value::Array(vec![
+            Value::Array(vec![
+                text("us"),
+                Value::Array(vec![text("OK"), text("YES"), Value::Int(2), bytes(b"")]),
+                bytes(b"again"),
+            ]),
+            Value::Array(vec![
+                text("eu"),
+                Value::Array(vec![
+                    text("APP_ERROR"),
+                    text("NO"),
+                    Value::Int(1),
+                    bytes(b""),
+                ]),
+                bytes(b""),
+            ]),
+        ]),
+    ]);
+
+    let results = stored_branch_results(&call_id(), reply).unwrap().unwrap();
+
+    assert_eq!(
+        results,
+        vec![
+            BranchResult {
+                group: "us".to_owned(),
+                outcome: Some(Outcome {
+                    call_id: CALL.to_owned(),
+                    code: OutcomeCode::Ok.into(),
+                    executed: Executed::Yes.into(),
+                    attempts: 2,
+                    ..Outcome::default()
+                }),
+                payload: b"again".to_vec(),
+            },
+            BranchResult {
+                group: "eu".to_owned(),
+                outcome: Some(Outcome {
+                    call_id: CALL.to_owned(),
+                    code: OutcomeCode::AppError.into(),
+                    executed: Executed::No.into(),
+                    attempts: 1,
+                    ..Outcome::default()
+                }),
+                payload: Vec::new(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_call_with_no_branch_that_ended_reads_as_an_empty_list() {
+    let reply = Value::Array(vec![text("branches"), Value::Array(Vec::new())]);
+
+    assert_eq!(
+        stored_branch_results(&call_id(), reply).unwrap(),
+        Some(Vec::new())
+    );
+}
+
+#[test]
+fn a_branch_results_reply_the_adapter_does_not_know_is_unexpected() {
+    let cases = [
+        (
+            Value::Array(vec![text("nothing")]),
+            "a known reply tag",
+            "bulk-string('\"nothing\"')",
+        ),
+        (
+            Value::Array(vec![text("absent"), Value::Int(1)]),
+            "no more fields",
+            "int(1)",
+        ),
+        (
+            Value::Array(vec![
+                text("branches"),
+                Value::Array(Vec::new()),
+                Value::Int(1),
+            ]),
+            "no more fields",
+            "int(1)",
+        ),
+        (Value::Array(vec![text("branches")]), "an array", "nil"),
+    ];
+
+    for (reply, expected, found) in cases {
+        let error = stored_branch_results(&call_id(), reply).unwrap_err();
+
+        assert_eq!(
+            internal(&error),
+            &RedisBackendError::UnexpectedReply {
+                script: "branch_results",
+                expected,
+                found: found.to_owned(),
+            }
+        );
+    }
+}

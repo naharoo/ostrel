@@ -3,17 +3,13 @@
 use bytes::Bytes;
 use ostrel_backend::types::{AppErrorBlob, AttemptResult};
 use ostrel_config::ByteSize;
+use ostrel_proto::detail_code::{INVALID_RESPONSE, UNDECLARED_ERROR};
 use ostrel_proto::ostrel::gateway::v1::AppError;
 use ostrel_registry::schema_validation::PayloadSchema;
 use prost::Message as _;
 use prost_reflect::{DescriptorPool, DynamicMessage};
 
 use super::detail::sanitized_detail;
-
-/// The detail code of a result that does not validate against its contract.
-pub const INVALID_RESPONSE: &str = "INVALID_RESPONSE";
-/// The detail code of an application error the op does not declare.
-pub const UNDECLARED_ERROR: &str = "UNDECLARED_ERROR";
 
 /// What a responder reported for one of its attempts, as its `Result` frame carries it.
 #[derive(Debug, Clone, PartialEq, Eq)]

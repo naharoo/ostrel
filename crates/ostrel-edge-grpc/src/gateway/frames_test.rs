@@ -4,7 +4,7 @@ use ostrel_core::admission::{AdmittedCall, GroupLimits};
 use ostrel_core::attachments::{Attachment, Finished};
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_proto::identifiers::{CallId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode};
 
 use super::*;
 
@@ -40,7 +40,7 @@ fn outcome() -> Outcome {
 fn accepted_carries_what_the_admission_decided() {
     let admitted = admitted();
 
-    let frame = accepted(&admitted);
+    let frame = accepted(&admitted, Duration::from_millis(2_500));
 
     assert_eq!(
         frame,
@@ -63,6 +63,10 @@ fn accepted_carries_what_the_admission_decided() {
                     seconds: 0,
                     nanos: 0
                 }),
+                keepalive_interval: Some(prost_types::Duration {
+                    seconds: 2,
+                    nanos: 500_000_000
+                }),
             }))
         }
     );
@@ -76,7 +80,7 @@ fn accepted_says_when_a_call_joined_an_existing_one() {
         ..admitted()
     };
 
-    let frame = accepted(&joined);
+    let frame = accepted(&joined, Duration::from_millis(2_500));
 
     assert_eq!(
         frame.frame,
@@ -98,6 +102,10 @@ fn accepted_says_when_a_call_joined_an_existing_one() {
                 seconds: 0,
                 nanos: 0
             }),
+            keepalive_interval: Some(prost_types::Duration {
+                seconds: 2,
+                nanos: 500_000_000
+            }),
         }))
     );
 }
@@ -110,7 +118,7 @@ fn an_attachment_joins_an_existing_call_with_its_own_deadline() {
         Ts::try_from(1_800_000_012_500_000).expect("an instant"),
     );
 
-    let frame = attached(&attachment);
+    let frame = attached(&attachment, Duration::from_millis(2_500));
 
     assert_eq!(
         frame,
@@ -127,6 +135,10 @@ fn an_attachment_joins_an_existing_call_with_its_own_deadline() {
                 effective_timeout: None,
                 effective_max_attempts: 0,
                 effective_wait_for_responder: None,
+                keepalive_interval: Some(prost_types::Duration {
+                    seconds: 2,
+                    nanos: 500_000_000
+                }),
             }))
         }
     );
@@ -263,4 +275,49 @@ fn a_duration_longer_than_the_wire_holds_is_reported_as_the_longest_one() {
             nanos: 999_999_999
         }
     );
+}
+
+#[test]
+fn a_branch_frame_carries_the_result_of_the_branch_unchanged() {
+    let result = BranchResult {
+        group: "eu".to_owned(),
+        outcome: Some(Outcome {
+            code: OutcomeCode::Ok.into(),
+            ..Outcome::default()
+        }),
+        payload: b"the response".to_vec(),
+    };
+
+    assert_eq!(
+        branch_frame(result.clone()),
+        InvokeServerFrame {
+            frame: Some(Frame::Branch(result)),
+        }
+    );
+}
+
+#[test]
+fn a_progress_frame_carries_the_report_unchanged() {
+    for report in [
+        Progress {
+            percent: Some(40),
+            message: "exporting".to_owned(),
+            at: Some(Timestamp {
+                seconds: 3,
+                nanos: 0,
+            }),
+        },
+        Progress {
+            percent: None,
+            message: String::new(),
+            at: None,
+        },
+    ] {
+        assert_eq!(
+            progress_frame(report.clone()),
+            InvokeServerFrame {
+                frame: Some(Frame::Progress(report)),
+            }
+        );
+    }
 }

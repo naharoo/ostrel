@@ -14,6 +14,8 @@ The gRPC listener serves Ostrel's **own fixed service** `ostrel.gateway.v1.Gatew
 
 SDK identification: every RPC carries metadata `ostrel-sdk: <sdk-name>/<semver>` (e.g. `ostrel-java/1.4.2`) and `ostrel-capabilities: <comma-separated list>`; nodes apply the support window ([§30.9](30-sdks-codegen.md)) to every RPC, not only Sessions, and record SDK versions per client for the Control plane. A missing `ostrel-sdk` header is treated as an unknown SDK (allowed, logged) [SD].
 
+Every RPC that names a call by its id (`GetCall`, `Attach`, and `Cancel` by call id) answers a call whose op this listener does not expose exactly as a call that does not exist ([§17](17-cancellation-detach-attach.md)).
+
 Authentication: every RPC carries `authorization: Bearer <client access token>` metadata (unless the listener sets `require_client_auth: false`, in which case user tokens are used as on `CallHeader.on_behalf_of`). Invalid/missing → gRPC status `UNAUTHENTICATED` before any frame is processed. Outcomes of calls are carried **in frames**; the gRPC status of `Invoke`/`Attach` is `OK` whenever a `Final` frame was sent. Transport-level problems use standard gRPC statuses (`UNAVAILABLE` on drain without `Moved`, `RESOURCE_EXHAUSTED` for connection limits, `INVALID_ARGUMENT` for protocol violations such as a missing first `CallHeader`).
 
 ## 23.2 `gateway.proto`
@@ -100,23 +102,27 @@ message InvokeServerFrame {
     Accepted accepted = 1;       // first server frame after admission (absent when the call ends at admission: REJECTED/THROTTLED/IDEMPOTENCY_CONFLICT/RESULT_EXPIRED/UNAVAILABLE/INTERNAL → Final directly)
     Item item = 2;               // responder → caller items
     Credits credits = 3;         // grants for caller → responder items
-    Progress progress = 4;
-    BranchResult branch = 5;     // broadcast, one per branch as it completes
+    Progress progress = 4;       // the call's last reported progress; only to a caller that lists the progress capability
+    BranchResult branch = 5;     // broadcast, one per branch of Final (as it ends, the rest at the decision), before Final; only to a caller that lists the
+                                 // broadcast capability
     Final final = 6;             // last frame
-    Moved moved = 7;             // node draining: re-attach elsewhere (request-response only)
+    Moved moved = 7;             // node draining (request-response only): after Accepted, re-attach elsewhere; before Accepted it is a
+                                 // break before acceptance: the SDK resubmits only a call its contract marks resubmittable, never another
     Keepalive keepalive = 8;     // every invoke_keepalive_interval (§6.6)
   }
 }
 message Keepalive {}
 message Accepted {
   string call_id = 1;
-  bool attached = 2;                                  // joined an existing call (dedup)
+  bool attached = 2;                                  // joined an existing call by its idempotency key (dedup), or by Attach
   bool deprecated = 3;
   uint32 revision = 4;
   google.protobuf.Timestamp deadline = 5;             // this attachment's deadline
   google.protobuf.Duration effective_timeout = 6;
   uint32 effective_max_attempts = 7;
   google.protobuf.Duration effective_wait_for_responder = 8;
+  google.protobuf.Duration keepalive_interval = 9;    // the invoke_keepalive_interval of the node: the caller reads a stream as broken after
+                                                      // 3 consecutive missed keepalives; unset = the SDK default
 }
 message Final { Outcome outcome = 1; bytes payload = 2; repeated BranchResult branches = 3; }
 message Moved { string reason = 1; }
@@ -136,6 +142,12 @@ message CancelRequest {
   string reason = 3;
   string on_behalf_of = 4;
 }
+// Cancels the call the live Dedup Record of (op, the caller's scope, key) names. NOT_FOUND in the answer means that no call this
+// party may cancel holds the key in its scope now: the key is unused, or held in another scope, or held by a call whose cancel rule
+// refuses the party; the answer does not say which, and a caller must not read it as "the call has ended" (a cancel of an unclaimed
+// call completes it and releases its record, so the same cancel sent again finds none). The call this caller cancelled is read by the
+// call_id its first answer carried (CancelResponse.status.call_id), never by the key again.
+// Served to a caller that lists the cancel_by_key capability; any other is answered UNIMPLEMENTED (ADR 0142).
 message KeySelector { string op = 1; string idempotency_key = 2; }
 message CancelResponse { CallStatus status = 1; }
 
@@ -187,9 +199,12 @@ message Register {
 }
 message Deregister { string reg_id = 1; }
 message GrantInvocations { string reg_id = 1; uint32 n = 2; }   // additive
-message Heartbeat { repeated AttemptHeartbeat in_flight = 1; repeated RegCredits regs = 2; }
+message Heartbeat {
+  reserved 2;
+  reserved "regs";
+  repeated AttemptHeartbeat in_flight = 1;
+}
 message AttemptHeartbeat { AttemptRef ref = 1; Progress progress = 2; }   // progress optional (set only on ctx.progress)
-message RegCredits { string reg_id = 1; uint32 free_credits = 2; }
 message Result {
   AttemptRef ref = 1;
   oneof result { bytes payload = 2; AppError app_error = 3; Failure failure = 4; CancelAck cancelled = 5; }
@@ -200,7 +215,17 @@ message SessionItem { AttemptRef ref = 1; uint64 seq = 2; bytes payload = 3; }
 message SessionCredits { AttemptRef ref = 1; uint32 items = 2; uint64 bytes = 3; }
 message SessionHalfClose { AttemptRef ref = 1; }
 message ReAuth { string access_token = 1; }
+// The responder grants no more credits and starts to close. The responder keeps running its handlers and reporting their results as
+// always. On a Session without drain_ack nothing answers Drain, and an invocation the node had claimed before it read Drain can still
+// arrive and runs if the responder is still open; the responder closes when its handlers end or its drain timeout runs out. On a
+// Session whose node listed drain_ack, closing the Session waits for Drained (bounded by the same drain timeout), and until Drained
+// the responder still accepts and runs any Invocation it is sent.
 message Drain {}
+// The node's answer to Drain, sent only to a Session whose Hello and Welcome both list the drain_ack capability: every invocation the
+// node sent before it is on the Session and no invocation follows it, so the responder may finish what it holds and close. Once a node
+// reads Drain it starts no new claim for that Session; a claim it began before it whose answer is unknown is repeated within the claim
+// replay window, and every invocation it had claimed for the Session, what such a repeat returns included, is sent before Drained.
+message Drained {}
 
 message SessionServerFrame {
   oneof frame {
@@ -217,6 +242,7 @@ message SessionServerFrame {
     StreamEnd stream_end = 11;             // stream terminated by Ostrel (cancel, interrupt, deadline, idle)
     ReAuthOk reauth_ok = 12;
     GoAway go_away = 13;
+    Drained drained = 14;                  // answers Drain
   }
 }
 message Welcome {
@@ -252,6 +278,7 @@ message Invocation {
   string request_type = 20;                          // fully-qualified request message type
   string response_type = 21;                         // fully-qualified response message type
   StreamLimits stream = 22;                          // streaming ops only
+  string reg_id = 23;                                // the registration the attempt was claimed through
 }
 message StreamLimits { uint32 window_items = 1; uint64 window_bytes = 2; uint64 max_item_bytes = 3; uint64 max_items = 4; }
 message Identity { string id = 1; google.protobuf.Struct attributes = 2; map<string, string> labels = 3; }
@@ -276,7 +303,7 @@ message GoAway { string reason = 1; google.protobuf.Duration reconnect_after = 2
 3. Credits are additive. The node never sends more items than granted (items and bytes). Initial grants: caller → node via `CallHeader.initial_credits` (default policy `window_items`/`window_bytes`); node → caller (`Credits`) mirrors the responder's grants.
 4. `Final` is always the last server frame; the server then completes the RPC with status OK.
 5. Custom metadata (`CallHeader.metadata`): keys lowercase, MUST start with one of `metadata.allowed_prefixes`, ≤ `metadata.max_entries`, total ≤ `metadata.max_total_bytes`; forwarded unchanged to responders in `Invocation.metadata`. Ostrel-reserved names never forwarded: `authorization`, `ostrel-*`, `grpc-*`, `traceparent`, `tracestate`, `baggage`.
-6. `Session`: first client frame MUST be `hello`; until `welcome`, no other frames. Multiple `register` frames allowed. The node sends `invocation` only for registrations with credits. `result` for an attempt not owned by this session's registrations (and not resumed) → `ResultAck{accepted:false}`.
+6. `Session`: first client frame MUST be `hello`; until `welcome`, no other frames. Multiple `register` frames allowed. The node sends `invocation` only for registrations with credits. `result` for an attempt not owned by this session's registrations (and not resumed) → `ResultAck{accepted:false}`. Each `invocation` names the registration it was claimed through in `reg_id`, and the contract's own request and response message types in `request_type` and `response_type`. A node answers `drain` with `drained` only on a Session whose `hello` lists `drain_ack`: once it reads `drain` it starts no new claim for that Session (a claim it began before it whose answer is unknown is repeated within the claim replay window, and what such a repeat returns is sent before `drained`) [SD], it sends every invocation it had claimed for the Session before it sends `drained`, and no `invocation` follows `drained`. A claim whose answer is unknown (the Backend lost it, or failed it in a way that does not say it took nothing) may have claimed invocations: the node repeats that claim as it was made, at the cadence of its claim tick, also when the registration it was made for was given up in the meantime, sends what it returns, and sends `drained` once every claim of the Session is answered, or given up when the Backend can no longer replay it, which is 60 s after its first try [SD]. From `drain` on, on every Session, the node advertises no credits for its registrations, a `grant` adds none, and a `register` is refused: the Session is closed with `INVALID_ARGUMENT` [SD]. A node sends `branch` frames only to a caller that lists `broadcast`, and `progress` frames only to one that lists `progress`. An `Invocation` can name a `reg_id` the responder has already given up (the Backend still held that registration when a repeated claim returned it): the node may send it, and the responder answers it as an invocation it cannot serve, which the SDK does by failing that attempt with an error that names the `reg_id`. [SD]
 7. Keepalive: HTTP/2 PING both ways ([§6.6](06-deployment-runtime.md)). Session heartbeats are independent of PINGs.
 8. Max message size: listener default 32 MiB [SD] (≥ caps + framing).
 

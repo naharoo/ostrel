@@ -68,3 +68,16 @@ F228 at the deadline of a Broadcast the pending outcome a timer set on a branch 
 F229 a cancel one microsecond before the deadline replaces that pending outcome on the branch with `CANCELLED`, executed `UNKNOWN`
 F230 a cancel at the deadline instant or after it leaves the branch `DEADLINE_EXCEEDED`, executed `UNKNOWN`, and decides the Broadcast `CANCELLED`
 F231 a waiting Broadcast failed `INCOMPLETE` (a `QUORUM(n)` the live groups cannot reach) ends `INCOMPLETE`, executed `NO`, attempts 0, at once, before its wait has ended, and the failure applies once, where a failure of a waiting call that is not `INCOMPLETE` is stale until the wait has ended
+F232 the results of the branches that ended are readable while the Broadcast runs, in the order of the dispatch, each with its outcome and the response of an `OK`; a queued or running branch is not reported
+F233 a branch that retried is read once with its final outcome and not while it backs off or its retry runs
+F234 once the Collect Policy is decided the read is the decided snapshot, with the running and the collect-cancelled branches, which a later result does not change and which agrees with the stored result after completion
+F235 a call that is not a dispatched Broadcast (undispatched, unicast running or ended) has no ended branch, and an unknown call has no record
+F236 a response at and over the cached result limit is read whole, and the end of a branch that leaves the call's state as it was announces `CallChanged` on the call's channel
+F237 the step that decides a Broadcast's outcome announces `CallChanged` on the call's channel once, whether or not a branch ended in it: the deadline or a cancel with every branch running, an early exit, and a deadline that also ends a queued branch
+F238 a branch read before the decision has the same outcome and response in the decided snapshot and in the stored result, including a branch that a late OK of an older attempt won
+F239 the progress report a Broadcast's record holds is the latest one made by any of its branches, a heartbeat without a report leaves it, and the end of a branch keeps it
+F240 a branch that retries keeps the report it made on the call's record while it backs off and while its retry runs without a report, until the retry's own report replaces it
+F241 a stopping attempt and a branch the decision of a Broadcast stopped still report, and are answered with their stop; the report of an attempt whose branch ended is refused (the heartbeat is answered `Gone`) and the call keeps the report it had
+F242 a read of a Broadcast's branches leaves out the groups it names, ignores a group the call lacks, keeps the order of the rest, and the excluded groups added back make the decided snapshot
+F243 one `progress` call announces a call once however many of its branches reported, and one that reports nothing announces nothing
+F244 the events of a channel are delivered in the order of the calls that published them, and a `notify` made after those calls returned comes after every event they published

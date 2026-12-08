@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -7,6 +8,7 @@ use futures_core::Stream;
 use ostrel_proto::identifiers::{
     AttemptRef, CallId, ContractPackage, DekId, NodeId, OpId, RegId, Ts,
 };
+use ostrel_proto::ostrel::gateway::v1::BranchResult;
 
 use super::faults::{ClaimFate, Delivery, Faults, InjectedFault, NotificationDelivery};
 use crate::types::{
@@ -49,6 +51,9 @@ impl<B: Backend> FaultyBackend<B> {
         Call: Fn() -> Reply + Send,
         Reply: Future<Output = Result<T>> + Send,
     {
+        if let Some(hold) = self.faults.hold() {
+            hold.pass().await;
+        }
         match self.faults.take_delivery() {
             Delivery::Unavailable => Err(BackendError::NotExecuted {
                 source: Box::new(InjectedFault::Unavailable),
@@ -222,6 +227,15 @@ impl<B: Backend> Backend for FaultyBackend<B> {
 
     async fn result(&self, id: &CallId) -> Result<Option<StoredResult>> {
         self.deliver(|| self.inner.result(id)).await
+    }
+
+    async fn branch_results(
+        &self,
+        id: &CallId,
+        excluded: &BTreeSet<String>,
+    ) -> Result<Option<Vec<BranchResult>>> {
+        self.deliver(|| self.inner.branch_results(id, excluded))
+            .await
     }
 
     async fn dedup_record(&self, op: &OpId, scope: &str, key: &str) -> Result<Option<DedupRecord>> {

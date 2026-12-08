@@ -1,6 +1,6 @@
 use ostrel_proto::canonical_descriptor_set::{ContentHash, canonicalize};
 use ostrel_proto::identifiers::{GroupName, OpId};
-use ostrel_sdk::{CallError, Client, Ctx, Executed};
+use ostrel_sdk::{CallError, Client, Ctx, Declared, Executed, HandlerError};
 
 use super::*;
 
@@ -11,7 +11,7 @@ impl ShipmentsHandler for Depot {
         &self,
         _ctx: Ctx,
         request: pb::Parcel,
-    ) -> impl Future<Output = Result<pb::Label, ShipmentsDispatchError>> + Send {
+    ) -> impl Future<Output = Result<pb::Label, HandlerError<ShipmentsDispatchError>>> + Send {
         std::future::ready(Ok(pb::Label {
             number: request.parcel_id,
         }))
@@ -21,7 +21,27 @@ impl ShipmentsHandler for Depot {
         &self,
         _ctx: Ctx,
         request: pb::Parcel,
-    ) -> impl Future<Output = Result<pb::Label, ShipmentsRouteError>> + Send {
+    ) -> impl Future<Output = Result<pb::Label, HandlerError<ShipmentsRouteError>>> + Send {
+        std::future::ready(Ok(pb::Label {
+            number: request.parcel_id,
+        }))
+    }
+
+    fn weigh(
+        &self,
+        _ctx: Ctx,
+        request: pb::Parcel,
+    ) -> impl Future<Output = Result<pb::Label, HandlerError<ShipmentsWeighError>>> + Send {
+        std::future::ready(Ok(pb::Label {
+            number: request.parcel_id,
+        }))
+    }
+
+    fn sort(
+        &self,
+        _ctx: Ctx,
+        request: pb::Parcel,
+    ) -> impl Future<Output = Result<pb::Label, HandlerError<ShipmentsSortError>>> + Send {
         std::future::ready(Ok(pb::Label {
             number: request.parcel_id,
         }))
@@ -30,7 +50,12 @@ impl ShipmentsHandler for Depot {
 
 #[test]
 fn the_op_constants_of_the_contract_are_op_ids_of_its_package() {
-    for op in [Shipments::DISPATCH, Shipments::ROUTE] {
+    for op in [
+        Shipments::DISPATCH,
+        Shipments::ROUTE,
+        Shipments::WEIGH,
+        Shipments::SORT,
+    ] {
         assert_eq!(
             op.parse::<OpId>().expect("an op id").package().to_string(),
             PACKAGE,
@@ -39,6 +64,8 @@ fn the_op_constants_of_the_contract_are_op_ids_of_its_package() {
     }
     assert_eq!(Shipments::DISPATCH, "acme.shipping.v1.Shipments/Dispatch");
     assert_eq!(Shipments::ROUTE, "acme.shipping.v1.Shipments/Route");
+    assert_eq!(Shipments::WEIGH, "acme.shipping.v1.Shipments/Weigh");
+    assert_eq!(Shipments::SORT, "acme.shipping.v1.Shipments/Sort");
 }
 
 #[test]
@@ -61,7 +88,7 @@ fn the_contract_is_not_either_of_the_other_two() {
 }
 
 #[test]
-fn a_handler_of_the_generated_trait_serves_both_ops() {
+fn a_handler_of_the_generated_trait_serves_every_op() {
     let handlers = Depot
         .handlers()
         .expect("the ops of a generated stub are op ids");
@@ -70,18 +97,23 @@ fn a_handler_of_the_generated_trait_serves_both_ops() {
         handlers.ops().map(ToString::to_string).collect::<Vec<_>>(),
         [
             "acme.shipping.v1.Shipments/Dispatch",
-            "acme.shipping.v1.Shipments/Route"
+            "acme.shipping.v1.Shipments/Route",
+            "acme.shipping.v1.Shipments/Sort",
+            "acme.shipping.v1.Shipments/Weigh"
         ]
     );
 }
 
 #[test]
 fn the_error_dispatch_declares_is_the_union_a_caller_decodes() {
-    let declared: CallError<ShipmentsDispatchError> = CallError::App(
+    let declared: CallError<ShipmentsDispatchError> = CallError::App(Declared::new(
         ShipmentsDispatchError::CarrierUnavailable(pb::CarrierUnavailable {
             carrier: "ups".to_owned(),
         }),
-    );
+        false,
+        String::new(),
+        Executed::Yes,
+    ));
 
     assert_eq!(declared.executed(), Executed::Yes);
 }
@@ -90,7 +122,6 @@ fn the_error_dispatch_declares_is_the_union_a_caller_decodes() {
 fn the_targeted_op_takes_the_group_a_caller_names() {
     fn named(client: &Client, group: GroupName) -> ShipmentsRouteCall {
         ShipmentsClient::new(client)
-            .expect("the ops of a generated stub are op ids")
             .route(pb::Parcel::default())
             .target_group(group)
     }

@@ -51,6 +51,23 @@ fn a_call_that_tightens_nothing_leaves_every_option_to_the_op_policy() {
 }
 
 #[test]
+fn a_call_carries_the_idempotency_key_its_caller_gave_it() {
+    let header = create().idempotency_key("order-7".to_owned()).header();
+
+    assert_eq!(header.idempotency_key, "order-7");
+}
+
+#[test]
+fn the_last_idempotency_key_given_to_a_call_is_the_one_it_carries() {
+    let header = create()
+        .idempotency_key("order-7".to_owned())
+        .idempotency_key("order-8".to_owned())
+        .header();
+
+    assert_eq!(header.idempotency_key, "order-8");
+}
+
+#[test]
 fn every_call_names_a_client_request_id_of_its_own() {
     let one = create();
     let another = create();
@@ -281,4 +298,131 @@ fn a_cancel_reason_reads_back_the_text_it_was_parsed_from() -> Result<(), Cancel
         "the user aborted"
     );
     Ok(())
+}
+
+#[test]
+fn a_call_that_names_no_key_sends_an_empty_one() {
+    assert_eq!(create().header().idempotency_key, "");
+}
+
+#[test]
+fn a_key_the_caller_names_is_the_key_of_the_header() {
+    let header = create().idempotency_key("order-17".to_owned()).header();
+
+    assert_eq!(header.idempotency_key, "order-17");
+}
+
+#[test]
+fn a_call_generates_a_version_four_uuid_for_a_key_the_caller_did_not_name() {
+    let header = create().generating_a_missing_key().header();
+
+    let key = Uuid::parse_str(&header.idempotency_key).expect("the generated key is a uuid");
+    assert_eq!(key.get_version_num(), 4);
+    assert_eq!(
+        header.idempotency_key,
+        key.as_hyphenated().to_string(),
+        "in its hyphenated form"
+    );
+}
+
+#[test]
+fn a_call_keeps_the_key_the_caller_named_instead_of_generating_one() {
+    let header = create()
+        .idempotency_key("order-17".to_owned())
+        .generating_a_missing_key()
+        .header();
+
+    assert_eq!(header.idempotency_key, "order-17");
+}
+
+#[test]
+fn a_key_the_caller_named_after_the_generation_replaces_the_generated_one() {
+    let header = create()
+        .generating_a_missing_key()
+        .idempotency_key("order-17".to_owned())
+        .header();
+
+    assert_eq!(header.idempotency_key, "order-17");
+}
+
+#[test]
+fn every_header_of_one_call_carries_the_key_generated_once_for_it() {
+    let call = create().generating_a_missing_key();
+
+    let first = call.clone().header().idempotency_key;
+    let second = call.header().idempotency_key;
+
+    assert_eq!(first, second);
+    assert_ne!(first, "");
+}
+
+#[test]
+fn a_generated_key_is_a_version_four_uuid_made_of_the_draw() {
+    let header = create()
+        .generating_a_missing_key_from([
+            0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+            0xee, 0xff,
+        ])
+        .header();
+
+    assert_eq!(
+        header.idempotency_key,
+        "00112233-4455-4677-8899-aabbccddeeff"
+    );
+}
+
+#[test]
+fn two_draws_generate_two_keys() {
+    let first = create().generating_a_missing_key_from([1; 16]).header();
+    let second = create().generating_a_missing_key_from([2; 16]).header();
+
+    assert_eq!(
+        first.idempotency_key,
+        "01010101-0101-4101-8101-010101010101"
+    );
+    assert_eq!(
+        second.idempotency_key,
+        "02020202-0202-4202-8202-020202020202"
+    );
+}
+
+#[test]
+fn a_call_whose_caller_named_an_empty_key_says_so_and_one_that_named_none_does_not() {
+    assert!(create().idempotency_key(String::new()).names_an_empty_key());
+    assert!(!create().names_an_empty_key());
+    assert!(!create().generating_a_missing_key().names_an_empty_key());
+    assert!(
+        !create()
+            .idempotency_key("order-17".to_owned())
+            .names_an_empty_key()
+    );
+}
+
+#[test]
+fn a_call_whose_caller_named_an_empty_key_generates_none_for_it() {
+    let call = create()
+        .idempotency_key(String::new())
+        .generating_a_missing_key();
+
+    assert!(call.names_an_empty_key());
+}
+
+#[test]
+fn a_call_is_keyed_only_by_the_contracts_statement_that_the_op_deduplicates_on_its_key() {
+    let named = || create().idempotency_key("order-17".to_owned());
+    assert!(!create().is_keyed());
+    assert!(!named().is_keyed(), "a named key alone is not keyed");
+    assert!(named().deduplicating_on_its_key().is_keyed());
+    assert!(
+        !create().deduplicating_on_its_key().is_keyed(),
+        "the marking holds only with a key"
+    );
+    assert!(
+        !create()
+            .idempotency_key(String::new())
+            .deduplicating_on_its_key()
+            .is_keyed()
+    );
+    assert!(create().generating_a_missing_key().is_keyed());
+    assert!(create().keyed_by_its_request().is_keyed());
 }

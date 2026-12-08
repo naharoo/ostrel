@@ -17,12 +17,12 @@ use crate::gateway::frame_stream::{ClientFrames, FrameSink, next_frame};
 use crate::gateway::session::Opened;
 use crate::gateway::session::asked::{Asked, asked_of};
 use crate::gateway::session::frames::{
-    cancel_invocation, go_away, heartbeat_ack, reauth_ok, register_failed, registered, result_ack,
-    welcome,
+    cancel_invocation, drained, go_away, heartbeat_ack, reauth_ok, register_failed, registered,
+    result_ack, welcome,
 };
 use crate::gateway::session::invocations::invocation;
 use crate::gateway::session::use_cases::Session;
-use crate::gateway::status::INTERNAL_DETAIL;
+use crate::gateway::status::{INTERNAL_DETAIL, ProtocolViolation};
 
 /// What a responder is told when its Session is no longer authenticated. Which way it failed reaches the
 /// node's log alone: a refusal describes no credential.
@@ -41,6 +41,7 @@ pub(crate) async fn converse(
         sdk,
         registrations,
         gone,
+        drain_ack,
     } = opened;
     let opening = std::iter::once(welcome(
         &session.instance,
@@ -56,7 +57,7 @@ pub(crate) async fn converse(
     )
     .collect();
     match write(sink, opening, session).await {
-        Step::Go(session) => exchange(service, session, frames, sink).await,
+        Step::Go(session) => exchange(service, session, drain_ack, frames, sink).await,
         Step::Over => {}
     }
 }
@@ -103,11 +104,15 @@ enum Woke {
 }
 
 /// Reads the Session's frames until it closes: a frame the responder sent, the claim its credits are due, or
-/// the drain of the node. A Session whose access token has run out closes `UNAUTHENTICATED`, which the claim
-/// cadence makes prompt even for a responder that has gone quiet.
+/// the drain of the node. Once a responder sent `Drain`, the Session makes no new claim: every claim a step
+/// makes writes its invocations before the next frame is read, and a claim whose answer is unknown is repeated
+/// at each claim tick, whether or not its registration was given up since. One that listed `drain_ack` is then
+/// sent `Drained` after every invocation the Backend claimed; one that did not is sent no `Drained`. A Session whose access token has run out closes
+/// `UNAUTHENTICATED`, which the claim cadence makes prompt even for a responder that has gone quiet.
 async fn exchange(
     service: &GatewayService,
     mut session: Session,
+    drain_ack: bool,
     mut frames: ClientFrames<wire::SessionClientFrame>,
     sink: &FrameSink<wire::SessionServerFrame>,
 ) {
@@ -119,6 +124,7 @@ async fn exchange(
     let mut drain = service.drain.clone();
     let mut stops = service.stops.listen();
     let mut draining_responder = false;
+    let mut drained_owed = false;
     loop {
         if let Err(unauthenticated) = session.instance.token.check(service.authentication.now()) {
             return close(sink, &unauthenticated).await;
@@ -132,7 +138,13 @@ async fn exchange(
         let step = match woke {
             Woke::Drained => return sink.end_with(go_away()).await,
             Woke::Stopped(attempt) => stopped(service, session, attempt, sink).await,
-            Woke::ClaimDue if draining_responder => Step::Go(session),
+            Woke::ClaimDue if draining_responder => {
+                let held = session.registrations.unanswered_claims();
+                match claim_each(service, session, held, sink).await {
+                    Step::Go(session) => settle_drain(session, &mut drained_owed, sink).await,
+                    Step::Over => Step::Over,
+                }
+            }
             Woke::ClaimDue => claim_due(service, session, sink).await,
             Woke::Asked(None) => return,
             Woke::Asked(Some(Err(status))) => {
@@ -142,8 +154,15 @@ async fn exchange(
             Woke::Asked(Some(Ok(frame))) => match asked_of(*frame) {
                 Err(refusal) => return sink.fail(refusal.status()).await,
                 Ok(Asked::Drain) => {
+                    drained_owed |= drain_ack && !draining_responder;
                     draining_responder = true;
-                    Step::Go(session)
+                    session.registrations.stop_credits();
+                    settle_drain(session, &mut drained_owed, sink).await
+                }
+                Ok(Asked::Register { .. }) if draining_responder => {
+                    return sink
+                        .fail(ProtocolViolation::RegisterAfterDrain.status())
+                        .await;
                 }
                 Ok(Asked::Register { reg_ref, request }) => {
                     register(service, session, reg_ref, request, sink).await
@@ -163,6 +182,21 @@ async fn exchange(
             Step::Go(next) => session = next,
             Step::Over => return,
         }
+    }
+}
+
+/// Sends the `Drained` a Session is owed once the node knows it holds no claimed invocation it has not sent:
+/// a claim whose answer is unknown may have claimed some, so `Drained` waits for the repeat that settles it.
+async fn settle_drain(
+    session: Session,
+    drained_owed: &mut bool,
+    sink: &FrameSink<wire::SessionServerFrame>,
+) -> Step {
+    if *drained_owed && session.registrations.unanswered_claims().is_empty() {
+        *drained_owed = false;
+        write(sink, vec![drained()], session).await
+    } else {
+        Step::Go(session)
     }
 }
 
@@ -241,6 +275,10 @@ async fn grant(
     credits: u32,
     sink: &FrameSink<wire::SessionServerFrame>,
 ) -> Step {
+    if session.registrations.credits_stopped() {
+        tracing::debug!(%reg_id, credits, "a responder that drains granted credits, which a draining session takes none of");
+        return Step::Go(session);
+    }
     match session.registrations.grant_more(&reg_id, credits) {
         Ok(granted) if granted.refused > 0 => {
             tracing::debug!(
@@ -258,19 +296,25 @@ async fn grant(
     claim(service, session, reg_id, sink).await
 }
 
-/// Claims for every registration the Session holds, which is what the poll interval is for: a responder with
-/// credits takes the invocations that arrived since its last grant.
+/// Claims for every registration the Session holds, and repeats the claim of one it gave up whose answer is
+/// unknown, which is what the poll interval is for: a responder with credits takes the invocations that arrived
+/// since its last grant.
 async fn claim_due(
     service: &GatewayService,
-    mut session: Session,
+    session: Session,
     sink: &FrameSink<wire::SessionServerFrame>,
 ) -> Step {
-    let held: Vec<RegId> = session
-        .registrations
-        .renewals()
-        .iter()
-        .map(|renewal| renewal.reg_id)
-        .collect();
+    let held = session.registrations.claim_targets();
+    claim_each(service, session, held, sink).await
+}
+
+/// Claims for each of the registrations in turn.
+async fn claim_each(
+    service: &GatewayService,
+    mut session: Session,
+    held: Vec<RegId>,
+    sink: &FrameSink<wire::SessionServerFrame>,
+) -> Step {
     for reg_id in held {
         match claim(service, session, reg_id, sink).await {
             Step::Go(next) => session = next,
@@ -300,20 +344,20 @@ async fn claim(
             return Step::Go(session);
         }
     };
-    let delivered = claimed
-        .iter()
-        .filter_map(|claimed| match invocation(claimed) {
-            Ok(frame) => Some(frame),
+    let mut delivered = Vec::with_capacity(claimed.len());
+    for claimed in &claimed {
+        let types = (service.responders.types)(claimed.op.clone(), claimed.revision).await;
+        match invocation(claimed, reg_id, &types) {
+            Ok(frame) => delivered.push(frame),
             Err(unreadable) => {
                 tracing::warn!(
                     reason = %unreadable,
                     call_id = %claimed.attempt_ref.call_id,
                     "an invocation this node cannot read was not delivered"
                 );
-                None
             }
-        })
-        .collect();
+        }
+    }
     write(sink, delivered, session).await
 }
 

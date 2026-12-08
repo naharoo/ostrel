@@ -1,10 +1,13 @@
 use std::time::Duration;
 
-use ostrel_core::attachments::{CallLookup, CallRefused, CallState, Finished, InProgress};
+use ostrel_core::attachments::{
+    CallLookup, CallRefused, CallState, CancelAnswer, Finished, InProgress, Standing,
+};
 use ostrel_core::cancellation::{CancelReason, CancelResult};
 use ostrel_proto::identifiers::{CallId, OpId};
 use ostrel_proto::ostrel::gateway::v1::{
-    CallState as WireState, CancelRequest, GetCallRequest, KeySelector, cancel_request,
+    CallState as WireState, CallStatus, CancelRequest, GetCallRequest, Outcome, OutcomeCode,
+    cancel_request,
 };
 use tonic::{Code, Request};
 
@@ -328,7 +331,7 @@ async fn a_cancel_answers_where_the_call_stands_after_it() {
     let call_id = CallId::generate();
     let node = FakeNode::new();
     node.will_cancel(Ok(cancel_stopping(call_id)))
-        .will_look_up(Ok(running()));
+        .will_look_up_after_cancel(Ok(CancelAnswer::Status(running())));
 
     let answer = node
         .service()
@@ -359,11 +362,73 @@ async fn a_cancel_answers_where_the_call_stands_after_it() {
 }
 
 #[tokio::test]
+async fn a_cancel_a_party_was_allowed_is_answered_with_the_status_of_the_call_where_a_status_read_of_it_is_not_found()
+ {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_cancel(Ok(cancel_stopping(call_id)))
+        .will_look_up(Err(CallRefused::NotFound { call_id }))
+        .will_look_up_after_cancel(Ok(CancelAnswer::Status(running())));
+
+    let answer = node
+        .service()
+        .cancel(
+            authenticated(CancelRequest {
+                selector: Some(cancel_request::Selector::CallId(call_id.to_string())),
+                reason: "no longer needed".to_owned(),
+                on_behalf_of: String::new(),
+            })
+            .await,
+        )
+        .await
+        .expect("a cancel the party was allowed to make is answered with the call's status")
+        .into_inner();
+
+    assert_eq!(
+        answer.status.expect("a status").state,
+        i32::from(WireState::Running)
+    );
+    assert_eq!(
+        node.asked().looked_up,
+        Vec::new(),
+        "the attach rule is not applied"
+    );
+    assert_eq!(
+        node.asked().looked_up_after_cancel,
+        vec![(CLIENT.to_owned(), call_id)]
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_of_a_call_the_listener_hides_is_still_answered_not_found_after_the_cancel() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_cancel(Ok(cancel_stopping(call_id)))
+        .will_look_up_after_cancel(Err(CallRefused::NotFound { call_id }));
+
+    let refusal = node
+        .service()
+        .cancel(
+            authenticated(CancelRequest {
+                selector: Some(cancel_request::Selector::CallId(call_id.to_string())),
+                reason: "no longer needed".to_owned(),
+                on_behalf_of: String::new(),
+            })
+            .await,
+        )
+        .await
+        .expect_err("the listener does not expose the call");
+
+    assert_eq!(refusal.code(), Code::NotFound);
+    assert_eq!(refusal.message(), "unknown call");
+}
+
+#[tokio::test]
 async fn a_cancel_of_a_finished_call_answers_the_outcome_it_kept() {
     let call_id = CallId::generate();
     let node = FakeNode::new();
     node.will_cancel(Ok(cancel_finished(call_id, ok_outcome())))
-        .will_look_up(Ok(finished()));
+        .will_look_up_after_cancel(Ok(CancelAnswer::Status(finished())));
 
     let answer = node
         .service()
@@ -405,37 +470,6 @@ async fn a_cancel_of_a_call_no_party_may_have_is_not_found() {
 
     assert_eq!(refusal.code(), Code::NotFound);
     assert_eq!(refusal.message(), "unknown call");
-}
-
-#[tokio::test]
-async fn a_cancel_by_idempotency_key_needs_deduplication() {
-    let node = FakeNode::new();
-
-    let refusal = node
-        .service()
-        .cancel(
-            authenticated(CancelRequest {
-                selector: Some(cancel_request::Selector::Key(KeySelector {
-                    op: "acme.orders.v1.Orders/Create".to_owned(),
-                    idempotency_key: "order-17".to_owned(),
-                })),
-                reason: String::new(),
-                on_behalf_of: String::new(),
-            })
-            .await,
-        )
-        .await
-        .expect_err("cancelling by key is refused");
-
-    assert_eq!(refusal.code(), Code::Unimplemented);
-    assert_eq!(
-        refusal.message(),
-        "cancelling by idempotency key needs deduplication, which the core loop does not support yet"
-    );
-    assert!(
-        node.asked().cancelled.is_empty(),
-        "a refused request cancels nothing"
-    );
 }
 
 #[tokio::test]
@@ -540,5 +574,172 @@ async fn a_cancel_without_a_token_is_unauthenticated_and_cancels_nothing() {
     assert!(
         node.asked().cancelled.is_empty(),
         "a refused request cancels nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_status_read_asks_for_the_call_on_the_listener_it_arrived_on() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_look_up(Err(CallRefused::NotFound { call_id }));
+
+    node.service()
+        .get_call(
+            authenticated(GetCallRequest {
+                call_id: call_id.to_string(),
+                include_result: false,
+                on_behalf_of: String::new(),
+            })
+            .await,
+        )
+        .await
+        .expect_err("an unknown call is refused");
+
+    assert_eq!(node.asked().listeners_of_named_calls, ["internal"]);
+}
+
+#[tokio::test]
+async fn a_cancel_by_call_id_and_the_status_read_after_it_name_the_listener_it_arrived_on() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_cancel(Ok(cancel_stopping(call_id)))
+        .will_look_up_after_cancel(Ok(CancelAnswer::Status(running())));
+
+    node.service()
+        .cancel(
+            authenticated(CancelRequest {
+                selector: Some(cancel_request::Selector::CallId(call_id.to_string())),
+                reason: "no longer needed".to_owned(),
+                on_behalf_of: String::new(),
+            })
+            .await,
+        )
+        .await
+        .expect("a cancelled call has a status");
+
+    assert_eq!(
+        node.asked().listeners_of_named_calls,
+        ["internal", "internal"]
+    );
+}
+
+fn metadata_listing(values: &[&str]) -> MetadataMap {
+    let mut metadata = MetadataMap::new();
+    for value in values {
+        metadata.append(
+            "ostrel-capabilities",
+            value.parse().expect("a header value"),
+        );
+    }
+    metadata
+}
+
+#[test]
+fn a_caller_is_sent_progress_only_if_a_capabilities_header_lists_it_whole() {
+    for (listed, expected) in [
+        (vec!["progress"], ProgressFrames::Wanted),
+        (vec!["attach, progress"], ProgressFrames::Wanted),
+        (vec!["attach", "progress"], ProgressFrames::Wanted),
+        (vec!["broadcast"], ProgressFrames::Declined),
+        (vec!["progressive"], ProgressFrames::Declined),
+        (vec![""], ProgressFrames::Declined),
+        (vec![], ProgressFrames::Declined),
+    ] {
+        assert_eq!(
+            GatewayService::progress_frames(&metadata_listing(&listed)),
+            expected,
+            "{listed:?}"
+        );
+    }
+}
+
+#[test]
+fn listing_progress_does_not_list_broadcast_and_the_other_way_round() {
+    let progress = metadata_listing(&["progress"]);
+    let broadcast = metadata_listing(&["broadcast"]);
+
+    assert_eq!(
+        GatewayService::branch_frames(&progress),
+        BranchFrames::Declined
+    );
+    assert_eq!(
+        GatewayService::progress_frames(&broadcast),
+        ProgressFrames::Declined
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_of_a_running_call_a_party_may_not_attach_to_answers_its_state_alone() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_cancel(Ok(cancel_stopping(call_id)))
+        .will_look_up_after_cancel(Ok(CancelAnswer::Standing(Standing {
+            state: CallState::Running,
+            cancel_requested: true,
+            ended: None,
+        })));
+
+    let answer = node
+        .service()
+        .cancel(
+            authenticated(CancelRequest {
+                selector: Some(cancel_request::Selector::CallId(call_id.to_string())),
+                reason: "no longer needed".to_owned(),
+                on_behalf_of: String::new(),
+            })
+            .await,
+        )
+        .await
+        .expect("a cancelled call has a status")
+        .into_inner();
+
+    assert_eq!(
+        answer.status,
+        Some(CallStatus {
+            call_id: call_id.to_string(),
+            state: i32::from(WireState::Running),
+            cancel_requested: true,
+            ..CallStatus::default()
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_of_a_finished_call_a_party_may_not_attach_to_answers_how_it_ended_alone() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_cancel(Ok(cancel_finished(call_id, ok_outcome())))
+        .will_look_up_after_cancel(Ok(CancelAnswer::Standing(Standing {
+            state: CallState::Completed,
+            cancel_requested: false,
+            ended: Some(OutcomeCode::Ok),
+        })));
+
+    let answer = node
+        .service()
+        .cancel(
+            authenticated(CancelRequest {
+                selector: Some(cancel_request::Selector::CallId(call_id.to_string())),
+                reason: String::new(),
+                on_behalf_of: String::new(),
+            })
+            .await,
+        )
+        .await
+        .expect("a finished call has a status")
+        .into_inner();
+
+    assert_eq!(
+        answer.status,
+        Some(CallStatus {
+            call_id: call_id.to_string(),
+            state: i32::from(WireState::Completed),
+            outcome: Some(Outcome {
+                code: i32::from(OutcomeCode::Ok),
+                call_id: call_id.to_string(),
+                ..Outcome::default()
+            }),
+            ..CallStatus::default()
+        })
     );
 }

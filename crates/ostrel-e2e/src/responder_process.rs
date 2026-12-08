@@ -2,26 +2,82 @@
 
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use tokio::io::AsyncWriteExt as _;
 use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::Mutex;
 
-use crate::node::Logs;
+use crate::node::{ExitError, Logs};
 use crate::responder_args::ResponderArgs;
-use crate::wait::{Stalled, bounded, until};
+use crate::wait::{GRACE, Stalled, bounded, until};
+
+/// What a scenario asked of a responder's log that it did not show.
+#[derive(Debug, thiserror::Error)]
+pub enum CountError {
+    #[error(
+        "{event:?} was not reported {wanted} times within {within:?}; the responder said: {seen:?}"
+    )]
+    NotReached {
+        event: String,
+        wanted: usize,
+        within: Duration,
+        seen: Vec<String>,
+    },
+    #[error("{event:?} was reported {found} times, not {wanted}; the responder said: {seen:?}")]
+    Counted {
+        event: String,
+        wanted: usize,
+        found: usize,
+        seen: Vec<String>,
+    },
+    #[error(
+        "the responder did not hand back the fence {fence:?} within {within:?}; it said: {seen:?}"
+    )]
+    NotFenced {
+        fence: String,
+        within: Duration,
+        seen: Vec<String>,
+    },
+}
+
+/// The line the responder process says once the node holds every registration of it.
+pub const READY_LINE: &str = "ready";
+
+/// What precedes the reason on the line the responder process says when it failed before it was ready.
+pub const NOT_READY_PREFIX: &str = "not ready: ";
+
+/// Why a responder process was not shown ready.
+#[derive(Debug, thiserror::Error)]
+pub enum ReadyError {
+    #[error("the responder failed before it was ready: {reason}; it said: {seen:?}")]
+    Refused { reason: String, seen: Vec<String> },
+    #[error("the responder ended without saying it was ready; it said: {seen:?}")]
+    Ended { seen: Vec<String> },
+    #[error("the responder was not ready within {within:?}; it said: {seen:?}")]
+    NotReached { within: Duration, seen: Vec<String> },
+}
 
 /// A responder process, killed when this value is dropped.
 pub struct ResponderProcess {
     child: Child,
-    stdin: Option<ChildStdin>,
+    stdin: Mutex<Option<ChildStdin>>,
+    fences: AtomicU64,
     pub events: Logs,
 }
 
 impl ResponderProcess {
     pub fn start(binary: &Path, args: &ResponderArgs) -> std::io::Result<Self> {
-        let mut child = Command::new(binary)
-            .args(args.to_args())
+        let mut command = Command::new(binary);
+        command.args(args.to_args());
+        Self::spawn(command)
+    }
+
+    /// Starts a responder that is the process `command` describes, which answers a line `fence <token>` on its
+    /// standard input with the same line on its standard output.
+    pub fn spawn(mut command: Command) -> std::io::Result<Self> {
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -37,7 +93,8 @@ impl ResponderProcess {
         let stdin = child.stdin.take();
         Ok(Self {
             child,
-            stdin,
+            stdin: Mutex::new(stdin),
+            fences: AtomicU64::new(0),
             events,
         })
     }
@@ -59,8 +116,41 @@ impl ResponderProcess {
         .await
     }
 
-    /// How many times the responder reported `event`.
-    pub fn count(&self, event: &str) -> usize {
+    /// Waits until the responder says that the node holds every registration of it, or says why it failed
+    /// before that, or ends.
+    pub async fn until_ready(&self, within: Duration) -> Result<(), ReadyError> {
+        let outcome = until("the responder ready", within, || async {
+            // Read before the lines: once the streams ended, the lines read after hold everything they said.
+            let ended = self.events.ended();
+            let lines = self.events.lines();
+            for line in &lines {
+                if line == READY_LINE {
+                    return Some(Ok(()));
+                }
+                if let Some(reason) = line.strip_prefix(NOT_READY_PREFIX) {
+                    return Some(Err(ReadyError::Refused {
+                        reason: reason.to_owned(),
+                        seen: lines.clone(),
+                    }));
+                }
+            }
+            ended.then_some(Err(ReadyError::Ended { seen: lines }))
+        })
+        .await;
+        outcome.unwrap_or_else(|stalled| {
+            Err(ReadyError::NotReached {
+                within: stalled.within,
+                seen: self.events.lines(),
+            })
+        })
+    }
+
+    /// Whether the responder has reported `event` at least once, a fact that stays true once it holds.
+    pub fn has_reported(&self, event: &str) -> bool {
+        self.reported(event) > 0
+    }
+
+    fn reported(&self, event: &str) -> usize {
         self.events
             .lines()
             .iter()
@@ -68,21 +158,103 @@ impl ResponderProcess {
             .count()
     }
 
+    /// Waits until the responder has reported `event` at least `times` times, which is a fact that stays true.
+    pub async fn until_count(
+        &self,
+        event: &str,
+        times: usize,
+        within: Duration,
+    ) -> Result<(), CountError> {
+        until("the event counted", within, || async {
+            (self.reported(event) >= times).then_some(())
+        })
+        .await
+        .map_err(|_stalled| CountError::NotReached {
+            event: event.to_owned(),
+            wanted: times,
+            within,
+            seen: self.events.lines(),
+        })
+    }
+
+    /// Makes everything the responder said before it read this line visible in its collected log: the
+    /// responder answers the fence once everything it printed earlier is on its standard output, and the log is
+    /// read in order. A responder that is gone, or that never reads the fence, has said everything once its
+    /// streams have ended.
+    async fn fence(&self) -> Result<(), CountError> {
+        let fence = format!("fence {}", self.fences.fetch_add(1, Ordering::SeqCst));
+        let written = {
+            let mut stdin = self.stdin.lock().await;
+            match stdin.as_mut() {
+                Some(stdin) => write_line(stdin, &fence).await.is_ok(),
+                None => false,
+            }
+        };
+        until("the fence handed back", GRACE, || async {
+            let handed_back = written && self.events.lines().contains(&fence);
+            (handed_back || self.events.ended()).then_some(())
+        })
+        .await
+        .map_err(|stalled| CountError::NotFenced {
+            fence,
+            within: stalled.within,
+            seen: self.events.lines(),
+        })
+    }
+
+    /// How many times the responder reported `event` among everything it said until now, which is read after
+    /// the responder handed back a fence: a line a handler printed before the caller got its answer is counted.
+    pub async fn settled_count(&self, event: &str) -> Result<usize, CountError> {
+        self.fence().await?;
+        Ok(self.reported(event))
+    }
+
+    /// That the responder has reported `event` exactly `times` times by now: it is waited for until it reached
+    /// `times`, and the count is read after a fence, so a further line printed before the fence fails it. That
+    /// no further line comes later is for the scenario to establish by what it does afterwards.
+    pub async fn exactly(&self, event: &str, times: usize) -> Result<(), CountError> {
+        if times > 0 {
+            self.until_count(event, times, GRACE).await?;
+        }
+        let found = self.settled_count(event).await?;
+        if found == times {
+            return Ok(());
+        }
+        Err(CountError::Counted {
+            event: event.to_owned(),
+            wanted: times,
+            found,
+            seen: self.events.lines(),
+        })
+    }
+
     /// Lets the handlers waiting at the gate `name` through.
     pub async fn release(&mut self, name: &str) -> std::io::Result<()> {
-        let Some(stdin) = self.stdin.as_mut() else {
+        let mut stdin = self.stdin.lock().await;
+        let Some(stdin) = stdin.as_mut() else {
             return Err(std::io::Error::other("the responder reads no more input"));
         };
-        stdin
-            .write_all(format!("release {name}\n").as_bytes())
-            .await?;
-        stdin.flush().await
+        write_line(stdin, &format!("release {name}")).await
+    }
+
+    /// Moves the responder's clock `by` ahead, which it reads as the clock its deadlines and its token's renewal
+    /// are measured by.
+    pub async fn advance_clock(&mut self, by: Duration) -> std::io::Result<()> {
+        let mut stdin = self.stdin.lock().await;
+        let Some(stdin) = stdin.as_mut() else {
+            return Err(std::io::Error::other("the responder reads no more input"));
+        };
+        write_line(stdin, &format!("advance {}", by.as_millis())).await
     }
 
     /// Ends the responder with `SIGKILL`.
     pub async fn kill(&mut self) -> std::io::Result<ExitStatus> {
         self.child.kill().await?;
-        self.child.wait().await
+        let status = self.child.wait().await?;
+        self.events
+            .completed_after_exit(status, GRACE)
+            .await
+            .map_err(std::io::Error::other)
     }
 
     /// Asks the responder to drain: `SIGTERM`.
@@ -100,11 +272,21 @@ impl ResponderProcess {
             .ok_or_else(|| std::io::Error::other(format!("kill -TERM {pid} failed")))
     }
 
-    pub async fn exited_within(&mut self, within: Duration) -> Result<ExitStatus, Stalled> {
+    pub async fn exited_within(&mut self, within: Duration) -> Result<ExitStatus, ExitError> {
         let ended = bounded("the responder exiting", within, self.child.wait()).await?;
-        ended.map_err(|_unwaitable| Stalled {
+        let status = ended.map_err(|_unwaitable| Stalled {
             what: "the responder exiting",
             within,
-        })
+        })?;
+        Ok(self.events.completed_after_exit(status, GRACE).await?)
     }
 }
+
+async fn write_line(stdin: &mut ChildStdin, line: &str) -> std::io::Result<()> {
+    stdin.write_all(format!("{line}\n").as_bytes()).await?;
+    stdin.flush().await
+}
+
+#[cfg(test)]
+#[path = "responder_process_test.rs"]
+mod responder_process_test;

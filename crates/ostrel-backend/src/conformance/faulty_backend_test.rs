@@ -5,8 +5,8 @@ use std::time::Duration;
 use ostrel_proto::identifiers::{NodeId, RegId, Ts};
 
 use super::*;
-use crate::conformance::call_every_method;
 use crate::conformance::recording_backend::{RECORDING_CAPABILITIES, RecordingBackend};
+use crate::conformance::{Hold, call_every_method};
 use crate::types::{ClaimId, ClaimRequest, ExpiryKind, SessionId};
 use crate::{Clock, ManualClock};
 
@@ -323,4 +323,79 @@ async fn an_unavailable_subscribe_fails_without_subscribing() {
 
     assert!(matches!(subscribed, Err(BackendError::NotExecuted { .. })));
     assert_eq!(backend.inner().calls(), Vec::<&str>::new());
+}
+
+#[tokio::test]
+async fn a_call_held_at_the_gate_reaches_the_backend_only_once_released() {
+    let backend = Arc::new(faulty());
+    let hold = backend.faults().hold_calls();
+    let claim = tokio::spawn({
+        let backend = Arc::clone(&backend);
+        async move { claim_expired(&backend).await }
+    });
+
+    arrived(&hold, 1).await;
+
+    assert_eq!(hold.calls(), 1);
+    assert_eq!(backend.inner().calls(), Vec::<&str>::new());
+    hold.release();
+    assert_eq!(claim.await.unwrap().unwrap().len(), 1);
+    assert_eq!(backend.inner().calls(), vec!["claim_expired"]);
+}
+
+#[tokio::test]
+async fn a_released_gate_lets_every_later_call_through_and_counts_it() {
+    let backend = faulty();
+    let hold = backend.faults().hold_calls();
+    hold.release();
+
+    claim_expired(&backend).await.unwrap();
+    claim_expired(&backend).await.unwrap();
+
+    assert_eq!(hold.calls(), 2);
+    assert_eq!(
+        backend.inner().calls(),
+        vec!["claim_expired", "claim_expired"]
+    );
+}
+
+#[tokio::test]
+async fn the_gate_counts_nothing_before_it_is_installed() {
+    let backend = faulty();
+    claim_expired(&backend).await.unwrap();
+
+    let hold = backend.faults().hold_calls();
+
+    assert_eq!(hold.calls(), 0);
+}
+
+#[tokio::test]
+async fn a_new_gate_replaces_the_one_installed_before() {
+    let backend = faulty();
+    let replaced = backend.faults().hold_calls();
+    let current = backend.faults().hold_calls();
+    current.release();
+
+    claim_expired(&backend).await.unwrap();
+
+    assert_eq!((replaced.calls(), current.calls()), (0, 1));
+}
+
+#[tokio::test]
+async fn waiting_for_calls_that_already_arrived_returns_at_once() {
+    let backend = faulty();
+    let hold = backend.faults().hold_calls();
+    hold.release();
+    claim_expired(&backend).await.unwrap();
+
+    arrived(&hold, 1).await;
+}
+
+/// Waits until `calls` calls reached the gate, and fails if they do not within a bound.
+async fn arrived(hold: &Hold, calls: usize) {
+    tokio::time::timeout(Duration::from_secs(20), hold.until_calls(calls))
+        .await
+        .unwrap_or_else(|_stalled| {
+            panic!("{calls} calls never reached the gate, {} did", hold.calls())
+        });
 }

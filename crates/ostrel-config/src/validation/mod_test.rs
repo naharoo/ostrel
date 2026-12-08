@@ -77,6 +77,18 @@ fn heartbeat_violation_displays_durations_in_the_config_grammar() {
 }
 
 #[test]
+fn keepalive_violation_names_the_ceiling_and_the_rule_of_the_caller() {
+    let kind = ViolationKind::KeepaliveTooLong {
+        interval: ConfigDuration::from_secs(7_200),
+        ceiling: ConfigDuration::from_hours(1),
+    };
+    assert_eq!(
+        kind.to_string(),
+        "2h is more than 1h: a caller reads a longer keepalive interval as 1h and breaks the stream after three keepalives missed"
+    );
+}
+
+#[test]
 fn display_of_conditional_violations_names_the_condition() {
     let mut config = valid_config();
     config.crypto.payload_encryption.provider = KeyProviderKind::AwsKms;

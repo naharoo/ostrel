@@ -8,7 +8,7 @@ mod error;
 mod layout;
 pub mod types;
 
-pub use backend::Backend;
+pub use backend::{Backend, CLAIM_REPLAY_WINDOW};
 pub use clock::{Clock, ManualClock, ManualClockError, SystemClock};
 pub use error::{BackendError, BoxError, Result};
 pub use layout::{LAYOUT_VERSION, LayoutCheckError, check_layout};

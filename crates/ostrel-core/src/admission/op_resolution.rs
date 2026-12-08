@@ -6,7 +6,7 @@ use ostrel_config::{DEFAULT_EXPOSE_LABEL, ListenerConfig};
 use ostrel_proto::identifiers::OpId;
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_registry::contract_descriptor::exchange_pattern;
-use ostrel_registry::latest_revisions::{LatestRevisions, LoadedRevision, OpValidity};
+use ostrel_registry::latest_revisions::{LatestRevisions, LoadedOp, LoadedRevision, OpValidity};
 use ostrel_registry::op_policy::EffectiveOpPolicy;
 use ostrel_registry::schema_validation::PayloadSchema;
 use ostrel_registry::servability::listener_supports;
@@ -34,28 +34,12 @@ pub fn resolve_op(
         .map_err(|_invalid| Rejection::UnknownOp)?;
     let revision = latest.contract(id.package()).ok_or(Rejection::UnknownOp)?;
     let op = revision.op(&id).ok_or(Rejection::UnknownOp)?;
-    let expose = match op.policy() {
-        Some(policy) => policy.expose.value.clone(),
-        None => vec![DEFAULT_EXPOSE_LABEL.to_owned()],
-    };
-    let served = expose
-        .iter()
-        .filter(|label| listener.expose.contains(label))
-        .collect::<Vec<_>>();
-    if served.is_empty() {
-        return Err(Rejection::OpNotExposed);
-    }
+    ensure_visible_on(op, listener)?;
     let request_schema = match op.validity() {
         OpValidity::Valid(valid) => valid.request_schema().clone(),
         OpValidity::Invalid(_) => return Err(Rejection::OpInvalid),
     };
     let policy = op.policy().ok_or(Rejection::OpInvalid)?.clone();
-    if !served
-        .iter()
-        .any(|label| op.validity().is_servable_via(label))
-    {
-        return Err(Rejection::OpNotExposed);
-    }
     let exchange_pattern = exchange_pattern_of(&id, &revision)?;
     let deprecated = op.is_deprecated();
     Ok(ResolvedOp {
@@ -66,6 +50,29 @@ pub fn resolve_op(
         policy,
         request_schema,
     })
+}
+
+/// Whether a party on `listener` may see the op at all: the listener serves a label the op exposes, and a
+/// valid op does not expose that label only through ones no listener can serve. An INVALID op is visible
+/// wherever one of its labels is served, so that what it still holds stays reachable. This is the one rule that
+/// hides an op from a listener; every path that names an op or one of its calls applies it.
+pub fn ensure_visible_on(op: &LoadedOp, listener: &ListenerConfig) -> Result<(), Rejection> {
+    let expose = match op.policy() {
+        Some(policy) => policy.expose.value.clone(),
+        None => vec![DEFAULT_EXPOSE_LABEL.to_owned()],
+    };
+    let mut served = expose
+        .iter()
+        .filter(|label| listener.expose.contains(label));
+    let visible = match op.validity() {
+        OpValidity::Valid(_) => served.any(|label| op.validity().is_servable_via(label)),
+        OpValidity::Invalid(_) => served.next().is_some(),
+    };
+    if visible {
+        Ok(())
+    } else {
+        Err(Rejection::OpNotExposed)
+    }
 }
 
 /// Whether the Listener can carry the op's exchange pattern with the op's dispatch.

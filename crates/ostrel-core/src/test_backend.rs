@@ -18,7 +18,9 @@
 //!
 //! A Broadcast is modelled as far as its branches' dispatch, queue expiry and pre-claim failures go: one branch
 //! per group, each backing off, retrying and ending alone. A claimed attempt of a branch, a result, a lease, a
-//! timeout, a cancel and the collect decision are not modelled, and the call keeps no decided outcome.
+//! timeout and a cancel are not modelled, and nor is the collect rule: a test decides a Broadcast with
+//! `decide`, after which `branch_results` answers the decided snapshot, and before it the branches that ended
+//! as they stand, each in the order of the dispatch.
 //!
 //! It can drift from the real Backends; the conformance suite is what keeps those honest.
 
@@ -33,15 +35,18 @@ use ostrel_backend::types::{
     AuditEvent, AuditFilter, BranchRecord, CallFilter, CallMove, CallRecord, CallSelector,
     CallState, CallSummary, CancelMark, CancelReason, CancelRequest, CancelResult, Capabilities,
     Channel, ClaimId, ClaimRequest, CollectRule, Completion, ContractChange, ContractChanges,
-    Cursor, DedupRecord, DedupRecordState, DedupTerms, DispatchSpec, Event, EventStream, Expired,
-    ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState, Made, Moved, NewCall,
-    Next, NodeInfo, Page, Paged, PutRevision, RecordEffect, RegFilter, RegRenewal, Registration,
-    RegistrationInfo, Resolve, ResolveReason, ResolveTarget, Revision, RevisionMeta,
-    RevisionNumber, RevisionWrite, Seq, SessionId, StoppingMark, StoredResult, StreamItem,
-    StreamRef, StreamState, SweepKind, Target, Transition, WrappedDek, dedup_hash, expires_at,
+    Cursor, DecidedOutcome, DedupRecord, DedupRecordState, DedupTerms, DispatchSpec, Event,
+    EventStream, Expired, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState,
+    Made, Moved, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RecordEffect, RegFilter,
+    RegRenewal, Registration, RegistrationInfo, Resolve, ResolveReason, ResolveTarget, Revision,
+    RevisionMeta, RevisionNumber, RevisionWrite, Seq, SessionId, StoppingMark, StoredResult,
+    StreamItem, StreamRef, StreamState, SweepKind, Target, Transition, WrappedDek, dedup_hash,
+    expires_at,
 };
 use ostrel_backend::{Backend, BackendError, Clock, ManualClock, Result};
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, Outcome, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{
+    BranchResult, ExchangePattern, Executed, Outcome, OutcomeCode, Progress,
+};
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
 
 #[cfg(test)]
@@ -128,6 +133,10 @@ pub(crate) enum FakeCall {
     Result {
         call_id: CallId,
     },
+    BranchResults {
+        call_id: CallId,
+        excluded: BTreeSet<String>,
+    },
     ClaimExpired {
         kind: ExpiryKind,
         batch: u32,
@@ -158,11 +167,17 @@ pub(crate) enum FailingMethod {
     NodeHeartbeat,
     Members,
     Register,
+    /// The registration stays: the call fails as never sent.
+    Deregister,
     Renew,
     ClaimInvocations,
+    /// The claim is made and its answer is lost: the call answers `Ambiguous`.
+    ClaimAnswerLost,
     Progress,
     Cancel,
     Call,
+    Revision,
+    BranchResults,
     Calls,
     ClaimExpired,
     AckExpired,
@@ -283,8 +298,13 @@ struct StoredCall {
     wait_until: Option<Ts>,
     /// The rule a Broadcast was dispatched with; `None` for a unicast call.
     collect: Option<CollectRule>,
+    /// The outcome the collect rule decided for a Broadcast with the branches as they stood, fixed from then
+    /// on; the call itself ends only when its stopping branches have.
+    decided: Option<DecidedOutcome>,
+    /// The latest progress report of any attempt of the call.
+    progress: Option<Progress>,
     /// The branches of a Broadcast, one per group of its membership snapshot; empty for a unicast call.
-    branches: BTreeMap<GroupName, StoredBranch>,
+    branches: Branches,
 }
 
 /// A branch of a Broadcast. The fake models its dispatch, its queue expiry, its pre-claim failures and the
@@ -303,6 +323,46 @@ struct StoredBranch {
     /// While the branch is `QUEUED`, when its invocation leaves the queue of the group named like the branch.
     queued_until: Option<Ts>,
     attempt: Option<StoredAttempt>,
+    /// The response of the attempt that won the branch; empty for a branch that did not answer.
+    response: Bytes,
+}
+
+/// The branches of a Broadcast in the order of its dispatch, as every Backend keeps and reports them.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Branches(Vec<(GroupName, StoredBranch)>);
+
+impl Branches {
+    fn get(&self, group: &GroupName) -> Option<&StoredBranch> {
+        self.0
+            .iter()
+            .find(|(named, _)| named == group)
+            .map(|(_, branch)| branch)
+    }
+
+    fn get_mut(&mut self, group: &GroupName) -> Option<&mut StoredBranch> {
+        self.0
+            .iter_mut()
+            .find(|(named, _)| named == group)
+            .map(|(_, branch)| branch)
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&GroupName, &StoredBranch)> {
+        self.0.iter().map(|(group, branch)| (group, branch))
+    }
+
+    fn values(&self) -> impl Iterator<Item = &StoredBranch> {
+        self.0.iter().map(|(_, branch)| branch)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl FromIterator<(GroupName, StoredBranch)> for Branches {
+    fn from_iter<I: IntoIterator<Item = (GroupName, StoredBranch)>>(branches: I) -> Self {
+        Self(branches.into_iter().collect())
+    }
 }
 
 impl StoredBranch {
@@ -497,6 +557,9 @@ struct FakeState {
     admit_replies: VecDeque<AdmitReply>,
     /// The gates the next `call` reads wait on, after they have read, one gate per read.
     call_holds: VecDeque<Arc<AdmitGate>>,
+    branch_holds: VecDeque<Arc<AdmitGate>>,
+    /// The gates the next `wait` calls wait on, before they apply, one gate per call.
+    wait_holds: VecDeque<Arc<AdmitGate>>,
     /// The gates the next `subscribe` calls wait on, before they subscribe, one gate per call.
     subscribe_holds: VecDeque<Arc<AdmitGate>>,
     /// The membership a test set for an op, which `members` answers instead of the derived one.
@@ -506,6 +569,7 @@ struct FakeState {
     /// How many of the next calls of each method fail as never sent.
     failures: BTreeMap<FailingMethod, u32>,
     dispatch_replies: VecDeque<TransitionReply>,
+    wait_replies: VecDeque<TransitionReply>,
     resolve_replies: VecDeque<TransitionReply>,
     complete_replies: VecDeque<CompleteReply>,
     /// The claimable expiry index: the entry of each kind about each subject, and when it is due.
@@ -598,7 +662,7 @@ pub(crate) struct FakeBackend {
     clock: Arc<ManualClock>,
     state: Mutex<FakeState>,
     /// While set, `calls` answers only once the gate is released.
-    calls_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    calls_gate: Mutex<Option<Arc<tokio::sync::watch::Sender<bool>>>>,
 }
 
 impl FakeBackend {
@@ -634,12 +698,14 @@ impl FakeBackend {
         }
     }
 
-    /// From now every `calls` waits, after it was recorded, until `release_calls`.
+    /// From now every `calls` waits, after it was recorded, until `release_calls`; a release that comes before
+    /// the wait begins is not lost, because the gate holds its state.
     pub(crate) fn hold_calls(&self) {
         *self
             .calls_gate
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(tokio::sync::Notify::new()));
+            .unwrap_or_else(PoisonError::into_inner) =
+            Some(Arc::new(tokio::sync::watch::channel(false).0));
     }
 
     /// Answers the `calls` held so far and every later one at once.
@@ -650,7 +716,7 @@ impl FakeBackend {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some(gate) = gate {
-            gate.notify_waiters();
+            gate.send_replace(true);
         }
     }
 
@@ -667,6 +733,29 @@ impl FakeBackend {
         entry.1.push(revision);
     }
 
+    /// The Backend no longer holds the stored revision `number` of `package`, as after a retention sweep.
+    pub(crate) fn forget_revision(&self, package: &ContractPackage, number: RevisionNumber) {
+        let mut state = self.state();
+        if let Some((_, revisions)) = state.contracts.get_mut(package) {
+            revisions.retain(|revision| revision.meta.revision != number);
+        }
+    }
+
+    /// Replaces the descriptor set of the stored revision `number` of `package` with bytes that do not decode.
+    pub(crate) fn corrupt_revision(&self, package: &ContractPackage, number: RevisionNumber) {
+        let mut state = self.state();
+        let stored = state
+            .contracts
+            .get_mut(package)
+            .and_then(|(_, revisions)| {
+                revisions
+                    .iter_mut()
+                    .find(|revision| revision.meta.revision == number)
+            })
+            .expect("the fake corrupts only stored revisions");
+        stored.descriptor_set = Bytes::from_static(b"garbage");
+    }
+
     /// The next `admit` calls are answered by `replies`, in order; later calls behave normally.
     pub(crate) fn script_admits(&self, replies: impl IntoIterator<Item = AdmitReply>) {
         self.state().admit_replies.extend(replies);
@@ -677,6 +766,22 @@ impl FakeBackend {
     pub(crate) fn hold_next_call_read(&self) -> Arc<AdmitGate> {
         let gate = Arc::new(AdmitGate::default());
         self.state().call_holds.push_back(Arc::clone(&gate));
+        gate
+    }
+
+    /// The next `wait` call is recorded, then held before it applies until the returned gate is released, so a
+    /// test can let a second call run between a node's decision to wait and the wait itself.
+    pub(crate) fn hold_next_wait(&self) -> Arc<AdmitGate> {
+        let gate = Arc::new(AdmitGate::default());
+        self.state().wait_holds.push_back(Arc::clone(&gate));
+        gate
+    }
+
+    /// The next `branch_results` read answers what it read, but only once the returned gate is released, so a
+    /// test can change the Backend between that read and the read of the call that follows it.
+    pub(crate) fn hold_next_branch_read(&self) -> Arc<AdmitGate> {
+        let gate = Arc::new(AdmitGate::default());
+        self.state().branch_holds.push_back(Arc::clone(&gate));
         gate
     }
 
@@ -696,6 +801,11 @@ impl FakeBackend {
     /// The next `dispatch` calls are answered by `replies`, in order; later calls behave normally.
     pub(crate) fn script_dispatches(&self, replies: impl IntoIterator<Item = TransitionReply>) {
         self.state().dispatch_replies.extend(replies);
+    }
+
+    /// The next `wait` calls are answered by `replies`, in order; later calls behave normally.
+    pub(crate) fn script_waits(&self, replies: impl IntoIterator<Item = TransitionReply>) {
+        self.state().wait_replies.extend(replies);
     }
 
     /// The next `resolve` calls are answered by `replies`, in order; later calls behave normally.
@@ -733,7 +843,34 @@ impl FakeBackend {
             .map(|stored| stored.call.clone())
     }
 
+    /// The collect rule decides the Broadcast now, as a Backend does when the rule holds, the deadline passes
+    /// or a cancel stands: the snapshot fixes `outcome` and the branches in the order of the dispatch, a branch
+    /// that has not ended with `stopping`. Nothing is announced and no branch ends.
+    pub(crate) fn decide(&self, call_id: CallId, outcome: Outcome, stopping: &Outcome) {
+        let mut state = self.state();
+        let stored = state
+            .admitted
+            .get_mut(&call_id)
+            .expect("a call that is decided was admitted");
+        let branches = stored
+            .branches
+            .iter()
+            .map(|(group, branch)| BranchResult {
+                group: group.to_string(),
+                outcome: branch.outcome.clone().or_else(|| Some(stopping.clone())),
+                payload: branch.response.to_vec(),
+            })
+            .collect();
+        stored.decided = Some(DecidedOutcome { outcome, branches });
+    }
+
     /// From now `call` finds no record of the call, though the call is still listed.
+    /// Forgets every claim it could replay, as the Backend does once its replay window has ended, so a repeat of
+    /// one is a new claim.
+    pub(crate) fn forget_claim_replays(&self) {
+        self.state().claim_replays.clear();
+    }
+
     pub(crate) fn lose_record(&self, call_id: CallId) {
         self.state().lost_records.insert(call_id);
     }
@@ -893,7 +1030,9 @@ impl FakeBackend {
                 retries: 0,
                 wait_until: None,
                 collect: None,
-                branches: BTreeMap::new(),
+                decided: None,
+                progress: None,
+                branches: Branches::default(),
             },
         );
         schedule_call_entry(
@@ -1147,7 +1286,11 @@ impl FakeBackend {
                 detail: "a claim needs a max of at least one invocation".to_owned(),
             });
         }
+        let answer_lost = failing(&mut state, FailingMethod::ClaimAnswerLost);
         if let Some(replayed) = state.claim_replays.get(&request.claim_id) {
+            if answer_lost {
+                return scripted(|source| BackendError::Ambiguous { source });
+            }
             return Ok(replayed.clone());
         }
         let held = state
@@ -1180,6 +1323,9 @@ impl FakeBackend {
         state
             .claim_replays
             .insert(request.claim_id.clone(), invocations.clone());
+        if answer_lost {
+            return scripted(|source| BackendError::Ambiguous { source });
+        }
         Ok(invocations)
     }
 
@@ -1474,6 +1620,7 @@ impl FakeBackend {
                         pending_outcome: None,
                         queued_until: Some(spec.queue_expires_at),
                         attempt: None,
+                        response: Bytes::new(),
                     },
                 )
             })
@@ -1745,8 +1892,8 @@ impl FakeBackend {
                     })
                     .collect()
             },
-            decided_outcome: None,
-            progress: None,
+            decided_outcome: stored.decided.clone(),
+            progress: stored.progress.clone(),
             outcome: stored.outcome.clone(),
             expires_at: stored.expires_at(),
         })
@@ -2169,6 +2316,7 @@ fn complete_branch_attempt(
         return Completion::AlreadyCompleted;
     }
     let reported = outcome_of_result(&result, made.record.stopping.is_some());
+    let reported_wins = reported.wins;
     made.record.outcome = Some(reported.outcome.clone());
     made.record.ended_at = Some(now);
     forget_attempt_entries(state, attempt_ref);
@@ -2188,6 +2336,9 @@ fn complete_branch_attempt(
             .map(|branch| branch.decided_outcome(call_id, &decisive))
             .expect("the branch that answered exists");
         end_branch(state, call_id, group, decided);
+        if reported_wins && let Some(branch) = branch_mut(state, call_id, group) {
+            branch.response = response_of(&result);
+        }
     }
     branch_answered(state, call_id, group, attempt_ref, result)
 }
@@ -2426,7 +2577,7 @@ fn branch_attempt_ref(call_id: CallId, group: &GroupName, attempt: AttemptNumber
 
 /// The state a Broadcast shows while its branches wait or run, as the Backend derives it; `kept` while none of
 /// them is queued or backing off.
-fn derived_state(branches: &BTreeMap<GroupName, StoredBranch>, kept: CallState) -> CallState {
+fn derived_state(branches: &Branches, kept: CallState) -> CallState {
     let any = |wanted| branches.values().any(|branch| branch.state == wanted);
     if any(CallState::Running) {
         CallState::Running
@@ -2982,9 +3133,6 @@ fn renew_attempt(
     now: Ts,
 ) -> AttemptState {
     let attempt_ref = &entry.attempt_ref;
-    if attempt_ref.branch != Branch::Unicast {
-        return AttemptState::Gone;
-    }
     let interval = state
         .admitted
         .get(&attempt_ref.call_id)
@@ -2992,7 +3140,13 @@ fn renew_attempt(
     let live = state
         .admitted
         .get_mut(&attempt_ref.call_id)
-        .and_then(|stored| stored.attempt.as_mut())
+        .and_then(|stored| match &attempt_ref.branch {
+            Branch::Unicast => stored.attempt.as_mut(),
+            Branch::Group(group) => stored
+                .branches
+                .get_mut(group)
+                .and_then(|branch| branch.attempt.as_mut()),
+        })
         .filter(|attempt| attempt.record.attempt == attempt_ref.attempt)
         .filter(|attempt| attempt.record.ended_at.is_none())
         .filter(|attempt| attempt.record.lease_expires_at > now);
@@ -3016,6 +3170,11 @@ fn renew_attempt(
             attempt.reported_at = Some(now);
             due_after(now, interval?)
         });
+    if let Some(report) = &entry.progress
+        && let Some(stored) = state.admitted.get_mut(&attempt_ref.call_id)
+    {
+        stored.progress = Some(report.clone());
+    }
     schedule_attempt_entry(
         &mut state.expiry,
         ExpiryKind::AttemptLease,
@@ -3384,6 +3543,9 @@ impl Backend for FakeBackend {
             package: package.clone(),
             rev,
         });
+        if failing(&mut self.state(), FailingMethod::Revision) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
         Ok(self
             .state()
             .contracts
@@ -3444,7 +3606,11 @@ impl Backend for FakeBackend {
 
     async fn deregister(&self, reg_id: &RegId) -> Result<()> {
         self.record(FakeCall::Deregister { reg_id: *reg_id });
-        self.state().registrations.remove(reg_id);
+        let mut state = self.state();
+        if failing(&mut state, FailingMethod::Deregister) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
+        state.registrations.remove(reg_id);
         Ok(())
     }
 
@@ -3496,7 +3662,19 @@ impl Backend for FakeBackend {
             until,
             recheck_at,
         });
+        let hold = self.state().wait_holds.pop_front();
+        if let Some(gate) = hold {
+            gate.entered.notify_one();
+            gate.release.notified().await;
+        }
         let mut state = self.state();
+        match state.wait_replies.pop_front() {
+            Some(TransitionReply::NotExecuted) => {
+                return scripted(|source| BackendError::NotExecuted { source });
+            }
+            Some(TransitionReply::Stale) => return Ok(Transition::Stale),
+            None => {}
+        }
         let Some(stored) = state
             .admitted
             .get_mut(call)
@@ -3607,7 +3785,10 @@ impl Backend for FakeBackend {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         if let Some(gate) = gate {
-            gate.notified().await;
+            let mut receiver = gate.subscribe();
+            if receiver.wait_for(|released| *released).await.is_err() {
+                return scripted(|source| BackendError::NotExecuted { source });
+            }
         }
         if failing(&mut self.state(), FailingMethod::Calls) {
             return scripted(|source| BackendError::NotExecuted { source });
@@ -3665,6 +3846,47 @@ impl Backend for FakeBackend {
             .admitted
             .get(id)
             .and_then(|stored| stored.result.clone()))
+    }
+
+    async fn branch_results(
+        &self,
+        id: &CallId,
+        excluded: &BTreeSet<String>,
+    ) -> Result<Option<Vec<BranchResult>>> {
+        self.record(FakeCall::BranchResults {
+            call_id: *id,
+            excluded: excluded.clone(),
+        });
+        if failing(&mut self.state(), FailingMethod::BranchResults) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
+        let read = self.state().admitted.get(id).map(|stored| {
+            if let Some(decided) = &stored.decided {
+                return decided
+                    .branches
+                    .iter()
+                    .filter(|result| !excluded.contains(&result.group))
+                    .cloned()
+                    .collect();
+            }
+            stored
+                .branches
+                .iter()
+                .filter(|(_, branch)| branch.state == CallState::Completed)
+                .filter(|(group, _)| !excluded.contains(&group.to_string()))
+                .map(|(group, branch)| BranchResult {
+                    group: group.to_string(),
+                    outcome: branch.outcome.clone(),
+                    payload: branch.response.to_vec(),
+                })
+                .collect()
+        });
+        let hold = self.state().branch_holds.pop_front();
+        if let Some(gate) = hold {
+            gate.entered.notify_one();
+            gate.release.notified().await;
+        }
+        Ok(read)
     }
 
     async fn dedup_record(&self, op: &OpId, scope: &str, key: &str) -> Result<Option<DedupRecord>> {

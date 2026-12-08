@@ -8,15 +8,16 @@ use std::future::{Future, IntoFuture};
 use std::pin::Pin;
 use std::sync::Arc;
 
-use ostrel_sdk::identifiers::{GroupName, OpId, OpIdError};
+use ostrel_sdk::identifiers::{GroupName, OpId};
 use ostrel_sdk::{
-    Call, CallError, CallTimeout, Client, Completion, Ctx, DeclaredError, DeclaredReply, Failure,
-    Handled, Handler, Handlers, HandlersError, Interruption, MetadataName, UserToken,
+    BranchResult, BranchStream, Call, CallError, CallTimeout, Client, Collected, Completion, Ctx,
+    DeclaredError, DeclaredReply, Failure, Handled, Handler, HandlerError, Handlers, HandlersError,
+    Interruption, MetadataName, ProgressObserver, ProgressReport, UserToken,
 };
 use prost::Message as _;
 
 /// The content hash of `DESCRIPTOR_SET`, which a responder registers this contract by.
-pub const CONTENT_HASH: &str = "sha256:b7aae53efe168ed6907576ce797b040e612ddfce19b704ac27e99a5d4fca6c05";
+pub const CONTENT_HASH: &str = "sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223";
 
 /// The versions of `ostrel-sdk` that read the gateway protocol the way this stub expects.
 pub const REQUIRED_RUNTIME: &str = "^0.1.0";
@@ -27,12 +28,16 @@ struct CallOptions {
     on_behalf_of: Option<UserToken>,
     timeout: Option<CallTimeout>,
     target_group: Option<GroupName>,
+    idempotency_key: Option<String>,
     metadata: Vec<(MetadataName, String)>,
 }
 
 impl CallOptions {
     fn apply(self, call: Call) -> Call {
         let mut call = call;
+        if let Some(key) = self.idempotency_key {
+            call = call.idempotency_key(key);
+        }
         if let Some(user) = self.on_behalf_of {
             call = call.on_behalf_of(user);
         }
@@ -73,10 +78,11 @@ where
         Completion::Response(payload) => R::decode(payload.as_slice()).map_err(|source| {
             interrupted(Interruption::UnreadableResponse {
                 reason: format!("the response does not decode: {source}"),
+                executed: ostrel_sdk::Executed::Yes,
             })
         }),
         Completion::Declared(error) => match declared(&error) {
-            Ok(app) => Err(CallError::App(app)),
+            Ok(app) => Err(CallError::App(error.declared(app))),
             Err(interruption) => Err(interrupted(interruption)),
         },
         Completion::Failed(failure) => Err(CallError::Ostrel(failure)),
@@ -88,6 +94,8 @@ pub struct Orders;
 
 impl Orders {
     pub const CREATE: &str = "acme.orders.v1.Orders/Create";
+    pub const AMEND: &str = "acme.orders.v1.Orders/Amend";
+    pub const RESTOCK: &str = "acme.orders.v1.Orders/Restock";
     pub const CANCEL: &str = "acme.orders.v1.Orders/Cancel";
     pub const RESERVE: &str = "acme.orders.v1.Orders/Reserve";
     pub const TRACK: &str = "acme.orders.v1.Orders/Track";
@@ -99,6 +107,8 @@ impl Orders {
 pub struct OrdersClient {
     ostrel: Client,
     create: OpId,
+    amend: OpId,
+    restock: OpId,
     cancel: OpId,
     reserve: OpId,
     track: OpId,
@@ -106,19 +116,17 @@ pub struct OrdersClient {
 }
 
 impl OrdersClient {
-    /// # Errors
-    ///
-    /// Returns the error of the first op id that does not parse, which only a defect of
-    /// `protoc-gen-ostrel` produces.
-    pub fn new(ostrel: &Client) -> Result<Self, OpIdError> {
-        Ok(Self {
+    pub fn new(ostrel: &Client) -> Self {
+        Self {
             ostrel: ostrel.clone(),
-            create: Orders::CREATE.parse()?,
-            cancel: Orders::CANCEL.parse()?,
-            reserve: Orders::RESERVE.parse()?,
-            track: Orders::TRACK.parse()?,
-            r#move: Orders::MOVE.parse()?,
-        })
+            create: ostrel_sdk::op_id!("acme.orders.v1.Orders/Create"),
+            amend: ostrel_sdk::op_id!("acme.orders.v1.Orders/Amend"),
+            restock: ostrel_sdk::op_id!("acme.orders.v1.Orders/Restock"),
+            cancel: ostrel_sdk::op_id!("acme.orders.v1.Orders/Cancel"),
+            reserve: ostrel_sdk::op_id!("acme.orders.v1.Orders/Reserve"),
+            track: ostrel_sdk::op_id!("acme.orders.v1.Orders/Track"),
+            r#move: ostrel_sdk::op_id!("acme.orders.v1.Orders/Move"),
+        }
     }
 
     pub fn create(&self, request: crate::pb::CreateOrderRequest) -> OrdersCreateCall {
@@ -127,6 +135,27 @@ impl OrdersClient {
             op: self.create.clone(),
             request,
             options: CallOptions::default(),
+            progress: ProgressObserver::default(),
+        }
+    }
+
+    pub fn amend(&self, request: crate::pb::CreateOrderRequest) -> OrdersAmendCall {
+        OrdersAmendCall {
+            ostrel: self.ostrel.clone(),
+            op: self.amend.clone(),
+            request,
+            options: CallOptions::default(),
+            progress: ProgressObserver::default(),
+        }
+    }
+
+    pub fn restock(&self, request: crate::pb::CreateOrderRequest) -> OrdersRestockCall {
+        OrdersRestockCall {
+            ostrel: self.ostrel.clone(),
+            op: self.restock.clone(),
+            request,
+            options: CallOptions::default(),
+            progress: ProgressObserver::default(),
         }
     }
 
@@ -137,6 +166,7 @@ impl OrdersClient {
             op: self.cancel.clone(),
             request,
             options: CallOptions::default(),
+            progress: ProgressObserver::default(),
         }
     }
 
@@ -146,6 +176,7 @@ impl OrdersClient {
             op: self.reserve.clone(),
             request,
             options: CallOptions::default(),
+            progress: ProgressObserver::default(),
         }
     }
 
@@ -155,6 +186,7 @@ impl OrdersClient {
             op: self.track.clone(),
             request,
             options: CallOptions::default(),
+            progress: ProgressObserver::default(),
         }
     }
 
@@ -164,6 +196,7 @@ impl OrdersClient {
             op: self.r#move.clone(),
             request,
             options: CallOptions::default(),
+            progress: ProgressObserver::default(),
         }
     }
 }
@@ -176,31 +209,43 @@ pub trait OrdersHandler: Send + Sync + 'static {
         &self,
         ctx: Ctx,
         request: crate::pb::CreateOrderRequest,
-    ) -> impl Future<Output = Result<crate::pb::CreateOrderResponse, OrdersCreateError>> + Send;
+    ) -> impl Future<Output = Result<crate::pb::CreateOrderResponse, HandlerError<OrdersCreateError>>> + Send;
+
+    fn amend(
+        &self,
+        ctx: Ctx,
+        request: crate::pb::CreateOrderRequest,
+    ) -> impl Future<Output = Result<crate::pb::CreateOrderResponse, HandlerError<OrdersAmendError>>> + Send;
+
+    fn restock(
+        &self,
+        ctx: Ctx,
+        request: crate::pb::CreateOrderRequest,
+    ) -> impl Future<Output = Result<crate::pb::CreateOrderResponse, HandlerError<OrdersRestockError>>> + Send;
 
     fn cancel(
         &self,
         ctx: Ctx,
         request: crate::pb::CancelOrderRequest,
-    ) -> impl Future<Output = Result<crate::pb::Acknowledgement, OrdersCancelError>> + Send;
+    ) -> impl Future<Output = Result<crate::pb::Acknowledgement, HandlerError<OrdersCancelError>>> + Send;
 
     fn reserve(
         &self,
         ctx: Ctx,
         request: crate::pb::ReserveRequest,
-    ) -> impl Future<Output = Result<crate::pb::Acknowledgement, OrdersReserveError>> + Send;
+    ) -> impl Future<Output = Result<crate::pb::Acknowledgement, HandlerError<OrdersReserveError>>> + Send;
 
     fn track(
         &self,
         ctx: Ctx,
         request: crate::pb::TrackRequest,
-    ) -> impl Future<Output = Result<crate::pb::Acknowledgement, OrdersTrackError>> + Send;
+    ) -> impl Future<Output = Result<crate::pb::Acknowledgement, HandlerError<OrdersTrackError>>> + Send;
 
     fn r#move(
         &self,
         ctx: Ctx,
         request: crate::pb::CancelOrderRequest,
-    ) -> impl Future<Output = Result<crate::pb::Acknowledgement, OrdersMoveError>> + Send;
+    ) -> impl Future<Output = Result<crate::pb::Acknowledgement, HandlerError<OrdersMoveError>>> + Send;
 
     /// The handlers of every op of the service, which `Client::serve` runs.
     fn handlers(self) -> Result<Handlers, HandlersError>
@@ -208,30 +253,38 @@ pub trait OrdersHandler: Send + Sync + 'static {
         Self: Sized,
     {
         let handler = Arc::new(self);
-        Handlers::new(
+        Handlers::for_contract(
             DESCRIPTOR_SET,
-            CONTENT_HASH,
+            ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"),
             vec![
-                Handler::of(Orders::CREATE, {
+                Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Orders/Create"), {
                     let handler = Arc::clone(&handler);
                     move |ctx, payload| orders_create_dispatch(Arc::clone(&handler), ctx, payload)
-                })?,
-                Handler::of(Orders::CANCEL, {
+                }),
+                Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Orders/Amend"), {
+                    let handler = Arc::clone(&handler);
+                    move |ctx, payload| orders_amend_dispatch(Arc::clone(&handler), ctx, payload)
+                }),
+                Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Orders/Restock"), {
+                    let handler = Arc::clone(&handler);
+                    move |ctx, payload| orders_restock_dispatch(Arc::clone(&handler), ctx, payload)
+                }),
+                Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Orders/Cancel"), {
                     let handler = Arc::clone(&handler);
                     move |ctx, payload| orders_cancel_dispatch(Arc::clone(&handler), ctx, payload)
-                })?,
-                Handler::of(Orders::RESERVE, {
+                }),
+                Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Orders/Reserve"), {
                     let handler = Arc::clone(&handler);
                     move |ctx, payload| orders_reserve_dispatch(Arc::clone(&handler), ctx, payload)
-                })?,
-                Handler::of(Orders::TRACK, {
+                }),
+                Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Orders/Track"), {
                     let handler = Arc::clone(&handler);
                     move |ctx, payload| orders_track_dispatch(Arc::clone(&handler), ctx, payload)
-                })?,
-                Handler::of(Orders::MOVE, {
+                }),
+                Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Orders/Move"), {
                     let handler = Arc::clone(&handler);
                     move |ctx, payload| orders_move_dispatch(Arc::clone(&handler), ctx, payload)
-                })?,
+                }),
             ],
         )
     }
@@ -242,6 +295,20 @@ pub trait OrdersHandler: Send + Sync + 'static {
 pub enum OrdersCreateError {
     InsufficientStock(crate::pb::InsufficientStock),
     OrderAlreadyExists(crate::pb::OrderAlreadyExists),
+}
+
+impl OrdersCreateError {
+    /// Marks the error as one the handler vouches the call may try again after.
+    #[must_use]
+    pub fn retryable(self) -> HandlerError<Self> {
+        HandlerError::from(self).retryable()
+    }
+
+    /// A human-readable message the caller can read, which the node sanitizes first.
+    #[must_use]
+    pub fn with_message(self, message: String) -> HandlerError<Self> {
+        HandlerError::from(self).with_message(message)
+    }
 }
 
 impl fmt::Display for OrdersCreateError {
@@ -268,6 +335,7 @@ fn orders_create_error(error: &DeclaredError) -> Result<OrdersCreateError, Inter
                     reason: format!(
                         "the error `acme.orders.v1.InsufficientStock` does not decode: {source}"
                     ),
+                    executed: error.executed(),
                 })
         }
         "acme.orders.v1.OrderAlreadyExists" => {
@@ -277,10 +345,12 @@ fn orders_create_error(error: &DeclaredError) -> Result<OrdersCreateError, Inter
                     reason: format!(
                         "the error `acme.orders.v1.OrderAlreadyExists` does not decode: {source}"
                     ),
+                    executed: error.executed(),
                 })
         }
         type_name => Err(Interruption::UndeclaredError {
             type_name: type_name.to_owned(),
+            executed: error.executed(),
         }),
     }
 }
@@ -295,6 +365,7 @@ pub struct OrdersCreateCall {
     op: OpId,
     request: crate::pb::CreateOrderRequest,
     options: CallOptions,
+    progress: ProgressObserver,
 }
 
 impl OrdersCreateCall {
@@ -318,6 +389,16 @@ impl OrdersCreateCall {
         self.options.metadata.push((name, value));
         self
     }
+
+    /// Hands every report the call's responder makes while the call is waited on to `observe`.
+    #[must_use]
+    pub fn on_progress(
+        mut self,
+        observe: impl FnMut(ProgressReport) + Send + 'static,
+    ) -> Self {
+        self.progress = ProgressObserver::new(observe);
+        self
+    }
 }
 
 impl IntoFuture for OrdersCreateCall {
@@ -329,10 +410,12 @@ impl IntoFuture for OrdersCreateCall {
             if self.request.order_id.is_empty() {
                 return Err(missing_idempotency_key(Orders::CREATE, "order_id"));
             }
+            let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.CreateOrderRequest".to_owned());
+            let call = self.options.apply(call).keyed_by_its_request();
             completed(
-                self.ostrel.call(self.options.apply(call)).await,
+                self.ostrel.call_reporting(call, progress.observer()).await,
                 orders_create_error,
             )
         })
@@ -368,7 +451,305 @@ fn orders_create_dispatch<H: OrdersHandler>(
         };
         match handler.create(ctx, request).await {
             Ok(response) => Handled::Response(response.encode_to_vec()),
-            Err(error) => Handled::Declared(orders_create_reply(&error)),
+            Err(error) => error.into_handled(orders_create_reply),
+        }
+    })
+}
+
+/// The errors `acme.orders.v1.Orders/Amend` declares.
+#[derive(Debug)]
+pub enum OrdersAmendError {
+    InsufficientStock(crate::pb::InsufficientStock),
+}
+
+impl OrdersAmendError {
+    /// Marks the error as one the handler vouches the call may try again after.
+    #[must_use]
+    pub fn retryable(self) -> HandlerError<Self> {
+        HandlerError::from(self).retryable()
+    }
+
+    /// A human-readable message the caller can read, which the node sanitizes first.
+    #[must_use]
+    pub fn with_message(self, message: String) -> HandlerError<Self> {
+        HandlerError::from(self).with_message(message)
+    }
+}
+
+impl fmt::Display for OrdersAmendError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InsufficientStock(_) => {
+                formatter.write_str("the op reported `acme.orders.v1.InsufficientStock`")
+            }
+        }
+    }
+}
+
+impl std::error::Error for OrdersAmendError {}
+
+fn orders_amend_error(error: &DeclaredError) -> Result<OrdersAmendError, Interruption> {
+    match error.type_name() {
+        "acme.orders.v1.InsufficientStock" => {
+            crate::pb::InsufficientStock::decode(error.payload())
+                .map(OrdersAmendError::InsufficientStock)
+                .map_err(|source| Interruption::UnreadableResponse {
+                    reason: format!(
+                        "the error `acme.orders.v1.InsufficientStock` does not decode: {source}"
+                    ),
+                    executed: error.executed(),
+                })
+        }
+        type_name => Err(Interruption::UndeclaredError {
+            type_name: type_name.to_owned(),
+            executed: error.executed(),
+        }),
+    }
+}
+
+/// The call of `acme.orders.v1.Orders/Amend` a caller tightens before awaiting it.
+///
+/// Awaiting it sends nothing and answers `REJECTED/INVALID_ARGUMENT`, executed `NO`, when
+/// `order_id`, the op's idempotency key field, is empty.
+#[derive(Debug)]
+pub struct OrdersAmendCall {
+    ostrel: Client,
+    op: OpId,
+    request: crate::pb::CreateOrderRequest,
+    options: CallOptions,
+    progress: ProgressObserver,
+}
+
+impl OrdersAmendCall {
+    /// The end user the call is made for.
+    #[must_use]
+    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
+        self.options.on_behalf_of = Some(user);
+        self
+    }
+
+    /// How long the caller gives the call, which only tightens the op's own timeout.
+    #[must_use]
+    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+        self.options.timeout = Some(timeout);
+        self
+    }
+
+    /// One metadata entry the responder receives unchanged.
+    #[must_use]
+    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
+        self.options.metadata.push((name, value));
+        self
+    }
+
+    /// Hands every report the call's responder makes while the call is waited on to `observe`.
+    #[must_use]
+    pub fn on_progress(
+        mut self,
+        observe: impl FnMut(ProgressReport) + Send + 'static,
+    ) -> Self {
+        self.progress = ProgressObserver::new(observe);
+        self
+    }
+}
+
+impl IntoFuture for OrdersAmendCall {
+    type Output = Result<crate::pb::CreateOrderResponse, CallError<OrdersAmendError>>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            if self.request.order_id.is_empty() {
+                return Err(missing_idempotency_key(Orders::AMEND, "order_id"));
+            }
+            let mut progress = self.progress;
+            let call = Call::of(self.op, self.request.encode_to_vec())
+                .request_type("acme.orders.v1.CreateOrderRequest".to_owned());
+            let call = self.options.apply(call).keyed_by_its_request();
+            completed(
+                self.ostrel.call_reporting(call, progress.observer()).await,
+                orders_amend_error,
+            )
+        })
+    }
+}
+
+fn orders_amend_reply(error: &OrdersAmendError) -> DeclaredReply {
+    match error {
+        OrdersAmendError::InsufficientStock(error) => {
+            DeclaredReply::new("acme.orders.v1.InsufficientStock", error.encode_to_vec())
+        }
+    }
+}
+
+fn orders_amend_dispatch<H: OrdersHandler>(
+    handler: Arc<H>,
+    ctx: Ctx,
+    payload: Vec<u8>,
+) -> Pin<Box<dyn Future<Output = Handled> + Send>> {
+    Box::pin(async move {
+        let request = match crate::pb::CreateOrderRequest::decode(payload.as_slice()) {
+            Ok(request) => request,
+            Err(source) => {
+                return Handled::Undeclared {
+                    description: format!(
+                        "the request does not decode as `acme.orders.v1.CreateOrderRequest`: {source}"
+                    ),
+                };
+            }
+        };
+        match handler.amend(ctx, request).await {
+            Ok(response) => Handled::Response(response.encode_to_vec()),
+            Err(error) => error.into_handled(orders_amend_reply),
+        }
+    })
+}
+
+/// The errors `acme.orders.v1.Orders/Restock` declares.
+#[derive(Debug)]
+pub enum OrdersRestockError {
+    InsufficientStock(crate::pb::InsufficientStock),
+}
+
+impl OrdersRestockError {
+    /// Marks the error as one the handler vouches the call may try again after.
+    #[must_use]
+    pub fn retryable(self) -> HandlerError<Self> {
+        HandlerError::from(self).retryable()
+    }
+
+    /// A human-readable message the caller can read, which the node sanitizes first.
+    #[must_use]
+    pub fn with_message(self, message: String) -> HandlerError<Self> {
+        HandlerError::from(self).with_message(message)
+    }
+}
+
+impl fmt::Display for OrdersRestockError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InsufficientStock(_) => {
+                formatter.write_str("the op reported `acme.orders.v1.InsufficientStock`")
+            }
+        }
+    }
+}
+
+impl std::error::Error for OrdersRestockError {}
+
+fn orders_restock_error(error: &DeclaredError) -> Result<OrdersRestockError, Interruption> {
+    match error.type_name() {
+        "acme.orders.v1.InsufficientStock" => {
+            crate::pb::InsufficientStock::decode(error.payload())
+                .map(OrdersRestockError::InsufficientStock)
+                .map_err(|source| Interruption::UnreadableResponse {
+                    reason: format!(
+                        "the error `acme.orders.v1.InsufficientStock` does not decode: {source}"
+                    ),
+                    executed: error.executed(),
+                })
+        }
+        type_name => Err(Interruption::UndeclaredError {
+            type_name: type_name.to_owned(),
+            executed: error.executed(),
+        }),
+    }
+}
+
+/// The call of `acme.orders.v1.Orders/Restock` a caller tightens before awaiting it.
+///
+/// Awaiting it sends nothing and answers `REJECTED/INVALID_ARGUMENT`, executed `NO`, when
+/// `order_id`, the op's idempotency key field, is empty.
+#[derive(Debug)]
+pub struct OrdersRestockCall {
+    ostrel: Client,
+    op: OpId,
+    request: crate::pb::CreateOrderRequest,
+    options: CallOptions,
+    progress: ProgressObserver,
+}
+
+impl OrdersRestockCall {
+    /// The end user the call is made for.
+    #[must_use]
+    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
+        self.options.on_behalf_of = Some(user);
+        self
+    }
+
+    /// How long the caller gives the call, which only tightens the op's own timeout.
+    #[must_use]
+    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+        self.options.timeout = Some(timeout);
+        self
+    }
+
+    /// One metadata entry the responder receives unchanged.
+    #[must_use]
+    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
+        self.options.metadata.push((name, value));
+        self
+    }
+
+    /// Hands every report the call's responder makes while the call is waited on to `observe`.
+    #[must_use]
+    pub fn on_progress(
+        mut self,
+        observe: impl FnMut(ProgressReport) + Send + 'static,
+    ) -> Self {
+        self.progress = ProgressObserver::new(observe);
+        self
+    }
+}
+
+impl IntoFuture for OrdersRestockCall {
+    type Output = Result<crate::pb::CreateOrderResponse, CallError<OrdersRestockError>>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            if self.request.order_id.is_empty() {
+                return Err(missing_idempotency_key(Orders::RESTOCK, "order_id"));
+            }
+            let mut progress = self.progress;
+            let call = Call::of(self.op, self.request.encode_to_vec())
+                .request_type("acme.orders.v1.CreateOrderRequest".to_owned());
+            let call = self.options.apply(call).keyed_by_its_request();
+            completed(
+                self.ostrel.call_reporting(call, progress.observer()).await,
+                orders_restock_error,
+            )
+        })
+    }
+}
+
+fn orders_restock_reply(error: &OrdersRestockError) -> DeclaredReply {
+    match error {
+        OrdersRestockError::InsufficientStock(error) => {
+            DeclaredReply::new("acme.orders.v1.InsufficientStock", error.encode_to_vec())
+        }
+    }
+}
+
+fn orders_restock_dispatch<H: OrdersHandler>(
+    handler: Arc<H>,
+    ctx: Ctx,
+    payload: Vec<u8>,
+) -> Pin<Box<dyn Future<Output = Handled> + Send>> {
+    Box::pin(async move {
+        let request = match crate::pb::CreateOrderRequest::decode(payload.as_slice()) {
+            Ok(request) => request,
+            Err(source) => {
+                return Handled::Undeclared {
+                    description: format!(
+                        "the request does not decode as `acme.orders.v1.CreateOrderRequest`: {source}"
+                    ),
+                };
+            }
+        };
+        match handler.restock(ctx, request).await {
+            Ok(response) => Handled::Response(response.encode_to_vec()),
+            Err(error) => error.into_handled(orders_restock_reply),
         }
     })
 }
@@ -376,6 +757,20 @@ fn orders_create_dispatch<H: OrdersHandler>(
 /// The errors `acme.orders.v1.Orders/Cancel` declares.
 #[derive(Debug)]
 pub enum OrdersCancelError {}
+
+impl OrdersCancelError {
+    /// Marks the error as one the handler vouches the call may try again after.
+    #[must_use]
+    pub fn retryable(self) -> HandlerError<Self> {
+        HandlerError::from(self).retryable()
+    }
+
+    /// A human-readable message the caller can read, which the node sanitizes first.
+    #[must_use]
+    pub fn with_message(self, message: String) -> HandlerError<Self> {
+        HandlerError::from(self).with_message(message)
+    }
+}
 
 impl fmt::Display for OrdersCancelError {
     fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -388,6 +783,7 @@ impl std::error::Error for OrdersCancelError {}
 fn orders_cancel_error(error: &DeclaredError) -> Result<OrdersCancelError, Interruption> {
     Err(Interruption::UndeclaredError {
         type_name: error.type_name().to_owned(),
+        executed: error.executed(),
     })
 }
 
@@ -398,6 +794,7 @@ pub struct OrdersCancelCall {
     op: OpId,
     request: crate::pb::CancelOrderRequest,
     options: CallOptions,
+    progress: ProgressObserver,
 }
 
 impl OrdersCancelCall {
@@ -421,6 +818,16 @@ impl OrdersCancelCall {
         self.options.metadata.push((name, value));
         self
     }
+
+    /// Hands every report the call's responder makes while the call is waited on to `observe`.
+    #[must_use]
+    pub fn on_progress(
+        mut self,
+        observe: impl FnMut(ProgressReport) + Send + 'static,
+    ) -> Self {
+        self.progress = ProgressObserver::new(observe);
+        self
+    }
 }
 
 impl IntoFuture for OrdersCancelCall {
@@ -429,10 +836,12 @@ impl IntoFuture for OrdersCancelCall {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
+            let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.CancelOrderRequest".to_owned());
+            let call = self.options.apply(call);
             completed(
-                self.ostrel.call(self.options.apply(call)).await,
+                self.ostrel.call_reporting(call, progress.observer()).await,
                 orders_cancel_error,
             )
         })
@@ -461,7 +870,7 @@ fn orders_cancel_dispatch<H: OrdersHandler>(
         };
         match handler.cancel(ctx, request).await {
             Ok(response) => Handled::Response(response.encode_to_vec()),
-            Err(error) => Handled::Declared(orders_cancel_reply(&error)),
+            Err(error) => error.into_handled(orders_cancel_reply),
         }
     })
 }
@@ -469,6 +878,20 @@ fn orders_cancel_dispatch<H: OrdersHandler>(
 /// The errors `acme.orders.v1.Orders/Reserve` declares.
 #[derive(Debug)]
 pub enum OrdersReserveError {}
+
+impl OrdersReserveError {
+    /// Marks the error as one the handler vouches the call may try again after.
+    #[must_use]
+    pub fn retryable(self) -> HandlerError<Self> {
+        HandlerError::from(self).retryable()
+    }
+
+    /// A human-readable message the caller can read, which the node sanitizes first.
+    #[must_use]
+    pub fn with_message(self, message: String) -> HandlerError<Self> {
+        HandlerError::from(self).with_message(message)
+    }
+}
 
 impl fmt::Display for OrdersReserveError {
     fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -481,6 +904,7 @@ impl std::error::Error for OrdersReserveError {}
 fn orders_reserve_error(error: &DeclaredError) -> Result<OrdersReserveError, Interruption> {
     Err(Interruption::UndeclaredError {
         type_name: error.type_name().to_owned(),
+        executed: error.executed(),
     })
 }
 
@@ -494,6 +918,7 @@ pub struct OrdersReserveCall {
     op: OpId,
     request: crate::pb::ReserveRequest,
     options: CallOptions,
+    progress: ProgressObserver,
 }
 
 impl OrdersReserveCall {
@@ -517,6 +942,16 @@ impl OrdersReserveCall {
         self.options.metadata.push((name, value));
         self
     }
+
+    /// Hands every report the call's responder makes while the call is waited on to `observe`.
+    #[must_use]
+    pub fn on_progress(
+        mut self,
+        observe: impl FnMut(ProgressReport) + Send + 'static,
+    ) -> Self {
+        self.progress = ProgressObserver::new(observe);
+        self
+    }
 }
 
 impl IntoFuture for OrdersReserveCall {
@@ -528,10 +963,12 @@ impl IntoFuture for OrdersReserveCall {
             if self.request.reservation_id.as_deref().unwrap_or_default().is_empty() {
                 return Err(missing_idempotency_key(Orders::RESERVE, "reservation_id"));
             }
+            let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.ReserveRequest".to_owned());
+            let call = self.options.apply(call);
             completed(
-                self.ostrel.call(self.options.apply(call)).await,
+                self.ostrel.call_reporting(call, progress.observer()).await,
                 orders_reserve_error,
             )
         })
@@ -560,7 +997,7 @@ fn orders_reserve_dispatch<H: OrdersHandler>(
         };
         match handler.reserve(ctx, request).await {
             Ok(response) => Handled::Response(response.encode_to_vec()),
-            Err(error) => Handled::Declared(orders_reserve_reply(&error)),
+            Err(error) => error.into_handled(orders_reserve_reply),
         }
     })
 }
@@ -568,6 +1005,20 @@ fn orders_reserve_dispatch<H: OrdersHandler>(
 /// The errors `acme.orders.v1.Orders/Track` declares.
 #[derive(Debug)]
 pub enum OrdersTrackError {}
+
+impl OrdersTrackError {
+    /// Marks the error as one the handler vouches the call may try again after.
+    #[must_use]
+    pub fn retryable(self) -> HandlerError<Self> {
+        HandlerError::from(self).retryable()
+    }
+
+    /// A human-readable message the caller can read, which the node sanitizes first.
+    #[must_use]
+    pub fn with_message(self, message: String) -> HandlerError<Self> {
+        HandlerError::from(self).with_message(message)
+    }
+}
 
 impl fmt::Display for OrdersTrackError {
     fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -580,19 +1031,18 @@ impl std::error::Error for OrdersTrackError {}
 fn orders_track_error(error: &DeclaredError) -> Result<OrdersTrackError, Interruption> {
     Err(Interruption::UndeclaredError {
         type_name: error.type_name().to_owned(),
+        executed: error.executed(),
     })
 }
 
 /// The call of `acme.orders.v1.Orders/Track` a caller tightens before awaiting it.
-///
-/// Awaiting it sends nothing and answers `REJECTED/INVALID_ARGUMENT`, executed `NO`, when
-/// `sequence`, the op's idempotency key field, is empty.
 #[derive(Debug)]
 pub struct OrdersTrackCall {
     ostrel: Client,
     op: OpId,
     request: crate::pb::TrackRequest,
     options: CallOptions,
+    progress: ProgressObserver,
 }
 
 impl OrdersTrackCall {
@@ -616,6 +1066,16 @@ impl OrdersTrackCall {
         self.options.metadata.push((name, value));
         self
     }
+
+    /// Hands every report the call's responder makes while the call is waited on to `observe`.
+    #[must_use]
+    pub fn on_progress(
+        mut self,
+        observe: impl FnMut(ProgressReport) + Send + 'static,
+    ) -> Self {
+        self.progress = ProgressObserver::new(observe);
+        self
+    }
 }
 
 impl IntoFuture for OrdersTrackCall {
@@ -624,13 +1084,12 @@ impl IntoFuture for OrdersTrackCall {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            if self.request.sequence == 0 {
-                return Err(missing_idempotency_key(Orders::TRACK, "sequence"));
-            }
+            let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.TrackRequest".to_owned());
+            let call = self.options.apply(call);
             completed(
-                self.ostrel.call(self.options.apply(call)).await,
+                self.ostrel.call_reporting(call, progress.observer()).await,
                 orders_track_error,
             )
         })
@@ -659,7 +1118,7 @@ fn orders_track_dispatch<H: OrdersHandler>(
         };
         match handler.track(ctx, request).await {
             Ok(response) => Handled::Response(response.encode_to_vec()),
-            Err(error) => Handled::Declared(orders_track_reply(&error)),
+            Err(error) => error.into_handled(orders_track_reply),
         }
     })
 }
@@ -667,6 +1126,20 @@ fn orders_track_dispatch<H: OrdersHandler>(
 /// The errors `acme.orders.v1.Orders/Move` declares.
 #[derive(Debug)]
 pub enum OrdersMoveError {}
+
+impl OrdersMoveError {
+    /// Marks the error as one the handler vouches the call may try again after.
+    #[must_use]
+    pub fn retryable(self) -> HandlerError<Self> {
+        HandlerError::from(self).retryable()
+    }
+
+    /// A human-readable message the caller can read, which the node sanitizes first.
+    #[must_use]
+    pub fn with_message(self, message: String) -> HandlerError<Self> {
+        HandlerError::from(self).with_message(message)
+    }
+}
 
 impl fmt::Display for OrdersMoveError {
     fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -679,6 +1152,7 @@ impl std::error::Error for OrdersMoveError {}
 fn orders_move_error(error: &DeclaredError) -> Result<OrdersMoveError, Interruption> {
     Err(Interruption::UndeclaredError {
         type_name: error.type_name().to_owned(),
+        executed: error.executed(),
     })
 }
 
@@ -689,6 +1163,7 @@ pub struct OrdersMoveCall {
     op: OpId,
     request: crate::pb::CancelOrderRequest,
     options: CallOptions,
+    progress: ProgressObserver,
 }
 
 impl OrdersMoveCall {
@@ -712,6 +1187,16 @@ impl OrdersMoveCall {
         self.options.metadata.push((name, value));
         self
     }
+
+    /// Hands every report the call's responder makes while the call is waited on to `observe`.
+    #[must_use]
+    pub fn on_progress(
+        mut self,
+        observe: impl FnMut(ProgressReport) + Send + 'static,
+    ) -> Self {
+        self.progress = ProgressObserver::new(observe);
+        self
+    }
 }
 
 impl IntoFuture for OrdersMoveCall {
@@ -720,10 +1205,12 @@ impl IntoFuture for OrdersMoveCall {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
+            let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.CancelOrderRequest".to_owned());
+            let call = self.options.apply(call);
             completed(
-                self.ostrel.call(self.options.apply(call)).await,
+                self.ostrel.call_reporting(call, progress.observer()).await,
                 orders_move_error,
             )
         })
@@ -752,7 +1239,7 @@ fn orders_move_dispatch<H: OrdersHandler>(
         };
         match handler.r#move(ctx, request).await {
             Ok(response) => Handled::Response(response.encode_to_vec()),
-            Err(error) => Handled::Declared(orders_move_reply(&error)),
+            Err(error) => error.into_handled(orders_move_reply),
         }
     })
 }
@@ -774,16 +1261,12 @@ pub struct QuotesClient {
 }
 
 impl QuotesClient {
-    /// # Errors
-    ///
-    /// Returns the error of the first op id that does not parse, which only a defect of
-    /// `protoc-gen-ostrel` produces.
-    pub fn new(ostrel: &Client) -> Result<Self, OpIdError> {
-        Ok(Self {
+    pub fn new(ostrel: &Client) -> Self {
+        Self {
             ostrel: ostrel.clone(),
-            create: Quotes::CREATE.parse()?,
-            price: Quotes::PRICE.parse()?,
-        })
+            create: ostrel_sdk::op_id!("acme.orders.v1.Quotes/Create"),
+            price: ostrel_sdk::op_id!("acme.orders.v1.Quotes/Price"),
+        }
     }
 
     pub fn create(&self, request: crate::pb::Quote) -> QuotesCreateCall {
@@ -792,6 +1275,7 @@ impl QuotesClient {
             op: self.create.clone(),
             request,
             options: CallOptions::default(),
+            progress: ProgressObserver::default(),
         }
     }
 
@@ -801,6 +1285,7 @@ impl QuotesClient {
             op: self.price.clone(),
             request,
             options: CallOptions::default(),
+            progress: ProgressObserver::default(),
         }
     }
 }
@@ -813,13 +1298,13 @@ pub trait QuotesHandler: Send + Sync + 'static {
         &self,
         ctx: Ctx,
         request: crate::pb::Quote,
-    ) -> impl Future<Output = Result<crate::pb::QuoteResponse, QuotesCreateError>> + Send;
+    ) -> impl Future<Output = Result<crate::pb::QuoteResponse, HandlerError<QuotesCreateError>>> + Send;
 
     fn price(
         &self,
         ctx: Ctx,
         request: crate::pb::quote::Line,
-    ) -> impl Future<Output = Result<crate::pb::QuoteResponse, QuotesPriceError>> + Send;
+    ) -> impl Future<Output = Result<crate::pb::QuoteResponse, HandlerError<QuotesPriceError>>> + Send;
 
     /// The handlers of every op of the service, which `Client::serve` runs.
     fn handlers(self) -> Result<Handlers, HandlersError>
@@ -827,18 +1312,18 @@ pub trait QuotesHandler: Send + Sync + 'static {
         Self: Sized,
     {
         let handler = Arc::new(self);
-        Handlers::new(
+        Handlers::for_contract(
             DESCRIPTOR_SET,
-            CONTENT_HASH,
+            ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"),
             vec![
-                Handler::of(Quotes::CREATE, {
+                Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Quotes/Create"), {
                     let handler = Arc::clone(&handler);
                     move |ctx, payload| quotes_create_dispatch(Arc::clone(&handler), ctx, payload)
-                })?,
-                Handler::of(Quotes::PRICE, {
+                }),
+                Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Quotes/Price"), {
                     let handler = Arc::clone(&handler);
                     move |ctx, payload| quotes_price_dispatch(Arc::clone(&handler), ctx, payload)
-                })?,
+                }),
             ],
         )
     }
@@ -848,6 +1333,20 @@ pub trait QuotesHandler: Send + Sync + 'static {
 #[derive(Debug)]
 pub enum QuotesCreateError {
     InsufficientStock(crate::pb::InsufficientStock),
+}
+
+impl QuotesCreateError {
+    /// Marks the error as one the handler vouches the call may try again after.
+    #[must_use]
+    pub fn retryable(self) -> HandlerError<Self> {
+        HandlerError::from(self).retryable()
+    }
+
+    /// A human-readable message the caller can read, which the node sanitizes first.
+    #[must_use]
+    pub fn with_message(self, message: String) -> HandlerError<Self> {
+        HandlerError::from(self).with_message(message)
+    }
 }
 
 impl fmt::Display for QuotesCreateError {
@@ -871,10 +1370,12 @@ fn quotes_create_error(error: &DeclaredError) -> Result<QuotesCreateError, Inter
                     reason: format!(
                         "the error `acme.orders.v1.InsufficientStock` does not decode: {source}"
                     ),
+                    executed: error.executed(),
                 })
         }
         type_name => Err(Interruption::UndeclaredError {
             type_name: type_name.to_owned(),
+            executed: error.executed(),
         }),
     }
 }
@@ -889,6 +1390,7 @@ pub struct QuotesCreateCall {
     op: OpId,
     request: crate::pb::Quote,
     options: CallOptions,
+    progress: ProgressObserver,
 }
 
 impl QuotesCreateCall {
@@ -919,6 +1421,16 @@ impl QuotesCreateCall {
         self.options.metadata.push((name, value));
         self
     }
+
+    /// Hands every report the call's responder makes while the call is waited on to `observe`.
+    #[must_use]
+    pub fn on_progress(
+        mut self,
+        observe: impl FnMut(ProgressReport) + Send + 'static,
+    ) -> Self {
+        self.progress = ProgressObserver::new(observe);
+        self
+    }
 }
 
 impl IntoFuture for QuotesCreateCall {
@@ -930,10 +1442,12 @@ impl IntoFuture for QuotesCreateCall {
             if self.request.line.as_ref().is_none_or(|line| line.sku.is_empty()) {
                 return Err(missing_idempotency_key(Quotes::CREATE, "line.sku"));
             }
+            let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.Quote".to_owned());
+            let call = self.options.apply(call);
             completed(
-                self.ostrel.call(self.options.apply(call)).await,
+                self.ostrel.call_reporting(call, progress.observer()).await,
                 quotes_create_error,
             )
         })
@@ -966,7 +1480,7 @@ fn quotes_create_dispatch<H: QuotesHandler>(
         };
         match handler.create(ctx, request).await {
             Ok(response) => Handled::Response(response.encode_to_vec()),
-            Err(error) => Handled::Declared(quotes_create_reply(&error)),
+            Err(error) => error.into_handled(quotes_create_reply),
         }
     })
 }
@@ -975,6 +1489,20 @@ fn quotes_create_dispatch<H: QuotesHandler>(
 #[derive(Debug)]
 pub enum QuotesPriceError {
     InsufficientStock(crate::pb::InsufficientStock),
+}
+
+impl QuotesPriceError {
+    /// Marks the error as one the handler vouches the call may try again after.
+    #[must_use]
+    pub fn retryable(self) -> HandlerError<Self> {
+        HandlerError::from(self).retryable()
+    }
+
+    /// A human-readable message the caller can read, which the node sanitizes first.
+    #[must_use]
+    pub fn with_message(self, message: String) -> HandlerError<Self> {
+        HandlerError::from(self).with_message(message)
+    }
 }
 
 impl fmt::Display for QuotesPriceError {
@@ -998,10 +1526,12 @@ fn quotes_price_error(error: &DeclaredError) -> Result<QuotesPriceError, Interru
                     reason: format!(
                         "the error `acme.orders.v1.InsufficientStock` does not decode: {source}"
                     ),
+                    executed: error.executed(),
                 })
         }
         type_name => Err(Interruption::UndeclaredError {
             type_name: type_name.to_owned(),
+            executed: error.executed(),
         }),
     }
 }
@@ -1013,6 +1543,7 @@ pub struct QuotesPriceCall {
     op: OpId,
     request: crate::pb::quote::Line,
     options: CallOptions,
+    progress: ProgressObserver,
 }
 
 impl QuotesPriceCall {
@@ -1043,6 +1574,16 @@ impl QuotesPriceCall {
         self.options.metadata.push((name, value));
         self
     }
+
+    /// Hands every report the call's responder makes while the call is waited on to `observe`.
+    #[must_use]
+    pub fn on_progress(
+        mut self,
+        observe: impl FnMut(ProgressReport) + Send + 'static,
+    ) -> Self {
+        self.progress = ProgressObserver::new(observe);
+        self
+    }
 }
 
 impl IntoFuture for QuotesPriceCall {
@@ -1051,10 +1592,12 @@ impl IntoFuture for QuotesPriceCall {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
+            let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.Quote.Line".to_owned());
+            let call = self.options.apply(call);
             completed(
-                self.ostrel.call(self.options.apply(call)).await,
+                self.ostrel.call_reporting(call, progress.observer()).await,
                 quotes_price_error,
             )
         })
@@ -1087,7 +1630,1407 @@ fn quotes_price_dispatch<H: QuotesHandler>(
         };
         match handler.price(ctx, request).await {
             Ok(response) => Handled::Response(response.encode_to_vec()),
-            Err(error) => Handled::Declared(quotes_price_reply(&error)),
+            Err(error) => error.into_handled(quotes_price_reply),
+        }
+    })
+}
+
+/// The ops of the service `acme.orders.v1.Ledger`, as a responder names the subset it serves.
+pub struct Ledger;
+
+impl Ledger {
+    pub const POST: &str = "acme.orders.v1.Ledger/Post";
+    pub const NOTE: &str = "acme.orders.v1.Ledger/Note";
+    pub const COUNT: &str = "acme.orders.v1.Ledger/Count";
+    pub const SETTLE: &str = "acme.orders.v1.Ledger/Settle";
+    pub const CLOSE: &str = "acme.orders.v1.Ledger/Close";
+}
+
+/// A caller's client of the service `acme.orders.v1.Ledger`.
+#[derive(Debug, Clone)]
+pub struct LedgerClient {
+    ostrel: Client,
+    post: OpId,
+    note: OpId,
+    count: OpId,
+    settle: OpId,
+    close: OpId,
+}
+
+impl LedgerClient {
+    pub fn new(ostrel: &Client) -> Self {
+        Self {
+            ostrel: ostrel.clone(),
+            post: ostrel_sdk::op_id!("acme.orders.v1.Ledger/Post"),
+            note: ostrel_sdk::op_id!("acme.orders.v1.Ledger/Note"),
+            count: ostrel_sdk::op_id!("acme.orders.v1.Ledger/Count"),
+            settle: ostrel_sdk::op_id!("acme.orders.v1.Ledger/Settle"),
+            close: ostrel_sdk::op_id!("acme.orders.v1.Ledger/Close"),
+        }
+    }
+
+    pub fn post(&self, request: crate::pb::Total) -> LedgerPostCall {
+        LedgerPostCall {
+            ostrel: self.ostrel.clone(),
+            op: self.post.clone(),
+            request,
+            options: CallOptions::default(),
+            progress: ProgressObserver::default(),
+        }
+    }
+
+    pub fn note(&self, request: crate::pb::Total) -> LedgerNoteCall {
+        LedgerNoteCall {
+            ostrel: self.ostrel.clone(),
+            op: self.note.clone(),
+            request,
+            options: CallOptions::default(),
+            progress: ProgressObserver::default(),
+        }
+    }
+
+    pub fn count(&self, request: crate::pb::Tally) -> LedgerCountCall {
+        LedgerCountCall {
+            ostrel: self.ostrel.clone(),
+            op: self.count.clone(),
+            request,
+            options: CallOptions::default(),
+            progress: ProgressObserver::default(),
+        }
+    }
+
+    pub fn settle(&self, request: crate::pb::Receipt) -> LedgerSettleCall {
+        LedgerSettleCall {
+            ostrel: self.ostrel.clone(),
+            op: self.settle.clone(),
+            request,
+            options: CallOptions::default(),
+            progress: ProgressObserver::default(),
+        }
+    }
+
+    pub fn close(&self, request: crate::pb::Batch) -> LedgerCloseCall {
+        LedgerCloseCall {
+            ostrel: self.ostrel.clone(),
+            op: self.close.clone(),
+            request,
+            options: CallOptions::default(),
+            progress: ProgressObserver::default(),
+        }
+    }
+}
+
+/// The handler of the service `acme.orders.v1.Ledger`: one method per op, each given what the node
+/// told the responder of the call and answering with the response of the op or an error it
+/// declares.
+pub trait LedgerHandler: Send + Sync + 'static {
+    fn post(
+        &self,
+        ctx: Ctx,
+        request: crate::pb::Total,
+    ) -> impl Future<Output = Result<crate::pb::Total, HandlerError<LedgerPostError>>> + Send;
+
+    fn note(
+        &self,
+        ctx: Ctx,
+        request: crate::pb::Total,
+    ) -> impl Future<Output = Result<crate::pb::Total, HandlerError<LedgerNoteError>>> + Send;
+
+    fn count(
+        &self,
+        ctx: Ctx,
+        request: crate::pb::Tally,
+    ) -> impl Future<Output = Result<crate::pb::Total, HandlerError<LedgerCountError>>> + Send;
+
+    fn settle(
+        &self,
+        ctx: Ctx,
+        request: crate::pb::Receipt,
+    ) -> impl Future<Output = Result<crate::pb::Total, HandlerError<LedgerSettleError>>> + Send;
+
+    fn close(
+        &self,
+        ctx: Ctx,
+        request: crate::pb::Batch,
+    ) -> impl Future<Output = Result<crate::pb::Total, HandlerError<LedgerCloseError>>> + Send;
+
+    /// The handlers of every op of the service, which `Client::serve` runs.
+    fn handlers(self) -> Result<Handlers, HandlersError>
+    where
+        Self: Sized,
+    {
+        let handler = Arc::new(self);
+        Handlers::for_contract(
+            DESCRIPTOR_SET,
+            ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"),
+            vec![
+                Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Ledger/Post"), {
+                    let handler = Arc::clone(&handler);
+                    move |ctx, payload| ledger_post_dispatch(Arc::clone(&handler), ctx, payload)
+                }),
+                Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Ledger/Note"), {
+                    let handler = Arc::clone(&handler);
+                    move |ctx, payload| ledger_note_dispatch(Arc::clone(&handler), ctx, payload)
+                }),
+                Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Ledger/Count"), {
+                    let handler = Arc::clone(&handler);
+                    move |ctx, payload| ledger_count_dispatch(Arc::clone(&handler), ctx, payload)
+                }),
+                Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Ledger/Settle"), {
+                    let handler = Arc::clone(&handler);
+                    move |ctx, payload| ledger_settle_dispatch(Arc::clone(&handler), ctx, payload)
+                }),
+                Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Ledger/Close"), {
+                    let handler = Arc::clone(&handler);
+                    move |ctx, payload| ledger_close_dispatch(Arc::clone(&handler), ctx, payload)
+                }),
+            ],
+        )
+    }
+}
+
+/// The errors `acme.orders.v1.Ledger/Post` declares.
+#[derive(Debug)]
+pub enum LedgerPostError {}
+
+impl LedgerPostError {
+    /// Marks the error as one the handler vouches the call may try again after.
+    #[must_use]
+    pub fn retryable(self) -> HandlerError<Self> {
+        HandlerError::from(self).retryable()
+    }
+
+    /// A human-readable message the caller can read, which the node sanitizes first.
+    #[must_use]
+    pub fn with_message(self, message: String) -> HandlerError<Self> {
+        HandlerError::from(self).with_message(message)
+    }
+}
+
+impl fmt::Display for LedgerPostError {
+    fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {}
+    }
+}
+
+impl std::error::Error for LedgerPostError {}
+
+fn ledger_post_error(error: &DeclaredError) -> Result<LedgerPostError, Interruption> {
+    Err(Interruption::UndeclaredError {
+        type_name: error.type_name().to_owned(),
+        executed: error.executed(),
+    })
+}
+
+/// The call of `acme.orders.v1.Ledger/Post` a caller tightens before awaiting it.
+#[derive(Debug)]
+pub struct LedgerPostCall {
+    ostrel: Client,
+    op: OpId,
+    request: crate::pb::Total,
+    options: CallOptions,
+    progress: ProgressObserver,
+}
+
+impl LedgerPostCall {
+    /// The end user the call is made for.
+    #[must_use]
+    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
+        self.options.on_behalf_of = Some(user);
+        self
+    }
+
+    /// How long the caller gives the call, which only tightens the op's own timeout.
+    #[must_use]
+    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+        self.options.timeout = Some(timeout);
+        self
+    }
+
+    /// The idempotency key of the call, which the op reads from the call's header.
+    #[must_use]
+    pub fn idempotency_key(mut self, key: String) -> Self {
+        self.options.idempotency_key = Some(key);
+        self
+    }
+
+    /// One metadata entry the responder receives unchanged.
+    #[must_use]
+    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
+        self.options.metadata.push((name, value));
+        self
+    }
+
+    /// Hands every report the call's responder makes while the call is waited on to `observe`.
+    #[must_use]
+    pub fn on_progress(
+        mut self,
+        observe: impl FnMut(ProgressReport) + Send + 'static,
+    ) -> Self {
+        self.progress = ProgressObserver::new(observe);
+        self
+    }
+}
+
+impl IntoFuture for LedgerPostCall {
+    type Output = Result<crate::pb::Total, CallError<LedgerPostError>>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            let mut progress = self.progress;
+            let call = Call::of(self.op, self.request.encode_to_vec())
+                .request_type("acme.orders.v1.Total".to_owned());
+            let call = self.options.apply(call).generating_a_missing_key();
+            completed(
+                self.ostrel.call_reporting(call, progress.observer()).await,
+                ledger_post_error,
+            )
+        })
+    }
+}
+
+fn ledger_post_reply(error: &LedgerPostError) -> DeclaredReply {
+    match *error {}
+}
+
+fn ledger_post_dispatch<H: LedgerHandler>(
+    handler: Arc<H>,
+    ctx: Ctx,
+    payload: Vec<u8>,
+) -> Pin<Box<dyn Future<Output = Handled> + Send>> {
+    Box::pin(async move {
+        let request = match crate::pb::Total::decode(payload.as_slice()) {
+            Ok(request) => request,
+            Err(source) => {
+                return Handled::Undeclared {
+                    description: format!(
+                        "the request does not decode as `acme.orders.v1.Total`: {source}"
+                    ),
+                };
+            }
+        };
+        match handler.post(ctx, request).await {
+            Ok(response) => Handled::Response(response.encode_to_vec()),
+            Err(error) => error.into_handled(ledger_post_reply),
+        }
+    })
+}
+
+/// The errors `acme.orders.v1.Ledger/Note` declares.
+#[derive(Debug)]
+pub enum LedgerNoteError {}
+
+impl LedgerNoteError {
+    /// Marks the error as one the handler vouches the call may try again after.
+    #[must_use]
+    pub fn retryable(self) -> HandlerError<Self> {
+        HandlerError::from(self).retryable()
+    }
+
+    /// A human-readable message the caller can read, which the node sanitizes first.
+    #[must_use]
+    pub fn with_message(self, message: String) -> HandlerError<Self> {
+        HandlerError::from(self).with_message(message)
+    }
+}
+
+impl fmt::Display for LedgerNoteError {
+    fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {}
+    }
+}
+
+impl std::error::Error for LedgerNoteError {}
+
+fn ledger_note_error(error: &DeclaredError) -> Result<LedgerNoteError, Interruption> {
+    Err(Interruption::UndeclaredError {
+        type_name: error.type_name().to_owned(),
+        executed: error.executed(),
+    })
+}
+
+/// The call of `acme.orders.v1.Ledger/Note` a caller tightens before awaiting it.
+#[derive(Debug)]
+pub struct LedgerNoteCall {
+    ostrel: Client,
+    op: OpId,
+    request: crate::pb::Total,
+    options: CallOptions,
+    progress: ProgressObserver,
+}
+
+impl LedgerNoteCall {
+    /// The end user the call is made for.
+    #[must_use]
+    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
+        self.options.on_behalf_of = Some(user);
+        self
+    }
+
+    /// How long the caller gives the call, which only tightens the op's own timeout.
+    #[must_use]
+    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+        self.options.timeout = Some(timeout);
+        self
+    }
+
+    /// The idempotency key of the call, which the op reads from the call's header.
+    #[must_use]
+    pub fn idempotency_key(mut self, key: String) -> Self {
+        self.options.idempotency_key = Some(key);
+        self
+    }
+
+    /// One metadata entry the responder receives unchanged.
+    #[must_use]
+    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
+        self.options.metadata.push((name, value));
+        self
+    }
+
+    /// Hands every report the call's responder makes while the call is waited on to `observe`.
+    #[must_use]
+    pub fn on_progress(
+        mut self,
+        observe: impl FnMut(ProgressReport) + Send + 'static,
+    ) -> Self {
+        self.progress = ProgressObserver::new(observe);
+        self
+    }
+}
+
+impl IntoFuture for LedgerNoteCall {
+    type Output = Result<crate::pb::Total, CallError<LedgerNoteError>>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            let mut progress = self.progress;
+            let call = Call::of(self.op, self.request.encode_to_vec())
+                .request_type("acme.orders.v1.Total".to_owned());
+            let call = self.options.apply(call);
+            completed(
+                self.ostrel.call_reporting(call, progress.observer()).await,
+                ledger_note_error,
+            )
+        })
+    }
+}
+
+fn ledger_note_reply(error: &LedgerNoteError) -> DeclaredReply {
+    match *error {}
+}
+
+fn ledger_note_dispatch<H: LedgerHandler>(
+    handler: Arc<H>,
+    ctx: Ctx,
+    payload: Vec<u8>,
+) -> Pin<Box<dyn Future<Output = Handled> + Send>> {
+    Box::pin(async move {
+        let request = match crate::pb::Total::decode(payload.as_slice()) {
+            Ok(request) => request,
+            Err(source) => {
+                return Handled::Undeclared {
+                    description: format!(
+                        "the request does not decode as `acme.orders.v1.Total`: {source}"
+                    ),
+                };
+            }
+        };
+        match handler.note(ctx, request).await {
+            Ok(response) => Handled::Response(response.encode_to_vec()),
+            Err(error) => error.into_handled(ledger_note_reply),
+        }
+    })
+}
+
+/// The errors `acme.orders.v1.Ledger/Count` declares.
+#[derive(Debug)]
+pub enum LedgerCountError {}
+
+impl LedgerCountError {
+    /// Marks the error as one the handler vouches the call may try again after.
+    #[must_use]
+    pub fn retryable(self) -> HandlerError<Self> {
+        HandlerError::from(self).retryable()
+    }
+
+    /// A human-readable message the caller can read, which the node sanitizes first.
+    #[must_use]
+    pub fn with_message(self, message: String) -> HandlerError<Self> {
+        HandlerError::from(self).with_message(message)
+    }
+}
+
+impl fmt::Display for LedgerCountError {
+    fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {}
+    }
+}
+
+impl std::error::Error for LedgerCountError {}
+
+fn ledger_count_error(error: &DeclaredError) -> Result<LedgerCountError, Interruption> {
+    Err(Interruption::UndeclaredError {
+        type_name: error.type_name().to_owned(),
+        executed: error.executed(),
+    })
+}
+
+/// The call of `acme.orders.v1.Ledger/Count` a caller tightens before awaiting it.
+///
+/// Awaiting it sends nothing and answers `REJECTED/INVALID_ARGUMENT`, executed `NO`, when
+/// `sequence`, the op's idempotency key field, is empty.
+#[derive(Debug)]
+pub struct LedgerCountCall {
+    ostrel: Client,
+    op: OpId,
+    request: crate::pb::Tally,
+    options: CallOptions,
+    progress: ProgressObserver,
+}
+
+impl LedgerCountCall {
+    /// The end user the call is made for.
+    #[must_use]
+    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
+        self.options.on_behalf_of = Some(user);
+        self
+    }
+
+    /// How long the caller gives the call, which only tightens the op's own timeout.
+    #[must_use]
+    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+        self.options.timeout = Some(timeout);
+        self
+    }
+
+    /// One metadata entry the responder receives unchanged.
+    #[must_use]
+    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
+        self.options.metadata.push((name, value));
+        self
+    }
+
+    /// Hands every report the call's responder makes while the call is waited on to `observe`.
+    #[must_use]
+    pub fn on_progress(
+        mut self,
+        observe: impl FnMut(ProgressReport) + Send + 'static,
+    ) -> Self {
+        self.progress = ProgressObserver::new(observe);
+        self
+    }
+}
+
+impl IntoFuture for LedgerCountCall {
+    type Output = Result<crate::pb::Total, CallError<LedgerCountError>>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            if self.request.sequence.is_none() {
+                return Err(missing_idempotency_key(Ledger::COUNT, "sequence"));
+            }
+            let mut progress = self.progress;
+            let call = Call::of(self.op, self.request.encode_to_vec())
+                .request_type("acme.orders.v1.Tally".to_owned());
+            let call = self.options.apply(call);
+            completed(
+                self.ostrel.call_reporting(call, progress.observer()).await,
+                ledger_count_error,
+            )
+        })
+    }
+}
+
+fn ledger_count_reply(error: &LedgerCountError) -> DeclaredReply {
+    match *error {}
+}
+
+fn ledger_count_dispatch<H: LedgerHandler>(
+    handler: Arc<H>,
+    ctx: Ctx,
+    payload: Vec<u8>,
+) -> Pin<Box<dyn Future<Output = Handled> + Send>> {
+    Box::pin(async move {
+        let request = match crate::pb::Tally::decode(payload.as_slice()) {
+            Ok(request) => request,
+            Err(source) => {
+                return Handled::Undeclared {
+                    description: format!(
+                        "the request does not decode as `acme.orders.v1.Tally`: {source}"
+                    ),
+                };
+            }
+        };
+        match handler.count(ctx, request).await {
+            Ok(response) => Handled::Response(response.encode_to_vec()),
+            Err(error) => error.into_handled(ledger_count_reply),
+        }
+    })
+}
+
+/// The errors `acme.orders.v1.Ledger/Settle` declares.
+#[derive(Debug)]
+pub enum LedgerSettleError {}
+
+impl LedgerSettleError {
+    /// Marks the error as one the handler vouches the call may try again after.
+    #[must_use]
+    pub fn retryable(self) -> HandlerError<Self> {
+        HandlerError::from(self).retryable()
+    }
+
+    /// A human-readable message the caller can read, which the node sanitizes first.
+    #[must_use]
+    pub fn with_message(self, message: String) -> HandlerError<Self> {
+        HandlerError::from(self).with_message(message)
+    }
+}
+
+impl fmt::Display for LedgerSettleError {
+    fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {}
+    }
+}
+
+impl std::error::Error for LedgerSettleError {}
+
+fn ledger_settle_error(error: &DeclaredError) -> Result<LedgerSettleError, Interruption> {
+    Err(Interruption::UndeclaredError {
+        type_name: error.type_name().to_owned(),
+        executed: error.executed(),
+    })
+}
+
+/// The call of `acme.orders.v1.Ledger/Settle` a caller tightens before awaiting it.
+///
+/// Awaiting it sends nothing and answers `REJECTED/INVALID_ARGUMENT`, executed `NO`, when
+/// `step.sequence`, the op's idempotency key field, is empty.
+#[derive(Debug)]
+pub struct LedgerSettleCall {
+    ostrel: Client,
+    op: OpId,
+    request: crate::pb::Receipt,
+    options: CallOptions,
+    progress: ProgressObserver,
+}
+
+impl LedgerSettleCall {
+    /// The end user the call is made for.
+    #[must_use]
+    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
+        self.options.on_behalf_of = Some(user);
+        self
+    }
+
+    /// How long the caller gives the call, which only tightens the op's own timeout.
+    #[must_use]
+    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+        self.options.timeout = Some(timeout);
+        self
+    }
+
+    /// One metadata entry the responder receives unchanged.
+    #[must_use]
+    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
+        self.options.metadata.push((name, value));
+        self
+    }
+
+    /// Hands every report the call's responder makes while the call is waited on to `observe`.
+    #[must_use]
+    pub fn on_progress(
+        mut self,
+        observe: impl FnMut(ProgressReport) + Send + 'static,
+    ) -> Self {
+        self.progress = ProgressObserver::new(observe);
+        self
+    }
+}
+
+impl IntoFuture for LedgerSettleCall {
+    type Output = Result<crate::pb::Total, CallError<LedgerSettleError>>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            if self.request.step.is_none() {
+                return Err(missing_idempotency_key(Ledger::SETTLE, "step.sequence"));
+            }
+            let mut progress = self.progress;
+            let call = Call::of(self.op, self.request.encode_to_vec())
+                .request_type("acme.orders.v1.Receipt".to_owned());
+            let call = self.options.apply(call);
+            completed(
+                self.ostrel.call_reporting(call, progress.observer()).await,
+                ledger_settle_error,
+            )
+        })
+    }
+}
+
+fn ledger_settle_reply(error: &LedgerSettleError) -> DeclaredReply {
+    match *error {}
+}
+
+fn ledger_settle_dispatch<H: LedgerHandler>(
+    handler: Arc<H>,
+    ctx: Ctx,
+    payload: Vec<u8>,
+) -> Pin<Box<dyn Future<Output = Handled> + Send>> {
+    Box::pin(async move {
+        let request = match crate::pb::Receipt::decode(payload.as_slice()) {
+            Ok(request) => request,
+            Err(source) => {
+                return Handled::Undeclared {
+                    description: format!(
+                        "the request does not decode as `acme.orders.v1.Receipt`: {source}"
+                    ),
+                };
+            }
+        };
+        match handler.settle(ctx, request).await {
+            Ok(response) => Handled::Response(response.encode_to_vec()),
+            Err(error) => error.into_handled(ledger_settle_reply),
+        }
+    })
+}
+
+/// The errors `acme.orders.v1.Ledger/Close` declares.
+#[derive(Debug)]
+pub enum LedgerCloseError {}
+
+impl LedgerCloseError {
+    /// Marks the error as one the handler vouches the call may try again after.
+    #[must_use]
+    pub fn retryable(self) -> HandlerError<Self> {
+        HandlerError::from(self).retryable()
+    }
+
+    /// A human-readable message the caller can read, which the node sanitizes first.
+    #[must_use]
+    pub fn with_message(self, message: String) -> HandlerError<Self> {
+        HandlerError::from(self).with_message(message)
+    }
+}
+
+impl fmt::Display for LedgerCloseError {
+    fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {}
+    }
+}
+
+impl std::error::Error for LedgerCloseError {}
+
+fn ledger_close_error(error: &DeclaredError) -> Result<LedgerCloseError, Interruption> {
+    Err(Interruption::UndeclaredError {
+        type_name: error.type_name().to_owned(),
+        executed: error.executed(),
+    })
+}
+
+/// The call of `acme.orders.v1.Ledger/Close` a caller tightens before awaiting it.
+///
+/// Awaiting it sends nothing and answers `REJECTED/INVALID_ARGUMENT`, executed `NO`, when
+/// `entry.counter.sequence`, the op's idempotency key field, is empty.
+#[derive(Debug)]
+pub struct LedgerCloseCall {
+    ostrel: Client,
+    op: OpId,
+    request: crate::pb::Batch,
+    options: CallOptions,
+    progress: ProgressObserver,
+}
+
+impl LedgerCloseCall {
+    /// The end user the call is made for.
+    #[must_use]
+    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
+        self.options.on_behalf_of = Some(user);
+        self
+    }
+
+    /// How long the caller gives the call, which only tightens the op's own timeout.
+    #[must_use]
+    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+        self.options.timeout = Some(timeout);
+        self
+    }
+
+    /// One metadata entry the responder receives unchanged.
+    #[must_use]
+    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
+        self.options.metadata.push((name, value));
+        self
+    }
+
+    /// Hands every report the call's responder makes while the call is waited on to `observe`.
+    #[must_use]
+    pub fn on_progress(
+        mut self,
+        observe: impl FnMut(ProgressReport) + Send + 'static,
+    ) -> Self {
+        self.progress = ProgressObserver::new(observe);
+        self
+    }
+}
+
+impl IntoFuture for LedgerCloseCall {
+    type Output = Result<crate::pb::Total, CallError<LedgerCloseError>>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            if self.request
+                .entry
+                .as_ref()
+                .and_then(|entry| entry.counter.as_ref())
+                .is_none_or(|counter| counter.sequence.is_none())
+            {
+                return Err(missing_idempotency_key(Ledger::CLOSE, "entry.counter.sequence"));
+            }
+            let mut progress = self.progress;
+            let call = Call::of(self.op, self.request.encode_to_vec())
+                .request_type("acme.orders.v1.Batch".to_owned());
+            let call = self.options.apply(call);
+            completed(
+                self.ostrel.call_reporting(call, progress.observer()).await,
+                ledger_close_error,
+            )
+        })
+    }
+}
+
+fn ledger_close_reply(error: &LedgerCloseError) -> DeclaredReply {
+    match *error {}
+}
+
+fn ledger_close_dispatch<H: LedgerHandler>(
+    handler: Arc<H>,
+    ctx: Ctx,
+    payload: Vec<u8>,
+) -> Pin<Box<dyn Future<Output = Handled> + Send>> {
+    Box::pin(async move {
+        let request = match crate::pb::Batch::decode(payload.as_slice()) {
+            Ok(request) => request,
+            Err(source) => {
+                return Handled::Undeclared {
+                    description: format!(
+                        "the request does not decode as `acme.orders.v1.Batch`: {source}"
+                    ),
+                };
+            }
+        };
+        match handler.close(ctx, request).await {
+            Ok(response) => Handled::Response(response.encode_to_vec()),
+            Err(error) => error.into_handled(ledger_close_reply),
+        }
+    })
+}
+
+/// The ops of the service `acme.orders.v1.Notices`, as a responder names the subset it serves.
+pub struct Notices;
+
+impl Notices {
+    pub const ANNOUNCE: &str = "acme.orders.v1.Notices/Announce";
+    pub const CONFIRM: &str = "acme.orders.v1.Notices/Confirm";
+}
+
+/// A caller's client of the service `acme.orders.v1.Notices`.
+#[derive(Debug, Clone)]
+pub struct NoticesClient {
+    ostrel: Client,
+    announce: OpId,
+    confirm: OpId,
+}
+
+impl NoticesClient {
+    pub fn new(ostrel: &Client) -> Self {
+        Self {
+            ostrel: ostrel.clone(),
+            announce: ostrel_sdk::op_id!("acme.orders.v1.Notices/Announce"),
+            confirm: ostrel_sdk::op_id!("acme.orders.v1.Notices/Confirm"),
+        }
+    }
+
+    pub fn announce(&self, request: crate::pb::Total) -> NoticesAnnounceCall {
+        NoticesAnnounceCall {
+            ostrel: self.ostrel.clone(),
+            op: self.announce.clone(),
+            request,
+            options: CallOptions::default(),
+            progress: ProgressObserver::default(),
+        }
+    }
+
+    pub fn confirm(&self, request: crate::pb::Total) -> NoticesConfirmCall {
+        NoticesConfirmCall {
+            ostrel: self.ostrel.clone(),
+            op: self.confirm.clone(),
+            request,
+            options: CallOptions::default(),
+            progress: ProgressObserver::default(),
+        }
+    }
+}
+
+/// The handler of the service `acme.orders.v1.Notices`: one method per op, each given what the node
+/// told the responder of the call and answering with the response of the op or an error it
+/// declares.
+pub trait NoticesHandler: Send + Sync + 'static {
+    fn announce(
+        &self,
+        ctx: Ctx,
+        request: crate::pb::Total,
+    ) -> impl Future<Output = Result<crate::pb::Total, HandlerError<NoticesAnnounceError>>> + Send;
+
+    fn confirm(
+        &self,
+        ctx: Ctx,
+        request: crate::pb::Total,
+    ) -> impl Future<Output = Result<crate::pb::Total, HandlerError<NoticesConfirmError>>> + Send;
+
+    /// The handlers of every op of the service, which `Client::serve` runs.
+    fn handlers(self) -> Result<Handlers, HandlersError>
+    where
+        Self: Sized,
+    {
+        let handler = Arc::new(self);
+        Handlers::for_contract(
+            DESCRIPTOR_SET,
+            ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"),
+            vec![
+                Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Notices/Announce"), {
+                    let handler = Arc::clone(&handler);
+                    move |ctx, payload| notices_announce_dispatch(Arc::clone(&handler), ctx, payload)
+                }),
+                Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Notices/Confirm"), {
+                    let handler = Arc::clone(&handler);
+                    move |ctx, payload| notices_confirm_dispatch(Arc::clone(&handler), ctx, payload)
+                }),
+            ],
+        )
+    }
+}
+
+/// The errors `acme.orders.v1.Notices/Announce` declares.
+#[derive(Debug)]
+pub enum NoticesAnnounceError {}
+
+impl NoticesAnnounceError {
+    /// Marks the error as one the handler vouches the call may try again after.
+    #[must_use]
+    pub fn retryable(self) -> HandlerError<Self> {
+        HandlerError::from(self).retryable()
+    }
+
+    /// A human-readable message the caller can read, which the node sanitizes first.
+    #[must_use]
+    pub fn with_message(self, message: String) -> HandlerError<Self> {
+        HandlerError::from(self).with_message(message)
+    }
+}
+
+impl fmt::Display for NoticesAnnounceError {
+    fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {}
+    }
+}
+
+impl std::error::Error for NoticesAnnounceError {}
+
+fn notices_announce_error(error: &DeclaredError) -> Result<NoticesAnnounceError, Interruption> {
+    Err(Interruption::UndeclaredError {
+        type_name: error.type_name().to_owned(),
+        executed: error.executed(),
+    })
+}
+
+/// The call of `acme.orders.v1.Notices/Announce` a caller tightens before awaiting it.
+#[derive(Debug)]
+pub struct NoticesAnnounceCall {
+    ostrel: Client,
+    op: OpId,
+    request: crate::pb::Total,
+    options: CallOptions,
+    progress: ProgressObserver,
+}
+
+impl NoticesAnnounceCall {
+    /// The end user the call is made for.
+    #[must_use]
+    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
+        self.options.on_behalf_of = Some(user);
+        self
+    }
+
+    /// How long the caller gives the call, which only tightens the op's own timeout.
+    #[must_use]
+    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+        self.options.timeout = Some(timeout);
+        self
+    }
+
+    /// One metadata entry the responder receives unchanged.
+    #[must_use]
+    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
+        self.options.metadata.push((name, value));
+        self
+    }
+
+    /// Hands every report the call's responder makes while the call is waited on to `observe`.
+    #[must_use]
+    pub fn on_progress(
+        mut self,
+        observe: impl FnMut(ProgressReport) + Send + 'static,
+    ) -> Self {
+        self.progress = ProgressObserver::new(observe);
+        self
+    }
+
+    /// Submits the call and answers once Ostrel accepted it, with the branches as they end.
+    pub async fn branches(
+        self,
+    ) -> Result<NoticesAnnounceBranches, CallError<NoticesAnnounceError>> {
+        let call = Call::of(self.op, self.request.encode_to_vec())
+            .request_type("acme.orders.v1.Total".to_owned());
+        let call = self.options.apply(call);
+        match self.ostrel.start_broadcast(call).await {
+            Ok(handle) => Ok(NoticesAnnounceBranches {
+                stream: handle.into_stream(self.progress),
+            }),
+            Err(failure) => Err(CallError::Ostrel(failure)),
+        }
+    }
+
+    /// Submits the call and waits for it to be decided: its response with every branch, or its error with
+    /// the branches received.
+    pub async fn collect(self) -> Result<NoticesAnnounceCollected, NoticesAnnounceCollectFailed> {
+        match self.branches().await {
+            Ok(branches) => branches.collect().await,
+            Err(error) => Err(NoticesAnnounceCollectFailed {
+                error: Box::new(error),
+                branches: Vec::new(),
+            }),
+        }
+    }
+}
+
+/// The branches of a call of `acme.orders.v1.Notices/Announce`, as they end.
+pub struct NoticesAnnounceBranches {
+    stream: BranchStream,
+}
+
+impl NoticesAnnounceBranches {
+    /// The call Ostrel accepted.
+    pub fn call_id(&self) -> ostrel_sdk::identifiers::CallId {
+        self.stream.call_id()
+    }
+
+    /// Waits for the call to be decided: its response with every branch, or its error with the branches
+    /// received.
+    pub async fn collect(self) -> Result<NoticesAnnounceCollected, NoticesAnnounceCollectFailed> {
+        notices_announce_collected(self.stream.collect().await)
+    }
+}
+
+impl ostrel_sdk::Stream for NoticesAnnounceBranches {
+    type Item = NoticesAnnounceBranch;
+
+    fn poll_next(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        ostrel_sdk::Stream::poll_next(Pin::new(&mut self.stream), cx)
+            .map(|branch| branch.map(notices_announce_branch))
+    }
+}
+
+/// One branch of a call of `acme.orders.v1.Notices/Announce`: the group that served it and how it ended.
+#[derive(Debug)]
+pub struct NoticesAnnounceBranch {
+    group: String,
+    result: Result<crate::pb::Total, CallError<NoticesAnnounceError>>,
+}
+
+impl NoticesAnnounceBranch {
+    pub fn group(&self) -> &str {
+        &self.group
+    }
+
+    pub fn result(&self) -> &Result<crate::pb::Total, CallError<NoticesAnnounceError>> {
+        &self.result
+    }
+
+    pub fn into_result(self) -> Result<crate::pb::Total, CallError<NoticesAnnounceError>> {
+        self.result
+    }
+}
+
+/// How a call of `acme.orders.v1.Notices/Announce` was decided: its response, and every branch in the order of the dispatch.
+#[derive(Debug)]
+pub struct NoticesAnnounceCollected {
+    outcome: crate::pb::Total,
+    branches: Vec<NoticesAnnounceBranch>,
+}
+
+impl NoticesAnnounceCollected {
+    pub fn outcome(&self) -> &crate::pb::Total {
+        &self.outcome
+    }
+
+    pub fn branches(&self) -> &[NoticesAnnounceBranch] {
+        &self.branches
+    }
+
+    pub fn into_parts(self) -> (crate::pb::Total, Vec<NoticesAnnounceBranch>) {
+        (self.outcome, self.branches)
+    }
+}
+
+/// Why a call of `acme.orders.v1.Notices/Announce` was not decided with a response: its error, and the branches that were received before it.
+#[derive(Debug)]
+pub struct NoticesAnnounceCollectFailed {
+    error: Box<CallError<NoticesAnnounceError>>,
+    branches: Vec<NoticesAnnounceBranch>,
+}
+
+impl NoticesAnnounceCollectFailed {
+    pub fn error(&self) -> &CallError<NoticesAnnounceError> {
+        &self.error
+    }
+
+    pub fn branches(&self) -> &[NoticesAnnounceBranch] {
+        &self.branches
+    }
+
+    pub fn into_parts(self) -> (CallError<NoticesAnnounceError>, Vec<NoticesAnnounceBranch>) {
+        (*self.error, self.branches)
+    }
+}
+
+impl fmt::Display for NoticesAnnounceCollectFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the call of `acme.orders.v1.Notices/Announce` was not decided with a response")
+    }
+}
+
+impl std::error::Error for NoticesAnnounceCollectFailed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&*self.error)
+    }
+}
+
+fn notices_announce_branch(branch: BranchResult) -> NoticesAnnounceBranch {
+    let group = branch.group().to_owned();
+    NoticesAnnounceBranch {
+        group,
+        result: completed(branch.into_completion(), notices_announce_error),
+    }
+}
+
+fn notices_announce_collected(
+    collected: Collected,
+) -> Result<NoticesAnnounceCollected, NoticesAnnounceCollectFailed> {
+    let (outcome, branches) = collected.into_parts();
+    let branches: Vec<NoticesAnnounceBranch> = branches.into_iter().map(notices_announce_branch).collect();
+    match completed(outcome, notices_announce_error) {
+        Ok(outcome) => Ok(NoticesAnnounceCollected { outcome, branches }),
+        Err(error) => Err(NoticesAnnounceCollectFailed {
+            error: Box::new(error),
+            branches,
+        }),
+    }
+}
+
+fn notices_announce_reply(error: &NoticesAnnounceError) -> DeclaredReply {
+    match *error {}
+}
+
+fn notices_announce_dispatch<H: NoticesHandler>(
+    handler: Arc<H>,
+    ctx: Ctx,
+    payload: Vec<u8>,
+) -> Pin<Box<dyn Future<Output = Handled> + Send>> {
+    Box::pin(async move {
+        let request = match crate::pb::Total::decode(payload.as_slice()) {
+            Ok(request) => request,
+            Err(source) => {
+                return Handled::Undeclared {
+                    description: format!(
+                        "the request does not decode as `acme.orders.v1.Total`: {source}"
+                    ),
+                };
+            }
+        };
+        match handler.announce(ctx, request).await {
+            Ok(response) => Handled::Response(response.encode_to_vec()),
+            Err(error) => error.into_handled(notices_announce_reply),
+        }
+    })
+}
+
+/// The errors `acme.orders.v1.Notices/Confirm` declares.
+#[derive(Debug)]
+pub enum NoticesConfirmError {}
+
+impl NoticesConfirmError {
+    /// Marks the error as one the handler vouches the call may try again after.
+    #[must_use]
+    pub fn retryable(self) -> HandlerError<Self> {
+        HandlerError::from(self).retryable()
+    }
+
+    /// A human-readable message the caller can read, which the node sanitizes first.
+    #[must_use]
+    pub fn with_message(self, message: String) -> HandlerError<Self> {
+        HandlerError::from(self).with_message(message)
+    }
+}
+
+impl fmt::Display for NoticesConfirmError {
+    fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {}
+    }
+}
+
+impl std::error::Error for NoticesConfirmError {}
+
+fn notices_confirm_error(error: &DeclaredError) -> Result<NoticesConfirmError, Interruption> {
+    Err(Interruption::UndeclaredError {
+        type_name: error.type_name().to_owned(),
+        executed: error.executed(),
+    })
+}
+
+/// The call of `acme.orders.v1.Notices/Confirm` a caller tightens before awaiting it.
+#[derive(Debug)]
+pub struct NoticesConfirmCall {
+    ostrel: Client,
+    op: OpId,
+    request: crate::pb::Total,
+    options: CallOptions,
+    progress: ProgressObserver,
+}
+
+impl NoticesConfirmCall {
+    /// The end user the call is made for.
+    #[must_use]
+    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
+        self.options.on_behalf_of = Some(user);
+        self
+    }
+
+    /// How long the caller gives the call, which only tightens the op's own timeout.
+    #[must_use]
+    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+        self.options.timeout = Some(timeout);
+        self
+    }
+
+    /// The idempotency key of the call, which the op reads from the call's header.
+    #[must_use]
+    pub fn idempotency_key(mut self, key: String) -> Self {
+        self.options.idempotency_key = Some(key);
+        self
+    }
+
+    /// One metadata entry the responder receives unchanged.
+    #[must_use]
+    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
+        self.options.metadata.push((name, value));
+        self
+    }
+
+    /// Hands every report the call's responder makes while the call is waited on to `observe`.
+    #[must_use]
+    pub fn on_progress(
+        mut self,
+        observe: impl FnMut(ProgressReport) + Send + 'static,
+    ) -> Self {
+        self.progress = ProgressObserver::new(observe);
+        self
+    }
+
+    /// Submits the call and answers once Ostrel accepted it, with the branches as they end.
+    pub async fn branches(self) -> Result<NoticesConfirmBranches, CallError<NoticesConfirmError>> {
+        let call = Call::of(self.op, self.request.encode_to_vec())
+            .request_type("acme.orders.v1.Total".to_owned());
+        let call = self.options.apply(call).generating_a_missing_key();
+        match self.ostrel.start_broadcast(call).await {
+            Ok(handle) => Ok(NoticesConfirmBranches {
+                stream: handle.into_stream(self.progress),
+            }),
+            Err(failure) => Err(CallError::Ostrel(failure)),
+        }
+    }
+
+    /// Submits the call and waits for it to be decided: its response with every branch, or its error with
+    /// the branches received.
+    pub async fn collect(self) -> Result<NoticesConfirmCollected, NoticesConfirmCollectFailed> {
+        match self.branches().await {
+            Ok(branches) => branches.collect().await,
+            Err(error) => Err(NoticesConfirmCollectFailed {
+                error: Box::new(error),
+                branches: Vec::new(),
+            }),
+        }
+    }
+}
+
+/// The branches of a call of `acme.orders.v1.Notices/Confirm`, as they end.
+pub struct NoticesConfirmBranches {
+    stream: BranchStream,
+}
+
+impl NoticesConfirmBranches {
+    /// The call Ostrel accepted.
+    pub fn call_id(&self) -> ostrel_sdk::identifiers::CallId {
+        self.stream.call_id()
+    }
+
+    /// Waits for the call to be decided: its response with every branch, or its error with the branches
+    /// received.
+    pub async fn collect(self) -> Result<NoticesConfirmCollected, NoticesConfirmCollectFailed> {
+        notices_confirm_collected(self.stream.collect().await)
+    }
+}
+
+impl ostrel_sdk::Stream for NoticesConfirmBranches {
+    type Item = NoticesConfirmBranch;
+
+    fn poll_next(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        ostrel_sdk::Stream::poll_next(Pin::new(&mut self.stream), cx)
+            .map(|branch| branch.map(notices_confirm_branch))
+    }
+}
+
+/// One branch of a call of `acme.orders.v1.Notices/Confirm`: the group that served it and how it ended.
+#[derive(Debug)]
+pub struct NoticesConfirmBranch {
+    group: String,
+    result: Result<crate::pb::Total, CallError<NoticesConfirmError>>,
+}
+
+impl NoticesConfirmBranch {
+    pub fn group(&self) -> &str {
+        &self.group
+    }
+
+    pub fn result(&self) -> &Result<crate::pb::Total, CallError<NoticesConfirmError>> {
+        &self.result
+    }
+
+    pub fn into_result(self) -> Result<crate::pb::Total, CallError<NoticesConfirmError>> {
+        self.result
+    }
+}
+
+/// How a call of `acme.orders.v1.Notices/Confirm` was decided: its response, and every branch in the order of the dispatch.
+#[derive(Debug)]
+pub struct NoticesConfirmCollected {
+    outcome: crate::pb::Total,
+    branches: Vec<NoticesConfirmBranch>,
+}
+
+impl NoticesConfirmCollected {
+    pub fn outcome(&self) -> &crate::pb::Total {
+        &self.outcome
+    }
+
+    pub fn branches(&self) -> &[NoticesConfirmBranch] {
+        &self.branches
+    }
+
+    pub fn into_parts(self) -> (crate::pb::Total, Vec<NoticesConfirmBranch>) {
+        (self.outcome, self.branches)
+    }
+}
+
+/// Why a call of `acme.orders.v1.Notices/Confirm` was not decided with a response: its error, and the branches that were received before it.
+#[derive(Debug)]
+pub struct NoticesConfirmCollectFailed {
+    error: Box<CallError<NoticesConfirmError>>,
+    branches: Vec<NoticesConfirmBranch>,
+}
+
+impl NoticesConfirmCollectFailed {
+    pub fn error(&self) -> &CallError<NoticesConfirmError> {
+        &self.error
+    }
+
+    pub fn branches(&self) -> &[NoticesConfirmBranch] {
+        &self.branches
+    }
+
+    pub fn into_parts(self) -> (CallError<NoticesConfirmError>, Vec<NoticesConfirmBranch>) {
+        (*self.error, self.branches)
+    }
+}
+
+impl fmt::Display for NoticesConfirmCollectFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the call of `acme.orders.v1.Notices/Confirm` was not decided with a response")
+    }
+}
+
+impl std::error::Error for NoticesConfirmCollectFailed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&*self.error)
+    }
+}
+
+fn notices_confirm_branch(branch: BranchResult) -> NoticesConfirmBranch {
+    let group = branch.group().to_owned();
+    NoticesConfirmBranch {
+        group,
+        result: completed(branch.into_completion(), notices_confirm_error),
+    }
+}
+
+fn notices_confirm_collected(
+    collected: Collected,
+) -> Result<NoticesConfirmCollected, NoticesConfirmCollectFailed> {
+    let (outcome, branches) = collected.into_parts();
+    let branches: Vec<NoticesConfirmBranch> = branches.into_iter().map(notices_confirm_branch).collect();
+    match completed(outcome, notices_confirm_error) {
+        Ok(outcome) => Ok(NoticesConfirmCollected { outcome, branches }),
+        Err(error) => Err(NoticesConfirmCollectFailed {
+            error: Box::new(error),
+            branches,
+        }),
+    }
+}
+
+fn notices_confirm_reply(error: &NoticesConfirmError) -> DeclaredReply {
+    match *error {}
+}
+
+fn notices_confirm_dispatch<H: NoticesHandler>(
+    handler: Arc<H>,
+    ctx: Ctx,
+    payload: Vec<u8>,
+) -> Pin<Box<dyn Future<Output = Handled> + Send>> {
+    Box::pin(async move {
+        let request = match crate::pb::Total::decode(payload.as_slice()) {
+            Ok(request) => request,
+            Err(source) => {
+                return Handled::Undeclared {
+                    description: format!(
+                        "the request does not decode as `acme.orders.v1.Total`: {source}"
+                    ),
+                };
+            }
+        };
+        match handler.confirm(ctx, request).await {
+            Ok(response) => Handled::Response(response.encode_to_vec()),
+            Err(error) => error.into_handled(notices_confirm_reply),
         }
     })
 }

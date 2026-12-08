@@ -30,12 +30,33 @@ pub(crate) type Rpc<Request, Answer> = Arc<
         + Sync,
 >;
 
+/// An rpc that opens a call's stream, which names what the handle that reads the stream can follow.
+pub(crate) type Opening<Request> = Arc<
+    dyn Fn(
+            Request,
+            AccessToken,
+            Following,
+        ) -> Pin<Box<dyn Future<Output = Result<Conversation, Status>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// What the handle that reads a call's stream can follow, which is what the rpc that opened the stream lists
+/// in its capabilities: a node sends a Broadcast's branch frames only to a stream that can read them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Following {
+    /// The call's progress and its one result.
+    Result,
+    /// The call's progress, each branch of a Broadcast as it ends, and its decision.
+    Branches,
+}
+
 /// What a caller does on one gateway listener. The runtime binds each to the Gateway service of its
 /// connection; a test answers them directly.
 #[derive(Clone)]
 pub(crate) struct GatewayRpcs {
-    pub(crate) invoke: Rpc<CallHeader, Conversation>,
-    pub(crate) attach: Rpc<AttachHeader, Conversation>,
+    pub(crate) invoke: Opening<CallHeader>,
+    pub(crate) attach: Opening<AttachHeader>,
     pub(crate) cancel: Rpc<CancelRequest, CallStatus>,
     pub(crate) call_status: Rpc<GetCallRequest, CallStatus>,
     pub(crate) session: Rpc<SessionClientFrame, SessionStream>,
@@ -82,11 +103,24 @@ impl RpcFailed {
     }
 }
 
+impl RpcFailed {
+    /// What the sdk stood in for Ostrel with when the rpc that was to attach to a call Ostrel accepted failed.
+    /// A caller with no token to write it with knows nothing of whether the call ran.
+    pub(crate) fn on_attach(self) -> Interruption {
+        match self {
+            Self::NoToken(cause) => Interruption::AttachUnauthenticated { cause },
+            other @ (Self::Refused { .. } | Self::Violated(_)) => other.before_accepted(),
+        }
+    }
+}
+
 /// Whether an rpc the gateway refused with `code` is worth another attempt, which decides whether a
 /// re-attach waits and tries again or reports the refusal to the caller.
 ///
-/// The gateway never answers `CANCELLED`: the client reports it for a connection that was dropped under an
-/// rpc, as a node that restarts does, so it is as worth another attempt as `UNAVAILABLE`.
+/// A node never writes `CANCELLED` itself: a transport reports it for a connection that was dropped under an
+/// rpc, as a node that restarts does, and `refused` reads that as `UNAVAILABLE`. One that arrives without a
+/// transport error was written by something between the caller and the node, and is as worth another attempt
+/// as `UNAVAILABLE`.
 pub(crate) fn is_transient(code: Code) -> bool {
     match code {
         Code::Cancelled
@@ -151,14 +185,22 @@ impl Gateway {
     }
 
     /// Opens the call's `Invoke` stream.
-    pub(crate) async fn invoke(&self, header: CallHeader) -> Result<Conversation, RpcFailed> {
-        self.authenticated(|token| (self.rpcs.invoke)(header.clone(), token))
+    pub(crate) async fn invoke(
+        &self,
+        header: CallHeader,
+        following: Following,
+    ) -> Result<Conversation, RpcFailed> {
+        self.authenticated(|token| (self.rpcs.invoke)(header.clone(), token, following))
             .await
     }
 
     /// Opens an `Attach` stream on the call the header names.
-    pub(crate) async fn attach(&self, header: AttachHeader) -> Result<Conversation, RpcFailed> {
-        self.authenticated(|token| (self.rpcs.attach)(header.clone(), token))
+    pub(crate) async fn attach(
+        &self,
+        header: AttachHeader,
+        following: Following,
+    ) -> Result<Conversation, RpcFailed> {
+        self.authenticated(|token| (self.rpcs.attach)(header.clone(), token, following))
             .await
     }
 
@@ -227,9 +269,21 @@ impl Gateway {
     }
 }
 
+/// Whether `status` carries the error of the connection under the rpc, which a transport reports as `UNKNOWN` or
+/// `CANCELLED` whatever broke: the gateway answered nothing. Only a status the gateway wrote is its answer.
+pub(crate) fn carries_transport_error(status: &Status) -> bool {
+    std::error::Error::source(status).is_some()
+}
+
+/// What an rpc that ended with `status` says: the status the gateway answered, or, for a connection that broke
+/// under it, that no node answered, `UNAVAILABLE`, which a call that may have been admitted is resubmitted after.
 fn refused(status: &Status) -> RpcFailed {
     RpcFailed::Refused {
-        code: status.code(),
+        code: if carries_transport_error(status) {
+            Code::Unavailable
+        } else {
+            status.code()
+        },
         message: status.message().to_owned(),
     }
 }

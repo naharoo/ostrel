@@ -198,28 +198,50 @@ fn an_instant_beyond_the_backend_time_range_is_no_instant() {
 }
 
 #[cfg(feature = "test-clock")]
+use crate::node_clock::forced_refresh::Refreshes;
+
+/// How many polls a wait for a refresh gets before it fails, counted and not timed: a loop that yields never
+/// moves a paused clock.
+#[cfg(feature = "test-clock")]
+const POLLS_BEFORE_FAILING: u32 = 1_000_000;
+
+/// Returns once a forced refresh numbered `requested` was acknowledged, polling with `pause` between looks, and
+/// fails naming what was last seen if it never is.
+#[cfg(feature = "test-clock")]
+async fn until_refreshed(refreshes: &Refreshes, requested: u64, mut pause: impl AsyncFnMut()) {
+    for _ in 0..POLLS_BEFORE_FAILING {
+        if refreshes.refreshed() >= requested {
+            return;
+        }
+        pause().await;
+    }
+    panic!(
+        "refresh {requested} was never acknowledged; the last acknowledged was {}",
+        refreshes.refreshed()
+    );
+}
+
+#[cfg(feature = "test-clock")]
 mod forced_refresh_of_a_process {
     use super::*;
-    use crate::node_clock::forced_refresh;
 
     #[tokio::test(start_paused = true)]
     async fn a_requested_refresh_reads_backend_time_before_the_interval_and_is_acknowledged() {
+        let refreshes = Arc::new(Refreshes::new());
         let remote = backend_clock();
         let backend = FakeBackend::new(Arc::clone(&remote));
-        let clock = NodeClock::sync(local_clock(), &backend).await.unwrap();
+        let clock = NodeClock::sync_with(Arc::clone(&refreshes), local_clock(), &backend)
+            .await
+            .unwrap();
         remote.advance(Duration::from_secs(60)).unwrap();
-        assert_eq!(forced_refresh::refreshed(), 0, "nothing was requested yet");
+        assert_eq!(refreshes.refreshed(), 0, "nothing was requested yet");
 
-        let requested = forced_refresh::request();
+        let requested = refreshes.request();
         tokio::select! {
             () = clock.follow(&backend, BACKEND_TIME_REFRESH_INTERVAL) => {
                 unreachable!("follow runs until it is dropped")
             }
-            () = async {
-                while forced_refresh::refreshed() < requested {
-                    tokio::task::yield_now().await;
-                }
-            } => {}
+            () = until_refreshed(&refreshes, requested, async || tokio::task::yield_now().await) => {}
         }
 
         assert_eq!(requested, 1);
@@ -234,15 +256,23 @@ mod forced_refresh_of_a_process {
 #[cfg(feature = "test-clock")]
 mod forced_refresh_of_every_clock_of_a_process {
     use super::*;
-    use crate::node_clock::forced_refresh;
 
     #[tokio::test(start_paused = true)]
     async fn a_requested_refresh_reaches_every_node_clock_of_the_process_before_it_is_acknowledged()
     {
+        let refreshes = Arc::new(Refreshes::new());
         let remote = backend_clock();
         let backend = Arc::new(FakeBackend::new(Arc::clone(&remote)));
-        let first = Arc::new(NodeClock::sync(local_clock(), &*backend).await.unwrap());
-        let second = Arc::new(NodeClock::sync(local_clock(), &*backend).await.unwrap());
+        let first = Arc::new(
+            NodeClock::sync_with(Arc::clone(&refreshes), local_clock(), &*backend)
+                .await
+                .unwrap(),
+        );
+        let second = Arc::new(
+            NodeClock::sync_with(Arc::clone(&refreshes), local_clock(), &*backend)
+                .await
+                .unwrap(),
+        );
         for clock in [&first, &second] {
             let (clock, backend) = (Arc::clone(clock), Arc::clone(&backend));
             tokio::spawn(async move {
@@ -252,10 +282,11 @@ mod forced_refresh_of_every_clock_of_a_process {
         tokio::task::yield_now().await;
         remote.advance(Duration::from_secs(60)).unwrap();
 
-        let requested = forced_refresh::request();
-        while forced_refresh::refreshed() < requested {
+        let requested = refreshes.request();
+        until_refreshed(&refreshes, requested, async || {
             tokio::task::yield_now().await;
-        }
+        })
+        .await;
 
         let moved = ts(LOCAL_START_MICROS + micros(BACKEND_AHEAD) + 60_000_000);
         assert_eq!(
@@ -269,14 +300,18 @@ mod forced_refresh_of_every_clock_of_a_process {
 #[cfg(feature = "test-clock")]
 mod forced_refresh_that_cannot_read_backend_time {
     use super::*;
-    use crate::node_clock::forced_refresh;
     use crate::test_backend::{FailingMethod, FakeCall};
 
     #[tokio::test(start_paused = true)]
     async fn a_request_is_acknowledged_only_by_a_read_that_succeeded() {
+        let refreshes = Arc::new(Refreshes::new());
         let remote = backend_clock();
         let backend = Arc::new(FakeBackend::new(Arc::clone(&remote)));
-        let clock = Arc::new(NodeClock::sync(local_clock(), &*backend).await.unwrap());
+        let clock = Arc::new(
+            NodeClock::sync_with(Arc::clone(&refreshes), local_clock(), &*backend)
+                .await
+                .unwrap(),
+        );
         {
             let (clock, backend) = (Arc::clone(&clock), Arc::clone(&backend));
             tokio::spawn(async move {
@@ -288,10 +323,11 @@ mod forced_refresh_that_cannot_read_backend_time {
         backend.fail(FailingMethod::Now, 1);
         backend.take_calls();
 
-        let requested = forced_refresh::request();
-        while forced_refresh::refreshed() < requested {
+        let requested = refreshes.request();
+        until_refreshed(&refreshes, requested, async || {
             tokio::time::sleep(Duration::from_millis(1)).await;
-        }
+        })
+        .await;
 
         assert_eq!(
             clock.backend_now(),
@@ -308,9 +344,14 @@ mod forced_refresh_that_cannot_read_backend_time {
     #[tokio::test(start_paused = true)]
     async fn a_forced_refresh_that_fails_is_tried_again_only_after_a_delay_each_time() {
         const FAILURES: u32 = 3;
+        let refreshes = Arc::new(Refreshes::new());
         let remote = backend_clock();
         let backend = Arc::new(FakeBackend::new(Arc::clone(&remote)));
-        let clock = Arc::new(NodeClock::sync(local_clock(), &*backend).await.unwrap());
+        let clock = Arc::new(
+            NodeClock::sync_with(Arc::clone(&refreshes), local_clock(), &*backend)
+                .await
+                .unwrap(),
+        );
         {
             let (clock, backend) = (Arc::clone(&clock), Arc::clone(&backend));
             tokio::spawn(async move {
@@ -322,10 +363,11 @@ mod forced_refresh_that_cannot_read_backend_time {
         backend.take_calls();
         let started = Instant::now();
 
-        let requested = forced_refresh::request();
-        while forced_refresh::refreshed() < requested {
+        let requested = refreshes.request();
+        until_refreshed(&refreshes, requested, async || {
             tokio::time::sleep(Duration::from_millis(1)).await;
-        }
+        })
+        .await;
 
         assert_eq!(
             started.elapsed().as_secs(),
@@ -344,17 +386,19 @@ mod forced_refresh_that_cannot_read_backend_time {
 #[cfg(feature = "test-clock")]
 mod offset_floor_of_a_process {
     use super::*;
-    use crate::node_clock::forced_refresh;
 
     const TEN_MINUTES: Duration = Duration::from_mins(10);
 
     #[tokio::test]
     async fn a_raised_floor_puts_backend_time_ahead_before_any_read_of_the_backend() {
+        let refreshes = Arc::new(Refreshes::new());
         let backend = FakeBackend::new(backend_clock());
-        let clock = NodeClock::sync(local_clock(), &backend).await.unwrap();
+        let clock = NodeClock::sync_with(Arc::clone(&refreshes), local_clock(), &backend)
+            .await
+            .unwrap();
         backend.take_calls();
 
-        forced_refresh::raise_offset_floor(micros(TEN_MINUTES));
+        refreshes.raise_offset_floor(micros(TEN_MINUTES));
 
         assert_eq!(
             (clock.backend_now(), backend.take_calls()),
@@ -364,10 +408,13 @@ mod offset_floor_of_a_process {
 
     #[tokio::test]
     async fn a_floor_under_the_offset_the_clock_read_changes_nothing() {
+        let refreshes = Arc::new(Refreshes::new());
         let backend = FakeBackend::new(backend_clock());
-        let clock = NodeClock::sync(local_clock(), &backend).await.unwrap();
+        let clock = NodeClock::sync_with(Arc::clone(&refreshes), local_clock(), &backend)
+            .await
+            .unwrap();
 
-        forced_refresh::raise_offset_floor(micros(BACKEND_AHEAD) - 1);
+        refreshes.raise_offset_floor(micros(BACKEND_AHEAD) - 1);
 
         assert_eq!(
             clock.backend_now(),
@@ -377,11 +424,14 @@ mod offset_floor_of_a_process {
 
     #[tokio::test]
     async fn a_floor_is_never_lowered() {
+        let refreshes = Arc::new(Refreshes::new());
         let backend = FakeBackend::new(backend_clock());
-        let clock = NodeClock::sync(local_clock(), &backend).await.unwrap();
-        forced_refresh::raise_offset_floor(micros(TEN_MINUTES));
+        let clock = NodeClock::sync_with(Arc::clone(&refreshes), local_clock(), &backend)
+            .await
+            .unwrap();
+        refreshes.raise_offset_floor(micros(TEN_MINUTES));
 
-        forced_refresh::raise_offset_floor(micros(TEN_MINUTES) / 2);
+        refreshes.raise_offset_floor(micros(TEN_MINUTES) / 2);
 
         assert_eq!(
             clock.backend_now(),
@@ -391,10 +441,13 @@ mod offset_floor_of_a_process {
 
     #[tokio::test]
     async fn a_read_of_the_backend_beyond_the_floor_takes_over() {
+        let refreshes = Arc::new(Refreshes::new());
         let remote = backend_clock();
         let backend = FakeBackend::new(Arc::clone(&remote));
-        let clock = NodeClock::sync(local_clock(), &backend).await.unwrap();
-        forced_refresh::raise_offset_floor(micros(TEN_MINUTES));
+        let clock = NodeClock::sync_with(Arc::clone(&refreshes), local_clock(), &backend)
+            .await
+            .unwrap();
+        refreshes.raise_offset_floor(micros(TEN_MINUTES));
         remote.advance(TEN_MINUTES * 2).unwrap();
 
         clock.refresh(&backend).await.unwrap();
@@ -404,6 +457,30 @@ mod offset_floor_of_a_process {
             Ok(ts(LOCAL_START_MICROS
                 + micros(BACKEND_AHEAD)
                 + micros(TEN_MINUTES * 2)))
+        );
+    }
+}
+
+#[cfg(feature = "test-clock")]
+mod refreshes_of_their_own {
+    use super::*;
+
+    #[tokio::test]
+    async fn what_one_set_of_refreshes_is_asked_or_floored_does_not_reach_another() {
+        let (asked, other) = (Arc::new(Refreshes::new()), Arc::new(Refreshes::new()));
+        let backend = FakeBackend::new(backend_clock());
+        let clock = NodeClock::sync_with(Arc::clone(&other), local_clock(), &backend)
+            .await
+            .unwrap();
+
+        asked.raise_offset_floor(micros(Duration::from_hours(1)));
+        asked.request();
+        asked.request();
+
+        assert_eq!(
+            (other.request(), clock.backend_now()),
+            (1, Ok(ts(LOCAL_START_MICROS + micros(BACKEND_AHEAD))),),
+            "the clock of another set sees neither the floor nor the numbers of the requests"
         );
     }
 }

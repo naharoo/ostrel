@@ -10,11 +10,16 @@ use crate::cel::{CallIdentity, CallerIdentity, CelCompiler, CelLimits, ClientIde
 pub(crate) const NOW: SystemTime = SystemTime::UNIX_EPOCH;
 
 pub(crate) fn compiler() -> CelCompiler {
-    compiler_with(100_000, Duration::from_secs(1))
+    compiler_with(100_000, Duration::from_hours(1))
 }
 
 pub(crate) fn compiler_with(max_cost: u64, eval_timeout: Duration) -> CelCompiler {
     CelCompiler::new(CelLimits::new(4096, max_cost, eval_timeout).unwrap())
+}
+
+/// A compiler whose evaluations have no time left when they start.
+pub(crate) fn compiler_with_time_spent(max_cost: u64) -> CelCompiler {
+    CelCompiler::new(CelLimits::already_spent(4096, max_cost))
 }
 
 pub(crate) fn client(id: &str, labels: &[(&str, &str)]) -> ClientIdentity {

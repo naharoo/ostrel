@@ -6,6 +6,7 @@ use std::error::Error;
 use std::future::poll_fn;
 use std::io;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
 
@@ -19,31 +20,34 @@ use ostrel_auth::client::{
 };
 use ostrel_auth::tenancy::TenantExpression;
 use ostrel_config::{
-    AuthzDefaults, CelLimitsConfig, ClientAuthConfig, ClientEntry, ClientMethods, ClientSecretHash,
+    AuthzDefaults, ClientAuthConfig, ClientEntry, ClientMethods, ClientSecretHash,
     ClientSecretMethod, ConfigDuration, HostPort, KeepaliveConfig, ListenerConfig, ListenerKind,
     SdkConfig, SecretRef, SecretSource, TenancyConfig,
 };
 use ostrel_core::admission::caller::CallerAuth;
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::admission::{AdmissionRequest, AdmittedCall, GroupLimits};
-use ostrel_core::attachments::{CallLookup, CallRefused, Finished, Waiting};
+use ostrel_core::attachments::{
+    Attached, Attachment, CallLookup, CallRefused, Finished, Polled, Reported, Waiting,
+};
 use ostrel_core::cancellation::CancelResult;
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_core::responders::{
-    RegisterError, RegisterRefused, ResponderInstance, Resumed, SessionId, SessionTerms,
-    SessionToken,
+    InvocationTypes, RegisterError, RegisterRefused, ResponderInstance, Resumed, SessionId,
+    SessionTerms, SessionToken,
 };
 use ostrel_core::sdk_support::SupportWindow;
 use ostrel_edge_grpc::gateway::authentication::CallerAuthentication;
 use ostrel_edge_grpc::gateway::drain::{Drain, DrainSignal};
 use ostrel_edge_grpc::gateway::session::use_cases::ResponderUseCases;
-use ostrel_edge_grpc::gateway::use_cases::CallUseCases;
+use ostrel_edge_grpc::gateway::use_cases::{CallUseCases, LookUpAfterCancel};
 use ostrel_edge_grpc::gateway::{GatewayService, server};
 use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
-    CallHeader, Executed, GetCallRequest, Hello, InvokeClientFrame, InvokeServerFrame, Item,
-    Outcome, OutcomeCode, RejectReason, SessionClientFrame, SessionServerFrame,
-    invoke_client_frame, invoke_server_frame, session_client_frame, session_server_frame,
+    AttachClientFrame, AttachHeader, BranchResult, CallHeader, Executed, GetCallRequest, Hello,
+    InvokeClientFrame, InvokeServerFrame, Item, Outcome, OutcomeCode, Progress, RejectReason,
+    SessionClientFrame, SessionServerFrame, attach_client_frame, invoke_client_frame,
+    invoke_server_frame, session_client_frame, session_server_frame,
 };
 use tonic::Code;
 use tower::ServiceExt as _;
@@ -135,8 +139,10 @@ fn client_auth() -> Fixture<ClientAuth> {
 }
 
 fn cel_compiler() -> Fixture<CelCompiler> {
-    Ok(CelCompiler::new(CelLimits::try_from(
-        &CelLimitsConfig::default(),
+    Ok(CelCompiler::new(CelLimits::new(
+        4096,
+        100_000,
+        Duration::from_hours(1),
     )?))
 }
 
@@ -191,6 +197,26 @@ struct Node {
     admit: Option<Result<AdmittedCall, AdmissionError>>,
     poll: Option<Waiting>,
     look_up: Option<CallLookup>,
+    attach: Option<Attached>,
+    /// What the wake of a caller that is sent branches answers, where it differs from `poll`.
+    branch_poll: Option<Polled>,
+    /// The report the first read of a stream that is sent branches or progress finds, which the read after it
+    /// no longer finds.
+    report: Option<Reported>,
+}
+
+/// `answer`, or while `report` is unsent a wake that polls again and carries it.
+fn reporting_first(report: Option<&(Reported, Arc<AtomicBool>)>, answer: Polled) -> Polled {
+    match report {
+        Some((report, sent)) if !sent.swap(true, Ordering::SeqCst) => Polled {
+            branches: Vec::new(),
+            waiting: Waiting::Poll {
+                after: Duration::from_millis(10),
+            },
+            progress: Some(report.clone()),
+        },
+        _ => answer,
+    }
 }
 
 impl Node {
@@ -198,14 +224,22 @@ impl Node {
         let admit = self.admit;
         let poll = self.poll;
         let look_up = self.look_up;
+        let attach = self.attach;
+        let branch_poll = self.branch_poll;
+        let progress_poll = branch_poll.clone();
+        let report = self
+            .report
+            .map(|report| (report, Arc::new(AtomicBool::new(false))));
+        let branch_report = report.clone();
         Ok(GatewayService {
             calls: CallUseCases {
                 admit: Arc::new(move |_request: AdmissionRequest| {
                     let answer = admit.clone();
                     Box::pin(async move { answer.unwrap_or(Err(AdmissionError::Unavailable)) })
                 }),
-                attach: Arc::new(|_party, call_id, _timeout| {
-                    Box::pin(async move { Err(CallRefused::NotFound { call_id }) })
+                attach: Arc::new(move |_party, call_id, _timeout, _listener| {
+                    let answer = attach.clone();
+                    Box::pin(async move { answer.ok_or(CallRefused::NotFound { call_id }) })
                 }),
                 watch: Arc::new(|call_id| {
                     Box::pin(async move { ostrel_core::attachments::CallWatch::unwatched(call_id) })
@@ -221,11 +255,56 @@ impl Node {
                         )
                     })
                 }),
-                look_up: Arc::new(move |_party, call_id| {
+                poll_branches: Arc::new(move |_attachment, _given| {
+                    let answer = branch_poll.clone();
+                    let report = branch_report.clone();
+                    Box::pin(async move {
+                        Ok(reporting_first(
+                            report.as_ref(),
+                            answer.unwrap_or(Polled {
+                                branches: Vec::new(),
+                                waiting: Waiting::Poll {
+                                    after: Duration::from_secs(1),
+                                },
+                                progress: None,
+                            }),
+                        ))
+                    })
+                }),
+                poll_progress: Arc::new(move |_attachment| {
+                    let answer = progress_poll.clone();
+                    let report = report.clone();
+                    Box::pin(async move {
+                        Ok(reporting_first(
+                            report.as_ref(),
+                            answer.map_or_else(
+                                || Polled {
+                                    branches: Vec::new(),
+                                    waiting: Waiting::Poll {
+                                        after: Duration::from_secs(1),
+                                    },
+                                    progress: None,
+                                },
+                                |answered| Polled {
+                                    branches: Vec::new(),
+                                    ..answered
+                                },
+                            ),
+                        ))
+                    })
+                }),
+                look_up: Arc::new(move |_party, call_id, _listener| {
                     let answer = look_up.clone();
                     Box::pin(async move { answer.ok_or(CallRefused::NotFound { call_id }) })
                 }),
+                look_up_after_cancel: nothing_to_look_up_after_a_cancel(),
                 cancel: Arc::new(|_party, _call_id, _reason| {
+                    Box::pin(async move { Ok(CancelResult::NotFound) })
+                }),
+                cancel_on: Arc::new(|_party, _call_id, _reason, _listener| {
+                    Box::pin(async move { Ok(CancelResult::NotFound) })
+                }),
+                cancel_by_key: Arc::new(|_party, _op, _key, _reason, _listener| {
                     Box::pin(async move { Ok(CancelResult::NotFound) })
                 }),
             },
@@ -295,6 +374,7 @@ fn responder_use_cases() -> Fixture<ResponderUseCases> {
         rebind: Arc::new(|session, _attempts| Box::pin(async move { (session, Ok(Vec::new())) })),
         stopped: Arc::new(|session, _attempt| Box::pin(async move { (session, Ok(None)) })),
         claim: Arc::new(|session, _reg_id| Box::pin(async move { (session, Ok(Vec::new())) })),
+        types: Arc::new(|_op, _revision| Box::pin(async { InvocationTypes::default() })),
         complete: Arc::new(|session, _attempt, _reported| {
             Box::pin(async move { (session, Ok(())) })
         }),
@@ -392,6 +472,37 @@ async fn of_sdk<M: prost::Message>(
     token: Option<&str>,
     sdk: Option<&str>,
 ) -> Fixture<Answer> {
+    exchange(service, method, messages, token, sdk, None).await
+}
+
+/// Calls one method of the served Gateway service, listing `capabilities` the way a caller states what it
+/// can read.
+async fn listing<M: prost::Message>(
+    service: GatewayService,
+    method: &str,
+    messages: &[M],
+    token: &str,
+    capabilities: &str,
+) -> Fixture<Answer> {
+    exchange(
+        service,
+        method,
+        messages,
+        Some(token),
+        None,
+        Some(capabilities),
+    )
+    .await
+}
+
+async fn exchange<M: prost::Message>(
+    service: GatewayService,
+    method: &str,
+    messages: &[M],
+    token: Option<&str>,
+    sdk: Option<&str>,
+    capabilities: Option<&str>,
+) -> Fixture<Answer> {
     let mut request = Request::builder()
         .method("POST")
         .uri(format!("/ostrel.gateway.v1.Gateway/{method}"))
@@ -401,6 +512,9 @@ async fn of_sdk<M: prost::Message>(
     }
     if let Some(sdk) = sdk {
         request = request.header("ostrel-sdk", sdk);
+    }
+    if let Some(capabilities) = capabilities {
+        request = request.header("ostrel-capabilities", capabilities);
     }
     let response = server(service)
         .oneshot(request.body(grpc_body(messages)?)?)
@@ -468,6 +582,7 @@ async fn an_admitted_call_is_accepted_then_final_and_the_rpc_completes_ok() -> F
             branches: Vec::new(),
         })),
         look_up: None,
+        ..Node::default()
     };
 
     let answer = call(node.service()?, "Invoke", &[header(create())], Some(&token)).await?;
@@ -704,6 +819,7 @@ async fn an_invoke_of_a_deprecated_sdk_runs() -> Fixture<()> {
             branches: Vec::new(),
         })),
         look_up: None,
+        ..Node::default()
     };
 
     let answer = of_sdk(
@@ -814,4 +930,281 @@ async fn an_unauthenticated_session_fails_before_any_frame() -> Fixture<()> {
         "a session that cannot authenticate carries no frame"
     );
     Ok(())
+}
+
+fn east() -> BranchResult {
+    BranchResult {
+        group: "east".to_owned(),
+        outcome: Some(ok_outcome()),
+        payload: b"east".to_vec(),
+    }
+}
+
+fn finished_with_east() -> Finished {
+    Finished {
+        outcome: ok_outcome(),
+        response: Vec::new().into(),
+        branches: vec![east()],
+    }
+}
+
+/// A node whose plain poll answers with `Final` alone and whose wake of a caller sent branches adds the frame.
+fn a_broadcast_that_ended() -> Node {
+    Node {
+        poll: Some(Waiting::Answered(finished_with_east())),
+        branch_poll: Some(Polled {
+            branches: vec![east()],
+            waiting: Waiting::Answered(finished_with_east()),
+            progress: None,
+        }),
+        ..Node::default()
+    }
+}
+
+fn kinds(frames: &[InvokeServerFrame]) -> Vec<&'static str> {
+    frames
+        .iter()
+        .map(|frame| match &frame.frame {
+            Some(invoke_server_frame::Frame::Accepted(_)) => "accepted",
+            Some(invoke_server_frame::Frame::Branch(_)) => "branch",
+            Some(invoke_server_frame::Frame::Progress(_)) => "progress",
+            Some(invoke_server_frame::Frame::Final(_)) => "final",
+            _ => "other",
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn an_invoke_whose_capabilities_name_broadcast_is_sent_a_frame_per_branch_and_any_other_is_not()
+-> Fixture<()> {
+    let token = access_token().await?;
+    let call_id = CallId::generate();
+    for (capabilities, expected) in [
+        ("broadcast", vec!["accepted", "branch", "final"]),
+        (
+            "attach, broadcast ,progress",
+            vec!["accepted", "branch", "final"],
+        ),
+        ("attach,progress", vec!["accepted", "final"]),
+        ("broadcasts", vec!["accepted", "final"]),
+        ("", vec!["accepted", "final"]),
+    ] {
+        let answer = listing(
+            a_broadcast_that_ended_for(call_id)?.service()?,
+            "Invoke",
+            &[header(create())],
+            &token,
+            capabilities,
+        )
+        .await?;
+
+        assert_eq!(answer.code, Code::Ok, "{capabilities:?}");
+        assert_eq!(kinds(&answer.frames()?), expected, "{capabilities:?}");
+    }
+    let answer = call(
+        a_broadcast_that_ended_for(call_id)?.service()?,
+        "Invoke",
+        &[header(create())],
+        Some(&token),
+    )
+    .await?;
+    assert_eq!(
+        kinds(&answer.frames()?),
+        vec!["accepted", "final"],
+        "no capability header"
+    );
+    Ok(())
+}
+
+fn a_broadcast_that_ended_for(call_id: CallId) -> Fixture<Node> {
+    Ok(Node {
+        admit: Some(Ok(admitted_call(call_id)?)),
+        ..a_broadcast_that_ended()
+    })
+}
+
+fn attaching(call_id: CallId) -> AttachClientFrame {
+    AttachClientFrame {
+        frame: Some(attach_client_frame::Frame::Header(AttachHeader {
+            call_id: call_id.to_string(),
+            ..AttachHeader::default()
+        })),
+    }
+}
+
+#[tokio::test]
+async fn an_attach_whose_capabilities_name_broadcast_is_sent_a_frame_per_branch_and_any_other_is_not()
+-> Fixture<()> {
+    let token = access_token().await?;
+    let call_id = CallId::generate();
+    let waiting = || Node {
+        attach: Some(Attached::Waiting(Attachment::of_broadcast(
+            call_id,
+            Ts::try_from(1_800_000_030_000_000_i64).expect("an instant"),
+        ))),
+        ..a_broadcast_that_ended()
+    };
+    for (capabilities, expected) in [
+        ("broadcast", vec!["accepted", "branch", "final"]),
+        ("attach, broadcast", vec!["accepted", "branch", "final"]),
+        ("attach", vec!["accepted", "final"]),
+        ("", vec!["accepted", "final"]),
+    ] {
+        let answer = listing(
+            waiting().service()?,
+            "Attach",
+            &[attaching(call_id)],
+            &token,
+            capabilities,
+        )
+        .await?;
+
+        assert_eq!(answer.code, Code::Ok, "{capabilities:?}");
+        assert_eq!(kinds(&answer.frames()?), expected, "{capabilities:?}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_attach_to_a_finished_broadcast_sends_every_branch_only_to_a_caller_that_lists_broadcast()
+-> Fixture<()> {
+    let token = access_token().await?;
+    let call_id = CallId::generate();
+    let finished = || Node {
+        attach: Some(Attached::Finished(finished_with_east())),
+        ..Node::default()
+    };
+
+    let capable = listing(
+        finished().service()?,
+        "Attach",
+        &[attaching(call_id)],
+        &token,
+        "broadcast",
+    )
+    .await?;
+    let declining = listing(
+        finished().service()?,
+        "Attach",
+        &[attaching(call_id)],
+        &token,
+        "attach",
+    )
+    .await?;
+
+    assert_eq!(kinds(&capable.frames()?), vec!["branch", "final"]);
+    assert_eq!(kinds(&declining.frames()?), vec!["final"]);
+    Ok(())
+}
+
+fn a_call_that_reported_and_ended() -> Fixture<Node> {
+    let ended = || Finished {
+        outcome: ok_outcome(),
+        response: Vec::new().into(),
+        branches: Vec::new(),
+    };
+    Ok(Node {
+        poll: Some(Waiting::Answered(ended())),
+        branch_poll: Some(Polled {
+            branches: Vec::new(),
+            waiting: Waiting::Answered(ended()),
+            progress: None,
+        }),
+        report: Some(Reported {
+            report: Progress {
+                percent: Some(40),
+                message: "exporting".to_owned(),
+                at: None,
+            },
+            read_at: Ts::try_from(10_000_000_i64)?,
+        }),
+        ..Node::default()
+    })
+}
+
+const CAPABILITIES_AND_THE_FRAMES_THEY_ARE_SENT: [(&str, [&str; 3]); 6] = [
+    ("progress", ["accepted", "progress", "final"]),
+    (
+        "attach, broadcast ,progress",
+        ["accepted", "progress", "final"],
+    ),
+    ("broadcast", ["accepted", "final", ""]),
+    ("progresses", ["accepted", "final", ""]),
+    ("attach", ["accepted", "final", ""]),
+    ("", ["accepted", "final", ""]),
+];
+
+fn frames_sent(expected: [&'static str; 3]) -> Vec<&'static str> {
+    expected
+        .into_iter()
+        .filter(|kind| !kind.is_empty())
+        .collect()
+}
+
+#[tokio::test]
+async fn an_invoke_whose_capabilities_name_progress_is_sent_the_report_of_its_call_and_any_other_is_not()
+-> Fixture<()> {
+    let token = access_token().await?;
+    let call_id = CallId::generate();
+    for (capabilities, expected) in CAPABILITIES_AND_THE_FRAMES_THEY_ARE_SENT {
+        let node = Node {
+            admit: Some(Ok(admitted_call(call_id)?)),
+            ..a_call_that_reported_and_ended()?
+        };
+        let answer = listing(
+            node.service()?,
+            "Invoke",
+            &[header(create())],
+            &token,
+            capabilities,
+        )
+        .await?;
+
+        assert_eq!(answer.code, Code::Ok, "{capabilities:?}");
+        assert_eq!(
+            kinds(&answer.frames()?),
+            frames_sent(expected),
+            "{capabilities:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_attach_whose_capabilities_name_progress_is_sent_the_report_of_its_call_and_any_other_is_not()
+-> Fixture<()> {
+    let token = access_token().await?;
+    let call_id = CallId::generate();
+    for (capabilities, expected) in CAPABILITIES_AND_THE_FRAMES_THEY_ARE_SENT {
+        let node = Node {
+            attach: Some(Attached::Waiting(Attachment::new(
+                call_id,
+                Ts::try_from(1_800_000_030_000_000_i64).expect("an instant"),
+            ))),
+            ..a_call_that_reported_and_ended()?
+        };
+        let answer = listing(
+            node.service()?,
+            "Attach",
+            &[attaching(call_id)],
+            &token,
+            capabilities,
+        )
+        .await?;
+
+        assert_eq!(answer.code, Code::Ok, "{capabilities:?}");
+        assert_eq!(
+            kinds(&answer.frames()?),
+            frames_sent(expected),
+            "{capabilities:?}"
+        );
+    }
+    Ok(())
+}
+
+/// The status read after a cancel, for a scenario whose cancels answer nothing: no call is found.
+fn nothing_to_look_up_after_a_cancel() -> LookUpAfterCancel {
+    Arc::new(|_party, call_id, _listener| {
+        Box::pin(async move { Err(CallRefused::NotFound { call_id }) })
+    })
 }

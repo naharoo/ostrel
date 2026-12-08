@@ -29,6 +29,8 @@ pub enum Handled {
     /// responder's own log: the node is told only that the handler failed with an error the op does not
     /// declare.
     Undeclared { description: String },
+    /// The handler stopped because its call was cancelled, which the node is told as it is.
+    Cancelled,
 }
 
 /// An error an op declares, as a handler reports it.
@@ -126,10 +128,19 @@ impl Handler {
                 op: op.to_owned(),
                 source,
             })?;
-        Ok(Self {
+        Ok(Self::for_op(op, run))
+    }
+
+    /// The handler of `op`, which `run` answers each invocation of. Generated code names its ops with
+    /// `op_id!`, which a build refuses when the text is no op id, so nothing here can fail.
+    pub fn for_op<Run>(op: OpId, run: Run) -> Self
+    where
+        Run: Fn(Ctx, Vec<u8>) -> HandlerFuture + Send + Sync + 'static,
+    {
+        Self {
             op,
             run: Arc::new(run),
-        })
+        }
     }
 
     pub fn op(&self) -> &OpId {
@@ -161,6 +172,16 @@ impl Handlers {
         let content_hash = content_hash
             .parse::<ContentHash>()
             .map_err(|source| HandlersError::ContentHashUnreadable { source })?;
+        Self::for_contract(descriptor_set, content_hash, handlers)
+    }
+
+    /// The handlers of the contract whose canonical descriptor set is `descriptor_set` and whose content
+    /// hash is `content_hash`, which generated code builds with `content_hash!`.
+    pub fn for_contract(
+        descriptor_set: &'static [u8],
+        content_hash: ContentHash,
+        handlers: Vec<Handler>,
+    ) -> Result<Self, HandlersError> {
         if handlers.is_empty() {
             return Err(HandlersError::NoHandlers);
         }

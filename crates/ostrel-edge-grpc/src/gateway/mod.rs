@@ -2,6 +2,7 @@
 
 mod accepted_call;
 mod attach;
+mod cancel_by_key;
 mod invoke;
 
 pub mod authentication;
@@ -21,7 +22,7 @@ use std::time::Duration;
 use ostrel_core::admission::caller::Caller;
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::attachments::CallRefused;
-use ostrel_core::cancellation::CancelResult;
+use ostrel_core::cancellation::{CancelReason, CancelResult};
 use ostrel_core::sdk_support::{SdkSupport, SupportWindow};
 use ostrel_core::stop_notices::StopNotices;
 use ostrel_proto::identifiers::{CallId, NodeId};
@@ -33,8 +34,9 @@ use ostrel_proto::ostrel::gateway::v1::{
 use tonic::metadata::MetadataMap;
 use tonic::{Request, Response, Status, Streaming};
 
+use self::accepted_call::{BranchFrames, ProgressFrames};
 use self::authentication::{AuthenticatedCaller, CallerAuthentication};
-use self::call_status::call_status;
+use self::call_status::{call_status, cancel_status};
 use self::drain::DrainSignal;
 use self::frame_stream::{FrameStream, single_frame};
 use self::frames::final_outcome;
@@ -46,10 +48,6 @@ use self::use_cases::CallUseCases;
 /// The largest message the Gateway service decodes or encodes, which bounds every payload a caller sends or
 /// reads together with its framing.
 pub const MAX_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
-
-/// What a cancel by idempotency key needs, which the core loop does not have yet.
-const CANCEL_BY_KEY: &str =
-    "cancelling by idempotency key needs deduplication, which the core loop does not support yet";
 
 /// What one gRPC Listener serves the Gateway service with. The composition root binds each use case to
 /// `ostrel-core`, which owns every rule a call passes.
@@ -83,6 +81,12 @@ pub fn server(service: GatewayService) -> GatewayServer<GatewayService> {
         .max_encoding_message_size(MAX_MESSAGE_BYTES)
 }
 
+/// The capability a caller lists to be sent a frame per branch of a Broadcast.
+const BROADCAST_CAPABILITY: &str = "broadcast";
+
+/// The capability a caller lists to be sent the latest progress report of its call.
+const PROGRESS_CAPABILITY: &str = "progress";
+
 /// The metadata every RPC names the SDK it comes from in.
 const SDK: &str = "ostrel-sdk";
 
@@ -94,6 +98,26 @@ fn named_sdk(metadata: &MetadataMap) -> Option<&str> {
 }
 
 impl GatewayService {
+    /// Cancels the call by its id and answers where it stands afterwards.
+    async fn cancel_call(
+        &self,
+        party: Caller,
+        call_id: CallId,
+        reason: CancelReason,
+    ) -> Result<CallStatus, Status> {
+        let listener = self.authentication.listener().clone();
+        match (self.calls.cancel_on)(party.clone(), call_id, reason, listener.clone()).await {
+            Ok(CancelResult::Stopping { .. } | CancelResult::Finished { .. }) => cancel_status(
+                call_id,
+                (self.calls.look_up_after_cancel)(party, call_id, listener).await,
+            ),
+            Ok(CancelResult::NotFound) => {
+                call_status(call_id, Err(CallRefused::NotFound { call_id }), true)
+            }
+            Err(refused) => call_status(call_id, Err(refused), true),
+        }
+    }
+
     /// How this release treats the SDK of the RPC, which the core decides and refuses. A metadata value
     /// this node cannot read names no SDK, which is a release the window cannot be applied to.
     fn sdk(&self, metadata: &MetadataMap) -> Result<SdkSupport, Rejection> {
@@ -123,16 +147,32 @@ impl GatewayService {
             .map_err(|rejection| rejection_status(&rejection))
     }
 
-    /// The call a cancel request names. Only the call-id selector is served while deduplication, which the
-    /// key selector's scope is computed from, is outside the core loop.
-    fn selected_call(request: &CancelRequest) -> Result<CallId, Status> {
-        match &request.selector {
-            Some(cancel_request::Selector::CallId(call_id)) => {
-                parse_call_id(call_id).map_err(|not_a_call| not_a_call.status())
-            }
-            Some(cancel_request::Selector::Key(_)) => Err(Status::unimplemented(CANCEL_BY_KEY)),
-            None => Err(ProtocolViolation::NoSelector.status()),
+    /// Whether the caller of the RPC is sent the branches of a Broadcast as they end.
+    fn branch_frames(metadata: &MetadataMap) -> BranchFrames {
+        if Self::lists(metadata, BROADCAST_CAPABILITY) {
+            BranchFrames::Wanted
+        } else {
+            BranchFrames::Declined
         }
+    }
+
+    /// Whether the caller of the RPC is sent the latest progress report of its call.
+    fn progress_frames(metadata: &MetadataMap) -> ProgressFrames {
+        if Self::lists(metadata, PROGRESS_CAPABILITY) {
+            ProgressFrames::Wanted
+        } else {
+            ProgressFrames::Declined
+        }
+    }
+
+    /// Whether the metadata of an RPC lists the capability, the way a caller states what it can read.
+    fn lists(metadata: &MetadataMap, capability: &str) -> bool {
+        metadata
+            .get_all("ostrel-capabilities")
+            .iter()
+            .filter_map(|listed| listed.to_str().ok())
+            .flat_map(|listed| listed.split(','))
+            .any(|listed| listed.trim() == capability)
     }
 }
 
@@ -151,7 +191,15 @@ impl Gateway for GatewayService {
         if let Err(rejection) = self.sdk(&metadata) {
             return Ok(Response::new(refused_call(rejection).await));
         }
-        let stream = invoke::serve(self, authenticated, Box::pin(frames)).await?;
+        let branches = Self::branch_frames(&metadata);
+        let stream = invoke::serve(
+            self,
+            authenticated,
+            branches,
+            Self::progress_frames(&metadata),
+            Box::pin(frames),
+        )
+        .await?;
         Ok(Response::new(stream))
     }
 
@@ -164,7 +212,15 @@ impl Gateway for GatewayService {
         if let Err(rejection) = self.sdk(&metadata) {
             return Ok(Response::new(refused_call(rejection).await));
         }
-        let stream = attach::serve(self, authenticated, Box::pin(frames)).await?;
+        let branches = Self::branch_frames(&metadata);
+        let stream = attach::serve(
+            self,
+            authenticated,
+            branches,
+            Self::progress_frames(&metadata),
+            Box::pin(frames),
+        )
+        .await?;
         Ok(Response::new(stream))
     }
 
@@ -179,17 +235,18 @@ impl Gateway for GatewayService {
         self.sdk(&metadata)
             .map_err(|rejection| rejection_status(&rejection))?;
         let party = self.party(&authenticated, &request.on_behalf_of)?;
-        let call_id = Self::selected_call(&request)?;
-        let reason =
-            parse_cancel_reason(&request.reason).map_err(|not_a_reason| not_a_reason.status())?;
-        let status = match (self.calls.cancel)(party.clone(), call_id, reason).await {
-            Ok(CancelResult::Stopping { .. } | CancelResult::Finished { .. }) => {
-                call_status(call_id, (self.calls.look_up)(party, call_id).await, true)?
+        let status = match &request.selector {
+            Some(cancel_request::Selector::CallId(call_id)) => {
+                let call_id = parse_call_id(call_id).map_err(|not_a_call| not_a_call.status())?;
+                let reason = parse_cancel_reason(&request.reason)
+                    .map_err(|not_a_reason| not_a_reason.status())?;
+                self.cancel_call(party, call_id, reason).await?
             }
-            Ok(CancelResult::NotFound) => {
-                call_status(call_id, Err(CallRefused::NotFound { call_id }), true)?
+            Some(cancel_request::Selector::Key(key)) => {
+                let lists = Self::lists(&metadata, cancel_by_key::CAPABILITY);
+                cancel_by_key::serve(self, party, key, &request.reason, lists).await?
             }
-            Err(refused) => call_status(call_id, Err(refused), true)?,
+            None => return Err(ProtocolViolation::NoSelector.status()),
         };
         Ok(Response::new(CancelResponse {
             status: Some(status),
@@ -208,7 +265,8 @@ impl Gateway for GatewayService {
             .map_err(|rejection| rejection_status(&rejection))?;
         let party = self.party(&authenticated, &request.on_behalf_of)?;
         let call_id = parse_call_id(&request.call_id).map_err(|not_a_call| not_a_call.status())?;
-        let lookup = (self.calls.look_up)(party, call_id).await;
+        let lookup =
+            (self.calls.look_up)(party, call_id, self.authentication.listener().clone()).await;
         Ok(Response::new(call_status(
             call_id,
             lookup,

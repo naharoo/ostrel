@@ -26,7 +26,7 @@ use prost::Message as _;
 
 use crate::support::{
     FIRST_BACKOFF, LONGEST_CALL, Test, accepted, accepted_call_id, cluster_with, create_call,
-    final_of, outcome_of, recorded, retry_policy, retrying, triple, watching_reapers,
+    final_of, outcome_of, recorded, retry_policy, retrying, triple,
 };
 
 /// How far the first advance goes: half a minute under the least the first retry waits (half of the backoff,
@@ -94,7 +94,7 @@ async fn raw_create(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_retry_after_no_responders_waits_for_the_lower_bound_of_its_backoff_and_is_dispatched_by_the_upper()
 -> Test {
-    let cluster = cluster_with(watching_reapers(retrying(3, retry_policy()))).await?;
+    let cluster = cluster_with(retrying(3, retry_policy())).await?;
     let caller = cluster.client(0).await?;
     let order = Behaviour::Answer.order_id("backoff");
     let started = format!("started {order}");
@@ -112,7 +112,7 @@ async fn a_retry_after_no_responders_waits_for_the_lower_bound_of_its_backoff_an
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     let before_the_lower_bound = state_of(&cluster, call_id).await?;
-    let started_before = responder.count(&started);
+    let started_before = responder.settled_count(&started).await?;
     cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
@@ -126,7 +126,7 @@ async fn a_retry_after_no_responders_waits_for_the_lower_bound_of_its_backoff_an
     let ended = outcome_of(&status)?;
     assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
     assert_eq!(ended.attempts, 2);
-    assert_eq!(responder.count(&started), 1);
+    responder.exactly(&started, 1).await?;
     Ok(())
 }
 
@@ -160,7 +160,7 @@ async fn a_calls_failure_after_the_attempts_its_caller_allows_is_the_last_outcom
         (WireCode::ResponderFailed, WireExecuted::Unknown, "")
     );
     assert_eq!(ended.attempts, 2);
-    assert_eq!(responder.count(&started), 2);
+    responder.exactly(&started, 2).await?;
     Ok(())
 }
 
@@ -235,9 +235,10 @@ async fn a_caller_that_allows_one_attempt_ends_its_call_at_the_first_failure_wha
     Ok(())
 }
 
+/// Which of the two responders the retry runs on is not asserted: both advertise a credit when it is queued, and
+/// the rule that keeps the avoided Session away lasts one second of Backend time, which flows with real time.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_retry_that_prefers_another_responder_runs_there_and_not_where_the_first_attempt_failed()
--> Test {
+async fn a_retry_in_a_group_of_two_responders_runs_once_more_on_one_of_them_and_ends_ok() -> Test {
     let cluster = cluster_with(retrying(1, retry_policy())).await?;
     let first = cluster.responder(0, "warehouse", 1)?;
     let second = cluster.responder(0, "warehouse", 1)?;
@@ -260,7 +261,11 @@ async fn a_retry_that_prefers_another_responder_runs_there_and_not_where_the_fir
     let ended = outcome_of(&status)?;
     assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
     assert_eq!(ended.attempts, 2);
-    assert_eq!((first.count(&started), second.count(&started)), (1, 1));
+    assert_eq!(
+        first.settled_count(&started).await? + second.settled_count(&started).await?,
+        2,
+        "the two attempts ran on the two responders between them"
+    );
     Ok(())
 }
 
@@ -288,6 +293,6 @@ async fn a_retry_that_prefers_another_responder_runs_on_the_only_one_and_is_not_
     let ended = outcome_of(&status)?;
     assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
     assert_eq!(ended.attempts, 2);
-    assert_eq!(responder.count(&started), 2);
+    responder.exactly(&started, 2).await?;
     Ok(())
 }

@@ -94,7 +94,7 @@ service Orders {
 }
 
 #[test]
-fn a_client_parses_every_op_id_of_its_service_once() {
+fn a_client_builds_every_op_id_of_its_service_from_a_literal_checked_when_the_stub_is_compiled() {
     let stub = orders_stub(ONE_OP);
 
     assert_declares(
@@ -103,10 +103,12 @@ fn a_client_parses_every_op_id_of_its_service_once() {
     );
     assert_declares(
         &stub,
-        "    pub fn new(ostrel: &Client) -> Result<Self, OpIdError> {\n        \
-         Ok(Self {\n            ostrel: ostrel.clone(),\n            \
-         create: Orders::CREATE.parse()?,\n        })\n    }",
+        "    pub fn new(ostrel: &Client) -> Self {\n        \
+         Self {\n            ostrel: ostrel.clone(),\n            \
+         create: ostrel_sdk::op_id!(\"acme.orders.v1.Orders/Create\"),\n        }\n    }",
     );
+    assert_does_not_declare(&stub, "OpIdError");
+    assert_does_not_declare(&stub, ".parse()");
 }
 
 #[test]
@@ -192,12 +194,12 @@ service Orders {
          .map_err(|source| Interruption::UnreadableResponse {\n                    \
          reason: format!(\n                        \
          \"the error `acme.orders.v1.InsufficientStock` does not decode: {source}\"\n                    \
-         ),\n                })",
+         ),\n                    executed: error.executed(),\n                })",
     );
     assert_declares(
         &stub,
         "        type_name => Err(Interruption::UndeclaredError {\n            \
-         type_name: type_name.to_owned(),\n        }),",
+         type_name: type_name.to_owned(),\n            executed: error.executed(),\n        }),",
     );
 }
 
@@ -216,7 +218,7 @@ fn an_op_without_declared_errors_has_an_error_union_nothing_can_construct() {
         &stub,
         "fn orders_create_error(error: &DeclaredError) -> Result<OrdersCreateError, Interruption> {\n    \
          Err(Interruption::UndeclaredError {\n        \
-         type_name: error.type_name().to_owned(),\n    })\n}",
+         type_name: error.type_name().to_owned(),\n        executed: error.executed(),\n    })\n}",
     );
 }
 
@@ -246,24 +248,20 @@ fn awaiting_a_call_reads_the_result_or_stands_in_for_it_with_an_interruption() {
         &stub,
         "        Completion::Response(payload) => R::decode(payload.as_slice()).map_err(|source| {\n            \
          interrupted(Interruption::UnreadableResponse {\n                \
-         reason: format!(\"the response does not decode: {source}\"),\n            })\n        }),",
+         reason: format!(\"the response does not decode: {source}\"),\n                \
+         executed: ostrel_sdk::Executed::Yes,\n            })\n        }),",
     );
     assert_declares(
         &stub,
         "        Completion::Declared(error) => match declared(&error) {\n            \
-         Ok(app) => Err(CallError::App(app)),\n            \
+         Ok(app) => Err(CallError::App(error.declared(app))),\n            \
          Err(interruption) => Err(interrupted(interruption)),\n        },",
     );
     assert_declares(
         &stub,
         "            completed(\n                \
-         self.ostrel.call(self.options.apply(call)).await,\n                \
+         self.ostrel.call_reporting(call, progress.observer()).await,\n                \
          orders_create_error,\n            )",
-    );
-    assert_declares(
-        &stub,
-        "use ostrel_sdk::{\n    Call, CallError, CallTimeout, Client, Completion, Ctx, DeclaredError, DeclaredReply, \
-         Failure,\n    Handled, Handler, Handlers, HandlersError, Interruption, MetadataName, UserToken,\n};",
     );
 }
 
@@ -289,7 +287,7 @@ service Orders {
         &stub,
         "        Box::pin(async move {\n            if self.request.order_id.is_empty() {\n                \
          return Err(missing_idempotency_key(Orders::CREATE, \"order_id\"));\n            }\n            \
-         let call = Call::of(",
+         let mut progress = self.progress;\n            let call = Call::of(",
     );
     assert_declares(
         &stub,
@@ -389,10 +387,9 @@ service Orders {
 }
 
 #[test]
-fn an_integer_key_field_is_empty_when_it_is_zero() {
-    assert_declares(
-        &orders_stub(
-            r#"
+fn an_integer_key_field_of_zero_is_a_key_so_its_call_is_never_refused_for_the_key() {
+    let stub = orders_stub(
+        r#"
 message CreateOrderRequest { uint64 sequence = 1; }
 message M {}
 service Orders {
@@ -401,9 +398,116 @@ service Orders {
   }
 }
 "#,
-        ),
-        "            if self.request.sequence == 0 {",
     );
+
+    assert_does_not_declare(&stub, "sequence == 0");
+    assert_does_not_declare(&stub, "missing_idempotency_key");
+    assert_does_not_declare(&stub, "idempotency key field, is empty");
+}
+
+#[test]
+fn an_integer_key_field_beside_a_text_key_field_leaves_the_text_key_refused_when_empty() {
+    let stub = orders_stub(
+        r#"
+message CreateOrderRequest { uint64 sequence = 1; }
+message TrackRequest { string order_id = 1; }
+message M {}
+service Orders {
+  rpc Create(CreateOrderRequest) returns (M) {
+    option (ostrel.op) = { idempotency: { key_field: "sequence" } };
+  }
+  rpc Track(TrackRequest) returns (M) {
+    option (ostrel.op) = { idempotency: { key_field: "order_id" } };
+  }
+}
+"#,
+    );
+
+    assert_does_not_declare(&stub, "sequence == 0");
+    assert_declares(&stub, "            if self.request.order_id.is_empty() {");
+    assert_declares(
+        &stub,
+        "fn missing_idempotency_key<E>(op: &str, field: &str) -> CallError<E> {",
+    );
+}
+
+#[test]
+fn an_integer_key_field_nested_in_a_message_is_a_key_at_zero_when_the_message_is_there() {
+    let stub = orders_stub(
+        r#"
+message Header { uint64 sequence = 1; }
+message CreateOrderRequest { Header header = 1; }
+message M {}
+service Orders {
+  rpc Create(CreateOrderRequest) returns (M) {
+    option (ostrel.op) = { idempotency: { key_field: "header.sequence" } };
+  }
+}
+"#,
+    );
+
+    assert_declares(&stub, "            if self.request.header.is_none() {");
+    assert_does_not_declare(&stub, "sequence == 0");
+}
+
+#[test]
+fn an_op_that_takes_its_key_from_the_header_lets_its_call_carry_one() {
+    let stub = orders_stub(
+        r"
+message M {}
+service Orders {
+  rpc Create(M) returns (M) {
+    option (ostrel.op) = { idempotency: { key_header: true } };
+  }
+  rpc Cancel(M) returns (M);
+}
+",
+    );
+
+    assert_declares(&stub, "    idempotency_key: Option<String>,\n");
+    assert_declares(
+        &stub,
+        "        if let Some(key) = self.idempotency_key {\n            call = call.idempotency_key(key);\n        }",
+    );
+    let create = stub
+        .split("pub struct OrdersCreateCall")
+        .nth(1)
+        .and_then(|rest| rest.split("pub struct OrdersCancelCall").next())
+        .expect("the stub declares both calls");
+    assert!(
+        create.contains(
+            "    /// The idempotency key of the call, which the op reads from the call's header.\n    \
+             #[must_use]\n    pub fn idempotency_key(mut self, key: String) -> Self {\n        \
+             self.options.idempotency_key = Some(key);\n        self\n    }"
+        ),
+        "the call of a key_header op has no key setter: {create}"
+    );
+    let cancel = stub
+        .split("pub struct OrdersCancelCall")
+        .nth(1)
+        .and_then(|rest| rest.split("fn orders_cancel_reply").next())
+        .expect("the stub declares the cancel call");
+    assert!(
+        !cancel.contains("pub fn idempotency_key"),
+        "an op without a header key has a key setter: {cancel}"
+    );
+}
+
+#[test]
+fn a_key_field_op_has_no_key_setter_because_the_node_ignores_a_key_sent_beside_its_field() {
+    let stub = orders_stub(
+        r#"
+message CreateOrderRequest { string order_id = 1; }
+message M {}
+service Orders {
+  rpc Create(CreateOrderRequest) returns (M) {
+    option (ostrel.op) = { idempotency: { key_field: "order_id" } };
+  }
+}
+"#,
+    );
+
+    assert_does_not_declare(&stub, "pub fn idempotency_key");
 }
 
 #[test]
@@ -443,10 +547,7 @@ service Orders {
          pub fn target_group(mut self, group: GroupName) -> Self {\n        \
          self.options.target_group = Some(group);\n        self\n    }",
     );
-    assert_declares(
-        &stub,
-        "use ostrel_sdk::identifiers::{GroupName, OpId, OpIdError};",
-    );
+    assert_declares(&stub, "use ostrel_sdk::identifiers::{GroupName, OpId};");
 }
 
 #[test]
@@ -454,7 +555,7 @@ fn an_op_that_is_not_targeted_has_no_group_to_name() {
     let stub = orders_stub(ONE_OP);
 
     assert_does_not_declare(&stub, "pub fn target_group");
-    assert_declares(&stub, "use ostrel_sdk::identifiers::{OpId, OpIdError};");
+    assert_declares(&stub, "use ostrel_sdk::identifiers::OpId;");
 }
 
 #[test]
@@ -682,7 +783,7 @@ service CallOptions {
 }
 
 #[test]
-fn an_integer_key_field_with_explicit_presence_is_empty_when_it_is_absent() {
+fn an_integer_key_field_with_explicit_presence_is_empty_when_it_is_absent_and_a_key_at_zero() {
     assert_declares(
         &orders_stub(
             r#"
@@ -695,7 +796,7 @@ service Orders {
 }
 "#,
         ),
-        "            if self.request.sequence.unwrap_or_default() == 0 {",
+        "            if self.request.sequence.is_none() {",
     );
 }
 
@@ -776,12 +877,12 @@ fn a_service_has_a_handler_trait_with_one_method_per_op_that_answers_with_the_op
     assert_declares(
         &stub,
         "    fn create(\n        &self,\n        ctx: Ctx,\n        request: crate::pb::CreateOrderRequest,\n    \
-         ) -> impl Future<Output = Result<crate::pb::CreateOrderResponse, OrdersCreateError>> + Send;",
+         ) -> impl Future<Output = Result<crate::pb::CreateOrderResponse, HandlerError<OrdersCreateError>>> + Send;",
     );
     assert_declares(
         &stub,
         "    fn cancel(\n        &self,\n        ctx: Ctx,\n        request: crate::pb::CreateOrderRequest,\n    \
-         ) -> impl Future<Output = Result<crate::pb::CreateOrderResponse, OrdersCancelError>> + Send;",
+         ) -> impl Future<Output = Result<crate::pb::CreateOrderResponse, HandlerError<OrdersCancelError>>> + Send;",
     );
 }
 
@@ -794,22 +895,45 @@ fn the_handler_trait_adds_no_error_union_of_its_own() {
         2,
         "one union per op, which a caller and a handler share"
     );
-    assert_does_not_declare(&stub, "HandlerError");
+    assert_does_not_declare(&stub, "pub enum HandlerError");
+    assert_does_not_declare(&stub, "pub struct HandlerError");
 }
 
 #[test]
-fn a_handler_trait_turns_into_the_handlers_of_every_op_of_its_service() {
+fn a_declared_error_marks_itself_retryable_or_carries_a_message_as_the_error_a_handler_returns() {
     let stub = orders_stub(TWO_OPS_ONE_ERROR);
 
     assert_declares(
         &stub,
-        "    /// The handlers of every op of the service, which `Client::serve` runs.\n    \
-         fn handlers(self) -> Result<Handlers, HandlersError>\n    where\n        Self: Sized,\n    {\n        \
-         let handler = Arc::new(self);\n        Handlers::new(\n            DESCRIPTOR_SET,\n            \
-         CONTENT_HASH,\n            vec![\n                Handler::of(Orders::CREATE, {\n                    \
-         let handler = Arc::clone(&handler);\n                    \
-         move |ctx, payload| orders_create_dispatch(Arc::clone(&handler), ctx, payload)\n                \
-         })?,\n                Handler::of(Orders::CANCEL, {",
+        "impl OrdersCreateError {\n    \
+         /// Marks the error as one the handler vouches the call may try again after.\n    \
+         #[must_use]\n    pub fn retryable(self) -> HandlerError<Self> {\n        \
+         HandlerError::from(self).retryable()\n    }\n\n    \
+         /// A human-readable message the caller can read, which the node sanitizes first.\n    \
+         #[must_use]\n    pub fn with_message(self, message: String) -> HandlerError<Self> {\n        \
+         HandlerError::from(self).with_message(message)\n    }\n}",
+    );
+    assert_declares(&stub, "impl OrdersCancelError {\n    /// Marks the error");
+}
+
+#[test]
+fn a_handler_trait_turns_into_the_handlers_of_every_op_of_its_service() {
+    let contract = orders_contract(TWO_OPS_ONE_ERROR);
+    let files = generate(&contract, &rust_parameters()).expect("the stub generates");
+
+    assert_declares(
+        files[0].content(),
+        &format!(
+            "    /// The handlers of every op of the service, which `Client::serve` runs.\n    \
+             fn handlers(self) -> Result<Handlers, HandlersError>\n    where\n        Self: Sized,\n    {{\n        \
+             let handler = Arc::new(self);\n        Handlers::for_contract(\n            DESCRIPTOR_SET,\n            \
+             ostrel_sdk::content_hash!(\"{}\"),\n            vec![\n                \
+             Handler::for_op(ostrel_sdk::op_id!(\"acme.orders.v1.Orders/Create\"), {{\n                    \
+             let handler = Arc::clone(&handler);\n                    \
+             move |ctx, payload| orders_create_dispatch(Arc::clone(&handler), ctx, payload)\n                \
+             }}),\n                Handler::for_op(ostrel_sdk::op_id!(\"acme.orders.v1.Orders/Cancel\"), {{",
+            contract.descriptor_set().content_hash()
+        ),
     );
 }
 
@@ -829,7 +953,7 @@ fn an_invocation_is_decoded_handled_and_encoded_by_the_dispatch_of_its_op() {
          ),\n                };\n            }\n        };\n        \
          match handler.create(ctx, request).await {\n            \
          Ok(response) => Handled::Response(response.encode_to_vec()),\n            \
-         Err(error) => Handled::Declared(orders_create_reply(&error)),\n        }\n    })\n}",
+         Err(error) => error.into_handled(orders_create_reply),\n        }\n    })\n}",
     );
 }
 
@@ -890,8 +1014,10 @@ service Quotes {
     assert_declares(&stub, "pub trait OrdersHandler: Send + Sync + 'static {");
     assert_declares(&stub, "pub trait QuotesHandler: Send + Sync + 'static {");
     assert_eq!(
-        stub.matches("            DESCRIPTOR_SET,\n            CONTENT_HASH,\n")
-            .count(),
+        stub.matches(
+            "            DESCRIPTOR_SET,\n            ostrel_sdk::content_hash!(\"sha256:"
+        )
+        .count(),
         2
     );
     assert_declares(&stub, "fn orders_create_dispatch<H: OrdersHandler>(");
@@ -921,7 +1047,8 @@ fn the_stub_imports_what_its_handler_trait_is_made_of() {
     assert_declares(
         &stub,
         "use ostrel_sdk::{\n    Call, CallError, CallTimeout, Client, Completion, Ctx, DeclaredError, DeclaredReply, Failure,\n    \
-         Handled, Handler, Handlers, HandlersError, Interruption, MetadataName, UserToken,\n};",
+         Handled, Handler, HandlerError, Handlers, HandlersError, Interruption, MetadataName,\n    \
+         ProgressObserver, ProgressReport, UserToken,\n};",
     );
 }
 
@@ -1054,5 +1181,345 @@ fn a_reserved_item_error_says_the_stub_already_uses_the_name() {
         .to_string(),
         "`acme.orders.v1.Client` generates the Rust item `Client`, which every stub of this plugin \
          already uses"
+    );
+}
+
+const LEDGER_POST: &str = r"
+message M {}
+service Ledger {
+  rpc Post(M) returns (M) {
+    option (ostrel.op) = { delivery: AT_LEAST_ONCE idempotency: { key_header: true } };
+  }
+  rpc Note(M) returns (M) {
+    option (ostrel.op) = { idempotency: { key_header: true } };
+  }
+  rpc Peek(M) returns (M);
+}
+";
+
+fn call_of<'a>(stub: &'a str, name: &str, next: &str) -> &'a str {
+    stub.split(&format!("pub struct {name}"))
+        .nth(1)
+        .and_then(|rest| rest.split(next).next())
+        .expect("the stub declares the call")
+}
+
+#[test]
+fn a_call_of_an_at_least_once_op_that_takes_its_key_from_the_header_generates_one_unless_the_caller_names_it()
+ {
+    let stub = orders_stub(LEDGER_POST);
+
+    let post = call_of(&stub, "LedgerPostCall", "fn ledger_post_reply");
+    assert!(
+        post.contains("self.options.apply(call).generating_a_missing_key()"),
+        "the call of Post generates no key: {post}"
+    );
+}
+
+#[test]
+fn a_call_of_an_op_whose_key_is_optional_or_not_in_the_header_generates_no_key() {
+    let stub = orders_stub(LEDGER_POST);
+
+    let note = call_of(&stub, "LedgerNoteCall", "pub struct LedgerPeekCall");
+    let peek = call_of(&stub, "LedgerPeekCall", "fn ledger_peek_reply");
+    assert!(!note.contains("generating_a_missing_key"), "{note}");
+    assert!(!peek.contains("generating_a_missing_key"), "{peek}");
+}
+
+const KEYED_BY_DELIVERY: &str = r#"
+message M { string id = 1; }
+service Orders {
+  rpc HeaderOnce(M) returns (M) {
+    option (ostrel.op) = { delivery: AT_LEAST_ONCE idempotency: { key_header: true } };
+  }
+  rpc HeaderAtMost(M) returns (M) {
+    option (ostrel.op) = { delivery: AT_MOST_ONCE idempotency: { key_header: true } };
+  }
+  rpc FieldAtLeast(M) returns (M) {
+    option (ostrel.op) = { delivery: AT_LEAST_ONCE idempotency: { key_field: "id" } };
+  }
+  rpc FieldAtMost(M) returns (M) {
+    option (ostrel.op) = { delivery: AT_MOST_ONCE idempotency: { key_field: "id" } };
+  }
+  rpc Unkeyed(M) returns (M) {
+    option (ostrel.op) = { delivery: AT_LEAST_ONCE };
+  }
+}
+"#;
+
+#[test]
+fn only_a_call_of_an_at_least_once_op_with_a_key_source_is_marked_for_resubmission() {
+    let stub = orders_stub(KEYED_BY_DELIVERY);
+
+    let marked = |name: &str, next: &str| {
+        let call = call_of(&stub, name, next);
+        (
+            call.contains(".generating_a_missing_key()"),
+            call.contains(".deduplicating_on_its_key()"),
+            call.contains(".keyed_by_its_request()"),
+        )
+    };
+    assert_eq!(
+        marked("OrdersHeaderOnceCall", "fn orders_header_once_reply"),
+        (true, false, false)
+    );
+    assert_eq!(
+        marked("OrdersHeaderAtMostCall", "fn orders_header_at_most_reply"),
+        (false, false, false),
+        "a second execution an at-most-once op's dedup record allows is not the contract"
+    );
+    assert_eq!(
+        marked("OrdersFieldAtLeastCall", "fn orders_field_at_least_reply"),
+        (false, false, true)
+    );
+    assert_eq!(
+        marked("OrdersFieldAtMostCall", "fn orders_field_at_most_reply"),
+        (false, false, false)
+    );
+    assert_eq!(
+        marked("OrdersUnkeyedCall", "fn orders_unkeyed_reply"),
+        (false, false, false)
+    );
+}
+
+const BROADCAST_OP: &str = r"
+message CreateOrderRequest { string order_id = 1; }
+message CreateOrderResponse {}
+service Orders {
+  rpc Create(CreateOrderRequest) returns (CreateOrderResponse) {
+    option (ostrel.op) = { dispatch: BROADCAST };
+  }
+}
+";
+
+#[test]
+fn a_broadcast_op_hands_its_call_the_branches_and_the_collected_call_instead_of_awaiting_it() {
+    let stub = orders_stub(BROADCAST_OP);
+
+    assert_declares(
+        &stub,
+        "    pub async fn branches(self) -> Result<OrdersCreateBranches, CallError<OrdersCreateError>> {",
+    );
+    assert_declares(
+        &stub,
+        "    pub async fn collect(self) -> Result<OrdersCreateCollected, OrdersCreateCollectFailed> {",
+    );
+    assert_declares(
+        &stub,
+        "        match self.ostrel.start_broadcast(call).await {\n            \
+         Ok(handle) => Ok(OrdersCreateBranches {\n                \
+         stream: handle.into_stream(self.progress),\n            }),\n            \
+         Err(failure) => Err(CallError::Ostrel(failure)),\n        }",
+    );
+    assert_does_not_declare(&stub, "impl IntoFuture for OrdersCreateCall");
+}
+
+#[test]
+fn the_branches_of_a_broadcast_are_a_stream_of_typed_branches() {
+    let stub = orders_stub(BROADCAST_OP);
+
+    assert_declares(&stub, "pub struct OrdersCreateBranch {\n    group: String,");
+    assert_declares(
+        &stub,
+        "    pub fn group(&self) -> &str {\n        &self.group\n    }",
+    );
+    assert_declares(
+        &stub,
+        "impl ostrel_sdk::Stream for OrdersCreateBranches {\n    \
+         type Item = OrdersCreateBranch;\n\n    fn poll_next(\n        \
+         mut self: Pin<&mut Self>,\n        cx: &mut std::task::Context<'_>,\n    ) -> \
+         std::task::Poll<Option<Self::Item>> {\n        \
+         ostrel_sdk::Stream::poll_next(Pin::new(&mut self.stream), cx)\n            \
+         .map(|branch| branch.map(orders_create_branch))\n    }\n}",
+    );
+    assert_declares(
+        &stub,
+        "fn orders_create_branch(branch: BranchResult) -> OrdersCreateBranch {\n    \
+         let group = branch.group().to_owned();\n    OrdersCreateBranch {\n        group,\n        \
+         result: completed(branch.into_completion(), orders_create_error),\n    }\n}",
+    );
+    assert_does_not_declare(&stub, "next_branch");
+}
+
+#[test]
+fn the_collected_call_of_a_broadcast_is_the_decided_response_with_every_branch() {
+    let stub = orders_stub(BROADCAST_OP);
+
+    assert_declares(
+        &stub,
+        "pub struct OrdersCreateCollected {\n    outcome: crate::pb::CreateOrderResponse,\n    \
+         branches: Vec<OrdersCreateBranch>,\n}",
+    );
+    assert_declares(
+        &stub,
+        "    pub async fn collect(self) -> Result<OrdersCreateCollected, OrdersCreateCollectFailed> {\n        \
+         orders_create_collected(self.stream.collect().await)\n    }",
+    );
+    assert_declares(
+        &stub,
+        "fn orders_create_collected(\n    collected: Collected,\n) -> \
+         Result<OrdersCreateCollected, OrdersCreateCollectFailed> {\n    \
+         let (outcome, branches) = collected.into_parts();\n    \
+         let branches: Vec<OrdersCreateBranch> = \
+         branches.into_iter().map(orders_create_branch).collect();\n    \
+         match completed(outcome, orders_create_error) {\n        \
+         Ok(outcome) => Ok(OrdersCreateCollected { outcome, branches }),\n        \
+         Err(error) => Err(OrdersCreateCollectFailed {\n            error: Box::new(error),\n            branches,\n        }),\n    }\n}",
+    );
+}
+
+#[test]
+fn the_error_of_a_collected_broadcast_is_the_calls_error_with_the_branches_received() {
+    let stub = orders_stub(BROADCAST_OP);
+
+    assert_declares(
+        &stub,
+        "pub struct OrdersCreateCollectFailed {\n    error: Box<CallError<OrdersCreateError>>,\n    \
+         branches: Vec<OrdersCreateBranch>,\n}",
+    );
+    assert_declares(
+        &stub,
+        "    pub fn branches(&self) -> &[OrdersCreateBranch] {\n        &self.branches\n    }",
+    );
+    assert_declares(
+        &stub,
+        "    pub fn into_parts(self) -> (CallError<OrdersCreateError>, Vec<OrdersCreateBranch>) {\n        \
+         (*self.error, self.branches)\n    }",
+    );
+    assert_declares(
+        &stub,
+        "impl fmt::Display for OrdersCreateCollectFailed {\n    \
+         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        \
+         f.write_str(\"the call of `acme.orders.v1.Orders/Create` was not decided with a response\")\n    }\n}",
+    );
+    assert_declares(
+        &stub,
+        "impl std::error::Error for OrdersCreateCollectFailed {\n    \
+         fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {\n        \
+         Some(&*self.error)\n    }\n}",
+    );
+}
+
+#[test]
+fn a_broadcast_the_node_refuses_collects_the_failure_and_no_branch() {
+    let stub = orders_stub(BROADCAST_OP);
+
+    assert_declares(
+        &stub,
+        "        match self.branches().await {\n            Ok(branches) => branches.collect().await,\n            \
+         Err(error) => Err(OrdersCreateCollectFailed {\n                error: Box::new(error),\n                \
+         branches: Vec::new(),\n            }),\n        }",
+    );
+}
+
+#[test]
+fn an_op_that_is_no_broadcast_has_no_branches() {
+    let stub = orders_stub(ONE_OP);
+
+    assert_does_not_declare(&stub, "OrdersCreateBranch");
+    assert_does_not_declare(&stub, "start_broadcast");
+    assert_does_not_declare(&stub, "next_branch");
+}
+
+#[test]
+fn a_broadcast_op_with_a_key_field_refuses_an_empty_key_before_it_sends_anything() {
+    let stub = orders_stub(
+        r#"
+message CreateOrderRequest { string order_id = 1; }
+message M {}
+service Orders {
+  rpc Create(CreateOrderRequest) returns (M) {
+    option (ostrel.op) = { dispatch: BROADCAST, idempotency: { key_field: "order_id" } };
+  }
+}
+"#,
+    );
+
+    assert_declares(
+        &stub,
+        "        if self.request.order_id.is_empty() {\n            \
+         return Err(missing_idempotency_key(Orders::CREATE, \"order_id\"));\n        }\n        \
+         let call = Call::of(",
+    );
+}
+
+#[test]
+fn a_broadcast_op_with_a_header_key_tells_the_sdk_how_the_key_is_given() {
+    let stub = orders_stub(
+        r"
+message M {}
+service Orders {
+  rpc Create(M) returns (M) {
+    option (ostrel.op) = { dispatch: BROADCAST, delivery: AT_LEAST_ONCE, idempotency: { key_header: true } };
+  }
+}
+",
+    );
+
+    assert_declares(
+        &stub,
+        "        let call = self.options.apply(call).generating_a_missing_key();",
+    );
+    assert_declares(
+        &stub,
+        "    pub fn idempotency_key(mut self, key: String) -> Self {",
+    );
+}
+
+#[test]
+fn every_call_lets_its_caller_observe_the_progress_of_the_call() {
+    for body in [ONE_OP, BROADCAST_OP] {
+        let stub = orders_stub(body);
+
+        assert_declares(&stub, "    progress: ProgressObserver,\n}");
+        assert_declares(
+            &stub,
+            "    /// Hands every report the call's responder makes while the call is waited on to `observe`.\n    \
+             #[must_use]\n    pub fn on_progress(\n        mut self,\n        observe: impl FnMut(ProgressReport) + Send + 'static,\n    ) -> Self {\n        \
+             self.progress = ProgressObserver::new(observe);\n        self\n    }",
+        );
+        assert_declares(&stub, "            progress: ProgressObserver::default(),");
+    }
+}
+
+#[test]
+fn awaiting_a_call_hands_its_progress_to_the_sdk() {
+    let stub = orders_stub(ONE_OP);
+
+    assert_declares(
+        &stub,
+        "            let mut progress = self.progress;\n            let call = Call::of(self.op, self.request.encode_to_vec())\n                \
+         .request_type(\"acme.orders.v1.CreateOrderRequest\".to_owned());\n            \
+         let call = self.options.apply(call);\n            completed(\n                \
+         self.ostrel.call_reporting(call, progress.observer()).await,\n                \
+         orders_create_error,\n            )",
+    );
+}
+
+#[test]
+fn the_names_a_broadcast_stub_writes_are_taken_from_the_services_that_could_claim_them() {
+    let error = generate(
+        &orders_contract(
+            r"
+message M {}
+service Orders {
+  rpc Create(M) returns (M) { option (ostrel.op) = { dispatch: BROADCAST }; }
+}
+service OrdersCreateBranch {
+  rpc Create(M) returns (M);
+}
+",
+        ),
+        &rust_parameters(),
+    )
+    .expect_err("the branch of one op is the namespace of a service");
+
+    assert_eq!(
+        error,
+        RustStubError::ClashingItems {
+            name: "OrdersCreateBranch".to_owned(),
+            first: "acme.orders.v1.Orders/Create".to_owned(),
+            second: "acme.orders.v1.OrdersCreateBranch".to_owned(),
+        }
     );
 }

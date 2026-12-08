@@ -1,6 +1,8 @@
 use std::fmt;
 use std::str::FromStr;
 
+use crate::literals::OpIdLiteral;
+
 /// The protobuf package naming a contract, e.g. `acme.orders.v2beta1`: dot-separated protobuf identifiers whose
 /// last segment is the major version, `v[1-9][0-9]*` optionally followed by `(alpha|beta)[1-9][0-9]*`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -143,6 +145,16 @@ impl FromStr for OpId {
             service: service.to_owned(),
             method: method.to_owned(),
         })
+    }
+}
+
+impl From<OpIdLiteral<'_>> for OpId {
+    fn from(literal: OpIdLiteral<'_>) -> Self {
+        Self {
+            package: ContractPackage(literal.package.to_owned()),
+            service: literal.service.to_owned(),
+            method: literal.method.to_owned(),
+        }
     }
 }
 

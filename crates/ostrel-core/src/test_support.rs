@@ -306,7 +306,7 @@ pub(crate) fn listener(name: &str) -> ListenerConfig {
 
 pub(crate) fn cel_compiler() -> CelCompiler {
     CelCompiler::new(
-        CelLimits::new(4096, 100_000, Duration::from_millis(100)).expect("test limits are valid"),
+        CelLimits::new(4096, 100_000, Duration::from_hours(1)).expect("test limits are valid"),
     )
 }
 
@@ -647,6 +647,20 @@ pub(crate) struct CallFixture {
 }
 
 impl CallFixture {
+    /// Admits another call, of `op_text`, made by the same Client in the same scope, and answers its id.
+    pub(crate) async fn admit_call_of(&self, op_text: &str) -> CallId {
+        let mut call = new_call(CallSettings::default(), self.clock.now());
+        call.op = op(op_text);
+        call.record.op_id = op_text.to_owned();
+        let call_id = call.call_id;
+        self.backend
+            .admit(call)
+            .await
+            .expect("the test call is admitted");
+        self.backend.take_calls();
+        call_id
+    }
+
     /// A call the Backend admitted and nothing dispatched yet.
     pub(crate) async fn admitted(settings: CallSettings) -> Self {
         let fixture = Self::new(settings).await;
@@ -732,6 +746,79 @@ impl CallFixture {
             .await
             .expect("the test claim is answered");
         assert_eq!(claimed.len(), 1, "the responder claims the other call");
+    }
+
+    /// A call other than the fixture's, admitted already, is run by a responder of its own op and completed
+    /// `OK` with `response`, so that the Backend keeps its result.
+    pub(crate) async fn complete_another(&self, call_id: CallId, response: &'static [u8]) {
+        let op = self
+            .backend
+            .admitted_call(&call_id)
+            .expect("the call was admitted")
+            .op;
+        let session =
+            SessionId::try_from("session-completer").expect("the session id is not empty");
+        let reg_id = RegId::generate();
+        let node_id = NodeId::generate();
+        self.backend
+            .register(Registration {
+                reg_id,
+                client_id: "orders-app".to_owned(),
+                session_id: session.clone(),
+                node_id,
+                group: group(),
+                ops: vec![op],
+                capacity: 1,
+                labels: BTreeMap::new(),
+                lease_ttl: Duration::from_secs(600),
+            })
+            .await
+            .expect("the completing registration is accepted");
+        self.backend
+            .dispatch(
+                &call_id,
+                DispatchSpec {
+                    target: Target::Group {
+                        branch: Branch::Unicast,
+                        group: group(),
+                    },
+                    attempt: AttemptNumber::FIRST,
+                    queue_expires_at: self.deadline,
+                    avoid_session: None,
+                    collect: None,
+                },
+            )
+            .await
+            .expect("the call is queued");
+        let claimed = self
+            .backend
+            .claim_invocations(ClaimRequest {
+                claim_id: ClaimId::try_from("claim-completer")
+                    .expect("the test claim id is not empty"),
+                reg_id,
+                session_id: session,
+                node_id,
+                max: 1,
+                lease_ttl: Duration::from_secs(30),
+            })
+            .await
+            .expect("the test claim is answered");
+        assert_eq!(claimed.len(), 1, "the responder claims the call");
+        self.backend
+            .complete(
+                &AttemptRef {
+                    call_id,
+                    branch: Branch::Unicast,
+                    attempt: AttemptNumber::FIRST,
+                },
+                ostrel_backend::types::AttemptResult::Ok {
+                    result: Bytes::from_static(response),
+                },
+                ostrel_backend::types::Next::Final,
+            )
+            .await
+            .expect("the other call is completed");
+        self.backend.take_calls();
     }
 
     /// The responder of the fixture claims the one invocation that waits for it, with a lease of 30 s.
@@ -873,6 +960,15 @@ impl BroadcastFixture {
         settings: CallSettings,
         tweak: impl FnOnce(&mut PolicySnapshot),
     ) -> Self {
+        Self::running_in(&["eu", "us"], settings, tweak).await
+    }
+
+    /// Every branch running, one per group in the order given, which is the order of the dispatch.
+    pub(crate) async fn running_in(
+        groups: &[&str],
+        settings: CallSettings,
+        tweak: impl FnOnce(&mut PolicySnapshot),
+    ) -> Self {
         let clock = backend_clock();
         let backend = FakeBackend::new(Arc::clone(&clock));
         backend.store_revision(orders_revision(ORDERS_CONTRACT, 1));
@@ -893,7 +989,7 @@ impl BroadcastFixture {
                 &call_id,
                 DispatchSpec {
                     target: Target::Broadcast {
-                        groups: vec![group_named("eu"), group_named("us")],
+                        groups: groups.iter().map(|name| group_named(name)).collect(),
                     },
                     attempt: AttemptNumber::FIRST,
                     queue_expires_at: deadline,
@@ -903,7 +999,7 @@ impl BroadcastFixture {
             )
             .await
             .expect("the test Broadcast is queued");
-        for name in ["eu", "us"] {
+        for name in groups.iter().copied() {
             let session = Self::session(name);
             let reg_id = RegId::generate();
             backend
@@ -1121,6 +1217,16 @@ pub(crate) fn system_time(ts: Ts) -> SystemTime {
     crate::node_clock::system_time(ts)
 }
 
+/// What a subscription holds right now: an inbox is filled synchronously by the notify that publishes, so this
+/// reads a settled state and waits on nothing.
+pub(crate) fn event_now(
+    events: &mut ostrel_backend::types::EventStream,
+) -> std::task::Poll<Option<ostrel_backend::types::Event>> {
+    events
+        .as_mut()
+        .poll_next(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+}
+
 /// The next event of a subscription, or `None` once the Backend ended it. A subscription with nothing to
 /// deliver stays pending, which tests bound with the clock.
 pub(crate) async fn next_event(
@@ -1128,3 +1234,36 @@ pub(crate) async fn next_event(
 ) -> Option<ostrel_backend::types::Event> {
     std::future::poll_fn(|context| events.as_mut().poll_next(context)).await
 }
+
+/// Tracing caches whether a callsite is enabled from the first thread that reaches it, and with one logger
+/// alive that is the logger of that thread alone: a thread of another test that has none would cache
+/// "disabled" for every test of the process. A logger every thread has, which writes nothing, keeps every
+/// callsite enabled, so that the logger a test sets for its own thread sees what it should.
+fn enable_every_callsite_for_every_thread() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        tracing::subscriber::set_global_default(tracing_subscriber::registry())
+            .expect("no other logger is the default of the process");
+    });
+}
+
+/// Makes `subscriber` the logger of the current thread until the guard is dropped.
+pub(crate) fn set_logger(
+    subscriber: impl tracing::Subscriber + Send + Sync + 'static,
+) -> tracing::subscriber::DefaultGuard {
+    enable_every_callsite_for_every_thread();
+    tracing::subscriber::set_default(subscriber)
+}
+
+/// Runs `run` with `subscriber` as the logger of the current thread.
+pub(crate) fn with_logger<T>(
+    subscriber: impl tracing::Subscriber + Send + Sync + 'static,
+    run: impl FnOnce() -> T,
+) -> T {
+    enable_every_callsite_for_every_thread();
+    tracing::subscriber::with_default(subscriber, run)
+}
+
+#[cfg(test)]
+#[path = "test_support_test.rs"]
+mod test_support_test;

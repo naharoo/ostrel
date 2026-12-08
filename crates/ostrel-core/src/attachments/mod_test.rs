@@ -22,7 +22,7 @@ use crate::node_clock::NodeClock;
 use crate::test_backend::{FailingMethod, FakeCall, TransitionReply};
 use crate::test_support::{
     CREATE, CallFixture, CallSettings, LOCAL_START_MICROS, authz_defaults, caller, calling_client,
-    cel_compiler, local_clock, op,
+    cel_compiler, listener, local_clock, op,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -109,7 +109,12 @@ async fn the_caller_of_an_admitted_call_waits_until_the_calls_own_deadline() {
 
     let attached = node
         .attachments()
-        .attach(&calling_client(), node.call_id(), None)
+        .attach(
+            &calling_client(),
+            node.call_id(),
+            None,
+            &listener("internal"),
+        )
         .await
         .expect("the call takes an attachment");
 
@@ -131,6 +136,7 @@ async fn a_re_attach_that_asks_for_less_time_keeps_its_own_deadline() {
             &calling_client(),
             node.call_id(),
             Some(Duration::from_secs(5)),
+            &listener("internal"),
         )
         .await
         .expect("the call takes an attachment");
@@ -156,6 +162,7 @@ async fn a_re_attach_that_asks_for_more_time_than_the_op_allows_is_tightened() {
             &calling_client(),
             node.call_id(),
             Some(Duration::from_secs(300)),
+            &listener("internal"),
         )
         .await
         .expect("the call takes an attachment");
@@ -176,7 +183,12 @@ async fn an_attachment_whose_timeout_is_zero_is_refused() {
 
     let refused = node
         .attachments()
-        .attach(&calling_client(), node.call_id(), Some(Duration::ZERO))
+        .attach(
+            &calling_client(),
+            node.call_id(),
+            Some(Duration::ZERO),
+            &listener("internal"),
+        )
         .await
         .expect_err("no party waits no time at all");
 
@@ -196,7 +208,7 @@ async fn attaching_to_a_call_no_backend_holds_a_record_of_is_not_found() {
 
     let refused = node
         .attachments()
-        .attach(&calling_client(), gone, None)
+        .attach(&calling_client(), gone, None, &listener("internal"))
         .await
         .expect_err("there is nothing to wait on");
 
@@ -226,7 +238,12 @@ async fn attaching_to_a_finished_call_delivers_its_outcome_and_response() {
 
     let attached = node
         .attachments()
-        .attach(&calling_client(), node.call_id(), None)
+        .attach(
+            &calling_client(),
+            node.call_id(),
+            None,
+            &listener("internal"),
+        )
         .await
         .expect("the finished call answers at once");
 
@@ -269,7 +286,7 @@ async fn a_client_of_the_scope_of_a_call_reads_the_result_another_client_made_it
 
     let attached = node
         .attachments()
-        .attach(&colleague, node.call_id(), None)
+        .attach(&colleague, node.call_id(), None, &listener("internal"))
         .await
         .expect("a client of the same scope may attach");
 
@@ -302,7 +319,12 @@ async fn attaching_to_a_finished_call_that_keeps_no_result_reports_result_expire
 
     let refused = node
         .attachments()
-        .attach(&calling_client(), node.call_id(), None)
+        .attach(
+            &calling_client(),
+            node.call_id(),
+            None,
+            &listener("internal"),
+        )
         .await
         .expect_err("the result the attachment came for is gone");
 
@@ -354,7 +376,7 @@ async fn a_lookup_of_a_broadcast_in_progress_reports_its_state_with_nothing_deci
 
     let found = node
         .attachments()
-        .look_up(&calling_client(), node.call_id())
+        .look_up(&calling_client(), node.call_id(), &listener("internal"))
         .await
         .expect("a Broadcast is looked up like a unicast call");
 
@@ -400,7 +422,7 @@ async fn a_lookup_reports_the_state_of_a_call_in_progress() {
 
     let found = node
         .attachments()
-        .look_up(&calling_client(), node.call_id())
+        .look_up(&calling_client(), node.call_id(), &listener("internal"))
         .await
         .expect("the call can be waited on");
 
@@ -427,7 +449,12 @@ async fn detaching_from_a_call_changes_nothing_about_it() {
     let state = node.fixture.backend.state_of(&node.call_id());
     let attached = node
         .attachments()
-        .attach(&calling_client(), node.call_id(), None)
+        .attach(
+            &calling_client(),
+            node.call_id(),
+            None,
+            &listener("internal"),
+        )
         .await
         .expect("the call takes an attachment");
     node.fixture.backend.take_calls();
@@ -1056,7 +1083,12 @@ async fn an_attachment_cannot_be_made_while_backend_time_is_out_of_range() {
 
     let refused = node
         .attachments()
-        .attach(&calling_client(), node.call_id(), None)
+        .attach(
+            &calling_client(),
+            node.call_id(),
+            None,
+            &listener("internal"),
+        )
         .await
         .expect_err("a node that cannot read Backend time gives no deadline");
 
@@ -1074,7 +1106,12 @@ async fn the_client_that_made_the_call_may_attach_to_it() {
 
     let attached = node
         .attachments()
-        .attach(&calling_client(), node.call_id(), None)
+        .attach(
+            &calling_client(),
+            node.call_id(),
+            None,
+            &listener("internal"),
+        )
         .await
         .expect("the client that made the call may wait on it");
 
@@ -1088,12 +1125,17 @@ async fn attaching_to_a_call_the_rules_refuse_is_the_answer_an_unknown_call_gets
 
     let refused = node
         .attachments()
-        .attach(&caller("billing-app", ""), node.call_id(), None)
+        .attach(
+            &caller("billing-app", ""),
+            node.call_id(),
+            None,
+            &listener("internal"),
+        )
         .await
         .expect_err("a party the rules refuse waits on nothing");
     let absent = node
         .attachments()
-        .attach(&calling_client(), unknown, None)
+        .attach(&calling_client(), unknown, None, &listener("internal"))
         .await
         .expect_err("there is nothing to wait on");
 
@@ -1122,7 +1164,11 @@ async fn looking_up_a_call_the_rules_refuse_is_the_answer_an_unknown_call_gets()
 
     let refused = node
         .attachments()
-        .look_up(&caller("billing-app", ""), node.call_id())
+        .look_up(
+            &caller("billing-app", ""),
+            node.call_id(),
+            &listener("internal"),
+        )
         .await
         .expect_err("a party the rules refuse sees nothing");
 
@@ -1140,7 +1186,7 @@ async fn an_anonymous_party_may_not_attach_to_a_call() {
 
     let refused = node
         .attachments()
-        .attach(&caller("", ""), node.call_id(), None)
+        .attach(&caller("", ""), node.call_id(), None, &listener("internal"))
         .await
         .expect_err("an anonymous party waits on nothing");
 
@@ -1169,7 +1215,7 @@ async fn a_lookup_of_a_finished_call_delivers_the_response_it_kept() {
 
     let found = node
         .attachments()
-        .look_up(&calling_client(), node.call_id())
+        .look_up(&calling_client(), node.call_id(), &listener("internal"))
         .await
         .expect("the client that made the call may see it");
 
@@ -1252,4 +1298,615 @@ async fn a_watch_of_a_call_wakes_on_the_notification_the_backend_publishes_for_t
     tokio::time::timeout(Duration::from_secs(1), watch.changed())
         .await
         .expect("the call changed");
+}
+
+const INVALID_ON_INTERNAL: &str = "acme.orders.v1.Orders/Slow";
+const UPLOAD: &str = "acme.orders.v1.Orders/Upload";
+const UNDECLARED_METHOD: &str = "acme.orders.v1.Orders/Gone";
+const UNHELD_PACKAGE: &str = "acme.gone.v1.Gone/Gone";
+
+/// Every way a call of an op can be hidden from a party on a listener, with the listener and the op.
+fn hiding_cases() -> [(&'static str, &'static str, &'static str); 2] {
+    [
+        ("an op the listener does not expose", "public", CREATE),
+        (
+            "an op exposed only through a label the listener cannot serve",
+            "public",
+            UPLOAD,
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn a_call_of_an_op_the_listener_hides_is_looked_up_as_a_call_that_does_not_exist() {
+    for (what, on, op_text) in hiding_cases() {
+        let node = Node::running().await;
+        let call_id = node.fixture.admit_call_of(op_text).await;
+        let unknown = CallId::generate();
+
+        let hidden = node
+            .attachments()
+            .look_up(&calling_client(), call_id, &listener(on))
+            .await;
+        let absent = node
+            .attachments()
+            .look_up(&calling_client(), unknown, &listener(on))
+            .await;
+
+        assert_eq!(hidden, Err(CallRefused::NotFound { call_id }), "{what}");
+        assert_eq!(
+            hidden.map_err(|refused| refused.outcome()),
+            absent.map_err(|refused| refused.outcome()),
+            "{what}: the answer is the one an unknown call id gets"
+        );
+        assert_eq!(
+            node.fixture.backend.take_calls(),
+            vec![
+                FakeCall::Call { call_id },
+                FakeCall::Call { call_id: unknown }
+            ],
+            "{what}: the record is read and nothing else"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_call_of_an_op_the_listener_hides_cannot_be_attached_to() {
+    for (what, on, op_text) in hiding_cases() {
+        let node = Node::running().await;
+        let call_id = node.fixture.admit_call_of(op_text).await;
+        let unknown = CallId::generate();
+
+        let hidden = node
+            .attachments()
+            .attach(&calling_client(), call_id, None, &listener(on))
+            .await;
+        let absent = node
+            .attachments()
+            .attach(&calling_client(), unknown, None, &listener(on))
+            .await;
+
+        assert_eq!(hidden, Err(CallRefused::NotFound { call_id }), "{what}");
+        assert_eq!(
+            hidden.map_err(|refused| refused.outcome()),
+            absent.map_err(|refused| refused.outcome()),
+            "{what}: the answer is the one an unknown call id gets"
+        );
+        assert_eq!(
+            node.fixture.backend.take_calls(),
+            vec![
+                FakeCall::Call { call_id },
+                FakeCall::Call { call_id: unknown }
+            ],
+            "{what}: the record is read and nothing else"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_call_of_an_op_the_listener_hides_stays_hidden_after_it_has_finished() {
+    for (what, on, op_text) in hiding_cases() {
+        let node = Node::running().await;
+        let call_id = node.fixture.admit_call_of(op_text).await;
+        node.fixture.complete_another(call_id, b"a secret").await;
+        let unknown = CallId::generate();
+
+        let looked_up = node
+            .attachments()
+            .look_up(&calling_client(), call_id, &listener(on))
+            .await;
+        let attached = node
+            .attachments()
+            .attach(&calling_client(), call_id, None, &listener(on))
+            .await;
+        let absent = node
+            .attachments()
+            .look_up(&calling_client(), unknown, &listener(on))
+            .await;
+
+        assert_eq!(looked_up, Err(CallRefused::NotFound { call_id }), "{what}");
+        assert_eq!(attached, Err(CallRefused::NotFound { call_id }), "{what}");
+        assert_eq!(
+            looked_up.map_err(|refused| refused.outcome()),
+            absent.map_err(|refused| refused.outcome()),
+            "{what}: the answer is the one an unknown call id gets"
+        );
+        assert_eq!(
+            node.fixture.backend.take_calls(),
+            vec![
+                FakeCall::Call { call_id },
+                FakeCall::Call { call_id },
+                FakeCall::Call { call_id: unknown }
+            ],
+            "{what}: the record is read, the result of the finished call is not"
+        );
+    }
+}
+
+fn stranger() -> Caller {
+    caller("billing-app", "")
+}
+
+#[tokio::test]
+async fn the_answer_to_a_cancel_of_a_running_call_is_its_state_alone_for_a_party_the_attach_rule_refuses()
+ {
+    let node = Node::running().await;
+
+    let answer = node
+        .attachments()
+        .look_up_after_cancel(&stranger(), node.call_id(), &listener("internal"))
+        .await;
+
+    assert_eq!(
+        answer,
+        Ok(CancelAnswer::Standing(Standing {
+            state: CallState::Running,
+            cancel_requested: false,
+            ended: None,
+        }))
+    );
+}
+
+#[tokio::test]
+async fn the_answer_to_a_cancel_of_a_call_whose_cancel_was_recorded_says_it_is_cancelling() {
+    let node = Node::running().await;
+    Cancellations::new(
+        &node.fixture.backend,
+        CallAuthz::new(&node.fixture.latest, &node.cel, &node.defaults),
+    )
+    .cancel(
+        &calling_client(),
+        node.call_id(),
+        &CancelReason::try_from("the caller went away").expect("the test reason is short enough"),
+    )
+    .await
+    .expect("the cancel is recorded");
+
+    let answer = node
+        .attachments()
+        .look_up_after_cancel(&stranger(), node.call_id(), &listener("internal"))
+        .await;
+
+    assert!(
+        matches!(
+            answer,
+            Ok(CancelAnswer::Standing(Standing {
+                cancel_requested: true,
+                ended: None,
+                ..
+            }))
+        ),
+        "{answer:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_answer_to_a_cancel_of_a_finished_call_is_how_it_ended_and_nothing_it_answered() {
+    let node = Node::running().await;
+    let call_id = node.fixture.admit_call_of(CREATE).await;
+    node.fixture.complete_another(call_id, b"a secret").await;
+
+    let answer = node
+        .attachments()
+        .look_up_after_cancel(&stranger(), call_id, &listener("internal"))
+        .await;
+
+    assert_eq!(
+        answer,
+        Ok(CancelAnswer::Standing(Standing {
+            state: CallState::Completed,
+            cancel_requested: false,
+            ended: Some(OutcomeCode::Ok),
+        }))
+    );
+    assert_eq!(
+        node.fixture.backend.take_calls(),
+        vec![FakeCall::Call { call_id }],
+        "the record is read and the stored result is not"
+    );
+}
+
+#[tokio::test]
+async fn a_call_that_finishes_after_the_record_was_read_is_answered_as_the_record_said() {
+    let node = Node::running().await;
+    let call_id = node.fixture.admit_call_of(CREATE).await;
+    let gate = node.fixture.backend.hold_next_call_read();
+    let attachments = node.attachments();
+    let party = stranger();
+    let internal = listener("internal");
+
+    let (answer, ()) = tokio::join!(
+        attachments.look_up_after_cancel(&party, call_id, &internal),
+        async {
+            gate.entered().await;
+            node.fixture.complete_another(call_id, b"a secret").await;
+            gate.release();
+        }
+    );
+
+    assert_eq!(
+        answer,
+        Ok(CancelAnswer::Standing(Standing {
+            state: CallState::Admitted,
+            cancel_requested: false,
+            ended: None,
+        })),
+        "the answer describes the record read, and reads nothing the call kept after it"
+    );
+}
+
+#[tokio::test]
+async fn the_answer_to_a_cancel_is_the_calls_status_for_a_party_the_attach_rule_admits() {
+    let node = Node::running().await;
+    let call_id = node.fixture.admit_call_of(CREATE).await;
+    node.fixture
+        .complete_another(call_id, b"the response")
+        .await;
+
+    let after_cancel = node
+        .attachments()
+        .look_up_after_cancel(&calling_client(), call_id, &listener("internal"))
+        .await;
+    let by_attach_rule = node
+        .attachments()
+        .look_up(&calling_client(), call_id, &listener("internal"))
+        .await;
+    let running = node
+        .attachments()
+        .look_up_after_cancel(&calling_client(), node.call_id(), &listener("internal"))
+        .await;
+
+    assert_eq!(after_cancel, by_attach_rule.map(CancelAnswer::Status));
+    assert!(
+        matches!(
+            &after_cancel,
+            Ok(CancelAnswer::Status(CallLookup::Finished { finished, .. }))
+                if finished.response == Bytes::from_static(b"the response")
+        ),
+        "{after_cancel:?}"
+    );
+    assert!(
+        matches!(
+            running,
+            Ok(CancelAnswer::Status(CallLookup::InProgress { .. }))
+        ),
+        "{running:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_answer_to_a_cancel_of_a_call_the_listener_hides_or_that_does_not_exist_is_not_found() {
+    for (what, on, op_text) in hiding_cases() {
+        for party in [calling_client(), stranger()] {
+            let node = Node::running().await;
+            let call_id = node.fixture.admit_call_of(op_text).await;
+            let unknown = CallId::generate();
+
+            let hidden = node
+                .attachments()
+                .look_up_after_cancel(&party, call_id, &listener(on))
+                .await;
+            let absent = node
+                .attachments()
+                .look_up_after_cancel(&party, unknown, &listener(on))
+                .await;
+
+            assert_eq!(hidden, Err(CallRefused::NotFound { call_id }), "{what}");
+            assert_eq!(
+                absent,
+                Err(CallRefused::NotFound { call_id: unknown }),
+                "{what}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_listener_hides_a_call_before_the_ops_rules_are_asked_who_may_see_it() {
+    let node = Node::running().await;
+    let call_id = node.fixture.admit_call_of(CREATE).await;
+    let stranger = caller("billing-app", "");
+
+    let by_maker = node
+        .attachments()
+        .look_up(&calling_client(), call_id, &listener("public"))
+        .await;
+    let by_stranger = node
+        .attachments()
+        .look_up(&stranger, call_id, &listener("public"))
+        .await;
+
+    assert_eq!(
+        (by_maker, by_stranger),
+        (
+            Err(CallRefused::NotFound { call_id }),
+            Err(CallRefused::NotFound { call_id })
+        ),
+        "the Client that made the call, whom the rules allow, is refused as a stranger is"
+    );
+}
+
+#[tokio::test]
+async fn a_call_of_an_invalid_op_the_listener_exposes_is_still_looked_up_and_attached_to() {
+    let node = Node::running().await;
+    let call_id = node.fixture.admit_call_of(INVALID_ON_INTERNAL).await;
+
+    let found = node
+        .attachments()
+        .look_up(&calling_client(), call_id, &listener("internal"))
+        .await
+        .expect("a call whose op can no longer be called is still seen");
+    let attached = node
+        .attachments()
+        .attach(&calling_client(), call_id, None, &listener("internal"))
+        .await
+        .expect("and still waited on");
+
+    assert!(
+        matches!(&found, CallLookup::InProgress { op: seen, .. } if *seen == op(INVALID_ON_INTERNAL)),
+        "{found:?}"
+    );
+    assert!(matches!(attached, Attached::Waiting(_)), "{attached:?}");
+}
+
+#[tokio::test]
+async fn a_call_of_an_op_the_node_no_longer_knows_is_looked_up_and_attached_to_as_a_call_that_does_not_exist()
+ {
+    for op_text in [UNDECLARED_METHOD, UNHELD_PACKAGE] {
+        let node = Node::running().await;
+        let call_id = node.fixture.admit_call_of(op_text).await;
+
+        let looked_up = node
+            .attachments()
+            .look_up(&calling_client(), call_id, &listener("internal"))
+            .await;
+        let attached = node
+            .attachments()
+            .attach(&calling_client(), call_id, None, &listener("internal"))
+            .await;
+
+        assert_eq!(
+            (looked_up, attached),
+            (
+                Err(CallRefused::NotFound { call_id }),
+                Err(CallRefused::NotFound { call_id })
+            ),
+            "{op_text}"
+        );
+    }
+}
+
+fn half_done() -> ostrel_proto::ostrel::gateway::v1::Progress {
+    ostrel_proto::ostrel::gateway::v1::Progress {
+        percent: Some(50),
+        message: "half".to_owned(),
+        at: None,
+    }
+}
+
+impl Node {
+    /// The responder of the call's attempt reports `half_done`.
+    async fn reports_half_done(&self) {
+        self.fixture
+            .backend
+            .progress(&[ostrel_backend::types::AttemptProgress {
+                attempt_ref: self.fixture.attempt.clone(),
+                session_id: self.fixture.session.clone(),
+                node_id: self.fixture.node_id,
+                lease_ttl: Duration::from_secs(60),
+                progress: Some(half_done()),
+            }])
+            .await
+            .expect("the responder's heartbeat is accepted");
+    }
+
+    fn reported_now(&self) -> Reported {
+        Reported {
+            report: half_done(),
+            read_at: self.clock.backend_now().expect("backend time is in range"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_wake_whose_deadline_transition_is_stale_carries_no_report_though_the_record_holds_one() {
+    let node = Node::running().await;
+    node.reports_half_done().await;
+    let attachment = Attachment::new(node.call_id(), node.fixture.deadline);
+    node.advance(PAST_THE_DEADLINE);
+    node.fixture
+        .backend
+        .script_resolves([TransitionReply::Stale]);
+
+    let polled = node
+        .attachments()
+        .poll_reporting(&attachment)
+        .await
+        .expect("another node is handling the deadline");
+
+    assert_eq!(
+        polled,
+        (
+            Waiting::Poll {
+                after: POLL_INTERVAL
+            },
+            None
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_wake_that_made_the_deadline_transition_and_still_waits_carries_the_report_of_the_stopping_attempt()
+ {
+    let node = Node::running().await;
+    node.reports_half_done().await;
+    let patient = Attachment::new(
+        node.call_id(),
+        Ts::try_from(node.fixture.deadline.unix_micros() + 3_600_000_000).expect("an instant"),
+    );
+    node.advance(PAST_THE_DEADLINE);
+    node.fixture.backend.take_calls();
+
+    let polled = node
+        .attachments()
+        .poll_reporting(&patient)
+        .await
+        .expect("the deadline transition applies");
+
+    assert_eq!(
+        polled,
+        (
+            Waiting::Poll {
+                after: POLL_INTERVAL
+            },
+            Some(node.reported_now())
+        ),
+        "a party that waits past the call's deadline waits for the stopping attempt, and is sent its last report"
+    );
+    assert_eq!(
+        node.fixture.backend.take_calls(),
+        vec![
+            FakeCall::Call {
+                call_id: node.call_id()
+            },
+            FakeCall::Resolve(Resolve {
+                reason: ResolveReason::Deadline,
+                target: ResolveTarget::Call(node.call_id()),
+                next: Next::Final,
+            }),
+            FakeCall::Call {
+                call_id: node.call_id()
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_wake_that_made_the_deadline_transition_and_answers_carries_no_report() {
+    let node = Node::running().await;
+    node.reports_half_done().await;
+    let attachment = Attachment::new(node.call_id(), node.fixture.deadline);
+    node.advance(PAST_THE_DEADLINE);
+
+    let (waiting, progress) = node
+        .attachments()
+        .poll_reporting(&attachment)
+        .await
+        .expect("the deadline transition applies");
+
+    assert!(matches!(waiting, Waiting::Answered(_)), "{waiting:?}");
+    assert_eq!(progress, None);
+}
+
+#[tokio::test]
+async fn a_call_whose_attempt_is_stopping_without_an_answer_for_the_party_carries_its_report() {
+    let node = Node::running().await;
+    node.reports_half_done().await;
+    node.fixture
+        .backend
+        .resolve(Resolve {
+            reason: ResolveReason::ProgressMissed,
+            target: ResolveTarget::Attempt(node.fixture.attempt.clone()),
+            next: Next::Stop {
+                pending_outcome: Outcome {
+                    code: OutcomeCode::ResponderFailed.into(),
+                    detail_code: "PROGRESS_TIMEOUT".to_owned(),
+                    ..Outcome::default()
+                },
+            },
+        })
+        .await
+        .expect("the Backend stops the attempt");
+    let attachment = Attachment::new(node.call_id(), node.fixture.deadline);
+
+    let polled = node
+        .attachments()
+        .poll_reporting(&attachment)
+        .await
+        .expect("the call is in progress");
+
+    assert_eq!(
+        polled,
+        (
+            Waiting::Poll {
+                after: POLL_INTERVAL
+            },
+            Some(node.reported_now())
+        ),
+        "the stopping attempt's party waits for its result and is sent the report the record holds"
+    );
+}
+
+#[tokio::test]
+async fn a_call_a_cancel_stopped_answers_the_party_at_once_and_carries_no_report() {
+    let node = Node::running().await;
+    node.reports_half_done().await;
+    node.fixture
+        .backend
+        .cancel(
+            ostrel_backend::types::CallSelector::CallId(node.call_id()),
+            ostrel_backend::types::CancelRequest {
+                reason: "CALLER".to_owned(),
+                by: "client-a".to_owned(),
+            },
+        )
+        .await
+        .expect("the Backend takes the cancel");
+    let attachment = Attachment::new(node.call_id(), node.fixture.deadline);
+
+    let (waiting, progress) = node
+        .attachments()
+        .poll_reporting(&attachment)
+        .await
+        .expect("the call is in progress");
+
+    assert!(matches!(waiting, Waiting::Answered(_)), "{waiting:?}");
+    assert_eq!(progress, None, "the answer follows no report");
+}
+
+#[tokio::test]
+async fn the_report_of_an_attempt_a_retry_replaced_stays_on_the_record_and_is_carried_until_the_new_attempt_reports()
+ {
+    let node = Node::of(
+        CallFixture::running_with(CallSettings::default(), |policy| {
+            policy.progress_interval_ms = Some(1_000);
+        })
+        .await,
+    )
+    .await;
+    node.reports_half_done().await;
+    node.advance(Duration::from_secs(2));
+    let retry_at =
+        Ts::try_from(node.fixture.deadline.unix_micros() - 1_000_000).expect("an instant");
+    node.fixture
+        .backend
+        .resolve(Resolve {
+            reason: ResolveReason::ProgressMissed,
+            target: ResolveTarget::Attempt(node.fixture.attempt.clone()),
+            next: Next::StopAndRetryAt(retry_at),
+        })
+        .await
+        .expect("the Backend schedules the retry");
+    assert_eq!(
+        node.fixture.backend.state_of(&node.call_id()),
+        Some(CallState::Backoff)
+    );
+    let attachment = Attachment::new(node.call_id(), node.fixture.deadline);
+
+    let polled = node
+        .attachments()
+        .poll_reporting(&attachment)
+        .await
+        .expect("the call is in progress");
+
+    assert_eq!(
+        polled,
+        (
+            Waiting::Poll {
+                after: POLL_INTERVAL
+            },
+            Some(node.reported_now())
+        ),
+        "the record keeps the old attempt's report until a new one replaces it"
+    );
 }

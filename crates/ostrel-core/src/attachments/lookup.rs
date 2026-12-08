@@ -1,5 +1,6 @@
 //! What a node finds when it looks a call up for a party that wants to wait on it, or to see where it stands.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -17,6 +18,10 @@ pub use ostrel_backend::types::{CallState, TtlError};
 /// Backend that failed.
 const INTERNAL: &str = "internal error";
 
+/// The detail of every `NOT_FOUND` answered for a call the party may not have, which a cancel by key repeats
+/// byte for byte: a refusal of a call id and of a key must not tell which of them named a real call.
+pub const UNKNOWN_CALL: &str = "unknown call";
+
 /// A call as a lookup finds it, with the op it is of.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CallLookup {
@@ -28,6 +33,50 @@ pub enum CallLookup {
     },
     /// Not terminal, as a status read and a party waiting on it see it.
     InProgress { op: OpId, progress: InProgress },
+}
+
+/// What the answer to a cancel carries, which depends on whether the party that cancelled may also attach.
+#[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one value per cancel, which a status is the size of"
+)]
+pub enum CancelAnswer {
+    /// The call as a status read finds it: the party the attach rule admits learns everything it could read.
+    Status(CallLookup),
+    /// The state of the call alone: what the party's own cancel could tell it.
+    Standing(Standing),
+}
+
+/// Where a call stands, as far as a party allowed to cancel it but not to attach to it may be told: never an
+/// outcome's detail, a response, a progress report, a branch or any metadata of the call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Standing {
+    pub state: CallState,
+    pub cancel_requested: bool,
+    /// How a terminal call ended, by the name of its outcome code alone.
+    pub ended: Option<OutcomeCode>,
+}
+
+impl Standing {
+    pub(crate) fn of(found: &Found) -> Self {
+        match found {
+            Found::Completed {
+                outcome,
+                cancel_requested,
+                ..
+            } => Self {
+                state: CallState::Completed,
+                cancel_requested: *cancel_requested,
+                ended: Some(outcome.code()),
+            },
+            Found::InProgress { progress, .. } => Self {
+                state: progress.state,
+                cancel_requested: progress.cancel_requested,
+                ended: None,
+            },
+        }
+    }
 }
 
 /// A call as its record alone describes it, before the result of a terminal one is read.
@@ -117,7 +166,7 @@ impl CallRefused {
     /// record stays on the node, which logs it with the call id.
     pub fn outcome(&self) -> Outcome {
         match self {
-            Self::NotFound { .. } => rejected(RejectReason::NotFound, "unknown call".to_owned()),
+            Self::NotFound { .. } => rejected(RejectReason::NotFound, UNKNOWN_CALL.to_owned()),
             Self::Deadline { error, .. } => {
                 rejected(RejectReason::InvalidArgument, error.to_string())
             }
@@ -327,6 +376,15 @@ fn pending_of(
     }
 }
 
+/// Whether the record is of a Broadcast, as its policy snapshot says.
+pub(super) fn is_broadcast(record: &CallRecord) -> bool {
+    record
+        .init
+        .policy
+        .as_ref()
+        .is_some_and(|snapshot| snapshot.dispatch == i32::from(Dispatch::Broadcast))
+}
+
 /// The op the record names. Every reader of a record parses it once, so nothing deeper reads it as text.
 fn op_of(call_id: CallId, op_id: &str) -> Result<OpId, CallRefused> {
     op_id
@@ -356,6 +414,16 @@ impl Finished {
             response: Bytes::from(result.payload),
             branches: result.branches,
         })
+    }
+
+    /// The branches the party was not yet given, in the order this answer carries them, which is the order of
+    /// the dispatch.
+    pub fn unsent_branches(&self, given: &BTreeSet<String>) -> Vec<BranchResult> {
+        self.branches
+            .iter()
+            .filter(|branch| !given.contains(&branch.group))
+            .cloned()
+            .collect()
     }
 
     /// The outcome alone, as every end of a call other than a winning result delivers it.

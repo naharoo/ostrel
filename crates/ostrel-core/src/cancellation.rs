@@ -2,8 +2,9 @@
 
 use std::time::SystemTime;
 
-use ostrel_backend::types::{CallSelector, CancelRequest};
+use ostrel_backend::types::{CallRecord, CallSelector, CancelRequest};
 use ostrel_backend::{Backend, BackendError};
+use ostrel_config::ListenerConfig;
 use ostrel_proto::identifiers::{CallId, OpId};
 use ostrel_proto::ostrel::gateway::v1::{Outcome, RejectReason};
 
@@ -13,6 +14,7 @@ pub use ostrel_backend::types::{
 
 use crate::admission::caller::Caller;
 use crate::admission::idempotency_key::{IdempotencyKey, KeyError};
+use crate::admission::rejection::Rejection;
 use crate::attachments::CallRefused;
 use crate::attachments::lookup::{internal, rejected};
 use crate::call_authz::{CallAuthz, ScopeRefused, log_refusal};
@@ -25,8 +27,10 @@ pub enum KeyCancelRefused {
     AnonymousParty,
     #[error("{0}")]
     InvalidKey(KeyError),
-    #[error("this node holds no valid policy for the op")]
-    UnknownOp,
+    /// The listener does not show the op, which the party is told as an `Invoke` of it on that listener would
+    /// tell it.
+    #[error("{0}")]
+    Op(Rejection),
     #[error("the party's dedup scope could not be resolved")]
     ScopeUnresolved,
     #[error("the backend could not be read: {0}")]
@@ -42,7 +46,7 @@ impl KeyCancelRefused {
                 "permission denied".to_owned(),
             ),
             Self::InvalidKey(error) => rejected(RejectReason::InvalidArgument, error.to_string()),
-            Self::UnknownOp => rejected(RejectReason::NotFound, "unknown op".to_owned()),
+            Self::Op(rejection) => rejected(rejection.reason(), rejection.detail()),
             Self::ScopeUnresolved => rejected(
                 RejectReason::InvalidArgument,
                 "the party's dedup scope could not be resolved".to_owned(),
@@ -58,9 +62,9 @@ impl PartialEq for KeyCancelRefused {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::AnonymousParty, Self::AnonymousParty)
-            | (Self::UnknownOp, Self::UnknownOp)
             | (Self::ScopeUnresolved, Self::ScopeUnresolved) => true,
             (Self::InvalidKey(ours), Self::InvalidKey(theirs)) => ours == theirs,
+            (Self::Op(ours), Self::Op(theirs)) => ours == theirs,
             _ => false,
         }
     }
@@ -101,9 +105,45 @@ impl<'a> Cancellations<'a> {
         else {
             return Ok(CancelResult::NotFound);
         };
+        self.cancel_read(party, call_id, &record, reason).await
+    }
+
+    /// A standalone cancel by call id of a party on `listener`: a call whose op the listener does not show is
+    /// answered `NotFound` as a call that does not exist is, and nothing is cancelled. A cancel sent on a
+    /// call's own stream needs no such check, the stream having been opened through the listener's.
+    pub async fn cancel_on(
+        &self,
+        party: &Caller,
+        call_id: CallId,
+        reason: &CancelReason,
+        listener: &ListenerConfig,
+    ) -> Result<CancelResult, CallRefused> {
+        let Some(record) = self
+            .backend
+            .call(&call_id)
+            .await
+            .map_err(CallRefused::Backend)?
+        else {
+            return Ok(CancelResult::NotFound);
+        };
+        if let Err(hidden) = self.authz.ensure_seen_on(listener, call_id, &record) {
+            log_refusal(&hidden);
+            return Ok(CancelResult::NotFound);
+        }
+        self.cancel_read(party, call_id, &record, reason).await
+    }
+
+    /// Cancels the call whose record was read, if the op's cancel rule lets `party` cancel it.
+    async fn cancel_read(
+        &self,
+        party: &Caller,
+        call_id: CallId,
+        record: &CallRecord,
+        reason: &CancelReason,
+    ) -> Result<CancelResult, CallRefused> {
         if let Err(not_authorized) =
             self.authz
-                .authorize_cancel(party, call_id, &record, SystemTime::now())
+                .authorize_cancel(party, call_id, record, SystemTime::now())
         {
             log_refusal(&not_authorized);
             return Ok(CancelResult::NotFound);
@@ -127,6 +167,10 @@ impl<'a> Cancellations<'a> {
     /// The cancel is sent for the call the rule was applied to, by its call id: if that call ended and its key
     /// went to another call meanwhile, the answer is the finished call's, and the other call is untouched.
     ///
+    /// An op `listener` does not show is refused exactly as an op nobody knows, before the Backend is read, so
+    /// a cancel never tells which ops exist behind a listener. An op whose contract became INVALID is still
+    /// shown, so its calls can be cancelled.
+    ///
     /// `NotFound` means no live call of the party's scope holds the key, which is also what a cancel sent again
     /// finds once the first one completed a call no responder had claimed: that call ended `CANCELLED` and its
     /// key was released, and the call id the first answer carried reads the outcome.
@@ -136,15 +180,16 @@ impl<'a> Cancellations<'a> {
         op: &OpId,
         key: &str,
         reason: &CancelReason,
+        listener: &ListenerConfig,
     ) -> Result<CancelResult, KeyCancelRefused> {
         let key = IdempotencyKey::parse(key).map_err(KeyCancelRefused::InvalidKey)?;
-        let scope = self
-            .authz
-            .dedup_scope(party, op)
-            .map_err(|refused| match refused {
-                ScopeRefused::UnknownOp => KeyCancelRefused::UnknownOp,
-                ScopeRefused::Unresolved => KeyCancelRefused::ScopeUnresolved,
-            })?;
+        let scope =
+            self.authz
+                .dedup_scope(party, op, listener)
+                .map_err(|refused| match refused {
+                    ScopeRefused::Op(rejection) => KeyCancelRefused::Op(rejection),
+                    ScopeRefused::Unresolved => KeyCancelRefused::ScopeUnresolved,
+                })?;
         if scope.is_empty() {
             return Err(KeyCancelRefused::AnonymousParty);
         }

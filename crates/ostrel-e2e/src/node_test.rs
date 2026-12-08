@@ -18,7 +18,7 @@ async fn logs_hold_every_line_a_stream_wrote_in_order() {
         .await
         .expect("the pipe takes bytes");
     drop(writer);
-    let lines = until("both lines collected", Duration::from_secs(5), || async {
+    let lines = until("both lines collected", GRACE, || async {
         let lines = logs.lines();
         (lines.len() == 2).then_some(lines)
     })
@@ -41,7 +41,7 @@ async fn logs_collect_from_two_streams_into_one_list() {
     err.write_all(b"from err\n")
         .await
         .expect("the pipe takes bytes");
-    let mut lines = until("both lines collected", Duration::from_secs(5), || async {
+    let mut lines = until("both lines collected", GRACE, || async {
         let lines = logs.lines();
         (lines.len() == 2).then_some(lines)
     })
@@ -52,13 +52,172 @@ async fn logs_collect_from_two_streams_into_one_list() {
     assert_eq!(lines, ["from err", "from out"]);
 }
 
-fn node_around(child: Child) -> Node {
+#[tokio::test]
+async fn logs_are_complete_once_every_stream_ended_without_waiting_for_the_collector() {
+    let logs = Logs::default();
+    let (mut writer, reader) = tokio::io::duplex(1024);
+    logs.collect_from(reader);
+    writer
+        .write_all(b"last words\n")
+        .await
+        .expect("the pipe takes bytes");
+    drop(writer);
+
+    let completed = logs.completed(GRACE).await;
+
+    assert_eq!(completed, Ok(()));
+    assert_eq!(logs.lines(), ["last words"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn logs_are_not_complete_while_a_stream_is_open() {
+    let logs = Logs::default();
+    let (_writer, reader) = tokio::io::duplex(1024);
+    logs.collect_from(reader);
+    let within = Duration::from_millis(100);
+
+    let completed = logs.completed(within).await;
+
+    assert_eq!(
+        completed,
+        Err(Stalled {
+            what: "the output of the process ending",
+            within
+        })
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn logs_that_did_not_end_in_time_are_incomplete_again_for_the_next_call_until_the_stream_ends()
+ {
+    let logs = Logs::default();
+    let (writer, reader) = tokio::io::duplex(1024);
+    logs.collect_from(reader);
+    let within = Duration::from_millis(100);
+    let stall = Err(Stalled {
+        what: "the output of the process ending",
+        within,
+    });
+
+    let first = logs.completed(within).await;
+    let second = logs.completed(within).await;
+    drop(writer);
+    let third = logs.completed(GRACE).await;
+    let fourth = logs.completed(within).await;
+
+    assert_eq!((first, second), (stall.clone(), stall));
+    assert_eq!((third, fourth), (Ok(()), Ok(())));
+}
+
+async fn exit_status_of(command: &str) -> ExitStatus {
+    Command::new("sh")
+        .arg("-c")
+        .arg(command)
+        .status()
+        .await
+        .expect("sh runs")
+}
+
+#[tokio::test(start_paused = true)]
+async fn output_that_did_not_end_after_an_exit_reports_the_status_and_the_lines_so_far() {
+    let logs = Logs::default();
+    let (mut writer, reader) = tokio::io::duplex(1024);
+    logs.collect_from(reader);
+    writer
+        .write_all(b"so far\n")
+        .await
+        .expect("the pipe takes bytes");
+    until("the line being collected", GRACE, || async {
+        (logs.lines() == ["so far"]).then_some(())
+    })
+    .await
+    .expect("the line is collected");
+    let status = exit_status_of("exit 3").await;
+    let within = Duration::from_millis(100);
+
+    let completed = logs.completed_after_exit(status, within).await;
+
+    assert_eq!(
+        completed,
+        Err(OutputStalled {
+            stalled: Stalled {
+                what: "the output of the process ending",
+                within
+            },
+            status,
+            output: "so far".to_owned(),
+        })
+    );
+    drop(writer);
+    assert_eq!(logs.completed_after_exit(status, GRACE).await, Ok(status));
+}
+
+#[tokio::test]
+async fn the_message_of_a_stalled_output_names_the_wait_the_status_and_the_lines_so_far() {
+    let status = exit_status_of("exit 3").await;
+    let stalled = OutputStalled {
+        stalled: Stalled {
+            what: "the output of the process ending",
+            within: Duration::from_millis(100),
+        },
+        status,
+        output: "first\nlast".to_owned(),
+    };
+
+    assert_eq!(
+        stalled.to_string(),
+        format!(
+            "{}: the process exited with {status} and printed so far: first\nlast",
+            stalled.stalled
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_node_that_exited_reports_every_line_it_printed_before_it_exited() {
+    let mut child = Command::new("sh")
+        .arg("-c")
+        .arg("echo first; echo last >&2; exit 3")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("sh starts");
+    let stdout = child.stdout.take().expect("stdout is piped");
+    let stderr = child.stderr.take().expect("stderr is piped");
+    let mut node = node_around(NOTHING_LISTENS, child);
+    node.logs.collect_from(stdout);
+    node.logs.collect_from(stderr);
+    node.child().wait().await.expect("sh exits");
+
+    let exited = node.exited_while_starting().await;
+
+    let Ok(Some(StartError::Exited { status, output })) = exited else {
+        panic!("the node did not report its exit: {exited:?}");
+    };
+    assert_eq!(status.code(), Some(3));
+    let mut lines: Vec<&str> = output.lines().collect();
+    lines.sort_unstable();
+    assert_eq!(lines, ["first", "last"]);
+}
+
+#[tokio::test]
+async fn a_node_that_still_runs_has_not_exited_while_starting() {
+    let mut node = running_node(NOTHING_LISTENS);
+
+    let exited = node.exited_while_starting().await;
+
+    assert!(matches!(exited, Ok(None)), "{exited:?}");
+}
+
+fn node_around(ops: u16, child: Child) -> Node {
     Node {
         child: Mutex::new(child),
-        ports: Ports::allocate().expect("ports are free"),
+        ports: Ports { ops, ..Ports::ANY },
         logs: Logs::default(),
         config_path: PathBuf::new(),
         http: reqwest::Client::new(),
+        redis_relay: None,
     }
 }
 
@@ -70,7 +229,7 @@ async fn a_running_node_has_the_pid_of_its_process() {
         .spawn()
         .expect("sleep starts");
     let expected = child.id();
-    let node = node_around(child);
+    let node = node_around(NOTHING_LISTENS, child);
 
     assert_eq!(node.pid(), expected);
     assert!(expected.is_some());
@@ -82,9 +241,9 @@ async fn a_node_that_exited_has_no_pid_although_nobody_waited_for_its_exit() {
         .kill_on_drop(true)
         .spawn()
         .expect("true starts");
-    let node = node_around(child);
+    let node = node_around(NOTHING_LISTENS, child);
 
-    let gone = until("the node having no pid", Duration::from_secs(5), || async {
+    let gone = until("the node having no pid", GRACE, || async {
         node.pid().is_none().then_some(())
     })
     .await;
@@ -115,11 +274,13 @@ async fn a_node_binary_that_does_not_exist_cannot_be_started() {
     );
 }
 
-/// Answers every request on `port` with 200, as another node's ops port does once it is ready.
-async fn foreign_ready_server(port: u16) {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+/// Answers every request on a port of its own with 200, as another node's ops port does once it is ready,
+/// and says which port that is.
+async fn foreign_ready_server() -> u16 {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
-        .expect("the port is free");
+        .expect("a port is free");
+    let port = listener.local_addr().expect("an address").port();
     tokio::spawn(async move {
         while let Ok((mut stream, _peer)) = listener.accept().await {
             tokio::spawn(async move {
@@ -135,10 +296,15 @@ async fn foreign_ready_server(port: u16) {
             });
         }
     });
+    port
 }
 
-fn running_node() -> Node {
+/// A port nothing listens on: the one the system keeps for a service no machine of these tests runs.
+const NOTHING_LISTENS: u16 = 1;
+
+fn running_node(ops: u16) -> Node {
     node_around(
+        ops,
         Command::new("sleep")
             .arg("30")
             .kill_on_drop(true)
@@ -150,27 +316,25 @@ fn running_node() -> Node {
 #[tokio::test]
 async fn a_node_is_not_ready_when_another_process_answers_readyz_on_its_ops_port_and_it_has_not_said_it_is()
  {
-    let node = running_node();
-    foreign_ready_server(node.ports.ops).await;
+    let node = running_node(foreign_ready_server().await);
 
-    assert_eq!(node.ready_status().await, Some(200));
+    assert_eq!(node.ready_status().await, Ok(Some(200)));
     assert!(!node.is_ready().await);
 }
 
 #[tokio::test]
 async fn a_node_that_said_it_is_ready_is_not_ready_while_its_ops_port_does_not_answer() {
-    let node = running_node();
+    let node = running_node(NOTHING_LISTENS);
     node.logs
         .push(r#"{"level":"INFO","msg":"this node is ready"}"#.to_owned());
 
-    assert_eq!(node.ready_status().await, None);
+    assert_eq!(node.ready_status().await, Ok(None));
     assert!(!node.is_ready().await);
 }
 
 #[tokio::test]
 async fn a_node_is_ready_once_it_said_so_and_its_ops_port_answers_readyz_with_200() {
-    let node = running_node();
-    foreign_ready_server(node.ports.ops).await;
+    let node = running_node(foreign_ready_server().await);
     node.logs
         .push(r#"{"level":"INFO","msg":"this node is ready"}"#.to_owned());
 
@@ -179,10 +343,54 @@ async fn a_node_is_ready_once_it_said_so_and_its_ops_port_answers_readyz_with_20
 
 #[tokio::test]
 async fn a_node_that_logged_other_lines_has_not_said_it_is_ready() {
-    let node = running_node();
-    foreign_ready_server(node.ports.ops).await;
+    let node = running_node(foreign_ready_server().await);
     node.logs
         .push(r#"{"level":"INFO","msg":"this node is draining"}"#.to_owned());
 
     assert!(!node.is_ready().await);
+}
+
+/// Accepts every connection on a port of its own and never answers one, and says which port that is. The
+/// accepted streams are kept open until the test ends.
+async fn silent_server() -> u16 {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("a port is free");
+    let port = listener.local_addr().expect("an address").port();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _peer)) = listener.accept().await {
+            held.push(stream);
+        }
+    });
+    port
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_status_read_that_is_never_answered_is_a_stall_naming_the_path_and_the_bound_it_was_given()
+ {
+    let node = running_node(silent_server().await);
+    let bound = Duration::from_millis(100);
+
+    let stalled = node.status_within("/readyz", bound).await;
+
+    assert_eq!(
+        stalled,
+        Err(Stalled {
+            what: "the answer of /readyz",
+            within: bound
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_status_read_that_is_answered_within_its_bound_reads_the_status() {
+    let node = running_node(foreign_ready_server().await);
+
+    assert_eq!(node.status_within("/livez", GRACE).await, Ok(Some(200)));
+}
+
+#[tokio::test]
+async fn every_http_read_of_a_node_is_given_the_failure_bound_of_the_suite() {
+    assert_eq!(HTTP_READ_BOUND, GRACE);
 }

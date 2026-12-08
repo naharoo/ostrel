@@ -66,6 +66,42 @@ fn the_default_timing_keeps_a_heartbeat_within_a_third_of_a_lease() {
 }
 
 #[test]
+fn the_default_timing_puts_every_duration_a_stall_could_cross_out_of_reach_of_the_failure_bound() {
+    let Timing {
+        heartbeat_interval,
+        lease_ttl,
+        dispatch_grace,
+        claim_grace,
+        ..
+    } = Timing::default();
+    let out_of_reach = crate::wait::GRACE * 10;
+
+    for (name, duration) in [
+        ("heartbeat_interval", heartbeat_interval),
+        ("lease_ttl", lease_ttl),
+        ("dispatch_grace", dispatch_grace),
+        ("claim_grace", claim_grace),
+    ] {
+        assert!(duration >= out_of_reach, "{name} is {duration:?}");
+    }
+}
+
+#[test]
+fn a_listener_exposes_the_labels_the_extra_names_and_its_default_label_otherwise() {
+    let extra = Extra {
+        listener_expose: vec!["elsewhere".to_owned(), "also".to_owned()],
+        ..Extra::default()
+    };
+
+    let named = ClusterConfig::from_yaml(&NodeConfig { extra, ..config() }.render())
+        .expect("the rendered config parses");
+    let default = ClusterConfig::from_yaml(&config().render()).expect("the rendered config parses");
+
+    assert_eq!(named.listeners[0].expose, ["elsewhere", "also"]);
+    assert_eq!(default.listeners[0].expose, ["internal"]);
+}
+
+#[test]
 fn extra_sections_are_appended_to_the_file() {
     let extra = Extra {
         auth_lines: vec!["# an auth line".to_owned()],
@@ -102,6 +138,7 @@ backend:
   kind: redis
   redis:
     url_env: OSTREL_E2E_REDIS_URL
+    command_timeout: 600000ms
 listeners:
   - name: internal
     kind: grpc
@@ -113,14 +150,14 @@ control:
 ops:
   bind: 127.0.0.1:17003
 responders:
-  lease_ttl: 4000ms
-  heartbeat_interval: 1000ms
+  lease_ttl: 10800000ms
+  heartbeat_interval: 300000ms
 housekeeping:
   reaper_interval: 1000ms
   poll_interval: 250ms
   contracts_poll_interval: 1000ms
-  dispatch_grace: 2000ms
-  claim_grace: 2000ms
+  dispatch_grace: 3600000ms
+  claim_grace: 3600000ms
   sweep_interval: 1000ms
   invoke_keepalive_interval: 2000ms
 auth:
@@ -146,3 +183,34 @@ auth:
     default_call: 'true'
     default_serve: 'true'
 ";
+
+#[test]
+fn the_rendered_config_carries_the_redis_command_timeout_the_extra_names_and_one_no_delay_reaches_otherwise()
+ {
+    let none = ClusterConfig::from_yaml(&config().render()).expect("the rendered config parses");
+    let extra = Extra {
+        redis_command_timeout: Some(Duration::from_secs(300)),
+        ..Extra::default()
+    };
+    let set = ClusterConfig::from_yaml(&NodeConfig { extra, ..config() }.render())
+        .expect("the rendered config parses");
+
+    assert_eq!(
+        Duration::from(
+            set.backend
+                .redis
+                .expect("redis is configured")
+                .command_timeout
+        ),
+        Duration::from_secs(300)
+    );
+    assert_eq!(
+        Duration::from(
+            none.backend
+                .redis
+                .expect("redis is configured")
+                .command_timeout
+        ),
+        Duration::from_secs(600)
+    );
+}

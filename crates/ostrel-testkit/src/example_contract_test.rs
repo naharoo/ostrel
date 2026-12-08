@@ -1,5 +1,6 @@
 use ostrel_proto::canonical_descriptor_set::{ContentHash, canonicalize};
 use ostrel_proto::identifiers::OpId;
+use ostrel_sdk::Declared;
 
 use super::*;
 
@@ -47,14 +48,14 @@ impl OrdersHandler for Warehouse {
         &self,
         _ctx: Ctx,
         request: pb::CreateOrderRequest,
-    ) -> impl Future<Output = Result<pb::CreateOrderResponse, OrdersCreateError>> + Send {
+    ) -> impl Future<Output = Result<pb::CreateOrderResponse, HandlerError<OrdersCreateError>>> + Send
+    {
         std::future::ready(if request.quantity > 10 {
-            Err(OrdersCreateError::InsufficientStock(
-                pb::InsufficientStock {
-                    sku: request.sku,
-                    available: 10,
-                },
-            ))
+            Err(OrdersCreateError::InsufficientStock(pb::InsufficientStock {
+                sku: request.sku,
+                available: 10,
+            })
+            .into())
         } else {
             Ok(pb::CreateOrderResponse {
                 order_id: request.order_id,
@@ -66,7 +67,8 @@ impl OrdersHandler for Warehouse {
         &self,
         _ctx: Ctx,
         _request: pb::CancelOrderRequest,
-    ) -> impl Future<Output = Result<pb::Acknowledgement, OrdersCancelError>> + Send {
+    ) -> impl Future<Output = Result<pb::Acknowledgement, HandlerError<OrdersCancelError>>> + Send
+    {
         std::future::ready(Ok(pb::Acknowledgement {}))
     }
 
@@ -74,7 +76,8 @@ impl OrdersHandler for Warehouse {
         &self,
         _ctx: Ctx,
         _request: pb::ReserveRequest,
-    ) -> impl Future<Output = Result<pb::Acknowledgement, OrdersReserveError>> + Send {
+    ) -> impl Future<Output = Result<pb::Acknowledgement, HandlerError<OrdersReserveError>>> + Send
+    {
         std::future::ready(Ok(pb::Acknowledgement {}))
     }
 
@@ -82,7 +85,8 @@ impl OrdersHandler for Warehouse {
         &self,
         _ctx: Ctx,
         _request: pb::TrackRequest,
-    ) -> impl Future<Output = Result<pb::Acknowledgement, OrdersTrackError>> + Send {
+    ) -> impl Future<Output = Result<pb::Acknowledgement, HandlerError<OrdersTrackError>>> + Send
+    {
         std::future::ready(Ok(pb::Acknowledgement {}))
     }
 
@@ -90,8 +94,31 @@ impl OrdersHandler for Warehouse {
         &self,
         _ctx: Ctx,
         _request: pb::CancelOrderRequest,
-    ) -> impl Future<Output = Result<pb::Acknowledgement, OrdersMoveError>> + Send {
+    ) -> impl Future<Output = Result<pb::Acknowledgement, HandlerError<OrdersMoveError>>> + Send
+    {
         std::future::ready(Ok(pb::Acknowledgement {}))
+    }
+
+    fn amend(
+        &self,
+        _ctx: Ctx,
+        request: pb::CreateOrderRequest,
+    ) -> impl Future<Output = Result<pb::CreateOrderResponse, HandlerError<OrdersAmendError>>> + Send
+    {
+        std::future::ready(Ok(pb::CreateOrderResponse {
+            order_id: request.order_id,
+        }))
+    }
+
+    fn restock(
+        &self,
+        _ctx: Ctx,
+        request: pb::CreateOrderRequest,
+    ) -> impl Future<Output = Result<pb::CreateOrderResponse, HandlerError<OrdersRestockError>>> + Send
+    {
+        std::future::ready(Ok(pb::CreateOrderResponse {
+            order_id: request.order_id,
+        }))
     }
 }
 
@@ -102,7 +129,8 @@ impl QuotesHandler for Pricing {
         &self,
         _ctx: Ctx,
         _request: pb::Quote,
-    ) -> impl Future<Output = Result<pb::QuoteResponse, QuotesCreateError>> + Send {
+    ) -> impl Future<Output = Result<pb::QuoteResponse, HandlerError<QuotesCreateError>>> + Send
+    {
         std::future::ready(Ok(pb::QuoteResponse { total: 0 }))
     }
 
@@ -110,13 +138,15 @@ impl QuotesHandler for Pricing {
         &self,
         _ctx: Ctx,
         _request: pb::quote::Line,
-    ) -> impl Future<Output = Result<pb::QuoteResponse, QuotesPriceError>> + Send {
+    ) -> impl Future<Output = Result<pb::QuoteResponse, HandlerError<QuotesPriceError>>> + Send
+    {
         std::future::ready(Err(QuotesPriceError::InsufficientStock(
             pb::InsufficientStock {
                 sku: String::new(),
                 available: 0,
             },
-        )))
+        )
+        .into()))
     }
 }
 
@@ -133,10 +163,12 @@ fn a_handler_that_implements_the_generated_trait_serves_every_op_of_its_service(
     assert_eq!(
         ops(&handlers),
         [
+            "acme.orders.v1.Orders/Amend",
             "acme.orders.v1.Orders/Cancel",
             "acme.orders.v1.Orders/Create",
             "acme.orders.v1.Orders/Move",
             "acme.orders.v1.Orders/Reserve",
+            "acme.orders.v1.Orders/Restock",
             "acme.orders.v1.Orders/Track",
         ]
     );
@@ -164,17 +196,20 @@ fn the_handlers_of_the_two_services_of_the_contract_are_served_together() {
         )
         .expect("both services belong to one contract");
 
-    assert_eq!(together.ops().count(), 7);
+    assert_eq!(together.ops().count(), 9);
 }
 
 #[test]
 fn an_error_a_handler_declares_is_the_union_a_caller_of_the_op_decodes() {
-    let declared: CallError<OrdersCreateError> = CallError::App(
+    let declared: CallError<OrdersCreateError> = CallError::App(Declared::new(
         OrdersCreateError::InsufficientStock(pb::InsufficientStock {
             sku: "sku-1".to_owned(),
             available: 0,
         }),
-    );
+        false,
+        String::new(),
+        ostrel_sdk::Executed::Yes,
+    ));
 
     assert_eq!(declared.executed(), ostrel_sdk::Executed::Yes);
 }

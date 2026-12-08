@@ -3,7 +3,9 @@ use std::time::Duration;
 use ostrel_config::CelExpression;
 use prost_reflect::Value as FieldValue;
 
-use super::super::test_support::{NOW, call, caller, client, compiler, compiler_with, group, op};
+use super::super::test_support::{
+    NOW, call, caller, client, compiler, compiler_with, compiler_with_time_spent, group, op,
+};
 use super::*;
 use crate::cel::cost::CostEstimate;
 use crate::cel::test_support::{empty, order, parse, scalars};
@@ -123,7 +125,7 @@ fn a_call_rule_over_the_cost_budget_denies() {
     let estimate = CostEstimate::of(&parse(source));
     let limit = estimate.single_pass + 2 * estimate.per_iteration;
     let rule = CallRule::compile_config(
-        &compiler_with(limit, Duration::from_secs(1)),
+        &compiler_with(limit, Duration::from_hours(1)),
         &expression(source),
     )
     .unwrap();
@@ -138,17 +140,16 @@ fn a_call_rule_over_the_cost_budget_denies() {
 
 #[test]
 fn a_call_rule_past_the_evaluation_timeout_denies() {
-    let timeout = Duration::from_nanos(1);
     let rule = CallRule::compile_config(
-        &compiler_with(u64::MAX, timeout),
-        &expression("[1, 2, 3].all(x, x > 0)"),
+        &compiler_with_time_spent(u64::MAX),
+        &expression("[1,2,3].all(x,x>0)"),
     )
     .unwrap();
 
     assert_eq!(
         authorize_call(&rule, &anyone(), &Attributes::default()),
         AuthzDecision::Deny(Denial::EvaluationFailed(EvaluationError::Timeout {
-            limit: timeout
+            limit: Duration::ZERO
         }))
     );
 }

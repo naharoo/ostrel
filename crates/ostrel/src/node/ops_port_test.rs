@@ -38,7 +38,7 @@ async fn get(readiness: Arc<Readiness>, path: &str) -> Answered {
 }
 
 async fn get_scraped(readiness: Arc<Readiness>, scrape: Scrape, path: &str) -> Answered {
-    let response = router(readiness, scrape)
+    let response = router_reading(readiness, scrape, the_instant_of_the_answer)
         .oneshot(
             Request::builder()
                 .uri(path)
@@ -64,13 +64,20 @@ async fn get_scraped(readiness: Arc<Readiness>, scrape: Scrape, path: &str) -> A
     }
 }
 
+/// The one instant every test's Backend answers at and every `/readyz` is judged at, so no freshness window
+/// is measured against real time.
+fn the_instant_of_the_answer() -> Instant {
+    static AT: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    *AT.get_or_init(Instant::now)
+}
+
 fn starting() -> Arc<Readiness> {
     Arc::new(Readiness::starting())
 }
 
 fn ready() -> Arc<Readiness> {
     let readiness = Readiness::starting();
-    readiness.backend_answered(Instant::now());
+    readiness.backend_answered(the_instant_of_the_answer());
     for check in ReadinessCheck::ALL {
         if check != ReadinessCheck::BackendReachable {
             readiness.satisfy(check);

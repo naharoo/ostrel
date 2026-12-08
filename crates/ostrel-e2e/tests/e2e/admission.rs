@@ -25,7 +25,7 @@ use crate::support::{
     issue_call, options, written,
 };
 
-const CALL_TIMEOUT: Duration = Duration::from_secs(20);
+const CALL_TIMEOUT: Duration = ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES;
 const OTHER_CLIENT: &str = "e2e-other";
 
 fn parcel(parcel_id: &str) -> Vec<u8> {
