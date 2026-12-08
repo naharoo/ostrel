@@ -39,6 +39,7 @@ fn applied(made: &str, left: &str) -> Value {
             text("WAITING"),
             Value::Array(Vec::new()),
             Value::Array(Vec::new()),
+            Value::Array(vec![text("nothing")]),
         ]),
     ])
 }

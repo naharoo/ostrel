@@ -36,7 +36,7 @@ local function retry_unclaimed()
   if call.state ~= 'ADMITTED' and call.state ~= 'WAITING' and call.state ~= 'BACKOFF' then
     return {'stale'}
   end
-  back_off(call, upon.at)
+  back_off(call, upon.at, source)
   return {'applied', moved()}
 end
 
@@ -140,7 +140,7 @@ if kind == 'queue_expired' then
   end
   if upon.kind == 'retry' then
     dequeue(call)
-    back_off(call, upon.at)
+    back_off(call, upon.at, source)
     return {'applied', moved()}
   end
   return end_call(false)
@@ -204,7 +204,7 @@ if kind == 'attempt_timed_out' or kind == 'progress_missed' then
   end
   if upon.kind == 'stop_retry' then
     stop_one(call, attempt, reason, now)
-    back_off(call, upon.at)
+    back_off(call, upon.at, stop_grace_outcome(reason))
     return {'applied', moved()}
   end
   return end_call(true)

@@ -170,6 +170,7 @@ fn moved_row(made: &str, left: &str, entered: &str) -> Value {
             text("ENDED"),
             Value::Array(vec![text("OK"), text("YES"), Value::Int(0), text("")]),
         ])]),
+        Value::Array(vec![text("nothing")]),
     ])
 }
 

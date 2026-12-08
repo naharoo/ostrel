@@ -36,6 +36,10 @@ fn outcome_row(code: &str, executed: &str, attempts: i64) -> Value {
     ])
 }
 
+fn nothing_row() -> Value {
+    row(vec![text("nothing")])
+}
+
 fn attempt_row(left: &str, entered: &str, outcome: Value) -> Value {
     row(vec![
         text(""),
@@ -79,6 +83,112 @@ fn attempt_ref() -> AttemptRef {
     }
 }
 
+fn row_continuing(continuation: Value) -> Value {
+    row(vec![
+        text("new"),
+        text(OP),
+        Value::Int(2),
+        Value::Int(ADMITTED_AT),
+        text("RUNNING"),
+        text("BACKOFF"),
+        row(Vec::new()),
+        row(Vec::new()),
+        continuation,
+    ])
+}
+
+#[test]
+fn a_move_that_led_to_a_retry_names_the_outcome_of_the_attempt_retried() {
+    let mut reply = reply_of(row_continuing(row(vec![
+        text("retry"),
+        outcome_row("RESPONDER_LOST", "UNKNOWN", 3),
+    ])));
+
+    let moved = moved(&mut reply, call_id()).unwrap();
+
+    assert_eq!(
+        moved.call.continuation,
+        Continuation::Retry {
+            outcome: Outcome {
+                code: OutcomeCode::ResponderLost.into(),
+                executed: Executed::Unknown.into(),
+                attempts: 3,
+                ..Outcome::default()
+            }
+        }
+    );
+    reply.finish().unwrap();
+}
+
+#[test]
+fn a_move_that_led_to_a_redelivery_names_its_group() {
+    let mut reply = reply_of(row_continuing(row(vec![text("redelivery"), text(GROUP)])));
+
+    let moved = moved(&mut reply, call_id()).unwrap();
+
+    assert_eq!(
+        moved.call.continuation,
+        Continuation::Redelivery { group: group() }
+    );
+}
+
+#[test]
+fn a_move_that_led_to_nothing_names_nothing() {
+    let mut reply = reply_of(row_continuing(nothing_row()));
+
+    let moved = moved(&mut reply, call_id()).unwrap();
+
+    assert_eq!(moved.call.continuation, Continuation::Nothing);
+}
+
+#[test]
+fn a_retry_that_names_no_outcome_is_unexpected() {
+    let mut reply = reply_of(row_continuing(row(vec![text("retry"), row(Vec::new())])));
+
+    let error = moved(&mut reply, call_id()).unwrap_err();
+
+    assert_eq!(
+        unexpected(&error),
+        &RedisBackendError::UnexpectedReply {
+            script: "complete",
+            expected: "the outcome of the attempt retried",
+            found: "nil".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn a_continuation_that_is_not_known_is_unexpected() {
+    let mut reply = reply_of(row_continuing(row(vec![text("abandon")])));
+
+    let error = moved(&mut reply, call_id()).unwrap_err();
+
+    assert_eq!(
+        unexpected(&error),
+        &RedisBackendError::UnexpectedReply {
+            script: "complete",
+            expected: "a known reply tag",
+            found: "bulk-string('\"abandon\"')".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn a_redelivery_that_names_no_group_is_unexpected() {
+    let mut reply = reply_of(row_continuing(row(vec![text("redelivery")])));
+
+    let error = moved(&mut reply, call_id()).unwrap_err();
+
+    assert_eq!(
+        unexpected(&error),
+        &RedisBackendError::UnexpectedReply {
+            script: "complete",
+            expected: "a string",
+            found: "nil".to_owned(),
+        }
+    );
+}
+
 #[test]
 fn a_move_that_ended_a_call_and_its_attempt_names_both_outcomes() {
     let mut reply = reply_of(row(vec![
@@ -94,6 +204,7 @@ fn a_move_that_ended_a_call_and_its_attempt_names_both_outcomes() {
             "ENDED",
             outcome_row("OK", "YES", 0),
         )]),
+        nothing_row(),
     ]));
 
     let moved = moved(&mut reply, call_id()).unwrap();
@@ -145,6 +256,7 @@ fn a_move_that_started_an_attempt_stopping_has_no_outcome() {
         text("RUNNING"),
         row(Vec::new()),
         row(vec![attempt_row("RUNNING", "STOPPING", row(Vec::new()))]),
+        nothing_row(),
     ]));
 
     let moved = moved(&mut reply, call_id()).unwrap();
@@ -174,6 +286,7 @@ fn a_replay_is_read_as_a_replay_without_attempts() {
         text("COMPLETED"),
         outcome_row("CANCELLED", "NO", 1),
         row(Vec::new()),
+        nothing_row(),
     ]));
 
     let moved = moved(&mut reply, call_id()).unwrap();
@@ -203,6 +316,7 @@ fn every_call_state_and_attempt_phase_has_its_name() {
             text(name),
             row(Vec::new()),
             row(Vec::new()),
+            nothing_row(),
         ]));
         assert_eq!(moved(&mut reply, call_id()).unwrap().call.left, state);
     }
@@ -220,6 +334,7 @@ fn every_call_state_and_attempt_phase_has_its_name() {
             text("RUNNING"),
             row(Vec::new()),
             row(vec![attempt_row(name, name, row(Vec::new()))]),
+            nothing_row(),
         ]));
         assert_eq!(
             moved(&mut reply, call_id()).unwrap().attempts[0].left,
@@ -239,6 +354,7 @@ fn an_unknown_made_tag_is_unexpected() {
         text("RUNNING"),
         row(Vec::new()),
         row(Vec::new()),
+        nothing_row(),
     ]));
 
     let error = moved(&mut reply, call_id()).unwrap_err();
@@ -264,6 +380,7 @@ fn an_unknown_call_state_is_unexpected() {
         text("RUNNING"),
         row(Vec::new()),
         row(Vec::new()),
+        nothing_row(),
     ]));
 
     let error = moved(&mut reply, call_id()).unwrap_err();
@@ -289,6 +406,7 @@ fn an_unknown_attempt_phase_is_unexpected() {
         text("RUNNING"),
         row(Vec::new()),
         row(vec![attempt_row("PAUSED", "ENDED", row(Vec::new()))]),
+        nothing_row(),
     ]));
 
     let error = moved(&mut reply, call_id()).unwrap_err();
@@ -314,6 +432,7 @@ fn a_move_with_more_fields_than_it_has_is_unexpected() {
         text("RUNNING"),
         row(Vec::new()),
         row(Vec::new()),
+        nothing_row(),
         text("extra"),
     ]));
 
@@ -357,6 +476,7 @@ fn an_exchange_pattern_no_call_has_is_unexpected() {
             text("RUNNING"),
             row(Vec::new()),
             row(Vec::new()),
+            nothing_row(),
         ]));
 
         let error = moved(&mut reply, call_id()).unwrap_err();
@@ -383,6 +503,7 @@ fn row_of_a_call_without_a_stored_pattern(record: Value) -> Value {
         text("RUNNING"),
         row(Vec::new()),
         row(Vec::new()),
+        nothing_row(),
     ])
 }
 
@@ -463,6 +584,7 @@ fn an_op_that_is_not_an_op_id_is_unexpected() {
         text("RUNNING"),
         row(Vec::new()),
         row(Vec::new()),
+        nothing_row(),
     ]));
 
     let error = moved(&mut reply, call_id()).unwrap_err();

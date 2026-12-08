@@ -10,8 +10,8 @@ use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
 use super::broadcast::{broadcast_call, broadcast_to};
 use super::faulty_backend::FaultyBackend;
 use super::retrying::{
-    ONE_MICROSECOND, applied, branch_of, call_moved, call_of_moved, claimed_of, create, fail,
-    number, of_call, register_responder, retry_due_of, run_leased, standing,
+    ONE_MICROSECOND, applied, branch_of, call_moved, call_of_moved, claimed_of, continuing, create,
+    fail, number, of_call, register_responder, retry_due_of, retrying_after, run_leased, standing,
 };
 use super::samples::{dispatch_to, earlier, group, later, new_call};
 use super::scenarios::{GROUP, call_outcome, record_of};
@@ -61,7 +61,10 @@ pub async fn f191_two_failures_of_one_unclaimed_attempt_apply_once<F: BackendFac
             ))
             .await?,
         applied(
-            call_moved(CallState::Admitted, CallState::Backoff, None),
+            continuing(
+                call_moved(CallState::Admitted, CallState::Backoff, None),
+                retrying_after(OutcomeCode::NoResponders)
+            ),
             Vec::new()
         ),
         "the first failure of attempt 1 sends the call to BACKOFF"
@@ -329,7 +332,10 @@ pub async fn f197_a_failure_of_a_waiting_call_is_stale_until_its_wait_has_ended<
             ))
             .await?,
         applied(
-            call_moved(CallState::Waiting, CallState::Backoff, None),
+            continuing(
+                call_moved(CallState::Waiting, CallState::Backoff, None),
+                retrying_after(OutcomeCode::NoResponders)
+            ),
             Vec::new()
         ),
         "a failure once the wait has ended applies"
@@ -503,12 +509,15 @@ pub async fn f203_an_undispatched_broadcast_backs_off_for_a_retry_that_dispatche
             ))
             .await?,
         applied(
-            call_of_moved(
-                call.op.clone(),
-                conformance_start(),
-                CallState::Admitted,
-                CallState::Backoff,
-                None
+            continuing(
+                call_of_moved(
+                    call.op.clone(),
+                    conformance_start(),
+                    CallState::Admitted,
+                    CallState::Backoff,
+                    None
+                ),
+                retrying_after(OutcomeCode::NoResponders)
             ),
             Vec::new()
         ),

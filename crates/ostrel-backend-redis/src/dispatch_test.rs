@@ -384,6 +384,7 @@ fn a_dispatch_is_applied_or_stale() {
                     text("QUEUED"),
                     Value::Array(Vec::new()),
                     Value::Array(Vec::new()),
+                    Value::Array(vec![text("nothing")]),
                 ]),
             ]))
             .unwrap(),

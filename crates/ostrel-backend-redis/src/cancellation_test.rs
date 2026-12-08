@@ -148,6 +148,7 @@ fn moved_row(made: &str, left: &str, entered: &str, outcome: Value, attempts: Ve
         text(entered),
         outcome,
         Value::Array(attempts),
+        Value::Array(vec![text("nothing")]),
     ])
 }
 

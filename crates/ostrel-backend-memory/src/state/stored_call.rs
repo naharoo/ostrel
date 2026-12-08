@@ -56,6 +56,8 @@ pub(crate) struct StoredCall {
     begun: u32,
     /// When the call's next attempt is due while it backs off.
     retry_due: Option<Ts>,
+    /// What the latest retry or redelivery the call made was, for the move of the transition that made it.
+    latest_continuation: Continuation,
 }
 
 /// When a waiting call stops waiting, and when its `Wait` entry is due.
@@ -88,8 +90,17 @@ struct StoredAttempt {
     record: AttemptRecord,
     /// When the progress interval runs from: the claim, or the latest progress report.
     progress_from: Ts,
-    /// The result accepted from the attempt and whether it made the call final, for an exact replay.
-    accepted: Option<(AttemptResult, bool)>,
+    /// The result accepted from the attempt and what it made, for an exact replay.
+    accepted: Option<AcceptedResult>,
+}
+
+/// A result accepted from an attempt: whether it made the call final and what its end led to, which an exact
+/// replay answers again.
+#[derive(Debug)]
+struct AcceptedResult {
+    result: AttemptResult,
+    is_final: bool,
+    continuation: Continuation,
 }
 
 /// Where a call and its attempts were before a transition, to tell what the transition moved.
@@ -97,6 +108,8 @@ struct StoredAttempt {
 pub(crate) struct Observed {
     state: CallState,
     phases: Vec<AttemptPhase>,
+    retries: u32,
+    redeliveries: u32,
 }
 
 impl Observed {
@@ -270,6 +283,7 @@ impl StoredCall {
             result_size: 0,
             begun: 0,
             retry_due: None,
+            latest_continuation: Continuation::Nothing,
         }
     }
 
@@ -400,6 +414,8 @@ impl StoredCall {
         Observed {
             state: self.branch.state,
             phases: self.attempts.iter().map(StoredAttempt::phase).collect(),
+            retries: self.branch.retries,
+            redeliveries: self.branch.redeliveries,
         }
     }
 
@@ -421,8 +437,20 @@ impl StoredCall {
             .collect();
         Moved {
             made: Made::New,
-            call: self.call_move(before.state, self.branch.state, self.branch.outcome.clone()),
+            call: CallMove {
+                continuation: self.continuation_since(before),
+                ..self.call_move(before.state, self.branch.state, self.branch.outcome.clone())
+            },
             attempts,
+        }
+    }
+
+    /// What the transition since `before` led to: the retry or redelivery it made, if it made one.
+    fn continuation_since(&self, before: &Observed) -> Continuation {
+        if self.branch.retries > before.retries || self.branch.redeliveries > before.redeliveries {
+            self.latest_continuation.clone()
+        } else {
+            Continuation::Nothing
         }
     }
 
@@ -624,7 +652,7 @@ impl StoredCall {
                     dequeued: self.take_queued(),
                     ..CallEffects::default()
                 };
-                self.back_off(*at, &mut effects);
+                self.back_off(*at, source.clone(), &mut effects);
                 effects
             }
             Next::Final | Next::Redeliver { .. } | Next::Stop { .. } | Next::StopAndRetryAt(_) => {
@@ -656,7 +684,10 @@ impl StoredCall {
 
     /// Sends the call to `BACKOFF` with its next attempt due at `at`: the attempt that ended, or never started,
     /// is followed by the next number.
-    fn back_off(&mut self, at: Ts, effects: &mut CallEffects) {
+    fn back_off(&mut self, at: Ts, retried_after: Outcome, effects: &mut CallEffects) {
+        self.latest_continuation = Continuation::Retry {
+            outcome: retried_after,
+        };
         self.waiting = None;
         self.branch.current_attempt = following(self.branch.current_attempt);
         self.branch.retries += 1;
@@ -675,6 +706,9 @@ impl StoredCall {
         effects: &mut CallEffects,
     ) {
         let attempt = following(self.branch.current_attempt);
+        self.latest_continuation = Continuation::Redelivery {
+            group: group.clone(),
+        };
         self.branch.redeliveries += 1;
         let invocation = self.queue(attempt, QueueGroup::Group(group), queue_expires_at);
         effects.enqueue = Some(Enqueue {
@@ -686,13 +720,13 @@ impl StoredCall {
     }
 
     /// Sends a call that has not claimed its current attempt to `BACKOFF`; `None` for a call in another state.
-    fn pre_claim_retry(&mut self, at: Ts) -> Option<CallEffects> {
+    fn pre_claim_retry(&mut self, at: Ts, source: &Outcome) -> Option<CallEffects> {
         match self.branch.state {
             CallState::Admitted | CallState::Waiting | CallState::Backoff => {}
             CallState::Queued | CallState::Running | CallState::Completed => return None,
         }
         let mut effects = CallEffects::default();
-        self.back_off(at, &mut effects);
+        self.back_off(at, source.clone(), &mut effects);
         Some(effects)
     }
 
@@ -807,10 +841,11 @@ impl StoredCall {
             .attempts
             .get(index)
             .and_then(|attempt| attempt.accepted.as_ref())
-            .filter(|(accepted, _)| accepted == reported.result())
-            .map(|(_, is_final)| *is_final);
-        if let Some(is_final) = replayed {
-            let moved = self.replayed(|attempt| attempt.record.attempt == attempt_ref.attempt);
+            .filter(|accepted| &accepted.result == reported.result())
+            .map(|accepted| (accepted.is_final, accepted.continuation.clone()));
+        if let Some((is_final, continuation)) = replayed {
+            let mut moved = self.replayed(|attempt| attempt.record.attempt == attempt_ref.attempt);
+            moved.call.continuation = continuation;
             return unchanged(Completion::Accepted { is_final, moved });
         }
         if self.branch.outcome.is_some() {
@@ -832,20 +867,23 @@ impl StoredCall {
         });
         let group = attempt.record.group.clone();
         attempt.end(outcome.clone(), now);
-        attempt.accepted = Some((result, false));
+        attempt.accepted = Some(AcceptedResult {
+            result,
+            is_final: false,
+            continuation: Continuation::Nothing,
+        });
         let effects = self.after_attempt_end(attempt_ref, &group, &outcome, decider, next, now);
         let is_final = self.branch.outcome.is_some();
-        if let Some((_, accepted_final)) = self
+        let moved = self.moved_since(&before);
+        if let Some(accepted) = self
             .attempts
             .get_mut(index)
             .and_then(|attempt| attempt.accepted.as_mut())
         {
-            *accepted_final = is_final;
+            accepted.is_final = is_final;
+            accepted.continuation = moved.call.continuation.clone();
         }
-        let completion = Completion::Accepted {
-            is_final,
-            moved: self.moved_since(&before),
-        };
+        let completion = Completion::Accepted { is_final, moved };
         (completion, effects)
     }
 
@@ -880,7 +918,10 @@ impl StoredCall {
             return effects;
         }
         match next {
-            Next::RetryAt(at) => self.back_off(*at, &mut effects),
+            Next::RetryAt(at) => {
+                let retried_after = self.outcome_of(ended).unwrap_or_else(|| source.clone());
+                self.back_off(*at, retried_after, &mut effects);
+            }
             Next::Redeliver { queue_expires_at } => {
                 self.redeliver(group.clone(), *queue_expires_at, now, &mut effects);
             }
@@ -904,6 +945,12 @@ impl StoredCall {
             self.branch.pending_outcome = None;
             self.offer_pending(&of_code(OutcomeCode::DeadlineExceeded), PendingKind::Firm);
         }
+    }
+
+    /// The outcome the attempt ended with.
+    fn outcome_of(&self, attempt_ref: &AttemptRef) -> Option<Outcome> {
+        let index = self.attempt_index(attempt_ref)?;
+        self.attempts.get(index)?.record.outcome.clone()
     }
 
     fn attempt_index(&self, attempt_ref: &AttemptRef) -> Option<usize> {
@@ -994,7 +1041,7 @@ impl StoredCall {
         if let Some(index) = self.attempt_index(attempt_ref) {
             self.stop_one(index, reason, now, &mut effects);
         }
-        self.back_off(at, &mut effects);
+        self.back_off(at, stop_grace_outcome(reason), &mut effects);
         effects
     }
 
@@ -1044,7 +1091,7 @@ impl StoredCall {
             return None;
         }
         match next {
-            Next::RetryAt(at) => self.pre_claim_retry(*at),
+            Next::RetryAt(at) => self.pre_claim_retry(*at, source),
             Next::Final | Next::Redeliver { .. } | Next::Stop { .. } | Next::StopAndRetryAt(_) => {
                 Some(self.end_call_by(source, now))
             }
