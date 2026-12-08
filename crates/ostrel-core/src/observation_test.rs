@@ -1,6 +1,6 @@
 use ostrel_backend::types::{
-    AttemptMove, AttemptPhase, CallMove, CallState, CancelResult, Completion, Made, Moved,
-    Transition,
+    AttemptMove, AttemptPhase, CallMove, CallState, CancelResult, Completion, Continuation, Made,
+    Moved, Transition,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId};
 use ostrel_proto::ostrel::gateway::v1::Outcome;
@@ -31,6 +31,7 @@ fn group(name: &str) -> GroupName {
 
 fn call_move(left: CallState, entered: CallState, ended: Option<Outcome>) -> CallMove {
     CallMove {
+        continuation: Continuation::Nothing,
         op: op(),
         exchange_pattern: ExchangePattern::RequestStream,
         admitted_at: ts(ADMITTED_MICROS),

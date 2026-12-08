@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use ostrel_backend::types::{
     AttemptRecord, CallMove, CallRecord, CallState, CallSummary, CancelMark, CancelResult,
-    CollectRule, Completion, DecidedOutcome, DedupTerms, Made, Moved, NewCall, Next, QueueGroup,
-    RecordEffect, StoredResult,
+    CollectRule, Completion, Continuation, DecidedOutcome, DedupTerms, Made, Moved, NewCall, Next,
+    QueueGroup, RecordEffect, StoredResult,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -605,6 +605,7 @@ impl Dispatched {
     /// A move of this Broadcast from `left` to `entered`, which names whose call it is.
     fn call_move(&self, left: CallState, entered: CallState, outcome: Option<Outcome>) -> CallMove {
         CallMove {
+            continuation: Continuation::Nothing,
             op: self.op.clone(),
             exchange_pattern: self.exchange_pattern,
             admitted_at: self.admitted_at,

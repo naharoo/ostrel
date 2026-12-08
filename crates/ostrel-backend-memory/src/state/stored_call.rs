@@ -1,8 +1,9 @@
 use bytes::Bytes;
 use ostrel_backend::types::{
     AttemptMove, AttemptPhase, AttemptRecord, AttemptResult, AttemptState, BranchRecord, CallMove,
-    CallRecord, CallState, CallSummary, CancelMark, CancelResult, Completion, DedupRef, Made,
-    Moved, NewCall, Next, QueueGroup, RecordEffect, SessionId, StoppingMark, StoredResult,
+    CallRecord, CallState, CallSummary, CancelMark, CancelResult, Completion, Continuation,
+    DedupRef, Made, Moved, NewCall, Next, QueueGroup, RecordEffect, SessionId, StoppingMark,
+    StoredResult,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, GroupName, NodeId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, Progress};
@@ -454,6 +455,7 @@ impl StoredCall {
         outcome: Option<Outcome>,
     ) -> CallMove {
         CallMove {
+            continuation: Continuation::Nothing,
             op: self.admitted.op.clone(),
             exchange_pattern: self.snapshot.exchange_pattern,
             admitted_at: self.record.admitted_at,

@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use bytes::Bytes;
 use ostrel_backend::types::{
-    AttemptMove, AttemptPhase, CallMove, CallSummary, CancelResult, Made, Moved, QueueGroup,
-    StoppingMark, StoredResult,
+    AttemptMove, AttemptPhase, CallMove, CallSummary, CancelResult, Continuation, Made, Moved,
+    QueueGroup, StoppingMark, StoredResult,
 };
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, RegId};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Progress};
@@ -369,6 +369,7 @@ fn an_exact_replay_returns_the_original_completion_and_changes_nothing() {
                 moved: Moved {
                     made: Made::Replay,
                     call: CallMove {
+                        continuation: Continuation::Nothing,
                         op: create(),
                         exchange_pattern:
                             ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
@@ -1632,6 +1633,7 @@ fn an_ok_reports_the_call_and_attempt_it_ended() {
             moved: Moved {
                 made: Made::New,
                 call: CallMove {
+                    continuation: Continuation::Nothing,
                     op: create(),
                     exchange_pattern:
                         ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
@@ -1668,6 +1670,7 @@ fn cancelling_a_running_call_reports_its_attempt_starting_to_stop_and_a_repeat_a
             moved: Moved {
                 made: Made::New,
                 call: CallMove {
+                    continuation: Continuation::Nothing,
                     op: create(),
                     exchange_pattern:
                         ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
@@ -1694,6 +1697,7 @@ fn cancelling_a_running_call_reports_its_attempt_starting_to_stop_and_a_repeat_a
             moved: Moved {
                 made: Made::Replay,
                 call: CallMove {
+                    continuation: Continuation::Nothing,
                     op: create(),
                     exchange_pattern:
                         ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
@@ -1732,6 +1736,7 @@ fn cancelling_a_queued_call_reports_it_finishing_and_a_repeat_a_replay() {
             moved: Moved {
                 made: Made::New,
                 call: CallMove {
+                    continuation: Continuation::Nothing,
                     op: create(),
                     exchange_pattern:
                         ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
@@ -1752,6 +1757,7 @@ fn cancelling_a_queued_call_reports_it_finishing_and_a_repeat_a_replay() {
             moved: Moved {
                 made: Made::Replay,
                 call: CallMove {
+                    continuation: Continuation::Nothing,
                     op: create(),
                     exchange_pattern:
                         ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,

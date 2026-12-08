@@ -3,7 +3,7 @@
 //! transition, so it never costs a second read.
 
 use ostrel_backend::Result;
-use ostrel_backend::types::{AttemptMove, AttemptPhase, CallMove, Made, Moved};
+use ostrel_backend::types::{AttemptMove, AttemptPhase, CallMove, Continuation, Made, Moved};
 use ostrel_proto::identifiers::{AttemptRef, CallId};
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use redis::Value;
@@ -34,6 +34,7 @@ pub(crate) fn moved(reply: &mut Fields, call_id: CallId) -> Result<Moved> {
     Ok(Moved {
         made,
         call: CallMove {
+            continuation: Continuation::Nothing,
             op,
             exchange_pattern,
             admitted_at,

@@ -23,9 +23,9 @@ use super::{
 use crate::Backend;
 use crate::types::{
     AttemptMove, AttemptPhase, AttemptRecord, BranchRecord, CallMove, CallSelector, CallState,
-    CancelRequest, CancelResult, Channel, Completion, DispatchSpec, Event, ExpiryKind,
-    ExpirySubject, Invocation, Made, Moved, NewCall, Next, QueueGroup, Registration, Resolve,
-    ResolveReason, ResolveTarget, Transition,
+    CancelRequest, CancelResult, Channel, Completion, Continuation, DispatchSpec, Event,
+    ExpiryKind, ExpirySubject, Invocation, Made, Moved, NewCall, Next, QueueGroup, Registration,
+    Resolve, ResolveReason, ResolveTarget, Transition,
 };
 
 pub(super) const BACKOFF: Duration = Duration::from_secs(2);
@@ -137,6 +137,7 @@ pub(super) fn call_of_moved(
     outcome: Option<Outcome>,
 ) -> CallMove {
     CallMove {
+        continuation: Continuation::Nothing,
         op,
         exchange_pattern: ExchangePattern::RequestResponse,
         admitted_at,

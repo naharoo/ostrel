@@ -1,5 +1,5 @@
 use ostrel_backend::BackendError;
-use ostrel_backend::types::{AttemptMove, AttemptPhase, CallMove, CallState, Made};
+use ostrel_backend::types::{AttemptMove, AttemptPhase, CallMove, CallState, Continuation, Made};
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, Outcome, OutcomeCode};
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
@@ -103,6 +103,7 @@ fn a_move_that_ended_a_call_and_its_attempt_names_both_outcomes() {
         Moved {
             made: Made::New,
             call: CallMove {
+                continuation: Continuation::Nothing,
                 op: op(),
                 exchange_pattern: ExchangePattern::RequestStream,
                 admitted_at: admitted_at(),
