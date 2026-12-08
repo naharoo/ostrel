@@ -45,8 +45,9 @@ struct UnansweredClaim {
     max: NonZeroU32,
     /// The monotonic time when the claim was first tried, from which its replay window runs. The Backend's
     /// window is a duration it keeps the claim for, so it is counted on a clock a step of the node's wall
-    /// clock cannot move: a clock stepped back would repeat a claim the Backend forgot, as a new claim with the
-    /// old `max`.
+    /// clock cannot move, and the node's window ends no later than the Backend's. A repeat sent just inside the
+    /// node's window can still reach the Backend after its own ended, which takes it as a new claim with the
+    /// old `max`: what that answer returns is booked and sent like any claim's, so nothing claimed is dropped.
     first_tried: Instant,
 }
 
@@ -144,9 +145,9 @@ impl SessionRegistrations {
         })
     }
 
-    /// Takes every credit back and refuses the grants that follow, as a responder that drains asks: the
-    /// registrations advertise none from the next renewal on, and what a claim whose answer is unknown asks
-    /// for is not affected.
+    /// Takes every credit back, as a responder that drains asks: the registrations advertise none from the
+    /// next renewal on, and what a claim whose answer is unknown asks for is not affected. Whether a grant
+    /// that follows is refused is the edge's to decide, from `credits_stopped`.
     pub fn stop_credits(&mut self) {
         self.credits_stopped = true;
         for held in self.held.values_mut() {
