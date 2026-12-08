@@ -462,10 +462,16 @@ async fn a_cancel_by_key_cancels_the_callers_own_call_and_the_same_cancel_again_
     let status = first.status.ok_or("the cancel answered no status")?;
     assert_eq!(status.call_id, accepted.call_id);
     assert_eq!(status.state(), WireState::Completed);
-    assert!(status.cancel_requested);
+    assert!(
+        status.cancel_requested,
+        "the cancel found the call as {status:?}; the responder said {:?}",
+        busy.responder.events.lines()
+    );
     assert_eq!(
         triple(outcome_of(&status)?),
-        (WireCode::Cancelled, WireExecuted::No, "")
+        (WireCode::Cancelled, WireExecuted::No, ""),
+        "the call ended as {status:?}; the responder said {:?}",
+        busy.responder.events.lines()
     );
     let Err(RawError::Status(again)) = second else {
         return Err(format!("the same cancel answered {second:?}").into());
@@ -580,9 +586,19 @@ async fn the_sdk_cancels_the_callers_own_call_by_key_and_the_same_cancel_again_f
 
     assert_eq!(first.call_id(), queued_id);
     assert_eq!(first.state(), CallState::Completed);
-    assert!(first.cancel_requested());
+    assert!(
+        first.cancel_requested(),
+        "the cancel found the call as {:?}; the responder said {:?}",
+        first.completion(),
+        busy.responder.events.lines()
+    );
     let Some(Completion::Failed(cancelled)) = first.completion() else {
-        return Err(format!("the cancel answered {:?}", first.completion()).into());
+        return Err(format!(
+            "the cancel answered {:?}; the responder said {:?}",
+            first.completion(),
+            busy.responder.events.lines()
+        )
+        .into());
     };
     assert_eq!(
         (
