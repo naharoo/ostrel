@@ -64,6 +64,10 @@ enum Delivery {
 #[derive(Debug)]
 enum State {
     Running,
+    /// The handler returned its cancellation after a deadline only this runtime noticed. The node has not
+    /// asked the attempt to stop, so an ack would end the call as an unrequested cancel: the attempt stays
+    /// in flight, its lease kept alive by the heartbeats, until the node asks it to stop or says it is gone.
+    Held,
     Reported {
         reported: Reported,
         delivery: Delivery,
@@ -76,6 +80,9 @@ struct Attempt {
     last_progress_sent: Option<Instant>,
     task: Option<AbortHandle>,
     state: State,
+    /// Whether the node asked the attempt to stop, which the handler's stop reason may not say when this
+    /// runtime's deadline came first.
+    cancel_asked: bool,
 }
 
 pub(crate) struct Attempts {
@@ -147,6 +154,7 @@ impl Attempts {
             last_progress_sent: None,
             task,
             state,
+            cancel_asked: false,
         }
     }
 
@@ -250,11 +258,10 @@ impl Attempts {
             .get_mut(&attempt)
             .filter(|entry| matches!(entry.state, State::Running))?;
         if matches!(reported, Reported::Cancelled)
+            && !entry.cancel_asked
             && matches!(*entry.stop.borrow(), Some(Cancelled::DeadlinePassed))
         {
-            // The handler stopped for a deadline only this runtime noticed: no cancel was asked for, so an
-            // ack would end the call as an unrequested cancel, and the node's own deadline ends it as it must.
-            self.running.remove(&attempt);
+            entry.state = State::Held;
             return None;
         }
         entry.state = State::Reported {
@@ -321,11 +328,23 @@ impl Attempts {
         }
     }
 
-    /// Tells the handler of an attempt why it is being stopped. The first reason is the one it keeps.
+    /// Tells the handler of an attempt why it is being stopped. The first reason is the one it keeps, but a
+    /// cancel the node asked for is remembered whichever came first, and releases a cancellation the handler
+    /// already returned and the attempt held.
     pub(crate) fn stop(&mut self, attempt: &AttemptRef, why: Cancelled) {
-        if let Some(entry) = self.running.get(attempt) {
-            stop_with(&entry.stop, why);
+        let Some(entry) = self.running.get_mut(attempt) else {
+            return;
+        };
+        if matches!(why, Cancelled::Requested { .. }) {
+            entry.cancel_asked = true;
+            if matches!(entry.state, State::Held) {
+                entry.state = State::Reported {
+                    reported: Reported::Cancelled,
+                    delivery: Delivery::Due,
+                };
+            }
         }
+        stop_with(&entry.stop, why);
     }
 
     /// The node holds the attempt no more: its handler is told, its result is never sent and its credit is
@@ -354,7 +373,7 @@ impl Attempts {
             self.finished(joined);
         }
         for (attempt, entry) in &mut self.running {
-            if matches!(entry.state, State::Running) && owned(attempt) {
+            if matches!(entry.state, State::Running | State::Held) && owned(attempt) {
                 stop_with(&entry.stop, Cancelled::DrainTimeout);
                 entry.state = State::Reported {
                     reported: Reported::Failed(Failed::DrainTimeout),

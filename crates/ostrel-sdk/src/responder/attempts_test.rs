@@ -516,27 +516,7 @@ async fn a_cancellation_returned_after_the_node_cancelled_the_attempt_is_reporte
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_cancellation_returned_after_the_sdks_own_deadline_stop_is_not_reported_and_the_node_decides()
- {
-    let mut attempts = Attempts::new();
-    started(
-        &mut attempts,
-        CALL,
-        1,
-        returning_its_cancellation_when_stopped(),
-    );
-
-    tokio::task::yield_now().await;
-    advance(Duration::from_secs(DEADLINE - NOW)).await;
-    nothing_finishes(&mut attempts).await;
-
-    assert_eq!(due(&mut attempts), Vec::new());
-    assert_eq!(attempts.in_flight(), Vec::<AttemptRef>::new());
-    assert_eq!(attempts.len(), 0);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_cancellation_returned_by_a_handler_started_after_its_deadline_is_not_reported() {
+async fn a_cancellation_returned_by_a_handler_started_after_its_deadline_is_held_not_reported() {
     let mut attempts = Attempts::new();
     let mut late = invoked(CALL, 1);
     late.details.deadline = at(NOW - 1);
@@ -547,11 +527,11 @@ async fn a_cancellation_returned_by_a_handler_started_after_its_deadline_is_not_
     nothing_finishes(&mut attempts).await;
 
     assert_eq!(due(&mut attempts), Vec::new());
-    assert_eq!(attempts.len(), 0);
+    assert_eq!(attempts.in_flight(), vec![attempt(CALL, 1)]);
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_first_reason_to_stop_decides_whether_a_returned_cancellation_is_reported() {
+async fn a_cancel_the_node_asked_for_is_acknowledged_whichever_stop_came_first() {
     let mut cancelled_first = Attempts::new();
     started(
         &mut cancelled_first,
@@ -568,12 +548,13 @@ async fn the_first_reason_to_stop_decides_whether_a_returned_cancellation_is_rep
     cancelled_first.stop(&attempt(CALL, 1), Cancelled::DeadlinePassed);
     cancelled_first.finish_next().await;
 
+    let release = Arc::new(Notify::new());
     let mut timed_out_first = Attempts::new();
     started(
         &mut timed_out_first,
         CALL,
         1,
-        returning_its_cancellation_when_stopped(),
+        returning_its_cancellation_once_released(&release),
     );
     timed_out_first.stop(&attempt(CALL, 1), Cancelled::DeadlinePassed);
     timed_out_first.stop(
@@ -582,14 +563,17 @@ async fn the_first_reason_to_stop_decides_whether_a_returned_cancellation_is_rep
             reason: String::new(),
         },
     );
-    nothing_finishes(&mut timed_out_first).await;
+    release.notify_one();
+    timed_out_first.finish_next().await;
 
     assert_eq!(
         due(&mut cancelled_first),
         vec![(attempt(CALL, 1), Reported::Cancelled)]
     );
-    assert_eq!(due(&mut timed_out_first), Vec::new());
-    assert_eq!(timed_out_first.len(), 0);
+    assert_eq!(
+        due(&mut timed_out_first),
+        vec![(attempt(CALL, 1), Reported::Cancelled)]
+    );
 }
 
 #[tokio::test(start_paused = true)]
