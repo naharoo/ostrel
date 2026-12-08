@@ -173,9 +173,22 @@ impl Cluster {
     /// deadline of a call it admits among them, are in the new time as well. A node that exited is not waited
     /// for; one that starts later reads the moved clock as it starts. The Backend's own expiries follow at once.
     pub async fn advance_clock(&self, by: Duration) -> Result<(), ClusterError> {
+        self.move_clock(by).await?;
+        Ok(())
+    }
+
+    /// Moves the clock by `by` and answers with the offset it reached, without waiting for any node to read it.
+    pub async fn move_clock(&self, by: Duration) -> Result<Duration, ClusterError> {
         let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
         clock.advance(by)?;
         let reached = clock.offset()?;
+        self.until_every_node_read_clock(reached).await?;
+        Ok(reached)
+    }
+
+    /// Answers once every running node has read Backend time with the clock at `reached` or later.
+    pub async fn until_every_node_read_clock(&self, reached: Duration) -> Result<(), ClusterError> {
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
         for node in &self.nodes {
             until("a node reading the advanced clock", GRACE, || async move {
                 match node.pid() {

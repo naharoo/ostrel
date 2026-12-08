@@ -125,3 +125,44 @@ async fn a_deadline_computed_before_an_advance_expires_right_after_it_and_one_co
     assert_eq!(invoice_of(served)?, invoice_number("o-after"));
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clock_moved_while_every_node_waits_on_the_backend_is_moved_at_once_and_read_by_every_node_once_the_backend_answers()
+-> Test {
+    let cluster = cluster_with(ClusterOptions {
+        extra: Extra {
+            redis_relay: true,
+            ..manual_clock(2).extra
+        },
+        ..manual_clock(2)
+    })
+    .await?;
+    let relays: Vec<_> = cluster
+        .nodes
+        .iter()
+        .filter_map(|node| node.redis_relay())
+        .collect();
+    assert_eq!(relays.len(), cluster.nodes.len());
+    for relay in &relays {
+        relay.hold();
+    }
+    ostrel_e2e::wait::until("every node's Backend command held", GRACE, || async {
+        relays.iter().all(|relay| relay.held() >= 1).then_some(())
+    })
+    .await?;
+
+    let by = Duration::from_hours(2);
+    let reached = bounded("the clock moving", GRACE, cluster.move_clock(by)).await??;
+    for relay in &relays {
+        relay.release();
+    }
+    bounded(
+        "every node reading the moved clock",
+        GRACE,
+        cluster.until_every_node_read_clock(reached),
+    )
+    .await??;
+
+    assert_eq!(reached, by);
+    Ok(())
+}
