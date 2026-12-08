@@ -280,42 +280,69 @@ fn a_node_waited_a_throttle_out(cluster: &Cluster) -> bool {
     })
 }
 
-/// The interval of the quota the waiting scenario spends: short enough to be waited out in real time, since
-/// the node waits out a throttle on its own clock and the manual clock moves only when a scenario says so.
-const SHORT_INTERVAL_RATE: f64 = 0.5;
+/// The cluster of a scenario whose calls wait a throttle out at admission as long as it takes the scenario to
+/// release the slot: the retry's attempts are lifted out of reach of any real time the scenario can take.
+fn quota_options_waiting_throttles_out(nodes: usize, quotas: &str) -> ClusterOptions {
+    let mut options = quota_options(
+        nodes,
+        quotas,
+        ConfigOptions {
+            retry_throttled: true,
+            retry_throttled_attempts: 1000,
+            ..ConfigOptions::default()
+        },
+    );
+    options
+        .extra
+        .sections
+        .push("caps:\n  max_retry_attempts: 1000\n".to_owned());
+    options
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_policy_that_retries_throttled_waits_the_throttle_out_at_admission_and_the_call_ends_ok()
 -> Test {
-    let cluster = cluster_with(quota_options(
+    let cluster = cluster_with(quota_options_waiting_throttles_out(
         1,
-        &rate_quota("move-rate", MOVE, SHORT_INTERVAL_RATE, 1, "exact"),
-        ConfigOptions {
-            retry_throttled: true,
-            ..ConfigOptions::default()
-        },
+        &slots_quota("move-slots", MOVE, 1),
     ))
     .await?;
-    let responder = cluster.responder(0, "warehouse", 4)?;
+    let mut responder = cluster.responder(0, "warehouse", 4)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
+    let held = Behaviour::Gate("held".to_owned());
+    let holding = accepted(&caller, move_call(&held, "holder", CALL_TIMEOUT)?).await?;
+    responder
+        .event(
+            "the holder starting",
+            &format!("started {}", held.order_id("holder")),
+            GRACE,
+        )
+        .await?;
     let tries_before = admit_tries(&cluster).await?;
 
-    let together = tokio::join!(
-        ended(&cluster, &caller, moved("w0")?, WHOLE),
-        ended(&cluster, &caller, moved("w1")?, WHOLE)
-    );
+    let waiting_call = moved("waiter")?;
+    let waiting_caller = caller.clone();
+    let waiting = tokio::spawn(async move { waiting_caller.call(waiting_call).await });
+    until(
+        "the node asking the Backend to admit the waiting call twice",
+        GRACE,
+        || async {
+            let asked = admit_tries(&cluster).await.ok()? - tries_before;
+            (asked >= 2.0).then_some(())
+        },
+    )
+    .await?;
+    responder.release("held").await?;
+    let waited = bounded("the waiting call ending", GRACE, waiting).await??;
+    bounded("the holder ending", GRACE, holding.result()).await?;
 
-    assert_eq!((together.0?, together.1?), (ok(), ok()));
-    assert_eq!(
-        admit_tries(&cluster).await? - tries_before,
-        3.0,
-        "the call that found the burst spent was throttled and tried once more"
-    );
-    for tag in ["w0", "w1"] {
-        responder
-            .exactly(&format!("started {}", Behaviour::Answer.order_id(tag)), 1)
-            .await?;
+    assert!(matches!(waited, Completion::Response(_)), "{waited:?}");
+    for order in [
+        held.order_id("holder"),
+        Behaviour::Answer.order_id("waiter"),
+    ] {
+        responder.exactly(&format!("started {order}"), 1).await?;
     }
     Ok(())
 }
@@ -334,7 +361,7 @@ pub(crate) async fn admit_tries(cluster: &Cluster) -> Result<f64, Box<dyn std::e
 async fn an_op_that_lists_throttled_and_allows_one_attempt_is_not_retried_at_admission() -> Test {
     let cluster = cluster_with(quota_options(
         1,
-        &rate_quota("move-rate", MOVE, SHORT_INTERVAL_RATE, 1, "exact"),
+        &slots_quota("move-slots", MOVE, 1),
         ConfigOptions {
             retry_throttled: true,
             retry_throttled_attempts: 1,
@@ -342,19 +369,24 @@ async fn an_op_that_lists_throttled_and_allows_one_attempt_is_not_retried_at_adm
         },
     ))
     .await?;
-    let _responder = cluster.responder(0, "warehouse", 4)?;
+    let mut responder = cluster.responder(0, "warehouse", 4)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
-    let spending = accepted(&caller, moved("w0")?).await?;
+    let held = Behaviour::Gate("held".to_owned());
+    let holding = accepted(&caller, move_call(&held, "holder", CALL_TIMEOUT)?).await?;
+    responder
+        .event(
+            "the holder starting",
+            &format!("started {}", held.order_id("holder")),
+            GRACE,
+        )
+        .await?;
     let tries_before = admit_tries(&cluster).await?;
 
     let refused = ended(&cluster, &caller, moved("w1")?, WHOLE).await?;
     let tries = admit_tries(&cluster).await? - tries_before;
 
-    assert_eq!(
-        (refused.0, refused.1),
-        (OutcomeCode::Throttled, Executed::No)
-    );
+    assert_eq!(refused, throttled(Wait::Zero));
     assert!(
         tries.to_bits() == 1.0_f64.to_bits(),
         "the Backend was asked once: {tries} tries"
@@ -363,7 +395,8 @@ async fn an_op_that_lists_throttled_and_allows_one_attempt_is_not_retried_at_adm
         !a_node_waited_a_throttle_out(&cluster),
         "no node waited the throttle out"
     );
-    bounded("the first call ending", GRACE, spending.result()).await?;
+    responder.release("held").await?;
+    bounded("the holder ending", GRACE, holding.result()).await?;
     Ok(())
 }
 
