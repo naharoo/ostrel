@@ -574,7 +574,7 @@ impl<'a> ResponderSessions<'a> {
             reported,
         )
         .await;
-        if recorded.is_ok() {
+        if matches!(recorded, Ok(()) | Err(ResultRefused::UnknownAttempt)) {
             held.ended(attempt);
         }
         recorded
