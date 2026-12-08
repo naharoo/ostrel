@@ -115,10 +115,8 @@ impl MeteredBackend {
         let cancelled = self
             .measured("cancel", self.inner.cancel(selector, request))
             .await?;
-        if let CancelResult::Finished { call_id, .. } | CancelResult::Stopping { call_id, .. } =
-            &cancelled
-        {
-            self.measure_moved_by(moved_by_cancel(&cancelled), call_id);
+        if let Some((call_id, moved)) = moved_by_cancel(&cancelled) {
+            self.measure_moved_by(Some(moved), call_id);
         }
         Ok(cancelled)
     }

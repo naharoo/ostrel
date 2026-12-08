@@ -12,7 +12,7 @@ use ostrel_backend::types::{
     AttemptMove, AttemptPhase, CallMove, CallState, CancelResult, Completion, Made, Moved,
     Transition,
 };
-use ostrel_proto::identifiers::{GroupName, OpId, Ts};
+use ostrel_proto::identifiers::{CallId, GroupName, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
 
 use crate::node_clock::BackendTimeOutOfRange;
@@ -80,10 +80,11 @@ pub fn moved_by_transition(transition: &Transition) -> Option<&Moved> {
     }
 }
 
-/// The move a cancel made or found made; none for a call the cancel did not find.
-pub fn moved_by_cancel(cancelled: &CancelResult) -> Option<&Moved> {
+/// The call a cancel found and the move it made or found made; none for a call the cancel did not find.
+pub fn moved_by_cancel(cancelled: &CancelResult) -> Option<(&CallId, &Moved)> {
     match cancelled {
-        CancelResult::Stopping { moved, .. } | CancelResult::Finished { moved, .. } => Some(moved),
+        CancelResult::Stopping { call_id, moved }
+        | CancelResult::Finished { call_id, moved, .. } => Some((call_id, moved)),
         CancelResult::NotFound => None,
     }
 }
