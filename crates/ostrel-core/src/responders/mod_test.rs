@@ -1150,6 +1150,47 @@ async fn a_claim_whose_answer_was_lost_is_repeated_as_the_same_claim_up_to_the_e
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_repeat_the_backend_takes_as_a_new_claim_because_its_window_ended_first_has_every_invocation_it_returns_sent()
+ {
+    let (fixture, _local, mut held, reg_id, first_call) = holding_a_call_to_claim().await;
+    fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
+    with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &reg_id)
+            .await
+            .expect_err("the answer of the claim was lost");
+    });
+    fixture.backend.forget_claim_replays();
+    let later_call = queued_call(&fixture).await;
+
+    let repeated = with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &reg_id)
+            .await
+            .expect("the repeat is answered")
+    });
+
+    assert_eq!(
+        repeated
+            .iter()
+            .map(|invocation| invocation.attempt_ref.call_id)
+            .collect::<Vec<_>>(),
+        vec![later_call],
+        "the repeat was a new claim for the call queued since, and its invocation is sent"
+    );
+    assert!(held.holds_attempt(&repeated[0].attempt_ref));
+    assert!(
+        !held.holds_attempt(&AttemptRef {
+            call_id: first_call,
+            branch: Branch::Unicast,
+            attempt: AttemptNumber::FIRST,
+        }),
+        "what the lost claim took is recovered by its lease"
+    );
+    assert_eq!(held.unanswered_claims(), Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_claim_whose_answer_was_lost_is_given_up_once_the_replay_window_has_passed_and_the_registration_claims_afresh()
  {
     let (fixture, _local, mut held, reg_id, _call_id) = holding_a_call_to_claim().await;
