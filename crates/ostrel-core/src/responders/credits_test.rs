@@ -756,7 +756,7 @@ fn a_second_failure_of_the_repeat_does_not_move_the_window() {
 }
 
 #[test]
-fn a_registration_with_a_claim_whose_answer_is_unknown_advertises_no_credit_until_it_is_given_up() {
+fn a_registration_with_a_claim_whose_answer_is_unknown_advertises_the_credits_it_has() {
     let (mut held, reg_id) = holding(4);
     held.grant_more(&reg_id, 3).expect("the Session holds it");
     held.claim_failed(&reg_id, &answer_lost(), first_try())
@@ -769,7 +769,7 @@ fn a_registration_with_a_claim_whose_answer_is_unknown_advertises_no_credit_unti
         while_unanswered,
         vec![RegRenewal {
             reg_id,
-            advertised_credits: 0
+            advertised_credits: 3
         }]
     );
     assert_eq!(
