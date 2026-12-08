@@ -14,7 +14,8 @@ use super::*;
 use crate::gateway::frame_stream::{FrameSink, FrameStream, frame_channel, next_frame};
 use crate::gateway::frames::{attached, branch_frame, final_outcome};
 use crate::gateway::test_support::{
-    CLIENT, FakeNode, authenticated_client, cancel_stopping, capturing_logs, deadline, ok_outcome,
+    CLIENT, FakeNode, authenticated_client, cancel_stopping, capturing_logs, conversation_ended,
+    deadline, ok_outcome,
 };
 
 /// One `Attach`: the client frames the test sends, and what the conversation answered.
@@ -172,7 +173,7 @@ async fn an_attachment_whose_caller_stopped_reading_is_not_waited_on() {
 
     let attach = attach(&node, header(to_call(call_id))).await;
     drop(attach.server);
-    tokio::task::yield_now().await;
+    conversation_ended(&attach.client).await;
 
     assert_eq!(
         node.asked().attached,
@@ -658,7 +659,7 @@ async fn an_attach_asks_for_the_call_on_the_listener_it_arrived_on_and_a_refusal
 
     let attach = attach(&node, header(to_call(call_id))).await;
     drop(attach.server);
-    tokio::task::yield_now().await;
+    conversation_ended(&attach.client).await;
 
     assert_eq!(node.asked().listeners_of_named_calls, ["internal"]);
 }

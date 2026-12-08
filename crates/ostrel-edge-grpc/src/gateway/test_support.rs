@@ -1245,6 +1245,14 @@ impl ResponderSession {
     }
 }
 
+/// Waits until the conversation reading `client` has ended, which it does after it saw its caller gone. A
+/// failure bound on real time, for a test that does not pause the clock.
+pub(crate) async fn conversation_ended<T>(client: &FrameSink<T>) {
+    tokio::time::timeout(Duration::from_secs(10), client.closed())
+        .await
+        .expect("the conversation ended once its caller was gone");
+}
+
 /// The code and the message a refusal carries.
 pub(crate) fn refused(status: &Status) -> (Code, &str) {
     (status.code(), status.message())
