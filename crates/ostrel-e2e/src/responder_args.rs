@@ -30,6 +30,9 @@ pub struct ResponderArgs {
     /// Where the responder asks for its tokens, when that is not the token endpoint its endpoint serves: a
     /// relay in front of the gateway does not serve one.
     pub token_endpoint: Option<String>,
+    /// How far the responder's clock runs ahead of the system clock, in milliseconds: the deadlines it reads of
+    /// its attempts are measured against it.
+    pub clock_ahead_ms: u64,
 }
 
 impl ResponderArgs {
@@ -43,6 +46,7 @@ impl ResponderArgs {
         let mut shipping = false;
         let mut broadcast = false;
         let mut token_endpoint = None;
+        let mut clock_ahead_ms = 0;
         let mut args = args.into_iter();
         while let Some(flag) = args.next() {
             let value = args
@@ -60,6 +64,7 @@ impl ResponderArgs {
                 "--shipping" => shipping = boolean("--shipping", &value)?,
                 "--broadcast" => broadcast = boolean("--broadcast", &value)?,
                 "--token-endpoint" => token_endpoint = Some(value),
+                "--clock-ahead-ms" => clock_ahead_ms = number("--clock-ahead-ms", &value)?,
                 _unknown => return Err(ArgsError::Unknown(flag)),
             }
         }
@@ -73,6 +78,7 @@ impl ResponderArgs {
             shipping,
             broadcast,
             token_endpoint,
+            clock_ahead_ms,
         })
     }
 
@@ -98,6 +104,12 @@ impl ResponderArgs {
         ];
         if let Some(token_endpoint) = &self.token_endpoint {
             args.extend(["--token-endpoint".to_owned(), token_endpoint.clone()]);
+        }
+        if self.clock_ahead_ms > 0 {
+            args.extend([
+                "--clock-ahead-ms".to_owned(),
+                self.clock_ahead_ms.to_string(),
+            ]);
         }
         args
     }

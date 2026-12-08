@@ -53,7 +53,7 @@ pub use crate::config::{
     Credentials, Endpoint, EndpointError, Settings, UnknownAuthMethod,
 };
 pub use crate::conversation::AcceptedCall;
-pub use crate::gateway::RpcFailed;
+pub use crate::gateway::{RpcFailed, WallClock};
 pub use crate::handle::CallHandle;
 pub use crate::outcome::{
     CallError, Code, Completion, Declared, DeclaredError, Executed, Failure, Interruption,

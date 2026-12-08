@@ -500,6 +500,21 @@ impl Cluster {
         self.responder_at(&self.node(node).data_endpoint(), group, capacity)
     }
 
+    /// Starts a responder process whose clock runs `ahead` of the system clock the nodes' clocks flow with, so
+    /// that it reads the deadline of every attempt it is given `ahead` earlier than the nodes do.
+    pub fn responder_clock_ahead(
+        &self,
+        node: usize,
+        group: &str,
+        capacity: u32,
+        ahead: Duration,
+    ) -> Result<ResponderProcess, ClusterError> {
+        let mut args =
+            Self::responder_args(&self.node(node).data_endpoint(), group, capacity, false);
+        args.clock_ahead_ms = u64::try_from(ahead.as_millis()).map_err(io_error)?;
+        Ok(ResponderProcess::start(&self.responder_binary, &args)?)
+    }
+
     /// Starts a responder process that also serves the shipping contract, which the cluster must have pushed.
     pub fn shipping_responder(
         &self,
@@ -583,6 +598,7 @@ impl Cluster {
             shipping,
             broadcast: false,
             token_endpoint: None,
+            clock_ahead_ms: 0,
         }
     }
 

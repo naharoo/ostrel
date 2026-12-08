@@ -7,7 +7,7 @@
 
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use ostrel_e2e::gates::Gates;
 use ostrel_e2e::responder_args::ResponderArgs;
@@ -43,15 +43,19 @@ async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
         Some(token_endpoint) => token_endpoint.parse()?,
         None => endpoint.serving_tokens(),
     };
-    let client = Client::connect(&Config {
-        token_endpoint,
-        endpoint,
-        credentials: Credentials::ClientSecret {
-            client_id: args.client_id.parse()?,
-            secret: args.secret.clone().try_into()?,
+    let ahead = Duration::from_millis(args.clock_ahead_ms);
+    let client = Client::connect_with_clock(
+        &Config {
+            token_endpoint,
+            endpoint,
+            credentials: Credentials::ClientSecret {
+                client_id: args.client_id.parse()?,
+                secret: args.secret.clone().try_into()?,
+            },
+            certificate_authority: None,
         },
-        certificate_authority: None,
-    })
+        Arc::new(move || SystemTime::now() + ahead),
+    )
     .await?;
     let gates = Gates::default();
     let warehouse = Warehouse {
