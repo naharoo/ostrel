@@ -297,6 +297,11 @@ async fn a_cancellation_returned_after_the_responders_own_deadline_stop_is_held_
 
     after_two_heartbeats(&cluster, Orders::AMEND).await?;
     let told_nothing = recorded(&cluster, 0, call_id).await?;
+    assert_eq!(
+        (told_nothing.state(), told_nothing.outcome),
+        (WireState::Running, None),
+        "the node was told nothing of the attempt"
+    );
     let later_order = Behaviour::Answer.order_id("after-deadline-stop");
     let later = accepted(
         &caller,
@@ -306,6 +311,11 @@ async fn a_cancellation_returned_after_the_responders_own_deadline_stop_is_held_
     until_in(&cluster, 0, later.call_id(), WireState::Queued).await?;
     after_two_heartbeats(&cluster, Orders::AMEND).await?;
     let granted_nothing = recorded(&cluster, 0, later.call_id()).await?;
+    assert_eq!(
+        (granted_nothing.state(), granted_nothing.outcome),
+        (WireState::Queued, None),
+        "the responder still holds its one credit"
+    );
 
     cluster
         .advance_clock_renewing(PAST_THE_ATTEMPT_TIMEOUT, Orders::AMEND, 1)
@@ -319,16 +329,6 @@ async fn a_cancellation_returned_after_the_responders_own_deadline_stop_is_held_
         .await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
 
-    assert_eq!(
-        (told_nothing.state(), told_nothing.outcome),
-        (WireState::Running, None),
-        "the node was told nothing of the attempt"
-    );
-    assert_eq!(
-        (granted_nothing.state(), granted_nothing.outcome),
-        (WireState::Queued, None),
-        "the responder still holds its one credit"
-    );
     let Completion::Failed(failure) = &completion else {
         return Err(format!("the call ended {completion:?}").into());
     };
