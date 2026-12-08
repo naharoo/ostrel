@@ -549,6 +549,35 @@ async fn the_node_lease_reaper_gives_up_the_lease_of_a_node_that_stopped_heartbe
 }
 
 #[tokio::test]
+async fn the_loss_of_a_node_is_logged_under_a_field_the_node_id_of_the_log_line_cannot_replace() {
+    let (logs, _logger) = logging();
+    let node = Node::admitted(CallSettings::default()).await;
+    let dead = NodeInfo {
+        node_id: NodeId::generate(),
+        version: "0.1.0".to_owned(),
+        started_at: node.fixture.clock.now(),
+    };
+    NodeLease::new(&node.fixture.backend, dead.clone())
+        .renew()
+        .await
+        .expect("the fake Backend takes the heartbeat");
+    node.advance(LEASE_TTL);
+
+    node.reapers()
+        .pass(ExpiryKind::NodeLease)
+        .await
+        .expect("the reaper claims the due lease");
+
+    let line = logs
+        .line_with("a node stopped heartbeating")
+        .expect("the loss of a node is logged");
+    assert!(
+        line.contains(&format!("lost_node_id={}", dead.node_id)),
+        "the line names the lost node under its own field, because `node_id` is the emitting node's: {line}"
+    );
+}
+
+#[tokio::test]
 async fn a_pass_claims_at_most_the_reaper_batch_and_hides_what_it_claimed() {
     let node = Node::admitted(CallSettings::default()).await;
     node.fixture
