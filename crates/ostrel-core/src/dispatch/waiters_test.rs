@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ostrel_backend::types::{CallState, ExpiryId, ExpiryKind, ExpirySubject};
+use ostrel_backend::types::{CallState, Channel, Event, ExpiryId, ExpiryKind, ExpirySubject};
 use ostrel_backend::{Backend, ManualClock};
 use ostrel_proto::identifiers::{CallId, OpId, Ts};
 
@@ -447,5 +447,116 @@ async fn the_renewal_lets_go_of_a_waiter_whose_wait_is_over_and_leaves_the_end_t
             .take_calls()
             .iter()
             .any(|call| matches!(call, FakeCall::Wait { .. } | FakeCall::Dispatch { .. }))
+    );
+}
+
+const YIELDS_BEFORE_GIVING_UP: usize = 10_000;
+
+/// Runs `serve` beside `scenario`, which answers whether it saw what it waited for within a bounded number of
+/// turns of the runtime.
+async fn serving<F: std::future::Future<Output = bool>>(
+    fixture: &Fixture,
+    waiters: &Waiters,
+    notified: bool,
+    scenario: F,
+) -> bool {
+    let dispatcher = dispatcher(fixture, first()).holding(waiters);
+    tokio::select! {
+        () = dispatcher.serve(notified) => false,
+        seen = scenario => seen,
+    }
+}
+
+async fn until_state(fixture: &Fixture, wanted: CallState) -> bool {
+    for _ in 0..YIELDS_BEFORE_GIVING_UP {
+        if fixture.backend.state_of(&fixture.admitted.call_id) == Some(wanted) {
+            return true;
+        }
+        tokio::task::yield_now().await;
+    }
+    false
+}
+
+async fn until_subscribed(fixture: &Fixture) -> bool {
+    let mut seen = Vec::new();
+    for _ in 0..YIELDS_BEFORE_GIVING_UP {
+        seen.extend(fixture.backend.take_calls());
+        if seen
+            .iter()
+            .any(|call| matches!(call, FakeCall::Subscribe(channels) if channels == &[Channel::Membership]))
+        {
+            return true;
+        }
+        tokio::task::yield_now().await;
+    }
+    false
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_membership_notification_dispatches_the_calls_the_waiters_hold_before_any_recheck_interval()
+ {
+    let (fixture, _) = patient().await;
+    let waiters = Waiters::new(ROOM);
+    hold(&fixture, &waiters).await;
+
+    let dispatched = serving(&fixture, &waiters, true, async {
+        if !until_subscribed(&fixture).await {
+            return false;
+        }
+        serve_group(&fixture);
+        fixture
+            .backend
+            .notify(
+                Channel::Membership,
+                Event::MembershipChanged {
+                    op: fixture.admitted.op.clone(),
+                },
+            )
+            .await
+            .expect("the fake carries the notification");
+        until_state(&fixture, CallState::Queued).await
+    })
+    .await;
+
+    assert!(dispatched, "the notification dispatched the waiting call");
+    assert!(!waiters.holds(&fixture.admitted.call_id));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_node_that_is_not_notified_polls_its_waiters_every_recheck_interval() {
+    let (fixture, _) = patient().await;
+    let waiters = Waiters::new(ROOM);
+    hold(&fixture, &waiters).await;
+
+    let dispatched = serving(&fixture, &waiters, false, async {
+        tokio::task::yield_now().await;
+        serve_group(&fixture);
+        tokio::time::advance(interval()).await;
+        until_state(&fixture, CallState::Queued).await
+    })
+    .await;
+
+    assert!(dispatched, "the periodic pass dispatched the waiting call");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_node_that_is_not_notified_subscribes_to_nothing() {
+    let (fixture, _) = patient().await;
+    let waiters = Waiters::new(ROOM);
+    hold(&fixture, &waiters).await;
+    fixture.backend.take_calls();
+
+    serving(&fixture, &waiters, false, async {
+        tokio::task::yield_now().await;
+        true
+    })
+    .await;
+
+    assert!(
+        !fixture
+            .backend
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, FakeCall::Subscribe(_)))
     );
 }

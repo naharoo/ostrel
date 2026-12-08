@@ -182,6 +182,9 @@ impl<'a> Dispatcher<'a> {
         }
     }
 
+    /// Serves the waiters for as long as the future runs.
+    pub async fn serve(&self, _notified: bool) {}
+
     /// Dispatches the call of one waiter; answers whether the call still waits.
     async fn serve_waiter(&self, waiters: &Waiters, call_id: CallId) -> bool {
         match self.wake(call_id).await {
