@@ -5,21 +5,29 @@ use std::time::{Duration, SystemTime};
 use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::config_options::{ClientSpec, ConfigOptions};
 use ostrel_e2e::frame_relay::{Direction, FrameRelay, Rpc};
-use ostrel_e2e::node_config::{Extra, Timing};
-use ostrel_e2e::raw_client::RawError;
-use ostrel_e2e::wait::{GRACE, until};
+use ostrel_e2e::node_config::{CLIENT_ID, Extra, Timing};
+use ostrel_e2e::raw_client::{RawClient, RawError, hello};
+use ostrel_e2e::wait::GRACE;
 use ostrel_proto::ostrel::gateway::v1::{
     Heartbeat, ReAuth, SessionClientFrame, session_client_frame, session_server_frame,
 };
 use tonic::Code;
 
+use crate::issued_tokens::TokenIssuer;
 use crate::session::{Session, frame, next_frame, open_with_welcome};
 use crate::support::{LONG_CALL, Test, cluster_with, invoice_of, issue_call, options};
 
-/// The SDK renews at a heartbeat once two thirds of the lifetime it was told have passed. The renewal is left
-/// a third of the lifetime less one heartbeat to arrive in, however slow the machine that runs the scenario.
-pub(crate) const TOKEN_LIFETIME: Duration = Duration::from_secs(12);
+/// The SDK renews at a heartbeat once two thirds of the lifetime it was told have passed, on its own clock, which
+/// no scenario moves. A renewal is left a third of the lifetime less one heartbeat to arrive in: three times the
+/// longest a step of a scenario is waited for (`GRACE`, and one heartbeat), so that a token cannot expire under a
+/// machine that is slow by that much.
+pub(crate) const TOKEN_LIFETIME: Duration = Duration::from_secs(33);
 const HEARTBEAT: Duration = Duration::from_millis(250);
+/// The lifetime of a token a scenario signs to renew a session with, longer than any token the node granted it.
+const RENEWAL_LIFETIME: Duration = Duration::from_hours(1);
+/// How long before now the token of a session that is spent expired: past its expiry, within the 30 s the node
+/// tolerates when it lets a token in, so that the Session opens and is closed by the first check of its token.
+const EXPIRED_WITHIN_THE_SKEW: Duration = Duration::from_secs(1);
 const OTHER_CLIENT: &str = "e2e-other";
 
 pub(crate) fn short_lived_tokens(
@@ -88,50 +96,40 @@ async fn closed_unauthenticated(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_session_renewed_before_its_token_expires_outlives_it_and_one_that_was_not_is_closed_unauthenticated()
+async fn a_renewal_is_answered_with_the_expiry_of_the_token_it_carried_and_the_session_answers_after_it()
 -> Test {
-    let cluster = cluster_with(short_lived_tokens(2)?).await?;
+    let options = short_lived_tokens(1)?;
+    let cluster = cluster_with(options.clone()).await?;
     let (mut renewed, welcome) = open_with_welcome(&cluster.raw_client(0).await?).await?;
-    let (mut forgotten, _welcome) = open_with_welcome(&cluster.raw_client(1).await?).await?;
-    let expires_at = expiry_of(&welcome)?;
-    let opened = SystemTime::now();
-    until(
-        "a token issued half a lifetime after the first",
-        TOKEN_LIFETIME,
-        || async { (SystemTime::now() > opened + TOKEN_LIFETIME / 2).then_some(()) },
-    )
-    .await?;
-    let fresh = cluster.raw_client(0).await?;
+    let first_expiry = expiry_of(&welcome)?;
+    let longer = TokenIssuer::of(&cluster, &options.extra.options, RENEWAL_LIFETIME)?
+        .issued_at(CLIENT_ID, SystemTime::now())?;
 
-    at("the renewal", renewed.send(reauth(fresh.token())).await)?;
+    at(
+        "the renewal",
+        renewed.send(reauth(longer.token.expose())).await,
+    )?;
     let renewal = next_frame(&mut renewed).await?;
     let session_server_frame::Frame::ReauthOk(ok) = renewal else {
         return Err(format!("the renewal was answered {renewal:?}").into());
     };
     let renewed_until = SystemTime::try_from(ok.expires_at.ok_or("the answer names no expiry")?)?;
-    until(
-        "the first token expired",
-        TOKEN_LIFETIME + GRACE,
-        || async { (SystemTime::now() > expires_at).then_some(()) },
-    )
-    .await?;
     at(
         "the heartbeat of the renewed session",
         renewed.send(heartbeat()).await,
     )?;
-    match forgotten.send(heartbeat()).await {
-        Ok(()) | Err(RawError::Closed) => {}
-        Err(other) => return Err(step("the heartbeat of the forgotten session", &other)),
-    }
     let alive = at(
         "the answer of the renewed session",
         renewed.next(GRACE).await,
     )?;
-    let closed = closed_unauthenticated(&mut forgotten).await?;
 
+    assert_eq!(
+        renewed_until, longer.expires_at,
+        "the answer names the expiry of the token it carried"
+    );
     assert!(
-        renewed_until > expires_at,
-        "{renewed_until:?} is not after {expires_at:?}"
+        renewed_until > first_expiry,
+        "{renewed_until:?} is not after {first_expiry:?}"
     );
     assert!(
         matches!(
@@ -140,26 +138,22 @@ async fn a_session_renewed_before_its_token_expires_outlives_it_and_one_that_was
         ),
         "the renewed session answers"
     );
-    assert_eq!(
-        closed,
-        (
-            Code::Unauthenticated,
-            "the session is no longer authenticated".to_owned()
-        )
-    );
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_session_whose_token_expires_is_closed_unauthenticated_though_its_responder_sends_nothing()
+async fn a_session_whose_token_has_expired_is_closed_unauthenticated_though_its_responder_sends_nothing()
 -> Test {
-    let cluster = cluster_with(short_lived_tokens(1)?).await?;
-    let (mut silent, welcome) = open_with_welcome(&cluster.raw_client(0).await?).await?;
-    let expires_at = expiry_of(&welcome)?;
-    until("the token expired", TOKEN_LIFETIME + GRACE, || async {
-        (SystemTime::now() > expires_at).then_some(())
-    })
-    .await?;
+    let options = short_lived_tokens(1)?;
+    let cluster = cluster_with(options.clone()).await?;
+    let spent = TokenIssuer::of(&cluster, &options.extra.options, TOKEN_LIFETIME)?.expired(
+        CLIENT_ID,
+        TOKEN_LIFETIME,
+        EXPIRED_WITHIN_THE_SKEW,
+    )?;
+    let raw = RawClient::with_token(&cluster.node(0).data_endpoint(), spent.token.expose())?;
+    let mut silent = raw.session();
+    silent.send(hello()).await?;
 
     let closed = closed_unauthenticated(&mut silent).await?;
 

@@ -7,12 +7,13 @@ use ostrel_e2e::config_options::{ClientSpec, ConfigOptions, Federation};
 use ostrel_e2e::issuer::Issuer;
 use ostrel_e2e::node_config::{CLIENT_ID, CLIENT_SECRET, Extra};
 use ostrel_e2e::raw_client::{RawClient, RawError, call_header};
-use ostrel_e2e::wait::{GRACE, until};
+use ostrel_e2e::wait::GRACE;
 use ostrel_proto::ostrel::gateway::v1::{GetCallRequest, InvokeClientFrame, invoke_client_frame};
 use ostrel_testkit::billing_contract::Invoices;
 use serde_json::{Value, json};
 use tonic::Code;
 
+use crate::issued_tokens::TokenIssuer;
 use crate::support::{Test, accepted_call_id, cluster_with, final_of, options};
 
 const FEDERATED_CLIENT: &str = "e2e-federated";
@@ -238,57 +239,54 @@ async fn refused_with(raw: &RawClient) -> Result<(Code, String), Box<dyn std::er
     }
 }
 
-/// How long past its expiry a token is still honoured.
-const CLOCK_SKEW: Duration = Duration::from_secs(30);
 const TOKEN_LIFETIME: Duration = Duration::from_secs(2);
-/// A token's expiry is a whole second, so it expires up to this long after its lifetime has passed.
-const EXPIRY_ROUNDING: Duration = Duration::from_secs(1);
+/// How long before now the token that is still honoured expired: the node honours a token for 30 s past its
+/// expiry, so a machine that stalls for 29 s between signing and using it is needed to spend it.
+const EXPIRED_WITHIN_THE_SKEW: Duration = Duration::from_secs(1);
+/// How long before now the token that is not honoured expired: out of reach of the 30 s the node honours it for.
+const EXPIRED_LONG_AGO: Duration = Duration::from_hours(1);
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_with_a_token_that_expired_beyond_the_clock_skew_or_is_no_token_is_refused_unauthenticated_and_writes_nothing()
 -> Test {
+    let config = ConfigOptions {
+        token_ttl: Some(TOKEN_LIFETIME),
+        ..ConfigOptions::default()
+    };
     let cluster = cluster_with(ClusterOptions {
         extra: Extra {
-            options: ConfigOptions {
-                token_ttl: Some(TOKEN_LIFETIME),
-                ..ConfigOptions::default()
-            },
+            options: config.clone(),
             ..Extra::default()
         },
         ..options(1)
     })
     .await?;
-    let expiring = cluster.raw_client(0).await?;
-    let granted_at = std::time::Instant::now();
-    let garbage = RawClient::with_token(&cluster.node(0).data_endpoint(), "not-a-token")?;
-    until("the token expired", TOKEN_LIFETIME + GRACE, || async {
-        (granted_at.elapsed() > TOKEN_LIFETIME).then_some(())
-    })
-    .await?;
-    let in_the_skew = {
-        let mut stream = expiring.invoke();
-        stream.send(header_of_a_call()).await?;
-        accepted_call_id(&mut stream).await?;
-        final_of(&mut stream).await?;
-        true
-    };
+    let issuer = TokenIssuer::of(&cluster, &config, TOKEN_LIFETIME)?;
+    let endpoint = cluster.node(0).data_endpoint();
+    let in_the_skew = RawClient::with_token(
+        &endpoint,
+        issuer
+            .expired(CLIENT_ID, TOKEN_LIFETIME, EXPIRED_WITHIN_THE_SKEW)?
+            .token
+            .expose(),
+    )?;
+    let beyond_the_skew = RawClient::with_token(
+        &endpoint,
+        issuer
+            .expired(CLIENT_ID, TOKEN_LIFETIME, EXPIRED_LONG_AGO)?
+            .token
+            .expose(),
+    )?;
+    let garbage = RawClient::with_token(&endpoint, "not-a-token")?;
+    let mut honoured = in_the_skew.invoke();
+    honoured.send(header_of_a_call()).await?;
+    accepted_call_id(&mut honoured).await?;
+    final_of(&mut honoured).await?;
     let written_before = crate::support::written(&cluster).await?;
-    until(
-        "the clock skew passed",
-        EXPIRY_ROUNDING + CLOCK_SKEW + GRACE,
-        || async {
-            (granted_at.elapsed() > TOKEN_LIFETIME + EXPIRY_ROUNDING + CLOCK_SKEW).then_some(())
-        },
-    )
-    .await?;
 
-    let expired = refused_with(&expiring).await?;
+    let expired = refused_with(&beyond_the_skew).await?;
     let not_a_token = refused_with(&garbage).await?;
 
-    assert!(
-        in_the_skew,
-        "a token is honoured for the clock skew past its expiry"
-    );
     let unauthenticated = (
         Code::Unauthenticated,
         "the client access token is not valid".to_owned(),

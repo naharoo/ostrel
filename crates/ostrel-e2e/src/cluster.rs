@@ -385,6 +385,11 @@ impl Cluster {
         self.launch.timing
     }
 
+    /// The name of the cluster, which is the audience of its client tokens.
+    pub fn cluster_name(&self) -> &str {
+        &self.launch.cluster_name
+    }
+
     /// The directory of the config files, which goes when the cluster does.
     pub fn dir(&self) -> &Path {
         &self.launch.dir
