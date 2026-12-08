@@ -1094,7 +1094,7 @@ async fn a_final_frame_that_leaves_out_a_branch_a_frame_carried_breaks_the_proto
             violated(ProtocolViolation::BranchNotInFinal {
                 group: "west".to_owned()
             }),
-            Vec::new()
+            vec![won("east", b"one"), won("west", b"two")]
         )
     );
 }
@@ -1120,7 +1120,7 @@ async fn a_final_frame_that_gives_a_branch_another_result_than_its_frame_breaks_
             violated(ProtocolViolation::BranchDiffersFromFinal {
                 group: "east".to_owned()
             }),
-            Vec::new()
+            vec![won("east", b"one")]
         )
     );
 }
@@ -1143,7 +1143,7 @@ async fn a_final_frame_that_gives_a_branch_another_payload_than_its_frame_breaks
             violated(ProtocolViolation::BranchDiffersFromFinal {
                 group: "east".to_owned()
             }),
-            Vec::new()
+            vec![won("east", b"one")]
         )
     );
 }

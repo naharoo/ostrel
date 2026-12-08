@@ -110,6 +110,7 @@ impl CallHandle {
             waiting: Waiting::on(self, Following::Branches),
             received: Vec::new(),
             unyielded: VecDeque::new(),
+            carried: (0, Vec::new()),
             ended: None,
         }
     }
@@ -154,6 +155,9 @@ struct Waiting {
     call: AcceptedCall,
     open: Option<Attachment>,
     following: Following,
+    /// How many streams of the call were opened, which tells a frame of the stream already read from one a
+    /// re-attached stream repeats.
+    streams: u32,
     failures: u32,
     last_reported: Option<ProgressReport>,
 }
@@ -165,6 +169,7 @@ impl Waiting {
             call: handle.call,
             open: Some(handle.attachment),
             following,
+            streams: 1,
             failures: 0,
             last_reported: None,
         }
@@ -202,7 +207,10 @@ impl Waiting {
             }
             self.failures = self.failures.saturating_add(1);
             match re_attach(&self.gateway, &self.call, self.failures, self.following).await {
-                Ok(attachment) => self.open = Some(attachment),
+                Ok(attachment) => {
+                    self.streams = self.streams.saturating_add(1);
+                    self.open = Some(attachment);
+                }
                 Err(Retry::Again) => {}
                 Err(Retry::Never(interruption)) => return Err(failed(interruption)),
             }
@@ -304,10 +312,6 @@ impl Collected {
         }
     }
 
-    fn violated(violation: ProtocolViolation) -> Self {
-        Self::of_outcome(failed(Interruption::Protocol(violation)))
-    }
-
     /// How the call as a whole ended, which carries the response the collect rule chose.
     pub fn outcome(&self) -> &Completion {
         &self.outcome
@@ -329,6 +333,8 @@ pub struct BroadcastHandle {
     received: Vec<WireBranch>,
     /// The branches the final frame lists that no frame of the stream carried, yielded once it is read.
     unyielded: VecDeque<WireBranch>,
+    /// The groups the stream numbered `stream` has carried.
+    carried: (u32, Vec<String>),
     ended: Option<Collected>,
 }
 
@@ -377,15 +383,31 @@ impl BroadcastHandle {
             }
             match self.waiting.next(&mut observe).await {
                 Ok(Followed::Branch(frame)) => {
-                    if self.received.iter().any(|seen| seen.group == frame.group) {
-                        continue;
+                    if self.carried.0 != self.waiting.streams {
+                        self.carried = (self.waiting.streams, Vec::new());
                     }
-                    match BranchResult::of(&frame) {
-                        Ok(result) => {
-                            self.received.push(frame);
-                            return Some(result);
+                    let repeated_on_stream = self.carried.1.contains(&frame.group);
+                    match self.received.iter().find(|seen| seen.group == frame.group) {
+                        Some(_seen) if repeated_on_stream => {
+                            self.ended = Some(self.violated(ProtocolViolation::BranchRepeated {
+                                group: frame.group,
+                            }));
                         }
-                        Err(violation) => self.ended = Some(Collected::violated(violation)),
+                        Some(seen) if *seen != frame => {
+                            self.ended =
+                                Some(self.violated(ProtocolViolation::BranchChanged {
+                                    group: frame.group,
+                                }));
+                        }
+                        Some(_same) => self.carried.1.push(frame.group),
+                        None => match BranchResult::of(&frame) {
+                            Ok(result) => {
+                                self.carried.1.push(frame.group.clone());
+                                self.received.push(frame);
+                                return Some(result);
+                            }
+                            Err(violation) => self.ended = Some(self.violated(violation)),
+                        },
                     }
                 }
                 Ok(Followed::Decided(outcome, listed)) => {
@@ -399,11 +421,28 @@ impl BroadcastHandle {
                                 .collect();
                             self.ended = Some(collected);
                         }
-                        Err(violation) => self.ended = Some(Collected::violated(violation)),
+                        Err(violation) => self.ended = Some(self.violated(violation)),
                     }
                 }
-                Err(outcome) => self.ended = Some(Collected::of_outcome(outcome)),
+                Err(outcome) => self.ended = Some(self.ended_as(outcome)),
             }
+        }
+    }
+
+    /// The call ended by a violation, which leaves the caller the branches received: nothing it was sent is lost.
+    fn violated(&self, violation: ProtocolViolation) -> Collected {
+        self.ended_as(failed(Interruption::Protocol(violation)))
+    }
+
+    /// The call ended as `outcome` without a decision of Ostrel, with the branches received so far.
+    fn ended_as(&self, outcome: Completion) -> Collected {
+        Collected {
+            outcome,
+            branches: self
+                .received
+                .iter()
+                .filter_map(|frame| BranchResult::of(frame).ok())
+                .collect(),
         }
     }
 
