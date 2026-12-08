@@ -31,7 +31,12 @@ and reads its injected clock for those durations; the harness needs a clock that
 ## Consequences
 
 The 14 scenarios that stalled when the frozen clock was tried as the default were each adapted by reading what they
-waited on real flow for (`retention`, `progress`, `capacity`, `quotas`, `retries`, `handler_trait`, `broadcast`). The
+waited on real flow for (`retention`, `progress`, `capacity`, `quotas`, `retries`, `handler_trait`, `broadcast`). Three
+show the rules the frozen clock makes provable: `quotas::a_policy_that_retries_throttled_waits_a_rate_quota_out_by_the_clock_and_asks_the_backend_once_more`
+(the wait of a retried throttle, which the clock alone ends), `retries::a_retry_in_a_group_of_two_responders_runs_on_the_responder_that_did_not_fail`
+(the second a retry keeps the Session that failed away) and the `token_endpoint` scenarios (a token whose hour the
+scenario crosses by one second of clock). The `retry_after` of a throttle is therefore read exactly against the wait it
+was spent for (`Wait::of`), with no real-time tolerance. The
 admission reads the clock once before each try and counts both the time spent and its wake-up from that reading, so an
 advance that lands while the Backend call is held is not lost.
 

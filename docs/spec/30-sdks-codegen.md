@@ -155,5 +155,5 @@ ostrel.serve(MyOrders { db })
 
 ## 30.10 Test kits
 
-- Rust: `ostrel-testkit` starts an in-process node with the in-memory backend (`ostrel dev` equivalent), permissive auth, and a manual clock option; helpers to register handlers and assert calls.
+- Rust: `ostrel-testkit` starts an in-process node with the in-memory backend (`ostrel dev` equivalent), permissive auth, and a manual clock option (the tokens it lets in are checked against that injected clock, not the wall clock [SD]); helpers to register handlers and assert calls.
 - Java/TS/Python: test kits start the `ostrel` container (`ostrel dev`) via Testcontainers (or a local binary if `OSTREL_BIN` is set), push contracts from the generated descriptor sets, and expose a configured client.

@@ -552,7 +552,7 @@ impl Cluster {
         self.responder_at(&self.node(node).data_endpoint(), group, capacity)
     }
 
-    /// Starts a responder process whose clock runs `ahead` of the system clock the nodes' clocks flow with, so
+    /// Starts a responder process whose clock runs `ahead` of the clock the nodes read, so
     /// that it reads the deadline of every attempt it is given `ahead` earlier than the nodes do.
     pub fn responder_clock_ahead(
         &self,

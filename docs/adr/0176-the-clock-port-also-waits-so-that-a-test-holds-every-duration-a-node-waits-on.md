@@ -35,7 +35,30 @@ once when it already does.
 
 ## Consequences
 
-Every implementor of `Clock` (the e2e file clock, the doubles of the tests) states how it waits. A rule's duration
-a node waits on is moved onto the port by the changes that follow; what stays on the runtime's timer is a failure
-bound or a metric, listed with its reason. `ostrel-backend` depends on `tokio` unconditionally (for the system
+Every implementor of `Clock` (the e2e file clock, the doubles of the tests) states how it waits. A double whose sleeper
+races an answer (the auto clock of the core tests) ends its sleep when the runtime's paused timer is idle, as a real
+timer would, never at once.
+
+Moved onto the port: the admission's reads, the bound of each try, the backoff and `retry_after` waits, the checks of a
+token's expiry, and the resubscription wait of the stop-notice follower. A wait that would end past the largest time
+there is counts as no wait: the admission ends as the rule's or the node's own refusal of that wait does.
+
+Still on the runtime's timer, by name, each a rule's duration that a later change moves with its own red and green
+tests and an end-to-end run (nothing about them is decided: they were not reached):
+
+- the recheck interval of the in-memory waiter of a call (`dispatch/waiters.rs`) and its lease;
+- the attachment poll and the subscribe window of a call watch (`attachments/mod.rs`, `attachments/call_watch.rs`);
+- the tick of the reapers and sweepers and the claim time of a reaper (`reapers.rs`, `sweepers.rs`);
+- the heartbeat of a node's lease (`node_lease.rs`);
+- the credit and heartbeat timings of a responder's registration (`responders/mod.rs`, `responders/credits.rs`);
+- the cancel authorisation's reading of the wall clock (`cancellation.rs`) and the registry pipeline's (`ostrel-registry`
+  `pipeline`), and the poll of the latest revisions (`latest_revisions`);
+- the keepalive and claim intervals of the gateway's streams (`ostrel-edge-grpc` `accepted_call.rs`,
+  `session/conversation.rs`);
+- the refresh cadence of the node clock and its failed-read delay (`node_clock.rs`).
+
+Left on the runtime's timer for good, because each only bounds a failure or feeds a metric: the drain bounds
+(`node/drain.rs`), the readiness probe cadence (`node/housekeeping.rs`), the metric timing of the metered Backend, the
+evaluation budget of CEL, the reconnect delay of the Redis notifications and the event wait of the conformance suite.
+The SDK's own timers (its heartbeat, renewal and resume waits) are the SDK's: they run on the caller's runtime. `ostrel-backend` depends on `tokio` unconditionally (for the system
 clock's timer); the dependency was already optional behind `conformance`.

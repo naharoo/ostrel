@@ -17,7 +17,7 @@ use crate::issued_tokens::TokenIssuer;
 use crate::session::{Session, frame, next_frame, open_with_welcome};
 use crate::support::{LONG_CALL, Test, cluster_with, invoice_of, issue_call, options};
 
-/// The lifetime of the tokens the node grants on a cluster that flows with real time. The SDK renews at a heartbeat
+/// The lifetime of the tokens the node grants on a cluster with no manual clock, whose nodes read the system clock. The SDK renews at a heartbeat
 /// once two thirds of it have passed on the clock it is given, which a scenario moves by `advance` on the
 /// responder; one that does not is far from any expiry however slow the machine is.
 pub(crate) const TOKEN_LIFETIME: Duration = Duration::from_secs(33);

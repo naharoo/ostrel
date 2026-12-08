@@ -3,8 +3,8 @@
 //! result of the stopping attempt if that comes before the next one is dispatched.
 //!
 //! Every order of events is the one the scenario makes: a handler waits at a gate or for the cancel, and the
-//! manual clock moves the cluster across the timeout and the backoff. The nodes read the manual clock as an
-//! offset on their own time, which keeps flowing, so the timeout is minutes and the first backoff is longer.
+//! manual clock moves the cluster across the timeout and the backoff. The nodes' manual clock stands still
+//! between the moves of the scenario; the timeout is minutes and the first backoff is longer.
 
 use std::error::Error;
 use std::time::Duration;

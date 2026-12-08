@@ -221,7 +221,9 @@ Rules:
 | **Dispatch watchdog** | The `Dispatch` expiry entry created at admission so a call can never stay `ADMITTED` if its node dies. |
 | **Notification** | A hint published by the Backend on a channel when state changes. Never the source of truth; every consumer also polls. |
 | **Notification channel** | Where the Backend publishes notifications: `Contracts`, `Membership`, `Queue{op, group}`, `Call(call_id)` or `Node(node_id)`; `Channel` in code. Not to be confused with a stream channel or the `CHANNEL` exchange pattern. |
-| **Clock** | The port that gives Backend time to adapters without a clock of their own (the in-memory Backend): `SystemClock` in production, `ManualClock` in tests, which only moves forward. |
+| **Clock** | The port that gives time: Backend time to adapters without a clock of their own (the in-memory Backend), and the instants a node reads and waits on for the durations that decide what it does (`now`, `sleep_until`). `SystemClock` in production, which never reads earlier than its previous reading plus the monotonic time since it, and `ManualClock` in tests, which only moves forward. |
+| **Sleeper** | A wait on an instant of a `Clock`, made by `Clock::sleep_until`: it ends once the clock reads that instant or later, and at once when it already does. A `ManualClock` ends a sleeper only when it is moved past the instant, never by real time. |
+| **Stand-still clock** | The clock of a cluster of the end-to-end harness on a manual clock: it reads the time its clock file was made plus the offset a scenario has advanced, and does not move between advances. |
 | **Capabilities** | Flags a Backend adapter declares (`native_expiry`, `notifications`, `durable`, `multi_node`, `max_value_bytes`); they degrade behaviour gracefully, never change semantics. |
 | **Conformance suite** | The executable specification of Backend behaviour; an adapter is correct iff it passes it. |
 | **Backend factory** | What an adapter gives the conformance suite to create a fresh Backend, reading time from an injected `ManualClock`, for every conformance test; `BackendFactory` in code. |
