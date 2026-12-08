@@ -1929,9 +1929,10 @@ fn announce_call(value: u32) -> Result<Call, Box<dyn Error>> {
     .timeout(CallTimeout::try_from(LONG_CALL)?))
 }
 
-fn decided_total(completion: Completion) -> Result<u32, Box<dyn Error>> {
+/// The payload of a call that ended with a response.
+fn response_of(completion: Completion) -> Result<Vec<u8>, Box<dyn Error>> {
     match completion {
-        Completion::Response(payload) => Ok(orders_pb::Total::decode(payload.as_slice())?.value),
+        Completion::Response(payload) => Ok(payload),
         other => Err(format!("the call ended {other:?}").into()),
     }
 }
@@ -1950,9 +1951,15 @@ async fn a_call_started_without_branches_on_a_broadcast_op_completes_with_the_ou
     for responder in &mut responders {
         responder.release(&notice_gate(7)).await?;
     }
+    let call_id = handle.call_id();
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
+    let status = recorded(&cluster, 0, call_id).await?;
 
-    assert_eq!(decided_total(completion)?, 7);
+    assert_eq!(
+        response_of(completion)?,
+        status.payload,
+        "the response the call was decided with"
+    );
     Ok(())
 }
 
@@ -1972,8 +1979,14 @@ async fn a_caller_attached_without_branches_to_a_running_broadcast_completes_wit
     for responder in &mut responders {
         responder.release(&notice_gate(7)).await?;
     }
+    let call_id = handle.call_id();
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
+    let status = recorded(&cluster, 0, call_id).await?;
 
-    assert_eq!(decided_total(completion)?, 7);
+    assert_eq!(
+        response_of(completion)?,
+        status.payload,
+        "the response the call was decided with"
+    );
     Ok(())
 }

@@ -99,8 +99,8 @@ impl CallHandle {
     pub async fn result_reporting(self, mut observe: impl FnMut(ProgressReport)) -> Completion {
         let mut waiting = Waiting::on(self, Following::Result);
         match waiting.next(&mut observe).await {
-            Ok(Followed::Decided(completion, branches)) if branches.is_empty() => completion,
-            Ok(Followed::Decided(..) | Followed::Branch(_)) => {
+            Ok(Followed::Decided(completion, _listed)) => completion,
+            Ok(Followed::Branch(_)) => {
                 failed(Interruption::Protocol(ProtocolViolation::UnexpectedFrame {
                     frame: ServerFrameKind::Branch,
                 }))

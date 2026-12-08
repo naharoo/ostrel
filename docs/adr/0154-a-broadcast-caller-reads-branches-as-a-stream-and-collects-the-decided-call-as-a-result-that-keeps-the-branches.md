@@ -13,7 +13,7 @@ A node sends a caller that lists `broadcast` one `branch` frame per branch and t
 - `collect().await` is a `Result`. `Ok` carries the response the call was decided with and every branch the decision lists, in the order of the dispatch. `Err` is the call's error (the `?` of the spec) **and the branches received**: whatever a caller was sent is never lost with the call. The error implements `std::error::Error`, with the call's error as its source.
 - The SDK handle beneath the stream keeps `next_branch()` and `collect()`; its `Collected` carries the outcome of the call as data beside its branches, and the generated stub turns it into the `Result`.
 - `Final` and the frames agree as [ADR 0144](0144-a-caller-is-sent-one-branch-frame-for-every-branch-of-a-broadcast-and-then-the-final-frame.md) says: the frames received are a subset of the branches `Final` lists; a `Final` that lists no branch is the call's own outcome and the branches received stay with the caller. Frames that disagree with `Final`, and a branch without an outcome, are protocol violations, and the call ends as such with the branches received.
-- Only the streams read for branches (`start_broadcast`, `broadcast`, `attach_broadcast`) list the `broadcast` capability; any other caller is sent `Final` alone.
+- Only the streams read for branches (`start_broadcast`, `broadcast`, `attach_broadcast`) list the `broadcast` capability; any other caller is sent `Final` alone, which still lists the branches. A call handle that is not a Broadcast's completes with the outcome of the call and leaves the listed branches unread, which it cannot carry; a `branch` frame it was never asked for is the unexpected frame it is.
 
 ## Alternatives considered
 
