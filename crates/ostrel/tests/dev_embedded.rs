@@ -229,6 +229,23 @@ fn count_of(lines: &[serde_json::Value], msg: &str) -> usize {
     lines.iter().filter(|line| line["msg"] == msg).count()
 }
 
+/// Waits, on a condition, until every task spawned on this runtime has ended: whatever the node still had to
+/// log or let go of when it stopped is done, so that its absence can be read.
+async fn until_no_task_is_alive() -> Ok {
+    let idle = async {
+        while tokio::runtime::Handle::current()
+            .metrics()
+            .num_alive_tasks()
+            > 0
+        {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(PATIENCE, idle)
+        .await
+        .map_err(|_stalled| "a task of the stopped node never ended".into())
+}
+
 /// The ports a start has bound when it stops at `step`: the ops port, then the control port, then the data
 /// listener. A `match` without a wildcard, so that a step added to the start is a step this test must place.
 fn bound_before(step: StartStep) -> (bool, bool, bool) {
@@ -300,6 +317,7 @@ async fn an_embedded_node_stops_at_every_step_of_its_start_having_given_back_wha
             bound.await.is_err(),
             "a node stopped at {step:?} reported its ports"
         );
+        until_no_task_is_alive().await?;
         let lines = logs.lines();
         assert_eq!(count_of(&lines, STOPPED), 1, "{step:?}");
         assert_eq!(count_of(&lines, READY), 0, "{step:?}");
@@ -336,6 +354,19 @@ async fn an_embedded_node_stops_at_every_step_of_its_start_having_given_back_wha
             lines.len() - 1,
             stopped_at,
             "something was logged after the stop of a start stopped at {step:?}"
+        );
+        let held: Vec<TcpListener> = ["ops", "control", "listener"]
+            .into_iter()
+            .filter_map(|name| logs.port(name))
+            .map(|port| TcpListener::bind(("127.0.0.1", port)))
+            .collect::<Result<_, _>>()
+            .map_err(|error| {
+                format!("a port of a node stopped at {step:?} is not given back: {error}")
+            })?;
+        assert_eq!(
+            held.len(),
+            usize::from(ops) + usize::from(control) + usize::from(listener),
+            "{step:?}"
         );
     }
     Ok(())
