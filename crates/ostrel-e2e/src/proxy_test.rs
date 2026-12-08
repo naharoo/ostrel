@@ -298,3 +298,38 @@ async fn a_connection_made_while_the_relay_holds_is_held_too() {
     proxy.release();
     assert_eq!(read_exactly(&mut stream, 1).await, b"z");
 }
+
+#[tokio::test]
+async fn a_held_answer_is_not_counted_as_a_held_command_and_a_held_command_is_not_counted_as_a_held_answer()
+ {
+    let backend = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port is free");
+    let proxy = Proxy::start(vec![backend.local_addr().expect("an address")])
+        .await
+        .expect("the proxy starts");
+    let mut client = TcpStream::connect(proxy.address()).await.expect("accepted");
+    let (mut server, _peer) = backend.accept().await.expect("the relay connects");
+
+    proxy.hold();
+    server.write_all(b"r").await.expect("the relay takes bytes");
+    until("the relay holding the answer", GRACE, || async {
+        (proxy.held_replies() == 1).then_some(())
+    })
+    .await
+    .expect("the answer is held");
+    assert_eq!(proxy.held_commands(), 0, "an answer counted as a command");
+
+    client.write_all(b"q").await.expect("the relay takes bytes");
+    until("the relay holding the command", GRACE, || async {
+        (proxy.held_commands() == 1).then_some(())
+    })
+    .await
+    .expect("the command is held");
+    assert_eq!(proxy.held_replies(), 1, "a command counted as an answer");
+
+    proxy.release();
+    assert_eq!(read_exactly(&mut client, 1).await, b"r");
+    let mut question = [0_u8; 1];
+    server.read_exact(&mut question).await.expect("it arrives");
+}
