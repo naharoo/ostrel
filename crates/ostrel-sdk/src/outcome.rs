@@ -265,15 +265,15 @@ impl Failure {
                 RejectReason::InvalidArgument,
                 "",
             ),
-            Interruption::UnreadableResponse { .. } => (
+            Interruption::UnreadableResponse { executed, .. } => (
                 OutcomeCode::Internal,
-                Executed::Yes,
+                *executed,
                 RejectReason::Unspecified,
                 INVALID_RESPONSE,
             ),
-            Interruption::UndeclaredError { .. } => (
+            Interruption::UndeclaredError { executed, .. } => (
                 OutcomeCode::ResponderFailed,
-                Executed::Yes,
+                *executed,
                 RejectReason::Unspecified,
                 UNDECLARED_ERROR,
             ),
@@ -340,11 +340,15 @@ pub enum Interruption {
     InvalidRequest { detail: String },
     /// The responder's handler returned a result, a response or an error the op declares, whose payload the
     /// caller's revision of the contract cannot decode. `reason` is the decoder's own message: the sdk
-    /// carries payloads as bytes and has no codec to take an error from.
+    /// carries payloads as bytes and has no codec to take an error from. `executed` is the execution the
+    /// outcome carried, which no reading of the payload changes.
     #[error("the result the responder sent cannot be read: {reason}")]
-    UnreadableResponse { reason: String },
+    UnreadableResponse { reason: String, executed: Executed },
     #[error("the responder reported `{type_name}`, which the op does not declare")]
-    UndeclaredError { type_name: String },
+    UndeclaredError {
+        type_name: String,
+        executed: Executed,
+    },
 }
 
 /// Why a call's stream carries no more frames, with no outcome of the call on it.

@@ -78,6 +78,7 @@ where
         Completion::Response(payload) => R::decode(payload.as_slice()).map_err(|source| {
             interrupted(Interruption::UnreadableResponse {
                 reason: format!("the response does not decode: {source}"),
+                executed: ostrel_sdk::Executed::Yes,
             })
         }),
         Completion::Declared(error) => match declared(&error) {
@@ -334,6 +335,7 @@ fn orders_create_error(error: &DeclaredError) -> Result<OrdersCreateError, Inter
                     reason: format!(
                         "the error `acme.orders.v1.InsufficientStock` does not decode: {source}"
                     ),
+                    executed: error.executed(),
                 })
         }
         "acme.orders.v1.OrderAlreadyExists" => {
@@ -343,10 +345,12 @@ fn orders_create_error(error: &DeclaredError) -> Result<OrdersCreateError, Inter
                     reason: format!(
                         "the error `acme.orders.v1.OrderAlreadyExists` does not decode: {source}"
                     ),
+                    executed: error.executed(),
                 })
         }
         type_name => Err(Interruption::UndeclaredError {
             type_name: type_name.to_owned(),
+            executed: error.executed(),
         }),
     }
 }
@@ -493,10 +497,12 @@ fn orders_amend_error(error: &DeclaredError) -> Result<OrdersAmendError, Interru
                     reason: format!(
                         "the error `acme.orders.v1.InsufficientStock` does not decode: {source}"
                     ),
+                    executed: error.executed(),
                 })
         }
         type_name => Err(Interruption::UndeclaredError {
             type_name: type_name.to_owned(),
+            executed: error.executed(),
         }),
     }
 }
@@ -640,10 +646,12 @@ fn orders_restock_error(error: &DeclaredError) -> Result<OrdersRestockError, Int
                     reason: format!(
                         "the error `acme.orders.v1.InsufficientStock` does not decode: {source}"
                     ),
+                    executed: error.executed(),
                 })
         }
         type_name => Err(Interruption::UndeclaredError {
             type_name: type_name.to_owned(),
+            executed: error.executed(),
         }),
     }
 }
@@ -775,6 +783,7 @@ impl std::error::Error for OrdersCancelError {}
 fn orders_cancel_error(error: &DeclaredError) -> Result<OrdersCancelError, Interruption> {
     Err(Interruption::UndeclaredError {
         type_name: error.type_name().to_owned(),
+        executed: error.executed(),
     })
 }
 
@@ -895,6 +904,7 @@ impl std::error::Error for OrdersReserveError {}
 fn orders_reserve_error(error: &DeclaredError) -> Result<OrdersReserveError, Interruption> {
     Err(Interruption::UndeclaredError {
         type_name: error.type_name().to_owned(),
+        executed: error.executed(),
     })
 }
 
@@ -1021,6 +1031,7 @@ impl std::error::Error for OrdersTrackError {}
 fn orders_track_error(error: &DeclaredError) -> Result<OrdersTrackError, Interruption> {
     Err(Interruption::UndeclaredError {
         type_name: error.type_name().to_owned(),
+        executed: error.executed(),
     })
 }
 
@@ -1141,6 +1152,7 @@ impl std::error::Error for OrdersMoveError {}
 fn orders_move_error(error: &DeclaredError) -> Result<OrdersMoveError, Interruption> {
     Err(Interruption::UndeclaredError {
         type_name: error.type_name().to_owned(),
+        executed: error.executed(),
     })
 }
 
@@ -1358,10 +1370,12 @@ fn quotes_create_error(error: &DeclaredError) -> Result<QuotesCreateError, Inter
                     reason: format!(
                         "the error `acme.orders.v1.InsufficientStock` does not decode: {source}"
                     ),
+                    executed: error.executed(),
                 })
         }
         type_name => Err(Interruption::UndeclaredError {
             type_name: type_name.to_owned(),
+            executed: error.executed(),
         }),
     }
 }
@@ -1512,10 +1526,12 @@ fn quotes_price_error(error: &DeclaredError) -> Result<QuotesPriceError, Interru
                     reason: format!(
                         "the error `acme.orders.v1.InsufficientStock` does not decode: {source}"
                     ),
+                    executed: error.executed(),
                 })
         }
         type_name => Err(Interruption::UndeclaredError {
             type_name: type_name.to_owned(),
+            executed: error.executed(),
         }),
     }
 }
@@ -1802,6 +1818,7 @@ impl std::error::Error for LedgerPostError {}
 fn ledger_post_error(error: &DeclaredError) -> Result<LedgerPostError, Interruption> {
     Err(Interruption::UndeclaredError {
         type_name: error.type_name().to_owned(),
+        executed: error.executed(),
     })
 }
 
@@ -1929,6 +1946,7 @@ impl std::error::Error for LedgerNoteError {}
 fn ledger_note_error(error: &DeclaredError) -> Result<LedgerNoteError, Interruption> {
     Err(Interruption::UndeclaredError {
         type_name: error.type_name().to_owned(),
+        executed: error.executed(),
     })
 }
 
@@ -2056,6 +2074,7 @@ impl std::error::Error for LedgerCountError {}
 fn ledger_count_error(error: &DeclaredError) -> Result<LedgerCountError, Interruption> {
     Err(Interruption::UndeclaredError {
         type_name: error.type_name().to_owned(),
+        executed: error.executed(),
     })
 }
 
@@ -2182,6 +2201,7 @@ impl std::error::Error for LedgerSettleError {}
 fn ledger_settle_error(error: &DeclaredError) -> Result<LedgerSettleError, Interruption> {
     Err(Interruption::UndeclaredError {
         type_name: error.type_name().to_owned(),
+        executed: error.executed(),
     })
 }
 
@@ -2308,6 +2328,7 @@ impl std::error::Error for LedgerCloseError {}
 fn ledger_close_error(error: &DeclaredError) -> Result<LedgerCloseError, Interruption> {
     Err(Interruption::UndeclaredError {
         type_name: error.type_name().to_owned(),
+        executed: error.executed(),
     })
 }
 
@@ -2524,6 +2545,7 @@ impl std::error::Error for NoticesAnnounceError {}
 fn notices_announce_error(error: &DeclaredError) -> Result<NoticesAnnounceError, Interruption> {
     Err(Interruption::UndeclaredError {
         type_name: error.type_name().to_owned(),
+        executed: error.executed(),
     })
 }
 
@@ -2780,6 +2802,7 @@ impl std::error::Error for NoticesConfirmError {}
 fn notices_confirm_error(error: &DeclaredError) -> Result<NoticesConfirmError, Interruption> {
     Err(Interruption::UndeclaredError {
         type_name: error.type_name().to_owned(),
+        executed: error.executed(),
     })
 }
 

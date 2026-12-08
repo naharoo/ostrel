@@ -833,6 +833,7 @@ fn decoder(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
         lines.extend([
             "    Err(Interruption::UndeclaredError {".to_owned(),
             "        type_name: error.type_name().to_owned(),".to_owned(),
+            "        executed: error.executed(),".to_owned(),
             "    })".to_owned(),
             "}".to_owned(),
         ]);
@@ -854,6 +855,7 @@ fn decoder(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
                 declared.full_name()
             ),
             "                    ),".to_owned(),
+            "                    executed: error.executed(),".to_owned(),
             "                })".to_owned(),
             "        }".to_owned(),
         ]);
@@ -861,6 +863,7 @@ fn decoder(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
     lines.extend([
         "        type_name => Err(Interruption::UndeclaredError {".to_owned(),
         "            type_name: type_name.to_owned(),".to_owned(),
+        "            executed: error.executed(),".to_owned(),
         "        }),".to_owned(),
         "    }".to_owned(),
         "}".to_owned(),
@@ -1540,6 +1543,7 @@ where
         Completion::Response(payload) => R::decode(payload.as_slice()).map_err(|source| {
             interrupted(Interruption::UnreadableResponse {
                 reason: format!("the response does not decode: {source}"),
+                executed: ostrel_sdk::Executed::Yes,
             })
         }),
         Completion::Declared(error) => match declared(&error) {
