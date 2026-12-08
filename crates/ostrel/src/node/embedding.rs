@@ -66,7 +66,10 @@ impl Embedding {
         (embedding, bound)
     }
 
-    /// Has the node stop at `step` of its start, whether or not its shutdown was asked for.
+    /// Has the node stop at `step` of its start, whether or not its shutdown was asked for. It is public only
+    /// because the sweep over every step is an integration test, a crate of its own that no `pub(crate)` or
+    /// `cfg(test)` reaches, and a feature would make `cargo nextest run -p ostrel` skip that test unseen.
+    #[doc(hidden)]
     #[must_use]
     pub fn stopping_at(mut self, step: StartStep) -> Self {
         self.stop_at = Some(step);
