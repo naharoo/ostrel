@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::error::Error;
 use std::future::{Future, IntoFuture};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,6 +13,7 @@ use ostrel_proto::ostrel::gateway::v1::gateway_client::GatewayClient;
 use ostrel_proto::ostrel::gateway::v1::{GetCallRequest, RejectReason};
 use ostrel_sdk::{
     CallError, CallTimeout, ClientId, Ctx, Executed, HandlerError, OutcomeCode, RegistrationError,
+    RpcFailed, StatusRead,
 };
 use tonic::Code;
 use tonic::transport::Channel;
@@ -163,16 +164,6 @@ impl OrdersHandler for Stuck {
     }
 }
 
-/// Whether something accepts connections at `address`. A refusal is the answer "no"; any other failure,
-/// including taking longer than [`PATIENCE`], is a failure of the test.
-fn accepting(address: SocketAddr) -> Result<bool, String> {
-    match TcpStream::connect_timeout(&address, PATIENCE) {
-        Ok(_connected) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => Ok(false),
-        Err(error) => Err(format!("{address} neither accepted nor refused: {error}")),
-    }
-}
-
 fn every_port(node: &Node) -> Result<[SocketAddr; 3], Box<dyn Error>> {
     Ok([
         node.ports().listener(LISTENER).ok_or("no data listener")?,
@@ -256,33 +247,70 @@ async fn two_nodes_started_at_once_serve_on_different_ports() -> TestResult {
     Ok(())
 }
 
+/// A call that no node knows, which a node that serves the client's connection answers `NOT_FOUND` and one
+/// that does not leaves unanswered by `UNAVAILABLE`.
+async fn status_of_an_unknown_call(client: &Client) -> Result<(), RpcFailed> {
+    client
+        .call_status(
+            "c_01890000-0000-7000-8000-000000000000"
+                .parse()
+                .map_err(|_| RpcFailed::Refused {
+                    code: Code::Internal,
+                    message: "the test's own call id".to_owned(),
+                })?,
+            StatusRead::StateOnly,
+        )
+        .await
+        .map(|_found| ())
+}
+
+fn refused_with(code: Code) -> impl Fn(&RpcFailed) -> bool {
+    move |failed| matches!(failed, RpcFailed::Refused { code: refused, .. } if *refused == code)
+}
+
+/// A node owns its listeners and the connections it accepted, on a thread that `shutdown` joins, so what one
+/// process can prove of "letting its ports go" is that the connection a client held before the shutdown is
+/// ended and that the serving future returned. Another process can enter the port namespace between a shutdown
+/// and any bind of the same port, so no test binds one.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_node_that_was_shut_down_lets_its_ports_go_and_another_node_starts() -> TestResult {
+async fn a_node_that_was_shut_down_ends_the_connection_a_client_held_and_another_node_starts()
+-> TestResult {
     let node = Node::start().await?;
-    let ports = every_port(&node)?;
-    for port in &ports {
-        assert!(accepting(*port)?, "{port} does not accept");
-    }
+    let client = node.client().await?;
+    let before = status_of_an_unknown_call(&client).await;
+    assert!(
+        before.as_ref().is_err_and(refused_with(Code::NotFound)),
+        "the node answers over the connection the client holds, got {before:?}"
+    );
 
     node.shutdown().await?;
 
-    for port in ports {
-        TcpListener::bind(port)?;
-    }
+    let after = status_of_an_unknown_call(&client).await;
+    assert!(
+        after.as_ref().is_err_and(refused_with(Code::Unavailable)),
+        "the connection the client held ended with the node, got {after:?}"
+    );
     Node::start().await?.shutdown().await?;
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_node_dropped_without_a_shutdown_lets_its_ports_go() -> TestResult {
+async fn a_node_dropped_without_a_shutdown_ends_the_connection_a_client_held() -> TestResult {
     let node = Node::start().await?;
-    let ports = every_port(&node)?;
+    let client = node.client().await?;
+    let before = status_of_an_unknown_call(&client).await;
+    assert!(
+        before.as_ref().is_err_and(refused_with(Code::NotFound)),
+        "the node answers over the connection the client holds, got {before:?}"
+    );
 
     drop(node);
 
-    for port in ports {
-        TcpListener::bind(port)?;
-    }
+    let after = status_of_an_unknown_call(&client).await;
+    assert!(
+        after.as_ref().is_err_and(refused_with(Code::Unavailable)),
+        "the connection the client held ended with the node, got {after:?}"
+    );
     Ok(())
 }
 
