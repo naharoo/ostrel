@@ -2,11 +2,12 @@
 //!
 //! It serves the warehouse of the orders contract. It says what its handlers do on its standard output, one
 //! `<event> <order_id>` line each, and releases a gate when a line `release <name>` arrives on its standard
-//! input; it answers a line `fence <token>` with the same line on its standard output, so that a scenario knows
+//! input and moves its clock ahead by `<milliseconds>` when a line `advance <milliseconds>` does; it answers a line `fence <token>` with the same line on its standard output, so that a scenario knows
 //! everything the handlers said before is in the output it collects. It drains and exits when it is sent `SIGTERM`.
 
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use ostrel_e2e::gates::Gates;
@@ -43,7 +44,8 @@ async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
         Some(token_endpoint) => token_endpoint.parse()?,
         None => endpoint.serving_tokens(),
     };
-    let ahead = Duration::from_millis(args.clock_ahead_ms);
+    let ahead = Arc::new(AtomicU64::new(args.clock_ahead_ms));
+    let clock = Arc::clone(&ahead);
     let client = Client::connect_with_clock(
         &Config {
             token_endpoint,
@@ -54,7 +56,7 @@ async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
             },
             certificate_authority: None,
         },
-        Arc::new(move || SystemTime::now() + ahead),
+        Arc::new(move || SystemTime::now() + Duration::from_millis(clock.load(Ordering::SeqCst))),
     )
     .await?;
     let gates = Gates::default();
@@ -63,7 +65,7 @@ async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
         gates: gates.clone(),
         report: Arc::new(|event, order_id| say(&format!("{event} {order_id}"))),
     };
-    tokio::spawn(releasing(gates));
+    tokio::spawn(reading_commands(gates, ahead));
     let mut terminated = signal(SignalKind::terminate())?;
     let drain_timeout = Duration::from_millis(args.drain_timeout_ms);
     let mut orders = OrdersHandler::handlers(warehouse.clone())?;
@@ -116,11 +118,16 @@ async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-async fn releasing(gates: Gates) {
+async fn reading_commands(gates: Gates, ahead: Arc<AtomicU64>) {
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         if let Some(name) = line.strip_prefix("release ") {
             gates.release(name);
+        } else if let Some(milliseconds) = line
+            .strip_prefix("advance ")
+            .and_then(|milliseconds| milliseconds.parse::<u64>().ok())
+        {
+            ahead.fetch_add(milliseconds, Ordering::SeqCst);
         } else if line.starts_with("fence ") {
             say(&line);
         }

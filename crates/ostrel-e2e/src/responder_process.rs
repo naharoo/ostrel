@@ -191,6 +191,16 @@ impl ResponderProcess {
         write_line(stdin, &format!("release {name}")).await
     }
 
+    /// Moves the responder's clock `by` ahead, which it reads as the clock its deadlines and its token's renewal
+    /// are measured by.
+    pub async fn advance_clock(&mut self, by: Duration) -> std::io::Result<()> {
+        let mut stdin = self.stdin.lock().await;
+        let Some(stdin) = stdin.as_mut() else {
+            return Err(std::io::Error::other("the responder reads no more input"));
+        };
+        write_line(stdin, &format!("advance {}", by.as_millis())).await
+    }
+
     /// Ends the responder with `SIGKILL`.
     pub async fn kill(&mut self) -> std::io::Result<ExitStatus> {
         self.child.kill().await?;
