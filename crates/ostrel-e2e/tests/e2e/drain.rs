@@ -9,8 +9,20 @@ use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 
+use ostrel_e2e::cluster::Cluster;
+use ostrel_e2e::responder_process::ResponderProcess;
+use ostrel_proto::identifiers::CallId;
+use ostrel_proto::ostrel::gateway::v1::OutcomeCode as WireCode;
+use ostrel_proto::ostrel::gateway::v1::{
+    InvokeClientFrame, InvokeServerFrame, invoke_server_frame,
+};
+use ostrel_sdk::Completion;
+use ostrel_testkit::example_contract::pb::CreateOrderResponse;
+use prost::Message as _;
+
 use crate::support::{
-    Test, accepted, cluster_serving_contracts, invoice_of, issue_call, not_ready,
+    Test, accepted, accepted_call_id, attach_header_frame, cluster_serving_contracts, create_call,
+    create_header_frame, final_of, invoice_of, issue_call, not_ready,
 };
 
 const LONG_CALL_TIMEOUT: Duration = ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES;
@@ -254,6 +266,7 @@ async fn a_client_that_completed_the_http2_handshake_on_the_control_port_and_ign
         .await?;
 
     assert_eq!(exit.code(), Some(0));
+    drop(stuck);
     Ok(())
 }
 
@@ -276,5 +289,221 @@ async fn a_request_on_the_ops_port_that_never_ends_does_not_keep_the_node_from_e
 
     assert_eq!(exit.code(), Some(0));
     drop(stuck);
+    Ok(())
+}
+
+const FRAME_DATA: u8 = 0x0;
+const INVOKE_PATH: &str = "/ostrel.gateway.v1.Gateway/Invoke";
+const CAPABILITIES: &str = "attach,broadcast,cancel_by_key,moved,progress";
+
+fn hpack_string(text: &str) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut length = text.len();
+    if length < 127 {
+        bytes.push(u8::try_from(length).unwrap_or(0));
+    } else {
+        bytes.push(0x7f);
+        length -= 127;
+        while length >= 128 {
+            bytes.push(u8::try_from(length % 128).unwrap_or(0) | 0x80);
+            length /= 128;
+        }
+        bytes.push(u8::try_from(length).unwrap_or(0));
+    }
+    bytes.extend_from_slice(text.as_bytes());
+    bytes
+}
+
+/// The header block of an `Invoke` rpc: every field written literally, without indexing.
+fn invoke_headers(token: &str) -> Vec<u8> {
+    let mut block = vec![0x83, 0x86];
+    for (name_index, value) in [(0x04_u8, INVOKE_PATH.to_owned()), (0x01, "node".to_owned())] {
+        block.push(name_index);
+        block.extend(hpack_string(&value));
+    }
+    for (name_index, value) in [
+        ([0x0f_u8, 0x10], "application/grpc".to_owned()),
+        ([0x0f, 0x08], format!("Bearer {token}")),
+    ] {
+        block.extend(name_index);
+        block.extend(hpack_string(&value));
+    }
+    for (name, value) in [
+        ("te", "trailers".to_owned()),
+        (
+            "ostrel-sdk",
+            format!("{}/{}", ostrel_sdk::SDK_NAME, ostrel_sdk::SDK_VERSION),
+        ),
+        ("ostrel-capabilities", CAPABILITIES.to_owned()),
+    ] {
+        block.push(0x00);
+        block.extend(hpack_string(name));
+        block.extend(hpack_string(&value));
+    }
+    block
+}
+
+/// The next frame of the call's stream that the node wrote, skipping the frames of the connection.
+async fn next_call_frame(
+    stream: &mut TcpStream,
+) -> Result<invoke_server_frame::Frame, Box<dyn std::error::Error>> {
+    loop {
+        let (kind, _flags, payload) = next_frame(stream).await?;
+        if kind != FRAME_DATA {
+            continue;
+        }
+        let message = payload
+            .get(5..)
+            .ok_or("a data frame shorter than a message prefix")?;
+        let frame = InvokeServerFrame::decode(message)?
+            .frame
+            .ok_or("an empty frame")?;
+        if !matches!(frame, invoke_server_frame::Frame::Keepalive(_)) {
+            return Ok(frame);
+        }
+    }
+}
+
+/// A caller that speaks HTTP/2 by hand: it starts the call of `first`, reads the call's id from its `Accepted`,
+/// and from then on never answers a ping of the node, so that only the node's cut can end its connection.
+async fn caller_that_ignores_the_shutdown(
+    address: std::net::SocketAddr,
+    token: &str,
+    first: &InvokeClientFrame,
+) -> Result<(TcpStream, CallId), Box<dyn std::error::Error>> {
+    let mut stream =
+        bounded("the connection opening", GRACE, TcpStream::connect(address)).await??;
+    stream.write_all(H2_PREFACE).await?;
+    stream
+        .write_all(&h2_frame(FRAME_SETTINGS, 0, 0, &[])?)
+        .await?;
+    stream
+        .write_all(&h2_frame(
+            FRAME_HEADERS,
+            FLAG_END_HEADERS,
+            1,
+            &invoke_headers(token),
+        )?)
+        .await?;
+    let message = first.encode_to_vec();
+    let mut data = vec![0_u8];
+    data.extend(u32::try_from(message.len())?.to_be_bytes());
+    data.extend(message);
+    stream
+        .write_all(&h2_frame(FRAME_DATA, 0, 1, &data)?)
+        .await?;
+    let call_id = bounded("the call being accepted", GRACE, async {
+        match next_call_frame(&mut stream).await? {
+            invoke_server_frame::Frame::Accepted(accepted) => {
+                Ok::<CallId, Box<dyn std::error::Error>>(accepted.call_id.parse()?)
+            }
+            other => Err(format!("the stream answered {other:?} before Accepted").into()),
+        }
+    })
+    .await??;
+    Ok((stream, call_id))
+}
+
+/// What a call in flight on a connection the node cut leaves behind.
+struct CutInFlight {
+    call_id: CallId,
+    responder: ResponderProcess,
+    /// The caller's connection, which it keeps until the end of the scenario.
+    caller: TcpStream,
+}
+
+/// A keyed call held at a responder of node 1, started by a caller of node 0 that answers no ping of the node:
+/// node 0 is told to drain, tells the call's stream it moved, and cuts the connection when its drain timeout
+/// ran out. Returns once the node has logged the cut, with the responder's handler still held.
+async fn call_in_flight_when_its_connection_is_cut(
+    cluster: &mut Cluster,
+    order: &str,
+) -> Result<CutInFlight, Box<dyn std::error::Error>> {
+    let responder = cluster.responder(1, "warehouse", 4)?;
+    let direct = cluster.client(2).await?;
+    cluster.until_serving(&direct).await?;
+    let token = cluster.raw_client(0).await?.token().to_owned();
+    let (mut caller, call_id) = caller_that_ignores_the_shutdown(
+        cluster.data_address(0),
+        &token,
+        &create_header_frame(order),
+    )
+    .await?;
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+    let drain_timeout = cluster.timing().drain_timeout;
+
+    cluster.nodes[0].terminate()?;
+    let told = bounded(
+        "the node telling the call it moved",
+        GRACE,
+        next_call_frame(&mut caller),
+    )
+    .await??;
+    assert!(
+        matches!(told, invoke_server_frame::Frame::Moved(_)),
+        "{told:?}"
+    );
+    until_cut_logged(&cluster.nodes[0], drain_timeout + GRACE, 1).await?;
+    Ok(CutInFlight {
+        call_id,
+        responder,
+        caller,
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_keyed_call_in_flight_on_a_connection_the_node_cut_is_neither_lost_nor_run_twice_for_the_caller_that_repeats_its_key()
+-> Test {
+    let mut cluster = cluster_serving_contracts(3).await?;
+    let order = Behaviour::Gate("held".to_owned()).order_id("o-cut-key");
+    let CutInFlight {
+        mut responder,
+        caller,
+        ..
+    } = call_in_flight_when_its_connection_is_cut(&mut cluster, &order).await?;
+
+    let again = cluster.client(2).await?;
+    let handle = accepted(&again, create_call(&order, LONG_CALL_TIMEOUT)?).await?;
+    responder.release("held").await?;
+    let completion = bounded("the result", GRACE * 3, handle.result()).await?;
+
+    let Completion::Response(payload) = completion else {
+        return Err(format!("the call was expected to answer, and ended {completion:?}").into());
+    };
+    let created = CreateOrderResponse::decode(payload.as_slice())?;
+    assert_eq!(created.order_id, order);
+    responder.exactly(&format!("started {order}"), 1).await?;
+    drop(caller);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_in_flight_on_a_connection_the_node_cut_is_neither_lost_nor_run_twice_for_the_caller_that_attaches_by_its_id()
+-> Test {
+    let mut cluster = cluster_serving_contracts(3).await?;
+    let order = Behaviour::Gate("held".to_owned()).order_id("o-cut-attach");
+    let CutInFlight {
+        call_id,
+        mut responder,
+        caller,
+    } = call_in_flight_when_its_connection_is_cut(&mut cluster, &order).await?;
+
+    let raw = cluster.raw_client(2).await?;
+    let mut attaching = raw.attach();
+    attaching.send(attach_header_frame(call_id)).await?;
+    let joined = accepted_call_id(&mut attaching).await?;
+    responder.release("held").await?;
+    let done = final_of(&mut attaching).await?;
+
+    assert_eq!(joined, call_id);
+    let outcome = done.outcome.ok_or("the final frame has no outcome")?;
+    assert_eq!(
+        (outcome.code(), outcome.attempts, outcome.call_id.as_str()),
+        (WireCode::Ok, 1, call_id.to_string().as_str())
+    );
+    responder.exactly(&format!("started {order}"), 1).await?;
+    drop(caller);
     Ok(())
 }
