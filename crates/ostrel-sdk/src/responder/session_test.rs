@@ -1783,8 +1783,15 @@ fn grant_of(reg_id: &str, credits: u32) -> wire::GrantInvocations {
 
 /// A Session of both registrations, welcomed, registered and granted: orders holds two credits, billing one.
 async fn established_with_two_contracts(session: &mut crate::responder::test_support::NodeSession) {
+    established_with_two_contracts_welcomed(session, welcome()).await;
+}
+
+async fn established_with_two_contracts_welcomed(
+    session: &mut crate::responder::test_support::NodeSession,
+    welcome: wire::Welcome,
+) {
     session.hello().await;
-    session.send(server::Frame::Welcome(welcome())).await;
+    session.send(server::Frame::Welcome(welcome)).await;
     session.register().await;
     session.register().await;
     session.send(registered_as("registration", REG)).await;
@@ -1793,6 +1800,101 @@ async fn established_with_two_contracts(session: &mut crate::responder::test_sup
         .await;
     session.grant().await;
     session.grant().await;
+}
+
+const ORDERS_DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
+const BILLING_DRAIN_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// A responder of two registrations that wait for their handlers for different times, on a node that answers
+/// a `Drain`, shut down with nothing in flight and having read the `Drain`.
+async fn shut_down_with_two_drain_timeouts() -> (
+    crate::responder::test_support::Running,
+    crate::responder::test_support::NodeSession,
+) {
+    let node = FakeNode::new();
+    let running = running(
+        client_of(&node, issuing_tokens())
+            .serve(handlers(vec![echoing(CREATE)]))
+            .group("orders-group")
+            .capacity(2)
+            .drain_timeout(ORDERS_DRAIN_TIMEOUT)
+            .and_serve(billing_handlers(vec![echoing(ISSUE)]))
+            .group("billing-group")
+            .capacity(1)
+            .drain_timeout(BILLING_DRAIN_TIMEOUT),
+    );
+    let mut session = node.session().await;
+    established_with_two_contracts_welcomed(&mut session, welcome_listing_drain_ack()).await;
+    running.shut_down();
+    session.drain().await;
+    (running, session)
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_registrations_are_given_up_at_once_when_drained_comes_before_the_first_drain_timeout()
+{
+    let (running, mut session) = shut_down_with_two_drain_timeouts().await;
+    let asked = Instant::now();
+
+    session.send(drained()).await;
+
+    assert_eq!(session.deregister().await.reg_id, REG);
+    assert_eq!(session.deregister().await.reg_id, REG_BILLING);
+    assert!(session.closed_by_the_sdk().await);
+    assert_eq!(asked.elapsed(), Duration::ZERO);
+    assert_eq!(running.ended().await, Ok(()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_first_drain_timeout_passing_does_not_close_a_responder_the_node_may_still_invoke_through_another_registration()
+ {
+    let (running, mut session) = shut_down_with_two_drain_timeouts().await;
+    let asked = Instant::now();
+
+    advance(ORDERS_DRAIN_TIMEOUT + Duration::from_secs(1)).await;
+    settled().await;
+    session.send(invocation(CALL, 1, ISSUE, b"claimed")).await;
+    let result = session.result().await;
+    session.send(result_ack(CALL, 1, true, false)).await;
+    settled().await;
+    assert_eq!(
+        session.written(),
+        Vec::new(),
+        "the node has not said it claims nothing more, and the longest drain timeout has not come"
+    );
+    session.send(drained()).await;
+
+    assert_eq!(payload_of(&result), b"claimed");
+    assert_eq!(session.deregister().await.reg_id, REG);
+    assert_eq!(session.deregister().await.reg_id, REG_BILLING);
+    assert!(session.closed_by_the_sdk().await);
+    assert_eq!(
+        asked.elapsed(),
+        ORDERS_DRAIN_TIMEOUT + Duration::from_secs(1)
+    );
+    assert_eq!(running.ended().await, Ok(()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_registrations_are_given_up_at_the_longest_drain_timeout_when_drained_never_comes() {
+    let (running, mut session) = shut_down_with_two_drain_timeouts().await;
+    let asked = Instant::now();
+
+    advance(ORDERS_DRAIN_TIMEOUT + Duration::from_secs(1)).await;
+    settled().await;
+    assert_eq!(
+        session.written(),
+        Vec::new(),
+        "the registration that waits longest still waits"
+    );
+    assert!(running.is_serving());
+    let deregistered = session.deregister().await;
+
+    assert_eq!(deregistered.reg_id, REG);
+    assert_eq!(session.deregister().await.reg_id, REG_BILLING);
+    assert!(session.closed_by_the_sdk().await);
+    assert_eq!(asked.elapsed(), BILLING_DRAIN_TIMEOUT);
+    assert_eq!(running.ended().await, Ok(()));
 }
 
 #[tokio::test(start_paused = true)]
