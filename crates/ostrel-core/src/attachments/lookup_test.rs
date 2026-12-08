@@ -611,3 +611,16 @@ fn a_terminal_call_says_whether_a_cancel_of_it_was_requested() {
         }
     );
 }
+
+#[test]
+fn the_detail_of_a_call_no_party_may_have_is_the_one_constant_a_cancel_by_key_answers_too() {
+    assert_eq!(UNKNOWN_CALL, "unknown call");
+    assert_eq!(
+        CallRefused::NotFound {
+            call_id: CallId::generate()
+        }
+        .outcome()
+        .detail,
+        UNKNOWN_CALL
+    );
+}
