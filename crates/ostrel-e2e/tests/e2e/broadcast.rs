@@ -1933,7 +1933,9 @@ fn announce_call(value: u32) -> Result<Call, Box<dyn Error>> {
 fn response_of(completion: Completion) -> Result<Vec<u8>, Box<dyn Error>> {
     match completion {
         Completion::Response(payload) => Ok(payload),
-        other => Err(format!("the call ended {other:?}").into()),
+        other @ (Completion::Declared(_) | Completion::Failed(_)) => {
+            Err(format!("the call ended {other:?}").into())
+        }
     }
 }
 

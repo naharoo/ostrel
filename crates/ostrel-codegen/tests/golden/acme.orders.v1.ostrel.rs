@@ -2590,7 +2590,7 @@ impl NoticesAnnounceCall {
         match self.branches().await {
             Ok(branches) => branches.collect().await,
             Err(error) => Err(NoticesAnnounceCollectFailed {
-                error,
+                error: Box::new(error),
                 branches: Vec::new(),
             }),
         }
@@ -2672,7 +2672,7 @@ impl NoticesAnnounceCollected {
 /// Why a call of `acme.orders.v1.Notices/Announce` was not decided with a response: its error, and the branches that were received before it.
 #[derive(Debug)]
 pub struct NoticesAnnounceCollectFailed {
-    error: CallError<NoticesAnnounceError>,
+    error: Box<CallError<NoticesAnnounceError>>,
     branches: Vec<NoticesAnnounceBranch>,
 }
 
@@ -2686,7 +2686,7 @@ impl NoticesAnnounceCollectFailed {
     }
 
     pub fn into_parts(self) -> (CallError<NoticesAnnounceError>, Vec<NoticesAnnounceBranch>) {
-        (self.error, self.branches)
+        (*self.error, self.branches)
     }
 }
 
@@ -2698,7 +2698,7 @@ impl fmt::Display for NoticesAnnounceCollectFailed {
 
 impl std::error::Error for NoticesAnnounceCollectFailed {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&self.error)
+        Some(&*self.error)
     }
 }
 
@@ -2717,7 +2717,10 @@ fn notices_announce_collected(
     let branches: Vec<NoticesAnnounceBranch> = branches.into_iter().map(notices_announce_branch).collect();
     match completed(outcome, notices_announce_error) {
         Ok(outcome) => Ok(NoticesAnnounceCollected { outcome, branches }),
-        Err(error) => Err(NoticesAnnounceCollectFailed { error, branches }),
+        Err(error) => Err(NoticesAnnounceCollectFailed {
+            error: Box::new(error),
+            branches,
+        }),
     }
 }
 
@@ -2848,7 +2851,7 @@ impl NoticesConfirmCall {
         match self.branches().await {
             Ok(branches) => branches.collect().await,
             Err(error) => Err(NoticesConfirmCollectFailed {
-                error,
+                error: Box::new(error),
                 branches: Vec::new(),
             }),
         }
@@ -2930,7 +2933,7 @@ impl NoticesConfirmCollected {
 /// Why a call of `acme.orders.v1.Notices/Confirm` was not decided with a response: its error, and the branches that were received before it.
 #[derive(Debug)]
 pub struct NoticesConfirmCollectFailed {
-    error: CallError<NoticesConfirmError>,
+    error: Box<CallError<NoticesConfirmError>>,
     branches: Vec<NoticesConfirmBranch>,
 }
 
@@ -2944,7 +2947,7 @@ impl NoticesConfirmCollectFailed {
     }
 
     pub fn into_parts(self) -> (CallError<NoticesConfirmError>, Vec<NoticesConfirmBranch>) {
-        (self.error, self.branches)
+        (*self.error, self.branches)
     }
 }
 
@@ -2956,7 +2959,7 @@ impl fmt::Display for NoticesConfirmCollectFailed {
 
 impl std::error::Error for NoticesConfirmCollectFailed {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&self.error)
+        Some(&*self.error)
     }
 }
 
@@ -2975,7 +2978,10 @@ fn notices_confirm_collected(
     let branches: Vec<NoticesConfirmBranch> = branches.into_iter().map(notices_confirm_branch).collect();
     match completed(outcome, notices_confirm_error) {
         Ok(outcome) => Ok(NoticesConfirmCollected { outcome, branches }),
-        Err(error) => Err(NoticesConfirmCollectFailed { error, branches }),
+        Err(error) => Err(NoticesConfirmCollectFailed {
+            error: Box::new(error),
+            branches,
+        }),
     }
 }
 

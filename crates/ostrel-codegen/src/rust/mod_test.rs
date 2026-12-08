@@ -1363,7 +1363,7 @@ fn the_collected_call_of_a_broadcast_is_the_decided_response_with_every_branch()
          branches.into_iter().map(orders_create_branch).collect();\n    \
          match completed(outcome, orders_create_error) {\n        \
          Ok(outcome) => Ok(OrdersCreateCollected { outcome, branches }),\n        \
-         Err(error) => Err(OrdersCreateCollectFailed { error, branches }),\n    }\n}",
+         Err(error) => Err(OrdersCreateCollectFailed {\n            error: Box::new(error),\n            branches,\n        }),\n    }\n}",
     );
 }
 
@@ -1373,7 +1373,7 @@ fn the_error_of_a_collected_broadcast_is_the_calls_error_with_the_branches_recei
 
     assert_declares(
         &stub,
-        "pub struct OrdersCreateCollectFailed {\n    error: CallError<OrdersCreateError>,\n    \
+        "pub struct OrdersCreateCollectFailed {\n    error: Box<CallError<OrdersCreateError>>,\n    \
          branches: Vec<OrdersCreateBranch>,\n}",
     );
     assert_declares(
@@ -1383,7 +1383,7 @@ fn the_error_of_a_collected_broadcast_is_the_calls_error_with_the_branches_recei
     assert_declares(
         &stub,
         "    pub fn into_parts(self) -> (CallError<OrdersCreateError>, Vec<OrdersCreateBranch>) {\n        \
-         (self.error, self.branches)\n    }",
+         (*self.error, self.branches)\n    }",
     );
     assert_declares(
         &stub,
@@ -1395,7 +1395,7 @@ fn the_error_of_a_collected_broadcast_is_the_calls_error_with_the_branches_recei
         &stub,
         "impl std::error::Error for OrdersCreateCollectFailed {\n    \
          fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {\n        \
-         Some(&self.error)\n    }\n}",
+         Some(&*self.error)\n    }\n}",
     );
 }
 
@@ -1406,7 +1406,7 @@ fn a_broadcast_the_node_refuses_collects_the_failure_and_no_branch() {
     assert_declares(
         &stub,
         "        match self.branches().await {\n            Ok(branches) => branches.collect().await,\n            \
-         Err(error) => Err(OrdersCreateCollectFailed {\n                error,\n                \
+         Err(error) => Err(OrdersCreateCollectFailed {\n                error: Box::new(error),\n                \
          branches: Vec::new(),\n            }),\n        }",
     );
 }

@@ -1072,7 +1072,7 @@ fn broadcast_methods(service: &Service, op: &Op) -> Vec<String> {
         "        match self.branches().await {".to_owned(),
         "            Ok(branches) => branches.collect().await,".to_owned(),
         format!("            Err(error) => Err({failed} {{"),
-        "                error,".to_owned(),
+        "                error: Box::new(error),".to_owned(),
         "                branches: Vec::new(),".to_owned(),
         "            }),".to_owned(),
         "        }".to_owned(),
@@ -1207,7 +1207,7 @@ fn collect_failed_item(service: &Service, op: &Op) -> Vec<String> {
         ),
         "#[derive(Debug)]".to_owned(),
         format!("pub struct {failed} {{"),
-        format!("    error: {error},"),
+        format!("    error: Box<{error}>,"),
         format!("    branches: Vec<{branch}>,"),
         "}".to_owned(),
         String::new(),
@@ -1221,7 +1221,7 @@ fn collect_failed_item(service: &Service, op: &Op) -> Vec<String> {
         "    }".to_owned(),
         String::new(),
         format!("    pub fn into_parts(self) -> ({error}, Vec<{branch}>) {{"),
-        "        (self.error, self.branches)".to_owned(),
+        "        (*self.error, self.branches)".to_owned(),
         "    }".to_owned(),
         "}".to_owned(),
         String::new(),
@@ -1233,7 +1233,7 @@ fn collect_failed_item(service: &Service, op: &Op) -> Vec<String> {
         String::new(),
         format!("impl std::error::Error for {failed} {{"),
         "    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {".to_owned(),
-        "        Some(&self.error)".to_owned(),
+        "        Some(&*self.error)".to_owned(),
         "    }".to_owned(),
         "}".to_owned(),
     ]
@@ -1275,7 +1275,9 @@ fn collected_fn_item(service: &Service, op: &Op) -> Vec<String> {
             decoder_of(service, op)
         ),
         format!("        Ok(outcome) => Ok({collected} {{ outcome, branches }}),"),
-        format!("        Err(error) => Err({failed} {{ error, branches }}),"),
+        format!(
+            "        Err(error) => Err({failed} {{\n            error: Box::new(error),\n            branches,\n        }}),"
+        ),
         "    }".to_owned(),
         "}".to_owned(),
     ]
