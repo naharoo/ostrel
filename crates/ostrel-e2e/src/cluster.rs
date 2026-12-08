@@ -18,7 +18,7 @@ use tokio::process::Command;
 
 use crate::config_options::{ADMIN_SUBJECT, OptionsError, SigningKey};
 use crate::issuer::{Issuer, IssuerError};
-use crate::node::{Launch, Node, StartError};
+use crate::node::{ExitError, Launch, Node, StartError};
 use crate::node_config::{
     CLIENT_ID, CLIENT_SECRET, Extra, NodeConfig, REDIS_URL_VAR, SIGNING_KEYS_VAR, Timing,
 };
@@ -82,6 +82,8 @@ pub enum ClusterError {
     Migrate(String),
     #[error(transparent)]
     Stalled(#[from] Stalled),
+    #[error(transparent)]
+    Exit(#[from] ExitError),
     #[error(transparent)]
     Client(#[from] ClientError),
     #[error("{0}")]

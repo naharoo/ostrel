@@ -128,18 +128,22 @@ impl DevNode {
 
     /// The exit of the node, with everything it printed on either stream.
     async fn exited(&self, status: std::process::ExitStatus) -> DevNodeError {
-        for stream in [&self.errors, &self.logs] {
-            if let Err(stalled) = stream.completed(GRACE).await {
-                return DevNodeError::Unready(stalled);
+        let mut stalled = Vec::new();
+        for (name, stream) in [("standard error", &self.errors), ("log", &self.logs)] {
+            if let Err(stall) = stream.completed(GRACE).await {
+                stalled.push(format!("the {name} stream did not end: {stall}"));
             }
         }
-        let output = self
+        let mut output = self
             .errors
             .lines()
             .into_iter()
             .chain(self.logs.lines())
             .collect::<Vec<_>>()
             .join("\n");
+        for stall in stalled {
+            output.push_str(&format!("\n({stall})"));
+        }
         DevNodeError::Exited { status, output }
     }
 

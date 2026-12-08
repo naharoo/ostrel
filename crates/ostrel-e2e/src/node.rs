@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, BufReader};
 use tokio::process::{Child, Command};
-use tokio::task::JoinHandle;
+use tokio::sync::watch;
 
 use crate::node_config::{Extra, NodeConfig, REDIS_URL_VAR, SIGNING_KEYS_VAR, Timing};
 use crate::ports::Ports;
@@ -47,24 +47,66 @@ pub enum StartError {
 }
 
 /// What a node printed, line by line, on either stream.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Logs {
     lines: Arc<Mutex<Vec<String>>>,
-    readers: Arc<Mutex<Vec<JoinHandle<()>>>>,
+    open_streams: Arc<watch::Sender<usize>>,
+}
+
+impl Default for Logs {
+    fn default() -> Self {
+        Self {
+            lines: Arc::default(),
+            open_streams: Arc::new(watch::Sender::new(0)),
+        }
+    }
+}
+
+/// A process that exited whose output did not end in time: what it exited with and what it printed so far.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{stalled}: the process exited with {status} and printed so far: {output}")]
+pub struct OutputStalled {
+    pub stalled: Stalled,
+    pub status: ExitStatus,
+    pub output: String,
+}
+
+/// Why a process was not seen to exit with all its output: it did not exit in time, or its output did not end.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ExitError {
+    #[error("{0}")]
+    Exit(#[from] Stalled),
+    #[error("{0}")]
+    Output(#[from] OutputStalled),
 }
 
 impl Logs {
-    /// Returns once every collected stream reached its end, so that the lines hold all the process printed. The
-    /// streams of a process end when it exits.
+    /// Returns once every collected stream reached its end, so that the lines hold all the process printed, and
+    /// returns again, at once, for as long as they stay ended; a stall leaves the streams as they were, so that a
+    /// later call waits for them again. The streams of a process end when it exits.
     pub async fn completed(&self, within: Duration) -> Result<(), Stalled> {
-        let readers =
-            std::mem::take(&mut *self.readers.lock().unwrap_or_else(PoisonError::into_inner));
+        let mut open = self.open_streams.subscribe();
         bounded("the output of the process ending", within, async {
-            for reader in readers {
-                drop(reader.await);
-            }
+            drop(open.wait_for(|streams| *streams == 0).await);
         })
         .await
+    }
+
+    /// As [`Logs::completed`] for the output of a process that exited with `status`: a stall reports the status
+    /// and the lines collected so far.
+    pub async fn completed_after_exit(
+        &self,
+        status: ExitStatus,
+        within: Duration,
+    ) -> Result<ExitStatus, OutputStalled> {
+        match self.completed(within).await {
+            Ok(()) => Ok(status),
+            Err(stalled) => Err(OutputStalled {
+                stalled,
+                status,
+                output: self.lines().join("\n"),
+            }),
+        }
     }
 
     pub fn lines(&self) -> Vec<String> {
@@ -83,16 +125,23 @@ impl Logs {
 
     pub(crate) fn collect_from(&self, stream: impl AsyncRead + Unpin + Send + 'static) {
         let logs = self.clone();
-        let reader = tokio::spawn(async move {
+        self.open_streams.send_modify(|streams| *streams += 1);
+        tokio::spawn(async move {
+            let _ended = StreamEnded(Arc::clone(&logs.open_streams));
             let mut lines = BufReader::new(stream).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 logs.push(line);
             }
         });
-        self.readers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(reader);
+    }
+}
+
+/// Counts a stream as ended when its reader ends, however it ends.
+struct StreamEnded(Arc<watch::Sender<usize>>);
+
+impl Drop for StreamEnded {
+    fn drop(&mut self) {
+        self.0.send_modify(|streams| *streams -= 1);
     }
 }
 
@@ -194,11 +243,11 @@ impl Node {
         let Some(status) = self.child().try_wait().map_err(StartError::Spawn)? else {
             return Ok(None);
         };
-        self.logs.completed(GRACE).await?;
-        Ok(Some(StartError::Exited {
-            status,
-            output: self.logs.lines().join("\n"),
-        }))
+        let output = match self.logs.completed_after_exit(status, GRACE).await {
+            Ok(_exited) => self.logs.lines().join("\n"),
+            Err(stalled) => stalled.to_string(),
+        };
+        Ok(Some(StartError::Exited { status, output }))
     }
 
     /// Whether the node said it is ready on its own streams and its ops port answers `/readyz` with 200.
@@ -266,10 +315,9 @@ impl Node {
         child.kill().await?;
         let status = child.wait().await?;
         self.logs
-            .completed(GRACE)
+            .completed_after_exit(status, GRACE)
             .await
-            .map_err(std::io::Error::other)?;
-        Ok(status)
+            .map_err(std::io::Error::other)
     }
 
     /// Asks the node to drain, as an orchestrator does: `SIGTERM`.
@@ -296,14 +344,13 @@ impl Node {
     }
 
     /// The exit of a node that was asked to drain, within `within`.
-    pub async fn exited_within(&mut self, within: Duration) -> Result<ExitStatus, Stalled> {
+    pub async fn exited_within(&mut self, within: Duration) -> Result<ExitStatus, ExitError> {
         let ended = bounded("the node exiting", within, self.child().wait()).await?;
         let status = ended.map_err(|_unwaitable| Stalled {
             what: "the node exiting",
             within,
         })?;
-        self.logs.completed(GRACE).await?;
-        Ok(status)
+        Ok(self.logs.completed_after_exit(status, GRACE).await?)
     }
 
     /// The process id of the node, until it has exited: a process that exited and was not yet waited for has

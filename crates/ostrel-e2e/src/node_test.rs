@@ -88,6 +88,71 @@ async fn logs_are_not_complete_while_a_stream_is_open() {
 }
 
 #[tokio::test]
+async fn logs_that_did_not_end_in_time_are_incomplete_again_for_the_next_call_until_the_stream_ends()
+ {
+    let logs = Logs::default();
+    let (writer, reader) = tokio::io::duplex(1024);
+    logs.collect_from(reader);
+    let within = Duration::from_millis(100);
+    let stall = Err(Stalled {
+        what: "the output of the process ending",
+        within,
+    });
+
+    let first = logs.completed(within).await;
+    let second = logs.completed(within).await;
+    drop(writer);
+    let third = logs.completed(Duration::from_secs(5)).await;
+    let fourth = logs.completed(within).await;
+
+    assert_eq!((first, second), (stall.clone(), stall));
+    assert_eq!((third, fourth), (Ok(()), Ok(())));
+}
+
+async fn exit_status_of(command: &str) -> ExitStatus {
+    Command::new("sh")
+        .arg("-c")
+        .arg(command)
+        .status()
+        .await
+        .expect("sh runs")
+}
+
+#[tokio::test]
+async fn output_that_did_not_end_after_an_exit_reports_the_status_and_the_lines_so_far() {
+    let logs = Logs::default();
+    let (mut writer, reader) = tokio::io::duplex(1024);
+    logs.collect_from(reader);
+    writer
+        .write_all(b"so far\n")
+        .await
+        .expect("the pipe takes bytes");
+    until("the line being collected", GRACE, || async {
+        (logs.lines() == ["so far"]).then_some(())
+    })
+    .await
+    .expect("the line is collected");
+    let status = exit_status_of("exit 3").await;
+    let within = Duration::from_millis(100);
+
+    let completed = logs.completed_after_exit(status, within).await;
+
+    assert_eq!(
+        completed,
+        Err(OutputStalled {
+            stalled: Stalled {
+                what: "the output of the process ending",
+                within
+            },
+            status,
+            output: "so far".to_owned(),
+        })
+    );
+    drop(writer);
+    assert_eq!(logs.completed_after_exit(status, GRACE).await, Ok(status));
+}
+
+#[tokio::test]
 async fn a_node_that_exited_reports_every_line_it_printed_before_it_exited() {
     let mut child = Command::new("sh")
         .arg("-c")
