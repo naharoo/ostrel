@@ -4,7 +4,7 @@ use crate::node_records::{BranchRecord, branch_field, branch_record};
 use crate::registration_credits::{Registration, parse_number, registration_key};
 use testcontainers::core::{ExecCommand, IntoContainerPort, WaitFor};
 use testcontainers::runners::AsyncRunner;
-use testcontainers::{ContainerAsync, GenericImage};
+use testcontainers::{ContainerAsync, GenericImage, ImageExt};
 
 const PORT: u16 = 6379;
 const READY: &str = "Ready to accept connections";
@@ -60,6 +60,7 @@ impl Redis {
         let container = GenericImage::new(image, tag)
             .with_exposed_port(PORT.tcp())
             .with_wait_for(WaitFor::message_on_stdout(READY))
+            .with_container_name(crate::container_name::unique("redis"))
             .start()
             .await?;
         let host = container.get_host().await?;

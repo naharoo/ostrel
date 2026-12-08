@@ -18,7 +18,7 @@ use ostrel_backend::types::{
     ExpiryId, ExpiryKind, ExpirySubject, NewCall, Registration, Revision, RevisionMeta,
     RevisionNumber, SessionId, Target,
 };
-use ostrel_backend::{Backend as _, Clock as _, ManualClock};
+use ostrel_backend::{Backend as _, Clock, ManualClock};
 use ostrel_config::{
     ClientAuthConfig, ClientEntry, ClientMethods, ClientSecretHash, ClientSecretMethod,
     ClusterConfig, ConfigDuration, ListenerConfig, SecretRef, SecretSource,
@@ -1196,6 +1196,47 @@ pub(crate) fn new_call(settings: CallSettings, admitted_at: Ts) -> NewCall {
 
 fn milliseconds(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).expect("a test duration fits in milliseconds")
+}
+
+/// A manual clock whose sleepers do not wait for a test to move it: a sleep moves the clock to its instant and
+/// ends, as the runtime's paused timer does for tokio's, so that a test of something that waits runs through the
+/// wait and reads, on the clock, how long it took.
+#[derive(Debug)]
+pub(crate) struct AutoClock(ManualClock);
+
+impl AutoClock {
+    pub(crate) fn new(start: Ts) -> Self {
+        Self(ManualClock::new(start))
+    }
+}
+
+impl std::ops::Deref for AutoClock {
+    type Target = ManualClock;
+
+    fn deref(&self) -> &ManualClock {
+        &self.0
+    }
+}
+
+impl Clock for AutoClock {
+    fn now(&self) -> Ts {
+        self.0.now()
+    }
+
+    fn sleep_until(&self, until: Ts) -> ostrel_backend::Sleep<'_> {
+        if until > self.0.now() {
+            self.0
+                .set(until)
+                .expect("the clock moves forward to the instant");
+        }
+        Box::pin(std::future::ready(()))
+    }
+}
+
+pub(crate) fn auto_local_clock() -> Arc<AutoClock> {
+    Arc::new(AutoClock::new(
+        Ts::try_from(LOCAL_START_MICROS).expect("test time is valid"),
+    ))
 }
 
 pub(crate) fn local_clock() -> Arc<ManualClock> {

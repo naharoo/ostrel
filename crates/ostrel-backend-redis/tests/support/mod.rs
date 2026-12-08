@@ -19,6 +19,9 @@ use testcontainers::core::{ExecCommand, IntoContainerPort, WaitFor};
 use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, GenericImage, ImageExt};
 
+#[path = "../../src/container_name.rs"]
+mod container_name;
+
 const PORT: u16 = 6379;
 const READY: &str = "Ready to accept connections";
 /// Where a TLS server finds its certificates. The server waits for them, as they can only be issued once the
@@ -53,6 +56,7 @@ impl Server {
         let container = self
             .base_image()
             .with_wait_for(WaitFor::message_on_stdout(READY))
+            .with_container_name(container_name::unique(self.server_binary()))
             .start()
             .await
             .map_err(|error| docker_needed(&error))?;
@@ -117,6 +121,7 @@ pub(crate) async fn start_awaiting_tls_files(
     image
         .with_entrypoint("sh")
         .with_cmd(["-c", script.as_str()])
+        .with_container_name(container_name::unique("tls"))
         .start()
         .await
         .map_err(|error| docker_needed(&error))

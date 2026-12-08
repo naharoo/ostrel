@@ -1,16 +1,14 @@
 //! The clock the nodes of a manual-clock cluster share, and the file a scenario moves it through.
 //!
-//! Every node of the cluster reads the system clock plus an offset kept in one file, so a scenario that adds
-//! to the offset moves the time of all nodes, and the time the Backend takes from them, by the same amount.
-//! Each node process takes the move up by itself, its own clock first. Time still passes by itself between
-//! advances.
+//! Every node of the cluster reads a clock plus an offset kept in the file, so a scenario that adds to the offset
+//! moves the time of all nodes, and the time the Backend takes from them, by the same amount. Each node process
+//! takes the move up by itself. Whether time passes by itself between moves depends on how the file was made.
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
-use ostrel_backend::{Clock, SystemClock};
+use ostrel_backend::{Clock, ManualClock, SystemClock};
 use ostrel_proto::identifiers::Ts;
 
 /// The environment variable that names the offset file a node reads its clock from.
@@ -36,8 +34,10 @@ pub struct ClockFile {
 }
 
 impl ClockFile {
-    /// Makes the file, holding no offset.
+    /// Makes the file, holding no offset, and records beside it the time every clock of the cluster starts at,
+    /// which is now.
     pub fn create(path: PathBuf) -> Result<Self, ClockFileError> {
+        write_whole(&made_at_path(&path), SystemClock.now().unix_micros())?;
         let file = Self { path };
         file.write(0)?;
         Ok(file)
@@ -46,6 +46,11 @@ impl ClockFile {
     /// The file a cluster already made.
     pub fn at(path: PathBuf) -> Self {
         Self { path }
+    }
+
+    /// The time the clocks of the cluster started at, if the file records it.
+    pub fn started_at(&self) -> Option<Ts> {
+        made_at(&self.path)
     }
 
     pub fn path(&self) -> &std::path::Path {
@@ -103,6 +108,18 @@ fn write_whole(path: &std::path::Path, micros: i64) -> Result<(), ClockFileError
         .map_err(|error| ClockFileError::Io(error.to_string()))
 }
 
+/// The file that holds the time the offset file was made, which is where every clock of the cluster starts.
+fn made_at_path(path: &std::path::Path) -> PathBuf {
+    path.with_file_name(MADE_AT_NAME)
+}
+
+const MADE_AT_NAME: &str = "clock-made-at";
+
+fn made_at(path: &std::path::Path) -> Option<Ts> {
+    let content = std::fs::read_to_string(made_at_path(path)).ok()?;
+    Ts::try_from(parse(&content)?).ok()
+}
+
 /// The start of the name of the file in which a node process says it has read an advance.
 const ACKNOWLEDGEMENT_PREFIX: &str = "clock-ack-";
 
@@ -112,9 +129,9 @@ const LOOK_INTERVAL: Duration = Duration::from_millis(5);
 /// Carries every move of the offset file into this process, and says so in the acknowledgement file of the
 /// process once it has. Run by the end-to-end node binary, which is the only process that reads a manual clock.
 ///
-/// The order is the point: the node clock is put ahead first, `clock` (the time the scripts of this process
-/// hand the Backend) moves second, and the node clock reads Backend time last. A reaper that finds an entry due
-/// in the moved time therefore never computes an instant of its own in the time before the move.
+/// The node's local clock is the same clock as the time its scripts hand the Backend, so one move of it is one
+/// move of both. The node clocks are then asked to read Backend time again, and the move is acknowledged once
+/// every one of them has.
 pub fn follow_advances(path: PathBuf, clock: Arc<FileClock>) {
     let file = ClockFile::at(path);
     let pid = std::process::id();
@@ -124,9 +141,6 @@ pub fn follow_advances(path: PathBuf, clock: Arc<FileClock>) {
             if let Ok(offset) = file.offset()
                 && seen != Some(offset)
             {
-                if let Ok(micros) = i64::try_from(offset.as_micros()) {
-                    ostrel_core::node_clock::forced_refresh::raise_offset_floor(micros);
-                }
                 clock.adopt(offset);
                 let request = ostrel_core::node_clock::forced_refresh::request();
                 while ostrel_core::node_clock::forced_refresh::refreshed() < request {
@@ -148,47 +162,62 @@ fn parse(content: &str) -> Option<i64> {
         .filter(|micros| *micros >= 0)
 }
 
-/// The time the scripts of a node process hand the Backend: the system clock plus the offset the process has
-/// adopted, which never goes back. It starts at the offset the file holds and moves only when it is told to, so
-/// that the process decides when its Backend time moves; see [`follow_advances`].
+/// The time a node process reads: the time the file was made plus the offset the process has adopted, which
+/// never goes back. It is the node's own local time and the time its scripts hand the Backend, and it stands
+/// still between the moves of the file and moves only when the process adopts an offset, so a sleeper on it ends
+/// when an adoption reaches its instant. See [`follow_advances`].
 #[derive(Debug)]
 pub struct FileClock {
-    offset_micros: AtomicI64,
+    start: Ts,
+    clock: ManualClock,
 }
 
 impl FileClock {
-    /// A clock at the offset the file at `path` holds now, or at none when the file is gone or unreadable.
-    pub fn new(path: PathBuf) -> Self {
+    /// A clock at the offset the file at `path` holds now, counted from the time the file was made; from the
+    /// system clock's reading now where the file records none.
+    pub fn new(path: impl AsRef<std::path::Path>) -> Self {
+        let path = path.as_ref();
         let held = std::fs::read_to_string(path)
             .ok()
             .and_then(|content| parse(&content))
             .unwrap_or(0);
-        Self {
-            offset_micros: AtomicI64::new(held),
+        let start = made_at(path).unwrap_or_else(|| SystemClock.now());
+        let clock = Self {
+            start,
+            clock: ManualClock::new(start),
+        };
+        if let Ok(micros) = u64::try_from(held) {
+            clock.adopt(Duration::from_micros(micros));
         }
+        clock
     }
 
-    /// Moves the clock to `offset` ahead of the system clock, unless it is further ahead already or no time is
+    /// Moves the clock to `offset` ahead of where it started, unless it is further ahead already or no time is
     /// that far ahead.
     pub fn adopt(&self, offset: Duration) {
-        if let Ok(micros) = i64::try_from(offset.as_micros()) {
-            self.offset_micros.fetch_max(micros, Ordering::SeqCst);
+        let Ok(micros) = i64::try_from(offset.as_micros()) else {
+            return;
+        };
+        let adopted = self
+            .start
+            .unix_micros()
+            .checked_add(micros)
+            .and_then(|micros| Ts::try_from(micros).ok());
+        if let Some(adopted) = adopted
+            && adopted > self.clock.now()
+        {
+            self.clock.set(adopted).unwrap_or_default();
         }
-    }
-
-    fn offset(&self) -> i64 {
-        self.offset_micros.load(Ordering::SeqCst)
     }
 }
 
 impl Clock for FileClock {
     fn now(&self) -> Ts {
-        let system = SystemClock.now();
-        system
-            .unix_micros()
-            .checked_add(self.offset())
-            .and_then(|micros| Ts::try_from(micros).ok())
-            .unwrap_or(system)
+        self.clock.now()
+    }
+
+    fn sleep_until(&self, until: Ts) -> ostrel_backend::Sleep<'_> {
+        self.clock.sleep_until(until)
     }
 }
 

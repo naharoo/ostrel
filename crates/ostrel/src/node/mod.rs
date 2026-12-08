@@ -13,11 +13,11 @@ pub mod serving;
 mod start;
 mod startup;
 pub mod use_cases;
+mod wall_clock;
 
 use std::future::Future;
 use std::io::Write;
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use axum::Router;
 use ostrel_auth::cel::CelCompiler;
@@ -60,6 +60,7 @@ use self::serving::{BindFailed, Connections, ListenFailed, serve_port};
 use self::start::Start;
 pub use self::startup::StartStep;
 use self::startup::{Checkpoints, Started, Taken, ended};
+use self::wall_clock::wall_clock;
 use crate::backend::BackendOpenError;
 use crate::cli::Cli;
 use crate::config_check::ConfigProblems;
@@ -119,11 +120,6 @@ impl std::fmt::Display for Listeners {
 }
 
 impl std::error::Error for Listeners {}
-
-/// Reads the wall clock, which is what every access token is checked against.
-fn wall_clock() -> Arc<dyn Fn() -> SystemTime + Send + Sync> {
-    Arc::new(SystemTime::now)
-}
 
 /// Runs the node the config file names until `shutdown` resolves, then drains it.
 pub async fn serve(
@@ -332,7 +328,7 @@ async fn starting(
                 latest,
             },
             Arc::new(control_auth),
-            wall_clock(),
+            wall_clock(clock),
         );
         Some((control_listener, admin_api))
     } else {
@@ -418,7 +414,7 @@ async fn starting(
             attachments,
             cancellations,
         });
-        let responders = use_cases::responder_use_cases(sessions, &client.auth, wall_clock());
+        let responders = use_cases::responder_use_cases(sessions, &client.auth, wall_clock(clock));
         let sdks = SupportWindow::new(version::binary_release(), &config.sdk);
         for listener in &served_listeners {
             unless_asked_to_stop!(checkpoints, StartStep::Listener);
@@ -431,7 +427,7 @@ async fn starting(
                 authentication: CallerAuthentication::new(
                     listener.clone(),
                     caller_auth.clone(),
-                    wall_clock(),
+                    wall_clock(clock),
                 ),
                 drain: streams.signal(),
                 sdks: sdks.clone(),
@@ -442,7 +438,12 @@ async fn starting(
             };
             data_ports.push((
                 bound_listener,
-                data_listener(listener, service, client, config.auth.client.as_ref()),
+                data_listener(
+                    listener,
+                    service,
+                    (client, clock),
+                    config.auth.client.as_ref(),
+                ),
             ));
         }
     }
@@ -611,7 +612,7 @@ async fn single_replica_warning(
 fn data_listener(
     listener: &ListenerConfig,
     service: GatewayService,
-    client: &ClientAuthentication,
+    (client, clock): (&ClientAuthentication, &'static NodeClock),
     client_config: Option<&ClientAuthConfig>,
 ) -> Router {
     let gateway = Router::new().fallback_service(server(service));
@@ -624,7 +625,7 @@ fn data_listener(
             Arc::clone(&client.limits),
             &AuthorizationServerMetadata::from_config(client_config),
             TrustedProxies::new(listener.trusted_proxies.clone()),
-            wall_clock(),
+            wall_clock(clock),
         )
         .into_router(),
     )

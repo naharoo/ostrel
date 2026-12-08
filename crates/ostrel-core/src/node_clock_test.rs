@@ -484,3 +484,45 @@ mod refreshes_of_their_own {
         );
     }
 }
+
+#[cfg(feature = "test-clock")]
+mod local_clock_of_a_process {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_node_clock_reads_the_local_clock_the_process_installed_instead_of_the_one_it_is_given()
+     {
+        let refreshes = Arc::new(Refreshes::new());
+        let installed = local_clock();
+        installed.advance(Duration::from_secs(40)).unwrap();
+        refreshes.install_local_clock(Arc::clone(&installed) as Arc<dyn Clock>);
+        let given = local_clock();
+        let backend = FakeBackend::new(backend_clock());
+
+        let clock = NodeClock::sync_with(Arc::clone(&refreshes), given, &backend)
+            .await
+            .unwrap();
+
+        assert_eq!(clock.local_now(), ts(LOCAL_START_MICROS + 40_000_000));
+        installed.advance(Duration::from_secs(2)).unwrap();
+        assert_eq!(clock.local_now(), ts(LOCAL_START_MICROS + 42_000_000));
+        assert_eq!(
+            clock.backend_now(),
+            Ok(ts(LOCAL_START_MICROS + micros(BACKEND_AHEAD) + 2_000_000))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_node_clock_reads_the_local_clock_it_is_given_where_the_process_installed_none() {
+        let refreshes = Arc::new(Refreshes::new());
+        let given = local_clock();
+        given.advance(Duration::from_secs(7)).unwrap();
+        let backend = FakeBackend::new(backend_clock());
+
+        let clock = NodeClock::sync_with(refreshes, Arc::clone(&given) as Arc<dyn Clock>, &backend)
+            .await
+            .unwrap();
+
+        assert_eq!(clock.local_now(), ts(LOCAL_START_MICROS + 7_000_000));
+    }
+}

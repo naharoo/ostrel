@@ -241,16 +241,21 @@ impl Cluster {
         })
     }
 
-    /// The Backend's time in microseconds: the system clock moved by the manual clock's offset, which is what the
-    /// nodes hand the Backend.
+    /// The Backend's time in microseconds: the clock's start (the system clock where it flows) moved by the manual
+    /// clock's offset, which is what the nodes hand the Backend.
     fn backend_micros(&self) -> Result<u64, ClusterError> {
         let offset = match &self.clock {
             Some(clock) => clock.offset()?,
             None => Duration::ZERO,
         };
-        let since_epoch = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(io_error)?;
+        let since_epoch = match self.clock.as_ref().and_then(ClockFile::started_at) {
+            Some(start) => {
+                Duration::from_micros(u64::try_from(start.unix_micros()).map_err(io_error)?)
+            }
+            None => std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(io_error)?,
+        };
         u64::try_from((since_epoch + offset).as_micros()).map_err(io_error)
     }
 

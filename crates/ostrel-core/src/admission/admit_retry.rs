@@ -7,13 +7,13 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use ostrel_backend::types::{Admission, DedupRecordState, NewCall};
-use ostrel_backend::{Backend, BackendError};
+use ostrel_backend::{Backend, BackendError, Clock};
 use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::Delivery;
 use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 use ostrel_proto::ostrel::internal::v1::PolicySnapshot;
-use tokio::time::Instant;
 
+use crate::node_clock::instant_after;
 use crate::quotas::local::LocalAdmitError;
 use crate::retry_decision::{BackoffDraw, RetryQuery, RetryRule, retry_at};
 
@@ -161,12 +161,14 @@ pub enum AdmitFailure {
 /// backoff, and stops before a wait would leave a try less than [`ADMIT_TRY_FLOOR`] before the deadline.
 pub async fn admit_with_retries(
     backend: &dyn Backend,
+    clock: &dyn Clock,
     call: &NewCall,
     budget: AdmitRetryBudget,
     until_deadline: Duration,
 ) -> Result<AdmitAnswer, AdmitFailure> {
     admit_through(
         |call| async { backend.admit(call).await.map_err(LocalAdmitError::Backend) },
+        clock,
         call,
         budget,
         until_deadline,
@@ -178,6 +180,7 @@ pub async fn admit_with_retries(
 /// try, and answers as `Backend::admit` does.
 pub async fn admit_through<F, Attempt>(
     attempt: F,
+    clock: &dyn Clock,
     call: &NewCall,
     budget: AdmitRetryBudget,
     until_deadline: Duration,
@@ -186,12 +189,14 @@ where
     F: Fn(NewCall) -> Attempt,
     Attempt: Future<Output = Result<Admission, LocalAdmitError>>,
 {
-    let started = Instant::now();
+    let started = clock.now();
     let mut tries = 0_u32;
     let mut failed_tries = 0_u32;
     let mut every_try_proved_not_executed = true;
     loop {
-        let remaining = until_deadline.saturating_sub(started.elapsed());
+        let tried_at = clock.now();
+        let elapsed = spent_between(started, tried_at);
+        let remaining = until_deadline.saturating_sub(elapsed);
         tries = tries.saturating_add(1);
         let delay = match tokio::time::timeout(remaining, attempt(call.clone())).await {
             Ok(Ok(Admission::Admitted { call_id, .. })) if call_id == call.call_id => {
@@ -216,12 +221,9 @@ where
                     retry_after: prost_types::Duration::try_from(retry_after).ok(),
                     ..Outcome::default()
                 };
-                let Some(wait) = budget.wait(
-                    &ended,
-                    tries - 1,
-                    &call.call_id,
-                    (started.elapsed(), until_deadline),
-                ) else {
+                let Some(wait) =
+                    budget.wait(&ended, tries - 1, &call.call_id, (elapsed, until_deadline))
+                else {
                     return Err(AdmitFailure::Throttled { quota, retry_after });
                 };
                 tracing::debug!(
@@ -253,18 +255,14 @@ where
                     code: OutcomeCode::Unavailable.into(),
                     ..Outcome::default()
                 };
-                let by_the_rule = budget.wait(
-                    &ended,
-                    tries - 1,
-                    &call.call_id,
-                    (started.elapsed(), until_deadline),
-                );
+                let by_the_rule =
+                    budget.wait(&ended, tries - 1, &call.call_id, (elapsed, until_deadline));
                 match by_the_rule {
                     Some(wait) => wait,
                     None if failed_tries >= budget.tries.get() => break,
                     None => {
                         let wait = backoff(&call.call_id, tries);
-                        let left = until_deadline.saturating_sub(started.elapsed());
+                        let left = until_deadline.saturating_sub(elapsed);
                         if !leaves_time_for_a_try(wait, left) {
                             break;
                         }
@@ -274,13 +272,29 @@ where
             }
             Err(_no_answer) => return Err(AdmitFailure::Ambiguous),
         };
-        tokio::time::sleep(delay).await;
+        sleep_for(clock, tried_at, delay).await?;
     }
     if every_try_proved_not_executed {
         Err(AdmitFailure::Unavailable)
     } else {
         Err(AdmitFailure::Ambiguous)
     }
+}
+
+/// The time from `started` to `at`, which is none for an `at` before `started`.
+fn spent_between(started: Ts, at: Ts) -> Duration {
+    let spent = at.unix_micros().saturating_sub(started.unix_micros());
+    Duration::from_micros(u64::try_from(spent).unwrap_or(0))
+}
+
+/// Waits `delay` from `tried_at`, the reading of the clock the try was made at: the wait the call's rule or the
+/// quota gives is counted from the Backend's decision, which is not before that reading, so a clock that moved
+/// while the Backend call was held has already counted down what it moved. A wait that reaches past the largest
+/// time there is cannot end, so the try after it is never made.
+async fn sleep_for(clock: &dyn Clock, tried_at: Ts, delay: Duration) -> Result<(), AdmitFailure> {
+    let wake_at = instant_after(tried_at, delay).ok_or(AdmitFailure::Ambiguous)?;
+    clock.sleep_until(wake_at).await;
+    Ok(())
 }
 
 /// Whether a wait of `wait` leaves, of the `left` time, the least a try needs to be answered.

@@ -23,8 +23,8 @@ use prost::Message as _;
 use crate::support::{
     FIRST_BACKOFF, LEASE_TTL, LONG_CALL, LONGEST_CALL, Test, accepted, cluster_serving_contracts,
     cluster_serving_shipping, cluster_with, create_call, on_a_manual_clock, options, order_call,
-    outcome_of, recorded, retry_policy, retrying, summed, triple, until_attempts_ended,
-    until_backing_off,
+    outcome_of, past_the_avoiding_of_the_retry, recorded, retry_policy, retrying, summed, triple,
+    until_attempts_ended, until_backing_off,
 };
 use crate::waiting::until_in;
 
@@ -57,6 +57,7 @@ async fn a_retryable_declared_error_is_retried_and_the_call_ends_with_the_later_
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
+    past_the_avoiding_of_the_retry(&cluster, call_id).await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
     assert_eq!(
@@ -449,6 +450,7 @@ async fn a_retryable_declared_error_of_an_op_that_retries_on_nothing_else_is_ret
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
+    past_the_avoiding_of_the_retry(&cluster, call_id).await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
     assert_eq!(
@@ -522,6 +524,7 @@ async fn a_cancellation_nobody_asked_for_is_a_failed_attempt_that_a_policy_retry
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
+    past_the_avoiding_of_the_retry(&cluster, call_id).await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
     let Completion::Failed(failure) = &completion else {

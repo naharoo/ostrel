@@ -36,10 +36,10 @@ use ostrel_testkit::example_contract::{
 use prost::Message as _;
 
 use crate::support::{
-    LEASE_TTL, LONG_CALL, Test, accepted_frame, assert_frames_are_the_branches_of,
-    broadcast_final_of, cancel_frame, cluster_serving_broadcast_with, cluster_serving_contracts,
-    options, outcome_of, recorded, retry_policy, retrying, summed, triple, until_attempts_ended,
-    until_groups_serve,
+    LEASE_TTL, LONG_CALL, PAST_THE_AVOIDING, Test, accepted_frame,
+    assert_frames_are_the_branches_of, broadcast_final_of, cancel_frame,
+    cluster_serving_broadcast_with, cluster_serving_contracts, options, outcome_of, recorded,
+    retry_policy, retrying, summed, triple, until_attempts_ended, until_groups_serve,
 };
 use crate::waiting::until_in;
 
@@ -671,6 +671,23 @@ fn backing_off_after_one_attempt() -> BranchRecord {
     }
 }
 
+/// Waits until the retry of the branch of `group` is queued, which it is only once its backoff has passed and the
+/// Session that failed is the only one of its group, and then moves the clock past the second the Backend keeps
+/// that Session from it.
+async fn past_the_avoiding_of_the_retry_of(
+    cluster: &Cluster,
+    call_id: CallId,
+    group: &str,
+) -> Result<(), Box<dyn Error>> {
+    until("the retry of the branch queued", GRACE, || async {
+        let record = branch_record(cluster, call_id, group).await.ok()??;
+        (record.state == "QUEUED").then_some(())
+    })
+    .await?;
+    cluster.advance_clock(PAST_THE_AVOIDING).await?;
+    Ok(())
+}
+
 /// How far the first advance goes: half a minute under the least the first retry waits.
 const UNDER_THE_LOWER_BOUND: Duration = Duration::from_secs(270);
 /// How far the second advance goes, which leaves the clock at the backoff and so at the upper bound.
@@ -705,6 +722,7 @@ async fn a_branch_that_fails_retries_alone_and_the_other_branches_run_once() -> 
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     let south_before = branch_record(&cluster, call.call_id, "south").await?;
     cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
+    past_the_avoiding_of_the_retry_of(&cluster, call.call_id, "south").await?;
     let done = bounded(
         "the Final frame",
         GRACE,
@@ -1582,6 +1600,7 @@ async fn a_branch_that_retries_is_sent_once_at_its_end_and_not_for_the_attempt_t
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     let south_before = branch_record(&cluster, call.call_id, "south").await?;
     cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
+    past_the_avoiding_of_the_retry_of(&cluster, call.call_id, "south").await?;
     let south = bounded("the branch frame", GRACE, next_branch(&mut call.stream)).await??;
     responders[2].release("west-held").await?;
     let rest = frames_to_the_end(&mut call.stream).await?;
