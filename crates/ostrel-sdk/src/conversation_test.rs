@@ -192,6 +192,34 @@ async fn a_stream_the_gateway_ends_with_a_status_is_broken() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_stream_a_broken_connection_ended_is_closed_whatever_status_the_transport_gave_it() {
+    let (gateway, frames) = call_stream();
+    let mut conversation = reading(frames);
+    let reset = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+    gateway.fails(Status::from_error(Box::new(reset))).await;
+
+    assert_eq!(
+        conversation.read().await,
+        Err(Ended::Broken(StreamBroken::Closed))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_the_node_ends_with_an_unknown_status_is_broken_with_that_status_and_not_closed() {
+    let (gateway, frames) = call_stream();
+    let mut conversation = reading(frames);
+    gateway.fails(Status::unknown("the node failed")).await;
+
+    assert_eq!(
+        conversation.read().await,
+        Err(Ended::Broken(StreamBroken::Rpc {
+            code: Code::Unknown,
+            message: "the node failed".to_owned()
+        }))
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_moved_call_breaks_the_stream_with_the_reason_the_node_gave() {
     let mut conversation = reading(carrying(vec![moved("DRAINING")]));
 

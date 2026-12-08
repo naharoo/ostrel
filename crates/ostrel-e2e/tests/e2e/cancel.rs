@@ -13,7 +13,9 @@ use ostrel_proto::ostrel::gateway::v1::{
     CallState as WireState, CancelRequest, Executed as WireExecuted, GetCallRequest, KeySelector,
     OutcomeCode as WireCode, cancel_request,
 };
-use ostrel_sdk::{Executed, OutcomeCode};
+use ostrel_sdk::{
+    CallState, CancelReason, Completion, Executed, OutcomeCode, RpcFailed, StatusRead,
+};
 use ostrel_testkit::billing_contract::pb as billing;
 use ostrel_testkit::example_contract::Orders;
 use prost::Message as _;
@@ -22,8 +24,9 @@ use tonic::Code;
 use crate::support::{
     LONG_CALL, Test, accepted, accepted_call_id, accepted_frame, busy_responder_cluster,
     cancel_frame, cluster_serving_contracts, cluster_with,
-    cluster_with_a_listener_that_hides_every_op, create_header_frame, failed, final_of, invoice_of,
-    issue_call, issue_header_frame, options, outcome_of, recorded, triple, written,
+    cluster_with_a_listener_that_hides_every_op, create_call, create_header_frame, failed,
+    final_of, invoice_of, issue_call, issue_header_frame, options, outcome_of, recorded, triple,
+    written,
 };
 
 const OTHER_CLIENT: &str = "e2e-other";
@@ -548,6 +551,118 @@ async fn a_cancel_by_key_cannot_name_another_scopes_call_and_that_call_runs_to_i
                 .ok_or("the final frame has no outcome")?
         ),
         (WireCode::Ok, WireExecuted::Yes, "")
+    );
+    responder.exactly(&format!("started {order}"), 1).await?;
+    Ok(())
+}
+
+fn by_the_sdk() -> Result<CancelReason, Box<dyn std::error::Error>> {
+    Ok(CancelReason::try_from("by the sdk".to_owned())?)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sdk_cancels_the_callers_own_call_by_key_and_the_same_cancel_again_finds_no_call_holding_the_key()
+-> Test {
+    let busy = busy_responder_cluster().await?;
+    let order = Behaviour::Answer.order_id("sdk-keyed");
+    let queued = accepted(&busy.caller, create_call(&order, LONG_CALL)?).await?;
+    let queued_id = queued.call_id();
+
+    let first = busy
+        .caller
+        .cancel_by_key(Orders::CREATE.parse()?, order.clone(), by_the_sdk()?)
+        .await?;
+    let second = busy
+        .caller
+        .cancel_by_key(Orders::CREATE.parse()?, order.clone(), by_the_sdk()?)
+        .await;
+    let ended = bounded("the cancelled call ending", GRACE, queued.result()).await?;
+
+    assert_eq!(first.call_id(), queued_id);
+    assert_eq!(first.state(), CallState::Completed);
+    assert!(first.cancel_requested());
+    let Some(Completion::Failed(cancelled)) = first.completion() else {
+        return Err(format!("the cancel answered {:?}", first.completion()).into());
+    };
+    assert_eq!(
+        (
+            cancelled.code(),
+            cancelled.executed(),
+            cancelled.detail_code()
+        ),
+        (OutcomeCode::Cancelled, Executed::No, "")
+    );
+    assert_eq!(
+        second,
+        Err(RpcFailed::Refused {
+            code: Code::NotFound,
+            message: "unknown call".to_owned()
+        })
+    );
+    assert_eq!(&ended, first.completion().ok_or("no completion")?);
+    busy.responder
+        .exactly(&format!("started {order}"), 0)
+        .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sdk_cannot_cancel_by_key_the_call_of_another_client_and_that_call_runs_to_its_end()
+-> Test {
+    let cluster = cluster_with(ostrel_e2e::cluster::ClusterOptions {
+        extra: Extra {
+            options: ConfigOptions {
+                clients: vec![
+                    ConfigOptions::default().clients.remove(0),
+                    ClientSpec::with_secret(OTHER_CLIENT, "other-secret")?,
+                ],
+                authz: Authz {
+                    call: Authz::clients_only(&[CLIENT_ID, OTHER_CLIENT]),
+                    cancel: Some("true".to_owned()),
+                    ..Authz::default()
+                },
+                ..ConfigOptions::default()
+            },
+            ..Extra::default()
+        },
+        ..options(2)
+    })
+    .await?;
+    let mut responder = cluster.responder(1, "warehouse", 2)?;
+    let mine = cluster.client(0).await?;
+    cluster.until_serving(&mine).await?;
+    let theirs = cluster.client_as(1, OTHER_CLIENT).await?;
+    let order = Behaviour::Gate("scoped".to_owned()).order_id("sdk-other-scope");
+    let running = accepted(&theirs, create_call(&order, LONG_CALL)?).await?;
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+
+    let stranger = mine
+        .cancel_by_key(Orders::CREATE.parse()?, order.clone(), by_the_sdk()?)
+        .await;
+    let status = theirs
+        .call_status(running.call_id(), StatusRead::StateOnly)
+        .await?;
+    responder.release("scoped").await?;
+    let ended = bounded("the call ending", GRACE, running.result()).await?;
+
+    assert_eq!(
+        stranger,
+        Err(RpcFailed::Refused {
+            code: Code::NotFound,
+            message: "unknown call".to_owned()
+        })
+    );
+    assert_eq!(status.state(), CallState::Running);
+    assert!(!status.cancel_requested());
+    let Completion::Response(payload) = ended else {
+        return Err(format!("the call ended {ended:?}").into());
+    };
+    assert_eq!(
+        ostrel_testkit::example_contract::pb::CreateOrderResponse::decode(payload.as_slice())?
+            .order_id,
+        order
     );
     responder.exactly(&format!("started {order}"), 1).await?;
     Ok(())
