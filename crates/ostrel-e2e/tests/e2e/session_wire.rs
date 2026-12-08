@@ -21,6 +21,7 @@ use crate::support::{
     LONG_CALL, Test, accepted, cluster_serving_contracts, issue_call, outcome_of, recorded, summed,
     triple,
 };
+use crate::waiting::until_in;
 
 async fn registered(
     session: &mut Session,
@@ -261,6 +262,7 @@ async fn a_session_that_lists_drain_ack_is_sent_the_invocation_it_claimed_and_th
 
     let caller = queued.cluster.client(0).await?;
     let second = accepted(&caller, issue_call("after-drained", LONG_CALL)?).await?;
+    until_in(&queued.cluster, 0, second.call_id(), WireState::Queued).await?;
     grant_credits(&mut queued.session, &queued.reg_id, 1).await?;
     assert_eq!(
         heartbeat_acked(&mut queued.session).await?,
