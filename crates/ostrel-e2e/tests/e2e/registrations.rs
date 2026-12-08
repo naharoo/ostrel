@@ -11,14 +11,15 @@ use ostrel_e2e::node_config::{CLIENT_ID, CLIENT_SECRET, Timing};
 use ostrel_e2e::proxy::Proxy;
 use ostrel_e2e::responder_args::ResponderArgs;
 use ostrel_e2e::responder_process::{ReadyError, ResponderProcess};
-use ostrel_e2e::wait::{GRACE, until};
+use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, label_number};
-use ostrel_sdk::{CallError, CallTimeout, CancelReason, Client, Executed, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::CallState as WireState;
+use ostrel_sdk::{CallError, CallTimeout, CancelReason, Client, Completion};
 use ostrel_testkit::shipping_contract::{ShipmentsClient, ShipmentsRouteError, pb as shipping};
 
 use crate::support::{
     LONG_CALL, Test, accepted, cluster_serving_contracts, cluster_serving_shipping,
-    cluster_serving_shipping_with, options, responder_binary, route_call,
+    cluster_serving_shipping_with, options, recorded, responder_binary, route_call,
 };
 
 const NORTH: &str = "north";
@@ -58,7 +59,9 @@ async fn routed(caller: &Client, parcel: &str, group: &str) -> Result<Routed, Bo
         })
         .target_group(group.parse()?)
         .timeout(CallTimeout::try_from(LONG_CALL)?);
-    Ok(call.await.map(|label| label.number))
+    Ok(bounded("a routed call ending", GRACE, async { call.await })
+        .await?
+        .map(|label| label.number))
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -106,23 +109,34 @@ async fn each_registration_of_one_op_spends_its_own_credit() -> Test {
         )
         .await?;
 
-    let south = routed(&caller, "to-south", SOUTH).await??;
-    let second = routed(&caller, "second-north", NORTH).await?;
+    let second = accepted(
+        &caller,
+        route_call("second-north", LONG_CALL)?.target_group(NORTH.parse()?),
+    )
+    .await?;
+    let second_id = second.call_id();
+    let queued = until("the second call to north queued", GRACE, || async {
+        let status = recorded(&cluster, 0, second_id).await.ok()?;
+        (status.state() != WireState::Admitted).then_some(status)
+    })
+    .await?;
 
+    let south = routed(&caller, "to-south", SOUTH).await??;
+
+    assert_eq!(queued.state(), WireState::Queued);
     assert_eq!(south, label_number("to-south"));
-    let Err(CallError::Ostrel(failure)) = second else {
-        return Err(
-            format!("a second call to the group with no credit left ended {second:?}").into(),
-        );
-    };
-    assert_eq!(
-        (failure.code(), failure.executed()),
-        (OutcomeCode::Overloaded, Executed::No)
-    );
     responder.exactly("started to-south @south", 1).await?;
     responder.exactly("started second-north @north", 0).await?;
     responder.release("hold-north").await?;
-    assert_eq!(holding.await?, Ok(Ok(label_number(&held))));
+    let Completion::Response(_) = bounded("the second call ending", GRACE, second.result()).await?
+    else {
+        return Err("the queued call to north did not end with a response".into());
+    };
+    responder.exactly("started second-north @north", 1).await?;
+    assert_eq!(
+        bounded("the held call ending", GRACE, holding).await??,
+        Ok(Ok(label_number(&held)))
+    );
     Ok(())
 }
 
