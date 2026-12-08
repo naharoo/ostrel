@@ -6,7 +6,10 @@
 //! Broadcast. A notice id scripts a behaviour for each group, so that the branches of one call differ.
 
 use std::error::Error;
+use std::pin::Pin;
 use std::time::Duration;
+
+use futures_core::Stream;
 
 use ostrel_backend::types::ExpiryKind;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
@@ -1724,6 +1727,10 @@ fn total(value: u32) -> orders_pb::Total {
     orders_pb::Total { value }
 }
 
+async fn next_of<S: Stream + Unpin>(stream: &mut S) -> Option<S::Item> {
+    std::future::poll_fn(|cx| Pin::new(&mut *stream).poll_next(cx)).await
+}
+
 /// The group of a branch and what it answered, which is what the stub of a Broadcast shows of it.
 fn shown(branch: &NoticesAnnounceBranch) -> Result<(String, u32), Box<dyn Error>> {
     match branch.result() {
@@ -1746,10 +1753,12 @@ async fn a_generated_client_is_handed_one_result_per_group_and_collects_what_the
         .map_err(|failure| format!("{failure:?}"))?;
     let call_id = branches.call_id();
     let mut handed = Vec::new();
-    while let Some(branch) = bounded("a branch", GRACE, branches.next_branch()).await? {
+    while let Some(branch) = bounded("a branch", GRACE, next_of(&mut branches)).await? {
         handed.push(shown(&branch)?);
     }
-    let collected = bounded("the call decided", GRACE, branches.collect()).await?;
+    let collected = bounded("the call decided", GRACE, branches.collect())
+        .await?
+        .map_err(|failed| format!("{failed}"))?;
     let status = recorded(&cluster, 0, call_id).await?;
 
     handed.sort();
@@ -1780,12 +1789,8 @@ async fn a_generated_client_is_handed_one_result_per_group_and_collects_what_the
         carried, handed,
         "the branches the Final frame of the call carries"
     );
-    let outcome = collected
-        .outcome()
-        .as_ref()
-        .map_err(|failure| format!("{failure:?}"))?;
     assert_eq!(
-        outcome.encode_to_vec(),
+        collected.outcome().encode_to_vec(),
         status.payload,
         "the response the call was decided with"
     );
@@ -1808,13 +1813,13 @@ async fn a_generated_client_that_attached_again_midway_is_handed_no_branch_twice
         .map_err(|failure| format!("{failure:?}"))?;
     until_started(&responders, &held).await?;
     responders[0].release(&notice_gate(7)).await?;
-    let first = bounded("the first branch", GRACE, branches.next_branch())
+    let first = bounded("the first branch", GRACE, next_of(&mut branches))
         .await?
         .ok_or("the call was decided before its first branch")?;
     let before_the_cut = relay.count(Rpc::Invoke, Direction::ToClient, "Branch")?;
 
     let second = {
-        let (second, driven) = tokio::join!(branches.next_branch(), async {
+        let (second, driven) = tokio::join!(next_of(&mut branches), async {
             cutter.cut_connections();
             let attached = relay
                 .until_count(
@@ -1832,8 +1837,10 @@ async fn a_generated_client_that_attached_again_midway_is_handed_no_branch_twice
         driven?;
         second.ok_or("the call was decided before its second branch")?
     };
-    let decided = bounded("the call decided", GRACE, branches.next_branch()).await?;
-    let collected = bounded("the call collected", GRACE, branches.collect()).await?;
+    let decided = bounded("the call decided", GRACE, next_of(&mut branches)).await?;
+    let collected = bounded("the call collected", GRACE, branches.collect())
+        .await?
+        .map_err(|failed| format!("{failed}"))?;
 
     assert_eq!(shown(&first)?, ("east".to_owned(), 7));
     assert_eq!(shown(&second)?, ("north".to_owned(), 7));
@@ -1847,5 +1854,53 @@ async fn a_generated_client_that_attached_again_midway_is_handed_no_branch_twice
         "the attached stream carried the branch the caller had, and the one it had not"
     );
     assert_eq!(collected.branches().len(), 2);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_generated_client_whose_broadcast_ends_in_error_is_given_the_error_and_the_branches_it_was_sent()
+-> Test {
+    let (cluster, responders) = cluster_of_groups_serving_notices(&["east", "north"]).await?;
+    let caller = cluster.client(0).await?;
+    let held = notice_order(7);
+
+    let mut branches = NoticesClient::new(&caller)
+        .announce(total(7))
+        .timeout(CallTimeout::try_from(LONG_CALL)?)
+        .branches()
+        .await
+        .map_err(|failure| format!("{failure:?}"))?;
+    until_started(&responders, &held).await?;
+    responders[0].release(&notice_gate(7)).await?;
+    let first = bounded("the first branch", GRACE, next_of(&mut branches))
+        .await?
+        .ok_or("the call was decided before its first branch")?;
+    caller
+        .cancel(
+            branches.call_id(),
+            ostrel_sdk::CancelReason::try_from("no longer wanted".to_owned())?,
+        )
+        .await?;
+    let failed = bounded("the call decided", GRACE, branches.collect())
+        .await?
+        .err()
+        .ok_or("a cancelled call collected as a success")?;
+
+    assert_eq!(shown(&first)?, ("east".to_owned(), 7));
+    assert_eq!(
+        failed.error().executed(),
+        ostrel_sdk::Executed::Unknown,
+        "{failed}"
+    );
+    let (error, received) = failed.into_parts();
+    assert!(
+        matches!(&error, ostrel_sdk::CallError::Ostrel(failure) if failure.code() == ostrel_sdk::OutcomeCode::Cancelled),
+        "{error:?}"
+    );
+    assert_eq!(
+        received.iter().map(shown).collect::<Result<Vec<_>, _>>()?,
+        [("east".to_owned(), 7)],
+        "the branch the caller was sent is not lost with the call"
+    );
     Ok(())
 }

@@ -1,5 +1,7 @@
+use std::pin::Pin;
 use std::sync::Mutex;
 
+use futures_core::Stream;
 use ostrel_proto::ostrel::gateway::v1::{
     Accepted as AcceptedFrame, CallStatus, Executed, OutcomeCode, cancel_request,
     invoke_server_frame::Frame,
@@ -947,6 +949,140 @@ async fn a_branch_a_re_attached_stream_repeats_is_yielded_once() {
             Completion::Response(b"one".to_vec()),
             vec![won("east", b"one"), won("west", b"two")]
         )
+    );
+}
+
+async fn next_of(stream: &mut BranchStream) -> Option<BranchResult> {
+    std::future::poll_fn(|cx| Stream::poll_next(Pin::new(&mut *stream), cx)).await
+}
+
+fn streaming_on(gateway: Arc<Gateway>, frames: ServerFrames) -> (BranchStream, Receiver<()>) {
+    let (handle, signals) = broadcasting_on(gateway, frames);
+    (handle.into_stream(ProgressObserver::default()), signals)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_of_branches_yields_a_branch_a_re_attached_stream_repeats_once_and_then_ends() {
+    let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::Closing(vec![
+        accepted(call_id(), at(DEADLINE)),
+        branch(branch_result("east", b"one")),
+        branch(branch_result("west", b"two")),
+        decided(
+            b"one",
+            vec![branch_result("east", b"one"), branch_result("west", b"two")],
+        ),
+    ])]);
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (mut stream, _signals) = streaming_on(
+        gateway,
+        carrying(vec![branch(branch_result("east", b"one"))]),
+    );
+
+    let first = next_of(&mut stream).await;
+    let second = next_of(&mut stream).await;
+    let end = next_of(&mut stream).await;
+    let after_the_end = next_of(&mut stream).await;
+
+    assert_eq!(first, Some(won("east", b"one")));
+    assert_eq!(second, Some(won("west", b"two")));
+    assert_eq!(end, None, "east is not yielded a second time");
+    assert_eq!(after_the_end, None);
+    assert_eq!(fake.attachments().len(), 1);
+    assert_eq!(stream.call_id(), call_id());
+    assert_eq!(
+        stream.collect().await,
+        Collected::new(
+            Completion::Response(b"one".to_vec()),
+            vec![won("east", b"one"), won("west", b"two")]
+        )
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_of_branches_collected_after_one_branch_was_read_collects_every_branch() {
+    let fake = FakeGateway::answering(Vec::new());
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (mut stream, _signals) = streaming_on(
+        gateway,
+        carrying(vec![
+            branch(branch_result("east", b"one")),
+            branch(branch_result("west", b"two")),
+            decided(
+                b"one",
+                vec![branch_result("east", b"one"), branch_result("west", b"two")],
+            ),
+        ]),
+    );
+
+    let first = next_of(&mut stream).await;
+    let collected = stream.collect().await;
+
+    assert_eq!(first, Some(won("east", b"one")));
+    assert_eq!(
+        collected,
+        Collected::new(
+            Completion::Response(b"one".to_vec()),
+            vec![won("east", b"one"), won("west", b"two")]
+        )
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_of_branches_a_violation_ends_yields_what_came_before_it_and_keeps_those_branches()
+{
+    let fake = FakeGateway::answering(Vec::new());
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (mut stream, _signals) = streaming_on(
+        gateway,
+        carrying(vec![
+            branch(branch_result("east", b"one")),
+            branch(branch_result("east", b"one")),
+        ]),
+    );
+
+    let first = next_of(&mut stream).await;
+    let end = next_of(&mut stream).await;
+
+    assert_eq!(first, Some(won("east", b"one")));
+    assert_eq!(end, None);
+    assert_eq!(
+        stream.collect().await,
+        Collected::new(
+            violated(ProtocolViolation::BranchRepeated {
+                group: "east".to_owned()
+            }),
+            vec![won("east", b"one")]
+        )
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_of_branches_hands_the_reports_of_the_call_to_the_function_it_was_given() {
+    let fake = FakeGateway::answering(Vec::new());
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, _signals) = broadcasting_on(
+        gateway,
+        carrying(vec![
+            progress_of(Some(7), "seven", None),
+            branch(branch_result("east", b"one")),
+            progress_of(Some(9), "nine", None),
+            decided(b"one", vec![branch_result("east", b"one")]),
+        ]),
+    );
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&seen);
+    let mut stream = handle.into_stream(ProgressObserver::new(move |report| {
+        sink.lock().expect("the sink").push(report);
+    }));
+
+    let first = next_of(&mut stream).await;
+    let end = next_of(&mut stream).await;
+
+    assert_eq!(first, Some(won("east", b"one")));
+    assert_eq!(end, None);
+    assert_eq!(
+        *seen.lock().expect("the sink"),
+        vec![report(7, "seven"), report(9, "nine")]
     );
 }
 

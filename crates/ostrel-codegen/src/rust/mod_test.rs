@@ -1301,20 +1301,20 @@ fn a_broadcast_op_hands_its_call_the_branches_and_the_collected_call_instead_of_
     );
     assert_declares(
         &stub,
-        "    pub async fn collect(self) -> OrdersCreateCollected {",
+        "    pub async fn collect(self) -> Result<OrdersCreateCollected, OrdersCreateCollectFailed> {",
     );
     assert_declares(
         &stub,
         "        match self.ostrel.start_broadcast(call).await {\n            \
-         Ok(handle) => Ok(OrdersCreateBranches {\n                handle,\n                \
-         progress: self.progress,\n            }),\n            \
+         Ok(handle) => Ok(OrdersCreateBranches {\n                \
+         stream: handle.into_stream(self.progress),\n            }),\n            \
          Err(failure) => Err(CallError::Ostrel(failure)),\n        }",
     );
     assert_does_not_declare(&stub, "impl IntoFuture for OrdersCreateCall");
 }
 
 #[test]
-fn the_branches_of_a_broadcast_come_one_at_a_time_and_typed() {
+fn the_branches_of_a_broadcast_are_a_stream_of_typed_branches() {
     let stub = orders_stub(BROADCAST_OP);
 
     assert_declares(&stub, "pub struct OrdersCreateBranch {\n    group: String,");
@@ -1324,10 +1324,12 @@ fn the_branches_of_a_broadcast_come_one_at_a_time_and_typed() {
     );
     assert_declares(
         &stub,
-        "    pub async fn next_branch(&mut self) -> Option<OrdersCreateBranch> {\n        \
-         let progress = &mut self.progress;\n        self.handle\n            \
-         .next_branch_reporting(progress.observer())\n            .await\n            \
-         .map(orders_create_branch)\n    }",
+        "impl ostrel_sdk::Stream for OrdersCreateBranches {\n    \
+         type Item = OrdersCreateBranch;\n\n    fn poll_next(\n        \
+         mut self: Pin<&mut Self>,\n        cx: &mut std::task::Context<'_>,\n    ) -> \
+         std::task::Poll<Option<Self::Item>> {\n        \
+         ostrel_sdk::Stream::poll_next(Pin::new(&mut self.stream), cx)\n            \
+         .map(|branch| branch.map(orders_create_branch))\n    }\n}",
     );
     assert_declares(
         &stub,
@@ -1335,28 +1337,59 @@ fn the_branches_of_a_broadcast_come_one_at_a_time_and_typed() {
          let group = branch.group().to_owned();\n    OrdersCreateBranch {\n        group,\n        \
          result: completed(branch.into_completion(), orders_create_error),\n    }\n}",
     );
+    assert_does_not_declare(&stub, "next_branch");
 }
 
 #[test]
-fn the_collected_call_of_a_broadcast_carries_the_typed_outcome_and_every_branch() {
+fn the_collected_call_of_a_broadcast_is_the_decided_response_with_every_branch() {
     let stub = orders_stub(BROADCAST_OP);
 
     assert_declares(
         &stub,
-        "pub struct OrdersCreateCollected {\n    outcome: Result<",
+        "pub struct OrdersCreateCollected {\n    outcome: crate::pb::CreateOrderResponse,\n    \
+         branches: Vec<OrdersCreateBranch>,\n}",
     );
     assert_declares(
         &stub,
-        "    pub async fn collect(self) -> OrdersCreateCollected {\n        \
-         let mut progress = self.progress;\n        \
-         orders_create_collected(self.handle.collect_reporting(progress.observer()).await)\n    }",
+        "    pub async fn collect(self) -> Result<OrdersCreateCollected, OrdersCreateCollectFailed> {\n        \
+         orders_create_collected(self.stream.collect().await)\n    }",
     );
     assert_declares(
         &stub,
-        "fn orders_create_collected(collected: Collected) -> OrdersCreateCollected {\n    \
-         let (outcome, branches) = collected.into_parts();\n    OrdersCreateCollected {\n        \
-         outcome: completed(outcome, orders_create_error),\n        \
-         branches: branches.into_iter().map(orders_create_branch).collect(),\n    }\n}",
+        "fn orders_create_collected(\n    collected: Collected,\n) -> \
+         Result<OrdersCreateCollected, OrdersCreateCollectFailed> {\n    \
+         let (outcome, branches) = collected.into_parts();\n    \
+         let branches: Vec<OrdersCreateBranch> = \
+         branches.into_iter().map(orders_create_branch).collect();\n    \
+         match completed(outcome, orders_create_error) {\n        \
+         Ok(outcome) => Ok(OrdersCreateCollected { outcome, branches }),\n        \
+         Err(error) => Err(OrdersCreateCollectFailed { error, branches }),\n    }\n}",
+    );
+}
+
+#[test]
+fn the_error_of_a_collected_broadcast_is_the_calls_error_with_the_branches_received() {
+    let stub = orders_stub(BROADCAST_OP);
+
+    assert_declares(
+        &stub,
+        "pub struct OrdersCreateCollectFailed {\n    error: CallError<OrdersCreateError>,\n    \
+         branches: Vec<OrdersCreateBranch>,\n}",
+    );
+    assert_declares(
+        &stub,
+        "    pub fn branches(&self) -> &[OrdersCreateBranch] {\n        &self.branches\n    }",
+    );
+    assert_declares(
+        &stub,
+        "    pub fn into_parts(self) -> (CallError<OrdersCreateError>, Vec<OrdersCreateBranch>) {\n        \
+         (self.error, self.branches)\n    }",
+    );
+    assert_declares(
+        &stub,
+        "impl std::error::Error for OrdersCreateCollectFailed {\n    \
+         fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {\n        \
+         Some(&self.error)\n    }\n}",
     );
 }
 
@@ -1367,8 +1400,8 @@ fn a_broadcast_the_node_refuses_collects_the_failure_and_no_branch() {
     assert_declares(
         &stub,
         "        match self.branches().await {\n            Ok(branches) => branches.collect().await,\n            \
-         Err(error) => OrdersCreateCollected {\n                outcome: Err(error),\n                \
-         branches: Vec::new(),\n            },\n        }",
+         Err(error) => Err(OrdersCreateCollectFailed {\n                error,\n                \
+         branches: Vec::new(),\n            }),\n        }",
     );
 }
 
