@@ -36,9 +36,15 @@ struct State {
     observers: Mutex<Vec<Observer>>,
 }
 
+/// What a relay asks of a chunk a client sent.
+type ChunkTest = Box<dyn Fn(&[u8]) -> bool + Send + Sync>;
+
+/// What a relay tells of a chunk a client sent.
+type ChunkListener = Box<dyn Fn(&[u8]) + Send + Sync>;
+
 /// Decides whether a chunk a client sent is the command a hold begins at, and what the hold keeps back.
 struct Matcher {
-    matching: Box<dyn Fn(&[u8]) -> bool + Send + Sync>,
+    matching: ChunkTest,
     replies_flowing: bool,
 }
 
@@ -49,7 +55,7 @@ impl std::fmt::Debug for Matcher {
 }
 
 /// Sees every chunk a client sends.
-struct Observer(Box<dyn Fn(&[u8]) + Send + Sync>);
+struct Observer(ChunkListener);
 
 impl std::fmt::Debug for Observer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
