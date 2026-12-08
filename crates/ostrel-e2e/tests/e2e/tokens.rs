@@ -54,6 +54,17 @@ pub(crate) fn short_lived_tokens(
     })
 }
 
+/// [`short_lived_tokens`] on a clock that stands still, so that a token expires when the scenario moves the
+/// clock of the nodes past its lifetime, never by waiting.
+pub(crate) fn short_lived_tokens_on_a_frozen_clock(
+    nodes: usize,
+) -> Result<ClusterOptions, Box<dyn std::error::Error>> {
+    let mut options = short_lived_tokens(nodes)?;
+    options.extra.options.manual_clock = true;
+    options.extra.options.frozen_clock = true;
+    Ok(options)
+}
+
 fn reauth(token: &str) -> SessionClientFrame {
     frame(session_client_frame::Frame::Reauth(ReAuth {
         access_token: token.to_owned(),

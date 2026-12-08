@@ -235,11 +235,13 @@ async fn a_caller_that_allows_one_attempt_ends_its_call_at_the_first_failure_wha
     Ok(())
 }
 
-/// Which of the two responders the retry runs on is not asserted: both advertise a credit when it is queued, and
-/// the rule that keeps the avoided Session away lasts one second of Backend time, which flows with real time.
+/// The clock stands still, so the second the retry keeps the Session that failed away never passes: the retry runs
+/// on the responder that did not fail, whichever of the two failed.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_retry_in_a_group_of_two_responders_runs_once_more_on_one_of_them_and_ends_ok() -> Test {
-    let cluster = cluster_with(retrying(1, retry_policy())).await?;
+async fn a_retry_in_a_group_of_two_responders_runs_on_the_responder_that_did_not_fail() -> Test {
+    let mut options = retrying(1, retry_policy());
+    options.extra.options.frozen_clock = true;
+    let cluster = cluster_with(options).await?;
     let first = cluster.responder(0, "warehouse", 1)?;
     let second = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
@@ -249,6 +251,7 @@ async fn a_retry_in_a_group_of_two_responders_runs_once_more_on_one_of_them_and_
     let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
     until_in(&cluster, call_id, WireState::Backoff).await?;
+    cluster.until_credits_advertised(Orders::CREATE, 2).await?;
 
     cluster.advance_clock(FIRST_BACKOFF).await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
@@ -262,9 +265,12 @@ async fn a_retry_in_a_group_of_two_responders_runs_once_more_on_one_of_them_and_
     assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
     assert_eq!(ended.attempts, 2);
     assert_eq!(
-        first.settled_count(&started).await? + second.settled_count(&started).await?,
-        2,
-        "the two attempts ran on the two responders between them"
+        (
+            first.settled_count(&started).await?,
+            second.settled_count(&started).await?
+        ),
+        (1, 1),
+        "each responder ran the order once: the retry did not go back to the one that failed"
     );
     Ok(())
 }

@@ -1,6 +1,8 @@
 //! A responder whose token endpoint is cut: the Session it holds expires, and a node that ends a renewed one
 //! twice ends the responder.
 
+use std::time::Duration;
+
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::frame_relay::{Direction, FrameRelay, Rpc};
 use ostrel_e2e::proxy::Proxy;
@@ -8,7 +10,10 @@ use ostrel_e2e::wait::{GRACE, until};
 use ostrel_e2e::warehouse::invoice_number;
 
 use crate::support::{LONG_CALL, Test, cluster_with, invoice_of, issue_call};
-use crate::tokens::{TOKEN_LIFETIME, short_lived_tokens};
+use crate::tokens::short_lived_tokens_on_a_frozen_clock;
+
+/// How far the clock of the nodes goes to pass the expiry of a token granted at its start.
+const PAST_THE_EXPIRY: Duration = Duration::from_secs(34);
 
 /// More renewals than a responder writes in the time its tokens live.
 const RENEWALS_SWALLOWED: usize = 20;
@@ -17,7 +22,7 @@ const HELLOS_OF_THE_FIRST_SESSION_AND_THE_ONE_AFTER_THE_CUT: usize = 2;
 async fn until_session_ended_unauthenticated(cluster: &Cluster, node: usize) -> Test {
     until(
         "the node ending a Session unauthenticated",
-        TOKEN_LIFETIME * 2 + GRACE,
+        GRACE,
         || async {
             cluster
                 .node(node)
@@ -35,7 +40,7 @@ async fn until_session_ended_unauthenticated(cluster: &Cluster, node: usize) -> 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_responder_whose_token_endpoint_is_cut_loses_its_session_at_the_expiry_and_serves_again_through_a_new_one_once_the_endpoint_is_back()
 -> Test {
-    let cluster = cluster_with(short_lived_tokens(2)?).await?;
+    let cluster = cluster_with(short_lived_tokens_on_a_frozen_clock(2)?).await?;
     let relay = FrameRelay::start(vec![cluster.data_address(1)]).await?;
     let tokens = Proxy::start(vec![cluster.data_address(1)]).await?;
     let responder = cluster.responder_via(&relay.endpoint(), &tokens.endpoint(), "warehouse", 2)?;
@@ -48,6 +53,7 @@ async fn a_responder_whose_token_endpoint_is_cut_loses_its_session_at_the_expiry
 
     tokens.point_at(Vec::new());
     tokens.cut_connections();
+    cluster.advance_clock(PAST_THE_EXPIRY).await?;
     until_session_ended_unauthenticated(&cluster, 1).await?;
     tokens.point_at(vec![cluster.data_address(1)]);
     relay
@@ -79,7 +85,7 @@ async fn a_responder_whose_token_endpoint_is_cut_loses_its_session_at_the_expiry
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_that_ends_a_renewed_session_unauthenticated_a_second_time_ends_the_responder_with_the_refusal_it_gave()
 -> Test {
-    let cluster = cluster_with(short_lived_tokens(2)?).await?;
+    let cluster = cluster_with(short_lived_tokens_on_a_frozen_clock(2)?).await?;
     let relay = FrameRelay::start(vec![cluster.data_address(1)]).await?;
     let mut responder = cluster.responder_through(&relay.endpoint(), 1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
@@ -88,7 +94,19 @@ async fn a_node_that_ends_a_renewed_session_unauthenticated_a_second_time_ends_t
     for _renewal in 0..RENEWALS_SWALLOWED {
         relay.swallow_next(Rpc::Session, Direction::ToNode, "Reauth")?;
     }
-    let exit = responder.exited_within(TOKEN_LIFETIME * 4 + GRACE).await?;
+    cluster.advance_clock(PAST_THE_EXPIRY).await?;
+    relay
+        .until_count(
+            "a Session opened with a renewed token",
+            Rpc::Session,
+            Direction::ToNode,
+            "Hello",
+            2,
+            GRACE,
+        )
+        .await?;
+    cluster.advance_clock(PAST_THE_EXPIRY).await?;
+    let exit = responder.exited_within(GRACE).await?;
 
     assert_eq!(exit.code(), Some(1));
     assert_eq!(

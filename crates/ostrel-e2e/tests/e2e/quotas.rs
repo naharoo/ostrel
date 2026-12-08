@@ -347,6 +347,48 @@ async fn a_policy_that_retries_throttled_waits_the_throttle_out_at_admission_and
     Ok(())
 }
 
+/// How far the clock goes to pass the token of the rate quota of the next scenario, which is a token a hundred
+/// seconds long, with a margin: the node's wait is the quota's `retry_after`, which is less than this.
+const PAST_THE_NODE_WAIT: Duration = Duration::from_secs(120);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_policy_that_retries_throttled_waits_a_rate_quota_out_by_the_clock_and_asks_the_backend_once_more()
+-> Test {
+    let mut options =
+        quota_options_waiting_throttles_out(1, &rate_quota("move-rate", MOVE, 0.01, 1, "exact"));
+    options.extra.options.frozen_clock = true;
+    let cluster = cluster_with(options).await?;
+    let _responder = cluster.responder(0, "warehouse", 4)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let first = caller.call(moved("first")?).await;
+    let tries_before = admit_tries(&cluster).await?;
+
+    let waiting_call = moved("waiter")?;
+    let waiting_caller = caller.clone();
+    let waiting = tokio::spawn(async move { waiting_caller.call(waiting_call).await });
+    until(
+        "the node asking the Backend to admit the waiting call and being throttled",
+        GRACE,
+        || async {
+            let asked = admit_tries(&cluster).await.ok()? - tries_before;
+            (asked >= 1.0).then_some(())
+        },
+    )
+    .await?;
+    cluster.advance_clock(PAST_THE_NODE_WAIT).await?;
+    let waited = bounded("the waiting call ending", GRACE, waiting).await??;
+
+    assert!(matches!(first, Completion::Response(_)), "{first:?}");
+    assert!(matches!(waited, Completion::Response(_)), "{waited:?}");
+    assert_eq!(
+        admit_tries(&cluster).await? - tries_before,
+        2.0,
+        "the waiting call asked the Backend once, was throttled, and asked once more when the clock passed its wait"
+    );
+    Ok(())
+}
+
 /// How many times the nodes of the cluster have asked the Backend to admit a call.
 pub(crate) async fn admit_tries(cluster: &Cluster) -> Result<f64, Box<dyn std::error::Error>> {
     summed(
