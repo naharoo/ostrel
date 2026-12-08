@@ -53,7 +53,7 @@ async fn a_port_that_is_bound_refuses_every_connection_until_it_listens() {
         .await
         .expect_err("a port that is bound and does not listen refuses");
 
-    assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused);
+    assert_eq!(refused.kind(), io::ErrorKind::ConnectionRefused);
 }
 
 #[tokio::test]
@@ -80,7 +80,7 @@ async fn an_address_bound_twice_fails_the_second_listen_naming_the_address() {
     let failed = second.listen().expect_err("the second port cannot listen");
 
     assert_eq!(failed.address, address.to_string());
-    assert_eq!(failed.source.kind(), std::io::ErrorKind::AddrInUse);
+    assert_eq!(failed.source.kind(), io::ErrorKind::AddrInUse);
 }
 
 #[tokio::test]
@@ -92,7 +92,7 @@ async fn an_address_taken_by_another_listener_is_a_bind_that_failed_naming_it() 
 
     let failed = failed.expect("the port is taken");
     assert_eq!(failed.address, address.to_string());
-    assert_eq!(failed.source.kind(), std::io::ErrorKind::AddrInUse);
+    assert_eq!(failed.source.kind(), io::ErrorKind::AddrInUse);
     assert_eq!(
         failed.to_string(),
         format!("cannot bind {address}: {}", failed.source)
@@ -103,9 +103,14 @@ async fn an_address_taken_by_another_listener_is_a_bind_that_failed_naming_it() 
 async fn a_router_is_served_with_the_peer_address_attached() {
     let (listener, address) = on_loopback().await;
     let (stop, stopped) = oneshot::channel::<()>();
-    let serving = tokio::spawn(serving(listener, peer_router(), async move {
-        let _asked = stopped.await;
-    }));
+    let serving = tokio::spawn(serving(
+        listener,
+        Connections::new(),
+        peer_router(),
+        async move {
+            let _asked = stopped.await;
+        },
+    ));
 
     let mut connection = TcpStream::connect(address).await.expect("the node accepts");
     let answer = requested(&mut connection).await;
@@ -139,7 +144,7 @@ async fn a_request_in_flight_when_serving_is_asked_to_stop_is_still_answered() {
         }),
     );
     let (stop, stopped) = oneshot::channel::<()>();
-    let serving = tokio::spawn(serving(listener, router, async move {
+    let serving = tokio::spawn(serving(listener, Connections::new(), router, async move {
         let _asked = stopped.await;
     }));
     let mut connection = TcpStream::connect(address).await.expect("the node accepts");
@@ -192,7 +197,7 @@ async fn a_port_on_an_address_another_port_listens_on_fails_at_listen_saying_it_
             refused.address.clone(),
             refused.source.kind()
         ),
-        (true, address.to_string(), std::io::ErrorKind::AddrInUse),
+        (true, address.to_string(), io::ErrorKind::AddrInUse),
         "{refused}"
     );
 }
@@ -236,11 +241,11 @@ async fn cutting_ends_the_reads_of_every_open_connection_and_counts_them() {
         .expect("the reader does not panic");
     assert_eq!(read, 0);
     let mut byte = [0_u8; 1];
+    let read = tokio::time::timeout(PATIENCE, second.read(&mut byte))
+        .await
+        .expect("a read of a cut connection ends");
     assert_eq!(
-        second
-            .read(&mut byte)
-            .await
-            .expect("a cut connection reads the end of the stream"),
+        read.expect("a cut connection reads the end of the stream"),
         0
     );
 }
@@ -257,7 +262,7 @@ async fn a_write_to_a_cut_connection_fails_as_a_broken_pipe() {
         .write_all(b"late")
         .await
         .expect_err("the connection is cut");
-    assert_eq!(failed.kind(), std::io::ErrorKind::BrokenPipe);
+    assert_eq!(failed.kind(), io::ErrorKind::BrokenPipe);
 }
 
 #[tokio::test]
@@ -285,12 +290,10 @@ async fn a_connection_that_arrives_after_the_cut_is_cut_at_once() {
     let mut late = connections.track(late);
 
     let mut byte = [0_u8; 1];
-    assert_eq!(
-        late.read(&mut byte)
-            .await
-            .expect("a cut connection reads the end"),
-        0
-    );
+    let read = tokio::time::timeout(PATIENCE, late.read(&mut byte))
+        .await
+        .expect("a read of a cut connection ends");
+    assert_eq!(read.expect("a cut connection reads the end"), 0);
 }
 
 #[tokio::test]
@@ -316,7 +319,7 @@ async fn a_request_that_never_answers_ends_with_the_cut_and_serving_returns() {
         }),
     );
     let (stop, stopped) = oneshot::channel::<()>();
-    let serving = tokio::spawn(serving(listener, &connections, router, async move {
+    let serving = tokio::spawn(serving(listener, connections.clone(), router, async move {
         let _asked = stopped.await;
     }));
     let mut connection = TcpStream::connect(address).await.expect("the node accepts");

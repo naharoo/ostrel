@@ -56,7 +56,7 @@ use self::embedding::Port;
 use self::listeners::{ListenerUnsupported, servable};
 use self::metered_backend::MeteredBackend;
 use self::readiness::{Readiness, ReadinessCheck};
-use self::serving::{BindFailed, ListenFailed, serve_port};
+use self::serving::{BindFailed, Connections, ListenFailed, serve_port};
 use self::start::Start;
 pub use self::startup::StartStep;
 use self::startup::{Checkpoints, Started, Taken, ended};
@@ -296,6 +296,8 @@ async fn starting(
     readiness.satisfy(ReadinessCheck::TasksRunning);
     let mut ports = Switch::watched_by(Arc::clone(&readiness));
     let mut ops = Switch::new();
+    let served = Connections::new();
+    let ops_connections = Connections::new();
 
     unless_asked_to_stop!(checkpoints, StartStep::Ops);
     start.announce()?;
@@ -304,6 +306,7 @@ async fn starting(
         &mut ops,
         "the ops port",
         ops_listener,
+        &ops_connections,
         ops_port::router(
             Arc::clone(&readiness),
             ops_port::Scrape {
@@ -455,10 +458,16 @@ async fn starting(
         .map(|(bound_listener, router)| bound_listener.listen().map(|listener| (listener, router)))
         .collect::<Result<Vec<_>, _>>()?;
     if let Some((control_listener, admin_api)) = control_port {
-        serve_port(&mut ports, "the control port", control_listener, admin_api);
+        serve_port(
+            &mut ports,
+            "the control port",
+            control_listener,
+            &served,
+            admin_api,
+        );
     }
     for (listener, router) in data_ports {
-        serve_port(&mut ports, "a data listener", listener, router);
+        serve_port(&mut ports, "a data listener", listener, &served, router);
     }
 
     taken.handed_to_drain();
@@ -471,13 +480,15 @@ async fn starting(
         readiness: &readiness,
         streams: &streams,
         listeners: ports,
+        connections: &served,
         housekeeping: &mut housekeeping,
         lease,
         timeout: config.node.drain_timeout.as_duration(),
     })
     .await;
     tracing::info!(?steps, "this node drained");
-    ops.flip_and_join().await;
+    ops.stopped_within(config.node.shutdown_grace.as_duration(), &ops_connections)
+        .await;
     Ok(Started::Ran)
 }
 
