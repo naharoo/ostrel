@@ -26,7 +26,8 @@ pub use self::call_watch::CallWatch;
 use self::lookup::Found;
 pub(crate) use self::lookup::result_expired_outcome;
 pub use self::lookup::{
-    CallLookup, CallRefused, CallState, Finished, InProgress, TtlError, UNKNOWN_CALL,
+    CallLookup, CallRefused, CallState, CancelAnswer, Finished, InProgress, Standing, TtlError,
+    UNKNOWN_CALL,
 };
 pub use self::progress_feed::{Offer, PROGRESS_WINDOW, ProgressFeed};
 use self::waiting::{Step, step};
@@ -143,11 +144,14 @@ impl<'a> Attachments<'a> {
     /// shows: one it hides, and an unknown call, are not found.
     pub async fn look_up_after_cancel(
         &self,
+        _party: &Caller,
         call_id: CallId,
         listener: &ListenerConfig,
-    ) -> Result<CallLookup, CallRefused> {
+    ) -> Result<CancelAnswer, CallRefused> {
         let record = self.record_seen_on(call_id, listener).await?;
-        Ok(self.described(call_id, &record).await?.0)
+        Ok(CancelAnswer::Status(
+            self.described(call_id, &record).await?.0,
+        ))
     }
 
     /// [`Self::look_up`], with whether the call is a Broadcast, which the record it read already says.

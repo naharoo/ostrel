@@ -2,11 +2,12 @@ use std::time::Duration;
 
 use ostrel_core::admission::idempotency_key::{IdempotencyKey, KeyError};
 use ostrel_core::admission::rejection::Rejection;
-use ostrel_core::attachments::{CallLookup, CallState, InProgress};
+use ostrel_core::attachments::{CallLookup, CallState, CancelAnswer, InProgress, Standing};
 use ostrel_core::cancellation::{CancelReason, CancelResult, KeyCancelRefused};
 use ostrel_proto::identifiers::{CallId, OpId};
 use ostrel_proto::ostrel::gateway::v1::{
-    CallState as WireState, CancelRequest, KeySelector, OutcomeCode, cancel_request,
+    CallState as WireState, CallStatus, CancelRequest, KeySelector, Outcome, OutcomeCode,
+    cancel_request,
 };
 use tonic::codegen::http::HeaderValue;
 use tonic::metadata::MetadataMap;
@@ -78,7 +79,7 @@ async fn a_cancel_by_key_stops_the_call_the_key_names_and_answers_with_its_call_
     let call_id = CallId::generate();
     let node = FakeNode::new();
     node.will_cancel_by_key(Ok(cancel_stopping(call_id)))
-        .will_look_up_after_cancel(Ok(running()));
+        .will_look_up_after_cancel(Ok(CancelAnswer::Status(running())));
 
     let status = cancel_by_key(&node, by_key(OP, KEY))
         .await
@@ -104,7 +105,7 @@ async fn a_cancel_by_key_stops_the_call_the_key_names_and_answers_with_its_call_
     );
     assert_eq!(
         node.asked().looked_up_after_cancel,
-        vec![call_id],
+        vec![(calling_client().client.id, call_id)],
         "the answer is the status of the call id the key named"
     );
     assert_eq!(
@@ -119,7 +120,7 @@ async fn a_cancel_by_key_of_a_call_that_finished_answers_its_outcome() {
     let call_id = CallId::generate();
     let node = FakeNode::new();
     node.will_cancel_by_key(Ok(cancel_finished(call_id, ok_outcome())))
-        .will_look_up_after_cancel(Ok(CallLookup::Finished {
+        .will_look_up_after_cancel(Ok(CancelAnswer::Status(CallLookup::Finished {
             op: op(),
             cancel_requested: false,
             finished: ostrel_core::attachments::Finished {
@@ -127,7 +128,7 @@ async fn a_cancel_by_key_of_a_call_that_finished_answers_its_outcome() {
                 response: "the response".into(),
                 branches: Vec::new(),
             },
-        }));
+        })));
 
     let status = cancel_by_key(&node, by_key(OP, KEY))
         .await
@@ -301,7 +302,7 @@ async fn a_call_id_selector_needs_no_capability() {
     let call_id = CallId::generate();
     let node = FakeNode::new();
     node.will_cancel(Ok(cancel_stopping(call_id)))
-        .will_look_up_after_cancel(Ok(running()));
+        .will_look_up_after_cancel(Ok(CancelAnswer::Status(running())));
     let message = CancelRequest {
         selector: Some(cancel_request::Selector::CallId(call_id.to_string())),
         reason: String::new(),
@@ -423,4 +424,60 @@ async fn a_cancel_by_key_is_not_served_to_a_caller_whose_capabilities_do_not_nam
     for (what, values) in cases {
         assert!(!served_with_headers(values).await, "{what}");
     }
+}
+
+#[tokio::test]
+async fn a_cancel_by_key_of_a_running_call_a_party_may_not_attach_to_answers_its_state_alone() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_cancel_by_key(Ok(cancel_stopping(call_id)))
+        .will_look_up_after_cancel(Ok(CancelAnswer::Standing(Standing {
+            state: CallState::Running,
+            cancel_requested: true,
+            ended: None,
+        })));
+
+    let status = cancel_by_key(&node, by_key(OP, KEY))
+        .await
+        .expect("the call was cancelled");
+
+    assert_eq!(
+        status,
+        CallStatus {
+            call_id: call_id.to_string(),
+            state: i32::from(WireState::Running),
+            cancel_requested: true,
+            ..CallStatus::default()
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_by_key_of_a_finished_call_a_party_may_not_attach_to_answers_how_it_ended_alone() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_cancel_by_key(Ok(cancel_finished(call_id, ok_outcome())))
+        .will_look_up_after_cancel(Ok(CancelAnswer::Standing(Standing {
+            state: CallState::Completed,
+            cancel_requested: false,
+            ended: Some(OutcomeCode::Ok),
+        })));
+
+    let status = cancel_by_key(&node, by_key(OP, KEY))
+        .await
+        .expect("a finished call has a status");
+
+    assert_eq!(
+        status,
+        CallStatus {
+            call_id: call_id.to_string(),
+            state: i32::from(WireState::Completed),
+            outcome: Some(Outcome {
+                code: i32::from(OutcomeCode::Ok),
+                call_id: call_id.to_string(),
+                ..Outcome::default()
+            }),
+            ..CallStatus::default()
+        }
+    );
 }

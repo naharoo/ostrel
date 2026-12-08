@@ -35,6 +35,25 @@ pub enum CallLookup {
     InProgress { op: OpId, progress: InProgress },
 }
 
+/// What the answer to a cancel carries, which depends on whether the party that cancelled may also attach.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CancelAnswer {
+    /// The call as a status read finds it: the party the attach rule admits learns everything it could read.
+    Status(CallLookup),
+    /// The state of the call alone: what the party's own cancel could tell it.
+    Standing(Standing),
+}
+
+/// Where a call stands, as far as a party allowed to cancel it but not to attach to it may be told: never an
+/// outcome's detail, a response, a progress report, a branch or any metadata of the call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Standing {
+    pub state: CallState,
+    pub cancel_requested: bool,
+    /// How a terminal call ended, by the name of its outcome code alone.
+    pub ended: Option<OutcomeCode>,
+}
+
 /// A call as its record alone describes it, before the result of a terminal one is read.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Found {

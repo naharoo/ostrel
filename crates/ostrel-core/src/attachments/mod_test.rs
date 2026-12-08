@@ -1423,55 +1423,181 @@ async fn a_call_of_an_op_the_listener_hides_stays_hidden_after_it_has_finished()
     }
 }
 
+fn stranger() -> Caller {
+    caller("billing-app", "")
+}
+
 #[tokio::test]
-async fn the_answer_to_a_cancel_is_the_calls_status_for_a_party_the_attach_rule_refuses() {
+async fn the_answer_to_a_cancel_of_a_running_call_is_its_state_alone_for_a_party_the_attach_rule_refuses()
+ {
+    let node = Node::running().await;
+
+    let answer = node
+        .attachments()
+        .look_up_after_cancel(&stranger(), node.call_id(), &listener("internal"))
+        .await;
+
+    assert_eq!(
+        answer,
+        Ok(CancelAnswer::Standing(Standing {
+            state: CallState::Running,
+            cancel_requested: false,
+            ended: None,
+        }))
+    );
+}
+
+#[tokio::test]
+async fn the_answer_to_a_cancel_of_a_call_whose_cancel_was_recorded_says_it_is_cancelling() {
+    let node = Node::running().await;
+    Cancellations::new(
+        &node.fixture.backend,
+        CallAuthz::new(&node.fixture.latest, &node.cel, &node.defaults),
+    )
+    .cancel(
+        &calling_client(),
+        node.call_id(),
+        &CancelReason::try_from("the caller went away").expect("the test reason is short enough"),
+    )
+    .await
+    .expect("the cancel is recorded");
+
+    let answer = node
+        .attachments()
+        .look_up_after_cancel(&stranger(), node.call_id(), &listener("internal"))
+        .await;
+
+    assert!(
+        matches!(
+            answer,
+            Ok(CancelAnswer::Standing(Standing {
+                cancel_requested: true,
+                ended: None,
+                ..
+            }))
+        ),
+        "{answer:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_answer_to_a_cancel_of_a_finished_call_is_how_it_ended_and_nothing_it_answered() {
     let node = Node::running().await;
     let call_id = node.fixture.admit_call_of(CREATE).await;
-    let stranger = caller("billing-app", "");
+    node.fixture.complete_another(call_id, b"a secret").await;
 
-    let by_attach_rule = node
+    let answer = node
         .attachments()
-        .look_up(&stranger, call_id, &listener("internal"))
+        .look_up_after_cancel(&stranger(), call_id, &listener("internal"))
         .await;
+
+    assert_eq!(
+        answer,
+        Ok(CancelAnswer::Standing(Standing {
+            state: CallState::Completed,
+            cancel_requested: false,
+            ended: Some(OutcomeCode::Ok),
+        }))
+    );
+    assert_eq!(
+        node.fixture.backend.take_calls(),
+        vec![FakeCall::Call { call_id }],
+        "the record is read and the stored result is not"
+    );
+}
+
+#[tokio::test]
+async fn a_call_that_finishes_after_the_record_was_read_is_answered_as_the_record_said() {
+    let node = Node::running().await;
+    let call_id = node.fixture.admit_call_of(CREATE).await;
+    let gate = node.fixture.backend.hold_next_call_read();
+    let attachments = node.attachments();
+    let party = stranger();
+    let internal = listener("internal");
+
+    let (answer, ()) = tokio::join!(
+        attachments.look_up_after_cancel(&party, call_id, &internal),
+        async {
+            gate.entered().await;
+            node.fixture.complete_another(call_id, b"a secret").await;
+            gate.release();
+        }
+    );
+
+    assert_eq!(
+        answer,
+        Ok(CancelAnswer::Standing(Standing {
+            state: CallState::Admitted,
+            cancel_requested: false,
+            ended: None,
+        })),
+        "the answer describes the record read, and reads nothing the call kept after it"
+    );
+}
+
+#[tokio::test]
+async fn the_answer_to_a_cancel_is_the_calls_status_for_a_party_the_attach_rule_admits() {
+    let node = Node::running().await;
+    let call_id = node.fixture.admit_call_of(CREATE).await;
+    node.fixture
+        .complete_another(call_id, b"the response")
+        .await;
+
     let after_cancel = node
         .attachments()
-        .look_up_after_cancel(call_id, &listener("internal"))
+        .look_up_after_cancel(&calling_client(), call_id, &listener("internal"))
         .await;
-    let by_maker = node
+    let by_attach_rule = node
         .attachments()
         .look_up(&calling_client(), call_id, &listener("internal"))
         .await;
+    let running = node
+        .attachments()
+        .look_up_after_cancel(&calling_client(), node.call_id(), &listener("internal"))
+        .await;
 
-    assert_eq!(by_attach_rule, Err(CallRefused::NotFound { call_id }));
-    assert_eq!(
-        after_cancel, by_maker,
-        "the status read after a cancel is the one the Client that made the call reads"
+    assert_eq!(after_cancel, by_attach_rule.map(CancelAnswer::Status));
+    assert!(
+        matches!(
+            &after_cancel,
+            Ok(CancelAnswer::Status(CallLookup::Finished { finished, .. }))
+                if finished.response == Bytes::from_static(b"the response")
+        ),
+        "{after_cancel:?}"
     );
-    assert!(matches!(after_cancel, Ok(CallLookup::InProgress { .. })));
+    assert!(
+        matches!(
+            running,
+            Ok(CancelAnswer::Status(CallLookup::InProgress { .. }))
+        ),
+        "{running:?}"
+    );
 }
 
 #[tokio::test]
 async fn the_answer_to_a_cancel_of_a_call_the_listener_hides_or_that_does_not_exist_is_not_found() {
     for (what, on, op_text) in hiding_cases() {
-        let node = Node::running().await;
-        let call_id = node.fixture.admit_call_of(op_text).await;
-        let unknown = CallId::generate();
+        for party in [calling_client(), stranger()] {
+            let node = Node::running().await;
+            let call_id = node.fixture.admit_call_of(op_text).await;
+            let unknown = CallId::generate();
 
-        let hidden = node
-            .attachments()
-            .look_up_after_cancel(call_id, &listener(on))
-            .await;
-        let absent = node
-            .attachments()
-            .look_up_after_cancel(unknown, &listener(on))
-            .await;
+            let hidden = node
+                .attachments()
+                .look_up_after_cancel(&party, call_id, &listener(on))
+                .await;
+            let absent = node
+                .attachments()
+                .look_up_after_cancel(&party, unknown, &listener(on))
+                .await;
 
-        assert_eq!(hidden, Err(CallRefused::NotFound { call_id }), "{what}");
-        assert_eq!(
-            absent,
-            Err(CallRefused::NotFound { call_id: unknown }),
-            "{what}"
-        );
+            assert_eq!(hidden, Err(CallRefused::NotFound { call_id }), "{what}");
+            assert_eq!(
+                absent,
+                Err(CallRefused::NotFound { call_id: unknown }),
+                "{what}"
+            );
+        }
     }
 }
 

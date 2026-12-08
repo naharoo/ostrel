@@ -1204,5 +1204,7 @@ async fn an_attach_whose_capabilities_name_progress_is_sent_the_report_of_its_ca
 
 /// The status read after a cancel, for a scenario whose cancels answer nothing: no call is found.
 fn nothing_to_look_up_after_a_cancel() -> LookUpAfterCancel {
-    Arc::new(|call_id, _listener| Box::pin(async move { Err(CallRefused::NotFound { call_id }) }))
+    Arc::new(|_party, call_id, _listener| {
+        Box::pin(async move { Err(CallRefused::NotFound { call_id }) })
+    })
 }
