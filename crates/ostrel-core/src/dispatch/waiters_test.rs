@@ -450,6 +450,54 @@ async fn the_renewal_lets_go_of_a_waiter_whose_wait_is_over_and_leaves_the_end_t
     );
 }
 
+#[tokio::test]
+async fn a_renewal_the_backend_answers_stale_releases_the_waiter_and_leaves_the_entry_as_it_is() {
+    let (fixture, backend_time) = patient().await;
+    let waiters = Waiters::new(ROOM);
+    hold(&fixture, &waiters).await;
+    let lease = entry_due(&fixture);
+    backend_time.advance(Duration::from_secs(1)).unwrap();
+    fixture.backend.script_waits([TransitionReply::Stale]);
+
+    dispatcher(&fixture, first())
+        .holding(&waiters)
+        .renew_waiters()
+        .await;
+
+    assert!(!waiters.holds(&fixture.admitted.call_id));
+    assert_eq!(
+        entry_due(&fixture),
+        lease,
+        "the stale renewal moved nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_renewal_the_backend_does_not_receive_keeps_the_waiter_for_the_next_pass() {
+    let (fixture, backend_time) = patient().await;
+    let waiters = Waiters::new(ROOM);
+    hold(&fixture, &waiters).await;
+    backend_time.advance(Duration::from_secs(1)).unwrap();
+    fixture.backend.script_waits([TransitionReply::NotExecuted]);
+    dispatcher(&fixture, first())
+        .holding(&waiters)
+        .renew_waiters()
+        .await;
+    let kept = waiters.holds(&fixture.admitted.call_id);
+
+    dispatcher(&fixture, first())
+        .holding(&waiters)
+        .renew_waiters()
+        .await;
+
+    assert!(kept, "the lost renewal released nothing");
+    assert_eq!(
+        entry_due(&fixture),
+        after(now(&fixture), interval() * 2).min(wait_until(&fixture)),
+        "the next pass renewed the lease"
+    );
+}
+
 const YIELDS_BEFORE_GIVING_UP: usize = 10_000;
 
 /// Runs `serve` beside `scenario`, which answers whether it saw what it waited for within a bounded number of
