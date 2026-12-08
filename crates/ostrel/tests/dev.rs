@@ -796,15 +796,67 @@ fn no_crate_names_a_permissive_constructor_or_the_embedded_entry_point_where_it_
 const SOCKET_OWNER: &str = "ostrel/src/node/serving.rs";
 const BIND_LOGGER: &str = "ostrel/src/node/start.rs";
 
-/// Whether `text` imports `bound` from the module that holds it, however the `use` is written.
+/// Whether `text` reaches `bound` or `Bound` of the module that holds them, however the `use` is written: on
+/// one line or several, in braces, renamed, or with a glob, or by a path in the code.
 fn imports_bound(text: &str) -> bool {
-    text.lines().any(|line| {
-        line.contains("serving::")
-            && line
-                .split(|character: char| !character.is_alphanumeric() && character != '_')
-                .any(|word| word == "bound")
-    })
+    let words = |statement: &str| {
+        statement
+            .split(|character: char| !character.is_alphanumeric() && character != '_')
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let reaches = |statement: &str| {
+        let names = words(statement);
+        statement.contains("serving")
+            && (statement.contains("::*")
+                || names.iter().any(|word| word == "bound" || word == "Bound"))
+    };
+    text.split(';')
+        .any(|statement| statement.contains("use ") && reaches(statement))
+        || text.contains("serving::bound")
+        || text.contains("serving::Bound")
+        || text.contains("serving::*")
 }
+
+/// What binds a socket of its own, or a server that binds one internally, whichever crate it is in.
+const BINDING_NAMES: [&str; 9] = [
+    "Listener::bind",
+    "TcpSocket",
+    "UdpSocket",
+    "socket2",
+    "Server::bind",
+    "axum_server",
+    "axum::serve(",
+    ".serve(addr",
+    "tonic::transport::Server",
+];
+
+/// The crates the `ostrel` binary links, directly or through another, which could bind a port. Every crate
+/// the workspace holds is either here or in `NOT_LINKED_BY_THE_NODE`, so a new crate must be placed.
+const LINKED_BY_THE_NODE: [&str; 13] = [
+    "ostrel",
+    "ostrel-auth",
+    "ostrel-backend",
+    "ostrel-backend-memory",
+    "ostrel-backend-redis",
+    "ostrel-codegen",
+    "ostrel-config",
+    "ostrel-control",
+    "ostrel-core",
+    "ostrel-crypto",
+    "ostrel-edge-grpc",
+    "ostrel-proto",
+    "ostrel-registry",
+];
+
+/// The crates the binary does not link: the HTTP edge the node does not serve yet, the client SDK, and the
+/// test crates. They are scanned all the same, except the end-to-end harness, which binds on purpose.
+const NOT_LINKED_BY_THE_NODE: [&str; 4] = [
+    "ostrel-edge-http",
+    "ostrel-e2e",
+    "ostrel-sdk",
+    "ostrel-testkit",
+];
 
 /// Every file of `files` that takes a socket address where the node's ports are not taken, or reaches the
 /// function that takes one without the code that logs the address.
@@ -814,8 +866,10 @@ fn unlogged_binds_of(files: &[(String, String)]) -> Vec<String> {
         if is_test_code(relative) || relative.starts_with("ostrel-e2e/") {
             continue;
         }
-        if relative != SOCKET_OWNER && text.contains("Listener::bind") {
-            offenders.push(format!("{relative}: binds a socket"));
+        if relative != SOCKET_OWNER
+            && let Some(name) = BINDING_NAMES.iter().find(|name| text.contains(**name))
+        {
+            offenders.push(format!("{relative}: binds a socket by `{name}`"));
         }
         if relative != SOCKET_OWNER && relative != BIND_LOGGER && imports_bound(text) {
             offenders.push(format!("{relative}: takes a port without logging it"));
@@ -842,7 +896,7 @@ fn a_file_that_binds_a_socket_outside_the_one_that_logs_it_is_an_offender() {
     assert_eq!(
         unlogged_binds_of(&files),
         vec![
-            "ostrel/src/node/mod.rs: binds a socket".to_owned(),
+            "ostrel/src/node/mod.rs: binds a socket by `Listener::bind`".to_owned(),
             "ostrel-core/src/lib.rs: takes a port without logging it".to_owned(),
             "ostrel-edge-grpc/src/lib.rs: takes a port without logging it".to_owned(),
         ]
@@ -850,7 +904,100 @@ fn a_file_that_binds_a_socket_outside_the_one_that_logs_it_is_an_offender() {
 }
 
 #[test]
-fn every_port_a_node_binds_goes_through_the_one_place_that_logs_it() -> Ok {
+fn every_other_way_to_bind_or_to_reach_the_binding_helper_is_an_offender() {
+    let files = [
+        file(
+            "ostrel-control/src/a.rs",
+            "let socket = TcpSocket::new_v4()?;",
+        ),
+        file("ostrel-control/src/b.rs", "use socket2::Socket;"),
+        file("ostrel-control/src/c.rs", "let udp = UdpSocket::bind(x);"),
+        file("ostrel-control/src/d.rs", "axum_server::bind(addr)"),
+        file("ostrel-control/src/e.rs", "hyper::Server::bind(&addr)"),
+        file("ostrel-control/src/f.rs", "router.serve(addr).await"),
+        file("ostrel-control/src/g.rs", "axum::serve(listener, app)"),
+        file(
+            "ostrel-control/src/h.rs",
+            "tonic::transport::Server::builder()",
+        ),
+        file(
+            "ostrel-control/src/i.rs",
+            "use ostrel::node::serving::{\n    BindFailed,\n    bound,\n};",
+        ),
+        file("ostrel-control/src/j.rs", "use ostrel::node::serving::*;"),
+        file(
+            "ostrel-control/src/k.rs",
+            "use ostrel::node::serving::bound as take;",
+        ),
+        file(
+            "ostrel-control/src/l.rs",
+            "let b = ostrel::node::serving::bound(&a);",
+        ),
+        file(
+            "ostrel-control/src/m.rs",
+            "use ostrel::node::serving::Bound;",
+        ),
+        file(
+            "ostrel-control/src/ok.rs",
+            "use ostrel::node::serving::BindFailed;",
+        ),
+        file("ostrel/src/node/serving.rs", "TcpSocket::new_v4()"),
+        file(
+            "ostrel/src/node/start.rs",
+            "use super::serving::{BindFailed, Bound, bound};",
+        ),
+    ];
+
+    let offenders: Vec<String> = unlogged_binds_of(&files)
+        .into_iter()
+        .map(|offender| offender.split(':').next().unwrap_or_default().to_owned())
+        .collect();
+
+    assert_eq!(
+        offenders,
+        [
+            "ostrel-control/src/a.rs",
+            "ostrel-control/src/b.rs",
+            "ostrel-control/src/c.rs",
+            "ostrel-control/src/d.rs",
+            "ostrel-control/src/e.rs",
+            "ostrel-control/src/f.rs",
+            "ostrel-control/src/g.rs",
+            "ostrel-control/src/h.rs",
+            "ostrel-control/src/i.rs",
+            "ostrel-control/src/j.rs",
+            "ostrel-control/src/k.rs",
+            "ostrel-control/src/l.rs",
+            "ostrel-control/src/m.rs",
+        ]
+    );
+}
+
+#[test]
+fn every_crate_of_the_workspace_is_placed_as_linked_by_the_node_or_not() -> Ok {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut members = Vec::new();
+    for member in std::fs::read_dir(&crates)? {
+        let member = member?;
+        if member.path().join("Cargo.toml").is_file() {
+            members.push(member.file_name().to_string_lossy().into_owned());
+        }
+    }
+    members.sort();
+    let mut placed: Vec<String> = LINKED_BY_THE_NODE
+        .iter()
+        .chain(NOT_LINKED_BY_THE_NODE.iter())
+        .map(|name| (*name).to_owned())
+        .collect();
+    placed.sort();
+
+    assert_eq!(members, placed);
+    Ok(())
+}
+
+#[test]
+fn every_socket_the_node_binds_in_any_crate_it_links_goes_through_the_one_place_that_logs_it() -> Ok
+{
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut files = Vec::new();
     for member in std::fs::read_dir(&crates)? {
