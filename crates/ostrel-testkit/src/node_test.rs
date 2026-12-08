@@ -13,8 +13,8 @@ use ostrel_proto::ostrel::gateway::v1::gateway_client::GatewayClient;
 use ostrel_proto::ostrel::gateway::v1::{GetCallRequest, RejectReason};
 use ostrel_sdk::{
     CallError, CallTimeout, ClientId, Ctx, Executed, HandlerError, OutcomeCode, RegistrationError,
-    RpcFailed, StatusRead,
 };
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tonic::Code;
 use tonic::transport::Channel;
 
@@ -247,66 +247,143 @@ async fn two_nodes_started_at_once_serve_on_different_ports() -> TestResult {
     Ok(())
 }
 
-/// A call that no node knows, which a node that serves the client's connection answers `NOT_FOUND` and one
-/// that does not leaves unanswered by `UNAVAILABLE`.
-async fn status_of_an_unknown_call(client: &Client) -> Result<(), RpcFailed> {
-    let unknown = "c_01890000-0000-7000-8000-000000000000"
-        .parse()
-        .expect("the test's own call id");
-    client
-        .call_status(unknown, StatusRead::StateOnly)
-        .await
-        .map(|_found| ())
+const H2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+const FRAME_SETTINGS: u8 = 4;
+const FRAME_PING: u8 = 6;
+const FRAME_GOAWAY: u8 = 7;
+const FLAG_ACK: u8 = 1;
+
+/// An HTTP/2 connection the test owns, opened to one port of a node. It never reconnects, and it honours what a
+/// node's graceful shutdown asks of it (acknowledging settings and pings), so the node's wait for its
+/// connections ends and no other process can answer in its place.
+struct HeldConnection(tokio::net::TcpStream);
+
+fn frame(kind: u8, flags: u8, payload: &[u8]) -> Result<Vec<u8>, Box<dyn Error>> {
+    let length = u32::try_from(payload.len())?.to_be_bytes();
+    let mut bytes = vec![length[1], length[2], length[3], kind, flags, 0, 0, 0, 0];
+    bytes.extend_from_slice(payload);
+    Ok(bytes)
 }
 
-fn refused_with(code: Code) -> impl Fn(&RpcFailed) -> bool {
-    move |failed| matches!(failed, RpcFailed::Refused { code: refused, .. } if *refused == code)
+impl HeldConnection {
+    /// Opens the connection and returns once the node has sent its settings, which shows that the node accepted
+    /// it and serves it as HTTP/2.
+    async fn open(address: SocketAddr) -> Result<Self, Box<dyn Error>> {
+        let mut stream = within(
+            "the connection opening",
+            PATIENCE,
+            tokio::net::TcpStream::connect(address),
+        )
+        .await??;
+        stream.write_all(H2_PREFACE).await?;
+        stream.write_all(&frame(FRAME_SETTINGS, 0, &[])?).await?;
+        let mut held = Self(stream);
+        loop {
+            let (kind, flags, _payload) =
+                within("the node's settings", PATIENCE, held.read_frame()).await??;
+            if kind == FRAME_SETTINGS && flags & FLAG_ACK == 0 {
+                held.0
+                    .write_all(&frame(FRAME_SETTINGS, FLAG_ACK, &[])?)
+                    .await?;
+                return Ok(held);
+            }
+        }
+    }
+
+    async fn read_frame(&mut self) -> Result<(u8, u8, Vec<u8>), std::io::Error> {
+        let mut header = [0_u8; 9];
+        self.0.read_exact(&mut header).await?;
+        let length = u32::from_be_bytes([0, header[0], header[1], header[2]]);
+        let mut payload = vec![0_u8; usize::try_from(length).unwrap_or(usize::MAX)];
+        self.0.read_exact(&mut payload).await?;
+        Ok((header[3], header[4], payload))
+    }
+
+    /// Answers the node until it closes the connection, and says whether the node announced that it was going
+    /// away (`GOAWAY`) before it closed.
+    async fn until_closed(mut self) -> Result<bool, Box<dyn Error + Send + Sync>> {
+        let mut told_it_was_going = false;
+        loop {
+            match self.read_frame().await {
+                Ok((FRAME_GOAWAY, _flags, _payload)) => told_it_was_going = true,
+                Ok((FRAME_PING, flags, payload)) if flags & FLAG_ACK == 0 => {
+                    self.0
+                        .write_all(
+                            &frame(FRAME_PING, FLAG_ACK, &payload).map_err(|e| e.to_string())?,
+                        )
+                        .await?;
+                }
+                Ok((FRAME_SETTINGS, flags, _payload)) if flags & FLAG_ACK == 0 => {
+                    self.0
+                        .write_all(
+                            &frame(FRAME_SETTINGS, FLAG_ACK, &[]).map_err(|e| e.to_string())?,
+                        )
+                        .await?;
+                }
+                Ok(_other) => {}
+                Err(ended) if ended.kind() == std::io::ErrorKind::UnexpectedEof => {
+                    return Ok(told_it_was_going);
+                }
+                Err(failed) => return Err(failed.into()),
+            }
+        }
+    }
+}
+
+/// One held connection to each port of `node`, each answering the node until it closes it.
+async fn connections_held_to_every_port(
+    node: &Node,
+) -> Result<Vec<tokio::task::JoinHandle<Result<bool, Box<dyn Error + Send + Sync>>>>, Box<dyn Error>>
+{
+    let mut ending = Vec::new();
+    for port in every_port(node)? {
+        ending.push(tokio::spawn(
+            HeldConnection::open(port).await?.until_closed(),
+        ));
+    }
+    Ok(ending)
+}
+
+/// Every connection of `ending` was told the node was going away and then closed: the node ended what it held
+/// on all three of its ports, with no connection of the test's to a port that another process could answer on.
+async fn assert_every_connection_closed_after_goaway(
+    ending: Vec<tokio::task::JoinHandle<Result<bool, Box<dyn Error + Send + Sync>>>>,
+) -> TestResult {
+    for closing in ending {
+        let told_it_was_going = within("a held connection closing", PATIENCE, closing)
+            .await?
+            .map_err(|joined| joined.to_string())?
+            .map_err(|failed| failed.to_string())?;
+        assert!(told_it_was_going, "the node closed without a GOAWAY");
+    }
+    Ok(())
 }
 
 /// A node owns its listeners and the connections it accepted, on a thread that `shutdown` joins, so what one
-/// process can prove of "letting its ports go" is that the connection a client held before the shutdown is
-/// ended and that the serving future returned. Another process can enter the port namespace between a shutdown
-/// and any bind of the same port, so no test binds one.
+/// process can prove of "letting its ports go" is that a connection held on each port before the shutdown is
+/// ended and that the serving future, which owns its listeners and so drops them, returned. A client that
+/// reconnected could be answered by another process that took the port, so each connection is held and none
+/// reconnects, and no test binds a port.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_node_that_was_shut_down_ends_the_connection_a_client_held_and_another_node_starts()
+async fn a_node_that_was_shut_down_ends_the_connection_held_on_each_of_its_ports_and_returns()
 -> TestResult {
     let node = Node::start().await?;
-    let client = node.client().await?;
-    let before = status_of_an_unknown_call(&client).await;
-    assert!(
-        before.as_ref().is_err_and(refused_with(Code::NotFound)),
-        "the node answers over the connection the client holds, got {before:?}"
-    );
+    let ending = connections_held_to_every_port(&node).await?;
 
     node.shutdown().await?;
 
-    let after = status_of_an_unknown_call(&client).await;
-    assert!(
-        after.as_ref().is_err_and(refused_with(Code::Unavailable)),
-        "the connection the client held ended with the node, got {after:?}"
-    );
-    Node::start().await?.shutdown().await?;
-    Ok(())
+    assert_every_connection_closed_after_goaway(ending).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_node_dropped_without_a_shutdown_ends_the_connection_a_client_held() -> TestResult {
+async fn a_node_dropped_without_a_shutdown_ends_the_connection_held_on_each_of_its_ports()
+-> TestResult {
     let node = Node::start().await?;
-    let client = node.client().await?;
-    let before = status_of_an_unknown_call(&client).await;
-    assert!(
-        before.as_ref().is_err_and(refused_with(Code::NotFound)),
-        "the node answers over the connection the client holds, got {before:?}"
-    );
+    let ending = connections_held_to_every_port(&node).await?;
 
     drop(node);
 
-    let after = status_of_an_unknown_call(&client).await;
-    assert!(
-        after.as_ref().is_err_and(refused_with(Code::Unavailable)),
-        "the connection the client held ended with the node, got {after:?}"
-    );
-    Ok(())
+    assert_every_connection_closed_after_goaway(ending).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
