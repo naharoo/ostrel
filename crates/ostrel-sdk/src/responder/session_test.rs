@@ -1044,9 +1044,10 @@ async fn a_session_that_breaks_while_an_attempt_is_in_flight_is_drained_again_on
         .await;
 
     assert_eq!(second.drain().await, wire::Drain {});
+    second.send(registered("registration")).await;
     second.send(drained()).await;
     gate.add_permits(1);
-    second.result().await;
+    second.result_acking_heartbeats().await;
     second.send(result_ack(CALL, 1, true, false)).await;
     assert_eq!(second.deregister().await.reg_id, REG);
 }
