@@ -19,6 +19,7 @@ use super::*;
 use crate::config_check::{CheckedConfig, Secrets};
 use crate::dev::settings::DevSettings;
 use crate::node::readiness::{Readiness, ReadinessCheck};
+use crate::node::serving::Connections;
 use crate::node::{Loops, housekeeping_loops};
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -44,6 +45,7 @@ struct Node {
     readiness: Arc<Readiness>,
     streams: Drain,
     listeners: Switch,
+    connections: Connections,
     housekeeping: Switch,
     lease: &'static NodeLease<'static>,
     synced: &'static NodeClock,
@@ -92,6 +94,7 @@ impl Node {
             readiness,
             streams: Drain::new(),
             listeners: Switch::new(),
+            connections: Connections::new(),
             housekeeping: Switch::new(),
             lease,
             synced: node_clock,
@@ -154,6 +157,7 @@ impl Node {
                 readiness: &self.readiness,
                 streams: &self.streams,
                 listeners: self.listeners,
+                connections: &self.connections,
                 housekeeping: &mut housekeeping,
                 lease: self.lease,
                 timeout,
@@ -263,6 +267,7 @@ async fn housekeeping_that_does_not_stop_in_time_is_abandoned_and_said_so() {
         readiness: &node.readiness,
         streams: &node.streams,
         listeners: std::mem::take(&mut node.listeners),
+        connections: &node.connections,
         housekeeping: &mut housekeeping,
         lease: node.lease,
         timeout: Duration::from_secs(30),
@@ -304,6 +309,7 @@ async fn a_lease_that_cannot_be_given_up_is_said_so_and_does_not_keep_the_node_r
         readiness: &node.readiness,
         streams: &node.streams,
         listeners: std::mem::take(&mut node.listeners),
+        connections: &node.connections,
         housekeeping: &mut housekeeping,
         lease: node.lease,
         timeout: Duration::from_secs(30),
@@ -544,6 +550,7 @@ async fn a_drain_whose_lease_cannot_be_given_up_says_so_once_and_never_that_it_w
         readiness: &node.readiness,
         streams: &node.streams,
         listeners: std::mem::take(&mut node.listeners),
+        connections: &node.connections,
         housekeeping: &mut housekeeping,
         lease: node.lease,
         timeout: Duration::from_secs(30),
@@ -558,4 +565,197 @@ async fn a_drain_whose_lease_cannot_be_given_up_says_so_once_and_never_that_it_w
         "{lines:?}"
     );
     assert_eq!(count("this node gave its lease up"), 0, "{lines:?}");
+}
+
+/// How a connection answers the node's request that it close.
+#[derive(Clone, Copy)]
+enum Peer {
+    HonoursGoAway,
+    IgnoresGoAway,
+}
+
+/// A connection as a serving task holds it: its own task, which the node does not own and which ends only when
+/// the connection does, and the end of the socket the client holds.
+fn a_connection(
+    switch: &mut Switch,
+    connections: &Connections,
+    peer: Peer,
+) -> tokio::io::DuplexStream {
+    use tokio::io::AsyncReadExt as _;
+    let (server_end, client_end) = tokio::io::duplex(64);
+    let mut server_end = connections.track(server_end);
+    let goaway = switch.signal();
+    switch.run("a connection", async move {
+        let connection = tokio::spawn(async move {
+            let mut byte = [0_u8; 1];
+            match peer {
+                Peer::HonoursGoAway => tokio::select! {
+                    () = goaway => {}
+                    _read = server_end.read(&mut byte) => {}
+                },
+                Peer::IgnoresGoAway => {
+                    let _read = server_end.read(&mut byte).await;
+                }
+            }
+        });
+        let _ended = connection.await;
+    });
+    client_end
+}
+
+/// Reads what the client end of a connection sees once the node is done with it: the end of the stream.
+async fn closed_by_the_node(mut client_end: tokio::io::DuplexStream) -> usize {
+    use tokio::io::AsyncReadExt as _;
+    let mut byte = [0_u8; 1];
+    tokio::time::timeout(Duration::from_secs(3600), client_end.read(&mut byte))
+        .await
+        .expect("the node closed the connection")
+        .expect("the connection ends cleanly")
+}
+
+fn cut_lines(logs: &Logs) -> Vec<String> {
+    logs.lines()
+        .into_iter()
+        .filter(|line| line.contains("cut="))
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn connections_that_honour_the_go_away_end_before_the_drain_timeout_and_none_is_cut() {
+    let (logs, _logger) = logging();
+    let mut node = Node::new().await;
+    let client = a_connection(&mut node.listeners, &node.connections, Peer::HonoursGoAway);
+
+    let drained = node.drained(Duration::from_secs(30)).await;
+
+    assert!(
+        drained
+            .steps
+            .contains(&DrainStep::WaitedForConnections { timed_out: false }),
+        "{:?}",
+        drained.steps
+    );
+    assert_eq!(cut_lines(&logs), Vec::<String>::new());
+    assert_eq!(closed_by_the_node(client).await, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn connections_that_ignore_the_go_away_are_cut_when_the_drain_timeout_runs_out_and_the_node_says_how_many()
+ {
+    let (logs, _logger) = logging();
+    let timeout = Duration::from_secs(30);
+    let mut node = Node::new().await;
+    let first = a_connection(&mut node.listeners, &node.connections, Peer::IgnoresGoAway);
+    let second = a_connection(&mut node.listeners, &node.connections, Peer::IgnoresGoAway);
+
+    let drained = node.drained(timeout).await;
+
+    assert_eq!(
+        drained.took, timeout,
+        "the cut is at the drain timeout, not after it"
+    );
+    assert!(
+        drained
+            .steps
+            .contains(&DrainStep::WaitedForConnections { timed_out: true }),
+        "{:?}",
+        drained.steps
+    );
+    let cut = cut_lines(&logs);
+    assert_eq!(cut.len(), 1, "{cut:?}");
+    assert!(cut[0].contains("WARN"), "{}", cut[0]);
+    assert!(
+        cut[0].contains("this node cut the connections still open when the drain timeout ran out"),
+        "{}",
+        cut[0]
+    );
+    assert!(cut[0].contains("cut=2"), "{}", cut[0]);
+    assert_eq!(closed_by_the_node(first).await, 0);
+    assert_eq!(closed_by_the_node(second).await, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_the_connections_still_open_at_the_drain_timeout_are_cut_and_counted() {
+    let (logs, _logger) = logging();
+    let mut node = Node::new().await;
+    let honouring = a_connection(&mut node.listeners, &node.connections, Peer::HonoursGoAway);
+    let ignoring = a_connection(&mut node.listeners, &node.connections, Peer::IgnoresGoAway);
+
+    let _drained = node.drained(Duration::from_secs(30)).await;
+
+    let cut = cut_lines(&logs);
+    assert_eq!(cut.len(), 1, "{cut:?}");
+    assert!(cut[0].contains("cut=1"), "{}", cut[0]);
+    assert_eq!(closed_by_the_node(honouring).await, 0);
+    assert_eq!(closed_by_the_node(ignoring).await, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_drain_that_cut_connections_still_gives_the_lease_up() {
+    let mut node = Node::new().await;
+    let _client = a_connection(&mut node.listeners, &node.connections, Peer::IgnoresGoAway);
+    let backend = node.backend;
+
+    let drained = node.drained(Duration::from_secs(30)).await;
+
+    assert_eq!(
+        drained.steps.last(),
+        Some(&DrainStep::LeftTheCluster { given_up: true })
+    );
+    assert_eq!(backend.nodes().await.expect("the nodes read"), Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ops_port_whose_connections_honour_the_go_away_ends_at_once_and_nothing_is_cut() {
+    let (logs, _logger) = logging();
+    let connections = Connections::new();
+    let mut ops = Switch::new();
+    let client = a_connection(&mut ops, &connections, Peer::HonoursGoAway);
+    let started = tokio::time::Instant::now();
+
+    ops.stopped_within(Duration::from_secs(5), &connections)
+        .await;
+
+    assert_eq!(started.elapsed(), Duration::ZERO);
+    assert_eq!(cut_lines(&logs), Vec::<String>::new());
+    assert_eq!(closed_by_the_node(client).await, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ops_port_whose_connection_ignores_the_go_away_is_cut_at_the_shutdown_grace_and_the_node_says_so()
+ {
+    let (logs, _logger) = logging();
+    let connections = Connections::new();
+    let mut ops = Switch::new();
+    let client = a_connection(&mut ops, &connections, Peer::IgnoresGoAway);
+    let grace = Duration::from_secs(5);
+    let started = tokio::time::Instant::now();
+
+    ops.stopped_within(grace, &connections).await;
+
+    assert_eq!(started.elapsed(), grace);
+    let cut = cut_lines(&logs);
+    assert_eq!(cut.len(), 1, "{cut:?}");
+    assert!(cut[0].contains("WARN"), "{}", cut[0]);
+    assert!(
+        cut[0].contains("this node cut the connections still open when the shutdown grace ran out"),
+        "{}",
+        cut[0]
+    );
+    assert!(cut[0].contains("cut=1"), "{}", cut[0]);
+    assert_eq!(closed_by_the_node(client).await, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ops_port_with_no_connection_ends_at_once_and_says_nothing() {
+    let (logs, _logger) = logging();
+    let connections = Connections::new();
+    let ops = Switch::new();
+    let started = tokio::time::Instant::now();
+
+    ops.stopped_within(Duration::from_secs(5), &connections)
+        .await;
+
+    assert_eq!(started.elapsed(), Duration::ZERO);
+    assert_eq!(cut_lines(&logs), Vec::<String>::new());
 }

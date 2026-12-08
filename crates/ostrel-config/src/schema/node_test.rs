@@ -8,6 +8,16 @@ fn node_defaults_match_the_spec() {
     let node: NodeConfig = parse_section("{}");
     assert_eq!(node.drain_timeout, ConfigDuration::from_secs(30));
     assert_eq!(node.stream_drain_grace, ConfigDuration::from_secs(5));
+    assert_eq!(node.shutdown_grace, ConfigDuration::from_secs(5));
+}
+
+#[test]
+fn the_shutdown_grace_is_read_from_its_key_and_leaves_the_other_node_keys_alone() {
+    let node: NodeConfig = parse_section("shutdown_grace: 250ms\n");
+
+    assert_eq!(node.shutdown_grace, ConfigDuration::from_millis(250));
+    assert_eq!(node.drain_timeout, ConfigDuration::from_secs(30));
+    assert_eq!(node.stream_drain_grace, ConfigDuration::from_secs(5));
 }
 
 #[test]

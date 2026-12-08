@@ -375,6 +375,36 @@ async fn a_node_that_was_shut_down_ends_the_connection_held_on_each_of_its_ports
     assert_every_connection_closed_after_goaway(ending).await
 }
 
+/// A request on the ops port that never ends keeps the port's connection busy for ever; the node's shutdown
+/// cuts it at its shutdown grace instead of waiting for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_with_a_request_on_its_ops_port_that_never_ends_still_shuts_down() -> TestResult {
+    let mut settings = DevSettings::built_in().on_free_ports();
+    settings.config.node.shutdown_grace = "200ms".parse()?;
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let node = Node::start_on(settings, clock).await?;
+    let mut stuck = tokio::net::TcpStream::connect(node.ports().ops).await?;
+    stuck
+        .write_all(b"GET /livez HTTP/1.1\r\nHost: node\r\n\r\n")
+        .await?;
+    let mut answer = [0_u8; 12];
+    within("the first answer", PATIENCE, stuck.read_exact(&mut answer)).await??;
+    assert_eq!(&answer, b"HTTP/1.1 200");
+    stuck.write_all(b"GET /livez HTTP/1.1\r\nHost: n").await?;
+
+    node.shutdown().await?;
+
+    let mut rest = Vec::new();
+    let ended = within(
+        "the connection ending",
+        PATIENCE,
+        stuck.read_to_end(&mut rest),
+    )
+    .await?;
+    assert!(ended.is_err() || rest.is_empty(), "{rest:?}");
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_dropped_without_a_shutdown_ends_the_connection_held_on_each_of_its_ports()
 -> TestResult {

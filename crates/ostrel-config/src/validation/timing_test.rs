@@ -167,3 +167,22 @@ fn zero_graces_are_allowed() {
     config.housekeeping.stop_grace = Some(ConfigDuration::ZERO);
     assert_eq!(violations(&config), []);
 }
+
+#[test]
+fn rejects_a_zero_shutdown_grace_which_would_cut_the_ops_port_before_it_answers_once() {
+    let mut config = valid_config();
+    config.node.shutdown_grace = ConfigDuration::ZERO;
+
+    assert_eq!(
+        violations(&config),
+        violation("node.shutdown_grace", ViolationKind::NotPositive)
+    );
+}
+
+#[test]
+fn accepts_the_smallest_shutdown_grace() {
+    let mut config = valid_config();
+    config.node.shutdown_grace = ConfigDuration::from_millis(1);
+
+    assert_eq!(config.validate(), Ok(()));
+}

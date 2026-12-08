@@ -6,6 +6,7 @@ use ostrel_e2e::node_config::Timing;
 use ostrel_e2e::proxy::Proxy;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 
 use crate::support::{
@@ -110,6 +111,113 @@ async fn a_node_with_an_idle_connection_that_never_closes_still_drains_and_exits
     cluster.nodes[0].terminate()?;
     let exit = cluster.nodes[0]
         .exited_within(drain_timeout + GRACE)
+        .await?;
+
+    assert_eq!(exit.code(), Some(0));
+    drop(stuck);
+    Ok(())
+}
+
+const H2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+const FRAME_HEADERS: u8 = 0x1;
+const FRAME_SETTINGS: u8 = 0x4;
+const FRAME_PING: u8 = 0x6;
+const FLAG_ACK: u8 = 0x1;
+const FLAG_END_HEADERS: u8 = 0x4;
+const PING_TOKEN: [u8; 8] = *b"drainpng";
+
+fn h2_frame(kind: u8, flags: u8, stream: u32, payload: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(payload.len())
+        .expect("a frame of the test is short")
+        .to_be_bytes();
+    let mut bytes = vec![length[1], length[2], length[3], kind, flags];
+    bytes.extend_from_slice(&stream.to_be_bytes());
+    bytes.extend_from_slice(payload);
+    bytes
+}
+
+async fn next_frame(stream: &mut TcpStream) -> Result<(u8, u8, Vec<u8>), std::io::Error> {
+    let mut header = [0_u8; 9];
+    stream.read_exact(&mut header).await?;
+    let length = u32::from_be_bytes([0, header[0], header[1], header[2]]);
+    let mut payload = vec![0_u8; usize::try_from(length).unwrap_or(usize::MAX)];
+    stream.read_exact(&mut payload).await?;
+    Ok((header[3], header[4], payload))
+}
+
+/// An HTTP/2 client that completed the handshake and holds a request open that it never finishes: when it has
+/// its answer to a ping sent after the request, the node has read the request.
+async fn h2_client_with_an_unfinished_request(
+    address: std::net::SocketAddr,
+) -> Result<TcpStream, Box<dyn std::error::Error>> {
+    let mut stream =
+        bounded("the connection opening", GRACE, TcpStream::connect(address)).await??;
+    stream.write_all(H2_PREFACE).await?;
+    stream
+        .write_all(&h2_frame(FRAME_SETTINGS, 0, 0, &[]))
+        .await?;
+    let headers = [&[0x83_u8, 0x86, 0x84, 0x01, 0x04][..], b"node"].concat();
+    stream
+        .write_all(&h2_frame(FRAME_HEADERS, FLAG_END_HEADERS, 1, &headers))
+        .await?;
+    stream
+        .write_all(&h2_frame(FRAME_PING, 0, 0, &PING_TOKEN))
+        .await?;
+    bounded("the answer to the ping", GRACE, async {
+        loop {
+            let (kind, flags, payload) = next_frame(&mut stream).await?;
+            if kind == FRAME_PING && flags & FLAG_ACK != 0 && payload == PING_TOKEN {
+                return Ok::<(), std::io::Error>(());
+            }
+        }
+    })
+    .await??;
+    Ok(stream)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_that_completed_the_http2_handshake_and_ignores_the_go_away_does_not_keep_the_node_from_exiting_zero()
+-> Test {
+    let mut cluster = cluster_serving_contracts(3).await?;
+    let stuck = h2_client_with_an_unfinished_request(cluster.data_address(0)).await?;
+    let Timing {
+        drain_timeout,
+        shutdown_grace,
+        ..
+    } = cluster.timing();
+
+    cluster.nodes[0].terminate()?;
+    let exit = cluster.nodes[0]
+        .exited_within(drain_timeout + shutdown_grace + GRACE)
+        .await?;
+
+    assert_eq!(exit.code(), Some(0));
+    drop(stuck);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_on_the_ops_port_that_never_ends_does_not_keep_the_node_from_exiting_zero() -> Test
+{
+    let mut cluster = cluster_serving_contracts(3).await?;
+    let ops = cluster.nodes[0].ops_url().replace("http://", "");
+    let mut stuck = bounded("the ops connection", GRACE, TcpStream::connect(ops)).await??;
+    stuck
+        .write_all(b"GET /livez HTTP/1.1\r\nHost: node\r\n\r\n")
+        .await?;
+    let mut answer = [0_u8; 12];
+    bounded("the first answer", GRACE, stuck.read_exact(&mut answer)).await??;
+    assert_eq!(&answer, b"HTTP/1.1 200");
+    stuck.write_all(b"GET /livez HTTP/1.1\r\nHost: n").await?;
+    let Timing {
+        drain_timeout,
+        shutdown_grace,
+        ..
+    } = cluster.timing();
+
+    cluster.nodes[0].terminate()?;
+    let exit = cluster.nodes[0]
+        .exited_within(drain_timeout + shutdown_grace + GRACE)
         .await?;
 
     assert_eq!(exit.code(), Some(0));

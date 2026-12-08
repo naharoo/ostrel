@@ -196,3 +196,152 @@ async fn a_port_on_an_address_another_port_listens_on_fails_at_listen_saying_it_
         "{refused}"
     );
 }
+
+#[tokio::test]
+async fn connections_that_are_open_are_counted_until_they_are_dropped() {
+    let connections = Connections::new();
+    let (first, _first_peer) = tokio::io::duplex(64);
+    let (second, _second_peer) = tokio::io::duplex(64);
+
+    let first = connections.track(first);
+    let second = connections.track(second);
+    assert_eq!(connections.open(), 2);
+    drop(first);
+    assert_eq!(connections.open(), 1);
+    drop(second);
+    assert_eq!(connections.open(), 0);
+}
+
+#[tokio::test]
+async fn cutting_ends_the_reads_of_every_open_connection_and_counts_them() {
+    let connections = Connections::new();
+    let (first, _first_peer) = tokio::io::duplex(64);
+    let (second, _second_peer) = tokio::io::duplex(64);
+    let mut first = connections.track(first);
+    let mut second = connections.track(second);
+    let reading = tokio::spawn(async move {
+        let mut byte = [0_u8; 1];
+        let read = first.read(&mut byte).await;
+        (
+            read.expect("a cut connection reads the end of the stream"),
+            first,
+        )
+    });
+
+    assert_eq!(connections.cut(), 2);
+
+    let (read, _first) = tokio::time::timeout(PATIENCE, reading)
+        .await
+        .expect("a read that was waiting ends when the connection is cut")
+        .expect("the reader does not panic");
+    assert_eq!(read, 0);
+    let mut byte = [0_u8; 1];
+    assert_eq!(
+        second
+            .read(&mut byte)
+            .await
+            .expect("a cut connection reads the end of the stream"),
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_write_to_a_cut_connection_fails_as_a_broken_pipe() {
+    let connections = Connections::new();
+    let (held, _peer) = tokio::io::duplex(64);
+    let mut held = connections.track(held);
+
+    assert_eq!(connections.cut(), 1);
+
+    let failed = held
+        .write_all(b"late")
+        .await
+        .expect_err("the connection is cut");
+    assert_eq!(failed.kind(), std::io::ErrorKind::BrokenPipe);
+}
+
+#[tokio::test]
+async fn cutting_with_nothing_open_cuts_nothing() {
+    assert_eq!(Connections::new().cut(), 0);
+}
+
+#[tokio::test]
+async fn a_connection_that_closed_before_the_cut_is_not_counted_in_it() {
+    let connections = Connections::new();
+    let (closed, _closed_peer) = tokio::io::duplex(64);
+    let (open, _open_peer) = tokio::io::duplex(64);
+    let closed = connections.track(closed);
+    let _open = connections.track(open);
+    drop(closed);
+
+    assert_eq!(connections.cut(), 1);
+}
+
+#[tokio::test]
+async fn a_connection_that_arrives_after_the_cut_is_cut_at_once() {
+    let connections = Connections::new();
+    assert_eq!(connections.cut(), 0);
+    let (late, _peer) = tokio::io::duplex(64);
+    let mut late = connections.track(late);
+
+    let mut byte = [0_u8; 1];
+    assert_eq!(
+        late.read(&mut byte)
+            .await
+            .expect("a cut connection reads the end"),
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_request_that_never_answers_ends_with_the_cut_and_serving_returns() {
+    let (listener, address) = on_loopback().await;
+    let connections = Connections::new();
+    let (started, has_started) = oneshot::channel::<()>();
+    let started = Arc::new(std::sync::Mutex::new(Some(started)));
+    let router = Router::new().route(
+        "/never",
+        get(move || {
+            let started = Arc::clone(&started);
+            async move {
+                let sender = started
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take();
+                if let Some(sender) = sender {
+                    let _sent = sender.send(());
+                }
+                std::future::pending::<&str>().await
+            }
+        }),
+    );
+    let (stop, stopped) = oneshot::channel::<()>();
+    let serving = tokio::spawn(serving(listener, &connections, router, async move {
+        let _asked = stopped.await;
+    }));
+    let mut connection = TcpStream::connect(address).await.expect("the node accepts");
+    connection
+        .write_all(b"GET /never HTTP/1.1\r\nHost: node\r\n\r\n")
+        .await
+        .expect("the request is sent");
+    tokio::time::timeout(PATIENCE, has_started)
+        .await
+        .expect("the handler started")
+        .expect("the handler reports");
+    let _asked = stop.send(());
+
+    assert_eq!(connections.cut(), 1);
+
+    let mut answer = Vec::new();
+    let read = tokio::time::timeout(PATIENCE, connection.read_to_end(&mut answer))
+        .await
+        .expect("the cut ends the connection the client holds");
+    assert!(
+        read.is_err() || answer.is_empty(),
+        "the client saw the connection end, not an answer: {answer:?}"
+    );
+    tokio::time::timeout(PATIENCE, serving)
+        .await
+        .expect("serving returns once its connection is cut")
+        .expect("serving does not panic");
+}
