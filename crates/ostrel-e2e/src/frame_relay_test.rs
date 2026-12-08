@@ -310,9 +310,15 @@ fn a_direction_that_is_held_makes_its_frames_wait_and_no_other_direction_or_rpc(
     let state = state();
     state.hold(Rpc::Session, Direction::ToClient);
 
-    assert!(is_waiting(state.until_released(Rpc::Session, Direction::ToClient)));
-    assert!(!is_waiting(state.until_released(Rpc::Session, Direction::ToNode)));
-    assert!(!is_waiting(state.until_released(Rpc::Invoke, Direction::ToClient)));
+    assert!(is_waiting(
+        state.until_released(Rpc::Session, Direction::ToClient)
+    ));
+    assert!(!is_waiting(
+        state.until_released(Rpc::Session, Direction::ToNode)
+    ));
+    assert!(!is_waiting(
+        state.until_released(Rpc::Invoke, Direction::ToClient)
+    ));
 }
 
 #[tokio::test]
@@ -330,7 +336,9 @@ async fn a_release_lets_the_frames_that_wait_cross() {
     state.release(Rpc::Session, Direction::ToClient);
 
     waiting.await;
-    assert!(!is_waiting(state.until_released(Rpc::Session, Direction::ToClient)));
+    assert!(!is_waiting(
+        state.until_released(Rpc::Session, Direction::ToClient)
+    ));
 }
 
 #[test]
@@ -341,8 +349,12 @@ fn releasing_one_direction_leaves_another_that_is_held_waiting() {
 
     state.release(Rpc::Session, Direction::ToNode);
 
-    assert!(is_waiting(state.until_released(Rpc::Session, Direction::ToClient)));
-    assert!(!is_waiting(state.until_released(Rpc::Session, Direction::ToNode)));
+    assert!(is_waiting(
+        state.until_released(Rpc::Session, Direction::ToClient)
+    ));
+    assert!(!is_waiting(
+        state.until_released(Rpc::Session, Direction::ToNode)
+    ));
 }
 
 #[test]
@@ -355,6 +367,11 @@ fn a_frame_is_counted_when_it_is_read_and_not_when_it_crosses() {
         Verdict::Forward
     );
 
-    assert_eq!(state.seen(Rpc::Session, Direction::ToClient, "Invocation"), 1);
-    assert!(is_waiting(state.until_released(Rpc::Session, Direction::ToClient)));
+    assert_eq!(
+        state.seen(Rpc::Session, Direction::ToClient, "Invocation"),
+        1
+    );
+    assert!(is_waiting(
+        state.until_released(Rpc::Session, Direction::ToClient)
+    ));
 }

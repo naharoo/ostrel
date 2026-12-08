@@ -1,15 +1,16 @@
 //! A responder that is told to stop while a handler still runs, and will not wait for it.
 
+use ostrel_e2e::frame_relay::{Direction, FrameRelay, Rpc};
 use ostrel_e2e::wait::{GRACE, bounded};
-use ostrel_e2e::warehouse::Behaviour;
+use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use ostrel_proto::ostrel::gateway::v1::{
     CallState as WireState, Executed as WireExecuted, OutcomeCode as WireCode,
 };
 use ostrel_sdk::{Executed, OutcomeCode};
 
 use crate::support::{
-    LONG_CALL, Test, accepted, cluster_serving_contracts, failed, issue_call, outcome_of, recorded,
-    triple,
+    LONG_CALL, Test, accepted, cluster_serving_contracts, failed, invoice_of, issue_call,
+    outcome_of, recorded, triple,
 };
 
 #[tokio::test(flavor = "multi_thread")]
@@ -50,6 +51,67 @@ async fn a_responder_that_is_told_to_stop_ends_the_attempt_it_will_not_wait_for_
         )
     );
     responder.exactly(&format!("started {order}"), 1).await?;
+    assert_eq!(exit.code(), Some(0));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn calls_the_node_claimed_before_it_read_the_drain_still_arrive_and_every_one_ends_ok() -> Test
+{
+    let cluster = cluster_serving_contracts(3).await?;
+    let relay = FrameRelay::start(vec![cluster.data_address(1)]).await?;
+    let mut responder = cluster.responder_through(&relay.endpoint(), 1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    relay.hold(Rpc::Session, Direction::ToClient);
+    let first = Behaviour::Answer.order_id("drain-claimed-1");
+    let second = Behaviour::Answer.order_id("drain-claimed-2");
+    let first_call = accepted(&caller, issue_call(&first, LONG_CALL)?).await?;
+    let second_call = accepted(&caller, issue_call(&second, LONG_CALL)?).await?;
+    relay
+        .until_count(
+            "the node claiming both calls for the responder",
+            Rpc::Session,
+            Direction::ToClient,
+            "Invocation",
+            2,
+            GRACE,
+        )
+        .await?;
+
+    responder.terminate()?;
+    relay
+        .until_count(
+            "the node reading the drain",
+            Rpc::Session,
+            Direction::ToNode,
+            "Drain",
+            1,
+            GRACE,
+        )
+        .await?;
+    relay
+        .until_count(
+            "the node answering the drain",
+            Rpc::Session,
+            Direction::ToClient,
+            "Drained",
+            1,
+            GRACE,
+        )
+        .await?;
+    assert!(!responder.has_reported(&format!("started {first}")));
+    assert!(!responder.has_reported(&format!("started {second}")));
+    relay.release(Rpc::Session, Direction::ToClient);
+
+    let first_done = bounded("the first result", GRACE * 3, first_call.result()).await?;
+    let second_done = bounded("the second result", GRACE * 3, second_call.result()).await?;
+    let exit = responder.exited_within(GRACE).await?;
+
+    assert_eq!(invoice_of(first_done)?, invoice_number(&first));
+    assert_eq!(invoice_of(second_done)?, invoice_number(&second));
+    responder.exactly(&format!("started {first}"), 1).await?;
+    responder.exactly(&format!("started {second}"), 1).await?;
     assert_eq!(exit.code(), Some(0));
     Ok(())
 }

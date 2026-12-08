@@ -6,7 +6,7 @@
 //! everything else crosses unchanged. It forwards the credentials of the caller and nothing else of its
 //! headers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -22,7 +22,7 @@ use ostrel_proto::ostrel::gateway::v1::{
     session_server_frame,
 };
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tonic::transport::server::TcpIncoming;
 use tonic::transport::{Channel, Server};
@@ -268,6 +268,7 @@ struct State {
     backends: Mutex<Vec<SocketAddr>>,
     next: AtomicUsize,
     tally: Mutex<Tally>,
+    held: watch::Sender<BTreeSet<(Rpc, Direction)>>,
 }
 
 impl State {
@@ -276,7 +277,29 @@ impl State {
             backends: Mutex::new(backends),
             next: AtomicUsize::new(0),
             tally: Mutex::default(),
+            held: watch::Sender::new(BTreeSet::new()),
         }
+    }
+
+    fn hold(&self, rpc: Rpc, direction: Direction) {
+        self.held.send_modify(|held| {
+            held.insert((rpc, direction));
+        });
+    }
+
+    fn release(&self, rpc: Rpc, direction: Direction) {
+        self.held.send_modify(|held| {
+            held.remove(&(rpc, direction));
+        });
+    }
+
+    /// Answers once frames of `rpc` may cross in `direction`.
+    async fn until_released(&self, rpc: Rpc, direction: Direction) {
+        let mut held = self.held.subscribe();
+        drop(
+            held.wait_for(|held| !held.contains(&(rpc, direction)))
+                .await,
+        );
     }
 
     fn tally(&self) -> std::sync::MutexGuard<'_, Tally> {
@@ -436,6 +459,18 @@ impl FrameRelay {
         self.state.swallow_next(rpc, direction, kind)
     }
 
+    /// Stops the frames of a stream rpc crossing in `direction`: from now on each one the relay reads waits, in order and
+    /// with every frame behind it, until [`FrameRelay::release`]. A frame is counted when it is read, so
+    /// [`FrameRelay::until_count`] sees a frame that is held.
+    pub fn hold(&self, rpc: Rpc, direction: Direction) {
+        self.state.hold(rpc, direction);
+    }
+
+    /// Lets what [`FrameRelay::hold`] stopped cross, in order, and everything after it.
+    pub fn release(&self, rpc: Rpc, direction: Direction) {
+        self.state.release(rpc, direction);
+    }
+
     /// How many frames of `kind` the relay has read, which includes the ones it swallowed.
     pub fn count(
         &self,
@@ -519,6 +554,7 @@ impl Relay {
         let (metadata, _extensions, mut inbound) = request.into_parts();
         let client = self.connect().await?;
         let (to_node, node_frames) = mpsc::channel(FRAMES);
+        let to_node = gated(&self.state, rpc, Direction::ToNode, to_node);
         let mut outbound = Request::new(Frames(node_frames));
         forward_credentials(&metadata, outbound.metadata_mut());
         let state = Arc::clone(&self.state);
@@ -532,6 +568,7 @@ impl Relay {
         });
         let mut answered = call(client, outbound).await?.into_inner();
         let (to_client, client_frames) = mpsc::channel(FRAMES);
+        let to_client = gated(&self.state, rpc, Direction::ToClient, to_client);
         let state = Arc::clone(&self.state);
         tokio::spawn(async move {
             loop {
@@ -589,6 +626,27 @@ impl Relay {
         }
         Ok(answer)
     }
+}
+
+/// A queue in front of `onward` that passes a frame on only while its direction is not held. It is read
+/// ahead of the hold, so the frames behind a held one are read and counted.
+fn gated<T: Send + 'static>(
+    state: &Arc<State>,
+    rpc: Rpc,
+    direction: Direction,
+    onward: mpsc::Sender<T>,
+) -> mpsc::Sender<T> {
+    let (queue, mut waiting) = mpsc::channel(FRAMES);
+    let state = Arc::clone(state);
+    tokio::spawn(async move {
+        while let Some(frame) = waiting.recv().await {
+            state.until_released(rpc, direction).await;
+            if onward.send(frame).await.is_err() {
+                break;
+            }
+        }
+    });
+    queue
 }
 
 type Answered<In> = Result<Response<Frames<Result<In, Status>>>, Status>;
