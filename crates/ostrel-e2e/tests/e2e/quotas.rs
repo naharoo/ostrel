@@ -38,6 +38,9 @@ pub(crate) const REST: Duration = Duration::from_secs(100);
 const NEARLY: Duration = Duration::from_secs(940);
 /// How far the clock goes from there to pass the token, with a margin for the real time a scenario takes.
 const SHORT_DEADLINE: Duration = Duration::from_secs(3);
+/// How far the clock goes to leave the admission of the short call less than the least a try needs (a hundred
+/// milliseconds) before its deadline: the next wait ends past the last moment a try could be answered.
+const ONE_TRY_SHORT_OF_THE_DEADLINE: Duration = Duration::from_millis(2_950);
 const PAST_THE_TOKEN: Duration = Duration::from_secs(120);
 /// How far the clock goes to pass the lease of a node, which is a quarter of a minute, with a margin.
 const PAST_THE_NODE_LEASE: Duration = Duration::from_secs(60);
@@ -110,6 +113,15 @@ pub(crate) async fn ended(
     whole: Duration,
 ) -> Result<Ended, Box<dyn std::error::Error>> {
     let completion = bounded("the call ending", GRACE * 4, client.call(call)).await?;
+    ended_as(cluster, completion, whole)
+}
+
+/// How a call that ended with `completion` ended, as [`ended`] reads it.
+fn ended_as(
+    cluster: &Cluster,
+    completion: Completion,
+    whole: Duration,
+) -> Result<Ended, Box<dyn std::error::Error>> {
     let ran = cluster.since_ready.ran();
     Ok(match completion {
         Completion::Response(_) => ok(),
@@ -299,6 +311,24 @@ fn quota_options_waiting_throttles_out(nodes: usize, quotas: &str) -> ClusterOpt
     options
 }
 
+/// How far the clock goes to pass the wait a node takes before it asks the Backend again, which is the quota's
+/// `retry_after` or the backoff of the rule, whichever is longer, with a margin: both are less than this.
+const PAST_THE_NODE_WAIT: Duration = Duration::from_secs(120);
+
+/// Waits until the nodes have asked the Backend to admit `at_least` calls since `tries_before`.
+async fn until_asked(
+    cluster: &Cluster,
+    tries_before: f64,
+    at_least: f64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    until("the nodes asking the Backend to admit", GRACE, || async {
+        let asked = admit_tries(cluster).await.ok()? - tries_before;
+        (asked >= at_least).then_some(())
+    })
+    .await?;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_policy_that_retries_throttled_waits_the_throttle_out_at_admission_and_the_call_ends_ok()
 -> Test {
@@ -324,20 +354,20 @@ async fn a_policy_that_retries_throttled_waits_the_throttle_out_at_admission_and
     let waiting_call = moved("waiter")?;
     let waiting_caller = caller.clone();
     let waiting = tokio::spawn(async move { waiting_caller.call(waiting_call).await });
-    until(
-        "the node asking the Backend to admit the waiting call twice",
-        GRACE,
-        || async {
-            let asked = admit_tries(&cluster).await.ok()? - tries_before;
-            (asked >= 2.0).then_some(())
-        },
-    )
-    .await?;
+    until_asked(&cluster, tries_before, 1.0).await?;
+    cluster.advance_clock(PAST_THE_NODE_WAIT).await?;
+    until_asked(&cluster, tries_before, 2.0).await?;
     responder.release("held").await?;
-    let waited = bounded("the waiting call ending", GRACE, waiting).await??;
     bounded("the holder ending", GRACE, holding.result()).await?;
+    cluster.advance_clock(PAST_THE_NODE_WAIT).await?;
+    let waited = bounded("the waiting call ending", GRACE, waiting).await??;
 
     assert!(matches!(waited, Completion::Response(_)), "{waited:?}");
+    assert_eq!(
+        admit_tries(&cluster).await? - tries_before,
+        3.0,
+        "the waiting call was throttled twice, once for each time the clock passed its wait, and admitted by the third try"
+    );
     for order in [
         held.order_id("holder"),
         Behaviour::Answer.order_id("waiter"),
@@ -346,10 +376,6 @@ async fn a_policy_that_retries_throttled_waits_the_throttle_out_at_admission_and
     }
     Ok(())
 }
-
-/// How far the clock goes to pass the token of the rate quota of the next scenario, which is a token a hundred
-/// seconds long, with a margin: the node's wait is the quota's `retry_after`, which is less than this.
-const PAST_THE_NODE_WAIT: Duration = Duration::from_secs(120);
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_policy_that_retries_throttled_waits_a_rate_quota_out_by_the_clock_and_asks_the_backend_once_more()
@@ -441,8 +467,6 @@ async fn an_op_that_lists_throttled_and_allows_one_attempt_is_not_retried_at_adm
     Ok(())
 }
 
-/// The admission retry sleeps on real time, so how many times it asked the Backend before the deadline is the
-/// schedule's, and only the least that holds in every schedule is asserted.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_policy_that_retries_throttled_ends_the_call_throttled_by_its_deadline_while_the_slot_stays_held()
 -> Test {
@@ -471,7 +495,12 @@ async fn a_policy_that_retries_throttled_ends_the_call_throttled_by_its_deadline
     let tries_before = admit_tries(&cluster).await?;
 
     let short = move_call(&Behaviour::Answer, "short", SHORT_DEADLINE)?;
-    let result = ended(&cluster, &caller, short, WHOLE).await?;
+    let short_caller = caller.clone();
+    let shortened = tokio::spawn(async move { short_caller.call(short).await });
+    until_asked(&cluster, tries_before, 1.0).await?;
+    cluster.advance_clock(ONE_TRY_SHORT_OF_THE_DEADLINE).await?;
+    let completion = bounded("the short call ending", GRACE, shortened).await??;
+    let result = ended_as(&cluster, completion, WHOLE)?;
     let tries = admit_tries(&cluster).await? - tries_before;
     let after_the_throttle = written(&cluster).await?;
     responder.release("held").await?;
@@ -479,9 +508,10 @@ async fn a_policy_that_retries_throttled_ends_the_call_throttled_by_its_deadline
     let once_free = ended(&cluster, &caller, moved("once-free")?, WHOLE).await?;
 
     assert_eq!(result, throttled(Wait::Zero));
-    assert!(
-        tries >= 1.0,
-        "the admission asked the Backend at least once: {tries} tries"
+    assert_eq!(
+        tries.to_bits(),
+        2.0_f64.to_bits(),
+        "the admission asked the Backend once, and once more when the clock reached the last moment a try could still be answered by the deadline"
     );
     assert_eq!(
         after_the_throttle, baseline,
