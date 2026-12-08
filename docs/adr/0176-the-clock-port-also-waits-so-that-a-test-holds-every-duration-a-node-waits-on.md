@@ -17,9 +17,13 @@ The `Clock` port gains `fn sleep_until(&self, until: Ts) -> Sleep<'_>`, where `S
 `Pin<Box<dyn Future<Output = ()> + Send + 'a>>`. A sleeper completes once the clock reads `until` or later, and at
 once when it already does.
 
-- `SystemClock` sleeps once on the runtime's timer for the span from its reading to `until`. It does not re-read
-  the system clock after the timer fires: a runtime whose timer is paused finishes the sleep while the system
-  clock stands still, and a loop on the system clock would spin forever there.
+- `SystemClock` never runs slower than the monotonic clock: a reading is the later of the wall clock and the
+  previous reading plus the monotonic time since it (the process-wide previous reading is kept under a lock). A
+  wall clock stepped back cannot lengthen the budget of an admission or a wait, which were accounted on a
+  monotonic clock before this port existed, so no guarantee weakens; one stepped forward is followed. It sleeps
+  once on the runtime's timer for the span from its reading to `until`, so the sleep ends once a reading is at
+  `until` or later. It does not re-read the clock after the timer fires: a runtime whose timer is paused finishes
+  the sleep while the clock stands still, and a loop on the clock would spin forever there.
 - `ManualClock` registers the waker of a polled sleeper under `(until, creation number)`. `advance` and `set` move
   the time first and then wake the sleepers whose instant was reached, in the order of their instants (creation
   order within one instant), with the lock released. A sleeper created after the move past its instant completes

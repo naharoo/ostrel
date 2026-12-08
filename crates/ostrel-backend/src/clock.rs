@@ -52,14 +52,26 @@ impl TimeSources for HostSources {
     }
 }
 
-/// Backend time from a wall clock and a monotonic clock.
+/// Backend time that never runs slower than the monotonic clock: a reading is the later of the wall clock and
+/// the previous reading plus the monotonic time since it. A wall clock stepped back cannot lengthen a wait or
+/// a budget; one stepped forward is followed.
 struct TrackedClock<S> {
     sources: S,
+    last: Mutex<Option<Reading>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Reading {
+    time: Ts,
+    monotonic: Duration,
 }
 
 impl<S: TimeSources> TrackedClock<S> {
     fn new(sources: S) -> Self {
-        Self { sources }
+        Self {
+            sources,
+            last: Mutex::new(None),
+        }
     }
 
     #[expect(
@@ -67,8 +79,19 @@ impl<S: TimeSources> TrackedClock<S> {
         reason = "a host clock outside 1970 to year 294247 is a broken host, not a recoverable condition"
     )]
     fn read(&self) -> Ts {
-        ts_from_system_time(self.sources.wall())
-            .expect("system time is within the backend time range")
+        let wall = ts_from_system_time(self.sources.wall())
+            .expect("system time is within the backend time range");
+        let monotonic = self.sources.monotonic();
+        let mut last = self
+            .last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let time = match *last {
+            Some(previous) => wall.max(previous.advanced_to(monotonic)),
+            None => wall,
+        };
+        *last = Some(Reading { time, monotonic });
+        time
     }
 
     fn sleep_until(&self, until: Ts) -> Sleep<'_> {
@@ -79,6 +102,15 @@ impl<S: TimeSources> TrackedClock<S> {
             Ok(micros) if micros > 0 => Box::pin(tokio::time::sleep(Duration::from_micros(micros))),
             _ => Box::pin(std::future::ready(())),
         }
+    }
+}
+
+impl Reading {
+    /// This reading moved on by the monotonic time since it, held at the largest backend time.
+    fn advanced_to(self, monotonic: Duration) -> Ts {
+        let passed =
+            i64::try_from(monotonic.saturating_sub(self.monotonic).as_micros()).unwrap_or(i64::MAX);
+        Ts::try_from(self.time.unix_micros().saturating_add(passed)).unwrap_or(self.time)
     }
 }
 
