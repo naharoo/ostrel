@@ -1303,9 +1303,22 @@ impl Logs {
     }
 }
 
+/// Tracing caches whether a callsite is enabled from the first thread that reaches it, and with one logger
+/// alive that is the logger of that thread alone: a thread of another test that has none would cache
+/// "disabled" for every test of the process. A logger every thread has, which writes nothing, keeps every
+/// callsite enabled, so that the logger a test sets for its own thread sees what it should.
+fn enable_every_callsite_for_every_thread() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        tracing::subscriber::set_global_default(tracing_subscriber::registry())
+            .expect("no other logger is the default of the process");
+    });
+}
+
 /// A logger that writes every event of every level into the returned buffer, for the thread that holds the
 /// guard: the one thread a `current_thread` test runs all its tasks on, the ones it spawns included.
 pub(crate) fn capturing_logs() -> (Logs, tracing::subscriber::DefaultGuard) {
+    enable_every_callsite_for_every_thread();
     let logs = Logs::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(logs.clone())
