@@ -365,6 +365,41 @@ async fn an_unkeyed_call_of_a_generated_client_whose_connection_was_cut_before_a
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn an_at_most_once_keyed_call_of_a_generated_client_cut_before_accepted_is_never_submitted_again_and_the_caller_is_told_it_may_have_run()
+-> Test {
+    let cluster = cluster_serving_contracts(3).await?;
+    let reservation = Behaviour::Gate("held".to_owned()).order_id("reserve-cut");
+    let timeout = CallTimeout::try_from(LONG_CALL)?;
+
+    let (failure, relay, responder) =
+        failure_of_a_call_never_submitted_again(&cluster, &reservation, async |caller| {
+            match OrdersClient::new(caller)
+                .reserve(pb::ReserveRequest {
+                    reservation_id: Some(reservation.clone()),
+                    sku: "A-1".to_owned(),
+                })
+                .timeout(timeout)
+                .await
+            {
+                Ok(answered) => Err(Ended::Otherwise(format!("the call answered {answered:?}"))),
+                Err(CallError::Ostrel(failure)) => Err(Ended::Failed(failure)),
+                Err(declared @ CallError::App(_)) => {
+                    Err(Ended::Otherwise(format!("the call ended {declared:?}")))
+                }
+            }
+        })
+        .await?;
+
+    assert_interrupted_before_accepted(&failure);
+    assert_eq!(relay.count(Rpc::Invoke, Direction::ToNode, "Header")?, 1);
+    assert_eq!(relay.count(Rpc::Attach, Direction::ToNode, "Header")?, 0);
+    responder
+        .exactly(&format!("started {reservation}"), 1)
+        .await?;
+    Ok(())
+}
+
 /// The node ignores a key in the header of an op whose key is a request field, so a call that names one and is
 /// not marked as keyed by its request is a call the node cannot tell from a new one.
 #[tokio::test(flavor = "multi_thread")]

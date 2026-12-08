@@ -707,13 +707,15 @@ impl OrdersHandler for Warehouse {
         Ok(pb::Acknowledgement {})
     }
 
-    fn reserve(
+    async fn reserve(
         &self,
-        _ctx: Ctx,
-        _request: pb::ReserveRequest,
-    ) -> impl Future<Output = Result<pb::Acknowledgement, HandlerError<OrdersReserveError>>> + Send
-    {
-        std::future::ready(Ok(pb::Acknowledgement {}))
+        ctx: Ctx,
+        request: pb::ReserveRequest,
+    ) -> Result<pb::Acknowledgement, HandlerError<OrdersReserveError>> {
+        if let Some(reservation_id) = &request.reservation_id {
+            self.behave(&ctx, reservation_id).await;
+        }
+        Ok(pb::Acknowledgement {})
     }
 
     fn track(
