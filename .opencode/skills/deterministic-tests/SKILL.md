@@ -34,6 +34,13 @@ A timeout in a test is legitimate in exactly one role: the bound after which a w
 saying what it last saw**. It is generous (the suite's `GRACE`), named, and never tuned. No unbounded loop:
 a wait that can hang is a test that hangs CI.
 
+A real-time quantity may appear in a test only as a failure bound: exceeding it fails the test with a message
+saying what was waited for, and it is never shorter than the harness's own failure bound (`GRACE`) for the same
+step. A real-time quantity that silently changes what the system under test does (a 2 s command timeout, a 12 s
+token, a 20 s call deadline) inside a step whose failure bound is longer is a defect: move it onto an injected
+clock or out of reach (at least 10 times the longest failure bound of the scenario). A negative is never
+concluded from elapsed real time.
+
 A failure bound is measured on real time even in a paused-time test, because paused time does not advance
 while a task spins: a `tokio::time::timeout` inside `start_paused` never fires on a task that never yields, so
 bound such a wait with a thread or `std::time` outside the paused clock.
