@@ -1198,9 +1198,10 @@ fn milliseconds(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).expect("a test duration fits in milliseconds")
 }
 
-/// A manual clock whose sleepers do not wait for a test to move it: a sleep moves the clock to its instant and
-/// ends, as the runtime's paused timer does for tokio's, so that a test of something that waits runs through the
-/// wait and reads, on the clock, how long it took.
+/// A manual clock whose sleepers do not wait for a test to move it: a sleep ends when the runtime's paused timer
+/// finds nothing else to run, and moves the clock to its instant, so that a test of something that waits runs
+/// through the wait and reads, on the clock, how long it took. A task racing the sleep gets to run first. Needs
+/// the runtime's paused time.
 #[derive(Debug)]
 pub(crate) struct AutoClock(ManualClock);
 
@@ -1224,12 +1225,23 @@ impl Clock for AutoClock {
     }
 
     fn sleep_until(&self, until: Ts) -> ostrel_backend::Sleep<'_> {
-        if until > self.0.now() {
-            self.0
-                .set(until)
-                .expect("the clock moves forward to the instant");
-        }
-        Box::pin(std::future::ready(()))
+        Box::pin(async move {
+            let ahead = until
+                .unix_micros()
+                .saturating_sub(self.0.now().unix_micros());
+            let Ok(micros) = u64::try_from(ahead) else {
+                return;
+            };
+            if micros == 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_micros(micros)).await;
+            if until > self.0.now() {
+                self.0
+                    .set(until)
+                    .expect("the clock moves forward to the instant");
+            }
+        })
     }
 }
 
