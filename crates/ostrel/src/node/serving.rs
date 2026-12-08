@@ -17,6 +17,16 @@ pub struct BindFailed {
     pub source: std::io::Error,
 }
 
+/// An address a node took but could not start to listen on, which is a start it must abort: on Linux the
+/// address another port of the node, or another process, listens on, as sockets that do not listen share one.
+#[derive(Debug, thiserror::Error)]
+#[error("cannot listen on {address}: {source}")]
+pub struct ListenFailed {
+    pub address: String,
+    #[source]
+    pub source: std::io::Error,
+}
+
 /// An address a node has taken and does not yet listen on: a client that connects to it is refused, as it is
 /// to an address nobody has, until the node listens.
 pub struct Bound {
@@ -33,9 +43,9 @@ impl Bound {
 
     /// Starts to listen on the address, so that connections to it are accepted into its backlog until it is
     /// served.
-    pub fn listen(self) -> Result<tokio::net::TcpListener, BindFailed> {
+    pub fn listen(self) -> Result<tokio::net::TcpListener, ListenFailed> {
         let listener = self.socket.listen(LISTEN_BACKLOG);
-        let listener = listener.map_err(|source| BindFailed {
+        let listener = listener.map_err(|source| ListenFailed {
             address: self.requested,
             source,
         })?;

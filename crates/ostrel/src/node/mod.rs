@@ -56,7 +56,7 @@ use self::embedding::Port;
 use self::listeners::{ListenerUnsupported, servable};
 use self::metered_backend::MeteredBackend;
 use self::readiness::{Readiness, ReadinessCheck};
-use self::serving::{BindFailed, serve_port};
+use self::serving::{BindFailed, ListenFailed, serve_port};
 use self::start::Start;
 pub use self::startup::StartStep;
 use self::startup::{Checkpoints, Started, Taken, ended};
@@ -94,6 +94,8 @@ pub enum StartupAbort {
     Ownership(#[from] OwnershipRuleError),
     #[error("{0}")]
     Bind(#[from] BindFailed),
+    #[error("{0}")]
+    Listen(#[from] ListenFailed),
     #[error("{0}")]
     Dev(#[from] DevRefused),
     #[error("{0}")]

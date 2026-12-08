@@ -9,7 +9,7 @@ use ostrel_core::node_lease::NodeLease;
 use ostrel_proto::identifiers::{NodeId, Ts};
 
 use super::*;
-use crate::node::serving::BindFailed;
+use crate::node::serving::{BindFailed, ListenFailed};
 
 fn bind_failed() -> StartupAbort {
     StartupAbort::Bind(BindFailed {
@@ -91,6 +91,28 @@ async fn a_start_that_aborts_after_it_took_its_lease_gives_the_lease_up_and_repo
     assert_eq!(
         ended.err().map(|abort| abort.to_string()),
         Some(BIND_FAILED.to_owned())
+    );
+    assert_eq!(
+        cluster.nodes().await,
+        0,
+        "the node is not left in the cluster"
+    );
+}
+
+#[tokio::test]
+async fn a_start_that_cannot_listen_on_a_port_gives_the_lease_up_and_says_which_address() {
+    let cluster = Cluster::leaked();
+    let (taken, _node_id) = cluster.took_a_lease().await;
+    let refused = StartupAbort::Listen(ListenFailed {
+        address: "127.0.0.1:7004".to_owned(),
+        source: io::Error::other("address in use"),
+    });
+
+    let ended = ended(taken, Err(refused)).await;
+
+    assert_eq!(
+        ended.err().map(|abort| abort.to_string()),
+        Some("cannot listen on 127.0.0.1:7004: address in use".to_owned())
     );
     assert_eq!(
         cluster.nodes().await,
