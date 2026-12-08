@@ -235,6 +235,90 @@ async fn a_handler_that_returns_its_cancellation_after_a_cancel_ends_the_call_ca
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_cancellation_returned_by_the_second_attempt_of_a_redelivered_call_ends_it_cancelled_by_the_ack()
+-> Test {
+    let cluster = cluster_with(options(1)).await?;
+    let mut lost = cluster.responder(0, "warehouse", 1)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::ReturnCancelled.order_id("redelivered-cancelled");
+    let started = format!("started {order}");
+    let handle = accepted(&caller, create_call(&order, LONG_CALL)?).await?;
+    let call_id = handle.call_id();
+    lost.event("the first attempt starting", &started, GRACE)
+        .await?;
+    let standby = cluster.responder(0, "warehouse", 1)?;
+    let Timing {
+        lease_ttl,
+        reaper_interval,
+        ..
+    } = cluster.timing();
+    lost.kill().await?;
+    standby
+        .event(
+            "the redelivered attempt starting",
+            &started,
+            lease_ttl + reaper_interval + GRACE,
+        )
+        .await?;
+
+    cluster
+        .raw_client(0)
+        .await?
+        .cancel(CancelRequest {
+            selector: Some(cancel_request::Selector::CallId(call_id.to_string())),
+            reason: "no longer wanted".to_owned(),
+            on_behalf_of: String::new(),
+        })
+        .await?;
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
+    let status = until("the call completed", GRACE, || async {
+        let status = recorded(&cluster, 0, call_id).await.ok()?;
+        (status.state() == WireState::Completed).then_some(status)
+    })
+    .await?;
+
+    let Completion::Failed(failure) = &completion else {
+        return Err(format!("the call ended {completion:?}").into());
+    };
+    assert_eq!(failure.code(), OutcomeCode::Cancelled);
+    let ended = outcome_of(&status)?;
+    assert_eq!(
+        triple(ended),
+        (WireCode::Cancelled, WireExecuted::Unknown, "")
+    );
+    assert_eq!(ended.attempts, 2);
+    until_attempts_ended(&cluster, "CANCELLED", 1.0).await?;
+    assert_eq!(
+        summed(
+            &cluster,
+            "ostrel_attempts_total",
+            &[("outcome", "CANCELLED")]
+        )
+        .await?,
+        1.0,
+        "the second attempt ended by its cancel ack"
+    );
+    assert_eq!(
+        summed(
+            &cluster,
+            "ostrel_attempts_total",
+            &[("outcome", "RESPONDER_FAILED")]
+        )
+        .await?,
+        0.0,
+        "no attempt ended as a failure"
+    );
+    standby
+        .exactly(&format!("returned cancelled {order}"), 1)
+        .await?;
+    standby.exactly(&started, 1).await?;
+    lost.exactly(&format!("returned cancelled {order}"), 0)
+        .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_cancellation_a_handler_returns_though_nothing_cancelled_the_call_is_a_failed_attempt_the_node_does_not_take_for_a_cancel()
 -> Test {
     let cluster = cluster_serving_contracts(3).await?;
