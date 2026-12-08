@@ -51,7 +51,7 @@ Use `proptest` where an algorithm has a law that example tests cannot cover well
 | Integration | `crates/<crate>/tests/*.rs` | One crate through its public API; may start containers | `just test` |
 | Conformance | harness in `ostrel-backend` (`conformance` module); invoked from each adapter's `tests/` | Backend behaviour, executable spec | `just test`, `just conformance` |
 | End-to-end / acceptance / chaos | `crates/ostrel-e2e/tests/e2e/` (one test binary, one module per group) | Multiple node processes, SDKs, Redis, failures; milestone acceptance criteria. The Backend conformance criterion is `just conformance`, which `just test` runs ([ADR 0094](adr/0094-the-end-to-end-harness-node-processes-on-redis-in-one-test-binary.md), [ADR 0096](adr/0096-the-end-to-end-harness-a-manual-clock-typed-config-and-the-frames-a-scenario-writes.md)) | `just e2e` |
-| Benchmarks | `crates/<crate>/benches/` | Performance; never a gate | `just bench` |
+| Benchmarks | `crates/ostrel-bench` | Performance; never a gate | `just bench` |
 
 ### Unit test files
 

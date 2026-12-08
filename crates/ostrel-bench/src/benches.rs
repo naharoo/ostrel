@@ -130,7 +130,9 @@ pub(crate) async fn watches(
     for &party_count in parties {
         let gate = format!("watch-{party_count}");
         let order = Behaviour::Gate(gate.clone()).order_id(&format!("watch-{party_count}"));
-        let first = match client.start(issue_call(&order)?).await? {
+        let first = match client.start(issue_call(&order)?).await.map_err(|failure| {
+            format!("{party_count} parties: the call was not accepted: {failure:?}")
+        })? {
             Attachment::Running(handle) => handle,
             Attachment::Ended(completion) => {
                 return Err(
@@ -156,7 +158,9 @@ pub(crate) async fn watches(
         let mut handles = vec![first];
         while let Some(done) = opening.join_next().await {
             let (took, attached) = done?;
-            match attached? {
+            match attached.map_err(|failure| {
+                format!("{party_count} parties: a party could not attach: {failure:?}")
+            })? {
                 Attachment::Running(handle) => handles.push(handle),
                 Attachment::Ended(completion) => {
                     return Err(format!("a party attached to an ended call: {completion:?}").into());

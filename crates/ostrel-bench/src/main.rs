@@ -52,11 +52,20 @@ async fn run() -> Result<(), BenchError> {
             }
             writeln!(out, "[{}] {name} ...", backend.name())?;
             out.flush()?;
-            let measured = measure(backend, name, &options).await?;
-            rows.extend(measured.into_iter().map(|row| Row {
-                name: format!("[{}] {}", backend.name(), row.name),
-                ..row
-            }));
+            match measure(backend, name, &options).await {
+                Ok(measured) => {
+                    let measured: Vec<Row> = measured
+                        .into_iter()
+                        .map(|row| Row {
+                            name: format!("[{}] {}", backend.name(), row.name),
+                            ..row
+                        })
+                        .collect();
+                    writeln!(out, "{}", render(&measured))?;
+                    rows.extend(measured);
+                }
+                Err(error) => writeln!(out, "[{}] {name}: not measured: {error}", backend.name())?,
+            }
         }
     }
     writeln!(out, "\n{}", render(&rows))?;
