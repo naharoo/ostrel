@@ -488,6 +488,33 @@ pub(crate) async fn until_backing_off(
     Ok(())
 }
 
+/// Waits until the registrations of `op` have renewed their lease twice, which the responder's heartbeat does
+/// on real time and the manual clock flows with: the two heartbeats come after everything the responder did
+/// before this was called. A single loop of the responder handles a handler's return and sends a heartbeat,
+/// so the second heartbeat follows the handling of anything that returned before the first, and a node that
+/// was to be told of it has been by the time this answers.
+pub(crate) async fn after_two_heartbeats(cluster: &Cluster, op: &str) -> Test {
+    for _beat in 0..2 {
+        let seen = latest_lease_end(cluster, op).await?;
+        ostrel_e2e::wait::until("a heartbeat renewing the lease", GRACE, || async {
+            (latest_lease_end(cluster, op).await.ok()? > seen).then_some(())
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+async fn latest_lease_end(cluster: &Cluster, op: &str) -> Result<u64, Box<dyn Error>> {
+    Ok(cluster
+        .redis
+        .registrations(op)
+        .await?
+        .iter()
+        .map(|registration| registration.expires_at)
+        .max()
+        .unwrap_or_default())
+}
+
 /// Waits until the nodes together have recorded the end of `at_least` attempts with `outcome`, which a node
 /// counts once the Backend holds the end: for a call with several branches, where the state of the call says
 /// nothing of one branch.

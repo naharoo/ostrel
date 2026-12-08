@@ -11,6 +11,7 @@ fn args() -> ResponderArgs {
         shipping: true,
         broadcast: true,
         token_endpoint: None,
+        clock_ahead_ms: 0,
     }
 }
 
@@ -27,6 +28,35 @@ fn a_token_endpoint_other_than_the_endpoints_own_reads_back_from_the_command_lin
     };
 
     assert_eq!(ResponderArgs::parse(apart.to_args()), Ok(apart));
+}
+
+#[test]
+fn a_clock_that_runs_ahead_reads_back_from_the_command_line() {
+    let ahead = ResponderArgs {
+        clock_ahead_ms: 720_000,
+        ..args()
+    };
+
+    assert_eq!(ResponderArgs::parse(ahead.to_args()), Ok(ahead));
+}
+
+#[test]
+fn a_responder_reads_the_time_as_it_is_when_the_command_line_names_no_clock_offset() {
+    assert!(!args().to_args().contains(&"--clock-ahead-ms".to_owned()));
+}
+
+#[test]
+fn a_clock_offset_that_is_not_a_number_is_refused() {
+    let mut line = args().to_args();
+    line.extend(["--clock-ahead-ms".to_owned(), "soon".to_owned()]);
+
+    assert_eq!(
+        ResponderArgs::parse(line),
+        Err(ArgsError::NotANumber {
+            flag: "--clock-ahead-ms",
+            value: "soon".to_owned()
+        })
+    );
 }
 
 #[test]

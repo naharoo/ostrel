@@ -21,10 +21,12 @@ use ostrel_testkit::shipping_contract::{ShipmentsClient, pb as shipping};
 use prost::Message as _;
 
 use crate::support::{
-    FIRST_BACKOFF, LONG_CALL, LONGEST_CALL, Test, accepted, cluster_serving_contracts,
-    cluster_serving_shipping, cluster_with, create_call, options, order_call, outcome_of, recorded,
-    retry_policy, retrying, summed, triple, until_backing_off, watching_reapers,
+    FIRST_BACKOFF, LONG_CALL, LONGEST_CALL, Test, accepted, after_two_heartbeats,
+    cluster_serving_contracts, cluster_serving_shipping, cluster_with, create_call, options,
+    order_call, outcome_of, recorded, retry_policy, retrying, summed, triple, until_backing_off,
+    watching_reapers,
 };
+use crate::waiting::until_in;
 
 /// How far the first advance goes: under the least the first retry waits.
 const UNDER_THE_LOWER_BOUND: Duration = Duration::from_secs(270);
@@ -262,36 +264,28 @@ async fn a_cancellation_a_handler_returns_though_nothing_cancelled_the_call_is_a
     Ok(())
 }
 
-/// A cluster on the wall clock whose attempts time out after a second and whose reapers run every second, with
-/// no lease that could end an attempt within a scenario.
-fn timing_out_after_a_second() -> ClusterOptions {
-    ClusterOptions {
-        timing: Timing {
-            lease_ttl: LEASE_OUT_OF_REACH,
-            reaper_interval: Duration::from_secs(1),
-            ..Timing::default()
-        },
-        extra: Extra {
-            options: ConfigOptions {
-                attempt_timeout: Some(Duration::from_secs(1)),
-                ..ConfigOptions::default()
-            },
-            ..Extra::default()
-        },
-        ..options(3)
-    }
-}
+/// How long an attempt of the cluster below may run.
+const SIX_MINUTES: Duration = Duration::from_mins(6);
+/// How far the clock moves to leave an attempt a second past its timeout.
+const PAST_THE_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(361);
+/// How far the responder's clock runs ahead of the nodes': it reads every attempt's deadline as passed.
+const TWICE_THE_ATTEMPT_TIMEOUT: Duration = Duration::from_mins(12);
+/// How long a call waits for a credit: more than the cluster's clock moves while a scenario waits for it.
+const WAIT_FOR_A_CREDIT: Duration = Duration::from_mins(20);
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_cancellation_returned_after_the_sdks_own_deadline_stop_is_held_until_the_node_stops_the_attempt_and_frees_the_slot()
+async fn a_cancellation_returned_after_the_responders_own_deadline_stop_is_held_until_the_node_asks_the_attempt_to_stop()
 -> Test {
-    let cluster = cluster_with(timing_out_after_a_second()).await?;
-    let responder = cluster.responder(1, "warehouse", 1)?;
+    let mut timing_out = retrying(1, retry_policy());
+    timing_out.extra.options.attempt_timeout = Some(SIX_MINUTES);
+    timing_out.extra.options.wait_for_responder = Some(WAIT_FOR_A_CREDIT);
+    let cluster = cluster_with(watching_reapers(timing_out)).await?;
+    let responder = cluster.responder_clock_ahead(0, "warehouse", 1, TWICE_THE_ATTEMPT_TIMEOUT)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
     let order = Behaviour::ReturnCancelled.order_id("deadline-stop");
     let started = format!("started {order}");
-    let handle = accepted(&caller, order_call(Orders::AMEND, &order, LONG_CALL)?).await?;
+    let handle = accepted(&caller, order_call(Orders::AMEND, &order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
     responder
         .event(
@@ -301,24 +295,40 @@ async fn a_cancellation_returned_after_the_sdks_own_deadline_stop_is_held_until_
         )
         .await?;
 
-    let completion = bounded("the call ending", GRACE, handle.result()).await?;
-    let status = until("the call completed", GRACE, || async {
-        let status = recorded(&cluster, 2, call_id).await.ok()?;
-        (status.state() == WireState::Completed).then_some(status)
-    })
-    .await?;
-    cluster.until_credits_advertised(Orders::AMEND, 1).await?;
+    after_two_heartbeats(&cluster, Orders::AMEND).await?;
+    let told_nothing = recorded(&cluster, 0, call_id).await?;
+    let later_order = Behaviour::Answer.order_id("after-deadline-stop");
     let later = accepted(
         &caller,
-        order_call(
-            Orders::AMEND,
-            &Behaviour::Answer.order_id("after-deadline-stop"),
-            LONG_CALL,
-        )?,
+        order_call(Orders::AMEND, &later_order, LONGEST_CALL)?,
     )
     .await?;
-    let served = bounded("the later call ending", GRACE, later.result()).await?;
+    until_in(&cluster, 0, later.call_id(), WireState::Queued).await?;
+    after_two_heartbeats(&cluster, Orders::AMEND).await?;
+    let granted_nothing = recorded(&cluster, 0, later.call_id()).await?;
 
+    cluster
+        .advance_clock_renewing(PAST_THE_ATTEMPT_TIMEOUT, Orders::AMEND, 1)
+        .await?;
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
+    until_in(&cluster, 0, call_id, WireState::Completed).await?;
+    let status = recorded(&cluster, 0, call_id).await?;
+    let served = bounded("the later call ending", GRACE, later.result()).await?;
+    cluster
+        .advance_clock_renewing(FIRST_BACKOFF, Orders::AMEND, 1)
+        .await?;
+    cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
+
+    assert_eq!(
+        (told_nothing.state(), told_nothing.outcome),
+        (WireState::Running, None),
+        "the node was told nothing of the attempt"
+    );
+    assert_eq!(
+        (granted_nothing.state(), granted_nothing.outcome),
+        (WireState::Queued, None),
+        "the responder still holds its one credit"
+    );
     let Completion::Failed(failure) = &completion else {
         return Err(format!("the call ended {completion:?}").into());
     };
@@ -335,69 +345,8 @@ async fn a_cancellation_returned_after_the_sdks_own_deadline_stop_is_held_until_
     assert_eq!(ended.attempts, 1);
     assert!(
         matches!(served, Completion::Response(_)),
-        "the one slot of the responder is free again: {served:?}"
+        "the credit the held attempt held went to the call that waited: {served:?}"
     );
-    responder.exactly(&started, 1).await?;
-    Ok(())
-}
-
-/// How long an attempt of the manual-clock cluster below may run.
-const SIX_MINUTES: Duration = Duration::from_mins(6);
-/// How far the clock moves to leave an attempt a second past its timeout.
-const PAST_THE_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(361);
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_cancel_acknowledged_after_an_attempt_timeout_ends_the_call_with_the_attempt_timeout_and_is_not_retried()
--> Test {
-    let mut timing_out = retrying(1, retry_policy());
-    timing_out.extra.options.attempt_timeout = Some(SIX_MINUTES);
-    let cluster = cluster_with(watching_reapers(timing_out)).await?;
-    let responder = cluster.responder(0, "warehouse", 1)?;
-    let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
-    let order = Behaviour::ReturnCancelled.order_id("timed-out");
-    let started = format!("started {order}");
-    let handle = accepted(&caller, order_call(Orders::AMEND, &order, LONGEST_CALL)?).await?;
-    let call_id = handle.call_id();
-    responder
-        .event("the handler starting", &started, GRACE)
-        .await?;
-
-    cluster
-        .advance_clock_renewing(PAST_THE_ATTEMPT_TIMEOUT, Orders::AMEND, 1)
-        .await?;
-    let completion = bounded("the call ending", GRACE, handle.result()).await?;
-    responder
-        .event(
-            "the cancellation returned",
-            &format!("returned cancelled {order}"),
-            GRACE,
-        )
-        .await?;
-    let status = until("the call completed", GRACE, || async {
-        let status = recorded(&cluster, 0, call_id).await.ok()?;
-        (status.state() == WireState::Completed).then_some(status)
-    })
-    .await?;
-    cluster
-        .advance_clock_renewing(FIRST_BACKOFF, Orders::AMEND, 1)
-        .await?;
-    cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
-
-    let Completion::Failed(failure) = &completion else {
-        return Err(format!("the call ended {completion:?}").into());
-    };
-    assert_eq!(failure.code(), OutcomeCode::DeadlineExceeded);
-    let ended = outcome_of(&status)?;
-    assert_eq!(
-        triple(ended),
-        (
-            WireCode::DeadlineExceeded,
-            WireExecuted::Unknown,
-            "ATTEMPT_TIMEOUT"
-        )
-    );
-    assert_eq!(ended.attempts, 1);
     responder.exactly(&started, 1).await?;
     Ok(())
 }
