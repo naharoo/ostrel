@@ -55,3 +55,45 @@ fn a_text_with_no_node_label_names_no_node() {
     assert_eq!(node_id_of("ostrel_build_info{version=\"1\"} 1\n"), None);
     assert_eq!(node_id_of(""), None);
 }
+
+#[test]
+fn the_fields_of_a_branch_are_named_by_its_group() {
+    assert_eq!(branch_field("south", "state"), "br:south:state");
+    assert_eq!(
+        branch_field("south", "current_attempt"),
+        "br:south:current_attempt"
+    );
+}
+
+#[test]
+fn a_branch_record_reads_the_state_and_the_attempt_the_backend_holds() {
+    assert_eq!(
+        branch_record("BACKOFF\n", "1\n"),
+        Some(BranchRecord {
+            state: "BACKOFF".to_owned(),
+            attempts: 1
+        })
+    );
+}
+
+#[test]
+fn a_branch_the_backend_holds_nothing_of_has_no_record() {
+    assert_eq!(branch_record("", ""), None);
+    assert_eq!(branch_record("\n", "1\n"), None);
+}
+
+#[test]
+fn a_branch_that_has_begun_no_attempt_has_the_attempt_zero() {
+    assert_eq!(
+        branch_record("QUEUED\n", "\n"),
+        Some(BranchRecord {
+            state: "QUEUED".to_owned(),
+            attempts: 0
+        })
+    );
+}
+
+#[test]
+fn a_branch_whose_attempt_is_no_number_has_no_record() {
+    assert_eq!(branch_record("RUNNING\n", "two\n"), None);
+}
