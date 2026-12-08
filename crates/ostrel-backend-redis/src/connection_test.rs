@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use ostrel_backend::BackendError;
@@ -183,18 +184,81 @@ async fn a_connection_that_cannot_be_re_established_did_not_execute_the_command(
     );
 }
 
+/// A relay between a pool and a Redis that, once muted, reads what the pool sends and forwards none of it, so
+/// the peer is connected and never answers.
+struct MutableRelay {
+    address: std::net::SocketAddr,
+    muted: Arc<AtomicBool>,
+}
+
+impl MutableRelay {
+    fn to(redis: &TestRedis) -> Self {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let upstream = redis.url.trim_start_matches("redis://").to_owned();
+        let muted = Arc::new(AtomicBool::new(false));
+        let relayed = Arc::clone(&muted);
+        std::thread::spawn(move || {
+            let (mut client, _) = listener.accept().unwrap();
+            let mut server = std::net::TcpStream::connect(upstream).unwrap();
+            let mut replies = server.try_clone().unwrap();
+            let mut to_client = client.try_clone().unwrap();
+            std::thread::spawn(move || {
+                let _until_either_side_closes = std::io::copy(&mut replies, &mut to_client);
+            });
+            let mut chunk = [0_u8; 4096];
+            while let Ok(read) = client.read(&mut chunk) {
+                if read == 0 {
+                    break;
+                }
+                if !relayed.load(Ordering::SeqCst) {
+                    server.write_all(&chunk[..read]).unwrap();
+                }
+            }
+        });
+        Self { address, muted }
+    }
+
+    fn mute(&self) {
+        self.muted.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Time is paused once the pool is open, so the command timeout is crossed by the runtime idling on a peer that
+/// never answers, and nothing else can end the command.
 #[tokio::test]
-async fn a_reply_slower_than_the_command_timeout_fails_as_a_timeout() {
+async fn a_reply_that_never_comes_fails_as_a_timeout() {
     let redis = TestRedis::start().await;
-    let pool = open(&redis, 1, Duration::from_millis(100)).await;
-
-    let mut connection = pool.connection().await.unwrap();
-    let error = connection
-        .query::<()>(redis::cmd("BLPOP").arg("never-pushed").arg(1))
+    let relay = MutableRelay::to(&redis);
+    let url = format!("redis://{}", relay.address);
+    let pool = CommandPool::open(RedisTarget::standalone(&url).unwrap(), size(1), TIMEOUT)
         .await
-        .unwrap_err();
+        .unwrap();
+    let mut connection = pool.connection().await.unwrap();
+    assert_eq!(
+        connection
+            .query::<String>(&redis::cmd("PING"))
+            .await
+            .unwrap(),
+        "PONG"
+    );
+    relay.mute();
+    tokio::time::pause();
+    let asked_at = tokio::time::Instant::now();
 
-    assert!(error.is_timeout(), "{error:?}");
+    let answered = tokio::time::timeout(
+        TIMEOUT * 6,
+        connection.query::<()>(redis::cmd("BLPOP").arg("never-pushed").arg(0)),
+    )
+    .await
+    .expect("the command was neither answered nor given up on by its timeout");
+
+    assert!(answered.unwrap_err().is_timeout());
+    assert!(
+        asked_at.elapsed() >= TIMEOUT,
+        "the command was given up on before the pool's command timeout"
+    );
 }
 
 #[tokio::test]
