@@ -27,6 +27,9 @@ pub struct ResponderArgs {
     pub shipping: bool,
     /// Whether the responder also serves the broadcast contract, which only a cluster that pushed it accepts.
     pub broadcast: bool,
+    /// Whether the responder also serves the `Notices` ops of the orders contract, which are Broadcasts a generated
+    /// client calls.
+    pub notices: bool,
     /// Where the responder asks for its tokens, when that is not the token endpoint its endpoint serves: a
     /// relay in front of the gateway does not serve one.
     pub token_endpoint: Option<String>,
@@ -45,6 +48,7 @@ impl ResponderArgs {
         let mut drain_timeout_ms = None;
         let mut shipping = false;
         let mut broadcast = false;
+        let mut notices = false;
         let mut token_endpoint = None;
         let mut clock_ahead_ms = 0;
         let mut args = args.into_iter();
@@ -63,6 +67,7 @@ impl ResponderArgs {
                 }
                 "--shipping" => shipping = boolean("--shipping", &value)?,
                 "--broadcast" => broadcast = boolean("--broadcast", &value)?,
+                "--notices" => notices = boolean("--notices", &value)?,
                 "--token-endpoint" => token_endpoint = Some(value),
                 "--clock-ahead-ms" => clock_ahead_ms = number("--clock-ahead-ms", &value)?,
                 _unknown => return Err(ArgsError::Unknown(flag)),
@@ -77,6 +82,7 @@ impl ResponderArgs {
             drain_timeout_ms: drain_timeout_ms.unwrap_or(5_000),
             shipping,
             broadcast,
+            notices,
             token_endpoint,
             clock_ahead_ms,
         })
@@ -101,6 +107,8 @@ impl ResponderArgs {
             self.shipping.to_string(),
             "--broadcast".to_owned(),
             self.broadcast.to_string(),
+            "--notices".to_owned(),
+            self.notices.to_string(),
         ];
         if let Some(token_endpoint) = &self.token_endpoint {
             args.extend(["--token-endpoint".to_owned(), token_endpoint.clone()]);

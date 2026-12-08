@@ -48,6 +48,7 @@ async fn a_dev_node_warns_before_it_listens_and_serves_a_call_from_a_caller_and_
             drain_timeout_ms: 3_000,
             shipping: false,
             broadcast: false,
+            notices: false,
             token_endpoint: None,
             clock_ahead_ms: 0,
         },

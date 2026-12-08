@@ -10,8 +10,9 @@ use std::time::Duration;
 use ostrel_sdk::{Ctx, DeclaredReply, Handled, Handler, HandlerError, Handlers, HandlersError};
 use ostrel_testkit::billing_contract::{InvoicesHandler, InvoicesIssueError, pb as billing};
 use ostrel_testkit::example_contract::{
-    OrdersAmendError, OrdersCancelError, OrdersCreateError, OrdersHandler, OrdersMoveError,
-    OrdersReserveError, OrdersRestockError, OrdersTrackError, pb,
+    NoticesAnnounceError, NoticesConfirmError, NoticesHandler, OrdersAmendError, OrdersCancelError,
+    OrdersCreateError, OrdersHandler, OrdersMoveError, OrdersReserveError, OrdersRestockError,
+    OrdersTrackError, pb,
 };
 
 use ostrel_testkit::broadcast_contract::{self, Notices, pb as broadcast};
@@ -30,6 +31,28 @@ const UNDECODABLE: [u8; 3] = [0x00, 0x00, 0x00];
 pub const REFUSAL_MESSAGE: &str = "the shelf is empty";
 /// The message of the retryable declared error a warehouse fails with.
 pub const RETRY_MESSAGE: &str = "the shelf is being recounted";
+
+/// What `Behaviour::ReportsTwice` reports, each report once its gate is released.
+pub const FIRST_PERCENT: u8 = 30;
+pub const FIRST_REPORT: &str = "the shelves are being counted";
+pub const SECOND_PERCENT: u8 = 60;
+pub const SECOND_REPORT: &str = "the shelves are counted";
+
+/// The gate a notice of `value` waits at, which a scenario releases to let its branches answer.
+pub fn notice_gate(value: u32) -> String {
+    format!("notice-{value}")
+}
+
+/// The id that scripts what a handler does with a notice of `value`: a notice of zero is answered at once, any
+/// other waits at its own gate. The id is what the responder says it started, so two notices of two values start
+/// as two events.
+pub fn notice_order(value: u32) -> String {
+    if value == 0 {
+        Behaviour::Answer.order_id("notice-0")
+    } else {
+        Behaviour::Gate(notice_gate(value)).order_id(&format!("notice-{value}"))
+    }
+}
 
 /// What a handler does with the call it is given.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +76,13 @@ pub enum Behaviour {
     /// Reports its progress once the `report` gate is released, then answers once the `finish` gate is released,
     /// or says `cancelled` and returns if the attempt is stopped first.
     ReportsProgress { report: String, finish: String },
+    /// Reports its progress once the `first` gate is released and again once the `second` gate is released, then
+    /// answers once the `finish` gate is released, or says `cancelled` and returns if the attempt is stopped first.
+    ReportsTwice {
+        first: String,
+        second: String,
+        finish: String,
+    },
     /// Panics with the named marker.
     Panic(String),
     /// Panics with the named marker on the first attempt of a call, and answers on every other.
@@ -102,6 +132,11 @@ impl Behaviour {
             Self::ReportsProgress { report, finish } => {
                 format!("reports:{report}:{finish}:{tag}")
             }
+            Self::ReportsTwice {
+                first,
+                second,
+                finish,
+            } => format!("reports-twice:{first}:{second}:{finish}:{tag}"),
             Self::Panic(marker) => format!("panic:{marker}:{tag}"),
             Self::PanicOnFirstAttempt(marker) => format!("panic-first:{marker}:{tag}"),
             Self::DeclaredError => format!("declared:{tag}"),
@@ -146,6 +181,14 @@ impl Behaviour {
                     .unwrap_or_default()
                     .to_owned(),
             },
+            (Some("reports-twice"), Some(first)) => {
+                let mut rest = parts.next().unwrap_or_default().split(':');
+                Self::ReportsTwice {
+                    first: first.to_owned(),
+                    second: rest.next().unwrap_or_default().to_owned(),
+                    finish: rest.next().unwrap_or_default().to_owned(),
+                }
+            }
             (Some("panic"), Some(marker)) => Self::Panic(marker.to_owned()),
             (Some("panic-first"), Some(marker)) => Self::PanicOnFirstAttempt(marker.to_owned()),
             (Some("declared-retryable"), _) => Self::RetryableDeclaredError,
@@ -207,6 +250,7 @@ impl Behaviour {
             | Self::AfterCancelledOnFirstAttempt(_)
             | Self::Gate(_)
             | Self::ReportsProgress { .. }
+            | Self::ReportsTwice { .. }
             | Self::DeclaredError
             | Self::RetryableDeclaredError
             | Self::UndeclaredError
@@ -233,6 +277,7 @@ impl Behaviour {
             | Self::Hang
             | Self::Gate(_)
             | Self::ReportsProgress { .. }
+            | Self::ReportsTwice { .. }
             | Self::Panic(_)
             | Self::PanicAfterGate { .. }
             | Self::PanicOnFirstAttempt(_)
@@ -302,6 +347,25 @@ impl Warehouse {
                     .is_err()
                 {
                     (self.report)("progress refused", order_id);
+                }
+                tokio::select! {
+                    () = self.gates.wait(&finish) => {}
+                    _stopped = ctx.cancelled() => (self.report)("cancelled", order_id),
+                }
+            }
+            Behaviour::ReportsTwice {
+                first,
+                second,
+                finish,
+            } => {
+                for (gate, percent, message) in [
+                    (&first, FIRST_PERCENT, FIRST_REPORT),
+                    (&second, SECOND_PERCENT, SECOND_REPORT),
+                ] {
+                    self.gates.wait(gate).await;
+                    if ctx.progress(Some(percent), message).is_err() {
+                        (self.report)("progress refused", order_id);
+                    }
                 }
                 tokio::select! {
                     () = self.gates.wait(&finish) => {}
@@ -385,6 +449,7 @@ fn create_failure<E>(
         | Behaviour::Gate(_)
         | Behaviour::PanicAfterGate { .. }
         | Behaviour::ReportsProgress { .. }
+        | Behaviour::ReportsTwice { .. }
         | Behaviour::Panic(_)
         | Behaviour::PanicOnFirstAttempt(_)
         | Behaviour::DeclaredError
@@ -437,6 +502,7 @@ pub fn shipping_reply(parcel_id: &str) -> Handled {
         | Behaviour::AfterCancelledOnFirstAttempt(_)
         | Behaviour::Gate(_)
         | Behaviour::ReportsProgress { .. }
+        | Behaviour::ReportsTwice { .. }
         | Behaviour::Panic(_)
         | Behaviour::PanicAfterGate { .. }
         | Behaviour::PanicOnFirstAttempt(_)
@@ -576,6 +642,31 @@ impl Warehouse {
         Ok(pb::CreateOrderResponse {
             order_id: request.order_id,
         })
+    }
+}
+
+impl Warehouse {
+    async fn serve_notice(&self, ctx: Ctx, request: pb::Total) -> pb::Total {
+        self.behave(&ctx, &notice_order(request.value)).await;
+        request
+    }
+}
+
+impl NoticesHandler for Warehouse {
+    async fn announce(
+        &self,
+        ctx: Ctx,
+        request: pb::Total,
+    ) -> Result<pb::Total, HandlerError<NoticesAnnounceError>> {
+        Ok(self.serve_notice(ctx, request).await)
+    }
+
+    async fn confirm(
+        &self,
+        ctx: Ctx,
+        request: pb::Total,
+    ) -> Result<pb::Total, HandlerError<NoticesConfirmError>> {
+        Ok(self.serve_notice(ctx, request).await)
     }
 }
 

@@ -14,7 +14,7 @@ use ostrel_e2e::responder_args::ResponderArgs;
 use ostrel_e2e::warehouse::Warehouse;
 use ostrel_sdk::{Client, Config, Credentials, Endpoint};
 use ostrel_testkit::billing_contract::InvoicesHandler;
-use ostrel_testkit::example_contract::{Orders, OrdersHandler};
+use ostrel_testkit::example_contract::{Notices, NoticesHandler, Orders, OrdersHandler};
 use tokio::io::{AsyncBufReadExt as _, BufReader};
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -66,17 +66,23 @@ async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
     tokio::spawn(releasing(gates));
     let mut terminated = signal(SignalKind::terminate())?;
     let drain_timeout = Duration::from_millis(args.drain_timeout_ms);
+    let mut orders = OrdersHandler::handlers(warehouse.clone())?;
+    let mut served = vec![
+        Orders::AMEND,
+        Orders::CANCEL,
+        Orders::CREATE,
+        Orders::MOVE,
+        Orders::RESERVE,
+        Orders::RESTOCK,
+        Orders::TRACK,
+    ];
+    if args.notices {
+        orders = orders.and(NoticesHandler::handlers(warehouse.clone())?)?;
+        served.extend([Notices::ANNOUNCE, Notices::CONFIRM]);
+    }
     let serving = client
-        .serve(OrdersHandler::handlers(warehouse.clone())?)
-        .only(&[
-            Orders::AMEND,
-            Orders::CANCEL,
-            Orders::CREATE,
-            Orders::MOVE,
-            Orders::RESERVE,
-            Orders::RESTOCK,
-            Orders::TRACK,
-        ])
+        .serve(orders)
+        .only(&served)
         .group(&args.group)
         .capacity(args.capacity)
         .drain_timeout(drain_timeout)
