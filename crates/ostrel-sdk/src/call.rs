@@ -8,7 +8,7 @@ use std::time::Duration;
 use ostrel_proto::canonical_descriptor_set::ContentHash;
 use ostrel_proto::identifiers::{GroupName, OpId};
 use ostrel_proto::ostrel::gateway::v1::CallHeader;
-use uuid::Uuid;
+use uuid::{Builder, Uuid};
 
 /// The names Ostrel keeps for itself, which no caller's metadata may use.
 const RESERVED_NAMES: [&str; 4] = ["authorization", "traceparent", "tracestate", "baggage"];
@@ -99,9 +99,13 @@ impl Call {
     }
 
     /// `generating_a_missing_key` with the random bytes of the key given, so a test fixes the draw.
-    pub(crate) fn generating_a_missing_key_from(mut self, _random: [u8; 16]) -> Self {
-        self.idempotency_key
-            .get_or_insert_with(|| Uuid::new_v4().as_hyphenated().to_string());
+    pub(crate) fn generating_a_missing_key_from(mut self, random: [u8; 16]) -> Self {
+        self.idempotency_key.get_or_insert_with(|| {
+            Builder::from_random_bytes(random)
+                .into_uuid()
+                .as_hyphenated()
+                .to_string()
+        });
         self.deduplicates_on_header_key = true;
         self
     }
