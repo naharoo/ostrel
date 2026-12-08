@@ -190,12 +190,13 @@ where
     Attempt: Future<Output = Result<Admission, LocalAdmitError>>,
 {
     let started = clock.now();
-    let elapsed = || spent_since(clock, started);
     let mut tries = 0_u32;
     let mut failed_tries = 0_u32;
     let mut every_try_proved_not_executed = true;
     loop {
-        let remaining = until_deadline.saturating_sub(elapsed());
+        let tried_at = clock.now();
+        let elapsed = spent_between(started, tried_at);
+        let remaining = until_deadline.saturating_sub(elapsed);
         tries = tries.saturating_add(1);
         let delay = match tokio::time::timeout(remaining, attempt(call.clone())).await {
             Ok(Ok(Admission::Admitted { call_id, .. })) if call_id == call.call_id => {
@@ -220,12 +221,9 @@ where
                     retry_after: prost_types::Duration::try_from(retry_after).ok(),
                     ..Outcome::default()
                 };
-                let Some(wait) = budget.wait(
-                    &ended,
-                    tries - 1,
-                    &call.call_id,
-                    (elapsed(), until_deadline),
-                ) else {
+                let Some(wait) =
+                    budget.wait(&ended, tries - 1, &call.call_id, (elapsed, until_deadline))
+                else {
                     return Err(AdmitFailure::Throttled { quota, retry_after });
                 };
                 tracing::debug!(
@@ -257,18 +255,14 @@ where
                     code: OutcomeCode::Unavailable.into(),
                     ..Outcome::default()
                 };
-                let by_the_rule = budget.wait(
-                    &ended,
-                    tries - 1,
-                    &call.call_id,
-                    (elapsed(), until_deadline),
-                );
+                let by_the_rule =
+                    budget.wait(&ended, tries - 1, &call.call_id, (elapsed, until_deadline));
                 match by_the_rule {
                     Some(wait) => wait,
                     None if failed_tries >= budget.tries.get() => break,
                     None => {
                         let wait = backoff(&call.call_id, tries);
-                        let left = until_deadline.saturating_sub(elapsed());
+                        let left = until_deadline.saturating_sub(elapsed);
                         if !leaves_time_for_a_try(wait, left) {
                             break;
                         }
@@ -278,7 +272,7 @@ where
             }
             Err(_no_answer) => return Err(AdmitFailure::Ambiguous),
         };
-        sleep_for(clock, delay).await?;
+        sleep_for(clock, tried_at, delay).await?;
     }
     if every_try_proved_not_executed {
         Err(AdmitFailure::Unavailable)
@@ -287,19 +281,18 @@ where
     }
 }
 
-/// The time on `clock` since `started`.
-fn spent_since(clock: &dyn Clock, started: Ts) -> Duration {
-    let spent = clock
-        .now()
-        .unix_micros()
-        .saturating_sub(started.unix_micros());
+/// The time from `started` to `at`, which is none for an `at` before `started`.
+fn spent_between(started: Ts, at: Ts) -> Duration {
+    let spent = at.unix_micros().saturating_sub(started.unix_micros());
     Duration::from_micros(u64::try_from(spent).unwrap_or(0))
 }
 
-/// Waits `delay` on `clock`. A wait that reaches past the largest time there is cannot end, so the try after it
-/// is never made.
-async fn sleep_for(clock: &dyn Clock, delay: Duration) -> Result<(), AdmitFailure> {
-    let wake_at = instant_after(clock.now(), delay).ok_or(AdmitFailure::Ambiguous)?;
+/// Waits `delay` from `tried_at`, the reading of the clock the try was made at: the wait the call's rule or the
+/// quota gives is counted from the Backend's decision, which is not before that reading, so a clock that moved
+/// while the Backend call was held has already counted down what it moved. A wait that reaches past the largest
+/// time there is cannot end, so the try after it is never made.
+async fn sleep_for(clock: &dyn Clock, tried_at: Ts, delay: Duration) -> Result<(), AdmitFailure> {
+    let wake_at = instant_after(tried_at, delay).ok_or(AdmitFailure::Ambiguous)?;
     clock.sleep_until(wake_at).await;
     Ok(())
 }
