@@ -310,6 +310,17 @@ fn a_deadline_that_passed_while_re_attaching_ends_the_call_deadline_exceeded() {
 }
 
 #[test]
+fn a_caller_that_cannot_authenticate_an_attach_does_not_know_whether_the_call_ran() {
+    let failure = Failure::interrupted(Interruption::AttachUnauthenticated {
+        cause: TokenError::UnexpectedStatus { status: 503 },
+    });
+
+    assert_eq!(failure.code(), OutcomeCode::Unavailable);
+    assert_eq!(failure.reject_reason(), RejectReason::Unspecified);
+    assert_eq!(failure.executed(), Executed::Unknown);
+}
+
+#[test]
 fn a_caller_that_cannot_authenticate_never_ran_its_call() {
     let failure = Failure::interrupted(Interruption::Unauthenticated {
         cause: TokenError::UnexpectedStatus { status: 503 },

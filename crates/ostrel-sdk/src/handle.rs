@@ -661,7 +661,7 @@ pub(crate) fn retry_of(failed: RpcFailed) -> Retry {
         RpcFailed::Refused { code, message } => Retry::Never(Interruption::Reattach {
             cause: StreamBroken::Rpc { code, message },
         }),
-        RpcFailed::NoToken(cause) => Retry::Never(Interruption::Unauthenticated { cause }),
+        RpcFailed::NoToken(cause) => Retry::Never(Interruption::AttachUnauthenticated { cause }),
         RpcFailed::Violated(violation) => Retry::Never(Interruption::Protocol(violation)),
     }
 }

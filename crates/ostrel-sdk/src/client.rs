@@ -402,7 +402,7 @@ impl Client {
                 following,
             )
             .await
-            .map_err(|failed| Failure::interrupted(failed.before_accepted()))?;
+            .map_err(|failed| Failure::interrupted(failed.on_attach()))?;
         self.joined(stream, Some(call_id), following).await
     }
 

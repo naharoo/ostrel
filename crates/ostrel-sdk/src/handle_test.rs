@@ -377,7 +377,7 @@ async fn a_caller_that_cannot_authenticate_a_re_attach_reports_it() {
     );
     assert_eq!(
         failure.interruption(),
-        Some(&Interruption::Unauthenticated {
+        Some(&Interruption::AttachUnauthenticated {
             cause: TokenError::UnexpectedStatus { status: 503 }
         })
     );
@@ -544,7 +544,7 @@ fn only_a_refusal_a_later_re_attach_may_pass_is_tried_again() {
         retry_of(RpcFailed::NoToken(TokenError::UnexpectedStatus {
             status: 503
         })),
-        Retry::Never(Interruption::Unauthenticated {
+        Retry::Never(Interruption::AttachUnauthenticated {
             cause: TokenError::UnexpectedStatus { status: 503 }
         })
     );

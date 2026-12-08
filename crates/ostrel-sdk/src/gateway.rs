@@ -103,6 +103,17 @@ impl RpcFailed {
     }
 }
 
+impl RpcFailed {
+    /// What the sdk stood in for Ostrel with when the rpc that was to attach to a call Ostrel accepted failed.
+    /// A caller with no token to write it with knows nothing of whether the call ran.
+    pub(crate) fn on_attach(self) -> Interruption {
+        match self {
+            Self::NoToken(cause) => Interruption::AttachUnauthenticated { cause },
+            other => other.before_accepted(),
+        }
+    }
+}
+
 /// Whether an rpc the gateway refused with `code` is worth another attempt, which decides whether a
 /// re-attach waits and tries again or reports the refusal to the caller.
 ///
