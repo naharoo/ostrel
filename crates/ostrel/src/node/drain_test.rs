@@ -970,7 +970,7 @@ fn a_connection_whose_handler_outlives_the_cut(
         let _client_end = client_end;
         let mut byte = [0_u8; 1];
         let _read = server_end.read(&mut byte).await;
-        drop(read_ended.send(()));
+        let _told = read_ended.send(());
         let Some(lingers) = lingers else {
             return std::future::pending::<()>().await;
         };
@@ -980,7 +980,7 @@ fn a_connection_whose_handler_outlives_the_cut(
             .await
             .is_ok_and(|nodes| nodes.iter().any(|node| node.node_id == id));
         drop(server_end);
-        drop(lingered.send(holding));
+        let _told = lingered.send(holding);
     }));
     node.listeners.run("a connection", async move {
         let _ended = serving_ends.await;

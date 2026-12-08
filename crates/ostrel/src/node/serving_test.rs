@@ -519,10 +519,10 @@ async fn a_write_blocked_on_a_peer_that_does_not_read_is_woken_and_failed_by_the
     let mut write = Box::pin(async move { held.write_all(&[0_u8; 64]).await });
     let writing = tokio::spawn(std::future::poll_fn(move |cx| {
         let polled = write.as_mut().poll(cx);
-        if polled.is_pending() {
-            if let Some(blocked) = blocked.take() {
-                let _told = blocked.send(());
-            }
+        if polled.is_pending()
+            && let Some(blocked) = blocked.take()
+        {
+            let _told = blocked.send(());
         }
         polled
     }));
