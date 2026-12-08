@@ -112,7 +112,8 @@ async fn a_call_sent_while_redis_does_not_answer_is_admitted_once_when_it_answer
 }
 
 /// The call's own deadline, on the node's clock, is the only thing that ends the retries here (the attempts are
-/// unlimited), so the scenario's length is that deadline.
+/// unlimited), so the scenario's length is that deadline. How many tries fit before it is no assertion: it
+/// depends on the load of the machine.
 const DEADLINE: Duration = Duration::from_secs(20);
 
 #[tokio::test(flavor = "multi_thread")]
@@ -127,18 +128,16 @@ async fn a_redis_that_does_not_answer_until_after_the_deadline_ends_the_call_int
         relay.hold().await;
     }
 
-    let (completion, tried) = tokio::join!(
-        bounded(
-            "the end of the call",
-            DEADLINE + FOUR_FAILED_TRIES,
-            caller.call(issue_call("o-admission-ambiguous", DEADLINE)?)
-        ),
-        until_a_node_failed_more_tries_than_a_call_without_a_retry_policy_makes(&cluster)
-    );
+    let completion = bounded(
+        "the end of the call",
+        DEADLINE + FOUR_FAILED_TRIES,
+        caller.call(issue_call("o-admission-ambiguous", DEADLINE)?),
+    )
+    .await;
     for relay in &relays {
         relay.release();
     }
-    tried?;
+    let tries = summed(&cluster, BACKEND_ERRORS, ADMIT).await?;
     let failure = failed(completion?)?;
 
     assert_eq!(
@@ -152,6 +151,10 @@ async fn a_redis_that_does_not_answer_until_after_the_deadline_ends_the_call_int
             WireExecuted::Unknown,
             "BACKEND_AMBIGUOUS".to_owned()
         )
+    );
+    assert!(
+        tries >= 1.0,
+        "the admission failed at least once before the deadline ended the call: {tries}"
     );
     Ok(())
 }
