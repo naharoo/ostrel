@@ -1,7 +1,5 @@
 //! The frames of the gateway protocol written by hand, which the SDK would never write or never write so.
 
-use std::time::Duration;
-
 use ostrel_e2e::raw_client::{RawStream, call_header, hello};
 use ostrel_e2e::wait::GRACE;
 use ostrel_proto::ostrel::gateway::v1::{
@@ -123,7 +121,11 @@ async fn a_raw_responder_session_serves_the_call_of_an_sdk_caller_and_is_acknowl
             },
         )))
         .await?;
-    let handle = accepted(&caller, issue_call("raw-2", Duration::from_secs(20))?).await?;
+    let handle = accepted(
+        &caller,
+        issue_call("raw-2", ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES)?,
+    )
+    .await?;
 
     let session_frame_invocation = expect_session_frame(&mut session).await?;
     let session_server_frame::Frame::Invocation(invocation) = session_frame_invocation else {

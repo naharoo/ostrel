@@ -23,7 +23,7 @@ use crate::support::{
     issue_call, move_call, on_a_manual_clock, options, outcome_of, recorded, triple,
 };
 
-const CALL_TIMEOUT: Duration = Duration::from_secs(20);
+const CALL_TIMEOUT: Duration = ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_nobody_serves_ends_no_responders_with_executed_no() -> Test {

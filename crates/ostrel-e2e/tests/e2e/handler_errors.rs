@@ -18,7 +18,7 @@ use crate::support::{
     Test, accepted, cluster_serving_shipping, dispatch_call, failed, outcome_of, recorded, triple,
 };
 
-const CALL_TIMEOUT: Duration = Duration::from_secs(20);
+const CALL_TIMEOUT: Duration = ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES;
 
 /// A cluster of three nodes with a shipping responder on the second and a caller on the first.
 struct Shipping {

@@ -18,7 +18,7 @@ use crate::support::{
     invoice_of, issue_call, move_call, on_a_manual_clock, options, recorded, triple,
 };
 
-const CALL_TIMEOUT: Duration = Duration::from_secs(20);
+const CALL_TIMEOUT: Duration = ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES;
 /// The deadline of the calls that must outlive a node: long enough that no handler of a scenario comes near it.
 const LONG_CALL_TIMEOUT: Duration = Duration::from_secs(120);
 /// How far short of the lease of a killed responder the clock stops first: more than any real time the

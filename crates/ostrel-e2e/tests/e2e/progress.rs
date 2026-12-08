@@ -48,7 +48,7 @@ const UNDER_THE_INTERVAL: Duration = Duration::from_mins(8);
 const PAST_THE_INTERVAL: Duration = Duration::from_mins(11);
 const NINE_MINUTES: Duration = Duration::from_mins(9);
 const TWO_MINUTES: Duration = Duration::from_mins(2);
-const BROADCAST_CALL: Duration = Duration::from_secs(30);
+const BROADCAST_CALL: Duration = ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES;
 
 fn asking_for_progress() -> ClusterOptions {
     asking_for_progress_on(1)

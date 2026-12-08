@@ -12,7 +12,7 @@ use prost::Message as _;
 
 use crate::support::{Test, cluster_serving_shipping, dispatch_call, failed, route_call, written};
 
-const CALL_TIMEOUT: Duration = Duration::from_secs(20);
+const CALL_TIMEOUT: Duration = ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES;
 
 fn label_of(completion: Completion) -> Result<String, Box<dyn std::error::Error>> {
     match completion {

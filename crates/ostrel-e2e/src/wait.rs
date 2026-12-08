@@ -10,6 +10,10 @@ pub const POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// that a loaded two-core runner does not turn a correct run into a failure.
 pub const GRACE: Duration = Duration::from_secs(10);
 
+/// A call deadline that no scenario, whatever its load, reaches on real time: ten times the longest failure bound
+/// of any scenario. A scenario whose subject is the deadline moves a manual clock instead.
+pub const CALL_TIMEOUT_NO_DELAY_REACHES: Duration = Duration::from_mins(10);
+
 /// What did not happen, and how long it was given.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{what} did not happen within {within:?}")]
