@@ -21,7 +21,7 @@ The maintainer chose to extend the port rather than keep reading the call back.
 
 A node counts each call and attempt outcome from the answer of the transition and reads nothing back; a node that dies between a transition and its observation loses no more than the observation of that one answer.
 
-A call admitted on Redis by a build before this change has no `pattern` field: a transition of it answers an unexpected reply naming the exchange pattern. No layout released before this change exists in the repository, so the layout version is not bumped; a release that must keep such calls serving needs a migration of `pattern` first.
+A call admitted on Redis by a build before this change has no `pattern` field. Such a call keeps transitioning through a rolling upgrade and is never lost: the field is additive, so the layout version is not bumped and nodes of both builds serve one deployment ([Appendix D](../spec/d-redis-key-schema.md)). When the field is absent, the scripts answer the move with the call's stored record in place of the number, in the same step as the transition, so the answer to the first send and to every replay is complete and no second read is needed; the adapter decodes the record in Rust and takes its exchange pattern, deciding nothing. A record that names no known exchange pattern, or that does not decode, is an unexpected reply naming it.
 
 ## Alternatives considered
 

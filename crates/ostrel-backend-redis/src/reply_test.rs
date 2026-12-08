@@ -29,6 +29,19 @@ fn assert_unexpected(error: &BackendError, expected: &'static str, found: &str) 
 }
 
 #[test]
+fn says_whether_the_next_field_is_a_string_without_consuming_it() {
+    let mut reply = fields(vec![text("a"), Value::Int(1), Value::Nil]);
+
+    assert!(reply.next_is_bytes());
+    assert_eq!(reply.text().unwrap(), "a");
+    assert!(!reply.next_is_bytes());
+    assert_eq!(reply.int().unwrap(), 1);
+    assert!(!reply.next_is_bytes());
+    reply.next("anything").unwrap();
+    assert!(!reply.next_is_bytes());
+}
+
+#[test]
 fn reads_fields_in_order() {
     let mut reply = fields(vec![
         text("blue"),

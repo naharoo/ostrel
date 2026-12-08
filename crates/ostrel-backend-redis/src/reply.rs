@@ -34,6 +34,11 @@ impl Fields {
         self.values.is_empty()
     }
 
+    /// Whether the next field is a string, without consuming it.
+    pub(crate) fn next_is_bytes(&self) -> bool {
+        matches!(self.values.front(), Some(Value::BulkString(_)))
+    }
+
     pub(crate) fn bytes(&mut self) -> Result<Bytes> {
         let value = self.next("a string")?;
         let Value::BulkString(bytes) = value else {

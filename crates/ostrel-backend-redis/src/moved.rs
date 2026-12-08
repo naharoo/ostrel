@@ -12,7 +12,7 @@ use crate::call_record::{state, text_value};
 use crate::outcomes::{call_outcome, read_outcome};
 use crate::reply::Fields;
 
-/// Reads the next field of `reply` as `made, op, exchange pattern, admitted at, left, entered, [call outcome],
+/// Reads the next field of `reply` as `made, op, exchange pattern (or the call's stored record), admitted at, left, entered, [call outcome],
 /// [[branch, attempt, op, group, left, entered, [outcome]]…]`, an empty array being an outcome the call or attempt
 /// does not have yet.
 pub(crate) fn moved(reply: &mut Fields, call_id: CallId) -> Result<Moved> {
@@ -45,8 +45,13 @@ pub(crate) fn moved(reply: &mut Fields, call_id: CallId) -> Result<Moved> {
     })
 }
 
+/// A call admitted by a build that did not write the number of its exchange pattern comes as its stored record.
 fn exchange_pattern(row: &mut Fields) -> Result<ExchangePattern> {
-    let code = row.int()?;
+    let code = if row.next_is_bytes() {
+        i64::from(row.call_record_init()?.exchange_pattern)
+    } else {
+        row.int()?
+    };
     i32::try_from(code)
         .ok()
         .and_then(|code| ExchangePattern::try_from(code).ok())
