@@ -44,7 +44,7 @@ pub(crate) type Opening<Request> = Arc<
 /// What the handle that reads a call's stream can follow, which is what the rpc that opened the stream lists
 /// in its capabilities: a node sends a Broadcast's branch frames only to a stream that can read them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Following {
+pub(crate) enum Following {
     /// The call's progress and its one result.
     Result,
     /// The call's progress, each branch of a Broadcast as it ends, and its decision.
@@ -109,7 +109,7 @@ impl RpcFailed {
     pub(crate) fn on_attach(self) -> Interruption {
         match self {
             Self::NoToken(cause) => Interruption::AttachUnauthenticated { cause },
-            other => other.before_accepted(),
+            other @ (Self::Refused { .. } | Self::Violated(_)) => other.before_accepted(),
         }
     }
 }

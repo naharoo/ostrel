@@ -298,9 +298,9 @@ fn every_way_an_rpc_can_fail_before_a_call_was_accepted_says_what_the_caller_may
 fn a_status_that_carries_a_transport_error_is_no_answer_of_the_gateway() {
     let transport = Status::from_error("operation was canceled".into());
     let mut transport_cancelled = Status::cancelled("operation was canceled");
-    transport_cancelled.set_source(std::sync::Arc::from(Box::<
-        dyn std::error::Error + Send + Sync,
-    >::from("a reset")));
+    transport_cancelled.set_source(Arc::from(Box::<dyn std::error::Error + Send + Sync>::from(
+        "a reset",
+    )));
     let written = Status::cancelled("the gateway wrote this");
 
     assert_eq!(

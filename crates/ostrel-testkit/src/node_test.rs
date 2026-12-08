@@ -250,16 +250,11 @@ async fn two_nodes_started_at_once_serve_on_different_ports() -> TestResult {
 /// A call that no node knows, which a node that serves the client's connection answers `NOT_FOUND` and one
 /// that does not leaves unanswered by `UNAVAILABLE`.
 async fn status_of_an_unknown_call(client: &Client) -> Result<(), RpcFailed> {
+    let unknown = "c_01890000-0000-7000-8000-000000000000"
+        .parse()
+        .expect("the test's own call id");
     client
-        .call_status(
-            "c_01890000-0000-7000-8000-000000000000"
-                .parse()
-                .map_err(|_| RpcFailed::Refused {
-                    code: Code::Internal,
-                    message: "the test's own call id".to_owned(),
-                })?,
-            StatusRead::StateOnly,
-        )
+        .call_status(unknown, StatusRead::StateOnly)
         .await
         .map(|_found| ())
 }

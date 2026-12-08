@@ -46,7 +46,7 @@ pub const SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// metadata of every rpc whose stream is read for one result.
 pub const CAPABILITIES: &str = "attach,cancel_by_key,moved,progress";
 /// The features an rpc lists when the handle that reads its stream follows a Broadcast's branches.
-pub const BROADCAST_CAPABILITIES: &str = "attach,broadcast,cancel_by_key,moved,progress";
+pub(crate) const BROADCAST_CAPABILITIES: &str = "attach,broadcast,cancel_by_key,moved,progress";
 /// The optional features of the Gateway protocol the responder runtime uses, in the `Hello` of a Session and
 /// in the `ostrel-capabilities` metadata of its rpc.
 pub const RESPONDER_CAPABILITIES: [&str; 3] = ["drain_ack", "progress", "resume"];
@@ -79,7 +79,7 @@ pub enum Attachment {
 /// had already ended, with every branch of it.
 #[derive(Debug)]
 pub enum BroadcastAttachment {
-    Running(BroadcastHandle),
+    Running(Box<BroadcastHandle>),
     Ended(Collected),
 }
 
@@ -104,7 +104,9 @@ impl Joined {
 
     fn into_broadcast(self) -> Result<BroadcastAttachment, Failure> {
         match self {
-            Self::Running(handle) => Ok(BroadcastAttachment::Running(handle.broadcasting())),
+            Self::Running(handle) => Ok(BroadcastAttachment::Running(Box::new(
+                handle.broadcasting(),
+            ))),
             Self::Finished {
                 outcome: Completion::Failed(failure),
                 received,
