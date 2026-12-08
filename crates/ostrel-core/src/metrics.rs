@@ -11,6 +11,7 @@ use std::time::Duration;
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{ExpiryKind, SweepKind};
 use ostrel_proto::identifiers::{NodeId, OpId};
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
 use prometheus_client::encoding::{
     EncodeLabel as _, EncodeLabelSet, LabelSetEncoder, prometheus_text,
 };
@@ -247,6 +248,18 @@ impl Metrics {
         self.call_duration
             .get_or_create(&CallOutcomeLabels { op, outcome })
             .observe(finished.duration.as_secs_f64());
+    }
+
+    /// A call the admission refused: it is counted under the outcome the caller got and has no duration, as it
+    /// never ran.
+    pub fn call_refused(&self, op: &OpId, exchange_pattern: ExchangePattern, outcome: OutcomeCode) {
+        self.calls
+            .get_or_create(&CallLabels {
+                op: op.to_string(),
+                exchange_pattern: exchange_pattern.as_str_name(),
+                outcome: outcome.as_str_name(),
+            })
+            .inc();
     }
 
     pub fn attempt_ended(&self, ended: &AttemptEnded) {

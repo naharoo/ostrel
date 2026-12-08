@@ -296,6 +296,20 @@ impl From<Rejection> for AdmissionError {
 }
 
 impl AdmissionError {
+    /// The outcome code under which a refused call is counted: the one the caller gets, or none where the call
+    /// may exist and is counted when it ends.
+    pub fn counted_outcome(&self) -> Option<OutcomeCode> {
+        match self {
+            Self::BackendAmbiguous { .. } | Self::BackendContradicted { .. } => None,
+            Self::Rejected(_)
+            | Self::Unavailable
+            | Self::Throttled { .. }
+            | Self::BackendRefused
+            | Self::IdempotencyConflict { .. }
+            | Self::ResultExpired { .. } => Some(self.outcome().code()),
+        }
+    }
+
     /// The outcome the caller gets.
     pub fn outcome(&self) -> Outcome {
         match self {

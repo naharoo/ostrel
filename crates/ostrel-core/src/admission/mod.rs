@@ -169,9 +169,17 @@ impl<'a> AdmissionPipeline<'a> {
     /// Admits the call, or ends it with the outcome of the step that refused it.
     pub async fn admit(&self, request: AdmissionRequest) -> Result<AdmittedCall, AdmissionError> {
         let started = Instant::now();
-        let admitted = self.admit_call(request).await?;
+        let answered = self.admit_call(&request).await;
+        let took = started.elapsed();
+        let admitted = match answered {
+            Ok(admitted) => admitted,
+            Err(refusal) => {
+                self.refusal_observed(&request, &refusal, took);
+                return Err(refusal);
+            }
+        };
         if let Some(metrics) = &self.metrics {
-            metrics.admission_observed(&admitted.op, started.elapsed());
+            metrics.admission_observed(&admitted.op, took);
             if admitted.deprecated {
                 metrics.deprecated_call_admitted(&admitted.op);
             }
@@ -180,6 +188,26 @@ impl<'a> AdmissionPipeline<'a> {
             self.dispatch(&admitted).await;
         }
         Ok(admitted)
+    }
+
+    /// Observes the admission `refusal` ended and, where the call may not exist, counts it under the outcome
+    /// the caller gets. Only an op a contract registers is a label: any other name was minted by the caller.
+    fn refusal_observed(
+        &self,
+        request: &AdmissionRequest,
+        refusal: &AdmissionError,
+        took: Duration,
+    ) {
+        let Some(metrics) = &self.metrics else {
+            return;
+        };
+        let Ok(op) = resolve_op(self.latest, &request.op, &request.listener) else {
+            return;
+        };
+        metrics.admission_observed(&op.id, took);
+        if let Some(outcome) = refusal.counted_outcome() {
+            metrics.call_refused(&op.id, op.exchange_pattern, outcome);
+        }
     }
 
     /// Dispatches the call the Backend admitted, as the reaper of its `Dispatch` watchdog does for a call whose
@@ -209,7 +237,7 @@ impl<'a> AdmissionPipeline<'a> {
         }
     }
 
-    async fn admit_call(&self, request: AdmissionRequest) -> Result<AdmittedCall, AdmissionError> {
+    async fn admit_call(&self, request: &AdmissionRequest) -> Result<AdmittedCall, AdmissionError> {
         let admitted_at = self
             .clock
             .backend_now()
@@ -258,7 +286,7 @@ impl<'a> AdmissionPipeline<'a> {
         let plan = DispatchPlan::of_snapshot(call_id, &snapshot)
             .map_err(|error| Rejection::AdmissionInvalid(error.to_string()))?;
         let mut new_call = self.new_call(
-            &request,
+            request,
             &op,
             &caller,
             &snapshot,
