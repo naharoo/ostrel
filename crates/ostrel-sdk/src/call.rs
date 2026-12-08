@@ -94,7 +94,12 @@ impl Call {
     /// Gives the call a random key unless the caller named one, for an op that requires a key in its header.
     /// The key is generated here, once, so every submission of this call carries the same one.
     #[must_use]
-    pub fn generating_a_missing_key(mut self) -> Self {
+    pub fn generating_a_missing_key(self) -> Self {
+        self.generating_a_missing_key_from(Uuid::new_v4().into_bytes())
+    }
+
+    /// `generating_a_missing_key` with the random bytes of the key given, so a test fixes the draw.
+    pub(crate) fn generating_a_missing_key_from(mut self, _random: [u8; 16]) -> Self {
         self.idempotency_key
             .get_or_insert_with(|| Uuid::new_v4().as_hyphenated().to_string());
         self.deduplicates_on_header_key = true;

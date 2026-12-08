@@ -357,11 +357,33 @@ fn every_header_of_one_call_carries_the_key_generated_once_for_it() {
 }
 
 #[test]
-fn two_calls_generate_two_keys() {
-    let first = create().generating_a_missing_key().header();
-    let second = create().generating_a_missing_key().header();
+fn a_generated_key_is_a_version_four_uuid_made_of_the_draw() {
+    let header = create()
+        .generating_a_missing_key_from([
+            0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+            0xee, 0xff,
+        ])
+        .header();
 
-    assert_ne!(first.idempotency_key, second.idempotency_key);
+    assert_eq!(
+        header.idempotency_key,
+        "00112233-4455-4677-8899-aabbccddeeff"
+    );
+}
+
+#[test]
+fn two_draws_generate_two_keys() {
+    let first = create().generating_a_missing_key_from([1; 16]).header();
+    let second = create().generating_a_missing_key_from([2; 16]).header();
+
+    assert_eq!(
+        first.idempotency_key,
+        "01010101-0101-4101-8101-010101010101"
+    );
+    assert_eq!(
+        second.idempotency_key,
+        "02020202-0202-4202-8202-020202020202"
+    );
 }
 
 #[test]
