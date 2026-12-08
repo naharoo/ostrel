@@ -9,7 +9,7 @@ use ostrel_e2e::metrics;
 use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::raw_client::{RawStream, call_header};
 use ostrel_e2e::responder_process::ResponderProcess;
-use ostrel_e2e::wait::GRACE;
+use ostrel_e2e::wait::{CALL_TIMEOUT_NO_DELAY_REACHES, GRACE};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::Jitter;
@@ -273,9 +273,9 @@ pub(crate) fn failed(completion: Completion) -> Result<Failure, Box<dyn Error>> 
 const HEARTBEAT: Duration = Duration::from_mins(2);
 const LEASE: Duration = Duration::from_mins(6);
 /// How long a claimed call may wait for a responder with a free credit before a node ends it.
-const QUEUE_HOLD: Duration = Duration::from_secs(10);
+const QUEUE_HOLD: Duration = CALL_TIMEOUT_NO_DELAY_REACHES;
 /// The deadline of the calls a scenario makes where the deadline plays no part.
-pub(crate) const LONG_CALL: Duration = Duration::from_secs(60);
+pub(crate) const LONG_CALL: Duration = CALL_TIMEOUT_NO_DELAY_REACHES;
 
 /// A cluster whose only responder registers the Orders and Invoices contracts, each with one credit of its own,
 /// and spends both on calls that never end, so that every call of either contract after them waits in the queue,
@@ -504,33 +504,6 @@ pub(crate) async fn until_backing_off(
     })
     .await?;
     Ok(())
-}
-
-/// Waits until the registrations of `op` have renewed their lease twice, which the responder's heartbeat does
-/// on real time and the manual clock flows with: the two heartbeats come after everything the responder did
-/// before this was called. A single loop of the responder handles a handler's return and sends a heartbeat,
-/// so the second heartbeat follows the handling of anything that returned before the first, and a node that
-/// was to be told of it has been by the time this answers.
-pub(crate) async fn after_two_heartbeats(cluster: &Cluster, op: &str) -> Test {
-    for _beat in 0..2 {
-        let seen = latest_lease_end(cluster, op).await?;
-        ostrel_e2e::wait::until("a heartbeat renewing the lease", GRACE, || async {
-            (latest_lease_end(cluster, op).await.ok()? > seen).then_some(())
-        })
-        .await?;
-    }
-    Ok(())
-}
-
-async fn latest_lease_end(cluster: &Cluster, op: &str) -> Result<u64, Box<dyn Error>> {
-    Ok(cluster
-        .redis
-        .registrations(op)
-        .await?
-        .iter()
-        .map(|registration| registration.expires_at)
-        .max()
-        .unwrap_or_default())
 }
 
 /// Waits until the nodes together have recorded the end of `at_least` attempts with `outcome`, which a node

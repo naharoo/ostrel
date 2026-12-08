@@ -20,7 +20,7 @@ use crate::support::{
 
 const CALL_TIMEOUT: Duration = ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES;
 /// The deadline of the calls that must outlive a node: long enough that no handler of a scenario comes near it.
-const LONG_CALL_TIMEOUT: Duration = Duration::from_secs(120);
+const LONG_CALL_TIMEOUT: Duration = ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES;
 /// How far short of the lease of a killed responder the clock stops first: more than any real time the
 /// scenario can take (every wait of it is bounded by `GRACE`, ten seconds), so the lease has not run out then.
 const SHORT_OF_THE_LEASE: Duration = Duration::from_mins(5);

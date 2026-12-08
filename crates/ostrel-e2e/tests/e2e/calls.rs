@@ -75,7 +75,7 @@ async fn a_call_whose_deadline_passes_while_it_is_queued_ends_deadline_exceeded_
 -> Test {
     let cluster = cluster_with(ClusterOptions {
         timing: Timing {
-            claim_grace: Duration::from_secs(10),
+            claim_grace: ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES,
             ..Timing::default()
         },
         ..options(3)
@@ -90,9 +90,12 @@ async fn a_call_whose_deadline_passes_while_it_is_queued_ends_deadline_exceeded_
         .event("the credit taken", &format!("started {occupying}"), GRACE)
         .await?;
 
-    let completion = caller
-        .call(issue_call("queued", Duration::from_secs(1))?)
-        .await;
+    let completion = bounded(
+        "the call ending",
+        GRACE,
+        caller.call(issue_call("queued", Duration::from_secs(1))?),
+    )
+    .await?;
 
     let failure = failed(completion)?;
     assert_eq!(

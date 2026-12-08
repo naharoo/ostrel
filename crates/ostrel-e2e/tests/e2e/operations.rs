@@ -22,7 +22,7 @@ use crate::support::{
 const LEASE_NO_DELAY_REACHES: Duration = Duration::from_secs(120);
 /// A lease that a clock moved by one second more than it crosses, and that no scenario that holds it waits for.
 const LEASE_OF_AN_OUTAGE: Duration = Duration::from_secs(60);
-const LONG_CALL_TIMEOUT: Duration = Duration::from_secs(120);
+const LONG_CALL_TIMEOUT: Duration = ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn sigint_drains_a_node_as_sigterm_does_and_its_caller_moves_to_another_node_and_gets_the_result()

@@ -10,7 +10,7 @@ use tokio::net::TcpStream;
 
 use crate::support::{Test, accepted, cluster_serving_contracts, invoice_of, issue_call};
 
-const LONG_CALL_TIMEOUT: Duration = Duration::from_secs(120);
+const LONG_CALL_TIMEOUT: Duration = ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_draining_node_stops_being_ready_and_moves_its_caller_to_another_node_which_still_gets_the_result()

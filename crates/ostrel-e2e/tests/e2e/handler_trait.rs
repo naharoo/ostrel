@@ -21,10 +21,10 @@ use ostrel_testkit::shipping_contract::{ShipmentsClient, pb as shipping};
 use prost::Message as _;
 
 use crate::support::{
-    FIRST_BACKOFF, LONG_CALL, LONGEST_CALL, Test, accepted, after_two_heartbeats,
-    cluster_serving_contracts, cluster_serving_shipping, cluster_with, create_call, options,
-    order_call, outcome_of, recorded, retry_policy, retrying, summed, triple, until_attempts_ended,
-    until_backing_off, watching_reapers,
+    FIRST_BACKOFF, LONG_CALL, LONGEST_CALL, Test, accepted, cluster_serving_contracts,
+    cluster_serving_shipping, cluster_with, create_call, options, order_call, outcome_of, recorded,
+    retry_policy, retrying, summed, triple, until_attempts_ended, until_backing_off,
+    watching_reapers,
 };
 use crate::waiting::until_in;
 
@@ -34,6 +34,8 @@ const UNDER_THE_LOWER_BOUND: Duration = Duration::from_secs(270);
 const TO_THE_UPPER_BOUND: Duration = Duration::from_secs(330);
 /// A lease no scenario of this file outlasts on the wall clock.
 const LEASE_OUT_OF_REACH: Duration = Duration::from_mins(10);
+/// An attempt timeout no delay of the machine reaches, and shorter than the deadline of the call.
+const ATTEMPT_TIMEOUT_OUT_OF_REACH: Duration = Duration::from_mins(5);
 const DECLARED_BY_CREATE: &str =
     "acme.orders.v1.InsufficientStock,acme.orders.v1.OrderAlreadyExists";
 
@@ -273,6 +275,15 @@ const TWICE_THE_ATTEMPT_TIMEOUT: Duration = Duration::from_mins(12);
 /// How long a call waits for a credit: more than the cluster's clock moves while a scenario waits for it.
 const WAIT_FOR_A_CREDIT: Duration = Duration::from_mins(20);
 
+/// Asserts only what holds on every schedule: the handler's return, then a call still `RUNNING` (a held
+/// cancellation is never reported to the node), then, once the clock passes the attempt timeout, the call
+/// ending `DEADLINE_EXCEEDED` with `ATTEMPT_TIMEOUT` and the call that waited for the credit served. That the
+/// responder keeps the slot and the lease of the held attempt while it is held, and grants no credit for it,
+/// is pinned on the paused clock by the Session tests
+/// `an_attempt_that_returned_its_cancellation_after_the_deadline_keeps_its_slot_and_its_lease` and
+/// `a_cancellation_returned_by_a_handler_started_after_its_deadline_is_held_not_reported`: no event of the
+/// end-to-end level orders the handling of the return before a heartbeat, so a scenario could only read it
+/// from real time.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cancellation_returned_after_the_responders_own_deadline_stop_is_held_until_the_node_asks_the_attempt_to_stop()
 -> Test {
@@ -295,7 +306,6 @@ async fn a_cancellation_returned_after_the_responders_own_deadline_stop_is_held_
         )
         .await?;
 
-    after_two_heartbeats(&cluster, Orders::AMEND).await?;
     let told_nothing = recorded(&cluster, 0, call_id).await?;
     assert_eq!(
         (told_nothing.state(), told_nothing.outcome),
@@ -309,13 +319,6 @@ async fn a_cancellation_returned_after_the_responders_own_deadline_stop_is_held_
     )
     .await?;
     until_in(&cluster, 0, later.call_id(), WireState::Queued).await?;
-    after_two_heartbeats(&cluster, Orders::AMEND).await?;
-    let granted_nothing = recorded(&cluster, 0, later.call_id()).await?;
-    assert_eq!(
-        (granted_nothing.state(), granted_nothing.outcome),
-        (WireState::Queued, None),
-        "the responder still holds its one credit"
-    );
 
     cluster
         .advance_clock_renewing(PAST_THE_ATTEMPT_TIMEOUT, Orders::AMEND, 1)
@@ -501,7 +504,8 @@ async fn a_handler_reads_its_attempt_deadline_and_the_errors_its_op_declares() -
     let cluster = cluster_with(ClusterOptions {
         extra: Extra {
             options: ConfigOptions {
-                attempt_timeout: Some(Duration::from_secs(20)),
+                op_timeout: Some(ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES),
+                attempt_timeout: Some(ATTEMPT_TIMEOUT_OUT_OF_REACH),
                 ..ConfigOptions::default()
             },
             ..Extra::default()
