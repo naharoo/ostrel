@@ -212,13 +212,28 @@ pub(crate) struct Written {
     pub call_keys: Vec<String>,
 }
 
+/// The outcomes under which a node counts a call its admission refused: such a call was neither admitted nor
+/// ran, though its admission was timed and it is counted among the calls.
+const REFUSAL_OUTCOMES: [&str; 5] = [
+    "REJECTED",
+    "THROTTLED",
+    "UNAVAILABLE",
+    "IDEMPOTENCY_CONFLICT",
+    "RESULT_EXPIRED",
+];
+
 pub(crate) async fn written(cluster: &Cluster) -> Result<Written, Box<dyn Error>> {
     let mut admitted = 0.0;
     let mut ended = 0.0;
     for node in &cluster.nodes {
         let samples = metrics::parse(&node.metrics().await?);
-        admitted += metrics::sum(&samples, "ostrel_admission_duration_seconds_count", &[]);
-        ended += metrics::sum(&samples, "ostrel_calls_total", &[]);
+        let refused: f64 = REFUSAL_OUTCOMES
+            .iter()
+            .map(|outcome| metrics::sum(&samples, "ostrel_calls_total", &[("outcome", outcome)]))
+            .sum();
+        admitted +=
+            metrics::sum(&samples, "ostrel_admission_duration_seconds_count", &[]) - refused;
+        ended += metrics::sum(&samples, "ostrel_calls_total", &[]) - refused;
     }
     Ok(Written {
         admitted,
