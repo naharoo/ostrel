@@ -1300,7 +1300,7 @@ mod on_the_injected_clock {
     }
 
     #[tokio::test]
-    async fn a_wait_that_would_end_past_the_largest_time_ends_the_call_ambiguous_without_another_try()
+    async fn a_throttle_whose_wait_would_end_past_the_largest_time_ends_the_call_throttled_without_another_try()
      {
         let backend = FakeBackend::new(backend_clock());
         backend.script_admits([AdmitReply::Answer(throttled(THE_WAIT))]);
@@ -1316,6 +1316,71 @@ mod on_the_injected_clock {
 
         assert_eq!(
             poll_once(&mut admitting),
+            Poll::Ready(Err(throttled_failure(THE_WAIT)))
+        );
+
+        assert_eq!(
+            (backend.take_calls(), clock.sleepers()),
+            (admits(&call, 1), 0)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_backend_whose_wait_would_end_past_the_largest_time_ends_the_call_unavailable()
+     {
+        let backend = FakeBackend::new(backend_clock());
+        backend.script_admits([AdmitReply::NotExecuted]);
+        let call = new_call();
+        let clock = manual_ending_in(49_999);
+        let mut admitting = start(&backend, &clock, &call, budget(), WITHIN);
+
+        assert_eq!(
+            poll_once(&mut admitting),
+            Poll::Ready(Err(AdmitFailure::Unavailable))
+        );
+
+        assert_eq!(
+            (backend.take_calls(), clock.sleepers()),
+            (admits(&call, 1), 0)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_backend_the_rule_retries_whose_wait_would_end_past_the_largest_time_ends_the_call_unavailable()
+     {
+        let backend = FakeBackend::new(backend_clock());
+        backend.script_admits([AdmitReply::NotExecuted]);
+        let call = new_call();
+        let clock = manual_ending_in(49_999);
+        let mut admitting = start(
+            &backend,
+            &clock,
+            &call,
+            budget().following(Some(eligible())),
+            WITHIN,
+        );
+
+        assert_eq!(
+            poll_once(&mut admitting),
+            Poll::Ready(Err(AdmitFailure::Unavailable))
+        );
+
+        assert_eq!(
+            (backend.take_calls(), clock.sleepers()),
+            (admits(&call, 1), 0)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_ambiguous_try_whose_wait_would_end_past_the_largest_time_ends_the_call_ambiguous() {
+        let backend = FakeBackend::new(backend_clock());
+        backend.script_admits([AdmitReply::Ambiguous { executed: true }]);
+        let call = new_call();
+        let clock = manual_ending_in(49_999);
+        let mut admitting = start(&backend, &clock, &call, budget(), WITHIN);
+
+        assert_eq!(
+            poll_once(&mut admitting),
             Poll::Ready(Err(AdmitFailure::Ambiguous))
         );
 
@@ -1323,5 +1388,73 @@ mod on_the_injected_clock {
             (backend.take_calls(), clock.sleepers()),
             (admits(&call, 1), 0)
         );
+    }
+
+    #[tokio::test]
+    async fn a_try_without_an_answer_ends_ambiguous_when_the_clock_reaches_the_deadline() {
+        let backend = FakeBackend::new(backend_clock());
+        backend.script_admits([AdmitReply::NoAnswer]);
+        let call = new_call();
+        let clock = manual();
+        let mut admitting = start(&backend, &clock, &call, budget(), WITHIN);
+
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        assert_eq!(clock.sleepers(), 1);
+        clock
+            .advance(WITHIN.checked_sub(Duration::from_micros(1)).unwrap())
+            .unwrap();
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        clock.advance(Duration::from_micros(1)).unwrap();
+
+        assert_eq!(
+            poll_once(&mut admitting),
+            Poll::Ready(Err(AdmitFailure::Ambiguous))
+        );
+        assert_eq!(backend.take_calls(), admits(&call, 1));
+    }
+
+    #[tokio::test]
+    async fn the_bound_of_a_later_try_counts_from_the_start_of_the_admission() {
+        let backend = FakeBackend::new(backend_clock());
+        backend.script_admits([AdmitReply::NotExecuted, AdmitReply::NoAnswer]);
+        let call = new_call();
+        let clock = manual();
+        let wait = backoff(&call.call_id, 1);
+        let mut admitting = start(&backend, &clock, &call, budget(), WITHIN);
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        clock.advance(wait).unwrap();
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        assert_eq!(backend.take_calls(), admits(&call, 2));
+
+        clock
+            .advance(
+                WITHIN
+                    .checked_sub(wait)
+                    .and_then(|left| left.checked_sub(Duration::from_micros(1)))
+                    .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        clock.advance(Duration::from_micros(1)).unwrap();
+
+        assert_eq!(
+            poll_once(&mut admitting),
+            Poll::Ready(Err(AdmitFailure::Ambiguous))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_try_is_not_bound_by_a_deadline_past_the_largest_time() {
+        let backend = FakeBackend::new(backend_clock());
+        backend.script_admits([AdmitReply::NoAnswer]);
+        let call = new_call();
+        let clock = manual_ending_in(1_000);
+        let mut admitting = start(&backend, &clock, &call, budget(), WITHIN);
+
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        clock.advance(Duration::from_micros(1_000)).unwrap();
+
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        assert_eq!(clock.sleepers(), 0);
     }
 }
