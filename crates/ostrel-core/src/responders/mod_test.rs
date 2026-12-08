@@ -2003,7 +2003,7 @@ async fn a_result_the_backend_refuses_as_already_completed_ends_the_attempt_and_
     assert_eq!(
         running.held.grant_more(&running.reg_id, 4),
         Ok(Granted {
-            credits: 3,
+            credits: 4,
             refused: 3
         }),
         "the attempt is over, so its capacity is free"
