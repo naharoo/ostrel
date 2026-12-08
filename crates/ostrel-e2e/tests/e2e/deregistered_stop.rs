@@ -73,7 +73,21 @@ fn cancel_of(
 ) -> Result<ostrel_proto::ostrel::gateway::v1::CancelInvocation, Box<dyn Error>> {
     match frame {
         session_server_frame::Frame::Cancel(cancel) => Ok(cancel),
-        other => Err(format!("a CancelInvocation was expected, not {other:?}").into()),
+        other @ (session_server_frame::Frame::Welcome(_)
+        | session_server_frame::Frame::Registered(_)
+        | session_server_frame::Frame::RegisterFailed(_)
+        | session_server_frame::Frame::Invocation(_)
+        | session_server_frame::Frame::HeartbeatAck(_)
+        | session_server_frame::Frame::ResultAck(_)
+        | session_server_frame::Frame::Item(_)
+        | session_server_frame::Frame::StreamCredits(_)
+        | session_server_frame::Frame::HalfClose(_)
+        | session_server_frame::Frame::StreamEnd(_)
+        | session_server_frame::Frame::ReauthOk(_)
+        | session_server_frame::Frame::GoAway(_)
+        | session_server_frame::Frame::Drained(_)) => {
+            Err(format!("a CancelInvocation was expected, not {other:?}").into())
+        }
     }
 }
 

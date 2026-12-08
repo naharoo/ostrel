@@ -2330,13 +2330,13 @@ async fn told_of_the_stop(running: &mut Running) -> Option<(AttemptRef, AttemptS
     })
 }
 
-fn cancel_requested(running: &Running) -> Option<(AttemptRef, AttemptState)> {
-    Some((
+fn cancel_requested(running: &Running) -> (AttemptRef, AttemptState) {
+    (
         running.attempt.clone(),
         AttemptState::CancelRequested {
             reason: "changed my mind".to_owned(),
         },
-    ))
+    )
 }
 
 #[tokio::test]
@@ -2348,7 +2348,7 @@ async fn a_stop_of_an_attempt_whose_registration_was_deregistered_before_the_sto
 
     let told = told_of_the_stop(&mut running).await;
 
-    assert_eq!(told, cancel_requested(&running));
+    assert_eq!(told, Some(cancel_requested(&running)));
 }
 
 #[tokio::test]
@@ -2359,7 +2359,7 @@ async fn a_stop_told_before_its_registration_was_deregistered_is_told_again_only
     deregistered(&mut running).await;
     running.fixture.backend.take_calls();
 
-    assert_eq!(before, cancel_requested(&running));
+    assert_eq!(before, Some(cancel_requested(&running)));
     assert!(
         running.held.holds_attempt(&running.attempt),
         "the deregistration does not release the attempt"
