@@ -17,8 +17,8 @@ use prost::Message as _;
 use tonic::Code;
 
 use crate::support::{
-    LONG_CALL, Test, accepted, attach_header_frame, cluster_with, final_of, issue_call, options,
-    outcome_of, recorded, triple,
+    LONG_CALL, TOKENS_OUT_OF_REACH_OF_THE_CLOCK, Test, accepted, attach_header_frame, cluster_with,
+    final_of, issue_call, options, outcome_of, recorded, triple,
 };
 
 #[tokio::test(flavor = "multi_thread")]
@@ -28,6 +28,7 @@ async fn a_finished_call_is_read_and_attached_to_until_its_retention_has_passed_
         extra: Extra {
             options: ConfigOptions {
                 manual_clock: true,
+                token_ttl: Some(TOKENS_OUT_OF_REACH_OF_THE_CLOCK),
                 ..ConfigOptions::default()
             },
             ..Extra::default()

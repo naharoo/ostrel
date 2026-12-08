@@ -29,8 +29,9 @@ use crate::session::{
     orders_registration, refusal, register, result_frame,
 };
 use crate::support::{
-    FIRST_BACKOFF, LEASE_TTL, LONG_CALL, LONGEST_CALL, Test, accepted, busy_responder_cluster,
-    create_call, invoice_of, issue_call, options, outcome_of, recorded, retry_policy, triple,
+    FIRST_BACKOFF, LEASE_TTL, LONG_CALL, LONGEST_CALL, TOKENS_OUT_OF_REACH_OF_THE_CLOCK, Test,
+    accepted, busy_responder_cluster, create_call, invoice_of, issue_call, options, outcome_of,
+    recorded, retry_policy, triple,
 };
 use crate::waiting::until_in;
 
@@ -54,6 +55,7 @@ fn capacity(group_limit: Option<u32>) -> Result<ClusterOptions, Box<dyn Error>> 
                 manual_clock: true,
                 op_timeout: Some(LONGEST_CALL),
                 group_max_in_flight: group_limit,
+                token_ttl: Some(TOKENS_OUT_OF_REACH_OF_THE_CLOCK),
                 clients: vec![
                     ConfigOptions::default().clients.remove(0),
                     ClientSpec::with_secret(OTHER_CLIENT, "other-secret")?,
