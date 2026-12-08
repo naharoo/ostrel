@@ -10,7 +10,7 @@ use tokio::time::Instant;
 
 use super::*;
 use crate::retry_decision::RetryRule;
-use crate::test_backend::{AdmitReply, FakeBackend, FakeCall};
+use crate::test_backend::{AdmitGate, AdmitReply, FakeBackend, FakeCall};
 use crate::test_support::{backend_clock, op};
 
 const WITHIN: Duration = Duration::from_secs(6);
@@ -1239,5 +1239,33 @@ mod on_the_injected_clock {
 
         assert_eq!(polls, vec![Poll::Pending; 3]);
         assert_eq!(backend.take_calls(), admits(&call, 1));
+    }
+
+    #[tokio::test]
+    async fn a_throttle_answered_after_the_clock_passed_its_retry_after_is_tried_again_without_another_move()
+     {
+        let backend = FakeBackend::new(backend_clock());
+        let gate = Arc::new(AdmitGate::default());
+        backend.script_admits([AdmitReply::Held {
+            gate: Arc::clone(&gate),
+            then: Box::new(AdmitReply::Answer(throttled(Duration::from_secs(2)))),
+        }]);
+        let call = new_call();
+        let clock = manual();
+        let mut admitting = start(
+            &backend,
+            &clock,
+            &call,
+            budget().following(Some(eligible())),
+            WITHIN,
+        );
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        gate.entered().await;
+
+        clock.advance(Duration::from_secs(3)).unwrap();
+        gate.release();
+
+        assert_eq!(poll_once(&mut admitting), Poll::Ready(Ok(AdmitAnswer::New)));
+        assert_eq!(backend.take_calls(), admits(&call, 2));
     }
 }
