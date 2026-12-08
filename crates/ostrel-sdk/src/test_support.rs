@@ -119,7 +119,7 @@ pub(crate) enum Answer {
     /// The rpc never answers at all, as one to a node that stopped reading does.
     NeverAnswers,
     /// The rpc answers the other answer only after this long, on the clock of the test.
-    Delayed(std::time::Duration, Box<Answer>),
+    Delayed(Duration, Box<Answer>),
 }
 
 /// Reads nothing: no platform projected an assertion for the clients of the tests that use it.
