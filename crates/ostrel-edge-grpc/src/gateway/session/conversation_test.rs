@@ -1449,12 +1449,18 @@ async fn a_claim_whose_answer_stays_lost_is_given_up_once_its_replay_window_has_
     assert_eq!(session.next_frame().await, drained());
 
     let claims = node.asked().claims.clone();
+    let (after_the_give_up, repeats) = claims.split_last().expect("the claim was asked");
     assert!(
-        claims.windows(2).all(|pair| pair[0] == pair[1]),
-        "every repeat is the claim as it was made, up to the end: {claims:?}"
+        repeats.windows(2).all(|pair| pair[0] == pair[1]),
+        "every repeat is the claim as it was made, up to the window's end"
     );
     assert_eq!(
-        node.asked().claimed.len(),
+        after_the_give_up,
+        &(reg_id(), None),
+        "after the give-up the draining registration has nothing to claim"
+    );
+    assert_eq!(
+        repeats.len(),
         60,
         "the claim and one repeat for each second of its replay window"
     );

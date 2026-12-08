@@ -597,7 +597,7 @@ fn an_internal_failure_of_a_claim_leaves_its_answer_unknown_and_the_claim_is_rep
 }
 
 #[test]
-fn a_repeat_the_backend_answers_after_its_replay_window_is_a_new_claim_whose_invocations_are_booked()
+fn an_answered_repeat_settles_the_claim_and_its_invocations_are_booked()
  {
     let (mut held, reg_id) = holding(4);
     held.grant_more(&reg_id, 2).expect("the Session holds it");

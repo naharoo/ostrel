@@ -11,9 +11,6 @@ use crate::reply::Fields;
 use crate::scripts::{ScriptArgs, ScriptName};
 use crate::ttl::Ttl;
 
-/// How long a claim's invocations are kept for a replay of the claim by its claim id.
-const CLAIM_REPLAY_WINDOW: Duration = Duration::from_secs(60);
-
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum ClaimError {
     #[error("a claim needs a max of at least one invocation")]
@@ -62,7 +59,7 @@ impl<'r> Claiming<'r> {
             .text(r.node_id)
             .text(r.max)
             .text(self.lease_ttl.micros())
-            .text(CLAIM_REPLAY_WINDOW.as_micros())
+            .text(ostrel_backend::CLAIM_REPLAY_WINDOW.as_micros())
     }
 
     /// The claimed invocations in the order claimed, each built from the record its call was admitted with.

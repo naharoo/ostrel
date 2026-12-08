@@ -1,12 +1,9 @@
 use std::collections::BTreeMap;
-use std::time::Duration;
 
 use ostrel_backend::BackendError;
+use ostrel_backend::CLAIM_REPLAY_WINDOW;
 use ostrel_backend::types::{ClaimId, ClaimRequest, Invocation};
 use ostrel_proto::identifiers::Ts;
-
-/// How long a claim's invocations are kept for a replay of the claim by its claim id.
-pub(crate) const CLAIM_REPLAY_WINDOW: Duration = Duration::from_secs(60);
 
 /// The claims of the last [`CLAIM_REPLAY_WINDOW`], by claim id, so a node retrying a claim after a lost reply
 /// gets the same invocations instead of new ones.

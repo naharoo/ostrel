@@ -20,6 +20,11 @@ use crate::types::{
 #[cfg(doc)]
 use crate::types::{Made, Moved};
 
+/// How long a claim is replayed by its claim id after it was made: a repeat of the claim within it returns the
+/// same invocations, and after it the claim id is a new claim. A node that does not know whether its claim was
+/// applied repeats it only within this window.
+pub const CLAIM_REPLAY_WINDOW: Duration = Duration::from_secs(60);
+
 /// The port to the Backend, which holds all state shared by the nodes of a cluster.
 ///
 /// Every method is one atomic state transition. The core owns policy and passes its decisions in (`Next`);

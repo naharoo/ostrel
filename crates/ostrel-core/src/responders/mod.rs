@@ -33,7 +33,9 @@ use ostrel_registry::op_policy::ClusterPolicy;
 use tokio::sync::mpsc;
 
 pub use self::completion::{ResultAck, ResultRefused, UnreadableRecord, complete_attempt};
-pub use self::credits::{Granted, PendingClaim, SessionRegistrations, UnknownRegistration};
+pub use self::credits::{
+    GivenUpClaim, Granted, PendingClaim, SessionRegistrations, UnknownRegistration,
+};
 pub use self::heartbeat::{AttemptHeartbeat, InvalidProgressReport, ProgressReport};
 pub use self::invocation_types::InvocationTypes;
 pub use self::registration::{
@@ -493,13 +495,23 @@ impl<'a> ResponderSessions<'a> {
 
     /// Claims as many invocations as the registration has credits, and nothing at all while it has none. Each
     /// invocation claimed spends a credit and counts as in flight until its attempt ends. A claim whose answer
-    /// the Backend lost is repeated as it was made, with no credit needed, until the Backend answers it.
+    /// the Backend lost is repeated as it was made, with no credit needed, while the Backend can still replay it,
+    /// and given up when it cannot: one `error!` says so, and the registration claims afresh. A repeat that fails
+    /// again is not an error to report: the failure of the claim was reported once.
     pub async fn claim(
         &self,
         instance: &ResponderInstance,
         held: &mut SessionRegistrations,
         reg_id: &RegId,
     ) -> Result<Vec<Invocation>, RegistrationError> {
+        let now = self.clock.local_now();
+        for given_up in held.give_up_stale_claims(&instance.session_id, now) {
+            tracing::error!(
+                claim_id = %given_up.claim_id,
+                reg_id = %given_up.reg_id,
+                "a claim whose answer stayed unknown past its replay window was given up; the attempts it may have taken end with their leases"
+            );
+        }
         let Some(pending) = held
             .pending_claim(&instance.session_id, reg_id)
             .map_err(RegistrationError::UnknownRegistration)?
@@ -520,8 +532,13 @@ impl<'a> ResponderSessions<'a> {
         let invocations = match claimed {
             Ok(invocations) => invocations,
             Err(error) => {
-                held.claim_failed(reg_id, &error)
+                let repeated = held
+                    .claim_failed(reg_id, &error, now)
                     .map_err(RegistrationError::UnknownRegistration)?;
+                if repeated {
+                    tracing::debug!(reason = %error, %reg_id, "the repeat of a claim whose answer is unknown failed again");
+                    return Ok(Vec::new());
+                }
                 return Err(RegistrationError::Backend(error));
             }
         };
