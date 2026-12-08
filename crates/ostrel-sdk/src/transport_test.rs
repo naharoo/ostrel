@@ -23,6 +23,7 @@ use crate::config::{ClientId, ClientSecret, Config, Credentials};
 use crate::conversation::Read;
 use crate::outcome::Completion;
 use crate::test_support::{at, responded};
+use crate::token::TokenError;
 
 const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
 const OP: &str = "acme.orders.v1.Orders/Create";
@@ -719,21 +720,24 @@ async fn a_client_posts_its_grant_as_a_form_and_reads_what_the_endpoint_answered
 
 #[tokio::test]
 async fn a_token_endpoint_that_cannot_be_reached_is_reported() {
-    let endpoint: Endpoint = "http://127.0.0.1:1/oauth2/token"
+    let (_held, address) = refusing();
+    let endpoint: Endpoint = format!("http://{address}/oauth2/token")
         .parse()
         .expect("the test's own endpoint");
     let source = token_source(&endpoint);
 
     let refused = (source.ask)(grant())
         .await
-        .expect_err("nothing serves that port");
+        .expect_err("nothing listens on that port");
 
-    assert!(
-        refused
-            .to_string()
-            .starts_with("the token endpoint cannot be reached:"),
-        "{refused}"
+    let TokenError::EndpointUnreachable { detail } = &refused else {
+        panic!("expected the endpoint to be unreachable, got {refused:?}");
+    };
+    assert_eq!(
+        detail,
+        &format!("error sending request for url (http://{address}/oauth2/token)")
     );
+    assert!(refused.is_transient());
 }
 
 #[tokio::test(start_paused = true)]
@@ -768,7 +772,8 @@ async fn a_token_endpoint_that_never_answers_is_given_up_on_when_the_request_tim
 #[tokio::test]
 async fn a_client_reads_its_assertion_from_the_file_it_was_projected_into() {
     let projected = written("ostrel-sdk-assertion", b"the-assertion");
-    let endpoint: Endpoint = "http://127.0.0.1:1/oauth2/token"
+    let (_held, address) = refusing();
+    let endpoint: Endpoint = format!("http://{address}/oauth2/token")
         .parse()
         .expect("the test's own endpoint");
 

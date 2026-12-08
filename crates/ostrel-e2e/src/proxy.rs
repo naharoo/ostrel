@@ -137,13 +137,28 @@ async fn connect_to_a_backend(state: &State) -> Option<TcpStream> {
         .take(backends.len())
         .copied()
     {
-        if let Ok(Ok(stream)) =
-            tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(backend)).await
-        {
+        if let Ok(stream) = connect(backend).await {
             return Some(stream);
         }
     }
     None
+}
+
+/// Why a backend of the relay was skipped.
+#[derive(Debug)]
+enum Unreachable {
+    /// It answered the connection with an error, which is how an address nobody listens on answers.
+    Failed(std::io::Error),
+    /// It did not answer within `CONNECT_TIMEOUT`.
+    TimedOut,
+}
+
+async fn connect(backend: SocketAddr) -> Result<TcpStream, Unreachable> {
+    match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(backend)).await {
+        Ok(Ok(stream)) => Ok(stream),
+        Ok(Err(error)) => Err(Unreachable::Failed(error)),
+        Err(_elapsed) => Err(Unreachable::TimedOut),
+    }
 }
 
 async fn pump(mut from: OwnedReadHalf, mut to: OwnedWriteHalf, state: Arc<State>) {

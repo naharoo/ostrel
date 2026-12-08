@@ -11,6 +11,9 @@ use ostrel::io::Io;
 use ostrel::run::{Exit, run};
 use ostrel_config::SecretSource;
 
+#[path = "common/refusing.rs"]
+mod refusing;
+
 type Ok = Result<(), Box<dyn Error>>;
 
 const PACKAGE: &str = "acme.orders.v1";
@@ -230,12 +233,14 @@ async fn a_contract_push_without_a_token_says_which_variable_it_is_read_from() -
 
 #[tokio::test]
 async fn a_contract_push_to_a_control_plane_that_is_not_there_names_the_endpoint() -> Ok {
+    let (_held, address) = refusing::refusing();
+    let control = format!("http://{address}");
     let ran = ostrel(
         &[
             "contract",
             "push",
             "--control",
-            "http://127.0.0.1:1",
+            &control,
             "--package",
             PACKAGE,
             "--proto-path",
@@ -251,7 +256,7 @@ async fn a_contract_push_to_a_control_plane_that_is_not_there_names_the_endpoint
     assert_eq!(ran.exit, Exit::Failed);
     assert_eq!(
         ran.err,
-        "the control plane at `http://127.0.0.1:1/api/v1/contracts:push` cannot be reached\n"
+        format!("the control plane at `{control}/api/v1/contracts:push` cannot be reached\n")
     );
     Ok(())
 }

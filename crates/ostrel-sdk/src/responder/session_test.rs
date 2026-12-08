@@ -1246,7 +1246,7 @@ async fn within_real_time<T>(what: &str, wait: impl Future<Output = T>) -> T {
     let (expired, bound) = tokio::sync::oneshot::channel::<()>();
     std::thread::spawn(move || {
         std::thread::sleep(REAL_TIME_FAILURE_BOUND);
-        drop(expired.send(()));
+        let _delivered = expired.send(());
     });
     tokio::select! {
         waited = wait => waited,

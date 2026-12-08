@@ -157,10 +157,7 @@ async fn fetch_sends_the_bearer_token_read_from_its_file_on_every_fetch() {
 #[tokio::test]
 async fn fetch_reports_an_unreadable_bearer_token_file() {
     let missing = PathBuf::from("/nonexistent/ostrel/token");
-    let mut jwks_source = source(
-        "http://127.0.0.1:9",
-        Some("http://127.0.0.1:9/keys".to_owned()),
-    );
+    let mut jwks_source = source("http://unused", Some("http://unused/keys".to_owned()));
     jwks_source.bearer_token_file = Some(missing.clone());
     assert_eq!(
         fetcher(jwks_source).fetch().await.unwrap_err(),

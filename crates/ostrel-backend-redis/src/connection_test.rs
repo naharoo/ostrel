@@ -110,7 +110,8 @@ async fn runs_commands_over_resp3() {
 
 #[tokio::test]
 async fn fails_to_open_when_redis_is_unreachable() {
-    let target = RedisTarget::standalone("redis://127.0.0.1:1").unwrap();
+    let (_held, address) = crate::test_support::refusing();
+    let target = RedisTarget::standalone(&format!("redis://{address}")).unwrap();
     let error = CommandPool::open(target, size(1), TIMEOUT)
         .await
         .err()
@@ -124,7 +125,8 @@ async fn fails_to_open_when_redis_is_unreachable() {
 
 #[tokio::test]
 async fn fails_to_open_when_no_sentinel_is_reachable() {
-    let sentinels = ["127.0.0.1:1".parse().unwrap()];
+    let (_held, address) = crate::test_support::refusing();
+    let sentinels = [address.to_string().parse().unwrap()];
     let target =
         RedisTarget::sentinel("ostrel-master", &sentinels, None, "redis://ignored", None).unwrap();
     let error = CommandPool::open(target, size(1), TIMEOUT)

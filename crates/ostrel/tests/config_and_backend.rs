@@ -14,6 +14,9 @@ use ostrel_registry::op_policy::{
     Cap, CapViolation, ExceedingValue, LimitValue, PolicyField, SourceLayer,
 };
 
+#[path = "common/refusing.rs"]
+mod refusing;
+
 type Ok = Result<(), Box<dyn Error>>;
 
 /// A node with the in-memory Backend and one gRPC Listener: the smallest config that holds.
@@ -236,8 +239,9 @@ async fn config_check_without_secrets_leaves_the_references_unread() -> Ok {
 #[tokio::test]
 async fn config_check_leaves_the_backend_alone_unless_it_is_asked_to_reach_it() -> Ok {
     let path = config_file("unreachable-redis", UNREACHABLE_REDIS)?;
+    let (_held, address) = refusing::refusing();
     let url = &|name: &str| {
-        (name == "OSTREL_TEST_REDIS_URL").then(|| OsString::from("redis://127.0.0.1:1/"))
+        (name == "OSTREL_TEST_REDIS_URL").then(|| OsString::from(format!("redis://{address}/")))
     };
 
     let left_alone = ostrel(
@@ -259,10 +263,9 @@ async fn config_check_leaves_the_backend_alone_unless_it_is_asked_to_reach_it() 
 
     assert_eq!(left_alone.exit, Exit::Ok);
     assert_eq!(reached.exit, Exit::Failed);
-    assert!(
-        reached.err.starts_with("the backend cannot be reached:"),
-        "{} names the unreachable backend",
-        reached.err
+    assert_eq!(
+        reached.err,
+        "the backend cannot be reached: cannot connect to Redis\n"
     );
     Ok(())
 }
@@ -306,21 +309,21 @@ async fn migrate_writes_the_layout_and_says_so_every_time_it_runs() -> Ok {
 #[tokio::test]
 async fn migrate_fails_when_the_backend_cannot_be_reached() -> Ok {
     let path = config_file("migrate-unreachable", UNREACHABLE_REDIS)?;
+    let (_held, address) = refusing::refusing();
 
     let ran = ostrel(
         &["--config", &path.display().to_string(), "migrate"],
         &|name: &str| {
-            (name == "OSTREL_TEST_REDIS_URL").then(|| OsString::from("redis://127.0.0.1:1/"))
+            (name == "OSTREL_TEST_REDIS_URL").then(|| OsString::from(format!("redis://{address}/")))
         },
     )
     .await?;
 
     assert_eq!(ran.exit, Exit::Failed);
     assert_eq!(ran.out, "");
-    assert!(
-        ran.err.starts_with("the backend cannot be reached:"),
-        "{} names the unreachable backend",
-        ran.err
+    assert_eq!(
+        ran.err,
+        "the backend cannot be reached: cannot connect to Redis\n"
     );
     Ok(())
 }

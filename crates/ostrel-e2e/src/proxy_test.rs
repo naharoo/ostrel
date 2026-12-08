@@ -89,6 +89,22 @@ async fn a_backend_that_does_not_accept_is_skipped() {
 }
 
 #[tokio::test]
+async fn a_backend_that_is_bound_and_does_not_listen_refuses_the_connection_and_does_not_time_out()
+{
+    let dead = tokio::net::TcpSocket::new_v4().expect("a socket");
+    dead.bind("127.0.0.1:0".parse().expect("an address"))
+        .expect("a port is free");
+    let dead_address = dead.local_addr().expect("an address");
+
+    let skipped = connect(dead_address).await;
+
+    let Err(Unreachable::Failed(error)) = skipped else {
+        panic!("expected the connection to be refused, got {skipped:?}");
+    };
+    assert_eq!(error.kind(), std::io::ErrorKind::ConnectionRefused);
+}
+
+#[tokio::test]
 async fn pointing_the_relay_elsewhere_moves_only_the_connections_made_afterwards() {
     let proxy = Proxy::start(vec![named_backend("old").await])
         .await
