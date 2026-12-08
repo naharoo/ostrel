@@ -1016,6 +1016,136 @@ async fn a_call_admitted_without_a_stored_pattern_cancels_naming_the_pattern_of_
     assert_eq!(moved.call.op, call.op);
 }
 
+/// Admits, queues and has a responder claim a request-stream call, then removes the `pattern` field of its call
+/// hash as a build that did not write it left the hash. Returns the claimed attempt.
+async fn run_as_an_earlier_build_did(
+    redis: &TestRedis,
+    backend: &RedisBackend,
+    call: &mut NewCall,
+) -> AttemptRef {
+    call.record.exchange_pattern = ExchangePattern::RequestStream.into();
+    let attempt = run_call(redis, backend, call).await;
+    let removed: i64 = redis
+        .admin()
+        .await
+        .hdel(format!("test:call:{}", call.call_id), "pattern")
+        .await
+        .unwrap();
+    assert_eq!(removed, 1);
+    attempt
+}
+
+fn result_ok() -> AttemptResult {
+    AttemptResult::Ok {
+        result: Bytes::from_static(b"order 42"),
+    }
+}
+
+#[tokio::test]
+async fn a_call_admitted_without_a_stored_pattern_completes_and_replays_naming_its_pattern() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let mut call = sample_call();
+    call.record.policy.as_mut().unwrap().result_retention_ms = 900_000;
+    let attempt = run_as_an_earlier_build_did(&redis, &backend, &mut call).await;
+
+    let first = backend
+        .complete(&attempt, result_ok(), Next::Final)
+        .await
+        .unwrap();
+    let replay = backend
+        .complete(&attempt, result_ok(), Next::Final)
+        .await
+        .unwrap();
+
+    for (completion, made) in [(first, Made::New), (replay, Made::Replay)] {
+        let Completion::Accepted { moved, .. } = completion else {
+            panic!("expected the result to be accepted, got {completion:?}");
+        };
+        assert_eq!(moved.made, made);
+        assert_eq!(moved.call.exchange_pattern, ExchangePattern::RequestStream);
+        assert_eq!(moved.call.op, call.op);
+    }
+}
+
+#[tokio::test]
+async fn a_call_admitted_without_a_stored_pattern_completes_naming_its_pattern_when_nothing_is_retained()
+ {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let mut call = sample_call();
+    let attempt = run_as_an_earlier_build_did(&redis, &backend, &mut call).await;
+
+    let completion = backend
+        .complete(&attempt, result_ok(), Next::Final)
+        .await
+        .unwrap();
+
+    let Completion::Accepted { moved, .. } = completion else {
+        panic!("expected the result to be accepted, got {completion:?}");
+    };
+    assert_eq!(moved.made, Made::New);
+    assert_eq!(moved.call.exchange_pattern, ExchangePattern::RequestStream);
+}
+
+#[tokio::test]
+async fn a_call_admitted_without_a_stored_pattern_cancels_and_replays_naming_its_pattern() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let mut call = sample_call();
+    run_as_an_earlier_build_did(&redis, &backend, &mut call).await;
+    let cancel = || {
+        backend.cancel(
+            CallSelector::CallId(call.call_id),
+            CancelRequest {
+                reason: "no".to_owned(),
+                by: "client".to_owned(),
+            },
+        )
+    };
+
+    let first = cancel().await.unwrap();
+    let replay = cancel().await.unwrap();
+
+    for (cancelled, made) in [(first, Made::New), (replay, Made::Replay)] {
+        let CancelResult::Stopping { moved, .. } = cancelled else {
+            panic!("expected the running call to be stopping, got {cancelled:?}");
+        };
+        assert_eq!(moved.made, made);
+        assert_eq!(moved.call.exchange_pattern, ExchangePattern::RequestStream);
+        assert_eq!(moved.call.op, call.op);
+    }
+}
+
+#[tokio::test]
+async fn a_call_admitted_without_a_stored_pattern_resolves_naming_its_pattern() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let mut call = sample_call();
+    run_as_an_earlier_build_did(&redis, &backend, &mut call).await;
+
+    let resolved = backend
+        .resolve(Resolve {
+            reason: ResolveReason::Fail {
+                outcome: Outcome {
+                    code: OutcomeCode::Internal.into(),
+                    ..Outcome::default()
+                },
+            },
+            target: ResolveTarget::Call(call.call_id),
+            next: Next::Final,
+        })
+        .await
+        .unwrap();
+
+    let Transition::Applied(moved) = resolved else {
+        panic!("expected the failure to apply, got {resolved:?}");
+    };
+    assert_eq!(moved.made, Made::New);
+    assert_eq!(moved.call.exchange_pattern, ExchangePattern::RequestStream);
+    assert_eq!(moved.call.op, call.op);
+}
+
 #[tokio::test]
 async fn admit_stores_the_call_its_watchdog_and_deadline_entries_and_lists_it_active() {
     let redis = TestRedis::start().await;
