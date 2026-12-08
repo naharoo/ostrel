@@ -1049,3 +1049,144 @@ async fn a_policy_that_retries_unavailable_with_five_attempts_tries_an_unavailab
         (Err(AdmitFailure::Unavailable), admits(&call, 5))
     );
 }
+
+mod on_the_injected_clock {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Waker};
+
+    use ostrel_backend::ManualClock;
+
+    use super::*;
+
+    type Admitting<'a> = Pin<Box<dyn Future<Output = Result<AdmitAnswer, AdmitFailure>> + 'a>>;
+
+    fn manual() -> Arc<ManualClock> {
+        Arc::new(ManualClock::new(
+            Ts::try_from(1_000_000_000_000_000).unwrap(),
+        ))
+    }
+
+    fn poll_once(admitting: &mut Admitting<'_>) -> Poll<Result<AdmitAnswer, AdmitFailure>> {
+        admitting
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+    }
+
+    fn start<'a>(
+        backend: &'a FakeBackend,
+        clock: &'a ManualClock,
+        call: &'a NewCall,
+        budget: AdmitRetryBudget,
+        until_deadline: Duration,
+    ) -> Admitting<'a> {
+        Box::pin(admit_with_retries(
+            backend,
+            clock,
+            call,
+            budget,
+            until_deadline,
+        ))
+    }
+
+    #[tokio::test]
+    async fn a_throttled_admission_asks_again_when_the_clock_has_moved_by_its_retry_after() {
+        let backend = FakeBackend::new(backend_clock());
+        backend.script_admits([AdmitReply::Answer(throttled(Duration::from_secs(2)))]);
+        let call = new_call();
+        let clock = manual();
+        let mut admitting = start(
+            &backend,
+            &clock,
+            &call,
+            budget().following(Some(eligible())),
+            WITHIN,
+        );
+
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        assert_eq!(
+            (backend.take_calls(), clock.sleepers()),
+            (admits(&call, 1), 1)
+        );
+        clock.advance(Duration::from_micros(1_999_999)).unwrap();
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        assert_eq!(backend.take_calls(), admits(&call, 0));
+        clock.advance(Duration::from_micros(1)).unwrap();
+
+        assert_eq!(poll_once(&mut admitting), Poll::Ready(Ok(AdmitAnswer::New)));
+        assert_eq!(backend.take_calls(), admits(&call, 1));
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_backend_is_asked_again_when_the_clock_has_moved_by_the_nodes_backoff() {
+        let backend = FakeBackend::new(backend_clock());
+        backend.script_admits([AdmitReply::NotExecuted]);
+        let call = new_call();
+        let clock = manual();
+        let wait = backoff(&call.call_id, 1);
+        let mut admitting = start(&backend, &clock, &call, budget(), WITHIN);
+
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        assert_eq!(
+            (backend.take_calls(), clock.sleepers()),
+            (admits(&call, 1), 1)
+        );
+        clock.advance(wait - Duration::from_micros(1)).unwrap();
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        assert_eq!(backend.take_calls(), admits(&call, 0));
+        clock.advance(Duration::from_micros(1)).unwrap();
+
+        assert_eq!(poll_once(&mut admitting), Poll::Ready(Ok(AdmitAnswer::New)));
+        assert_eq!(backend.take_calls(), admits(&call, 1));
+    }
+
+    #[tokio::test]
+    async fn the_time_a_deadline_has_left_is_counted_on_the_injected_clock() {
+        let backend = FakeBackend::new(backend_clock());
+        backend.script_admits([
+            AdmitReply::Answer(throttled(Duration::from_secs(1))),
+            AdmitReply::Answer(throttled(Duration::from_millis(2_500))),
+        ]);
+        let call = new_call();
+        let clock = manual();
+        let mut admitting = start(
+            &backend,
+            &clock,
+            &call,
+            budget().following(Some(eligible())),
+            Duration::from_secs(3),
+        );
+
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        clock.advance(Duration::from_secs(1)).unwrap();
+
+        assert_eq!(
+            poll_once(&mut admitting),
+            Poll::Ready(Err(throttled_failure(Duration::from_millis(2_500))))
+        );
+        assert_eq!(backend.take_calls(), admits(&call, 2));
+    }
+
+    #[tokio::test]
+    async fn a_throttled_admission_never_asks_again_while_the_clock_stands_still() {
+        let backend = FakeBackend::new(backend_clock());
+        backend.script_admits([AdmitReply::Answer(throttled(Duration::from_millis(100)))]);
+        let call = new_call();
+        let clock = manual();
+        let mut admitting = start(
+            &backend,
+            &clock,
+            &call,
+            budget().following(Some(eligible())),
+            WITHIN,
+        );
+
+        let polls = (0..3)
+            .map(|_| poll_once(&mut admitting))
+            .collect::<Vec<_>>();
+
+        assert_eq!(polls, vec![Poll::Pending; 3]);
+        assert_eq!(backend.take_calls(), admits(&call, 1));
+    }
+}

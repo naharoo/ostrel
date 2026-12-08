@@ -398,6 +398,28 @@ mod sleeping {
     }
 
     #[test]
+    fn a_manual_clock_counts_the_sleepers_that_wait_on_it() {
+        let clock = ManualClock::new(ts(0));
+        let (_counter, waker) = counting();
+        let mut first = clock.sleep_until(ts(100));
+        let mut second = clock.sleep_until(ts(200));
+        assert_eq!(
+            clock.sleepers(),
+            0,
+            "a sleeper not polled yet waits on nothing"
+        );
+
+        assert_eq!(poll_once(&mut first, &waker), Poll::Pending);
+        assert_eq!(poll_once(&mut second, &waker), Poll::Pending);
+        assert_eq!(clock.sleepers(), 2);
+        clock.advance(Duration::from_micros(100)).unwrap();
+        assert_eq!(clock.sleepers(), 1);
+        drop(second);
+
+        assert_eq!(clock.sleepers(), 0);
+    }
+
+    #[test]
     fn a_sleeper_is_made_through_the_clock_port() {
         let manual = Arc::new(ManualClock::new(ts(1_000)));
         let port: Arc<dyn Clock> = Arc::<ManualClock>::clone(&manual);
