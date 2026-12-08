@@ -152,16 +152,15 @@ async fn a_survivor_serves_the_call_of_an_admitting_node_that_is_gone(gone: Gone
     until_in(&cluster, 2, call_id, WireState::Waiting).await?;
     drop(call);
     drop(caller);
+    let drain_timeout = cluster.timing().drain_timeout;
+    let admitting = cluster.nodes.first_mut().ok_or("the cluster has no node")?;
     match gone {
         Gone::Killed => {
-            cluster.nodes[0].kill().await?;
+            admitting.kill().await?;
         }
         Gone::Drained => {
-            cluster.nodes[0].terminate()?;
-            let drain_timeout = cluster.timing().drain_timeout;
-            let exit = cluster.nodes[0]
-                .exited_within(drain_timeout + GRACE)
-                .await?;
+            admitting.terminate()?;
+            let exit = admitting.exited_within(drain_timeout + GRACE).await?;
             assert_eq!(exit.code(), Some(0), "{gone:?}");
         }
     }
