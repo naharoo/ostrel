@@ -329,6 +329,24 @@ fn an_accepted_call_after_a_branch_of_it_says_so() {
 }
 
 #[test]
+fn a_caller_that_cannot_authenticate_an_attach_prints_the_token_error_as_the_last_level_of_its_chain()
+ {
+    let failure = Failure::interrupted(Interruption::AttachUnauthenticated {
+        cause: TokenError::UnexpectedStatus { status: 503 },
+    });
+
+    assert_eq!(
+        chain(&failure),
+        vec![
+            "the call ended UNAVAILABLE, executed UNKNOWN".to_owned(),
+            "the sdk could not attach to the accepted call: the caller has no access token"
+                .to_owned(),
+            "the token endpoint answered 503, which is no token response".to_owned(),
+        ]
+    );
+}
+
+#[test]
 fn a_caller_that_cannot_authenticate_never_ran_its_call() {
     let failure = Failure::interrupted(Interruption::Unauthenticated {
         cause: TokenError::UnexpectedStatus { status: 503 },
