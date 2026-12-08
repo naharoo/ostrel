@@ -20,6 +20,8 @@ use crate::support::{
 /// A lease no real delay of the machine reaches: the outage that is shorter than it lasts one second, and no
 /// scenario that uses it waits for it.
 const LEASE_NO_DELAY_REACHES: Duration = Duration::from_secs(120);
+/// A lease that a clock moved by one second more than it crosses, and that no scenario that holds it waits for.
+const LEASE_OF_AN_OUTAGE: Duration = Duration::from_secs(60);
 const COMMAND_TIMEOUT_NO_DELAY_REACHES: Duration = Duration::from_secs(600);
 const LONG_CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -174,27 +176,89 @@ async fn a_call_survives_a_redis_that_stops_answering_for_less_than_a_lease_and_
     Ok(())
 }
 
+/// Every node reaches Redis through a relay the scenario holds, on a clock the scenario moves. The lease is
+/// shorter than a call's timeout, so that a clock moved past the lease does not end the call at its deadline.
+fn through_relays_on_a_manual_clock() -> ClusterOptions {
+    let relays = through_relays();
+    ClusterOptions {
+        timing: Timing {
+            lease_ttl: LEASE_OF_AN_OUTAGE,
+            ..Timing::default()
+        },
+        extra: Extra {
+            options: ConfigOptions {
+                manual_clock: true,
+                ..relays.extra.options.clone()
+            },
+            ..relays.extra.clone()
+        },
+        ..relays
+    }
+}
+
+/// Holds the Backend commands of every node, moves the clock past a lease while they are held and releases
+/// them: the outage is longer than a lease because the clock says so, and it ends on the release. Answers
+/// the liveness of the first node, read while its Backend was held.
+async fn outage_longer_than_a_lease(
+    cluster: &Cluster,
+) -> Result<Option<u16>, Box<dyn std::error::Error>> {
+    let relays: Vec<&Proxy> = cluster
+        .nodes
+        .iter()
+        .filter_map(|node| node.redis_relay())
+        .collect();
+    assert_eq!(relays.len(), cluster.nodes.len());
+    for relay in &relays {
+        relay.hold();
+    }
+    until("every node's Backend command held", GRACE, || async {
+        relays.iter().all(|relay| relay.held() >= 1).then_some(())
+    })
+    .await?;
+    until_every_node_is(cluster, false).await?;
+    let alive_while_held = cluster.nodes[0].live_status().await;
+    let reached = cluster
+        .move_clock(cluster.timing().lease_ttl + Duration::from_secs(1))
+        .await?;
+    for relay in &relays {
+        relay.release();
+    }
+    cluster.until_every_node_read_clock(reached).await?;
+    Ok(alive_while_held)
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_redis_that_stops_answering_for_longer_than_a_lease_takes_every_nodes_readiness_down_and_back_and_the_cluster_serves_a_new_call_afterwards()
 -> Test {
-    let cluster = cluster_with(short_lease()).await?;
+    let cluster = cluster_with(through_relays_on_a_manual_clock()).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
     let lease_ttl = cluster.timing().lease_ttl;
+    let leased_until = cluster
+        .redis
+        .registrations(Invoices::ISSUE)
+        .await?
+        .iter()
+        .map(|registration| registration.expires_at)
+        .max()
+        .ok_or("the responder holds no registration")?;
 
-    cluster.redis.pause().await?;
-    until_every_node_is(&cluster, false).await?;
-    let alive_while_paused = cluster.nodes[0].live_status().await;
-    tokio::time::sleep(lease_ttl).await;
-    cluster.redis.unpause().await?;
+    let alive_while_held = outage_longer_than_a_lease(&cluster).await?;
+    until("the registration renewed past its lease", GRACE, || async {
+        let listed = cluster.redis.registrations(Invoices::ISSUE).await.ok()?;
+        let floor =
+            leased_until.saturating_add(u64::try_from(lease_ttl.as_micros()).unwrap_or(u64::MAX));
+        renewed(&listed, floor, 1).then_some(())
+    })
+    .await?;
     until_every_node_is(&cluster, true).await?;
     cluster.until_serving(&caller).await?;
     let served = caller
         .call(issue_call("after-the-outage", LONG_CALL_TIMEOUT)?)
         .await;
 
-    assert_eq!(alive_while_paused, Some(200));
+    assert_eq!(alive_while_held, Some(200));
     assert_eq!(invoice_of(served)?, invoice_number("after-the-outage"));
     assert_eq!(responder.count("started after-the-outage"), 1);
     Ok(())
@@ -205,20 +269,10 @@ async fn a_redis_that_stops_answering_for_longer_than_a_lease_takes_every_nodes_
 /// were due by then although no node holds them.
 const REAPER_CLAIM_HOLD: Duration = Duration::from_secs(30);
 
-/// Pauses Redis until every node is not ready, keeps it paused for four leases and lets it answer again.
-async fn outage_longer_than_a_lease(cluster: &Cluster) -> Test {
-    let lease_ttl = cluster.timing().lease_ttl;
-    cluster.redis.pause().await?;
-    until_every_node_is(cluster, false).await?;
-    tokio::time::sleep(lease_ttl * 4).await;
-    cluster.redis.unpause().await?;
-    Ok(())
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn an_at_most_once_call_whose_responder_lives_through_an_outage_longer_than_a_lease_ends_responder_lost_once_the_reapers_run_again()
 -> Test {
-    let cluster = cluster_with(short_lease()).await?;
+    let cluster = cluster_with(through_relays_on_a_manual_clock()).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
@@ -249,7 +303,7 @@ async fn an_at_most_once_call_whose_responder_lives_through_an_outage_longer_tha
 #[tokio::test(flavor = "multi_thread")]
 async fn an_at_least_once_call_whose_responder_lives_through_an_outage_longer_than_a_lease_is_redelivered_once_the_reapers_run_again_and_ends_ok_with_two_attempts()
 -> Test {
-    let cluster = cluster_with(short_lease()).await?;
+    let cluster = cluster_with(through_relays_on_a_manual_clock()).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
