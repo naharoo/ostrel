@@ -21,6 +21,18 @@ is. The spec gives no bound, and the SDK cannot read a key that is a request fie
   `Call::deduplicating_on_its_key` (or `generating_a_missing_key`, which implies it), set by the stub and
   holding only together with a non-empty key. A hand-built `Call` that sets a marking asserts the contract
   itself. Only a keyed call is submitted again; a raw `Call::of`, with or without a named key, is not.
+- **Only an `AT_LEAST_ONCE` op's call is marked.** The dedup record of an `AT_MOST_ONCE` op is deleted when its call ends
+  `RESPONDER_LOST`, `RESPONDER_FAILED`, a retryable `APP_ERROR`, `UNAVAILABLE` or `INTERNAL`, "so a later request
+  with the same key executes" (the idempotency section of the spec), possibly within a second of admission: a
+  resubmission after that is a new execution the caller never asked for, and after `RESPONDER_LOST` the first may
+  have run. Where a second execution is the contract (`AT_LEAST_ONCE`) it is harmless. So the stub marks a call
+  only for an `AT_LEAST_ONCE` op with a key source, and an `AT_MOST_ONCE` op's call is never submitted again,
+  whatever key it carries: the caller gets the interruption with `executed` unknown and may repeat the call with
+  the same key knowingly. The spec's "only if the call has a key" stays a necessary condition; this adds one
+  that weakens no guarantee.
+- The window bounds the whole of a resubmission up to the write of its `CallHeader`, the token fetch and the
+  connect included: a resubmission still opening its stream when the window closes is given up with the break
+  the caller had. After the header is written the stream is followed as any other.
 - A keyed call is submitted **four times at most** (the call and three resubmissions), each after the
   reconnect backoff the re-attach already uses, on the same `Connection`: a `Moved` before `Accepted` names
   no other node (it carries only a reason), so a resubmission goes to whichever node the client's one
