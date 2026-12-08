@@ -3,7 +3,18 @@
 //! socket whether or not the node cut anything, so only a node driven on the test's own runtime shows the cut.
 //!
 //! The runtime's time is paused, so `node.drain_timeout` and `node.shutdown_grace` are told apart by the time
-//! the node took to return. A real-time watchdog outside the paused clock fails a connection that stays open.
+//! the node took to return, which is exact. A real-time watchdog outside the paused clock fails a connection
+//! that stays open.
+//!
+//! Why the instants hold on a machine of any speed: tokio advances the paused clock whenever the runtime is
+//! idle, and only ever to the next timer. Before the shutdown is requested, every step is an observed
+//! condition (the client's ping was answered, so the node has read its request on a connection it serves), and
+//! no timer of the node can end a connection (the node sets no keepalive or idle timeout on its ports), so an
+//! advance there changes nothing. After the request the client reads nothing until the node has returned, so
+//! the shutdown ping is never acknowledged however early or late the clock advances, and the connection can
+//! only be ended by the cut. From the timer of the bound onward the node needs no socket readiness: the cut
+//! wakes its tasks through a watch and fails their reads and writes without I/O, so no advance to the later
+//! bound can fire before the node has returned.
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -186,9 +197,10 @@ fn a_client_on_the_data_port_and_one_on_the_control_port_that_ignore_the_shutdow
 
             until_ended_by_the_node(&mut on_data).await;
             until_ended_by_the_node(&mut on_control).await;
-            assert!(
-                took >= Duration::from_secs(SHORT) && took < Duration::from_secs(LONG),
-                "the node returned after {took:?}"
+            assert_eq!(
+                took,
+                Duration::from_secs(SHORT),
+                "the node returns at the drain timeout and not a moment after"
             );
             Ok(())
         })
@@ -205,9 +217,11 @@ fn a_client_on_the_ops_port_that_ignores_the_shutdown_is_cut_at_the_shutdown_gra
             let took = node.shut_down_and_wait().await?;
 
             until_ended_by_the_node(&mut on_ops).await;
-            assert!(
-                took >= Duration::from_secs(SHORT) && took < Duration::from_secs(LONG),
-                "the node returned after {took:?}"
+            assert_eq!(
+                took,
+                Duration::from_secs(SHORT),
+                "the ops port is cut at the shutdown grace, which starts when the drain of a node without \
+                 data connections has ended at once"
             );
             Ok(())
         })
