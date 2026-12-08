@@ -186,11 +186,12 @@ impl Client {
 
     /// Submits the call and answers once Ostrel accepted it, or with how it ended before that.
     ///
-    /// A call whose stream broke before Ostrel accepted it, or that a draining node moved, is submitted again
-    /// with the same key if it has one, so the node attaches the submission to the call it may have admitted:
-    /// at most `SUBMISSIONS` submissions in all, and only while the caller's timeout leaves room. A call
-    /// without a key is **never submitted again**: a second submission could run the caller's op twice. The
-    /// failure says `UNAVAILABLE` with an execution of `UNKNOWN`, and the caller decides.
+    /// A call whose stream closed before Ostrel accepted it, or that a draining node moved, is submitted again
+    /// with the same key if the contract marks it as keyed (naming a key does not), so the node attaches the
+    /// submission to the call it may have admitted: at most `SUBMISSIONS` submissions in all, and only while
+    /// the caller's timeout leaves room. Any other call is **never submitted again**: a second submission
+    /// could run the caller's op twice. The failure says `UNAVAILABLE` with an execution of `UNKNOWN`, and the
+    /// caller decides.
     pub async fn start(&self, call: Call) -> Result<Attachment, Failure> {
         self.start_following(call, Following::Result).await
     }
