@@ -30,8 +30,8 @@ use ostrel_core::admission::caller::CallerAuth;
 use ostrel_core::attachments::Attachments;
 use ostrel_core::call_authz::CallAuthz;
 use ostrel_core::cancellation::Cancellations;
-use ostrel_core::dispatch::Dispatcher;
 use ostrel_core::dispatch::group_selection::GroupDraw;
+use ostrel_core::dispatch::{Dispatcher, WAITER_CAP, Waiters};
 use ostrel_core::jitter::IntervalJitter;
 use ostrel_core::metrics::{BuildInfo, Metrics};
 use ostrel_core::node_clock::{BACKEND_TIME_REFRESH_INTERVAL, NodeClock};
@@ -341,6 +341,7 @@ async fn starting(
     let mut data_ports = Vec::new();
 
     if let (Some(client), Some(caller_auth)) = (client.as_ref(), caller_auth) {
+        let waiters: &'static Waiters = Box::leak(Box::new(Waiters::new(WAITER_CAP)));
         let admission: &'static AdmissionPipeline<'static> = Box::leak(Box::new(
             AdmissionPipeline::new(
                 backend,
@@ -353,8 +354,19 @@ async fn starting(
                 &config.quotas,
                 node_id,
             )
-            .measured_by(Arc::clone(&metrics)),
+            .measured_by(Arc::clone(&metrics))
+            .holding_waiters(waiters),
         ));
+        let waiting = Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM)
+            .holding(waiters);
+        let waiters_stop = ports.signal();
+        let notified = backend.capabilities().notifications;
+        ports.run("the waiters of waiting calls", async move {
+            tokio::select! {
+                () = waiting.serve(notified) => {}
+                () = waiters_stop => {}
+            }
+        });
         let attachments: &'static Attachments<'static> = Box::leak(Box::new(Attachments::new(
             backend,
             clock,

@@ -454,7 +454,7 @@ const YIELDS_BEFORE_GIVING_UP: usize = 10_000;
 
 /// Runs `serve` beside `scenario`, which answers whether it saw what it waited for within a bounded number of
 /// turns of the runtime.
-async fn serving<F: std::future::Future<Output = bool>>(
+async fn serving<F: Future<Output = bool>>(
     fixture: &Fixture,
     waiters: &Waiters,
     notified: bool,
