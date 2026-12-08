@@ -142,6 +142,8 @@ pub(crate) enum Served {
     GoAway {
         reconnect_after: Option<Duration>,
     },
+    /// The node claims no more invocations for the Session, and has sent every one it had claimed.
+    Drained,
 }
 
 /// The state of an attempt, as a node reports it in a `HeartbeatAck`.
@@ -255,6 +257,15 @@ pub enum SessionViolation {
     Unroutable,
 }
 
+impl SessionViolation {
+    /// A `Drained` answering a `Drain` the responder never sent.
+    pub(crate) fn drained_unasked() -> Self {
+        Self::UnexpectedFrame {
+            frame: kind(&Frame::Drained(wire::Drained {})),
+        }
+    }
+}
+
 /// What a violation calls a server frame by.
 pub(crate) fn kind(frame: &Frame) -> &'static str {
     match frame {
@@ -305,11 +316,11 @@ impl Served {
                     .reconnect_after
                     .and_then(|wait| Duration::try_from(wait).ok()),
             }),
+            Frame::Drained(_) => Ok(Self::Drained),
             streaming @ (Frame::Item(_)
             | Frame::StreamCredits(_)
             | Frame::HalfClose(_)
-            | Frame::StreamEnd(_)
-            | Frame::Drained(_)) => Err(SessionViolation::UnexpectedFrame {
+            | Frame::StreamEnd(_)) => Err(SessionViolation::UnexpectedFrame {
                 frame: kind(&streaming),
             }),
         }

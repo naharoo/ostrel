@@ -1,5 +1,5 @@
-//! A fourth example contract, `acme.broadcast.v1`, whose ops are Broadcasts. The generator writes no stub for a
-//! Broadcast, so the contract is its messages, its descriptor set and the ids of its ops.
+//! A fourth example contract, `acme.broadcast.v1`, whose ops are Broadcasts. The testkit carries no generated
+//! stub of it: the contract is its messages, its descriptor set and the ids of its ops.
 
 /// The package a push of the contract names.
 pub const PACKAGE: &str = "acme.broadcast.v1";

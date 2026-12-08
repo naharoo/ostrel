@@ -6,7 +6,10 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use ostrel_sdk::{Ctx, DeclaredReply, Handled, Handler, HandlerError, Handlers, HandlersError};
+use ostrel_sdk::{
+    Ctx, DeclaredReply, Handled, Handler, HandlerError, Handlers, HandlersError,
+    UndeclaredResult as _,
+};
 use ostrel_testkit::billing_contract::{InvoicesHandler, InvoicesIssueError, pb as billing};
 use ostrel_testkit::example_contract::{
     NoticesAnnounceError, NoticesConfirmError, NoticesHandler, OrdersAmendError, OrdersCancelError,
@@ -97,6 +100,9 @@ pub enum Behaviour {
     /// Fails with an error the handler cannot name as one of the op's declared errors, as a handler does
     /// that hit a database error. Only the shipping ops can fail this way.
     Fail,
+    /// Ends `Invoices/Issue` with `HandlerError::undeclared`, through `.undeclared()?` on the error of its own work. Any
+    /// other op answers.
+    FailsUndeclared,
     /// Fails the first attempt with the declared error of `Orders/Create` marked retryable, and answers every
     /// other attempt. Only `Orders/Create` can reply this way; any other op answers.
     RetryableOnFirstAttempt,
@@ -140,6 +146,7 @@ impl Behaviour {
             Self::UndeclaredError => format!("undeclared:{tag}"),
             Self::UndecodableReply => format!("undecodable:{tag}"),
             Self::Fail => format!("fail:{tag}"),
+            Self::FailsUndeclared => format!("fails-undeclared:{tag}"),
             Self::RetryableOnFirstAttempt => format!("retryable-first:{tag}"),
             Self::Refuse => format!("refuse:{tag}"),
             Self::ReturnCancelled => format!("returns-cancelled:{tag}"),
@@ -189,6 +196,7 @@ impl Behaviour {
             (Some("undeclared"), _) => Self::UndeclaredError,
             (Some("undecodable"), _) => Self::UndecodableReply,
             (Some("fail"), _) => Self::Fail,
+            (Some("fails-undeclared"), _) => Self::FailsUndeclared,
             (Some("retryable-first"), _) => Self::RetryableOnFirstAttempt,
             (Some("refuse"), _) => Self::Refuse,
             (Some("returns-cancelled"), _) => Self::ReturnCancelled,
@@ -248,6 +256,7 @@ impl Behaviour {
             | Self::UndeclaredError
             | Self::UndecodableReply
             | Self::Fail
+            | Self::FailsUndeclared
             | Self::RetryableOnFirstAttempt
             | Self::Refuse
             | Self::ReturnCancelled
@@ -277,6 +286,7 @@ impl Behaviour {
             | Self::UndeclaredError
             | Self::UndecodableReply
             | Self::Fail
+            | Self::FailsUndeclared
             | Self::RetryableOnFirstAttempt
             | Self::Refuse
             | Self::ReadContext
@@ -379,6 +389,7 @@ impl Warehouse {
             | Behaviour::UndeclaredError
             | Behaviour::UndecodableReply
             | Behaviour::Fail
+            | Behaviour::FailsUndeclared
             | Behaviour::RetryableOnFirstAttempt
             | Behaviour::Refuse
             | Behaviour::CancelsUnasked => {}
@@ -446,6 +457,7 @@ fn create_failure<E>(
         | Behaviour::UndeclaredError
         | Behaviour::UndecodableReply
         | Behaviour::Fail
+        | Behaviour::FailsUndeclared
         | Behaviour::ReadContext => None,
     }
 }
@@ -494,6 +506,7 @@ pub fn shipping_reply(parcel_id: &str) -> Handled {
         | Behaviour::Panic(_)
         | Behaviour::PanicAfterGate { .. }
         | Behaviour::PanicOnFirstAttempt(_)
+        | Behaviour::FailsUndeclared
         | Behaviour::RetryableOnFirstAttempt
         | Behaviour::Refuse
         | Behaviour::ReturnCancelled
@@ -505,6 +518,13 @@ pub fn shipping_reply(parcel_id: &str) -> Handled {
             .encode_to_vec(),
         ),
     }
+}
+
+/// The error of the handler's own work that its op does not declare.
+fn storage_unavailable(order_id: &str) -> Result<(), std::io::Error> {
+    Err(std::io::Error::other(format!(
+        "storage unavailable for {order_id}"
+    )))
 }
 
 /// The number of the receipt the warehouse issues for a notice.
@@ -610,6 +630,9 @@ impl InvoicesHandler for Warehouse {
         request: billing::IssueRequest,
     ) -> Result<billing::Invoice, HandlerError<InvoicesIssueError>> {
         self.behave(&ctx, &request.order_id).await;
+        if Behaviour::of(&request.order_id) == Behaviour::FailsUndeclared {
+            storage_unavailable(&request.order_id).undeclared::<InvoicesIssueError>()?;
+        }
         Ok(billing::Invoice {
             number: invoice_number(&request.order_id),
         })

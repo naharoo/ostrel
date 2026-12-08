@@ -27,6 +27,8 @@ use crate::token::{AccessToken, TokenError};
 
 /// The capability a node lists when it takes the progress a handler reports.
 const PROGRESS: &str = "progress";
+/// The capability a node lists when it answers a `Drain` with `Drained`.
+const DRAIN_ACK: &str = "drain_ack";
 /// The capability a node lists when it re-binds a reconnecting responder's registrations.
 const RESUME: &str = "resume";
 
@@ -180,6 +182,8 @@ struct Live {
 struct Draining {
     pending: Vec<(usize, Instant)>,
     expired: Vec<usize>,
+    /// Whether the node said it claims nothing more for the Session and has sent what it had claimed.
+    drained: bool,
 }
 
 impl Draining {
@@ -201,6 +205,14 @@ impl Draining {
 impl Live {
     fn takes_progress(&self) -> bool {
         self.welcomed.lists(PROGRESS)
+    }
+
+    /// Whether the node is done sending invocations to a draining Session: it said so, or it is a node that
+    /// never says so and the responder waits for its handlers alone.
+    fn node_done_sending(&self) -> bool {
+        self.draining
+            .as_ref()
+            .is_some_and(|draining| draining.drained || !self.welcomed.lists(DRAIN_ACK))
     }
 }
 
@@ -355,10 +367,11 @@ impl Responder {
                 live.draining = Some(Draining {
                     pending: self.registrations.drain_deadlines(asked),
                     expired: Vec::new(),
+                    drained: false,
                 });
             }
             self.flush(live)?;
-            if live.draining.is_some() && self.attempts.is_empty() {
+            if live.node_done_sending() && self.attempts.is_empty() {
                 return Err(self.finish(live, Ok(())));
             }
             let progress_due = if self.registrations.all_confirmed() {
@@ -542,6 +555,13 @@ impl Responder {
             Served::GoAway { reconnect_after } => Err(Ended::GoAway {
                 wait: reconnect_after.unwrap_or_default(),
             }),
+            Served::Drained => match live.draining.as_mut() {
+                Some(draining) => {
+                    draining.drained = true;
+                    Ok(())
+                }
+                None => Err(violated(SessionViolation::drained_unasked())),
+            },
         }
     }
 

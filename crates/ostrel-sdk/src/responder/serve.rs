@@ -195,7 +195,9 @@ impl Serve {
                 Ended::Failed(error) => return Err(error),
                 Ended::GoAway { wait } => {
                     failures = 0;
-                    pause(wait, &mut shutdown).await;
+                    if !drained_of_everything(&shutdown, &responder) {
+                        pause(wait, &mut shutdown).await;
+                    }
                 }
                 Ended::Broken(broken) => {
                     if responder.was_registered() {
@@ -228,11 +230,19 @@ impl Serve {
                         | Broken::Stalled
                         | Broken::RegistrationLost => {}
                     }
-                    backoff(&self.gateway, &mut failures, &mut shutdown).await;
+                    if !drained_of_everything(&shutdown, &responder) {
+                        backoff(&self.gateway, &mut failures, &mut shutdown).await;
+                    }
                 }
             }
         }
     }
+}
+
+/// Whether a responder that shut down has no attempt left to wait for, so that nothing is gained by waiting
+/// to reconnect.
+fn drained_of_everything(shutdown: &Shutdown, responder: &Responder) -> bool {
+    shutdown.requested_at().is_some() && !responder.has_attempts()
 }
 
 /// Whether a session that could not be opened is worth opening again, which only what no other attempt would

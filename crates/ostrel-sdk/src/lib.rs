@@ -24,8 +24,10 @@
 //! # }
 //! ```
 //!
-//! A call whose stream breaks **before** Ostrel accepted it is never submitted again: the node may have
-//! admitted it, so the failure reports `UNAVAILABLE` with an execution of `UNKNOWN` and the caller decides.
+//! A call whose stream breaks **before** Ostrel accepted it is submitted again only if the contract marks it
+//! as one the node can recognise by its key (the generated client marks the calls of an `AT_LEAST_ONCE` op that
+//! has a key source), at most four submissions in all. Any other call is never submitted again: the node may
+//! have admitted it, so the failure reports `UNAVAILABLE` with an execution of `UNKNOWN` and the caller decides.
 
 pub mod backoff;
 pub mod call;
@@ -45,8 +47,8 @@ pub use crate::call::{
     MetadataName, MetadataNameError, UserToken, UserTokenError,
 };
 pub use crate::client::{
-    Attachment, CAPABILITIES, Client, ClientError, RESPONDER_CAPABILITIES, SDK_NAME, SDK_VERSION,
-    StatusRead,
+    Attachment, BroadcastAttachment, CAPABILITIES, Client, ClientError, RESPONDER_CAPABILITIES,
+    SDK_NAME, SDK_VERSION, StatusRead,
 };
 pub use crate::config::{
     AuthMethod, ClientId, ClientIdError, ClientSecret, ClientSecretError, Config, ConfigError,
@@ -63,7 +65,7 @@ pub use crate::outcome::{
 };
 pub use crate::responder::ctx::{Cancelled, Ctx, ForwardedToken, Identity, ProgressError};
 pub use crate::responder::frames::SessionViolation;
-pub use crate::responder::handler_error::HandlerError;
+pub use crate::responder::handler_error::{HandlerError, UndeclaredResult};
 pub use crate::responder::handlers::{
     DeclaredReply, Handled, Handler, HandlerFuture, Handlers, HandlersError,
 };
