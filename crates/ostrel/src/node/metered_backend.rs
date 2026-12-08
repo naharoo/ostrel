@@ -1,6 +1,5 @@
 //! The Backend of a node as the node's metrics see it: every method call is timed and counted by method and
-//! by the kind of its failure, and the transitions that end an attempt or a call are measured once they
-//! applied.
+//! by the kind of its failure, and the ends that a transition made, which its answer names, are measured.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -10,15 +9,18 @@ use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
     Channel, ClaimRequest, Completion, ContractChanges, DedupRecord, DispatchSpec, Event,
-    EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, Invocation, LeaseState, NewCall, Next,
-    NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo,
-    Resolve, ResolveTarget, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq, SessionId,
-    StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
+    EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, Invocation, LeaseState, Moved, NewCall,
+    Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
+    RegistrationInfo, Resolve, ResolveTarget, Revision, RevisionMeta, RevisionNumber,
+    RevisionWrite, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
+    Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, Result};
 use ostrel_core::metrics::Metrics;
 use ostrel_core::node_clock::NodeClock;
-use ostrel_core::observation::measure_end;
+use ostrel_core::observation::{
+    measure_moved, moved_by_cancel, moved_by_completion, moved_by_transition,
+};
 use ostrel_proto::identifiers::{
     AttemptRef, CallId, ContractPackage, DekId, NodeId, OpId, RegId, Ts,
 };
@@ -60,12 +62,14 @@ impl MeteredBackend {
         answered
     }
 
-    /// Measures the end that a transition which applied made of an attempt, of a call or of both, by reading
-    /// the call as the transition left it.
-    async fn measure_end_of(&self, call_id: &CallId, attempt: Option<&AttemptRef>) {
-        let record = self.call(call_id).await;
-        let measured = measure_end(record, self.clock.backend_now(), attempt);
-        if let Some(ended) = &measured.attempt {
+    /// Measures the ends the move a transition answered made of attempts and of its call. A transition that made
+    /// no move, or found its change made already, measures nothing.
+    fn measure_moved_by(&self, moved: Option<&Moved>, call_id: &CallId) {
+        let Some(moved) = moved else {
+            return;
+        };
+        let measured = measure_moved(moved, self.clock.backend_now());
+        for ended in &measured.attempts {
             self.metrics.attempt_ended(ended);
         }
         if let Some(finished) = &measured.call {
@@ -85,29 +89,21 @@ impl MeteredBackend {
         let completion = self
             .measured("complete", self.inner.complete(attempt, result, next))
             .await?;
-        if matches!(completion, Completion::Accepted { .. }) {
-            self.measure_end_of(&attempt.call_id, Some(attempt)).await;
-        }
+        self.measure_moved_by(moved_by_completion(&completion), &attempt.call_id);
         Ok(completion)
     }
 
     async fn resolve_measured(&self, resolve: Resolve) -> Result<Transition> {
-        let target = resolve.target.clone();
+        let call_id = match &resolve.target {
+            ResolveTarget::Attempt(attempt) => attempt.call_id,
+            ResolveTarget::Branch { call_id, .. }
+            | ResolveTarget::Call(call_id)
+            | ResolveTarget::Unclaimed { call_id, .. } => *call_id,
+        };
         let transition = self
             .measured("resolve", self.inner.resolve(resolve))
             .await?;
-        if matches!(transition, Transition::Applied(_)) {
-            match &target {
-                ResolveTarget::Attempt(attempt) => {
-                    self.measure_end_of(&attempt.call_id, Some(attempt)).await;
-                }
-                ResolveTarget::Branch { call_id, .. }
-                | ResolveTarget::Call(call_id)
-                | ResolveTarget::Unclaimed { call_id, .. } => {
-                    self.measure_end_of(call_id, None).await;
-                }
-            }
-        }
+        self.measure_moved_by(moved_by_transition(&transition), &call_id);
         Ok(transition)
     }
 
@@ -119,8 +115,10 @@ impl MeteredBackend {
         let cancelled = self
             .measured("cancel", self.inner.cancel(selector, request))
             .await?;
-        if let CancelResult::Finished { call_id, .. } = &cancelled {
-            self.measure_end_of(call_id, None).await;
+        if let CancelResult::Finished { call_id, .. } | CancelResult::Stopping { call_id, .. } =
+            &cancelled
+        {
+            self.measure_moved_by(moved_by_cancel(&cancelled), call_id);
         }
         Ok(cancelled)
     }

@@ -2,7 +2,7 @@ use ostrel_backend::types::{
     AttemptMove, AttemptPhase, CallMove, CallState, CancelResult, Completion, Made, Moved,
     Transition,
 };
-use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId};
+use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId};
 use ostrel_proto::ostrel::gateway::v1::Outcome;
 
 use super::*;
@@ -68,10 +68,6 @@ fn new(call: CallMove, attempts: Vec<AttemptMove>) -> Moved {
     }
 }
 
-fn finishing_at(micros: i64) -> Result<Ts, BackendTimeOutOfRange> {
-    Ok(ts(micros))
-}
-
 fn time_out_of_range() -> BackendTimeOutOfRange {
     BackendTimeOutOfRange {
         local: ts(ADMITTED_MICROS),
@@ -98,7 +94,7 @@ fn a_call_a_move_completed_is_finished_with_its_op_pattern_outcome_and_duration(
         Vec::new(),
     );
 
-    let measured = measure_moved(&moved, finishing_at(ADMITTED_MICROS + 2_500_000));
+    let measured = measure_moved(&moved, Ok(ts(ADMITTED_MICROS + 2_500_000)));
 
     assert_eq!(
         measured.call,
@@ -106,7 +102,7 @@ fn a_call_a_move_completed_is_finished_with_its_op_pattern_outcome_and_duration(
             op: op(),
             exchange_pattern: ExchangePattern::RequestStream,
             outcome: OutcomeCode::Ok,
-            duration: Duration::from_micros(2_500_000),
+            duration: Duration::from_millis(2_500),
         })
     );
     assert_eq!(measured.attempts, Vec::new());
@@ -124,7 +120,7 @@ fn a_call_finished_before_its_admission_by_the_nodes_estimate_has_no_duration() 
         Vec::new(),
     );
 
-    let measured = measure_moved(&moved, finishing_at(ADMITTED_MICROS - 5_000));
+    let measured = measure_moved(&moved, Ok(ts(ADMITTED_MICROS - 5_000)));
 
     assert_eq!(
         measured.call.map(|finished| finished.duration),
@@ -149,7 +145,7 @@ fn a_replay_measures_nothing_whatever_it_names() {
         )],
     };
 
-    let measured = measure_moved(&moved, finishing_at(ADMITTED_MICROS));
+    let measured = measure_moved(&moved, Ok(ts(ADMITTED_MICROS)));
 
     assert_eq!(measured.call, None);
     assert_eq!(measured.attempts, Vec::new());
@@ -172,7 +168,7 @@ fn a_move_that_found_the_call_and_its_attempt_ended_already_measures_nothing() {
         )],
     );
 
-    let measured = measure_moved(&moved, finishing_at(ADMITTED_MICROS));
+    let measured = measure_moved(&moved, Ok(ts(ADMITTED_MICROS)));
 
     assert_eq!(measured.call, None);
     assert_eq!(measured.attempts, Vec::new());
@@ -190,7 +186,7 @@ fn an_attempt_that_ended_is_reported_with_the_op_and_group_it_names_and_its_outc
         )],
     );
 
-    let measured = measure_moved(&moved, finishing_at(ADMITTED_MICROS));
+    let measured = measure_moved(&moved, Ok(ts(ADMITTED_MICROS)));
 
     assert_eq!(
         measured.attempts,
@@ -214,7 +210,7 @@ fn an_attempt_that_began_stopping_has_not_ended_and_a_stopping_one_that_ended_ha
             None,
         )],
     );
-    let measured = measure_moved(&stopping, finishing_at(ADMITTED_MICROS));
+    let measured = measure_moved(&stopping, Ok(ts(ADMITTED_MICROS)));
     assert_eq!(measured.attempts, Vec::new());
     assert_eq!(measured.call, None);
 
@@ -231,7 +227,7 @@ fn an_attempt_that_began_stopping_has_not_ended_and_a_stopping_one_that_ended_ha
             Some(outcome(OutcomeCode::Cancelled)),
         )],
     );
-    let measured = measure_moved(&acknowledged, finishing_at(ADMITTED_MICROS));
+    let measured = measure_moved(&acknowledged, Ok(ts(ADMITTED_MICROS)));
     assert_eq!(measured.attempts.len(), 1);
     assert_eq!(
         measured.call.map(|finished| finished.outcome),
@@ -263,7 +259,7 @@ fn a_move_that_ended_attempts_of_two_groups_reports_each_in_its_own_group() {
         ],
     );
 
-    let measured = measure_moved(&moved, finishing_at(ADMITTED_MICROS));
+    let measured = measure_moved(&moved, Ok(ts(ADMITTED_MICROS)));
 
     assert_eq!(
         measured.attempts,
@@ -325,7 +321,7 @@ fn an_outcome_no_code_names_is_refused_without_losing_the_rest() {
             )],
         );
 
-        let measured = measure_moved(&moved, finishing_at(ADMITTED_MICROS));
+        let measured = measure_moved(&moved, Ok(ts(ADMITTED_MICROS)));
 
         assert_eq!(measured.call, None, "code {code}");
         assert_eq!(measured.attempts.len(), 1, "code {code}");
@@ -358,7 +354,7 @@ fn a_completed_call_or_an_ended_attempt_without_an_outcome_is_refused_without_lo
             Some(outcome(OutcomeCode::Ok)),
         )],
     );
-    let measured = measure_moved(&moved, finishing_at(ADMITTED_MICROS));
+    let measured = measure_moved(&moved, Ok(ts(ADMITTED_MICROS)));
     assert_eq!(measured.call, None);
     assert_eq!(measured.attempts.len(), 1);
     assert!(
@@ -383,7 +379,7 @@ fn a_completed_call_or_an_ended_attempt_without_an_outcome_is_refused_without_lo
             None,
         )],
     );
-    let measured = measure_moved(&moved, finishing_at(ADMITTED_MICROS));
+    let measured = measure_moved(&moved, Ok(ts(ADMITTED_MICROS)));
     assert_eq!(measured.attempts, Vec::new());
     assert_eq!(
         measured.call.map(|finished| finished.outcome),
