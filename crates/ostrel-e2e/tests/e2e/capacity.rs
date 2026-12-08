@@ -291,19 +291,38 @@ const SHORT_LEASE: Duration = Duration::from_mins(6);
 
 /// Moves the clock by `total` in steps of at most [`STEP_UNDER_THE_SHORT_LEASE`], and has `session` heartbeat after
 /// each, so that its lease, renewed by the test and not by real time, is never less than half a lease from its end.
+/// Answers the frames the node wrote ahead of the acknowledgements: what the clock made due may be written before
+/// one of them or after the last, and an invocation among them is the Session's.
 async fn advance_keeping_alive(
     cluster: &Cluster,
     session: &mut Session,
     total: Duration,
-) -> Result<(), Box<dyn Error>> {
+) -> Result<Vec<session_server_frame::Frame>, Box<dyn Error>> {
     let mut left = total;
+    let mut written = Vec::new();
     while !left.is_zero() {
         let step = left.min(STEP_UNDER_THE_SHORT_LEASE);
         cluster.advance_clock(step).await?;
-        heartbeat_acked(session).await?;
+        written.extend(heartbeat_acked(session).await?);
         left -= step;
     }
-    Ok(())
+    Ok(written)
+}
+
+/// The invocation the node gave the Session: among `written`, the frames it wrote ahead of acknowledgements, or
+/// else the next frame it writes.
+async fn invocation_among(
+    written: Vec<session_server_frame::Frame>,
+    session: &mut Session,
+) -> Result<AttemptRef, Box<dyn Error>> {
+    for frame in written {
+        if let session_server_frame::Frame::Invocation(invocation) = frame {
+            return invocation
+                .r#ref
+                .ok_or_else(|| "the invocation has no attempt reference".into());
+        }
+    }
+    invocation(session).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -326,8 +345,8 @@ async fn a_call_queued_in_a_group_whose_responders_are_gone_is_retried_after_no_
     advance_keeping_alive(&cluster, &mut us, Duration::from_mins(10)).await?;
     until_in(&cluster, 0, call_id, WireState::Backoff).await?;
     let backing_off = recorded(&cluster, 0, call_id).await?;
-    advance_keeping_alive(&cluster, &mut us, Duration::from_mins(10)).await?;
-    let attempt = invocation(&mut us).await?;
+    let written = advance_keeping_alive(&cluster, &mut us, Duration::from_mins(10)).await?;
+    let attempt = invocation_among(written, &mut us).await?;
     us.send(order_result_frame(&attempt, "queued-in-eu"))
         .await?;
 
