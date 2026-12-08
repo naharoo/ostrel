@@ -92,6 +92,10 @@ pub struct Extra {
     pub listener_expose: Vec<String>,
     /// The `--log-level` the node starts with, where a scenario needs more than the default.
     pub log_level: Option<String>,
+    /// How long a node waits for the answer of one Redis command; unset leaves the config's own.
+    pub redis_command_timeout: Option<Duration>,
+    /// Whether each node reaches Redis through a relay of its own that the scenario can hold.
+    pub redis_relay: bool,
 }
 
 fn millis(duration: Duration) -> String {
