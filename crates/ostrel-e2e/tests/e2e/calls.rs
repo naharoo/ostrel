@@ -5,17 +5,22 @@ use std::time::Duration;
 use ostrel_backend::types::ExpiryKind;
 use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::node_config::Timing;
+use ostrel_e2e::raw_client::call_header;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
-use ostrel_proto::ostrel::gateway::v1::{Executed as WireExecuted, OutcomeCode as WireCode};
+use ostrel_proto::ostrel::gateway::v1::{
+    Detach, Executed as WireExecuted, InvokeClientFrame, OutcomeCode as WireCode,
+    invoke_client_frame,
+};
 use ostrel_sdk::{
     Attachment, CallState, CancelReason, Completion, Executed, OutcomeCode, StatusRead,
 };
+use ostrel_testkit::billing_contract::{self, Invoices};
 use prost::Message as _;
 
 use crate::support::{
-    Test, accepted, cluster_serving_contracts, cluster_with, failed, invoice_of, issue_call,
-    move_call, on_a_manual_clock, options, outcome_of, recorded, triple,
+    Test, accepted, accepted_call_id, cluster_serving_contracts, cluster_with, failed, invoice_of,
+    issue_call, move_call, on_a_manual_clock, options, outcome_of, recorded, triple,
 };
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(20);
@@ -116,8 +121,13 @@ const _: () = assert!(
 /// only thing the moves cross and no heartbeat, which runs on real time, decides what ends the call.
 const LEASE_OUTLASTING_THE_CLOCK: Duration = Duration::from_hours(3);
 
+/// What the caller waiting on the call sees, and what the record says, when the clock passes the deadline. The
+/// caller's own attachment ends the call here as well as the `CallDeadline` reaper does, so this does not pin the
+/// reaper: `a_call_whose_caller_detached_is_ended_deadline_exceeded_by_the_reaper_once_the_clock_passes_its_deadline`
+/// does, and so does `an_attached_caller_of_a_running_call_is_answered_deadline_exceeded_when_the_manual_clock_passes_its_deadline`
+/// in the testkit for the attachment.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_call_whose_handler_outlives_the_deadline_ends_deadline_exceeded_with_executed_unknown_at_the_deadline()
+async fn a_caller_waiting_on_a_call_whose_handler_outlives_the_deadline_is_answered_deadline_exceeded_with_executed_unknown_at_the_deadline()
 -> Test {
     let manual = on_a_manual_clock(3);
     let timing = Timing {
@@ -163,6 +173,61 @@ async fn a_call_whose_handler_outlives_the_deadline_ends_deadline_exceeded_with_
         (OutcomeCode::DeadlineExceeded, Executed::Unknown, "")
     );
     assert_eq!(responder.count(&format!("started {order}")), 1);
+    Ok(())
+}
+
+/// No attachment waits on the call once its caller detached, so only the `CallDeadline` reaper can end it at
+/// its deadline.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_whose_caller_detached_is_ended_deadline_exceeded_by_the_reaper_once_the_clock_passes_its_deadline()
+-> Test {
+    let manual = on_a_manual_clock(3);
+    let timing = Timing {
+        lease_ttl: LEASE_OUTLASTING_THE_CLOCK,
+        ..manual.timing
+    };
+    let cluster = cluster_with(ClusterOptions { timing, ..manual }).await?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::Hang.order_id("left");
+    let mut header = call_header(
+        Invoices::ISSUE,
+        billing_contract::pb::IssueRequest {
+            order_id: order.clone(),
+        }
+        .encode_to_vec(),
+    );
+    header.timeout = prost_types::Duration::try_from(DEADLINE_ON_THE_MANUAL_CLOCK).ok();
+    let mut stream = cluster.raw_client(0).await?.invoke();
+    stream
+        .send(InvokeClientFrame {
+            frame: Some(invoke_client_frame::Frame::Header(header)),
+        })
+        .await?;
+    let call_id = accepted_call_id(&mut stream).await?;
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+
+    stream
+        .send(InvokeClientFrame {
+            frame: Some(invoke_client_frame::Frame::Detach(Detach {})),
+        })
+        .await?;
+    while stream.next(GRACE).await?.is_some() {}
+    cluster
+        .advance_clock(DEADLINE_ON_THE_MANUAL_CLOCK + Duration::from_secs(1))
+        .await?;
+    cluster
+        .until_reapers_passed(ExpiryKind::CallDeadline)
+        .await?;
+    let ended = recorded(&cluster, 0, call_id).await?;
+
+    assert_eq!(
+        triple(outcome_of(&ended)?),
+        (WireCode::DeadlineExceeded, WireExecuted::Unknown, ""),
+    );
     Ok(())
 }
 
