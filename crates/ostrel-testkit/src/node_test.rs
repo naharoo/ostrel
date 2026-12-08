@@ -414,6 +414,10 @@ async fn a_responder_of_a_contract_the_node_serves_no_revision_of_is_refused_and
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[expect(
+    deprecated,
+    reason = "Cancel is the only op of the example contract that the stuck handler answers"
+)]
 async fn a_responder_that_is_ready_is_served_by_the_first_call_it_gets() -> TestResult {
     let node = Node::start().await?;
     node.push(PACKAGE, DESCRIPTOR_SET).await?;
