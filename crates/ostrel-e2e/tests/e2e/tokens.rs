@@ -17,9 +17,9 @@ use crate::issued_tokens::TokenIssuer;
 use crate::session::{Session, frame, next_frame, open_with_welcome};
 use crate::support::{LONG_CALL, Test, cluster_with, invoice_of, issue_call, options};
 
-/// The lifetime of the tokens the node grants, which the nodes measure on the wall clock. The SDK renews at a
-/// heartbeat once two thirds of it have passed on the clock it is given, which a scenario moves by `advance` on
-/// the responder; one that does not is far from any expiry however slow the machine is.
+/// The lifetime of the tokens the node grants on a cluster that flows with real time. The SDK renews at a heartbeat
+/// once two thirds of it have passed on the clock it is given, which a scenario moves by `advance` on the
+/// responder; one that does not is far from any expiry however slow the machine is.
 pub(crate) const TOKEN_LIFETIME: Duration = Duration::from_secs(33);
 const HEARTBEAT: Duration = Duration::from_millis(250);
 /// The lifetime of a token a scenario signs to renew a session with, longer than any token the node granted it.
@@ -54,13 +54,24 @@ pub(crate) fn short_lived_tokens(
     })
 }
 
-/// [`short_lived_tokens`] on a manual clock, so that a token expires when the scenario moves the
-/// clock of the nodes past its lifetime, never by waiting.
+/// The lifetime of the tokens a cluster on a manual clock grants: no real time a scenario takes comes near it, and
+/// the SDK, which renews at two thirds of it on its own clock, never renews by itself. A token expires when the
+/// scenario moves the clock of the nodes past it.
+pub(crate) const TOKEN_LIFETIME_ON_A_MANUAL_CLOCK: Duration = Duration::from_hours(1);
+
+/// How far a scenario moves the clock of the nodes to pass the expiry of the token its clients and responders were
+/// granted at the start: one second past it, which is within the skew the node tolerates when it lets a token in
+/// ([`EXPIRED_WITHIN_THE_SKEW`] is the same second). A caller that holds such a token is let in once after the move,
+/// which the first scenario of `token_endpoint` relies on, and a Session is closed by its first check.
+pub(crate) const PAST_THE_EXPIRY: Duration = Duration::from_secs(3601);
+
+/// [`short_lived_tokens`] on a manual clock whose tokens live [`TOKEN_LIFETIME_ON_A_MANUAL_CLOCK`].
 pub(crate) fn short_lived_tokens_on_a_manual_clock(
     nodes: usize,
 ) -> Result<ClusterOptions, Box<dyn std::error::Error>> {
     let mut options = short_lived_tokens(nodes)?;
     options.extra.options.manual_clock = true;
+    options.extra.options.token_ttl = Some(TOKEN_LIFETIME_ON_A_MANUAL_CLOCK);
     Ok(options)
 }
 

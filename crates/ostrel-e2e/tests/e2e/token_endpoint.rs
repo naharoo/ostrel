@@ -1,8 +1,6 @@
 //! A responder whose token endpoint is cut: the Session it holds expires, and a node that ends a renewed one
 //! twice ends the responder.
 
-use std::time::Duration;
-
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::frame_relay::{Direction, FrameRelay, Rpc};
 use ostrel_e2e::proxy::Proxy;
@@ -10,10 +8,7 @@ use ostrel_e2e::wait::{GRACE, until};
 use ostrel_e2e::warehouse::invoice_number;
 
 use crate::support::{LONG_CALL, Test, cluster_with, invoice_of, issue_call};
-use crate::tokens::short_lived_tokens_on_a_manual_clock;
-
-/// How far the clock of the nodes goes to pass the expiry of a token granted at its start.
-const PAST_THE_EXPIRY: Duration = Duration::from_secs(34);
+use crate::tokens::{PAST_THE_EXPIRY, short_lived_tokens_on_a_manual_clock};
 
 /// More renewals than a responder writes in the time its tokens live.
 const RENEWALS_SWALLOWED: usize = 20;
