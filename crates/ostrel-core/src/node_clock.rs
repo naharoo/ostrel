@@ -58,6 +58,11 @@ impl NodeClock {
         self.local.now()
     }
 
+    /// The clock the node's local time is read from, and the node's waits are made on.
+    pub fn local(&self) -> &dyn Clock {
+        &*self.local
+    }
+
     /// Backend time as the node reads it: its local time plus the offset.
     pub fn backend_now(&self) -> Result<Ts, BackendTimeOutOfRange> {
         let local = self.local_now();

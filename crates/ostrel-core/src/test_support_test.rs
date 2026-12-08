@@ -48,3 +48,27 @@ fn a_callsite_first_reached_on_a_thread_without_a_logger_is_still_captured_by_th
         "{written}"
     );
 }
+
+#[tokio::test]
+async fn an_auto_clock_sleep_moves_the_clock_to_its_instant_and_ends() {
+    let clock = auto_local_clock();
+    let start = clock.now();
+    let until = Ts::try_from(start.unix_micros() + 2_500_000).unwrap();
+
+    clock.sleep_until(until).await;
+
+    assert_eq!(clock.now(), until);
+}
+
+#[tokio::test]
+async fn an_auto_clock_sleep_to_an_instant_in_the_past_ends_without_moving_the_clock() {
+    let clock = auto_local_clock();
+    clock.advance(Duration::from_secs(5)).unwrap();
+    let now = clock.now();
+
+    clock
+        .sleep_until(Ts::try_from(now.unix_micros() - 1).unwrap())
+        .await;
+
+    assert_eq!(clock.now(), now);
+}

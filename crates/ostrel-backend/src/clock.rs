@@ -115,6 +115,11 @@ impl ManualClock {
         Ok(advanced)
     }
 
+    /// How many polled sleepers wait on this clock to be moved.
+    pub fn sleepers(&self) -> usize {
+        self.lock().sleepers.len()
+    }
+
     /// Moves the clock to `to`, which must not be earlier than the current time.
     pub fn set(&self, to: Ts) -> Result<(), ManualClockError> {
         let mut state = self.lock();
