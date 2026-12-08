@@ -16,9 +16,9 @@ use crate::gateway::Gateway;
 use crate::outcome::{Completion, Interruption, ProtocolViolation, ServerFrameKind, StreamBroken};
 use crate::snapshot::CallState;
 use crate::test_support::{
-    Answer, FakeGateway, NOW, accepted, accepted_call, at, branch, branch_ended, branch_result,
-    call_stream, carrying, decided, failed, keepalive, logging, moved, no_assertion, progress,
-    progress_of, responded, then_silent,
+    Answer, FakeGateway, NOW, accepted, accepted_call, accepted_every, at, branch, branch_ended,
+    branch_result, call_stream, carrying, decided, failed, keepalive, logging, moved, no_assertion,
+    progress, progress_of, responded, then_silent,
 };
 use crate::token::{ClientTokens, EndpointAnswer, TokenError, TokenSource};
 
@@ -208,6 +208,36 @@ async fn a_stream_that_misses_three_keepalives_re_attaches() {
         fake.attachments().len(),
         1,
         "the silence of {MISSED_KEEPALIVES} keepalives of {KEEPALIVE_INTERVAL:?} broke the stream"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_re_attached_stream_is_broken_after_three_of_the_intervals_its_own_accepted_frame_named()
+{
+    let one_second = prost_types::Duration {
+        seconds: 1,
+        nanos: 0,
+    };
+    let fake = FakeGateway::answering(Vec::new()).attaching(vec![
+        Answer::Silent(vec![accepted_every(call_id(), at(DEADLINE), one_second)]),
+        Answer::Closing(vec![
+            accepted(call_id(), at(DEADLINE)),
+            responded(b"the response"),
+        ]),
+    ]);
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, _signals) = waiting_on(gateway, then_silent(Vec::new()));
+    let started = tokio::time::Instant::now();
+
+    let completion = handle.result().await;
+
+    assert_eq!(completion, Completion::Response(b"the response".to_vec()));
+    assert_eq!(fake.attachments().len(), 2);
+    assert_eq!(
+        started.elapsed(),
+        KEEPALIVE_INTERVAL * MISSED_KEEPALIVES + Duration::from_secs(1) * MISSED_KEEPALIVES,
+        "the first stream was silent for the default interval three times, the re-attached one for the interval \
+         its own Accepted named"
     );
 }
 

@@ -742,6 +742,15 @@ async fn a_call_with_a_named_key_and_no_marking_is_never_submitted_again_whateve
 
 /// A client whose wall clock follows the paused time of the test, and whose backoff waits `wait`.
 fn client_waiting(fake: &Arc<FakeGateway>, wait: Duration) -> Client {
+    client_with_tokens_waiting(fake, issuing(), wait)
+}
+
+/// [`client_waiting`] whose tokens come from `tokens`.
+fn client_with_tokens_waiting(
+    fake: &Arc<FakeGateway>,
+    tokens: TokenSource,
+    wait: Duration,
+) -> Client {
     let credentials = Credentials::ClientSecret {
         client_id: "legacy-batch".parse::<ClientId>().expect("a client id"),
         secret: ClientSecret::try_from("s3cr3t".to_owned()).expect("a secret"),
@@ -749,10 +758,42 @@ fn client_waiting(fake: &Arc<FakeGateway>, wait: Duration) -> Client {
     let started = Instant::now();
     Client::over(Arc::new(Gateway::new(
         fake.rpcs(),
-        ClientTokens::new(credentials, issuing()),
+        ClientTokens::new(credentials, tokens),
         ReconnectBackoff::drawn_by(Arc::new(move |_window| wait)),
         Arc::new(move || at(NOW) + started.elapsed()),
     )))
+}
+
+/// A token the endpoint issues, which lives for `seconds`.
+fn issued(token: &str, seconds: u64) -> Result<EndpointAnswer, TokenError> {
+    Ok(EndpointAnswer {
+        status: 200,
+        body: format!(r#"{{"access_token": "{token}", "expires_in": {seconds}}}"#).into_bytes(),
+    })
+}
+
+/// A token source that answers each ask with the next of `answers`, and the number of asks it was given.
+fn answering_in_turn(
+    answers: Vec<Result<EndpointAnswer, TokenError>>,
+) -> (TokenSource, Arc<std::sync::atomic::AtomicUsize>) {
+    let queue = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::from(
+        answers,
+    )));
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&asked);
+    let source = TokenSource {
+        read_file: no_assertion(),
+        ask: Arc::new(move |_form| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let answer = queue
+                .lock()
+                .expect("the test's own answers")
+                .pop_front()
+                .unwrap_or(Err(TokenError::UnexpectedStatus { status: 500 }));
+            Box::pin(async move { answer })
+        }),
+    };
+    (source, asked)
 }
 
 #[tokio::test(start_paused = true)]
@@ -1490,4 +1531,147 @@ async fn a_call_that_reports_hands_the_progress_of_the_call_to_the_observer_in_o
             ProgressReport::new(Some(60), "writing", None)
         ]
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_keyed_call_whose_token_cannot_be_fetched_for_its_resubmission_ends_with_the_break_of_the_submission_it_made()
+ {
+    let fake = FakeGateway::answering(vec![Answer::Closing(Vec::new())]);
+    let (tokens, asked) = answering_in_turn(vec![
+        issued("at-1", 30),
+        Err(TokenError::UnexpectedStatus { status: 503 }),
+    ]);
+    let client = client_with_tokens_waiting(&fake, tokens, Duration::from_secs(40));
+
+    let failure = timeout(UNBOUNDED_WAIT, client.start(keyed()))
+        .await
+        .expect("a call that broke ends instead of being waited on for ever")
+        .expect_err("the resubmission has no token to carry");
+
+    assert_eq!(
+        (failure.code(), failure.executed(), failure.interruption()),
+        (
+            OutcomeCode::Unavailable.into(),
+            Executed::Unknown.into(),
+            Some(&Interruption::BeforeAccepted {
+                cause: StreamBroken::Closed
+            })
+        ),
+        "the first submission may have been admitted, and nothing said it was not"
+    );
+    assert_eq!(fake.headers().len(), 1, "one CallHeader was ever written");
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resubmission_the_gateway_refuses_as_unauthenticated_carries_a_renewed_token_and_attaches()
+ {
+    let fake = FakeGateway::answering(vec![
+        Answer::Closing(Vec::new()),
+        Answer::Refused(Code::Unauthenticated, "the token expired"),
+        Answer::Closing(vec![
+            accepted_attaching(call_id(), at(DEADLINE)),
+            responded(b"once"),
+        ]),
+    ]);
+    let (tokens, asked) = answering_in_turn(vec![issued("at-1", 900), issued("at-2", 900)]);
+    let client = client_with_tokens_waiting(&fake, tokens, Duration::from_secs(1));
+
+    let completion = client.call(keyed()).await;
+
+    assert_eq!(completion, Completion::Response(b"once".to_vec()));
+    let keys: Vec<String> = fake
+        .headers()
+        .into_iter()
+        .map(|header| header.idempotency_key)
+        .collect();
+    assert_eq!(keys, vec!["order-17", "order-17", "order-17"]);
+    assert_eq!(fake.tokens(), vec!["at-1", "at-1", "at-2"]);
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resubmission_the_gateway_refuses_as_unauthenticated_twice_reaches_the_caller_and_is_not_tried_again()
+ {
+    let fake = FakeGateway::answering(vec![
+        Answer::Closing(Vec::new()),
+        Answer::Refused(Code::Unauthenticated, "the token expired"),
+        Answer::Refused(Code::Unauthenticated, "the renewed token too"),
+        Answer::Closing(vec![
+            accepted_attaching(call_id(), at(DEADLINE)),
+            responded(b"never asked"),
+        ]),
+    ]);
+    let (tokens, asked) = answering_in_turn(vec![issued("at-1", 900), issued("at-2", 900)]);
+    let client = client_with_tokens_waiting(&fake, tokens, Duration::from_secs(1));
+
+    let failure = timeout(UNBOUNDED_WAIT, client.start(keyed()))
+        .await
+        .expect("a refused call ends instead of being waited on for ever")
+        .expect_err("the gateway refused the renewed token too");
+
+    assert_eq!(
+        failure.interruption(),
+        Some(&Interruption::BeforeAccepted {
+            cause: StreamBroken::Rpc {
+                code: Code::Unauthenticated,
+                message: "the renewed token too".to_owned()
+            }
+        })
+    );
+    assert_eq!(
+        fake.headers().len(),
+        3,
+        "the fourth answer was never asked for"
+    );
+    assert_eq!(fake.tokens(), vec!["at-1", "at-1", "at-2"]);
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancel_by_key_whose_answer_was_lost_is_asked_once_by_the_sdk_and_again_only_by_the_caller_with_the_same_key()
+ {
+    let fake = FakeGateway::answering(Vec::new()).reporting(vec![
+        Err((Code::Unavailable, "the answer was lost")),
+        Ok(CallStatus {
+            call_id: CALL.to_owned(),
+            op: OP.to_owned(),
+            state: CallState::Completed.into(),
+            cancel_requested: true,
+            ..CallStatus::default()
+        }),
+    ]);
+    let client = client(&fake, issuing());
+
+    let lost = client
+        .cancel_by_key(
+            OP.parse().expect("an op id"),
+            "order-17".to_owned(),
+            reason(),
+        )
+        .await
+        .expect_err("the answer was lost");
+    let asked_by_the_sdk = fake.cancels().len();
+    let again = client
+        .cancel_by_key(
+            OP.parse().expect("an op id"),
+            "order-17".to_owned(),
+            reason(),
+        )
+        .await
+        .expect("the caller asks again");
+
+    assert_eq!(
+        lost,
+        RpcFailed::Refused {
+            code: Code::Unavailable,
+            message: "the answer was lost".to_owned()
+        }
+    );
+    assert_eq!(asked_by_the_sdk, 1, "the sdk never repeats a cancel itself");
+    assert_eq!(again.call_id(), call_id());
+    assert!(again.cancel_requested());
+    let cancels = fake.cancels();
+    assert_eq!(cancels.len(), 2);
+    assert_eq!(cancels[0], cancels[1], "the same op, key and reason");
 }
