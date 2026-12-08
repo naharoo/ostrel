@@ -369,10 +369,6 @@ pub enum ProtocolViolation {
     ProgressOutOfRange { percent: u32 },
     #[error("the branch `{group}` of the call carries no outcome")]
     BranchWithoutOutcome { group: String },
-    #[error(
-        "the call's final frame lists the branch `{group}`, which no frame of its stream carried"
-    )]
-    BranchMissingFromFinal { group: String },
     #[error("the call's stream carried the branch `{group}`, which its final frame does not list")]
     BranchNotInFinal { group: String },
     #[error("the call's final frame lists the branch `{group}` with another result than its frame")]

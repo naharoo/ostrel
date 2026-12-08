@@ -1,6 +1,7 @@
 //! A call Ostrel accepted: waiting for how it ends, re-attaching while its deadline leaves room, cancelling
 //! it and stopping to wait.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -108,6 +109,7 @@ impl CallHandle {
         BroadcastHandle {
             waiting: Waiting::on(self, Following::Branches),
             received: Vec::new(),
+            unyielded: VecDeque::new(),
             ended: None,
         }
     }
@@ -325,6 +327,8 @@ impl Collected {
 pub struct BroadcastHandle {
     waiting: Waiting,
     received: Vec<WireBranch>,
+    /// The branches the final frame lists that no frame of the stream carried, yielded once it is read.
+    unyielded: VecDeque<WireBranch>,
     ended: Option<Collected>,
 }
 
@@ -365,6 +369,9 @@ impl BroadcastHandle {
         mut observe: impl FnMut(ProgressReport),
     ) -> Option<BranchResult> {
         loop {
+            if let Some(frame) = self.unyielded.pop_front() {
+                return BranchResult::of(&frame).ok();
+            }
             if self.ended.is_some() {
                 return None;
             }
@@ -382,7 +389,18 @@ impl BroadcastHandle {
                     }
                 }
                 Ok(Followed::Decided(outcome, listed)) => {
-                    self.ended = Some(decided(&self.received, outcome, &listed));
+                    match decided(&self.received, outcome, &listed) {
+                        Ok(collected) => {
+                            self.unyielded = listed
+                                .into_iter()
+                                .filter(|entry| {
+                                    !self.received.iter().any(|seen| seen.group == entry.group)
+                                })
+                                .collect();
+                            self.ended = Some(collected);
+                        }
+                        Err(violation) => self.ended = Some(Collected::violated(violation)),
+                    }
                 }
                 Err(outcome) => self.ended = Some(Collected::of_outcome(outcome)),
             }
@@ -405,41 +423,34 @@ impl BroadcastHandle {
     }
 }
 
-/// The call decided as `outcome` with the branches `listed`, if they are those its stream carried.
-fn decided(received: &[WireBranch], outcome: Completion, listed: &[WireBranch]) -> Collected {
-    if listed.is_empty() {
-        return match received.iter().map(BranchResult::of).collect() {
-            Ok(branches) => Collected { outcome, branches },
-            Err(violation) => Collected::violated(violation),
-        };
-    }
-    for frame in received {
+/// The call decided as `outcome` with the branches `listed`, if the frames of its stream were among them. A
+/// final frame that lists no branch decides the call alone, and the branches received are all it has.
+fn decided(
+    received: &[WireBranch],
+    outcome: Completion,
+    listed: &[WireBranch],
+) -> Result<Collected, ProtocolViolation> {
+    let carried = if listed.is_empty() { received } else { listed };
+    for frame in received.iter().filter(|_| !listed.is_empty()) {
         match listed.iter().find(|entry| entry.group == frame.group) {
             None => {
-                return Collected::violated(ProtocolViolation::BranchNotInFinal {
+                return Err(ProtocolViolation::BranchNotInFinal {
                     group: frame.group.clone(),
                 });
             }
             Some(entry) if entry != frame => {
-                return Collected::violated(ProtocolViolation::BranchDiffersFromFinal {
+                return Err(ProtocolViolation::BranchDiffersFromFinal {
                     group: frame.group.clone(),
                 });
             }
             Some(_same) => {}
         }
     }
-    if let Some(missing) = listed
+    let branches = carried
         .iter()
-        .find(|entry| !received.iter().any(|frame| frame.group == entry.group))
-    {
-        return Collected::violated(ProtocolViolation::BranchMissingFromFinal {
-            group: missing.group.clone(),
-        });
-    }
-    match listed.iter().map(BranchResult::of).collect() {
-        Ok(branches) => Collected { outcome, branches },
-        Err(violation) => Collected::violated(violation),
-    }
+        .map(BranchResult::of)
+        .collect::<Result<_, _>>()?;
+    Ok(Collected { outcome, branches })
 }
 
 /// Opens a new stream on the call after `failures` of them have broken, having waited the window the backoff

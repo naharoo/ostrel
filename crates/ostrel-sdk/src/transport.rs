@@ -19,7 +19,9 @@ use tonic::metadata::MetadataValue;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig};
 use tonic::{Request, Status};
 
-use crate::client::{CAPABILITIES, RESPONDER_CAPABILITIES, SDK_NAME, SDK_VERSION};
+use crate::client::{
+    BROADCAST_CAPABILITIES, CAPABILITIES, RESPONDER_CAPABILITIES, SDK_NAME, SDK_VERSION,
+};
 use crate::config::Endpoint;
 use crate::conversation::Conversation;
 use crate::gateway::{Following, GatewayRpcs, SessionStream};
@@ -163,8 +165,11 @@ impl Connection {
 }
 
 /// What an rpc that opens a call's stream lists as the features the caller uses.
-fn capabilities_of(_following: Following) -> &'static str {
-    CAPABILITIES
+fn capabilities_of(following: Following) -> &'static str {
+    match following {
+        Following::Result => CAPABILITIES,
+        Following::Branches => BROADCAST_CAPABILITIES,
+    }
 }
 
 fn invoke_frame(frame: invoke_client_frame::Frame) -> InvokeClientFrame {
