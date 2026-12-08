@@ -84,7 +84,7 @@ const IDENTIFIER_IMPORTS: [&str; 1] = ["OpId"];
 const GROUP_NAME: &str = "GroupName";
 
 /// The items of the SDK's root every stub imports.
-const SDK_IMPORTS: [&str; 17] = [
+const SDK_IMPORTS: [&str; 19] = [
     "Call",
     "CallError",
     "CallTimeout",
@@ -101,8 +101,13 @@ const SDK_IMPORTS: [&str; 17] = [
     "HandlersError",
     "Interruption",
     "MetadataName",
+    "ProgressObserver",
+    "ProgressReport",
     "UserToken",
 ];
+
+/// The items of the SDK's root a stub imports only when one of its ops is a Broadcast, and reserves always.
+const BROADCAST_IMPORTS: [&str; 3] = ["BranchResult", "BroadcastHandle", "Collected"];
 
 /// The items every stub declares besides those it generates per service.
 const DECLARED_ITEMS: [&str; 7] = [
@@ -129,6 +134,7 @@ fn is_reserved_item(name: &str) -> bool {
         .chain(IDENTIFIER_IMPORTS.iter())
         .chain(std::iter::once(&GROUP_NAME))
         .chain(SDK_IMPORTS.iter())
+        .chain(BROADCAST_IMPORTS.iter())
         .chain(DECLARED_ITEMS.iter())
         .chain(PRELUDE_ITEMS.iter())
         .any(|reserved| *reserved == name)
@@ -193,6 +199,15 @@ fn check_names(contract: &Contract) -> Result<(), RustStubError> {
                 replier_of(service, op),
             ] {
                 claim(&mut items, name, element.clone())?;
+            }
+            if op.is_broadcast() {
+                for name in [
+                    branches_of(service, op),
+                    branch_of(service, op),
+                    collected_of(service, op),
+                ] {
+                    claim(&mut items, name, element.clone())?;
+                }
             }
             check_declared_errors(op)?;
         }
@@ -262,6 +277,9 @@ fn stub_source(contract: &Contract, messages: &MessagesPath) -> String {
             blocks.push(declared_error(service, op, messages));
             blocks.push(decoder(service, op, messages));
             blocks.push(call(service, op, messages));
+            if op.is_broadcast() {
+                blocks.extend(broadcast_items(service, op, messages));
+            }
             blocks.push(reply(service, op));
             blocks.push(dispatch(service, op, messages));
         }
@@ -302,7 +320,14 @@ fn header(contract: &Contract) -> Vec<String> {
 fn imports(contract: &Contract) -> Vec<String> {
     let mut lines: Vec<String> = STD_IMPORTS
         .iter()
-        .flat_map(|(module, names)| use_lines(module, names))
+        .flat_map(|(module, names)| {
+            let names: Vec<&str> = names
+                .iter()
+                .copied()
+                .filter(|name| *name != "IntoFuture" || has_unicast_op(contract))
+                .collect();
+            use_lines(module, &names)
+        })
         .collect();
     lines.push(String::new());
     let mut identifiers = IDENTIFIER_IMPORTS.to_vec();
@@ -310,7 +335,12 @@ fn imports(contract: &Contract) -> Vec<String> {
         identifiers.insert(0, GROUP_NAME);
     }
     lines.extend(use_lines("ostrel_sdk::identifiers", &identifiers));
-    lines.extend(use_lines("ostrel_sdk", &SDK_IMPORTS));
+    let mut sdk = SDK_IMPORTS.to_vec();
+    if has_broadcast_op(contract) {
+        sdk.extend(BROADCAST_IMPORTS);
+        sdk.sort_unstable();
+    }
+    lines.extend(use_lines("ostrel_sdk", &sdk));
     lines.push("use prost::Message as _;".to_owned());
     lines
 }
@@ -345,6 +375,22 @@ fn use_lines(module: &str, names: &[&str]) -> Vec<String> {
 }
 
 const USE_INDENT: usize = 4;
+
+fn has_broadcast_op(contract: &Contract) -> bool {
+    contract
+        .services()
+        .iter()
+        .flat_map(Service::ops)
+        .any(Op::is_broadcast)
+}
+
+fn has_unicast_op(contract: &Contract) -> bool {
+    contract
+        .services()
+        .iter()
+        .flat_map(Service::ops)
+        .any(|op| !op.is_broadcast())
+}
 
 fn targets_group(contract: &Contract) -> bool {
     contract
@@ -586,6 +632,7 @@ fn op_method(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String>
         format!("            op: self.{}.clone(),", method_of(op)),
         "            request,".to_owned(),
         "            options: CallOptions::default(),".to_owned(),
+        "            progress: ProgressObserver::default(),".to_owned(),
         "        }".to_owned(),
         "    }".to_owned(),
     ]);
@@ -610,16 +657,17 @@ fn doc(indent: usize, text: &str) -> Vec<String> {
 }
 
 /// The guard that answers an empty idempotency key before anything is sent.
-fn key_check(service: &Service, op: &Op, key: &KeyField) -> Vec<String> {
-    let mut lines = empty_key(key, 12);
+fn key_check(service: &Service, op: &Op, key: &KeyField, indent: usize) -> Vec<String> {
+    let pad = " ".repeat(indent);
+    let mut lines = empty_key(key, indent);
     lines.extend([
         format!(
-            "                return Err(missing_idempotency_key({}::{}, {:?}));",
+            "{pad}    return Err(missing_idempotency_key({}::{}, {:?}));",
             namespace_of(service),
             names::screaming_snake(op.method()),
             key.path()
         ),
-        "            }".to_owned(),
+        format!("{pad}}}"),
     ]);
     lines
 }
@@ -872,6 +920,7 @@ fn call(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
         "    op: OpId,".to_owned(),
         format!("    request: {},", type_path(messages, op.request_type())),
         "    options: CallOptions,".to_owned(),
+        "    progress: ProgressObserver,".to_owned(),
         "}".to_owned(),
         String::new(),
         format!("impl {call} {{"),
@@ -912,6 +961,24 @@ fn call(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
         "        self.options.metadata.push((name, value));".to_owned(),
         "        self".to_owned(),
         "    }".to_owned(),
+        String::new(),
+        "    /// Hands every report the call's responder makes while the call is waited on to `observe`."
+            .to_owned(),
+        "    #[must_use]".to_owned(),
+        "    pub fn on_progress(".to_owned(),
+        "        mut self,".to_owned(),
+        "        observe: impl FnMut(ProgressReport) + Send + 'static,".to_owned(),
+        "    ) -> Self {".to_owned(),
+        "        self.progress = ProgressObserver::new(observe);".to_owned(),
+        "        self".to_owned(),
+        "    }".to_owned(),
+    ]);
+    if op.is_broadcast() {
+        lines.extend(broadcast_methods(service, op));
+        lines.push("}".to_owned());
+        return lines;
+    }
+    lines.extend([
         "}".to_owned(),
         String::new(),
         format!("impl IntoFuture for {call} {{"),
@@ -926,19 +993,21 @@ fn call(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
         "        Box::pin(async move {".to_owned(),
     ]);
     if let Some(key) = checked_key_field(op) {
-        lines.extend(key_check(service, op, key));
+        lines.extend(key_check(service, op, key, 12));
     }
     lines.extend([
+        "            let mut progress = self.progress;".to_owned(),
         "            let call = Call::of(self.op, self.request.encode_to_vec())".to_owned(),
         format!(
             "                .request_type({:?}.to_owned());",
             op.request_type().full_name()
         ),
-        "            completed(".to_owned(),
         format!(
-            "                self.ostrel.call(self.options.apply(call){}).await,",
+            "            let call = self.options.apply(call){};",
             key_marking(op)
         ),
+        "            completed(".to_owned(),
+        "                self.ostrel.call_reporting(call, progress.observer()).await,".to_owned(),
         format!("                {},", decoder_of(service, op)),
         "            )".to_owned(),
         "        })".to_owned(),
@@ -946,6 +1015,178 @@ fn call(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
         "}".to_owned(),
     ]);
     lines
+}
+
+/// The methods of the call of a Broadcast op that start it: one that hands over its branches as they end,
+/// and one that waits for the call to be decided.
+fn broadcast_methods(service: &Service, op: &Op) -> Vec<String> {
+    let error = error_of(service, op);
+    let branches = branches_of(service, op);
+    let collected = collected_of(service, op);
+    let mut lines = vec![
+        String::new(),
+        "    /// Submits the call and answers once Ostrel accepted it, with the branches as they end."
+            .to_owned(),
+    ];
+    lines.extend(signature(
+        "    pub async fn branches",
+        &["self".to_owned()],
+        &format!("Result<{branches}, CallError<{error}>>"),
+    ));
+    if let Some(key) = checked_key_field(op) {
+        lines.extend(key_check(service, op, key, 8));
+    }
+    lines.extend([
+        "        let call = Call::of(self.op, self.request.encode_to_vec())".to_owned(),
+        format!(
+            "            .request_type({:?}.to_owned());",
+            op.request_type().full_name()
+        ),
+        format!(
+            "        let call = self.options.apply(call){};",
+            key_marking(op)
+        ),
+        "        match self.ostrel.start_broadcast(call).await {".to_owned(),
+        format!("            Ok(handle) => Ok({branches} {{"),
+        "                handle,".to_owned(),
+        "                progress: self.progress,".to_owned(),
+        "            }),".to_owned(),
+        "            Err(failure) => Err(CallError::Ostrel(failure)),".to_owned(),
+        "        }".to_owned(),
+        "    }".to_owned(),
+        String::new(),
+        "    /// Submits the call and waits for it to be decided, answering its outcome and every branch."
+            .to_owned(),
+        format!("    pub async fn collect(self) -> {collected} {{"),
+        "        match self.branches().await {".to_owned(),
+        "            Ok(branches) => branches.collect().await,".to_owned(),
+        format!("            Err(error) => {collected} {{"),
+        "                outcome: Err(error),".to_owned(),
+        "                branches: Vec::new(),".to_owned(),
+        "            },".to_owned(),
+        "        }".to_owned(),
+        "    }".to_owned(),
+    ]);
+    lines
+}
+
+/// The items a Broadcast op's stub writes beside its call: the branches as they end, one branch, and the
+/// collected call.
+fn broadcast_items(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<Vec<String>> {
+    let response = type_path(messages, op.response_type());
+    let error = error_of(service, op);
+    let branches = branches_of(service, op);
+    let branch = branch_of(service, op);
+    let collected = collected_of(service, op);
+    let branch_fn = branch_fn_of(service, op);
+    let collected_fn = collected_fn_of(service, op);
+    let result = format!("Result<{response}, CallError<{error}>>");
+    vec![
+        vec![
+            format!("/// The branches of a call of `{}`, as they end.", op.id()),
+            format!("pub struct {branches} {{"),
+            "    handle: BroadcastHandle,".to_owned(),
+            "    progress: ProgressObserver,".to_owned(),
+            "}".to_owned(),
+            String::new(),
+            format!("impl {branches} {{"),
+            "    /// The call Ostrel accepted.".to_owned(),
+            "    pub fn call_id(&self) -> ostrel_sdk::identifiers::CallId {".to_owned(),
+            "        self.handle.call_id()".to_owned(),
+            "    }".to_owned(),
+            String::new(),
+            "    /// The next branch to end, or nothing once the call is decided.".to_owned(),
+            format!("    pub async fn next_branch(&mut self) -> Option<{branch}> {{"),
+            "        let progress = &mut self.progress;".to_owned(),
+            "        self.handle".to_owned(),
+            "            .next_branch_reporting(progress.observer())".to_owned(),
+            "            .await".to_owned(),
+            format!("            .map({branch_fn})"),
+            "    }".to_owned(),
+            String::new(),
+            "    /// Waits for the call to be decided, answering its outcome and every branch."
+                .to_owned(),
+            format!("    pub async fn collect(self) -> {collected} {{"),
+            "        let mut progress = self.progress;".to_owned(),
+            format!(
+                "        {collected_fn}(self.handle.collect_reporting(progress.observer()).await)"
+            ),
+            "    }".to_owned(),
+            "}".to_owned(),
+        ],
+        vec![
+            format!(
+                "/// One branch of a call of `{}`: the group that served it and how it ended.",
+                op.id()
+            ),
+            format!("pub struct {branch} {{"),
+            "    group: String,".to_owned(),
+            format!("    result: {result},"),
+            "}".to_owned(),
+            String::new(),
+            format!("impl {branch} {{"),
+            "    pub fn group(&self) -> &str {".to_owned(),
+            "        &self.group".to_owned(),
+            "    }".to_owned(),
+            String::new(),
+            format!("    pub fn result(&self) -> &{result} {{"),
+            "        &self.result".to_owned(),
+            "    }".to_owned(),
+            String::new(),
+            format!("    pub fn into_result(self) -> {result} {{"),
+            "        self.result".to_owned(),
+            "    }".to_owned(),
+            "}".to_owned(),
+        ],
+        vec![
+            format!(
+                "/// How a call of `{}` ended: its outcome, and every branch in the order of the dispatch.",
+                op.id()
+            ),
+            format!("pub struct {collected} {{"),
+            format!("    outcome: {result},"),
+            format!("    branches: Vec<{branch}>,"),
+            "}".to_owned(),
+            String::new(),
+            format!("impl {collected} {{"),
+            format!("    pub fn outcome(&self) -> &{result} {{"),
+            "        &self.outcome".to_owned(),
+            "    }".to_owned(),
+            String::new(),
+            format!("    pub fn branches(&self) -> &[{branch}] {{"),
+            "        &self.branches".to_owned(),
+            "    }".to_owned(),
+            String::new(),
+            format!("    pub fn into_parts(self) -> ({result}, Vec<{branch}>) {{"),
+            "        (self.outcome, self.branches)".to_owned(),
+            "    }".to_owned(),
+            "}".to_owned(),
+        ],
+        vec![
+            format!("fn {branch_fn}(branch: BranchResult) -> {branch} {{"),
+            "    let group = branch.group().to_owned();".to_owned(),
+            format!("    {branch} {{"),
+            "        group,".to_owned(),
+            format!(
+                "        result: completed(branch.into_completion(), {}),",
+                decoder_of(service, op)
+            ),
+            "    }".to_owned(),
+            "}".to_owned(),
+        ],
+        vec![
+            format!("fn {collected_fn}(collected: Collected) -> {collected} {{"),
+            "    let (outcome, branches) = collected.into_parts();".to_owned(),
+            format!("    {collected} {{"),
+            format!(
+                "        outcome: completed(outcome, {}),",
+                decoder_of(service, op)
+            ),
+            format!("        branches: branches.into_iter().map({branch_fn}).collect(),"),
+            "    }".to_owned(),
+            "}".to_owned(),
+        ],
+    ]
 }
 
 /// What the node is told when the handler of an op returns one of the errors the op declares: its type and
@@ -1094,6 +1335,38 @@ fn error_of(service: &Service, op: &Op) -> String {
         namespace_of(service),
         names::upper_camel(op.method())
     )
+}
+
+fn branches_of(service: &Service, op: &Op) -> String {
+    format!(
+        "{}{}Branches",
+        namespace_of(service),
+        names::upper_camel(op.method())
+    )
+}
+
+fn branch_of(service: &Service, op: &Op) -> String {
+    format!(
+        "{}{}Branch",
+        namespace_of(service),
+        names::upper_camel(op.method())
+    )
+}
+
+fn collected_of(service: &Service, op: &Op) -> String {
+    format!(
+        "{}{}Collected",
+        namespace_of(service),
+        names::upper_camel(op.method())
+    )
+}
+
+fn branch_fn_of(service: &Service, op: &Op) -> String {
+    names::snake(&format!("{}_{}_branch", service.name(), op.method()))
+}
+
+fn collected_fn_of(service: &Service, op: &Op) -> String {
+    names::snake(&format!("{}_{}_collected", service.name(), op.method()))
 }
 
 fn decoder_of(service: &Service, op: &Op) -> String {

@@ -1,8 +1,7 @@
 // A fourth example contract whose ops are Broadcasts, one for each collect policy and one that delivers at
 // least once under the key of its notice, one that retries a failed branch, one that retries a Broadcast that
-// found no group, and one that retries an admission that was throttled. The generator refuses a Broadcast, since the caller runtime cannot make one, so the testkit
-// compiles its messages only and its scenarios call it with raw frames and serve it with handlers written by
-// hand.
+// found no group, and one that retries an admission that was throttled. The testkit compiles its messages only: its scenarios call it with raw frames and serve it
+// with handlers written by hand.
 
 syntax = "proto3";
 

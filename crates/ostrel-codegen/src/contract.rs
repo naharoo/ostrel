@@ -2,7 +2,7 @@
 //!
 //! One invocation writes the stubs of **one** contract: the files to generate all belong to one protobuf
 //! package, whose transitive closure becomes the canonical descriptor set the stub embeds. Everything a
-//! stub cannot express — a streaming exchange pattern, a broadcast op, a type of another package — is
+//! stub cannot express — a streaming exchange pattern, a type of another package — is
 //! refused here, so the emitter only ever writes code that compiles.
 
 use std::sync::LazyLock;
@@ -52,6 +52,7 @@ pub struct Op {
     key_field: Option<KeyField>,
     key_header: Option<HeaderKey>,
     caller_targets_group: bool,
+    broadcast: bool,
 }
 
 /// Whether an op that reads its key from the call's header requires one.
@@ -144,11 +145,6 @@ pub enum ContractError {
         pattern.as_str_name()
     )]
     UnsupportedExchangePattern { op: OpId, pattern: ExchangePattern },
-    #[error(
-        "this release generates no stub for `{op}`, whose dispatch is {}",
-        Dispatch::Broadcast.as_str_name()
-    )]
-    UnsupportedDispatch { op: OpId },
     #[error(
         "`{op}` names the type `{type_name}` of another package, which the generated stub cannot reach"
     )]
@@ -282,6 +278,11 @@ impl Op {
     /// one.
     pub fn requires_a_generated_key_in_header(&self) -> bool {
         self.key_header == Some(HeaderKey::Required)
+    }
+
+    /// Whether the op dispatches to every group, so its caller reads a result for each.
+    pub fn is_broadcast(&self) -> bool {
+        self.broadcast
     }
 
     /// Whether the caller names the group: `TARGETED` without a target in the op's own policy.
@@ -453,9 +454,6 @@ fn op_of(
     if pattern != ExchangePattern::RequestResponse {
         return Err(ContractError::UnsupportedExchangePattern { op: id, pattern });
     }
-    if options.dispatch() == Dispatch::Broadcast {
-        return Err(ContractError::UnsupportedDispatch { op: id });
-    }
     Ok(Op {
         request: message_type(&method.input(), &id, package)?,
         response: message_type(&method.output(), &id, package)?,
@@ -470,6 +468,7 @@ fn op_of(
             }
         }),
         caller_targets_group: caller_targets_group(&options),
+        broadcast: options.dispatch() == Dispatch::Broadcast,
         method: method.name().to_owned(),
         id,
     })

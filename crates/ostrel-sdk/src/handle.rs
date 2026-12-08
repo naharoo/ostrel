@@ -206,6 +206,32 @@ impl Waiting {
     }
 }
 
+/// What a caller gave to observe the progress of a call it starts later: nothing, or a function that is
+/// handed every report.
+#[derive(Default)]
+pub struct ProgressObserver(Option<Box<dyn FnMut(ProgressReport) + Send>>);
+
+impl fmt::Debug for ProgressObserver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ProgressObserver")
+    }
+}
+
+impl ProgressObserver {
+    pub fn new(observe: impl FnMut(ProgressReport) + Send + 'static) -> Self {
+        Self(Some(Box::new(observe)))
+    }
+
+    /// The function a wait is handed: it passes every report on to the function given, if one was.
+    pub fn observer(&mut self) -> impl FnMut(ProgressReport) + '_ {
+        move |report| {
+            if let Some(observe) = self.0.as_mut() {
+                observe(report);
+            }
+        }
+    }
+}
+
 /// One branch of a Broadcast: the group that served it and how it ended.
 #[derive(Debug, PartialEq, Eq)]
 pub struct BranchResult {

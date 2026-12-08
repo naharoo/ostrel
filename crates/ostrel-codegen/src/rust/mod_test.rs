@@ -259,13 +259,8 @@ fn awaiting_a_call_reads_the_result_or_stands_in_for_it_with_an_interruption() {
     assert_declares(
         &stub,
         "            completed(\n                \
-         self.ostrel.call(self.options.apply(call)).await,\n                \
+         self.ostrel.call_reporting(call, progress.observer()).await,\n                \
          orders_create_error,\n            )",
-    );
-    assert_declares(
-        &stub,
-        "use ostrel_sdk::{\n    Call, CallError, CallTimeout, Client, Completion, Ctx, DeclaredError, DeclaredReply, \
-         Failure,\n    Handled, Handler, HandlerError, Handlers, HandlersError, Interruption, MetadataName, UserToken,\n};",
     );
 }
 
@@ -291,7 +286,7 @@ service Orders {
         &stub,
         "        Box::pin(async move {\n            if self.request.order_id.is_empty() {\n                \
          return Err(missing_idempotency_key(Orders::CREATE, \"order_id\"));\n            }\n            \
-         let call = Call::of(",
+         let mut progress = self.progress;\n            let call = Call::of(",
     );
     assert_declares(
         &stub,
@@ -1051,7 +1046,8 @@ fn the_stub_imports_what_its_handler_trait_is_made_of() {
     assert_declares(
         &stub,
         "use ostrel_sdk::{\n    Call, CallError, CallTimeout, Client, Completion, Ctx, DeclaredError, DeclaredReply, Failure,\n    \
-         Handled, Handler, HandlerError, Handlers, HandlersError, Interruption, MetadataName, UserToken,\n};",
+         Handled, Handler, HandlerError, Handlers, HandlersError, Interruption, MetadataName,\n    \
+         ProgressObserver, ProgressReport, UserToken,\n};",
     );
 }
 

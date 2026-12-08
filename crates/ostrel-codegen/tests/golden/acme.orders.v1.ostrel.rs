@@ -10,13 +10,14 @@ use std::sync::Arc;
 
 use ostrel_sdk::identifiers::{GroupName, OpId};
 use ostrel_sdk::{
-    Call, CallError, CallTimeout, Client, Completion, Ctx, DeclaredError, DeclaredReply, Failure,
-    Handled, Handler, HandlerError, Handlers, HandlersError, Interruption, MetadataName, UserToken,
+    BranchResult, BroadcastHandle, Call, CallError, CallTimeout, Client, Collected, Completion, Ctx,
+    DeclaredError, DeclaredReply, Failure, Handled, Handler, HandlerError, Handlers, HandlersError,
+    Interruption, MetadataName, ProgressObserver, ProgressReport, UserToken,
 };
 use prost::Message as _;
 
 /// The content hash of `DESCRIPTOR_SET`, which a responder registers this contract by.
-pub const CONTENT_HASH: &str = "sha256:03d9d16f8bb50dbcf6d9a624d4b84598778c579de56c46682bd8ac610fcf0452";
+pub const CONTENT_HASH: &str = "sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223";
 
 /// The versions of `ostrel-sdk` that read the gateway protocol the way this stub expects.
 pub const REQUIRED_RUNTIME: &str = "^0.1.0";
@@ -133,6 +134,7 @@ impl OrdersClient {
             op: self.create.clone(),
             request,
             options: CallOptions::default(),
+            progress: ProgressObserver::default(),
         }
     }
 
@@ -142,6 +144,7 @@ impl OrdersClient {
             op: self.amend.clone(),
             request,
             options: CallOptions::default(),
+            progress: ProgressObserver::default(),
         }
     }
 
@@ -151,6 +154,7 @@ impl OrdersClient {
             op: self.restock.clone(),
             request,
             options: CallOptions::default(),
+            progress: ProgressObserver::default(),
         }
     }
 
@@ -161,6 +165,7 @@ impl OrdersClient {
             op: self.cancel.clone(),
             request,
             options: CallOptions::default(),
+            progress: ProgressObserver::default(),
         }
     }
 
@@ -170,6 +175,7 @@ impl OrdersClient {
             op: self.reserve.clone(),
             request,
             options: CallOptions::default(),
+            progress: ProgressObserver::default(),
         }
     }
 
@@ -179,6 +185,7 @@ impl OrdersClient {
             op: self.track.clone(),
             request,
             options: CallOptions::default(),
+            progress: ProgressObserver::default(),
         }
     }
 
@@ -188,6 +195,7 @@ impl OrdersClient {
             op: self.r#move.clone(),
             request,
             options: CallOptions::default(),
+            progress: ProgressObserver::default(),
         }
     }
 }
@@ -246,7 +254,7 @@ pub trait OrdersHandler: Send + Sync + 'static {
         let handler = Arc::new(self);
         Handlers::for_contract(
             DESCRIPTOR_SET,
-            ostrel_sdk::content_hash!("sha256:03d9d16f8bb50dbcf6d9a624d4b84598778c579de56c46682bd8ac610fcf0452"),
+            ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"),
             vec![
                 Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Orders/Create"), {
                     let handler = Arc::clone(&handler);
@@ -353,6 +361,7 @@ pub struct OrdersCreateCall {
     op: OpId,
     request: crate::pb::CreateOrderRequest,
     options: CallOptions,
+    progress: ProgressObserver,
 }
 
 impl OrdersCreateCall {
@@ -376,6 +385,16 @@ impl OrdersCreateCall {
         self.options.metadata.push((name, value));
         self
     }
+
+    /// Hands every report the call's responder makes while the call is waited on to `observe`.
+    #[must_use]
+    pub fn on_progress(
+        mut self,
+        observe: impl FnMut(ProgressReport) + Send + 'static,
+    ) -> Self {
+        self.progress = ProgressObserver::new(observe);
+        self
+    }
 }
 
 impl IntoFuture for OrdersCreateCall {
@@ -387,10 +406,12 @@ impl IntoFuture for OrdersCreateCall {
             if self.request.order_id.is_empty() {
                 return Err(missing_idempotency_key(Orders::CREATE, "order_id"));
             }
+            let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.CreateOrderRequest".to_owned());
+            let call = self.options.apply(call).keyed_by_its_request();
             completed(
-                self.ostrel.call(self.options.apply(call).keyed_by_its_request()).await,
+                self.ostrel.call_reporting(call, progress.observer()).await,
                 orders_create_error,
             )
         })
@@ -490,6 +511,7 @@ pub struct OrdersAmendCall {
     op: OpId,
     request: crate::pb::CreateOrderRequest,
     options: CallOptions,
+    progress: ProgressObserver,
 }
 
 impl OrdersAmendCall {
@@ -513,6 +535,16 @@ impl OrdersAmendCall {
         self.options.metadata.push((name, value));
         self
     }
+
+    /// Hands every report the call's responder makes while the call is waited on to `observe`.
+    #[must_use]
+    pub fn on_progress(
+        mut self,
+        observe: impl FnMut(ProgressReport) + Send + 'static,
+    ) -> Self {
+        self.progress = ProgressObserver::new(observe);
+        self
+    }
 }
 
 impl IntoFuture for OrdersAmendCall {
@@ -524,10 +556,12 @@ impl IntoFuture for OrdersAmendCall {
             if self.request.order_id.is_empty() {
                 return Err(missing_idempotency_key(Orders::AMEND, "order_id"));
             }
+            let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.CreateOrderRequest".to_owned());
+            let call = self.options.apply(call).keyed_by_its_request();
             completed(
-                self.ostrel.call(self.options.apply(call).keyed_by_its_request()).await,
+                self.ostrel.call_reporting(call, progress.observer()).await,
                 orders_amend_error,
             )
         })
@@ -624,6 +658,7 @@ pub struct OrdersRestockCall {
     op: OpId,
     request: crate::pb::CreateOrderRequest,
     options: CallOptions,
+    progress: ProgressObserver,
 }
 
 impl OrdersRestockCall {
@@ -647,6 +682,16 @@ impl OrdersRestockCall {
         self.options.metadata.push((name, value));
         self
     }
+
+    /// Hands every report the call's responder makes while the call is waited on to `observe`.
+    #[must_use]
+    pub fn on_progress(
+        mut self,
+        observe: impl FnMut(ProgressReport) + Send + 'static,
+    ) -> Self {
+        self.progress = ProgressObserver::new(observe);
+        self
+    }
 }
 
 impl IntoFuture for OrdersRestockCall {
@@ -658,10 +703,12 @@ impl IntoFuture for OrdersRestockCall {
             if self.request.order_id.is_empty() {
                 return Err(missing_idempotency_key(Orders::RESTOCK, "order_id"));
             }
+            let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.CreateOrderRequest".to_owned());
+            let call = self.options.apply(call).keyed_by_its_request();
             completed(
-                self.ostrel.call(self.options.apply(call).keyed_by_its_request()).await,
+                self.ostrel.call_reporting(call, progress.observer()).await,
                 orders_restock_error,
             )
         })
@@ -738,6 +785,7 @@ pub struct OrdersCancelCall {
     op: OpId,
     request: crate::pb::CancelOrderRequest,
     options: CallOptions,
+    progress: ProgressObserver,
 }
 
 impl OrdersCancelCall {
@@ -761,6 +809,16 @@ impl OrdersCancelCall {
         self.options.metadata.push((name, value));
         self
     }
+
+    /// Hands every report the call's responder makes while the call is waited on to `observe`.
+    #[must_use]
+    pub fn on_progress(
+        mut self,
+        observe: impl FnMut(ProgressReport) + Send + 'static,
+    ) -> Self {
+        self.progress = ProgressObserver::new(observe);
+        self
+    }
 }
 
 impl IntoFuture for OrdersCancelCall {
@@ -769,10 +827,12 @@ impl IntoFuture for OrdersCancelCall {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
+            let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.CancelOrderRequest".to_owned());
+            let call = self.options.apply(call);
             completed(
-                self.ostrel.call(self.options.apply(call)).await,
+                self.ostrel.call_reporting(call, progress.observer()).await,
                 orders_cancel_error,
             )
         })
@@ -848,6 +908,7 @@ pub struct OrdersReserveCall {
     op: OpId,
     request: crate::pb::ReserveRequest,
     options: CallOptions,
+    progress: ProgressObserver,
 }
 
 impl OrdersReserveCall {
@@ -871,6 +932,16 @@ impl OrdersReserveCall {
         self.options.metadata.push((name, value));
         self
     }
+
+    /// Hands every report the call's responder makes while the call is waited on to `observe`.
+    #[must_use]
+    pub fn on_progress(
+        mut self,
+        observe: impl FnMut(ProgressReport) + Send + 'static,
+    ) -> Self {
+        self.progress = ProgressObserver::new(observe);
+        self
+    }
 }
 
 impl IntoFuture for OrdersReserveCall {
@@ -882,10 +953,12 @@ impl IntoFuture for OrdersReserveCall {
             if self.request.reservation_id.as_deref().unwrap_or_default().is_empty() {
                 return Err(missing_idempotency_key(Orders::RESERVE, "reservation_id"));
             }
+            let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.ReserveRequest".to_owned());
+            let call = self.options.apply(call).keyed_by_its_request();
             completed(
-                self.ostrel.call(self.options.apply(call).keyed_by_its_request()).await,
+                self.ostrel.call_reporting(call, progress.observer()).await,
                 orders_reserve_error,
             )
         })
@@ -958,6 +1031,7 @@ pub struct OrdersTrackCall {
     op: OpId,
     request: crate::pb::TrackRequest,
     options: CallOptions,
+    progress: ProgressObserver,
 }
 
 impl OrdersTrackCall {
@@ -981,6 +1055,16 @@ impl OrdersTrackCall {
         self.options.metadata.push((name, value));
         self
     }
+
+    /// Hands every report the call's responder makes while the call is waited on to `observe`.
+    #[must_use]
+    pub fn on_progress(
+        mut self,
+        observe: impl FnMut(ProgressReport) + Send + 'static,
+    ) -> Self {
+        self.progress = ProgressObserver::new(observe);
+        self
+    }
 }
 
 impl IntoFuture for OrdersTrackCall {
@@ -989,10 +1073,12 @@ impl IntoFuture for OrdersTrackCall {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
+            let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.TrackRequest".to_owned());
+            let call = self.options.apply(call).keyed_by_its_request();
             completed(
-                self.ostrel.call(self.options.apply(call).keyed_by_its_request()).await,
+                self.ostrel.call_reporting(call, progress.observer()).await,
                 orders_track_error,
             )
         })
@@ -1065,6 +1151,7 @@ pub struct OrdersMoveCall {
     op: OpId,
     request: crate::pb::CancelOrderRequest,
     options: CallOptions,
+    progress: ProgressObserver,
 }
 
 impl OrdersMoveCall {
@@ -1088,6 +1175,16 @@ impl OrdersMoveCall {
         self.options.metadata.push((name, value));
         self
     }
+
+    /// Hands every report the call's responder makes while the call is waited on to `observe`.
+    #[must_use]
+    pub fn on_progress(
+        mut self,
+        observe: impl FnMut(ProgressReport) + Send + 'static,
+    ) -> Self {
+        self.progress = ProgressObserver::new(observe);
+        self
+    }
 }
 
 impl IntoFuture for OrdersMoveCall {
@@ -1096,10 +1193,12 @@ impl IntoFuture for OrdersMoveCall {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
+            let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.CancelOrderRequest".to_owned());
+            let call = self.options.apply(call);
             completed(
-                self.ostrel.call(self.options.apply(call)).await,
+                self.ostrel.call_reporting(call, progress.observer()).await,
                 orders_move_error,
             )
         })
@@ -1164,6 +1263,7 @@ impl QuotesClient {
             op: self.create.clone(),
             request,
             options: CallOptions::default(),
+            progress: ProgressObserver::default(),
         }
     }
 
@@ -1173,6 +1273,7 @@ impl QuotesClient {
             op: self.price.clone(),
             request,
             options: CallOptions::default(),
+            progress: ProgressObserver::default(),
         }
     }
 }
@@ -1201,7 +1302,7 @@ pub trait QuotesHandler: Send + Sync + 'static {
         let handler = Arc::new(self);
         Handlers::for_contract(
             DESCRIPTOR_SET,
-            ostrel_sdk::content_hash!("sha256:03d9d16f8bb50dbcf6d9a624d4b84598778c579de56c46682bd8ac610fcf0452"),
+            ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"),
             vec![
                 Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Quotes/Create"), {
                     let handler = Arc::clone(&handler);
@@ -1275,6 +1376,7 @@ pub struct QuotesCreateCall {
     op: OpId,
     request: crate::pb::Quote,
     options: CallOptions,
+    progress: ProgressObserver,
 }
 
 impl QuotesCreateCall {
@@ -1305,6 +1407,16 @@ impl QuotesCreateCall {
         self.options.metadata.push((name, value));
         self
     }
+
+    /// Hands every report the call's responder makes while the call is waited on to `observe`.
+    #[must_use]
+    pub fn on_progress(
+        mut self,
+        observe: impl FnMut(ProgressReport) + Send + 'static,
+    ) -> Self {
+        self.progress = ProgressObserver::new(observe);
+        self
+    }
 }
 
 impl IntoFuture for QuotesCreateCall {
@@ -1316,10 +1428,12 @@ impl IntoFuture for QuotesCreateCall {
             if self.request.line.as_ref().is_none_or(|line| line.sku.is_empty()) {
                 return Err(missing_idempotency_key(Quotes::CREATE, "line.sku"));
             }
+            let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.Quote".to_owned());
+            let call = self.options.apply(call).keyed_by_its_request();
             completed(
-                self.ostrel.call(self.options.apply(call).keyed_by_its_request()).await,
+                self.ostrel.call_reporting(call, progress.observer()).await,
                 quotes_create_error,
             )
         })
@@ -1413,6 +1527,7 @@ pub struct QuotesPriceCall {
     op: OpId,
     request: crate::pb::quote::Line,
     options: CallOptions,
+    progress: ProgressObserver,
 }
 
 impl QuotesPriceCall {
@@ -1443,6 +1558,16 @@ impl QuotesPriceCall {
         self.options.metadata.push((name, value));
         self
     }
+
+    /// Hands every report the call's responder makes while the call is waited on to `observe`.
+    #[must_use]
+    pub fn on_progress(
+        mut self,
+        observe: impl FnMut(ProgressReport) + Send + 'static,
+    ) -> Self {
+        self.progress = ProgressObserver::new(observe);
+        self
+    }
 }
 
 impl IntoFuture for QuotesPriceCall {
@@ -1451,10 +1576,12 @@ impl IntoFuture for QuotesPriceCall {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
+            let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.Quote.Line".to_owned());
+            let call = self.options.apply(call);
             completed(
-                self.ostrel.call(self.options.apply(call)).await,
+                self.ostrel.call_reporting(call, progress.observer()).await,
                 quotes_price_error,
             )
         })
@@ -1497,6 +1624,7 @@ pub struct Ledger;
 
 impl Ledger {
     pub const POST: &str = "acme.orders.v1.Ledger/Post";
+    pub const NOTE: &str = "acme.orders.v1.Ledger/Note";
     pub const COUNT: &str = "acme.orders.v1.Ledger/Count";
     pub const SETTLE: &str = "acme.orders.v1.Ledger/Settle";
     pub const CLOSE: &str = "acme.orders.v1.Ledger/Close";
@@ -1507,6 +1635,7 @@ impl Ledger {
 pub struct LedgerClient {
     ostrel: Client,
     post: OpId,
+    note: OpId,
     count: OpId,
     settle: OpId,
     close: OpId,
@@ -1517,6 +1646,7 @@ impl LedgerClient {
         Self {
             ostrel: ostrel.clone(),
             post: ostrel_sdk::op_id!("acme.orders.v1.Ledger/Post"),
+            note: ostrel_sdk::op_id!("acme.orders.v1.Ledger/Note"),
             count: ostrel_sdk::op_id!("acme.orders.v1.Ledger/Count"),
             settle: ostrel_sdk::op_id!("acme.orders.v1.Ledger/Settle"),
             close: ostrel_sdk::op_id!("acme.orders.v1.Ledger/Close"),
@@ -1529,6 +1659,17 @@ impl LedgerClient {
             op: self.post.clone(),
             request,
             options: CallOptions::default(),
+            progress: ProgressObserver::default(),
+        }
+    }
+
+    pub fn note(&self, request: crate::pb::Total) -> LedgerNoteCall {
+        LedgerNoteCall {
+            ostrel: self.ostrel.clone(),
+            op: self.note.clone(),
+            request,
+            options: CallOptions::default(),
+            progress: ProgressObserver::default(),
         }
     }
 
@@ -1538,6 +1679,7 @@ impl LedgerClient {
             op: self.count.clone(),
             request,
             options: CallOptions::default(),
+            progress: ProgressObserver::default(),
         }
     }
 
@@ -1547,6 +1689,7 @@ impl LedgerClient {
             op: self.settle.clone(),
             request,
             options: CallOptions::default(),
+            progress: ProgressObserver::default(),
         }
     }
 
@@ -1556,6 +1699,7 @@ impl LedgerClient {
             op: self.close.clone(),
             request,
             options: CallOptions::default(),
+            progress: ProgressObserver::default(),
         }
     }
 }
@@ -1569,6 +1713,12 @@ pub trait LedgerHandler: Send + Sync + 'static {
         ctx: Ctx,
         request: crate::pb::Total,
     ) -> impl Future<Output = Result<crate::pb::Total, HandlerError<LedgerPostError>>> + Send;
+
+    fn note(
+        &self,
+        ctx: Ctx,
+        request: crate::pb::Total,
+    ) -> impl Future<Output = Result<crate::pb::Total, HandlerError<LedgerNoteError>>> + Send;
 
     fn count(
         &self,
@@ -1596,11 +1746,15 @@ pub trait LedgerHandler: Send + Sync + 'static {
         let handler = Arc::new(self);
         Handlers::for_contract(
             DESCRIPTOR_SET,
-            ostrel_sdk::content_hash!("sha256:03d9d16f8bb50dbcf6d9a624d4b84598778c579de56c46682bd8ac610fcf0452"),
+            ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"),
             vec![
                 Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Ledger/Post"), {
                     let handler = Arc::clone(&handler);
                     move |ctx, payload| ledger_post_dispatch(Arc::clone(&handler), ctx, payload)
+                }),
+                Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Ledger/Note"), {
+                    let handler = Arc::clone(&handler);
+                    move |ctx, payload| ledger_note_dispatch(Arc::clone(&handler), ctx, payload)
                 }),
                 Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Ledger/Count"), {
                     let handler = Arc::clone(&handler);
@@ -1658,6 +1812,7 @@ pub struct LedgerPostCall {
     op: OpId,
     request: crate::pb::Total,
     options: CallOptions,
+    progress: ProgressObserver,
 }
 
 impl LedgerPostCall {
@@ -1688,6 +1843,16 @@ impl LedgerPostCall {
         self.options.metadata.push((name, value));
         self
     }
+
+    /// Hands every report the call's responder makes while the call is waited on to `observe`.
+    #[must_use]
+    pub fn on_progress(
+        mut self,
+        observe: impl FnMut(ProgressReport) + Send + 'static,
+    ) -> Self {
+        self.progress = ProgressObserver::new(observe);
+        self
+    }
 }
 
 impl IntoFuture for LedgerPostCall {
@@ -1696,10 +1861,12 @@ impl IntoFuture for LedgerPostCall {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
+            let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.Total".to_owned());
+            let call = self.options.apply(call).generating_a_missing_key();
             completed(
-                self.ostrel.call(self.options.apply(call).generating_a_missing_key()).await,
+                self.ostrel.call_reporting(call, progress.observer()).await,
                 ledger_post_error,
             )
         })
@@ -1729,6 +1896,133 @@ fn ledger_post_dispatch<H: LedgerHandler>(
         match handler.post(ctx, request).await {
             Ok(response) => Handled::Response(response.encode_to_vec()),
             Err(error) => error.into_handled(ledger_post_reply),
+        }
+    })
+}
+
+/// The errors `acme.orders.v1.Ledger/Note` declares.
+#[derive(Debug)]
+pub enum LedgerNoteError {}
+
+impl LedgerNoteError {
+    /// Marks the error as one the handler vouches the call may try again after.
+    #[must_use]
+    pub fn retryable(self) -> HandlerError<Self> {
+        HandlerError::from(self).retryable()
+    }
+
+    /// A human-readable message the caller can read, which the node sanitizes first.
+    #[must_use]
+    pub fn with_message(self, message: String) -> HandlerError<Self> {
+        HandlerError::from(self).with_message(message)
+    }
+}
+
+impl fmt::Display for LedgerNoteError {
+    fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {}
+    }
+}
+
+impl std::error::Error for LedgerNoteError {}
+
+fn ledger_note_error(error: &DeclaredError) -> Result<LedgerNoteError, Interruption> {
+    Err(Interruption::UndeclaredError {
+        type_name: error.type_name().to_owned(),
+    })
+}
+
+/// The call of `acme.orders.v1.Ledger/Note` a caller tightens before awaiting it.
+#[derive(Debug)]
+pub struct LedgerNoteCall {
+    ostrel: Client,
+    op: OpId,
+    request: crate::pb::Total,
+    options: CallOptions,
+    progress: ProgressObserver,
+}
+
+impl LedgerNoteCall {
+    /// The end user the call is made for.
+    #[must_use]
+    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
+        self.options.on_behalf_of = Some(user);
+        self
+    }
+
+    /// How long the caller gives the call, which only tightens the op's own timeout.
+    #[must_use]
+    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+        self.options.timeout = Some(timeout);
+        self
+    }
+
+    /// The idempotency key of the call, which the op reads from the call's header.
+    #[must_use]
+    pub fn idempotency_key(mut self, key: String) -> Self {
+        self.options.idempotency_key = Some(key);
+        self
+    }
+
+    /// One metadata entry the responder receives unchanged.
+    #[must_use]
+    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
+        self.options.metadata.push((name, value));
+        self
+    }
+
+    /// Hands every report the call's responder makes while the call is waited on to `observe`.
+    #[must_use]
+    pub fn on_progress(
+        mut self,
+        observe: impl FnMut(ProgressReport) + Send + 'static,
+    ) -> Self {
+        self.progress = ProgressObserver::new(observe);
+        self
+    }
+}
+
+impl IntoFuture for LedgerNoteCall {
+    type Output = Result<crate::pb::Total, CallError<LedgerNoteError>>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            let mut progress = self.progress;
+            let call = Call::of(self.op, self.request.encode_to_vec())
+                .request_type("acme.orders.v1.Total".to_owned());
+            let call = self.options.apply(call).deduplicating_on_its_key();
+            completed(
+                self.ostrel.call_reporting(call, progress.observer()).await,
+                ledger_note_error,
+            )
+        })
+    }
+}
+
+fn ledger_note_reply(error: &LedgerNoteError) -> DeclaredReply {
+    match *error {}
+}
+
+fn ledger_note_dispatch<H: LedgerHandler>(
+    handler: Arc<H>,
+    ctx: Ctx,
+    payload: Vec<u8>,
+) -> Pin<Box<dyn Future<Output = Handled> + Send>> {
+    Box::pin(async move {
+        let request = match crate::pb::Total::decode(payload.as_slice()) {
+            Ok(request) => request,
+            Err(source) => {
+                return Handled::Undeclared {
+                    description: format!(
+                        "the request does not decode as `acme.orders.v1.Total`: {source}"
+                    ),
+                };
+            }
+        };
+        match handler.note(ctx, request).await {
+            Ok(response) => Handled::Response(response.encode_to_vec()),
+            Err(error) => error.into_handled(ledger_note_reply),
         }
     })
 }
@@ -1775,6 +2069,7 @@ pub struct LedgerCountCall {
     op: OpId,
     request: crate::pb::Tally,
     options: CallOptions,
+    progress: ProgressObserver,
 }
 
 impl LedgerCountCall {
@@ -1798,6 +2093,16 @@ impl LedgerCountCall {
         self.options.metadata.push((name, value));
         self
     }
+
+    /// Hands every report the call's responder makes while the call is waited on to `observe`.
+    #[must_use]
+    pub fn on_progress(
+        mut self,
+        observe: impl FnMut(ProgressReport) + Send + 'static,
+    ) -> Self {
+        self.progress = ProgressObserver::new(observe);
+        self
+    }
 }
 
 impl IntoFuture for LedgerCountCall {
@@ -1809,10 +2114,12 @@ impl IntoFuture for LedgerCountCall {
             if self.request.sequence.is_none() {
                 return Err(missing_idempotency_key(Ledger::COUNT, "sequence"));
             }
+            let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.Tally".to_owned());
+            let call = self.options.apply(call).keyed_by_its_request();
             completed(
-                self.ostrel.call(self.options.apply(call).keyed_by_its_request()).await,
+                self.ostrel.call_reporting(call, progress.observer()).await,
                 ledger_count_error,
             )
         })
@@ -1888,6 +2195,7 @@ pub struct LedgerSettleCall {
     op: OpId,
     request: crate::pb::Receipt,
     options: CallOptions,
+    progress: ProgressObserver,
 }
 
 impl LedgerSettleCall {
@@ -1911,6 +2219,16 @@ impl LedgerSettleCall {
         self.options.metadata.push((name, value));
         self
     }
+
+    /// Hands every report the call's responder makes while the call is waited on to `observe`.
+    #[must_use]
+    pub fn on_progress(
+        mut self,
+        observe: impl FnMut(ProgressReport) + Send + 'static,
+    ) -> Self {
+        self.progress = ProgressObserver::new(observe);
+        self
+    }
 }
 
 impl IntoFuture for LedgerSettleCall {
@@ -1922,10 +2240,12 @@ impl IntoFuture for LedgerSettleCall {
             if self.request.step.is_none() {
                 return Err(missing_idempotency_key(Ledger::SETTLE, "step.sequence"));
             }
+            let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.Receipt".to_owned());
+            let call = self.options.apply(call).keyed_by_its_request();
             completed(
-                self.ostrel.call(self.options.apply(call).keyed_by_its_request()).await,
+                self.ostrel.call_reporting(call, progress.observer()).await,
                 ledger_settle_error,
             )
         })
@@ -2001,6 +2321,7 @@ pub struct LedgerCloseCall {
     op: OpId,
     request: crate::pb::Batch,
     options: CallOptions,
+    progress: ProgressObserver,
 }
 
 impl LedgerCloseCall {
@@ -2024,6 +2345,16 @@ impl LedgerCloseCall {
         self.options.metadata.push((name, value));
         self
     }
+
+    /// Hands every report the call's responder makes while the call is waited on to `observe`.
+    #[must_use]
+    pub fn on_progress(
+        mut self,
+        observe: impl FnMut(ProgressReport) + Send + 'static,
+    ) -> Self {
+        self.progress = ProgressObserver::new(observe);
+        self
+    }
 }
 
 impl IntoFuture for LedgerCloseCall {
@@ -2040,10 +2371,12 @@ impl IntoFuture for LedgerCloseCall {
             {
                 return Err(missing_idempotency_key(Ledger::CLOSE, "entry.counter.sequence"));
             }
+            let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.Batch".to_owned());
+            let call = self.options.apply(call).keyed_by_its_request();
             completed(
-                self.ostrel.call(self.options.apply(call).keyed_by_its_request()).await,
+                self.ostrel.call_reporting(call, progress.observer()).await,
                 ledger_close_error,
             )
         })
@@ -2073,6 +2406,522 @@ fn ledger_close_dispatch<H: LedgerHandler>(
         match handler.close(ctx, request).await {
             Ok(response) => Handled::Response(response.encode_to_vec()),
             Err(error) => error.into_handled(ledger_close_reply),
+        }
+    })
+}
+
+/// The ops of the service `acme.orders.v1.Notices`, as a responder names the subset it serves.
+pub struct Notices;
+
+impl Notices {
+    pub const ANNOUNCE: &str = "acme.orders.v1.Notices/Announce";
+    pub const CONFIRM: &str = "acme.orders.v1.Notices/Confirm";
+}
+
+/// A caller's client of the service `acme.orders.v1.Notices`.
+#[derive(Debug, Clone)]
+pub struct NoticesClient {
+    ostrel: Client,
+    announce: OpId,
+    confirm: OpId,
+}
+
+impl NoticesClient {
+    pub fn new(ostrel: &Client) -> Self {
+        Self {
+            ostrel: ostrel.clone(),
+            announce: ostrel_sdk::op_id!("acme.orders.v1.Notices/Announce"),
+            confirm: ostrel_sdk::op_id!("acme.orders.v1.Notices/Confirm"),
+        }
+    }
+
+    pub fn announce(&self, request: crate::pb::Total) -> NoticesAnnounceCall {
+        NoticesAnnounceCall {
+            ostrel: self.ostrel.clone(),
+            op: self.announce.clone(),
+            request,
+            options: CallOptions::default(),
+            progress: ProgressObserver::default(),
+        }
+    }
+
+    pub fn confirm(&self, request: crate::pb::Total) -> NoticesConfirmCall {
+        NoticesConfirmCall {
+            ostrel: self.ostrel.clone(),
+            op: self.confirm.clone(),
+            request,
+            options: CallOptions::default(),
+            progress: ProgressObserver::default(),
+        }
+    }
+}
+
+/// The handler of the service `acme.orders.v1.Notices`: one method per op, each given what the node
+/// told the responder of the call and answering with the response of the op or an error it
+/// declares.
+pub trait NoticesHandler: Send + Sync + 'static {
+    fn announce(
+        &self,
+        ctx: Ctx,
+        request: crate::pb::Total,
+    ) -> impl Future<Output = Result<crate::pb::Total, HandlerError<NoticesAnnounceError>>> + Send;
+
+    fn confirm(
+        &self,
+        ctx: Ctx,
+        request: crate::pb::Total,
+    ) -> impl Future<Output = Result<crate::pb::Total, HandlerError<NoticesConfirmError>>> + Send;
+
+    /// The handlers of every op of the service, which `Client::serve` runs.
+    fn handlers(self) -> Result<Handlers, HandlersError>
+    where
+        Self: Sized,
+    {
+        let handler = Arc::new(self);
+        Handlers::for_contract(
+            DESCRIPTOR_SET,
+            ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"),
+            vec![
+                Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Notices/Announce"), {
+                    let handler = Arc::clone(&handler);
+                    move |ctx, payload| notices_announce_dispatch(Arc::clone(&handler), ctx, payload)
+                }),
+                Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Notices/Confirm"), {
+                    let handler = Arc::clone(&handler);
+                    move |ctx, payload| notices_confirm_dispatch(Arc::clone(&handler), ctx, payload)
+                }),
+            ],
+        )
+    }
+}
+
+/// The errors `acme.orders.v1.Notices/Announce` declares.
+#[derive(Debug)]
+pub enum NoticesAnnounceError {}
+
+impl NoticesAnnounceError {
+    /// Marks the error as one the handler vouches the call may try again after.
+    #[must_use]
+    pub fn retryable(self) -> HandlerError<Self> {
+        HandlerError::from(self).retryable()
+    }
+
+    /// A human-readable message the caller can read, which the node sanitizes first.
+    #[must_use]
+    pub fn with_message(self, message: String) -> HandlerError<Self> {
+        HandlerError::from(self).with_message(message)
+    }
+}
+
+impl fmt::Display for NoticesAnnounceError {
+    fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {}
+    }
+}
+
+impl std::error::Error for NoticesAnnounceError {}
+
+fn notices_announce_error(error: &DeclaredError) -> Result<NoticesAnnounceError, Interruption> {
+    Err(Interruption::UndeclaredError {
+        type_name: error.type_name().to_owned(),
+    })
+}
+
+/// The call of `acme.orders.v1.Notices/Announce` a caller tightens before awaiting it.
+#[derive(Debug)]
+pub struct NoticesAnnounceCall {
+    ostrel: Client,
+    op: OpId,
+    request: crate::pb::Total,
+    options: CallOptions,
+    progress: ProgressObserver,
+}
+
+impl NoticesAnnounceCall {
+    /// The end user the call is made for.
+    #[must_use]
+    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
+        self.options.on_behalf_of = Some(user);
+        self
+    }
+
+    /// How long the caller gives the call, which only tightens the op's own timeout.
+    #[must_use]
+    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+        self.options.timeout = Some(timeout);
+        self
+    }
+
+    /// One metadata entry the responder receives unchanged.
+    #[must_use]
+    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
+        self.options.metadata.push((name, value));
+        self
+    }
+
+    /// Hands every report the call's responder makes while the call is waited on to `observe`.
+    #[must_use]
+    pub fn on_progress(
+        mut self,
+        observe: impl FnMut(ProgressReport) + Send + 'static,
+    ) -> Self {
+        self.progress = ProgressObserver::new(observe);
+        self
+    }
+
+    /// Submits the call and answers once Ostrel accepted it, with the branches as they end.
+    pub async fn branches(
+        self,
+    ) -> Result<NoticesAnnounceBranches, CallError<NoticesAnnounceError>> {
+        let call = Call::of(self.op, self.request.encode_to_vec())
+            .request_type("acme.orders.v1.Total".to_owned());
+        let call = self.options.apply(call);
+        match self.ostrel.start_broadcast(call).await {
+            Ok(handle) => Ok(NoticesAnnounceBranches {
+                handle,
+                progress: self.progress,
+            }),
+            Err(failure) => Err(CallError::Ostrel(failure)),
+        }
+    }
+
+    /// Submits the call and waits for it to be decided, answering its outcome and every branch.
+    pub async fn collect(self) -> NoticesAnnounceCollected {
+        match self.branches().await {
+            Ok(branches) => branches.collect().await,
+            Err(error) => NoticesAnnounceCollected {
+                outcome: Err(error),
+                branches: Vec::new(),
+            },
+        }
+    }
+}
+
+/// The branches of a call of `acme.orders.v1.Notices/Announce`, as they end.
+pub struct NoticesAnnounceBranches {
+    handle: BroadcastHandle,
+    progress: ProgressObserver,
+}
+
+impl NoticesAnnounceBranches {
+    /// The call Ostrel accepted.
+    pub fn call_id(&self) -> ostrel_sdk::identifiers::CallId {
+        self.handle.call_id()
+    }
+
+    /// The next branch to end, or nothing once the call is decided.
+    pub async fn next_branch(&mut self) -> Option<NoticesAnnounceBranch> {
+        let progress = &mut self.progress;
+        self.handle
+            .next_branch_reporting(progress.observer())
+            .await
+            .map(notices_announce_branch)
+    }
+
+    /// Waits for the call to be decided, answering its outcome and every branch.
+    pub async fn collect(self) -> NoticesAnnounceCollected {
+        let mut progress = self.progress;
+        notices_announce_collected(self.handle.collect_reporting(progress.observer()).await)
+    }
+}
+
+/// One branch of a call of `acme.orders.v1.Notices/Announce`: the group that served it and how it ended.
+pub struct NoticesAnnounceBranch {
+    group: String,
+    result: Result<crate::pb::Total, CallError<NoticesAnnounceError>>,
+}
+
+impl NoticesAnnounceBranch {
+    pub fn group(&self) -> &str {
+        &self.group
+    }
+
+    pub fn result(&self) -> &Result<crate::pb::Total, CallError<NoticesAnnounceError>> {
+        &self.result
+    }
+
+    pub fn into_result(self) -> Result<crate::pb::Total, CallError<NoticesAnnounceError>> {
+        self.result
+    }
+}
+
+/// How a call of `acme.orders.v1.Notices/Announce` ended: its outcome, and every branch in the order of the dispatch.
+pub struct NoticesAnnounceCollected {
+    outcome: Result<crate::pb::Total, CallError<NoticesAnnounceError>>,
+    branches: Vec<NoticesAnnounceBranch>,
+}
+
+impl NoticesAnnounceCollected {
+    pub fn outcome(&self) -> &Result<crate::pb::Total, CallError<NoticesAnnounceError>> {
+        &self.outcome
+    }
+
+    pub fn branches(&self) -> &[NoticesAnnounceBranch] {
+        &self.branches
+    }
+
+    pub fn into_parts(self) -> (Result<crate::pb::Total, CallError<NoticesAnnounceError>>, Vec<NoticesAnnounceBranch>) {
+        (self.outcome, self.branches)
+    }
+}
+
+fn notices_announce_branch(branch: BranchResult) -> NoticesAnnounceBranch {
+    let group = branch.group().to_owned();
+    NoticesAnnounceBranch {
+        group,
+        result: completed(branch.into_completion(), notices_announce_error),
+    }
+}
+
+fn notices_announce_collected(collected: Collected) -> NoticesAnnounceCollected {
+    let (outcome, branches) = collected.into_parts();
+    NoticesAnnounceCollected {
+        outcome: completed(outcome, notices_announce_error),
+        branches: branches.into_iter().map(notices_announce_branch).collect(),
+    }
+}
+
+fn notices_announce_reply(error: &NoticesAnnounceError) -> DeclaredReply {
+    match *error {}
+}
+
+fn notices_announce_dispatch<H: NoticesHandler>(
+    handler: Arc<H>,
+    ctx: Ctx,
+    payload: Vec<u8>,
+) -> Pin<Box<dyn Future<Output = Handled> + Send>> {
+    Box::pin(async move {
+        let request = match crate::pb::Total::decode(payload.as_slice()) {
+            Ok(request) => request,
+            Err(source) => {
+                return Handled::Undeclared {
+                    description: format!(
+                        "the request does not decode as `acme.orders.v1.Total`: {source}"
+                    ),
+                };
+            }
+        };
+        match handler.announce(ctx, request).await {
+            Ok(response) => Handled::Response(response.encode_to_vec()),
+            Err(error) => error.into_handled(notices_announce_reply),
+        }
+    })
+}
+
+/// The errors `acme.orders.v1.Notices/Confirm` declares.
+#[derive(Debug)]
+pub enum NoticesConfirmError {}
+
+impl NoticesConfirmError {
+    /// Marks the error as one the handler vouches the call may try again after.
+    #[must_use]
+    pub fn retryable(self) -> HandlerError<Self> {
+        HandlerError::from(self).retryable()
+    }
+
+    /// A human-readable message the caller can read, which the node sanitizes first.
+    #[must_use]
+    pub fn with_message(self, message: String) -> HandlerError<Self> {
+        HandlerError::from(self).with_message(message)
+    }
+}
+
+impl fmt::Display for NoticesConfirmError {
+    fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {}
+    }
+}
+
+impl std::error::Error for NoticesConfirmError {}
+
+fn notices_confirm_error(error: &DeclaredError) -> Result<NoticesConfirmError, Interruption> {
+    Err(Interruption::UndeclaredError {
+        type_name: error.type_name().to_owned(),
+    })
+}
+
+/// The call of `acme.orders.v1.Notices/Confirm` a caller tightens before awaiting it.
+#[derive(Debug)]
+pub struct NoticesConfirmCall {
+    ostrel: Client,
+    op: OpId,
+    request: crate::pb::Total,
+    options: CallOptions,
+    progress: ProgressObserver,
+}
+
+impl NoticesConfirmCall {
+    /// The end user the call is made for.
+    #[must_use]
+    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
+        self.options.on_behalf_of = Some(user);
+        self
+    }
+
+    /// How long the caller gives the call, which only tightens the op's own timeout.
+    #[must_use]
+    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+        self.options.timeout = Some(timeout);
+        self
+    }
+
+    /// The idempotency key of the call, which the op reads from the call's header.
+    #[must_use]
+    pub fn idempotency_key(mut self, key: String) -> Self {
+        self.options.idempotency_key = Some(key);
+        self
+    }
+
+    /// One metadata entry the responder receives unchanged.
+    #[must_use]
+    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
+        self.options.metadata.push((name, value));
+        self
+    }
+
+    /// Hands every report the call's responder makes while the call is waited on to `observe`.
+    #[must_use]
+    pub fn on_progress(
+        mut self,
+        observe: impl FnMut(ProgressReport) + Send + 'static,
+    ) -> Self {
+        self.progress = ProgressObserver::new(observe);
+        self
+    }
+
+    /// Submits the call and answers once Ostrel accepted it, with the branches as they end.
+    pub async fn branches(self) -> Result<NoticesConfirmBranches, CallError<NoticesConfirmError>> {
+        let call = Call::of(self.op, self.request.encode_to_vec())
+            .request_type("acme.orders.v1.Total".to_owned());
+        let call = self.options.apply(call).generating_a_missing_key();
+        match self.ostrel.start_broadcast(call).await {
+            Ok(handle) => Ok(NoticesConfirmBranches {
+                handle,
+                progress: self.progress,
+            }),
+            Err(failure) => Err(CallError::Ostrel(failure)),
+        }
+    }
+
+    /// Submits the call and waits for it to be decided, answering its outcome and every branch.
+    pub async fn collect(self) -> NoticesConfirmCollected {
+        match self.branches().await {
+            Ok(branches) => branches.collect().await,
+            Err(error) => NoticesConfirmCollected {
+                outcome: Err(error),
+                branches: Vec::new(),
+            },
+        }
+    }
+}
+
+/// The branches of a call of `acme.orders.v1.Notices/Confirm`, as they end.
+pub struct NoticesConfirmBranches {
+    handle: BroadcastHandle,
+    progress: ProgressObserver,
+}
+
+impl NoticesConfirmBranches {
+    /// The call Ostrel accepted.
+    pub fn call_id(&self) -> ostrel_sdk::identifiers::CallId {
+        self.handle.call_id()
+    }
+
+    /// The next branch to end, or nothing once the call is decided.
+    pub async fn next_branch(&mut self) -> Option<NoticesConfirmBranch> {
+        let progress = &mut self.progress;
+        self.handle
+            .next_branch_reporting(progress.observer())
+            .await
+            .map(notices_confirm_branch)
+    }
+
+    /// Waits for the call to be decided, answering its outcome and every branch.
+    pub async fn collect(self) -> NoticesConfirmCollected {
+        let mut progress = self.progress;
+        notices_confirm_collected(self.handle.collect_reporting(progress.observer()).await)
+    }
+}
+
+/// One branch of a call of `acme.orders.v1.Notices/Confirm`: the group that served it and how it ended.
+pub struct NoticesConfirmBranch {
+    group: String,
+    result: Result<crate::pb::Total, CallError<NoticesConfirmError>>,
+}
+
+impl NoticesConfirmBranch {
+    pub fn group(&self) -> &str {
+        &self.group
+    }
+
+    pub fn result(&self) -> &Result<crate::pb::Total, CallError<NoticesConfirmError>> {
+        &self.result
+    }
+
+    pub fn into_result(self) -> Result<crate::pb::Total, CallError<NoticesConfirmError>> {
+        self.result
+    }
+}
+
+/// How a call of `acme.orders.v1.Notices/Confirm` ended: its outcome, and every branch in the order of the dispatch.
+pub struct NoticesConfirmCollected {
+    outcome: Result<crate::pb::Total, CallError<NoticesConfirmError>>,
+    branches: Vec<NoticesConfirmBranch>,
+}
+
+impl NoticesConfirmCollected {
+    pub fn outcome(&self) -> &Result<crate::pb::Total, CallError<NoticesConfirmError>> {
+        &self.outcome
+    }
+
+    pub fn branches(&self) -> &[NoticesConfirmBranch] {
+        &self.branches
+    }
+
+    pub fn into_parts(self) -> (Result<crate::pb::Total, CallError<NoticesConfirmError>>, Vec<NoticesConfirmBranch>) {
+        (self.outcome, self.branches)
+    }
+}
+
+fn notices_confirm_branch(branch: BranchResult) -> NoticesConfirmBranch {
+    let group = branch.group().to_owned();
+    NoticesConfirmBranch {
+        group,
+        result: completed(branch.into_completion(), notices_confirm_error),
+    }
+}
+
+fn notices_confirm_collected(collected: Collected) -> NoticesConfirmCollected {
+    let (outcome, branches) = collected.into_parts();
+    NoticesConfirmCollected {
+        outcome: completed(outcome, notices_confirm_error),
+        branches: branches.into_iter().map(notices_confirm_branch).collect(),
+    }
+}
+
+fn notices_confirm_reply(error: &NoticesConfirmError) -> DeclaredReply {
+    match *error {}
+}
+
+fn notices_confirm_dispatch<H: NoticesHandler>(
+    handler: Arc<H>,
+    ctx: Ctx,
+    payload: Vec<u8>,
+) -> Pin<Box<dyn Future<Output = Handled> + Send>> {
+    Box::pin(async move {
+        let request = match crate::pb::Total::decode(payload.as_slice()) {
+            Ok(request) => request,
+            Err(source) => {
+                return Handled::Undeclared {
+                    description: format!(
+                        "the request does not decode as `acme.orders.v1.Total`: {source}"
+                    ),
+                };
+            }
+        };
+        match handler.confirm(ctx, request).await {
+            Ok(response) => Handled::Response(response.encode_to_vec()),
+            Err(error) => error.into_handled(notices_confirm_reply),
         }
     })
 }

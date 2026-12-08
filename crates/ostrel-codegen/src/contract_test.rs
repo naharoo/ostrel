@@ -983,13 +983,6 @@ fn every_contract_error_says_what_to_change() {
          REQUEST_STREAM"
     );
     assert_eq!(
-        ContractError::UnsupportedDispatch {
-            op: op("acme.orders.v1.Orders/Create")
-        }
-        .to_string(),
-        "this release generates no stub for `acme.orders.v1.Orders/Create`, whose dispatch is BROADCAST"
-    );
-    assert_eq!(
         ContractError::TypeOutsideContract {
             op: op("acme.orders.v1.Orders/Create"),
             type_name: "acme.common.v1.Problem".to_owned()

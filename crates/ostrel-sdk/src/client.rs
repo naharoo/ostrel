@@ -15,7 +15,7 @@ use tonic::Code;
 use crate::backoff::ReconnectBackoff;
 use crate::call::{Call, CallTimeout, CancelReason};
 use crate::config::{Config, ConfigError};
-use crate::conversation::{Conversation, Ended, Read};
+use crate::conversation::{Conversation, Ended, ProgressReport, Read};
 use crate::gateway::{Gateway, RpcFailed, WallClock};
 use crate::handle::whole_microseconds;
 use crate::handle::{BroadcastHandle, CallHandle, Collected};
@@ -212,8 +212,17 @@ impl Client {
     /// Submits the call and waits for how it ends, re-attaching through whatever breaks for as long as the
     /// call's deadline leaves room.
     pub async fn call(&self, call: Call) -> Completion {
+        self.call_reporting(call, |_report| {}).await
+    }
+
+    /// [`Client::call`], handing `observe` every report the call's responder makes while it is waited on.
+    pub async fn call_reporting(
+        &self,
+        call: Call,
+        observe: impl FnMut(ProgressReport),
+    ) -> Completion {
         match self.start(call).await {
-            Ok(Attachment::Running(handle)) => handle.result().await,
+            Ok(Attachment::Running(handle)) => handle.result_reporting(observe).await,
             Ok(Attachment::Ended(completion)) => completion,
             Err(failure) => Completion::Failed(failure),
         }
