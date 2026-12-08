@@ -134,13 +134,17 @@ const LOOK_INTERVAL: Duration = Duration::from_millis(5);
 /// The node's local clock is the same clock as the time its scripts hand the Backend, so one move of it is one
 /// move of both. The node clocks are then asked to read Backend time again, and the move is acknowledged once
 /// every one of them has.
+///
+/// A file the process cannot read, or a move it cannot carry into its clock, ends the process: a node that
+/// went on with a clock that stopped following the scenario would fail the scenario in some other way.
 pub fn follow_advances(path: PathBuf, clock: Arc<FileClock>) {
     let file = ClockFile::at(path);
     let pid = std::process::id();
     std::thread::spawn(move || {
         let mut seen = None;
         loop {
-            if let Ok(Some(offset)) = look(&file, &clock, &mut seen) {
+            let looked = look(&file, &clock, &mut seen).unwrap_or_else(|error| stop(&error));
+            if let Some(offset) = looked {
                 let request = ostrel_core::node_clock::forced_refresh::request();
                 while ostrel_core::node_clock::forced_refresh::refreshed() < request {
                     std::thread::sleep(LOOK_INTERVAL);
@@ -152,6 +156,16 @@ pub fn follow_advances(path: PathBuf, clock: Arc<FileClock>) {
     });
 }
 
+#[expect(
+    clippy::exit,
+    clippy::print_stderr,
+    reason = "a thread that cannot follow the clock has to end the whole process, and says why on the stream a test collects"
+)]
+fn stop(error: &ClockFileError) -> ! {
+    eprintln!("the clock of the cluster cannot be followed: {error}");
+    std::process::exit(1)
+}
+
 /// Reads the offset file once and carries the offset into the clock if it is one this process has not seen;
 /// the offset it carried, if any.
 fn look(
@@ -159,9 +173,7 @@ fn look(
     clock: &FileClock,
     seen: &mut Option<Duration>,
 ) -> Result<Option<Duration>, ClockFileError> {
-    let Ok(offset) = file.offset() else {
-        return Ok(None);
-    };
+    let offset = file.offset()?;
     if *seen == Some(offset) {
         return Ok(None);
     }
@@ -193,10 +205,11 @@ impl FileClock {
     /// system clock's reading now where the file records none.
     pub fn new(path: impl AsRef<std::path::Path>) -> Result<Self, ClockFileError> {
         let path = path.as_ref();
-        let held = std::fs::read_to_string(path)
-            .ok()
-            .and_then(|content| parse(&content))
-            .unwrap_or(0);
+        let held = match std::fs::read_to_string(path) {
+            Ok(content) => parse(&content).ok_or(ClockFileError::Unreadable { content })?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(error) => return Err(ClockFileError::Io(error.to_string())),
+        };
         let start = made_at(path).unwrap_or_else(|| SystemClock.now());
         let clock = Self {
             start,
@@ -222,7 +235,7 @@ impl FileClock {
         if let Some(adopted) = adopted
             && adopted > self.clock.now()
         {
-            self.clock.set(adopted).unwrap_or_default();
+            self.clock.set(adopted)?;
         }
         Ok(())
     }
