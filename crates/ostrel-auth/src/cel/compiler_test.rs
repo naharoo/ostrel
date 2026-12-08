@@ -865,6 +865,22 @@ fn iteration_after_the_deadline_times_out() {
 }
 
 #[test]
+fn iteration_before_the_deadline_evaluates() {
+    let compiler = compiler_with(4096, u64::MAX, OUT_OF_REACH);
+
+    assert_eq!(
+        compiler
+            .compile_config_expression::<bool>(
+                CelEnvironment::AuthzServe,
+                "[1, 2, 3].all(x, x > 0)"
+            )
+            .unwrap()
+            .evaluate(&Identities::new().serve()),
+        Ok(true)
+    );
+}
+
+#[test]
 fn an_expression_without_an_iteration_is_not_timed_out_by_a_spent_deadline() {
     let compiler = CelCompiler::new(CelLimits::already_spent(4096, u64::MAX));
 

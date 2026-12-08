@@ -201,21 +201,6 @@ fn cost_budget_cannot_be_absorbed_by_logical_or() {
 }
 
 #[test]
-fn evaluation_running_past_the_timeout_fails() {
-    let compiler = compiler_with(4096, u64::MAX, Duration::from_millis(1));
-    assert_eq!(
-        evaluate_authz_call(
-            &compiler,
-            "request.items.all(a, request.items.all(b, a.count + b.count >= 0))",
-            &order_with_items(3_000)
-        ),
-        Err(EvaluationError::Timeout {
-            limit: Duration::from_millis(1)
-        })
-    );
-}
-
-#[test]
 fn limits_convert_from_the_config_defaults() {
     let limits = CelLimits::try_from(&ostrel_config::CelLimitsConfig::default()).unwrap();
     assert_eq!(
