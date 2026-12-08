@@ -7,8 +7,8 @@
 
 The drain of a node already waits for the data Listeners' and the control port's connections for at most
 `node.drain_timeout`. Two things are not bounded. The tasks a connection runs on are not stopped when that wait
-is abandoned, so a node embedded in a program (the testkit's `Node`) keeps the sockets of a client that never
-closes, and the node says nothing about it. The ops port is stopped after the drain and waited for without
+is abandoned, so a node embedded in a program whose runtime outlives the node keeps the sockets of a client
+that never closes, and the node says nothing about it. The ops port is stopped after the drain and waited for without
 limit, so one request on it that never ends keeps the node from exiting, and a rolling restart waits for it.
 
 The spec asks that `terminationGracePeriodSeconds` be at least `node.drain_timeout` plus 5 s.
