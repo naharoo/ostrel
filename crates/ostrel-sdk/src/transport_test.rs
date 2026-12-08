@@ -21,6 +21,7 @@ use crate::call::Call;
 use crate::client::Client;
 use crate::config::{ClientId, ClientSecret, Config, Credentials};
 use crate::conversation::Read;
+use crate::gateway::Following;
 use crate::outcome::Completion;
 use crate::test_support::{at, responded};
 
@@ -392,6 +393,7 @@ async fn an_invoke_carries_its_header_the_caller_s_token_and_the_sdk_it_comes_fr
     let mut conversation = (rpcs.invoke)(
         Call::of(OP.parse().expect("an op id"), b"the request".to_vec()).header(),
         token(),
+        Following::Result,
     )
     .await
     .expect("the node answers");
@@ -467,6 +469,7 @@ async fn an_attach_names_the_call_it_joins() {
             ..AttachHeader::default()
         },
         token(),
+        Following::Result,
     )
     .await
     .expect("the node answers");
@@ -559,6 +562,7 @@ async fn detaching_carries_a_detach_frame_to_the_node_and_closes_the_stream() {
     let conversation = (rpcs.invoke)(
         Call::of(OP.parse().expect("an op id"), b"the request".to_vec()).header(),
         token(),
+        Following::Result,
     )
     .await
     .expect("the node answers");

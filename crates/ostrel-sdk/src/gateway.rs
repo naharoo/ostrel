@@ -30,12 +30,33 @@ pub(crate) type Rpc<Request, Answer> = Arc<
         + Sync,
 >;
 
+/// An rpc that opens a call's stream, which names what the handle that reads the stream can follow.
+pub(crate) type Opening<Request> = Arc<
+    dyn Fn(
+            Request,
+            AccessToken,
+            Following,
+        ) -> Pin<Box<dyn Future<Output = Result<Conversation, Status>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// What the handle that reads a call's stream can follow, which is what the rpc that opened the stream lists
+/// in its capabilities: a node sends a Broadcast's branch frames only to a stream that can read them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Following {
+    /// The call's progress and its one result.
+    Result,
+    /// The call's progress, each branch of a Broadcast as it ends, and its decision.
+    Branches,
+}
+
 /// What a caller does on one gateway listener. The runtime binds each to the Gateway service of its
 /// connection; a test answers them directly.
 #[derive(Clone)]
 pub(crate) struct GatewayRpcs {
-    pub(crate) invoke: Rpc<CallHeader, Conversation>,
-    pub(crate) attach: Rpc<AttachHeader, Conversation>,
+    pub(crate) invoke: Opening<CallHeader>,
+    pub(crate) attach: Opening<AttachHeader>,
     pub(crate) cancel: Rpc<CancelRequest, CallStatus>,
     pub(crate) call_status: Rpc<GetCallRequest, CallStatus>,
     pub(crate) session: Rpc<SessionClientFrame, SessionStream>,
@@ -151,14 +172,22 @@ impl Gateway {
     }
 
     /// Opens the call's `Invoke` stream.
-    pub(crate) async fn invoke(&self, header: CallHeader) -> Result<Conversation, RpcFailed> {
-        self.authenticated(|token| (self.rpcs.invoke)(header.clone(), token))
+    pub(crate) async fn invoke(
+        &self,
+        header: CallHeader,
+        following: Following,
+    ) -> Result<Conversation, RpcFailed> {
+        self.authenticated(|token| (self.rpcs.invoke)(header.clone(), token, following))
             .await
     }
 
     /// Opens an `Attach` stream on the call the header names.
-    pub(crate) async fn attach(&self, header: AttachHeader) -> Result<Conversation, RpcFailed> {
-        self.authenticated(|token| (self.rpcs.attach)(header.clone(), token))
+    pub(crate) async fn attach(
+        &self,
+        header: AttachHeader,
+        following: Following,
+    ) -> Result<Conversation, RpcFailed> {
+        self.authenticated(|token| (self.rpcs.attach)(header.clone(), token, following))
             .await
     }
 

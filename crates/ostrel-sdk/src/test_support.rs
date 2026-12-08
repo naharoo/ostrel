@@ -19,7 +19,7 @@ use tokio::sync::mpsc::{Receiver, Sender, channel};
 use tonic::{Code, Status};
 
 use crate::conversation::{AcceptedCall, Conversation, ServerFrames};
-use crate::gateway::{GatewayRpcs, Rpc};
+use crate::gateway::{Following, GatewayRpcs, Opening, Rpc};
 use crate::token::{AccessToken, ReadFile};
 
 /// The point in time the tests of this crate call their wall clock's now.
@@ -163,6 +163,7 @@ pub(crate) struct FakeGateway {
     pub(crate) cancels: Mutex<Vec<CancelRequest>>,
     pub(crate) reads: Mutex<Vec<GetCallRequest>>,
     pub(crate) tokens: Mutex<Vec<String>>,
+    pub(crate) followings: Mutex<Vec<(&'static str, Following)>>,
     detachments: Mutex<Vec<Receiver<()>>>,
 }
 
@@ -201,6 +202,12 @@ impl FakeGateway {
         self.cancels.lock().expect("the test's own cancels").clone()
     }
 
+    /// What each `Invoke` (`"invoke"`) and `Attach` (`"attach"`) said its stream's reader can follow, in the
+    /// order the rpcs were made.
+    pub(crate) fn followings(&self) -> Vec<(&'static str, Following)> {
+        locked(&self.followings).clone()
+    }
+
     pub(crate) fn tokens(&self) -> Vec<String> {
         self.tokens.lock().expect("the test's own tokens").clone()
     }
@@ -212,9 +219,10 @@ impl FakeGateway {
         let cancelled = Arc::clone(self);
         let read = Arc::clone(self);
         GatewayRpcs {
-            invoke: Arc::new(move |header, token| {
+            invoke: Arc::new(move |header, token, following| {
                 let gateway = Arc::clone(&invoked);
                 Box::pin(async move {
+                    locked(&gateway.followings).push(("invoke", following));
                     gateway
                         .headers
                         .lock()
@@ -224,9 +232,10 @@ impl FakeGateway {
                     gateway.stream(&gateway.invokes).await
                 })
             }),
-            attach: Arc::new(move |header, token| {
+            attach: Arc::new(move |header, token, following| {
                 let gateway = Arc::clone(&attached);
                 Box::pin(async move {
+                    locked(&gateway.followings).push(("attach", following));
                     gateway
                         .attachments
                         .lock()
@@ -464,11 +473,18 @@ fn refused<Request: 'static, Answer: 'static>() -> Rpc<Request, Answer> {
     })
 }
 
+/// An rpc that opens a call's stream, which no test of the call lifecycle uses.
+fn refused_opening<Request: 'static>() -> Opening<Request> {
+    Arc::new(|_request, _token, _following| {
+        Box::pin(async { Err(Status::unimplemented("this test serves no such rpc")) })
+    })
+}
+
 /// Rpcs that answer `UNIMPLEMENTED` to every call, which a test overrides for the ones it is about.
 pub(crate) fn refusing_every_call() -> GatewayRpcs {
     GatewayRpcs {
-        invoke: refused(),
-        attach: refused(),
+        invoke: refused_opening(),
+        attach: refused_opening(),
         cancel: refused(),
         call_status: refused(),
         session: refused(),

@@ -15,7 +15,7 @@ use tokio::time::{Duration, sleep, timeout};
 use crate::call::CancelReason;
 use crate::conversation::Ended;
 use crate::conversation::{AcceptedCall, Conversation, ProgressReport, Read};
-use crate::gateway::{Gateway, RpcFailed, is_transient, remaining};
+use crate::gateway::{Following, Gateway, RpcFailed, is_transient, remaining};
 use crate::outcome::{
     Completion, Failure, Interruption, ProtocolViolation, ServerFrameKind, StreamBroken,
 };
@@ -91,7 +91,7 @@ impl CallHandle {
     /// on, in order and never after the result. A report a re-attached stream repeats, because the node sends
     /// the latest one to every new stream, is handed over once.
     pub async fn result_reporting(self, mut observe: impl FnMut(ProgressReport)) -> Completion {
-        let mut waiting = Waiting::on(self);
+        let mut waiting = Waiting::on(self, Following::Result);
         match waiting.next(&mut observe).await {
             Ok(Followed::Decided(completion, branches)) if branches.is_empty() => completion,
             Ok(Followed::Decided(..) | Followed::Branch(_)) => {
@@ -106,7 +106,7 @@ impl CallHandle {
     /// Reads the call as a Broadcast: its branches as they end, and the call decided with all of them.
     pub(crate) fn broadcasting(self) -> BroadcastHandle {
         BroadcastHandle {
-            waiting: Waiting::on(self),
+            waiting: Waiting::on(self, Following::Branches),
             received: Vec::new(),
             ended: None,
         }
@@ -151,16 +151,18 @@ struct Waiting {
     gateway: Arc<Gateway>,
     call: AcceptedCall,
     open: Option<Attachment>,
+    following: Following,
     failures: u32,
     last_reported: Option<ProgressReport>,
 }
 
 impl Waiting {
-    fn on(handle: CallHandle) -> Self {
+    fn on(handle: CallHandle, following: Following) -> Self {
         Self {
             gateway: handle.gateway,
             call: handle.call,
             open: Some(handle.attachment),
+            following,
             failures: 0,
             last_reported: None,
         }
@@ -197,7 +199,7 @@ impl Waiting {
                 }
             }
             self.failures = self.failures.saturating_add(1);
-            match re_attach(&self.gateway, &self.call, self.failures).await {
+            match re_attach(&self.gateway, &self.call, self.failures, self.following).await {
                 Ok(attachment) => self.open = Some(attachment),
                 Err(Retry::Again) => {}
                 Err(Retry::Never(interruption)) => return Err(failed(interruption)),
@@ -446,6 +448,7 @@ async fn re_attach(
     gateway: &Gateway,
     call: &AcceptedCall,
     failures: u32,
+    following: Following,
 ) -> Result<Attachment, Retry> {
     let left = left_of(gateway, call)?;
     let drawn = NonZeroU32::new(failures)
@@ -459,7 +462,7 @@ async fn re_attach(
         trace: None,
         on_behalf_of: String::new(),
     };
-    match timeout(left, gateway.attach(header)).await {
+    match timeout(left, gateway.attach(header, following)).await {
         Err(_elapsed) => Err(Retry::Never(Interruption::DeadlinePassed)),
         Ok(Ok(stream)) => Ok(Attachment {
             stream,

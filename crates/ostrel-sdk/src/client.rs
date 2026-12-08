@@ -16,7 +16,7 @@ use crate::backoff::ReconnectBackoff;
 use crate::call::{Call, CallTimeout, CancelReason};
 use crate::config::{Config, ConfigError};
 use crate::conversation::{Conversation, Ended, ProgressReport, Read};
-use crate::gateway::{Gateway, RpcFailed, WallClock};
+use crate::gateway::{Following, Gateway, RpcFailed, WallClock};
 use crate::handle::whole_microseconds;
 use crate::handle::{BroadcastHandle, CallHandle, Collected};
 use crate::outcome::{
@@ -134,22 +134,30 @@ impl Client {
     /// without a key is **never submitted again**: a second submission could run the caller's op twice. The
     /// failure says `UNAVAILABLE` with an execution of `UNKNOWN`, and the caller decides.
     pub async fn start(&self, call: Call) -> Result<Attachment, Failure> {
+        self.start_following(call, Following::Result).await
+    }
+
+    async fn start_following(
+        &self,
+        call: Call,
+        following: Following,
+    ) -> Result<Attachment, Failure> {
         if call.names_an_empty_key() {
             return Err(Failure::interrupted(Interruption::InvalidRequest {
                 detail: format!("the idempotency key of `{}` is empty", call.op()),
             }));
         }
         if call.is_keyed() {
-            self.start_keyed(call).await
+            self.start_keyed(call, following).await
         } else {
-            self.submit(call).await
+            self.submit(call, following).await
         }
     }
 
-    async fn submit(&self, call: Call) -> Result<Attachment, Failure> {
+    async fn submit(&self, call: Call, following: Following) -> Result<Attachment, Failure> {
         let stream = self
             .gateway
-            .invoke(call.header())
+            .invoke(call.header(), following)
             .await
             .map_err(|failed| Failure::interrupted(failed.before_accepted()))?;
         self.joined(stream, None).await
@@ -157,7 +165,7 @@ impl Client {
 
     /// Submits a call the node can recognise, again while it broke before acceptance and the window of
     /// resubmission is open. Every bound is measured on the monotonic clock from the first submission.
-    async fn start_keyed(&self, call: Call) -> Result<Attachment, Failure> {
+    async fn start_keyed(&self, call: Call, following: Following) -> Result<Attachment, Failure> {
         let started = Instant::now();
         let deadline = call
             .timeout_limit()
@@ -180,8 +188,8 @@ impl Client {
                 }
             };
             let answered = match left {
-                None => self.submit(next).await,
-                Some(left) => timeout(left, self.submit(next))
+                None => self.submit(next, following).await,
+                Some(left) => timeout(left, self.submit(next, following))
                     .await
                     .map_err(|_elapsed| Failure::interrupted(Interruption::DeadlinePassed))?,
             };
@@ -237,7 +245,24 @@ impl Client {
     /// the handle that yields each branch as it ends. A Broadcast the node refuses before accepting it
     /// fails with the outcome it ended with.
     pub async fn start_broadcast(&self, call: Call) -> Result<BroadcastHandle, Failure> {
-        match self.start(call).await? {
+        self.broadcast_of(self.start_following(call, Following::Branches).await?)
+    }
+
+    /// Joins the Broadcast another stream or another process started, as [`Client::start_broadcast`] does
+    /// for one it starts: its branches as they end, with those that ended already.
+    pub async fn attach_broadcast(
+        &self,
+        call_id: CallId,
+        timeout: Option<CallTimeout>,
+    ) -> Result<BroadcastHandle, Failure> {
+        self.broadcast_of(
+            self.attach_following(call_id, timeout, Following::Branches)
+                .await?,
+        )
+    }
+
+    fn broadcast_of(&self, attachment: Attachment) -> Result<BroadcastHandle, Failure> {
+        match attachment {
             Attachment::Running(handle) => Ok(handle.broadcasting()),
             Attachment::Ended(Completion::Failed(failure)) => Err(failure),
             Attachment::Ended(_decided) => Err(Failure::interrupted(Interruption::Protocol(
@@ -262,14 +287,27 @@ impl Client {
         call_id: CallId,
         timeout: Option<CallTimeout>,
     ) -> Result<Attachment, Failure> {
+        self.attach_following(call_id, timeout, Following::Result)
+            .await
+    }
+
+    async fn attach_following(
+        &self,
+        call_id: CallId,
+        timeout: Option<CallTimeout>,
+        following: Following,
+    ) -> Result<Attachment, Failure> {
         let stream = self
             .gateway
-            .attach(AttachHeader {
-                call_id: call_id.to_string(),
-                timeout: timeout.map(CallTimeout::into_wire),
-                trace: None,
-                on_behalf_of: String::new(),
-            })
+            .attach(
+                AttachHeader {
+                    call_id: call_id.to_string(),
+                    timeout: timeout.map(CallTimeout::into_wire),
+                    trace: None,
+                    on_behalf_of: String::new(),
+                },
+                following,
+            )
             .await
             .map_err(|failed| Failure::interrupted(failed.before_accepted()))?;
         self.joined(stream, Some(call_id)).await
