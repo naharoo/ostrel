@@ -6,7 +6,7 @@
 //! machine and in every release of the harness. A failing seed is replayed by naming it in [`REPLAY_VAR`], which
 //! a test reads once in its own setup and passes down.
 
-use std::fmt::{Debug, Write as _};
+use std::fmt::Debug;
 
 /// The environment variable that replaces the seed of every chaos case with one the person replaying names.
 pub const REPLAY_VAR: &str = "OSTREL_CHAOS_SEED";
@@ -113,8 +113,8 @@ impl Chaos {
     pub fn schedule(&self) -> String {
         let mut text = format!("seed {}", self.seed);
         for (position, (prefix, name, chosen)) in self.draws.iter().enumerate() {
-            text.push_str(if position == 0 { ": " } else { "; " });
-            drop(write!(text, "{prefix}{name} = {chosen}"));
+            let separator = if position == 0 { ": " } else { "; " };
+            text = format!("{text}{separator}{prefix}{name} = {chosen}");
         }
         text
     }

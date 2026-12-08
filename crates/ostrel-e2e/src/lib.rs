@@ -12,6 +12,7 @@ pub mod descriptors;
 pub mod dev_node;
 pub mod frame_relay;
 pub mod gates;
+pub mod interference;
 pub mod issuer;
 pub mod metrics;
 pub mod node;

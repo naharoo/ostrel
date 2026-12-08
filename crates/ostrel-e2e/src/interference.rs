@@ -1,0 +1,166 @@
+//! The files through which a scenario drops notifications of a node and holds its Backend calls, and through which
+//! the node says that it did.
+//!
+//! The node reads `chaos-<pid>.arm` in the directory its environment names, one directive per line:
+//! `drop <Kind>` drops every notification of that kind that reaches the node, and `hold <method>` holds every call
+//! of that Backend method. Each time the node does either it appends a line to `chaos-<pid>.ack`: `dropped <Kind>`
+//! or `held <method>`. A scenario waits on that line, so that "the notification was lost" is a condition it
+//! observed and never a guess. While a directive stands it applies to every notification of the kind, not to the
+//! n-th: which of several notifications arrives first at a node is not an order a scenario can fix.
+
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use ostrel::node::interference::{self, Interference};
+use ostrel_backend::types::Event;
+
+use crate::wait::{GRACE, Stalled, until};
+
+/// The environment variable that names the directory of the files, which the node binary of the harness reads
+/// and the `ostrel` binary does not.
+pub const CHAOS_DIR_VAR: &str = "OSTREL_E2E_CHAOS_DIR";
+
+/// The name of a kind of notification, as a directive writes it.
+pub fn kind_of(event: &Event) -> &'static str {
+    match event {
+        Event::ContractsChanged { .. } => "ContractsChanged",
+        Event::MembershipChanged { .. } => "MembershipChanged",
+        Event::Enqueued { .. } => "Enqueued",
+        Event::CallChanged { .. } => "CallChanged",
+        Event::CancelAttempt { .. } => "CancelAttempt",
+        Event::StreamActivity { .. } => "StreamActivity",
+    }
+}
+
+fn arm_file(dir: &Path, pid: u32) -> PathBuf {
+    dir.join(format!("chaos-{pid}.arm"))
+}
+
+fn ack_file(dir: &Path, pid: u32) -> PathBuf {
+    dir.join(format!("chaos-{pid}.ack"))
+}
+
+/// Installs the interference of the files in the directory `CHAOS_DIR_VAR` names, if it names one.
+pub fn install_from_environment() {
+    if let Some(dir) = std::env::var_os(CHAOS_DIR_VAR) {
+        interference::install(Arc::new(FileInterference::of_this_process(dir.into())));
+    }
+}
+
+/// The interference of one node: what the arm file of its process says.
+#[derive(Debug, Clone)]
+pub struct FileInterference {
+    dir: PathBuf,
+    pid: u32,
+}
+
+impl FileInterference {
+    pub fn of_this_process(dir: PathBuf) -> Self {
+        Self::of_process(dir, std::process::id())
+    }
+
+    pub fn of_process(dir: PathBuf, pid: u32) -> Self {
+        Self { dir, pid }
+    }
+
+    fn armed(&self, directive: &str, subject: &str) -> bool {
+        let Ok(armed) = std::fs::read_to_string(arm_file(&self.dir, self.pid)) else {
+            return false;
+        };
+        armed.lines().any(|line| {
+            let Some((verb, what)) = line.split_once(' ') else {
+                panic!("the chaos arm file holds `{line}`, which is no directive");
+            };
+            assert!(
+                matches!(verb, "drop" | "hold"),
+                "the chaos arm file holds `{line}`, which is no directive"
+            );
+            verb == directive && what == subject
+        })
+    }
+
+    fn acknowledge(&self, what: &str, subject: &str) {
+        let written = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(ack_file(&self.dir, self.pid))
+            .and_then(|mut file| writeln!(file, "{what} {subject}"));
+        assert!(
+            written.is_ok(),
+            "the node cannot say that it interfered: {written:?}"
+        );
+    }
+}
+
+impl Interference for FileInterference {
+    fn delivers(&self, _event: &Event) -> bool {
+        true
+    }
+
+    fn holds(&self, _method: &'static str) -> bool {
+        false
+    }
+}
+
+/// What a scenario writes and reads about the nodes of its cluster.
+#[derive(Debug, Clone)]
+pub struct Interventions {
+    dir: PathBuf,
+}
+
+impl Interventions {
+    pub fn in_dir(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    /// Has the node of process `pid` drop every notification of `kind` (a name of [`kind_of`]) from now on.
+    pub fn drop_notifications(&self, pid: u32, kind: &str) -> std::io::Result<()> {
+        self.arm(pid, &format!("drop {kind}"))
+    }
+
+    /// Has the node of process `pid` hold every call of the Backend method `method` from now on.
+    pub fn hold(&self, pid: u32, method: &str) -> std::io::Result<()> {
+        self.arm(pid, &format!("hold {method}"))
+    }
+
+    /// Ends every interference of the node of process `pid`.
+    pub fn disarm(&self, pid: u32) -> std::io::Result<()> {
+        match std::fs::remove_file(arm_file(&self.dir, pid)) {
+            Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        }
+    }
+
+    fn arm(&self, pid: u32, directive: &str) -> std::io::Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(arm_file(&self.dir, pid))?;
+        writeln!(file, "{directive}")
+    }
+
+    /// What the node of process `pid` has said it did, in order, one line each.
+    pub fn acknowledged(&self, pid: u32) -> std::io::Result<Vec<String>> {
+        match std::fs::read_to_string(ack_file(&self.dir, pid)) {
+            Ok(said) => Ok(said.lines().map(str::to_owned).collect()),
+            Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(unreadable) => Err(unreadable),
+        }
+    }
+
+    /// Waits until the node of process `pid` has said `line` (`dropped CallChanged`, `held dispatch`).
+    pub async fn until_acknowledged(&self, pid: u32, line: &str) -> Result<(), Stalled> {
+        until("the node saying what it interfered with", GRACE, || async {
+            self.acknowledged(pid)
+                .ok()
+                .filter(|said| said.iter().any(|said| said == line))
+                .map(|_said| ())
+        })
+        .await
+    }
+}
+
+#[cfg(test)]
+#[path = "interference_test.rs"]
+mod interference_test;
