@@ -369,6 +369,12 @@ async fn a_caller_that_cannot_authenticate_a_re_attach_reports_it() {
     let Completion::Failed(failure) = completion else {
         panic!("a re-attach with no token failed the call, got {completion:?}");
     };
+    assert_eq!(failure.code(), OutcomeCode::Unavailable);
+    assert_eq!(
+        failure.executed(),
+        Executed::Unknown,
+        "the call was accepted, so the caller knows nothing of whether it ran"
+    );
     assert_eq!(
         failure.interruption(),
         Some(&Interruption::Unauthenticated {

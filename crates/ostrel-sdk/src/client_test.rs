@@ -217,6 +217,28 @@ async fn a_call_of_a_caller_that_has_no_token_is_never_sent_at_all() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_attach_of_a_caller_that_has_no_token_leaves_what_ran_unknown() {
+    let fake = FakeGateway::answering(Vec::new());
+    let client = client(
+        &fake,
+        source(Err(TokenError::UnexpectedStatus { status: 503 })),
+    );
+
+    let failure = client
+        .attach(call_id(), None)
+        .await
+        .expect_err("the token endpoint issues nothing");
+
+    assert_eq!(failure.code(), OutcomeCode::Unavailable);
+    assert_eq!(
+        failure.executed(),
+        Executed::Unknown,
+        "the call is one Ostrel accepted, which may have run"
+    );
+    assert_eq!(fake.attachments().len(), 0);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_call_that_waits_for_how_it_ends_answers_the_response() {
     let fake = FakeGateway::answering(vec![Answer::Closing(vec![
         accepted(call_id(), at(DEADLINE)),
