@@ -12,6 +12,7 @@ use ostrel_backend::types::ExpiryKind;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::{ClientSpec, ConfigOptions};
 use ostrel_e2e::node_config::{Extra, Timing};
+use ostrel_e2e::session_frames::invocation_in;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::identifiers::CallId;
@@ -314,14 +315,10 @@ async fn invocation_among(
     written: Vec<session_server_frame::Frame>,
     session: &mut Session,
 ) -> Result<AttemptRef, Box<dyn Error>> {
-    for frame in written {
-        if let session_server_frame::Frame::Invocation(invocation) = frame {
-            return invocation
-                .r#ref
-                .ok_or_else(|| "the invocation has no attempt reference".into());
-        }
+    match invocation_in(&written) {
+        Some(attempt) => Ok(attempt),
+        None => invocation(session).await,
     }
-    invocation(session).await
 }
 
 #[tokio::test(flavor = "multi_thread")]

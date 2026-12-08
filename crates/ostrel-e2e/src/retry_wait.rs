@@ -4,7 +4,30 @@
 //! scenario runs, so a wait falls short of the whole by no more than the real time that ran since its state was
 //! written. It never exceeds the whole: the Backend applies each call at the latest time any call was given.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// The real time that has run since an instant a scenario owns, which bounds how far a `retry_after` can fall
+/// short of the wait it was spent for.
+#[derive(Debug, Clone, Copy)]
+pub struct Stopwatch(Instant);
+
+impl Stopwatch {
+    pub fn start() -> Self {
+        Self(Instant::now())
+    }
+
+    pub fn started(at: Instant) -> Self {
+        Self(at)
+    }
+
+    pub fn ran(&self) -> Duration {
+        self.ran_at(Instant::now())
+    }
+
+    pub fn ran_at(&self, at: Instant) -> Duration {
+        at.saturating_duration_since(self.0)
+    }
+}
 
 /// What a throttled call is told to wait.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

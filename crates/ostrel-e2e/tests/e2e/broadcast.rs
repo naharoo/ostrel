@@ -20,7 +20,7 @@ use ostrel_e2e::node_records::BranchRecord;
 use ostrel_e2e::proxy::Proxy;
 use ostrel_e2e::raw_client::{RawClient, RawStream, call_header};
 use ostrel_e2e::responder_process::ResponderProcess;
-use ostrel_e2e::wait::{GRACE, bounded};
+use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, notice_gate, notice_order, receipt_number};
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
@@ -1181,29 +1181,27 @@ async fn a_broadcast_that_finds_no_group_again_when_it_retries_ends_no_responder
     Ok(())
 }
 
-/// A rate of one admission every two seconds with a burst of one, which the node waits out on its own clock:
-/// the manual clock moves only when a scenario says so. Two calls sent together find the burst spent by one of
-/// them, whichever the node admits first.
+/// One concurrency slot for the op, with the throttle waited out at admission as often as a scenario can take
+/// to release it: the slot is held by a call the scenario gates, so a call that finds it taken is throttled
+/// whatever the speed of the machine.
 fn throttling_alerts(nodes: usize) -> ClusterOptions {
     ClusterOptions {
         extra: Extra {
             options: ConfigOptions {
-                manual_clock: true,
                 op_timeout: Some(CALL_TIMEOUT),
                 retry_throttled: true,
+                retry_throttled_attempts: 1000,
                 ..ConfigOptions::default()
             },
-            sections: vec![format!(
-                "quotas:\n  - name: alert-rate\n    ops: [\"{}\"]\n    kind: rate\n    key: \"client.id\"\n    \
-                 rate_per_second: 0.5\n    burst: 1\n    mode: exact\n",
-                Notices::ALERT
-            )],
+            sections: vec![
+                "caps:\n  max_retry_attempts: 1000\n".to_owned(),
+                format!(
+                    "quotas:\n  - name: alert-slots\n    ops: [\"{}\"]\n    kind: concurrency\n    \
+                 key: \"client.id\"\n    max_in_flight: 1\n",
+                    Notices::ALERT
+                ),
+            ],
             ..Extra::default()
-        },
-        timing: Timing {
-            sweep_interval: Duration::from_millis(100),
-            lease_ttl: Duration::from_hours(2),
-            ..Timing::default()
         },
         ..options(nodes)
     }
@@ -1221,25 +1219,40 @@ async fn admits(cluster: &Cluster) -> Result<f64, Box<dyn Error>> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_broadcast_throttled_at_admission_is_waited_out_and_runs_every_branch_once() -> Test {
-    let (cluster, responders) =
+    let (cluster, mut responders) =
         cluster_of_groups_with(throttling_alerts(3), &["east", "north"], Notices::ALERT).await?;
-    let notices = [0, 1].map(|index| Behaviour::Answer.order_id(&format!("alert-{index}")));
-    let clients = [cluster.raw_client(0).await?, cluster.raw_client(0).await?];
-    let mut streams = [clients[0].invoke(), clients[1].invoke()];
+    let held = Behaviour::Gate("held".to_owned());
+    let holder = held.order_id("holder");
+    let waiter = Behaviour::Answer.order_id("waiter");
+    let mut holding = raw_notice(&cluster, Notices::ALERT, &holder, CALL_TIMEOUT).await?;
+    until_started(&responders, &holder).await?;
     let admits_before = admits(&cluster).await?;
 
-    for (stream, notice) in streams.iter_mut().zip(&notices) {
-        stream
-            .send(notice_header(Notices::ALERT, notice, CALL_TIMEOUT)?)
-            .await?;
+    let (_client, mut waiting) =
+        sent_notice(&cluster, Notices::ALERT, &waiter, CALL_TIMEOUT).await?;
+    until(
+        "the node asking the Backend to admit the waiting call twice",
+        GRACE,
+        || async {
+            let asked = admits(&cluster).await.ok()? - admits_before;
+            (asked >= 2.0).then_some(())
+        },
+    )
+    .await?;
+    for responder in &mut responders {
+        responder.release("held").await?;
     }
-    let mut finals = Vec::new();
-    for stream in &mut streams {
-        accepted_frame(stream).await?;
-        finals.push(bounded("the Final frame", GRACE, broadcast_final_of(stream)).await??);
-    }
+    accepted_frame(&mut waiting).await?;
+    let second_final =
+        bounded("the Final frame", GRACE, broadcast_final_of(&mut waiting)).await??;
+    let held_final = bounded(
+        "the Final frame of the holder",
+        GRACE,
+        broadcast_final_of(&mut holding.stream),
+    )
+    .await??;
 
-    for done in &finals {
+    for done in [&held_final, &second_final] {
         let outcome = done.outcome.as_ref().ok_or("no outcome")?;
         assert_eq!(
             triple(outcome),
@@ -1254,12 +1267,7 @@ async fn a_broadcast_throttled_at_admission_is_waited_out_and_runs_every_branch_
             ]
         );
     }
-    assert_eq!(
-        admits(&cluster).await? - admits_before,
-        3.0,
-        "the call that found the burst spent was throttled at admission and tried once more"
-    );
-    for notice in &notices {
+    for notice in [&holder, &waiter] {
         for responder in &responders {
             responder.exactly(&format!("started {notice}"), 1).await?;
         }

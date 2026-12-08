@@ -29,6 +29,7 @@ use crate::redis::{Redis, RedisUnavailable, Server};
 use crate::registration_credits::{renewed, served};
 use crate::responder_args::ResponderArgs;
 use crate::responder_process::ResponderProcess;
+use crate::retry_wait::Stopwatch;
 use crate::shared_clock::{CLOCK_FILE_NAME, CLOCK_FILE_VAR, ClockFile, ClockFileError};
 use crate::wait::{GRACE, Stalled, until};
 
@@ -116,6 +117,8 @@ pub struct Cluster {
     /// The issuer of the client assertions, when the options name a federation.
     pub federated_issuer: Option<Issuer>,
     clock: Option<ClockFile>,
+    /// Started when the nodes are ready, before any scenario call writes state a `retry_after` is read against.
+    pub since_ready: Stopwatch,
     pub nodes: Vec<Node>,
     launch: Launch,
     responder_binary: PathBuf,
@@ -161,6 +164,7 @@ impl Cluster {
             issuer,
             federated_issuer,
             clock,
+            since_ready: Stopwatch::start(),
             nodes,
             launch,
             responder_binary: options.responder_binary,

@@ -186,7 +186,9 @@ async fn a_responder_that_says_nothing_more_fails_at_the_bound_saying_what_it_sa
         .event("the first line read", "started a", GRACE)
         .await
         .expect("the responder said its first line");
-    let bound = Duration::from_millis(200);
+    // The responder has said everything it will say; from here the bound is the subject and runs on paused time.
+    tokio::time::pause();
+    let bound = GRACE;
 
     let ready = responder.until_ready(bound).await;
 

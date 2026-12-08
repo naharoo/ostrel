@@ -26,6 +26,7 @@ pub mod resp;
 pub mod responder_args;
 pub mod responder_process;
 pub mod retry_wait;
+pub mod session_frames;
 pub mod shared_clock;
 pub mod wait;
 pub mod warehouse;
