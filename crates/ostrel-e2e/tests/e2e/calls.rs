@@ -2,19 +2,20 @@
 
 use std::time::Duration;
 
+use ostrel_backend::types::ExpiryKind;
 use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::node_config::Timing;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
+use ostrel_proto::ostrel::gateway::v1::{Executed as WireExecuted, OutcomeCode as WireCode};
 use ostrel_sdk::{
     Attachment, CallState, CancelReason, Completion, Executed, OutcomeCode, StatusRead,
 };
-use ostrel_testkit::billing_contract::Invoices;
 use prost::Message as _;
 
 use crate::support::{
     Test, accepted, cluster_serving_contracts, cluster_with, failed, invoice_of, issue_call,
-    move_call, on_a_manual_clock, options,
+    move_call, on_a_manual_clock, options, outcome_of, recorded, triple,
 };
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(20);
@@ -100,24 +101,57 @@ async fn a_call_whose_deadline_passes_while_it_is_queued_ends_deadline_exceeded_
 /// How long the deadline of the call that outlives it is: the clock moves across it, so no real time passes.
 const DEADLINE_ON_THE_MANUAL_CLOCK: Duration = Duration::from_mins(30);
 
+/// How far short of the deadline the clock stops first. It is larger than any real time the scenario can take
+/// (every wait of it is bounded by `GRACE`, ten seconds), so the call is still inside its deadline then.
+const SHORT_OF_THE_DEADLINE: Duration = Duration::from_mins(5);
+
+/// An attempt lease and a registration lease longer than the clock moves in all, so that the deadline is the
+/// only thing the moves cross and no heartbeat, which runs on real time, decides what ends the call.
+const LEASE_OUTLASTING_THE_CLOCK: Duration = Duration::from_hours(3);
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_whose_handler_outlives_the_deadline_ends_deadline_exceeded_with_executed_unknown_at_the_deadline()
 -> Test {
-    let cluster = cluster_with(on_a_manual_clock(3)).await?;
+    let manual = on_a_manual_clock(3);
+    let timing = Timing {
+        lease_ttl: LEASE_OUTLASTING_THE_CLOCK,
+        ..manual.timing
+    };
+    let cluster = cluster_with(ClusterOptions { timing, ..manual }).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
     let order = Behaviour::Hang.order_id("slow");
     let handle = accepted(&caller, issue_call(&order, DEADLINE_ON_THE_MANUAL_CLOCK)?).await?;
+    let call_id = handle.call_id();
     responder
         .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
 
     cluster
-        .advance_clock_renewing(DEADLINE_ON_THE_MANUAL_CLOCK, Invoices::ISSUE, 1)
+        .advance_clock(DEADLINE_ON_THE_MANUAL_CLOCK - SHORT_OF_THE_DEADLINE)
         .await?;
+    cluster
+        .until_reapers_passed(ExpiryKind::CallDeadline)
+        .await?;
+    let before = recorded(&cluster, 0, call_id).await?;
+    cluster.advance_clock(SHORT_OF_THE_DEADLINE).await?;
+    cluster
+        .until_reapers_passed(ExpiryKind::CallDeadline)
+        .await?;
+    let after = recorded(&cluster, 0, call_id).await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
+    assert_eq!(
+        before.outcome.as_ref().map(triple),
+        None,
+        "a call short of its deadline has no outcome after the reaper passed over it twice"
+    );
+    assert_eq!(
+        triple(outcome_of(&after)?),
+        (WireCode::DeadlineExceeded, WireExecuted::Unknown, ""),
+        "the recorded outcome of the call at its deadline"
+    );
     let failure = failed(completion)?;
     assert_eq!(
         (failure.code(), failure.executed(), failure.detail_code()),

@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use ostrel_backend::types::ExpiryKind;
 use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::node_config::Timing;
 use ostrel_e2e::proxy::Proxy;
@@ -14,12 +15,15 @@ use prost_types::FileDescriptorSet;
 
 use crate::support::{
     BILLING_PACKAGE, LONGEST_CALL, Test, accepted, cluster_serving_contracts, cluster_with, failed,
-    invoice_of, issue_call, move_call, on_a_manual_clock, options,
+    invoice_of, issue_call, move_call, on_a_manual_clock, options, recorded, triple,
 };
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(20);
 /// The deadline of the calls that must outlive a node: long enough that no handler of a scenario comes near it.
 const LONG_CALL_TIMEOUT: Duration = Duration::from_secs(120);
+/// How far short of the lease of a killed responder the clock stops first: more than any real time the
+/// scenario can take (every wait of it is bounded by `GRACE`, ten seconds), so the lease has not run out then.
+const SHORT_OF_THE_LEASE: Duration = Duration::from_mins(5);
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_caller_on_one_node_reaches_a_responder_on_another_node_through_redis() -> Test {
@@ -93,6 +97,7 @@ async fn a_killed_responder_process_ends_its_call_responder_lost_within_a_lease_
     cluster.until_serving(&caller).await?;
     let order = Behaviour::Hang.order_id("o-4");
     let handle = accepted(&caller, issue_call(&order, LONGEST_CALL)?).await?;
+    let call_id = handle.call_id();
     responder
         .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
@@ -103,9 +108,23 @@ async fn a_killed_responder_process_ends_its_call_responder_lost_within_a_lease_
     } = cluster.timing();
 
     responder.kill().await?;
-    cluster.advance_clock(lease_ttl + reaper_interval).await?;
+    cluster
+        .advance_clock(lease_ttl - SHORT_OF_THE_LEASE)
+        .await?;
+    cluster
+        .until_reapers_passed(ExpiryKind::AttemptLease)
+        .await?;
+    let before = recorded(&cluster, 0, call_id).await?;
+    cluster
+        .advance_clock(SHORT_OF_THE_LEASE + reaper_interval)
+        .await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
+    assert_eq!(
+        before.outcome.as_ref().map(triple),
+        None,
+        "a call whose responder died is still running short of the lease, after the reaper passed over it twice"
+    );
     let failure = failed(completion)?;
     assert_eq!(
         (failure.code(), failure.executed(), failure.detail_code()),
