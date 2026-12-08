@@ -23,6 +23,7 @@ use crate::responder::test_support::{
     running_state, serving, settled, tokens_that_answer, tokens_that_stop_answering_after, welcome,
     welcome_listing_drain_ack, wire_attempt,
 };
+use crate::test_support::within_real_time;
 use crate::token::TokenError;
 
 fn gated(gate: &Arc<Semaphore>) -> Handler {
@@ -901,8 +902,6 @@ async fn a_drained_responder_returns_when_the_node_never_ends_the_stream_after_a
     drop(session);
 }
 
-const FAILURE_BOUND: Duration = Duration::from_secs(3600);
-
 #[tokio::test(start_paused = true)]
 async fn a_responder_whose_node_lists_drain_ack_gives_up_its_registration_only_once_drained_comes()
 {
@@ -1018,8 +1017,8 @@ async fn a_session_that_breaks_while_the_responder_waits_for_drained_with_nothin
     session.fail(Status::unavailable("the node died")).await;
 
     assert_eq!(
-        tokio::time::timeout(FAILURE_BOUND, running.ended()).await,
-        Ok(Ok(()))
+        within_real_time("the responder ends", running.ended()).await,
+        Ok(())
     );
     assert_eq!(broke.elapsed(), Duration::ZERO);
 }
@@ -1065,8 +1064,8 @@ async fn a_go_away_while_the_responder_waits_for_drained_with_nothing_in_flight_
     session.send(go_away(Some(Duration::from_secs(30)))).await;
 
     assert_eq!(
-        tokio::time::timeout(FAILURE_BOUND, running.ended()).await,
-        Ok(Ok(()))
+        within_real_time("the responder ends", running.ended()).await,
+        Ok(())
     );
     assert_eq!(told.elapsed(), Duration::ZERO);
 }
@@ -1426,24 +1425,6 @@ async fn progress_waiting_for_a_registration_the_node_never_confirms_does_not_ke
     .await;
 
     assert_eq!(heartbeat.in_flight.len(), 1);
-}
-
-/// The failure bound of a wait in a paused-time test: generous, and measured on real time outside the paused
-/// clock, because paused time does not advance while a task spins, so a `tokio::time::timeout` would never
-/// fire on one.
-const REAL_TIME_FAILURE_BOUND: Duration = Duration::from_secs(60);
-
-/// Waits for `wait`, and fails saying `what` if it takes longer than the failure bound of real time.
-async fn within_real_time<T>(what: &str, wait: impl Future<Output = T>) -> T {
-    let (expired, bound) = tokio::sync::oneshot::channel::<()>();
-    std::thread::spawn(move || {
-        std::thread::sleep(REAL_TIME_FAILURE_BOUND);
-        let _delivered = expired.send(());
-    });
-    tokio::select! {
-        waited = wait => waited,
-        _bound_reached = bound => panic!("{what} did not end within {REAL_TIME_FAILURE_BOUND:?} of real time"),
-    }
 }
 
 #[tokio::test(start_paused = true)]
