@@ -16,7 +16,7 @@ use std::time::Duration;
 use ostrel_proto::ostrel::gateway::v1::gateway_client::GatewayClient;
 use ostrel_proto::ostrel::gateway::v1::gateway_server::{Gateway, GatewayServer};
 use ostrel_proto::ostrel::gateway::v1::{
-    AttachClientFrame, CallStatus, CancelRequest, CancelResponse, GetCallRequest,
+    Accepted, AttachClientFrame, CallStatus, CancelRequest, CancelResponse, GetCallRequest,
     InvokeClientFrame, InvokeServerFrame, SessionClientFrame, SessionServerFrame,
     attach_client_frame, invoke_client_frame, invoke_server_frame, session_client_frame,
     session_server_frame,
@@ -81,6 +81,11 @@ pub enum Verdict {
 /// The name of the kind of a frame, which is the name of its variant in the protocol.
 trait Kinded {
     fn kind(&self) -> &'static str;
+
+    /// The frame as an `Accepted`, which announces the keepalive interval of the stream.
+    fn accepted(&self) -> Option<&Accepted> {
+        None
+    }
 }
 
 impl Kinded for InvokeClientFrame {
@@ -111,6 +116,13 @@ impl Kinded for InvokeServerFrame {
             Some(Frame::Moved(_)) => "Moved",
             Some(Frame::Keepalive(_)) => "Keepalive",
             None => EMPTY,
+        }
+    }
+
+    fn accepted(&self) -> Option<&Accepted> {
+        match &self.frame {
+            Some(invoke_server_frame::Frame::Accepted(accepted)) => Some(accepted),
+            _other => None,
         }
     }
 }
@@ -247,6 +259,7 @@ struct Tally {
     seen: BTreeMap<Key, usize>,
     swallowed: BTreeMap<Key, usize>,
     armed: Vec<Key>,
+    keepalive_intervals: Vec<Option<prost_types::Duration>>,
 }
 
 /// What the relay counts and which frames it is to swallow, with the backends it forwards to.
@@ -283,6 +296,14 @@ impl State {
             }
             None => Verdict::Forward,
         }
+    }
+
+    fn announce_keepalive(&self, interval: Option<prost_types::Duration>) {
+        self.tally().keepalive_intervals.push(interval);
+    }
+
+    fn keepalive_intervals(&self) -> Vec<Option<prost_types::Duration>> {
+        self.tally().keepalive_intervals.clone()
     }
 
     fn check(rpc: Rpc, direction: Direction, kind: &'static str) -> Result<Key, RelayError> {
@@ -436,6 +457,11 @@ impl FrameRelay {
         Ok(self.state.swallowed(rpc, direction, kind))
     }
 
+    /// The keepalive interval each `Accepted` frame the relay read announced, in the order they crossed.
+    pub fn keepalive_intervals(&self) -> Vec<Option<prost_types::Duration>> {
+        self.state.keepalive_intervals()
+    }
+
     /// Waits until the relay has read `at_least` frames of `kind`.
     pub async fn until_count(
         &self,
@@ -511,6 +537,9 @@ impl Relay {
             loop {
                 match answered.message().await {
                     Ok(Some(frame)) => {
+                        if let Some(accepted) = frame.accepted() {
+                            state.announce_keepalive(accepted.keepalive_interval.clone());
+                        }
                         let verdict = state.observe(rpc, Direction::ToClient, frame.kind());
                         if verdict == Verdict::Forward && to_client.send(Ok(frame)).await.is_err() {
                             break;

@@ -420,3 +420,45 @@ async fn a_node_rejects_a_named_key_for_an_op_that_has_no_key_source_and_runs_no
     responder.exactly(&format!("started {order}"), 0).await?;
     Ok(())
 }
+
+/// What the node announces is read here; what the sdk does with it (a stream is broken after three of the
+/// intervals its `Accepted` frame named, and a re-attached stream follows its own) is pinned by the sdk's own tests,
+/// where no real time decides it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_node_announces_its_configured_keepalive_interval_in_the_accepted_frame_of_every_stream_a_call_has()
+-> Test {
+    let cluster = cluster_serving_contracts(3).await?;
+    let relay = FrameRelay::start(vec![cluster.data_address(0)]).await?;
+    let cutter = Proxy::start(vec![relay.address()]).await?;
+    let mut responder = cluster.responder(1, "warehouse", 2)?;
+    let direct = cluster.client(2).await?;
+    cluster.until_serving(&direct).await?;
+    let caller = cluster.client_through(&cutter.endpoint(), 2).await?;
+    let order = Behaviour::Gate("held".to_owned()).order_id("keepalive-interval");
+    let handle = accepted(&caller, issue_call(&order, LONG_CALL)?).await?;
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+
+    let waiting = tokio::spawn(handle.result());
+    cutter.cut_connections();
+    relay
+        .until_count(
+            "the accepted of the attached stream",
+            Rpc::Attach,
+            Direction::ToClient,
+            "Accepted",
+            1,
+            GRACE,
+        )
+        .await?;
+    responder.release("held").await?;
+    bounded("the result", GRACE, waiting).await??;
+
+    let configured = Some(prost_types::Duration {
+        seconds: 2,
+        nanos: 0,
+    });
+    assert_eq!(relay.keepalive_intervals(), [configured, configured]);
+    Ok(())
+}

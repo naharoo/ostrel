@@ -290,5 +290,8 @@ fn the_intervals_the_accepted_frames_announced_are_kept_in_the_order_they_crosse
 
 #[test]
 fn a_relay_that_carried_no_accepted_frame_announced_no_interval() {
-    assert_eq!(state().keepalive_intervals(), Vec::<Option<prost_types::Duration>>::new());
+    assert_eq!(
+        state().keepalive_intervals(),
+        Vec::<Option<prost_types::Duration>>::new()
+    );
 }
