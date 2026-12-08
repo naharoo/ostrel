@@ -59,6 +59,8 @@ Call metrics use **only** the labels `op`, `group`, `exchange_pattern`, `outcome
 
 A call's duration (`ostrel_call_duration_seconds`) ends when the node read the answer of the transition that finished it, in Backend time [SD]. A call the admission refused is counted in `ostrel_calls_total` under the outcome its caller gets and observed in `ostrel_admission_duration_seconds`, once per request, and has no call duration; only an op a contract registers labels such a refusal, so a request naming any other op is counted under none, and an admission the Backend did not confirm is timed and not counted, as its call may exist and is counted when it ends [SD].
 
+`ostrel_dedup_total` counts a call that claims an idempotency key by what the Backend answered, once per request: `new` where it created the Dedup Record, `attached` for a duplicate of a call that has not finished, `cached` for a duplicate whose kept result is returned, `expired` for a duplicate whose kept result is gone, `conflict` for a key held for another request; a call that claims no key, and one whose admission was refused before the Backend answered, is counted by none [SD].
+
 `op` and `group` are bounded by registered contracts/groups; operators with very many groups can disable the `group` label via config `observability.metrics.group_label: false` [SD].
 
 ## 28.4 Audit log

@@ -25,6 +25,11 @@ is the admission pipeline's own.
   visible on the request's listener. A request that names any other op is counted under none and not timed: the
   name was minted by the caller and would make an unbounded label.
 
+- `ostrel_dedup_total` is counted in the same place, from the Backend's answer to the admission of a call that
+  claims a key: `new` (the record was created), `attached` (a duplicate of a call in flight), `cached` (a duplicate
+  of a kept result), `expired` (a duplicate whose kept result is gone) and `conflict` (the key is held for another
+  request), once per request. The answer carries all of it, so no port changes.
+
 ## Consequences
 
 A caller refused for a missing token is counted under the op it named, as a caller that names a registered op is

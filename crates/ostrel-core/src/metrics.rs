@@ -37,6 +37,39 @@ struct OpLabels {
     op: String,
 }
 
+/// What the Backend answered to a call that claims a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DedupResult {
+    /// The Backend created the Dedup Record.
+    New,
+    /// A duplicate of a call that has not finished.
+    Attached,
+    /// A duplicate of a call whose kept result is returned.
+    Cached,
+    /// A duplicate of a call whose kept result is gone.
+    Expired,
+    /// The key is held for another request.
+    Conflict,
+}
+
+impl DedupResult {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::New => "new",
+            Self::Attached => "attached",
+            Self::Cached => "cached",
+            Self::Expired => "expired",
+            Self::Conflict => "conflict",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct DedupLabels {
+    op: String,
+    result: &'static str,
+}
+
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct CallLabels {
     op: String,
@@ -111,6 +144,7 @@ pub struct Metrics {
     admission_duration: HistogramFamily<OpLabels>,
     deprecated_calls: Family<OpLabels, Counter>,
     calls: Family<CallLabels, Counter>,
+    dedup: Family<DedupLabels, Counter>,
     call_duration: HistogramFamily<CallOutcomeLabels>,
     attempts: Family<AttemptLabels, Counter>,
     reaper_claims: Family<KindLabels, Counter>,
@@ -129,6 +163,7 @@ impl Metrics {
             [(Cow::Borrowed("node"), Cow::Owned(node.to_string()))].into_iter(),
         );
         let calls = Family::default();
+        let dedup = Family::default();
         let call_duration =
             Family::new_with_constructor(call_duration_histogram as fn() -> Histogram);
         let admission_duration =
@@ -154,6 +189,11 @@ impl Metrics {
             "ostrel_calls",
             "Calls that reached their final outcome",
             calls.clone(),
+        );
+        registry.register(
+            "ostrel_dedup",
+            "Calls that claimed an idempotency key, by what the Backend answered",
+            dedup.clone(),
         );
         registry.register(
             "ostrel_call_duration_seconds",
@@ -212,6 +252,7 @@ impl Metrics {
             admission_duration,
             deprecated_calls,
             calls,
+            dedup,
             call_duration,
             attempts,
             reaper_claims,
@@ -258,6 +299,15 @@ impl Metrics {
                 op: op.to_string(),
                 exchange_pattern: exchange_pattern.as_str_name(),
                 outcome: outcome.as_str_name(),
+            })
+            .inc();
+    }
+
+    pub fn dedup_answered(&self, op: &OpId, result: DedupResult) {
+        self.dedup
+            .get_or_create(&DedupLabels {
+                op: op.to_string(),
+                result: result.label(),
             })
             .inc();
     }

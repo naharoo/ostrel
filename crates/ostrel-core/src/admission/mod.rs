@@ -52,7 +52,7 @@ use crate::admission::request_hash::request_hash;
 use crate::admission::request_payload::validate_request;
 use crate::dispatch::DispatchPlan;
 use crate::dispatch::{DispatchableCall, Dispatcher, GroupDraw, GroupSelection, Waiters};
-use crate::metrics::Metrics;
+use crate::metrics::{DedupResult, Metrics};
 use crate::node_clock::{NodeClock, instant_after, system_time};
 use crate::policy_snapshot::policy_snapshot;
 use crate::quotas::applied::{exact_checks, resolve_quotas};
@@ -315,6 +315,11 @@ impl<'a> AdmissionPipeline<'a> {
             Ok(answer) => answer,
             Err(failure) => return Err(refused_admission(failure, call_id)),
         };
+        if let Some(metrics) = &self.metrics
+            && let Some(result) = dedup_result(answer, claim.is_some())
+        {
+            metrics.dedup_answered(&op.id, result);
+        }
         let (call_id, attached) = self.joined(answer, call_id).await?;
         Ok(AdmittedCall {
             call_id,
@@ -531,6 +536,19 @@ fn deadline(admitted_at: Ts, timeout: Duration) -> Result<Ts, AdmissionError> {
 }
 
 /// How a call whose admission did not succeed ends.
+/// What the Backend answered to a call, as a Dedup Record sees it; none for a call that claims no key.
+fn dedup_result(answer: AdmitAnswer, claims_key: bool) -> Option<DedupResult> {
+    match answer {
+        AdmitAnswer::New => claims_key.then_some(DedupResult::New),
+        AdmitAnswer::Attached { record_state, .. } => Some(match record_state {
+            DedupRecordState::InFlight => DedupResult::Attached,
+            DedupRecordState::Completed { cached: true } => DedupResult::Cached,
+            DedupRecordState::Completed { cached: false } => DedupResult::Expired,
+        }),
+        AdmitAnswer::Conflict { .. } => Some(DedupResult::Conflict),
+    }
+}
+
 fn refused_admission(failure: AdmitFailure, call_id: CallId) -> AdmissionError {
     match failure {
         AdmitFailure::Unavailable => AdmissionError::Unavailable,
