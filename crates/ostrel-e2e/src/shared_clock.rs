@@ -190,6 +190,14 @@ impl Clock for FileClock {
             .and_then(|micros| Ts::try_from(micros).ok())
             .unwrap_or(system)
     }
+
+    fn sleep_until(&self, until: Ts) -> ostrel_backend::Sleep<'_> {
+        let remaining = until.unix_micros().saturating_sub(self.now().unix_micros());
+        match u64::try_from(remaining) {
+            Ok(micros) if micros > 0 => Box::pin(tokio::time::sleep(Duration::from_micros(micros))),
+            _ => Box::pin(std::future::ready(())),
+        }
+    }
 }
 
 #[cfg(test)]

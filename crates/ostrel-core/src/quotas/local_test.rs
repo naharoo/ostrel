@@ -1599,6 +1599,10 @@ impl Clock for SteppedClock {
     fn now(&self) -> Ts {
         *self.0.lock().unwrap()
     }
+
+    fn sleep_until(&self, _until: Ts) -> ostrel_backend::Sleep<'_> {
+        Box::pin(std::future::pending())
+    }
 }
 
 #[tokio::test]

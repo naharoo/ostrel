@@ -46,7 +46,7 @@ Polling fallbacks (always active, independent of notifications):
 
 ## 22.5 Clock
 
-Expiry and deadline checks are evaluated in the backend ([§19.1](19-backend-abstraction.md) rule 4). Node-local timers (attachment deadlines, retry fast-path timers, keepalives) use the offset-corrected clock ([§11.1](11-call-lifecycle.md)) with a 100 ms grace [SD]; the authoritative transition is always the backend's.
+Expiry and deadline checks are evaluated in the backend ([§19.1](19-backend-abstraction.md) rule 4). Node-local timers (attachment deadlines, retry fast-path timers, keepalives) use the offset-corrected clock ([§11.1](11-call-lifecycle.md)) with a 100 ms grace [SD]; the authoritative transition is always the backend's. Every duration that decides what a node does is read from and waited on through the injected `Clock` port (`now`, `sleep_until`); a manual `Clock` completes a sleeper only when it is moved past the sleeper's instant, in the order of the instants [SD]. A wait that only bounds a failure, or a timing that only feeds a metric, may use the runtime's timer [SD].
 
 ## 22.6 Failure scenarios
 

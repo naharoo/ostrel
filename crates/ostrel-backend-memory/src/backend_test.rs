@@ -30,6 +30,10 @@ impl Clock for ScriptedClock {
     fn now(&self) -> Ts {
         self.readings.lock().unwrap().pop_front().unwrap()
     }
+
+    fn sleep_until(&self, _until: Ts) -> ostrel_backend::Sleep<'_> {
+        Box::pin(std::future::pending())
+    }
 }
 
 fn ts(unix_micros: i64) -> Ts {

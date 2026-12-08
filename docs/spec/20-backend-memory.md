@@ -1,7 +1,7 @@
 # 20. In-memory backend (`ostrel-backend-memory`)
 
 - All state in one `parking_lot::Mutex<State>` [SD] (or `tokio::sync::Mutex`; methods are short and never await while holding the lock). Each method runs entirely under the lock ⇒ atomic.
-- Clock: the `Clock` port (`trait Clock { fn now(&self) -> Ts; }` with `SystemClock` and `ManualClock`, tests advance it) is defined in `ostrel-backend`; the memory adapter takes one by injection.
+- Clock: the `Clock` port (`trait Clock { fn now(&self) -> Ts; fn sleep_until(&self, until: Ts) -> Sleep<'_>; }` with `SystemClock` and `ManualClock`, tests advance it) is defined in `ostrel-backend`; the memory adapter takes one by injection.
 - Expiry indexes: `BTreeMap<(Ts, ExpiryId), ExpiryKind>` per kind; `claim_expired` moves entries to `now + claim_ttl`.
 - Queues: `VecDeque` per `(op, group)` plus unassigned per op.
 - Group in-flight set per `(op, group)`: the attempts running there, counted against the call each time and so never stale ([ADR 0107](../adr/0107-group-concurrency-is-a-set-of-running-attempts-counted-at-the-claim.md)).

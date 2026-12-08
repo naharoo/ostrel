@@ -695,6 +695,10 @@ impl Clock for SteppingClock {
             .fetch_add(step, std::sync::atomic::Ordering::SeqCst);
         Ts::try_from(read).unwrap()
     }
+
+    fn sleep_until(&self, _until: Ts) -> ostrel_backend::Sleep<'_> {
+        Box::pin(std::future::pending())
+    }
 }
 
 #[tokio::test(start_paused = true)]
