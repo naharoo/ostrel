@@ -1862,16 +1862,15 @@ async fn the_first_drain_timeout_passing_does_not_close_a_responder_the_node_may
         Vec::new(),
         "the node has not said it claims nothing more, and the longest drain timeout has not come"
     );
+    let drained_at = Instant::now();
     session.send(drained()).await;
 
     assert_eq!(payload_of(&result), b"claimed");
     assert_eq!(session.deregister().await.reg_id, REG);
     assert_eq!(session.deregister().await.reg_id, REG_BILLING);
     assert!(session.closed_by_the_sdk().await);
-    assert_eq!(
-        asked.elapsed(),
-        ORDERS_DRAIN_TIMEOUT + Duration::from_secs(1)
-    );
+    assert_eq!(drained_at.elapsed(), Duration::ZERO);
+    assert!(asked.elapsed() < BILLING_DRAIN_TIMEOUT);
     assert_eq!(running.ended().await, Ok(()));
 }
 
