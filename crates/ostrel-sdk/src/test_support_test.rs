@@ -64,7 +64,9 @@ async fn a_wait_that_spins_fails_at_the_real_time_bound_with_what_it_waited_for(
         spinning(),
     ));
 
-    let ended = spinner.await.expect_err("a spinning wait fails at its bound");
+    let ended = spinner
+        .await
+        .expect_err("a spinning wait fails at its bound");
 
     let message = *ended
         .into_panic()

@@ -20,7 +20,7 @@ use crate::snapshot::CallState;
 use crate::test_support::{
     Answer, FakeGateway, NOW, accepted, accepted_call, accepted_every, at, branch, branch_ended,
     branch_result, call_stream, carrying, decided, failed, keepalive, logging, moved, no_assertion,
-    progress, progress_of, responded, then_silent,
+    progress, progress_of, responded, then_silent, within_real_time,
 };
 use crate::token::{ClientTokens, EndpointAnswer, TokenError, TokenSource};
 
@@ -123,7 +123,7 @@ async fn a_call_whose_stream_carries_its_final_frame_answers_with_it() {
     let (handle, _signals) = waiting_on(gateway, carrying(vec![responded(b"the response")]));
 
     assert_eq!(
-        handle.result().await,
+        within_real_time("the call ends", handle.result()).await,
         Completion::Response(b"the response".to_vec())
     );
     assert_eq!(fake.attachments().len(), 0, "nothing re-attached");
@@ -144,7 +144,7 @@ async fn progress_and_keepalives_do_not_end_the_wait() {
     );
 
     assert_eq!(
-        handle.result().await,
+        within_real_time("the call ends", handle.result()).await,
         Completion::Response(b"the response".to_vec())
     );
 }
@@ -161,7 +161,7 @@ async fn a_call_whose_stream_breaks_after_it_was_accepted_re_attaches_with_the_r
     let (handle, _signals) = waiting_on(gateway, carrying(Vec::new()));
 
     assert_eq!(
-        handle.result().await,
+        within_real_time("the call ends", handle.result()).await,
         Completion::Response(b"the response".to_vec())
     );
     let attachments = fake.attachments();
@@ -187,7 +187,7 @@ async fn a_moved_call_re_attaches_rather_than_failing() {
     let (handle, _signals) = waiting_on(gateway, carrying(vec![moved("DRAINING")]));
 
     assert_eq!(
-        handle.result().await,
+        within_real_time("the call ends", handle.result()).await,
         Completion::Response(b"the response".to_vec())
     );
     assert_eq!(fake.attachments().len(), 1);
@@ -203,7 +203,7 @@ async fn a_stream_that_misses_three_keepalives_re_attaches() {
     let (handle, _signals) = waiting_on(gateway, then_silent(Vec::new()));
 
     assert_eq!(
-        handle.result().await,
+        within_real_time("the call ends", handle.result()).await,
         Completion::Response(b"the response".to_vec())
     );
     assert_eq!(
@@ -231,7 +231,7 @@ async fn a_re_attached_stream_is_broken_after_three_of_the_intervals_its_own_acc
     let (handle, _signals) = waiting_on(gateway, then_silent(Vec::new()));
     let started = tokio::time::Instant::now();
 
-    let completion = handle.result().await;
+    let completion = within_real_time("the call ends", handle.result()).await;
 
     assert_eq!(completion, Completion::Response(b"the response".to_vec()));
     assert_eq!(fake.attachments().len(), 2);
@@ -258,7 +258,7 @@ async fn each_re_attach_of_one_call_waits_in_a_wider_window_than_the_last() {
     let (handle, _signals) = waiting_on(gateway, carrying(Vec::new()));
 
     assert_eq!(
-        handle.result().await,
+        within_real_time("the call ends", handle.result()).await,
         Completion::Response(b"the response".to_vec())
     );
     assert_eq!(
@@ -282,7 +282,7 @@ async fn a_call_whose_deadline_has_passed_never_re_attaches() {
     ));
     let (handle, _signals) = waiting_on(gateway, carrying(Vec::new()));
 
-    let completion = handle.result().await;
+    let completion = within_real_time("the call ends", handle.result()).await;
 
     let Completion::Failed(failure) = completion else {
         panic!("a call whose deadline passed failed, got {completion:?}");
@@ -306,7 +306,7 @@ async fn a_re_attach_the_gateway_refuses_for_a_transient_reason_is_tried_again()
     let (handle, _signals) = waiting_on(gateway, carrying(Vec::new()));
 
     assert_eq!(
-        handle.result().await,
+        within_real_time("the call ends", handle.result()).await,
         Completion::Response(b"the response".to_vec())
     );
     assert_eq!(fake.attachments().len(), 2);
@@ -325,7 +325,7 @@ async fn a_re_attach_whose_connection_was_cancelled_is_tried_again() {
     let (handle, _signals) = waiting_on(gateway, carrying(Vec::new()));
 
     assert_eq!(
-        handle.result().await,
+        within_real_time("the call ends", handle.result()).await,
         Completion::Response(b"the response".to_vec())
     );
     assert_eq!(fake.attachments().len(), 2);
@@ -340,7 +340,7 @@ async fn a_re_attach_the_gateway_refuses_for_good_reaches_the_caller() {
     let gateway = gateway(&fake, no_wait(), tokens());
     let (handle, _signals) = waiting_on(gateway, carrying(Vec::new()));
 
-    let completion = handle.result().await;
+    let completion = within_real_time("the call ends", handle.result()).await;
 
     let Completion::Failed(failure) = completion else {
         panic!("a refused re-attach failed the call, got {completion:?}");
@@ -364,7 +364,7 @@ async fn a_caller_that_cannot_authenticate_a_re_attach_reports_it() {
     let gateway = gateway(&fake, no_wait(), no_tokens());
     let (handle, _signals) = waiting_on(gateway, carrying(Vec::new()));
 
-    let completion = handle.result().await;
+    let completion = within_real_time("the call ends", handle.result()).await;
 
     let Completion::Failed(failure) = completion else {
         panic!("a re-attach with no token failed the call, got {completion:?}");
@@ -389,7 +389,7 @@ async fn a_gateway_that_accepts_one_call_twice_on_one_stream_breaks_the_protocol
     let gateway = gateway(&fake, no_wait(), tokens());
     let (handle, _signals) = waiting_on(gateway, carrying(vec![accepted(call_id(), at(DEADLINE))]));
 
-    let completion = handle.result().await;
+    let completion = within_real_time("the call ends", handle.result()).await;
 
     let Completion::Failed(failure) = completion else {
         panic!("a call accepted twice failed, got {completion:?}");
@@ -414,7 +414,7 @@ async fn a_gateway_that_attaches_the_caller_to_another_call_breaks_the_protocol(
     let gateway = gateway(&fake, no_wait(), tokens());
     let (handle, _signals) = waiting_on(gateway, carrying(Vec::new()));
 
-    let completion = handle.result().await;
+    let completion = within_real_time("the call ends", handle.result()).await;
 
     let Completion::Failed(failure) = completion else {
         panic!("an attachment to another call failed, got {completion:?}");
@@ -480,7 +480,7 @@ async fn a_call_that_failed_on_its_own_stream_is_not_re_attached() {
         carrying(vec![failed(OutcomeCode::ResponderFailed, Executed::Yes)]),
     );
 
-    let completion = handle.result().await;
+    let completion = within_real_time("the call ends", handle.result()).await;
 
     let Completion::Failed(failure) = completion else {
         panic!("a responder that failed is a failed call, got {completion:?}");
@@ -510,7 +510,7 @@ async fn a_re_attach_the_gateway_never_answers_ends_at_the_call_s_deadline() {
     let gateway = gateway(&fake, no_wait(), tokens());
     let (handle, _signals) = waiting_on(gateway, carrying(Vec::new()));
 
-    let completion = handle.result().await;
+    let completion = within_real_time("the call ends", handle.result()).await;
 
     let Completion::Failed(failure) = completion else {
         panic!("a re-attach that never answered ended the call, got {completion:?}");
@@ -755,10 +755,22 @@ async fn a_broadcast_yields_each_branch_as_its_frame_arrives_and_then_the_decide
         ]),
     );
 
-    let first = handle.next_branch().await;
-    let second = handle.next_branch().await;
-    let end = handle.next_branch().await;
-    let collected = handle.collect().await;
+    let first = within_real_time(
+        "the next branch ends or the call is decided",
+        handle.next_branch(),
+    )
+    .await;
+    let second = within_real_time(
+        "the next branch ends or the call is decided",
+        handle.next_branch(),
+    )
+    .await;
+    let end = within_real_time(
+        "the next branch ends or the call is decided",
+        handle.next_branch(),
+    )
+    .await;
+    let collected = within_real_time("the Broadcast is collected", handle.collect()).await;
 
     assert_eq!(first, Some(won("east", b"one")));
     assert_eq!(
@@ -795,7 +807,7 @@ async fn a_caller_that_only_collects_gets_every_branch_of_the_final_frame_in_its
         ]),
     );
 
-    let collected = handle.collect().await;
+    let collected = within_real_time("the Broadcast is collected", handle.collect()).await;
 
     assert_eq!(
         collected,
@@ -816,7 +828,7 @@ async fn a_broadcast_decided_with_no_branch_collects_none() {
         carrying(vec![failed(OutcomeCode::Incomplete, Executed::No)]),
     );
 
-    let collected = handle.collect().await;
+    let collected = within_real_time("the Broadcast is collected", handle.collect()).await;
 
     assert_eq!(collected.branches(), &[]);
     assert!(matches!(
@@ -839,7 +851,7 @@ async fn a_final_frame_without_branches_ends_the_call_and_leaves_the_branches_re
         ]),
     );
 
-    let collected = handle.collect().await;
+    let collected = within_real_time("the Broadcast is collected", handle.collect()).await;
 
     assert_eq!(
         collected.branches(),
@@ -869,9 +881,23 @@ async fn a_branchless_final_frame_leaves_the_branches_a_caller_read_one_by_one_a
         ]),
     );
 
-    assert_eq!(handle.next_branch().await, Some(won("east", b"one")));
-    assert_eq!(handle.next_branch().await, None);
-    let collected = handle.collect().await;
+    assert_eq!(
+        within_real_time(
+            "the next branch ends or the call is decided",
+            handle.next_branch()
+        )
+        .await,
+        Some(won("east", b"one"))
+    );
+    assert_eq!(
+        within_real_time(
+            "the next branch ends or the call is decided",
+            handle.next_branch()
+        )
+        .await,
+        None
+    );
+    let collected = within_real_time("the Broadcast is collected", handle.collect()).await;
 
     assert_eq!(collected.branches(), &[won("east", b"one")]);
 }
@@ -888,7 +914,7 @@ async fn a_branchless_final_frame_after_no_frame_ends_the_call_with_no_branch() 
         )]),
     );
 
-    let collected = handle.collect().await;
+    let collected = within_real_time("the Broadcast is collected", handle.collect()).await;
 
     assert_eq!(collected.branches(), &[]);
     assert!(matches!(
@@ -906,7 +932,11 @@ async fn a_dropped_broadcast_handle_reads_and_writes_nothing_more() {
     let (mut handle, mut signals) = broadcasting_on(gateway, frames);
     writer.writes(branch(branch_result("east", b"one"))).await;
 
-    let first = handle.next_branch().await;
+    let first = within_real_time(
+        "the next branch ends or the call is decided",
+        handle.next_branch(),
+    )
+    .await;
     assert_eq!(first, Some(won("east", b"one")));
     assert!(
         !writer.is_dropped(),
@@ -941,16 +971,28 @@ async fn a_branch_a_re_attached_stream_repeats_is_yielded_once() {
         carrying(vec![branch(branch_result("east", b"one"))]),
     );
 
-    let first = handle.next_branch().await;
-    let second = handle.next_branch().await;
-    let end = handle.next_branch().await;
+    let first = within_real_time(
+        "the next branch ends or the call is decided",
+        handle.next_branch(),
+    )
+    .await;
+    let second = within_real_time(
+        "the next branch ends or the call is decided",
+        handle.next_branch(),
+    )
+    .await;
+    let end = within_real_time(
+        "the next branch ends or the call is decided",
+        handle.next_branch(),
+    )
+    .await;
 
     assert_eq!(first, Some(won("east", b"one")));
     assert_eq!(second, Some(won("west", b"two")));
     assert_eq!(end, None, "east is not yielded a second time");
     assert_eq!(fake.attachments().len(), 1);
     assert_eq!(
-        handle.collect().await,
+        within_real_time("the Broadcast is collected", handle.collect()).await,
         Collected::new(
             Completion::Response(b"one".to_vec()),
             vec![won("east", b"one"), won("west", b"two")]
@@ -996,7 +1038,7 @@ async fn a_stream_of_branches_yields_a_branch_a_re_attached_stream_repeats_once_
     assert_eq!(fake.attachments().len(), 1);
     assert_eq!(stream.call_id(), call_id());
     assert_eq!(
-        stream.collect().await,
+        within_real_time("the Broadcast is collected", stream.collect()).await,
         Collected::new(
             Completion::Response(b"one".to_vec()),
             vec![won("east", b"one"), won("west", b"two")]
@@ -1021,7 +1063,7 @@ async fn a_stream_of_branches_collected_after_one_branch_was_read_collects_every
     );
 
     let first = next_of(&mut stream).await;
-    let collected = stream.collect().await;
+    let collected = within_real_time("the Broadcast is collected", stream.collect()).await;
 
     assert_eq!(first, Some(won("east", b"one")));
     assert_eq!(
@@ -1052,7 +1094,7 @@ async fn a_stream_of_branches_a_violation_ends_yields_what_came_before_it_and_ke
     assert_eq!(first, Some(won("east", b"one")));
     assert_eq!(end, None);
     assert_eq!(
-        stream.collect().await,
+        within_real_time("the Broadcast is collected", stream.collect()).await,
         Collected::new(
             violated(ProtocolViolation::BranchRepeated {
                 group: "east".to_owned()
@@ -1106,7 +1148,7 @@ async fn a_group_one_stream_carries_twice_breaks_the_protocol() {
     );
 
     assert_eq!(
-        handle.collect().await,
+        within_real_time("the Broadcast is collected", handle.collect()).await,
         Collected::new(
             violated(ProtocolViolation::BranchRepeated {
                 group: "east".to_owned()
@@ -1131,7 +1173,7 @@ async fn a_re_attached_stream_that_carries_a_branch_with_another_result_than_bef
     );
 
     assert_eq!(
-        handle.collect().await,
+        within_real_time("the Broadcast is collected", handle.collect()).await,
         Collected::new(
             violated(ProtocolViolation::BranchChanged {
                 group: "east".to_owned()
@@ -1184,11 +1226,32 @@ async fn a_branch_only_the_final_frame_lists_is_yielded_from_it_after_those_the_
         ]),
     );
 
-    assert_eq!(handle.next_branch().await, Some(won("east", b"one")));
-    assert_eq!(handle.next_branch().await, Some(won("west", b"two")));
-    assert_eq!(handle.next_branch().await, None);
     assert_eq!(
-        handle.collect().await,
+        within_real_time(
+            "the next branch ends or the call is decided",
+            handle.next_branch()
+        )
+        .await,
+        Some(won("east", b"one"))
+    );
+    assert_eq!(
+        within_real_time(
+            "the next branch ends or the call is decided",
+            handle.next_branch()
+        )
+        .await,
+        Some(won("west", b"two"))
+    );
+    assert_eq!(
+        within_real_time(
+            "the next branch ends or the call is decided",
+            handle.next_branch()
+        )
+        .await,
+        None
+    );
+    assert_eq!(
+        within_real_time("the Broadcast is collected", handle.collect()).await,
         Collected::new(
             Completion::Response(b"one".to_vec()),
             vec![won("east", b"one"), won("west", b"two")]
@@ -1209,7 +1272,7 @@ async fn a_broadcast_decided_by_a_final_frame_alone_yields_every_branch_it_lists
     );
 
     assert_eq!(
-        handle.collect().await,
+        within_real_time("the Broadcast is collected", handle.collect()).await,
         Collected::new(
             Completion::Response(b"one".to_vec()),
             vec![won("east", b"one"), won("west", b"two")]
@@ -1231,7 +1294,7 @@ async fn a_final_frame_that_leaves_out_a_branch_a_frame_carried_breaks_the_proto
     );
 
     assert_eq!(
-        handle.collect().await,
+        within_real_time("the Broadcast is collected", handle.collect()).await,
         Collected::new(
             violated(ProtocolViolation::BranchNotInFinal {
                 group: "west".to_owned()
@@ -1257,7 +1320,7 @@ async fn a_final_frame_that_gives_a_branch_another_result_than_its_frame_breaks_
     );
 
     assert_eq!(
-        handle.collect().await,
+        within_real_time("the Broadcast is collected", handle.collect()).await,
         Collected::new(
             violated(ProtocolViolation::BranchDiffersFromFinal {
                 group: "east".to_owned()
@@ -1280,7 +1343,7 @@ async fn a_final_frame_that_gives_a_branch_another_payload_than_its_frame_breaks
     );
 
     assert_eq!(
-        handle.collect().await,
+        within_real_time("the Broadcast is collected", handle.collect()).await,
         Collected::new(
             violated(ProtocolViolation::BranchDiffersFromFinal {
                 group: "east".to_owned()
@@ -1301,11 +1364,15 @@ async fn a_branch_without_an_outcome_breaks_the_protocol_and_is_not_yielded() {
         carrying(vec![branch(without), decided(b"", Vec::new())]),
     );
 
-    let yielded = handle.next_branch().await;
+    let yielded = within_real_time(
+        "the next branch ends or the call is decided",
+        handle.next_branch(),
+    )
+    .await;
 
     assert_eq!(yielded, None);
     assert_eq!(
-        handle.collect().await,
+        within_real_time("the Broadcast is collected", handle.collect()).await,
         Collected::new(
             violated(ProtocolViolation::BranchWithoutOutcome {
                 group: "east".to_owned()
@@ -1329,7 +1396,7 @@ async fn a_branch_frame_after_the_final_frame_is_never_read() {
     );
 
     assert_eq!(
-        handle.collect().await,
+        within_real_time("the Broadcast is collected", handle.collect()).await,
         Collected::new(
             Completion::Response(b"one".to_vec()),
             vec![won("east", b"one")]
@@ -1350,7 +1417,7 @@ async fn a_branch_frame_on_a_call_that_is_no_broadcast_breaks_the_protocol() {
     );
 
     assert_eq!(
-        handle.result().await,
+        within_real_time("the call ends", handle.result()).await,
         violated(ProtocolViolation::UnexpectedFrame {
             frame: ServerFrameKind::Branch
         })
@@ -1367,7 +1434,10 @@ async fn a_final_frame_that_lists_branches_to_a_call_that_is_no_broadcast_comple
         carrying(vec![decided(b"one", vec![branch_result("east", b"one")])]),
     );
 
-    assert_eq!(handle.result().await, Completion::Response(b"one".to_vec()));
+    assert_eq!(
+        within_real_time("the call ends", handle.result()).await,
+        Completion::Response(b"one".to_vec())
+    );
 }
 
 #[tokio::test(start_paused = true)]

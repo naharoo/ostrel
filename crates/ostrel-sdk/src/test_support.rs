@@ -1,6 +1,7 @@
 //! The call streams and frames the unit tests of this crate build, so each test says only what it is about.
 
 use std::collections::VecDeque;
+use std::future::Future;
 use std::io;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -21,6 +22,28 @@ use tonic::{Code, Status};
 use crate::conversation::{AcceptedCall, Conversation, ServerFrames};
 use crate::gateway::{Following, GatewayRpcs, Opening, Rpc};
 use crate::token::{AccessToken, ReadFile};
+
+/// The failure bound of a wait in a paused-time test: generous, and measured on real time outside the paused
+/// clock, because paused time does not advance while a task spins, so a `tokio::time::timeout` would never
+/// fire on one.
+pub(crate) const REAL_TIME_FAILURE_BOUND: Duration = Duration::from_secs(60);
+
+/// Waits for `wait`, and fails saying `what` if it takes longer than the failure bound of real time.
+pub(crate) async fn within_real_time<T>(what: &str, wait: impl Future<Output = T>) -> T {
+    within(REAL_TIME_FAILURE_BOUND, what, wait).await
+}
+
+async fn within<T>(bound: Duration, what: &str, wait: impl Future<Output = T>) -> T {
+    let (expired, reached) = tokio::sync::oneshot::channel::<()>();
+    std::thread::spawn(move || {
+        std::thread::sleep(bound);
+        let _delivered = expired.send(());
+    });
+    tokio::select! {
+        waited = wait => waited,
+        _bound_reached = reached => panic!("{what} did not end within {bound:?} of real time"),
+    }
+}
 
 /// The point in time the tests of this crate call their wall clock's now.
 pub(crate) const NOW: u64 = 1_800_000_000;

@@ -18,7 +18,7 @@ use crate::outcome::{Completion, Interruption, ProtocolViolation, ServerFrameKin
 use crate::snapshot::CallState;
 use crate::test_support::{
     Answer, FakeGateway, NOW, accepted, accepted_attaching, at, branch, branch_result, decided,
-    failed, moved, no_assertion, progress, progress_of, responded,
+    failed, moved, no_assertion, progress, progress_of, responded, within_real_time,
 };
 use crate::token::{ClientTokens, EndpointAnswer, TokenError, TokenSource};
 
@@ -178,10 +178,12 @@ async fn a_call_whose_stream_goes_silent_before_ostrel_accepted_it_is_never_sent
     ]);
     let client = client(&fake, issuing());
 
-    let failure = timeout(UNBOUNDED_WAIT, client.start(create()))
-        .await
-        .expect("a silent stream is called broken instead of being waited on for ever")
-        .expect_err("a stream that says nothing decides nothing");
+    let failure = within_real_time(
+        "a silent stream is called broken instead of being waited on for ever",
+        client.start(create()),
+    )
+    .await
+    .expect_err("a stream that says nothing decides nothing");
 
     assert_eq!(
         failure.interruption(),
@@ -792,12 +794,11 @@ async fn a_call_with_a_named_key_and_no_marking_is_never_submitted_again_whateve
             ]),
         ]);
 
-        let failure = timeout(
-            UNBOUNDED_WAIT,
+        let failure = within_real_time(
+            "a call that broke ends instead of being waited on for ever",
             client(&fake, issuing()).start(create().idempotency_key("order-17".to_owned())),
         )
         .await
-        .expect("a call that broke ends instead of being waited on for ever")
         .expect_err("the op may not read the key: no resubmission");
 
         assert_eq!(failure.executed(), Executed::Unknown);
@@ -924,10 +925,12 @@ async fn a_keyed_call_whose_stream_stayed_silent_past_the_window_is_not_submitte
     let client = client(&fake, issuing());
     let silence = KEEPALIVE_INTERVAL * MISSED_KEEPALIVES;
 
-    let failure = timeout(UNBOUNDED_WAIT, client.start(keyed()))
-        .await
-        .expect("a silent stream is called broken instead of being waited on for ever")
-        .expect_err("the silence outlasted the window of resubmission");
+    let failure = within_real_time(
+        "a silent stream is called broken instead of being waited on for ever",
+        client.start(keyed()),
+    )
+    .await
+    .expect_err("the silence outlasted the window of resubmission");
 
     assert_eq!(
         failure.interruption(),
@@ -1134,17 +1137,16 @@ async fn a_keyed_call_whose_resubmission_is_never_answered_ends_with_its_timeout
     let client = client_waiting(&fake, Duration::from_secs(3));
     let limit = CallTimeout::try_from(Duration::from_secs(10)).expect("positive");
 
-    let failure = timeout(UNBOUNDED_WAIT, client.start(keyed().timeout(limit)))
-        .await
-        .expect("the call ends with its timeout instead of waiting for the rpc for ever")
-        .expect_err("the deadline passed");
+    let failure = within_real_time(
+        "the call ends with its timeout instead of waiting for the rpc for ever",
+        client.start(keyed().timeout(limit)),
+    )
+    .await
+    .expect_err("the deadline passed");
 
     assert_eq!(failure.interruption(), Some(&Interruption::DeadlinePassed));
     assert_eq!(fake.headers().len(), 2);
 }
-
-/// What a test on the paused clock waits for before it says that a call that should have ended did not.
-const UNBOUNDED_WAIT: Duration = Duration::from_hours(24);
 
 fn delayed(millis: u64, answer: Answer) -> Answer {
     Answer::Delayed(Duration::from_millis(millis), Box::new(answer))
@@ -1162,9 +1164,7 @@ async fn a_resubmission_is_written_one_instant_before_the_window_closes_and_not_
         ]);
         let client = client_waiting(&fake, Duration::from_secs(1));
 
-        let answered = timeout(UNBOUNDED_WAIT, client.start(keyed()))
-            .await
-            .expect("the call ends");
+        let answered = within_real_time("the call ends", client.start(keyed())).await;
 
         assert_eq!(fake.headers().len(), headers, "broke at {breaks_at} ms");
         if headers == 1 {
@@ -1203,9 +1203,8 @@ async fn the_window_is_measured_from_the_first_submission_and_not_from_each_brea
     let fake = broken_twice_the_second_time_after(59_750);
     let client = client_waiting(&fake, Duration::from_secs(1));
 
-    let failure = timeout(UNBOUNDED_WAIT, client.start(keyed()))
+    let failure = within_real_time("the call ends", client.start(keyed()))
         .await
-        .expect("the call ends")
         .expect_err(
             "the third submission would start 60.05 s after the first, which is 59.95 s after the second",
         );
@@ -1219,9 +1218,8 @@ async fn a_third_submission_due_just_inside_the_window_from_the_first_is_made() 
     let fake = broken_twice_the_second_time_after(59_650);
     let client = client_waiting(&fake, Duration::from_secs(1));
 
-    let attachment = timeout(UNBOUNDED_WAIT, client.start(keyed()))
+    let attachment = within_real_time("the call ends", client.start(keyed()))
         .await
-        .expect("the call ends")
         .expect("the third submission starts 59.95 s after the first");
 
     let Attachment::Running(handle) = attachment else {
@@ -1432,10 +1430,12 @@ async fn a_protocol_violation_on_the_second_submission_ends_the_call_and_is_not_
     ]);
     let client = client_waiting(&fake, Duration::from_secs(3));
 
-    let failure = timeout(UNBOUNDED_WAIT, client.start(keyed()))
-        .await
-        .expect("a violation ends the call instead of waiting for ever")
-        .expect_err("progress on a call that was not accepted is no call");
+    let failure = within_real_time(
+        "a violation ends the call instead of waiting for ever",
+        client.start(keyed()),
+    )
+    .await
+    .expect_err("progress on a call that was not accepted is no call");
 
     assert_eq!(
         failure.interruption(),
@@ -1638,10 +1638,12 @@ async fn a_keyed_call_whose_token_cannot_be_fetched_for_its_resubmission_ends_wi
     ]);
     let client = client_with_tokens_waiting(&fake, tokens, Duration::from_secs(1));
 
-    let failure = timeout(UNBOUNDED_WAIT, client.start(keyed()))
-        .await
-        .expect("a call that broke ends instead of being waited on for ever")
-        .expect_err("the resubmission has no token to carry");
+    let failure = within_real_time(
+        "a call that broke ends instead of being waited on for ever",
+        client.start(keyed()),
+    )
+    .await
+    .expect_err("the resubmission has no token to carry");
 
     assert_eq!(
         (failure.code(), failure.executed(), failure.interruption()),
@@ -1700,10 +1702,12 @@ async fn a_resubmission_the_gateway_refuses_as_unauthenticated_twice_reaches_the
     let (tokens, asked) = answering_in_turn(vec![Ok(issued("at-1", 900)), Ok(issued("at-2", 900))]);
     let client = client_with_tokens_waiting(&fake, tokens, Duration::from_secs(1));
 
-    let failure = timeout(UNBOUNDED_WAIT, client.start(keyed()))
-        .await
-        .expect("a refused call ends instead of being waited on for ever")
-        .expect_err("the gateway refused the renewed token too");
+    let failure = within_real_time(
+        "a refused call ends instead of being waited on for ever",
+        client.start(keyed()),
+    )
+    .await
+    .expect_err("the gateway refused the renewed token too");
 
     assert_eq!(
         failure.interruption(),
@@ -2053,10 +2057,12 @@ async fn a_resubmission_still_opening_its_stream_when_the_window_closes_is_given
     let fake = FakeGateway::answering(vec![Answer::Closing(Vec::new()), Answer::NeverAnswers]);
     let client = client_waiting(&fake, Duration::from_secs(1));
 
-    let failure = timeout(UNBOUNDED_WAIT, client.start(keyed()))
-        .await
-        .expect("the window bounds a resubmission whose caller gave no timeout")
-        .expect_err("the resubmission never opened a stream");
+    let failure = within_real_time(
+        "the window bounds a resubmission whose caller gave no timeout",
+        client.start(keyed()),
+    )
+    .await
+    .expect_err("the resubmission never opened a stream");
 
     assert_eq!(
         failure.interruption(),
