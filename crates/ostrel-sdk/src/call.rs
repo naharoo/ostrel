@@ -29,6 +29,7 @@ pub struct Call {
     metadata: BTreeMap<MetadataName, String>,
     idempotency_key: Option<String>,
     keyed_by_request: bool,
+    deduplicates_on_header_key: bool,
     client_request_id: ClientRequestId,
 }
 
@@ -46,6 +47,7 @@ impl Call {
             metadata: BTreeMap::new(),
             idempotency_key: None,
             keyed_by_request: false,
+            deduplicates_on_header_key: false,
             client_request_id: ClientRequestId::generate(),
         }
     }
@@ -81,7 +83,8 @@ impl Call {
     }
 
     /// The idempotency key of a call whose op takes its key from the call's header. A node ignores it on an
-    /// op whose key is a request field.
+    /// op whose key is a request field or that has no key source, so naming a key never makes the sdk
+    /// submit the call again: only the contract's marking does (`deduplicating_on_its_key`).
     #[must_use]
     pub fn idempotency_key(mut self, key: String) -> Self {
         self.idempotency_key = Some(key);
@@ -94,13 +97,15 @@ impl Call {
     pub fn generating_a_missing_key(mut self) -> Self {
         self.idempotency_key
             .get_or_insert_with(|| Uuid::new_v4().as_hyphenated().to_string());
+        self.deduplicates_on_header_key = true;
         self
     }
 
     /// Says the contract has the op deduplicate on the key in the call's header. It holds only together with
     /// a non-empty key, named or generated; a hand-built call that sets it asserts the contract itself.
     #[must_use]
-    pub fn deduplicating_on_its_key(self) -> Self {
+    pub fn deduplicating_on_its_key(mut self) -> Self {
+        self.deduplicates_on_header_key = true;
         self
     }
 
@@ -116,10 +121,11 @@ impl Call {
     /// call the sdk submits again.
     pub(crate) fn is_keyed(&self) -> bool {
         self.keyed_by_request
-            || self
-                .idempotency_key
-                .as_deref()
-                .is_some_and(|key| !key.is_empty())
+            || (self.deduplicates_on_header_key
+                && self
+                    .idempotency_key
+                    .as_deref()
+                    .is_some_and(|key| !key.is_empty()))
     }
 
     /// How long the caller gave the call, if it tightened that.

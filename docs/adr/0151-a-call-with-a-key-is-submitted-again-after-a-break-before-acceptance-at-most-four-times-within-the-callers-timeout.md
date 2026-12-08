@@ -14,10 +14,13 @@ is. The spec gives no bound, and the SDK cannot read a key that is a request fie
 
 ## Decision
 
-- A `Call` is **keyed** when the caller named a non-empty key, when the SDK generated one, or when the
-  generated stub says the op reads its key from the request (`Call::keyed_by_its_request`, called by the stub
-  of every op with a key field after it checked the field). Only a keyed call is submitted again; a raw
-  `Call::of` is not keyed.
+- Naming a key never makes a call resubmittable: a node ignores a header key on an op with no key source, so
+  a second submission would run the op twice. A `Call` is **keyed** only when it carries the contract's
+  statement that the op deduplicates on its key: `Call::keyed_by_its_request` for an op whose key is a
+  request field (the stub calls it after it checked the field), and, for an op whose key is in the header,
+  `Call::deduplicating_on_its_key` (or `generating_a_missing_key`, which implies it), set by the stub and
+  holding only together with a non-empty key. A hand-built `Call` that sets a marking asserts the contract
+  itself. Only a keyed call is submitted again; a raw `Call::of`, with or without a named key, is not.
 - A keyed call is submitted **four times at most** (the call and three resubmissions), each after the
   reconnect backoff the re-attach already uses, and each through the same connection logic, so it reaches the
   node `Moved` names or the next endpoint like a re-attach does.

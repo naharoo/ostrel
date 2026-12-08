@@ -839,6 +839,8 @@ fn key_setter() -> Vec<String> {
 fn key_marking(op: &Op) -> &'static str {
     if op.requires_a_generated_key_in_header() {
         ".generating_a_missing_key()"
+    } else if op.takes_key_from_header() {
+        ".deduplicating_on_its_key()"
     } else if op.key_field().is_some() {
         ".keyed_by_its_request()"
     } else {
