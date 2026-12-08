@@ -458,13 +458,18 @@ async fn a_keyed_call_in_flight_on_a_connection_the_node_cut_is_neither_lost_nor
     let mut cluster = cluster_serving_contracts(3).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("o-cut-key");
     let CutInFlight {
+        call_id,
         mut responder,
         caller,
-        ..
     } = call_in_flight_when_its_connection_is_cut(&mut cluster, &order).await?;
 
     let again = cluster.client(2).await?;
     let handle = accepted(&again, create_call(&order, LONG_CALL_TIMEOUT)?).await?;
+    assert_eq!(
+        handle.call_id(),
+        call_id,
+        "the repeated key joined the call the cut left running, not a second call"
+    );
     responder.release("held").await?;
     let completion = bounded("the result", GRACE * 3, handle.result()).await?;
 
