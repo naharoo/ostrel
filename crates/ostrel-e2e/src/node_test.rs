@@ -367,7 +367,8 @@ async fn silent_server() -> u16 {
 }
 
 #[tokio::test]
-async fn a_status_read_that_is_never_answered_is_a_stall_naming_the_path_and_the_bound_it_was_given() {
+async fn a_status_read_that_is_never_answered_is_a_stall_naming_the_path_and_the_bound_it_was_given()
+ {
     let node = running_node(silent_server().await);
     let bound = Duration::from_millis(100);
 

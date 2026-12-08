@@ -24,8 +24,8 @@ use crate::session::{
 };
 use crate::support::{
     LEASE_TTL, LONG_CALL, LONGEST_CALL, Test, accepted, accepted_call_id, cancel_frame,
-    cluster_serving_shipping, cluster_serving_shipping_with, cluster_with, dispatch_call, final_of,
-    issue_call, on_a_manual_clock, options, summed,
+    cluster_serving_shipping_with, cluster_with, dispatch_call, final_of, issue_call,
+    on_a_manual_clock, options, summed,
 };
 
 const TRACE_ID: &str = "0af7651916cd43dd8448eb211c80319c";

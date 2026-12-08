@@ -16,8 +16,8 @@ use ostrel_sdk::{Executed, OutcomeCode};
 
 use crate::session::{claimed_by_raw_responder, frame, next_frame, result_frame};
 use crate::support::{
-    HEARTBEAT_THAT_RENEWS, LONG_CALL, Test, accepted, cluster_serving_contracts, cluster_with,
-    failed, invoice_of, issue_call, on_a_manual_clock, options, outcome_of, recorded, triple,
+    HEARTBEAT_THAT_RENEWS, LONG_CALL, Test, accepted, cluster_with, failed, invoice_of, issue_call,
+    on_a_manual_clock, options, outcome_of, recorded, triple,
 };
 
 #[tokio::test(flavor = "multi_thread")]

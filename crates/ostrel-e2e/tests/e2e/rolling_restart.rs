@@ -16,6 +16,7 @@ use prost::Message as _;
 
 use crate::support::{
     LONG_CALL, Test, accepted, cluster_serving_contracts, create_call, invoice_of, issue_call,
+    not_ready,
 };
 
 const NODES: usize = 3;
@@ -78,7 +79,7 @@ async fn every_call_ends_ok_once_through_three_nodes_restarted_one_at_a_time_and
         responders.point_at(others);
         cluster.nodes[node].terminate()?;
         until("the restarting node refusing readiness", GRACE, || async {
-            (cluster.nodes[node].ready_status().await != Some(200)).then_some(())
+            not_ready(cluster.nodes[node].ready_status().await)
         })
         .await?;
         responder.release(&gate).await?;

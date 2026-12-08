@@ -621,3 +621,12 @@ pub(crate) fn order_call(
         .request_type("acme.orders.v1.CreateOrderRequest".to_owned())
         .timeout(CallTimeout::try_from(timeout)?))
 }
+
+/// The condition "this node does not answer `/readyz` with 200": a read that stalled is no answer, so it is not
+/// the condition either, and the wait it feeds fails at its own bound.
+pub(crate) fn not_ready(status: Result<Option<u16>, ostrel_e2e::wait::Stalled>) -> Option<()> {
+    status
+        .ok()
+        .filter(|status| *status != Some(200))
+        .map(|_not_200| ())
+}
