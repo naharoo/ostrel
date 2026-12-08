@@ -2295,11 +2295,11 @@ async fn a_held_cancellation_is_acknowledged_on_the_session_that_replaces_the_on
  {
     let (node, _running, first) = holding_its_only_attempt().await;
     let (mut second, _resume) = resumed_with(&node, first, welcome()).await;
-    settled().await;
+    let heartbeat = second.heartbeat().await;
     assert_eq!(
         second.written(),
         Vec::new(),
-        "nothing is sent before the node asks"
+        "nothing is sent before the node asks, the first heartbeat of the Session ({heartbeat:?}) included"
     );
 
     second.send(cancel(CALL, 1, "the customer gave up")).await;
@@ -2330,11 +2330,11 @@ async fn a_held_cancellation_the_welcome_of_the_replacing_session_says_is_gone_i
         1,
         "the credit of a gone attempt is free"
     );
-    settled().await;
+    let heartbeat = second.heartbeat().await;
     assert_eq!(
         second.written(),
         Vec::new(),
-        "nothing is sent for a gone attempt"
+        "nothing is sent for a gone attempt, the first heartbeat of the Session ({heartbeat:?}) included"
     );
 }
 
