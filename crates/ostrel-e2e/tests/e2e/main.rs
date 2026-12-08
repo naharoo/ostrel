@@ -27,6 +27,7 @@ mod handler_trait;
 mod issued_tokens;
 mod key_rotation;
 mod observability;
+mod op_quotas;
 mod operations;
 mod options;
 mod payload_limits;
