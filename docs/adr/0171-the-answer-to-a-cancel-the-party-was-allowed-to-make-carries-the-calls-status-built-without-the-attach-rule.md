@@ -16,4 +16,4 @@ A cancel is decided by the op's `authz.cancel`; its answer carries the call's st
 
 ## Consequences
 
-A party can read the status of a call it cancelled even where it could not read it before; it learns nothing it did not already change, and only after `authz.cancel` allowed the cancel. A party the cancel rule refuses is still answered `NOT_FOUND` by the cancel itself, before any status is read. The example contracts' `authz.cancel` expressions are the attach rule's own, so no end-to-end scenario can show a party the one allows and the other refuses; the core and gateway tests pin it.
+A party can read the status of a call it cancelled even where it could not read it before; it learns nothing it did not already change, and only after `authz.cancel` allowed the cancel. A party the cancel rule refuses is still answered `NOT_FOUND` by the cancel itself, before any status is read. The end-to-end scenario of a cancel rule that names an operator the attach rule does not shows it, and also that a status read by the operator is still `NOT_FOUND`.
