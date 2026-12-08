@@ -507,6 +507,7 @@ fn enable_every_callsite_for_every_thread() {
 pub(crate) fn set_logger(
     subscriber: impl tracing::Subscriber + Send + Sync + 'static,
 ) -> tracing::subscriber::DefaultGuard {
+    enable_every_callsite_for_every_thread();
     tracing::subscriber::set_default(subscriber)
 }
 
