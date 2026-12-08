@@ -25,10 +25,10 @@ use ostrel_core::cancellation::{
 };
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_core::responders::{
-    AttemptHeartbeat, AttemptState, BackendError, Capacity, InstanceLabelsError, Invocation,
-    InvocationTypes, LeaseState, PendingClaim, RegisterError, Registered, RegistrationError,
-    RegistrationRequest, ReportedResult, ResponderInstance, ResultRefused, ResumeRequest, Resumed,
-    RevisionNumber, SessionId, SessionTerms, SessionToken, Unauthenticated,
+    AttemptHeartbeat, AttemptState, BackendError, Capacity, GivenUpClaim, InstanceLabelsError,
+    Invocation, InvocationTypes, LeaseState, PendingClaim, RegisterError, Registered,
+    RegistrationError, RegistrationRequest, ReportedResult, ResponderInstance, ResultRefused,
+    ResumeRequest, Resumed, RevisionNumber, SessionId, SessionTerms, SessionToken, Unauthenticated,
 };
 use ostrel_core::sdk_support::{SdkSupport, SupportWindow};
 use ostrel_core::stop_notices::StopNotices;
@@ -439,6 +439,8 @@ struct Programmed {
 /// What the fake use cases were asked, in the order they were asked.
 #[derive(Default)]
 pub(crate) struct Asked {
+    /// The claims the node gave up, in order.
+    pub(crate) given_up: Vec<GivenUpClaim>,
     pub(crate) admitted: Vec<AdmissionRequest>,
     pub(crate) attached: Vec<(String, CallId, Option<Duration>)>,
     pub(crate) polled: Vec<Attachment>,
@@ -511,6 +513,8 @@ pub(crate) struct FakeNode {
     stops: StopNotices,
     keepalive_interval: Duration,
     claim_interval: Duration,
+    /// When the node began, on the clock of the test: what the node reads as its local time counts from it.
+    started: tokio::time::Instant,
 }
 
 impl Default for FakeNode {
@@ -524,6 +528,7 @@ impl Default for FakeNode {
                 .invoke_keepalive_interval
                 .as_duration(),
             claim_interval: HousekeepingConfig::default().poll_interval.as_duration(),
+            started: tokio::time::Instant::now(),
         }
     }
 }
@@ -921,11 +926,22 @@ impl FakeNode {
         })
     }
 
+    /// The node's local time, which moves with the clock of the test.
+    fn local_now(&self) -> Ts {
+        const START_MICROS: i64 = 1_800_000_000_000_000;
+        let elapsed = i64::try_from(self.started.elapsed().as_micros()).unwrap_or(i64::MAX);
+        Ts::try_from(START_MICROS.saturating_add(elapsed)).expect("the test instant is valid")
+    }
+
     fn claiming(&self) -> ClaimInvocations {
         let node = self.clone();
-        Arc::new(move |session, reg_id| {
+        Arc::new(move |mut session, reg_id| {
             let node = node.clone();
             Box::pin(async move {
+                let given_up = session
+                    .registrations
+                    .give_up_stale_claims(&session.instance.session_id, node.local_now());
+                node.asked().given_up.extend(given_up);
                 let claim = session
                     .registrations
                     .pending_claim(&session.instance.session_id, &reg_id)
@@ -942,7 +958,7 @@ impl FakeNode {
                     .claims
                     .pop_front()
                     .unwrap_or_else(|| Ok(Vec::new()));
-                claimed(session, reg_id, answer)
+                claimed(session, reg_id, answer, node.local_now())
             })
         })
     }
@@ -1128,6 +1144,7 @@ fn claimed(
     mut session: Session,
     reg_id: RegId,
     answer: Result<Vec<Invocation>, RegistrationError>,
+    now: Ts,
 ) -> (Session, Result<Vec<Invocation>, RegistrationError>) {
     let allowed = session
         .registrations
@@ -1155,7 +1172,7 @@ fn claimed(
         Err(RegistrationError::Backend(error)) => {
             session
                 .registrations
-                .claim_failed(&reg_id, &error)
+                .claim_failed(&reg_id, &error, now)
                 .expect("the registration a claim failed for is held");
             Err(RegistrationError::Backend(error))
         }

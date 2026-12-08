@@ -1435,6 +1435,39 @@ async fn a_claim_whose_answer_stays_lost_is_repeated_once_a_tick_and_drained_is_
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_claim_whose_answer_stays_lost_is_given_up_once_its_replay_window_has_passed_and_drained_is_sent()
+ {
+    let node = FakeNode::new();
+    for _ in 0..100 {
+        node.will_claim(Err(answer_lost()));
+    }
+    let mut session = acknowledged_session(&node).await;
+    session.send(grant(1)).await;
+    session.send(drain()).await;
+
+    assert_eq!(session.next_frame().await, drained());
+
+    let claims = node.asked().claims.clone();
+    assert!(
+        claims.windows(2).all(|pair| pair[0] == pair[1]),
+        "every repeat is the claim as it was made, up to the end: {claims:?}"
+    );
+    assert_eq!(
+        node.asked().claimed.len(),
+        60,
+        "the claim and one repeat for each second of its replay window"
+    );
+    assert_eq!(
+        node.asked()
+            .given_up
+            .iter()
+            .map(|given_up| given_up.reg_id)
+            .collect::<Vec<_>>(),
+        vec![reg_id()]
+    );
+}
+
 /// Lets the Session read what the responder sent and start the claim it is held in.
 async fn until_claim_is_asked(node: &FakeNode, claims: usize) {
     for _ in 0..10_000 {

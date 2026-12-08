@@ -41,10 +41,15 @@ async fn fixture() -> Fixture {
 }
 
 async fn fixture_on(backend_time: Arc<ManualClock>) -> Fixture {
+    fixture_reading(backend_time, local_clock()).await
+}
+
+/// A node whose local clock is `local`, which a test moves.
+async fn fixture_reading(backend_time: Arc<ManualClock>, local: Arc<ManualClock>) -> Fixture {
     let backend = FakeBackend::new(backend_time);
     backend.store_revision(orders_revision(SERVED_CONTRACT, 1));
     let latest = synced_revisions(&backend).await;
-    let clock = NodeClock::sync(local_clock() as Arc<dyn Clock>, &backend)
+    let clock = NodeClock::sync(local as Arc<dyn Clock>, &backend)
         .await
         .expect("the fake Backend answers its time");
     backend.take_calls();
@@ -1058,6 +1063,177 @@ async fn a_claim_whose_answer_was_lost_is_repeated_as_the_same_claim_whatever_th
         claims[0], claims[1],
         "a replay is the claim it repeats, down to the invocations it may take"
     );
+}
+
+/// Every claim id a claim call of the Backend carried, in order.
+fn claim_ids_of(fixture: &Fixture) -> Vec<String> {
+    fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| {
+            if let FakeCall::ClaimInvocations(request) = call {
+                Some(request.claim_id.to_string())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// A Session whose registration of two credits has a call to claim, and the local clock the node reads.
+async fn holding_a_call_to_claim() -> (
+    Fixture,
+    Arc<ManualClock>,
+    SessionRegistrations,
+    RegId,
+    CallId,
+) {
+    let local = local_clock();
+    let fixture = fixture_reading(backend_clock(), Arc::clone(&local)).await;
+    let mut held = SessionRegistrations::default();
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+    held.grant_more(&registered.reg_id, 2)
+        .expect("the Session holds it");
+    let call_id = queued_call(&fixture).await;
+    fixture.backend.take_calls();
+    (fixture, local, held, registered.reg_id, call_id)
+}
+
+#[tokio::test]
+async fn a_claim_whose_answer_was_lost_is_repeated_as_the_same_claim_up_to_the_edge_of_the_replay_window()
+ {
+    let (fixture, local, mut held, reg_id, call_id) = holding_a_call_to_claim().await;
+    fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
+    with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &reg_id)
+            .await
+            .expect_err("the answer of the claim was lost");
+    });
+    local
+        .advance(ostrel_backend::CLAIM_REPLAY_WINDOW - Duration::from_micros(1))
+        .expect("the local clock stays in range");
+
+    let replayed = with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &reg_id)
+            .await
+            .expect("the repeat is answered")
+    });
+
+    let claim_ids = claim_ids_of(&fixture);
+    assert_eq!(claim_ids.len(), 2);
+    assert_eq!(claim_ids[0], claim_ids[1]);
+    assert_eq!(
+        replayed
+            .iter()
+            .map(|invocation| invocation.attempt_ref.call_id)
+            .collect::<Vec<_>>(),
+        vec![call_id]
+    );
+}
+
+#[tokio::test]
+async fn a_claim_whose_answer_was_lost_is_given_up_once_the_replay_window_has_passed_and_the_registration_claims_afresh()
+ {
+    let (fixture, local, mut held, reg_id, _call_id) = holding_a_call_to_claim().await;
+    fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
+    with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &reg_id)
+            .await
+            .expect_err("the answer of the claim was lost");
+    });
+    local
+        .advance(ostrel_backend::CLAIM_REPLAY_WINDOW)
+        .expect("the local clock stays in range");
+
+    let afresh = with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &reg_id)
+            .await
+            .expect("a new claim is answered")
+    });
+
+    let claim_ids = claim_ids_of(&fixture);
+    assert_eq!(claim_ids.len(), 2, "the old claim is not sent again");
+    assert_ne!(claim_ids[0], claim_ids[1]);
+    assert_eq!(
+        afresh,
+        Vec::new(),
+        "what the lost claim took is not repeated"
+    );
+    assert_eq!(held.unanswered_claims(), Vec::new());
+}
+
+#[tokio::test]
+async fn a_repeat_that_fails_again_inside_the_window_is_not_an_error_the_session_reports_again() {
+    let (fixture, _local, mut held, reg_id, _call_id) = holding_a_call_to_claim().await;
+    fixture.backend.fail(FailingMethod::ClaimAnswerLost, 2);
+
+    let (first, again) = with_sessions!(&fixture, |sessions| {
+        (
+            sessions.claim(&fixture.instance, &mut held, &reg_id).await,
+            sessions.claim(&fixture.instance, &mut held, &reg_id).await,
+        )
+    });
+
+    assert!(
+        matches!(
+            first,
+            Err(RegistrationError::Backend(BackendError::Ambiguous { .. }))
+        ),
+        "{first:?}"
+    );
+    assert_eq!(again.expect("the repeat reports nothing"), Vec::new());
+    let claim_ids = claim_ids_of(&fixture);
+    assert_eq!(claim_ids.len(), 2, "the repeat was sent");
+    assert_eq!(claim_ids[0], claim_ids[1]);
+    assert_eq!(held.unanswered_claims(), vec![reg_id], "and is still owed");
+}
+
+#[tokio::test]
+async fn a_claim_whose_answer_was_lost_is_repeated_for_a_registration_whose_deregister_failed_and_returns_what_the_backend_made_of_it()
+ {
+    let (fixture, _local, mut held, reg_id, call_id) = holding_a_call_to_claim().await;
+    fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
+    with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &reg_id)
+            .await
+            .expect_err("the answer of the claim was lost");
+    });
+    fixture.backend.fail(FailingMethod::Deregister, 1);
+
+    let (deregistered, replayed) = with_sessions!(&fixture, |sessions| {
+        (
+            sessions.deregister(&mut held, &reg_id).await,
+            sessions
+                .claim(&fixture.instance, &mut held, &reg_id)
+                .await
+                .expect("the repeat is sent: the Backend still holds the registration"),
+        )
+    });
+
+    assert!(
+        matches!(deregistered, Err(RegistrationError::Backend(_))),
+        "{deregistered:?}"
+    );
+    assert_eq!(
+        replayed
+            .iter()
+            .map(|invocation| invocation.attempt_ref.call_id)
+            .collect::<Vec<_>>(),
+        vec![call_id]
+    );
+    assert_eq!(held.unanswered_claims(), Vec::new());
+    assert!(held.holds_attempt(&replayed[0].attempt_ref));
 }
 
 #[tokio::test]

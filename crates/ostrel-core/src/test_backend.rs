@@ -166,6 +166,8 @@ pub(crate) enum FailingMethod {
     NodeHeartbeat,
     Members,
     Register,
+    /// The registration stays: the call fails as never sent.
+    Deregister,
     Renew,
     ClaimInvocations,
     /// The claim is made and its answer is lost: the call answers `Ambiguous`.
@@ -3579,7 +3581,11 @@ impl Backend for FakeBackend {
 
     async fn deregister(&self, reg_id: &RegId) -> Result<()> {
         self.record(FakeCall::Deregister { reg_id: *reg_id });
-        self.state().registrations.remove(reg_id);
+        let mut state = self.state();
+        if failing(&mut state, FailingMethod::Deregister) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
+        state.registrations.remove(reg_id);
         Ok(())
     }
 
