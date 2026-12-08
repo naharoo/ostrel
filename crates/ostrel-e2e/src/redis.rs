@@ -178,15 +178,4 @@ impl Redis {
             .map(str::to_owned)
             .collect())
     }
-
-    /// Makes every command hang, as a server that is alive but unreachable behind a partition does.
-    pub async fn pause(&self) -> Result<(), RedisUnavailable> {
-        self.container.pause().await?;
-        Ok(())
-    }
-
-    pub async fn unpause(&self) -> Result<(), RedisUnavailable> {
-        self.container.unpause().await?;
-        Ok(())
-    }
 }
