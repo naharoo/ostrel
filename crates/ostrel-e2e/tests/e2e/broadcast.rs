@@ -28,7 +28,7 @@ use ostrel_proto::ostrel::gateway::v1::{
     InvokeClientFrame, InvokeServerFrame, OutcomeCode as WireCode, invoke_client_frame,
     invoke_server_frame,
 };
-use ostrel_sdk::CallTimeout;
+use ostrel_sdk::{Attachment, Call, CallTimeout, Completion};
 use ostrel_testkit::broadcast_contract::{Notices, pb};
 use ostrel_testkit::example_contract::{
     Notices as OrdersNotices, NoticesAnnounceBranch, NoticesClient, pb as orders_pb,
@@ -1917,5 +1917,63 @@ async fn a_generated_client_whose_broadcast_ends_in_error_is_given_the_error_and
         ],
         "the branch the caller was sent is not lost with the call, nor is the one the cancel ended"
     );
+    Ok(())
+}
+
+fn announce_call(value: u32) -> Result<Call, Box<dyn Error>> {
+    Ok(Call::of(
+        OrdersNotices::ANNOUNCE.parse()?,
+        total(value).encode_to_vec(),
+    )
+    .request_type("acme.orders.v1.Total".to_owned())
+    .timeout(CallTimeout::try_from(LONG_CALL)?))
+}
+
+fn decided_total(completion: Completion) -> Result<u32, Box<dyn Error>> {
+    match completion {
+        Completion::Response(payload) => Ok(orders_pb::Total::decode(payload.as_slice())?.value),
+        other => Err(format!("the call ended {other:?}").into()),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_started_without_branches_on_a_broadcast_op_completes_with_the_outcome_of_the_call()
+-> Test {
+    let (cluster, mut responders) = cluster_of_groups_serving_notices(&["east", "north"]).await?;
+    let caller = cluster.client(0).await?;
+    let held = notice_order(7);
+
+    let Attachment::Running(handle) = caller.start(announce_call(7)?).await? else {
+        return Err("the call ended before it was waited on".into());
+    };
+    until_started(&responders, &held).await?;
+    for responder in &mut responders {
+        responder.release(&notice_gate(7)).await?;
+    }
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
+
+    assert_eq!(decided_total(completion)?, 7);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_attached_without_branches_to_a_running_broadcast_completes_with_the_outcome_of_the_call()
+-> Test {
+    let (cluster, mut responders) = cluster_of_groups_serving_notices(&["east", "north"]).await?;
+    let caller = cluster.client(0).await?;
+    let joining = cluster.client(1).await?;
+    let held = notice_order(7);
+
+    let started = caller.start_broadcast(announce_call(7)?).await?;
+    until_started(&responders, &held).await?;
+    let Attachment::Running(handle) = joining.attach(started.call_id(), None).await? else {
+        return Err("the call ended before it was joined".into());
+    };
+    for responder in &mut responders {
+        responder.release(&notice_gate(7)).await?;
+    }
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
+
+    assert_eq!(decided_total(completion)?, 7);
     Ok(())
 }
