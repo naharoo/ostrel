@@ -160,6 +160,7 @@ pub struct ProgressReport {
 
 impl ProgressReport {
     /// A report of `percent` (0 to 100, if the responder gave one) and `message`.
+    #[cfg(test)]
     pub(crate) fn new(percent: Option<u8>, message: &str, at: Option<SystemTime>) -> Self {
         Self {
             percent,
