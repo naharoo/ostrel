@@ -1243,7 +1243,8 @@ async fn a_broadcast_throttled_at_admission_is_waited_out_and_runs_every_branch_
         responder.release("held").await?;
     }
     accepted_frame(&mut waiting).await?;
-    let waited = bounded("the Final frame", GRACE, broadcast_final_of(&mut waiting)).await??;
+    let second_final =
+        bounded("the Final frame", GRACE, broadcast_final_of(&mut waiting)).await??;
     let held_final = bounded(
         "the Final frame of the holder",
         GRACE,
@@ -1251,7 +1252,7 @@ async fn a_broadcast_throttled_at_admission_is_waited_out_and_runs_every_branch_
     )
     .await??;
 
-    for done in [&held_final, &waited] {
+    for done in [&held_final, &second_final] {
         let outcome = done.outcome.as_ref().ok_or("no outcome")?;
         assert_eq!(
             triple(outcome),

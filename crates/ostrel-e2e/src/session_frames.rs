@@ -8,9 +8,11 @@ use ostrel_proto::ostrel::gateway::v1::{AttemptRef, session_server_frame::Frame}
 
 /// The attempt of the first invocation among `written`.
 pub fn invocation_in(written: &[Frame]) -> Option<AttemptRef> {
-    written.iter().find_map(|frame| match frame {
-        Frame::Invocation(invocation) => invocation.r#ref.clone(),
-        _other => None,
+    written.iter().find_map(|frame| {
+        let Frame::Invocation(invocation) = frame else {
+            return None;
+        };
+        invocation.r#ref.clone()
     })
 }
 
