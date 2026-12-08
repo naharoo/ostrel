@@ -5,12 +5,12 @@
 
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{AttemptRef, GroupName, NodeId, OpId, Ts};
+use ostrel_proto::identifiers::{AttemptRef, Branch, GroupName, NodeId, OpId, Ts};
 use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
 
 use super::broadcast::broadcast_to;
-use super::retrying::{by_id, cancel_request, number, of_attempt, of_call};
+use super::retrying::{by_id, cancel_request, number, of_attempt, of_call, queue_expired};
 use super::samples::{
     ATTEMPT_LEASE_TTL, claim_request, dispatch_to, group, later, new_call, op, registration,
     session, unicast_attempt,
@@ -22,7 +22,7 @@ use super::{
 use crate::Backend;
 use crate::types::{
     AttemptPhase, AttemptResult, CancelResult, CollectRule, Completion, DispatchSpec, Moved,
-    NewCall, Next, Registration, Resolve, ResolveReason, ResolveTarget, Transition,
+    NewCall, Next, Registration, Resolve, ResolveReason, ResolveTarget, Target, Transition,
 };
 
 const ADMITTED_AFTER: Duration = Duration::from_secs(7);
@@ -232,7 +232,10 @@ pub async fn f245_a_move_names_the_op_pattern_and_admission_of_its_call_and_the_
     a_result_and_its_replay_name_their_call_and_attempt(factory).await?;
     a_resolution_names_its_call_and_attempt(factory).await?;
     a_late_result_names_the_group_its_attempt_ran_in_after_a_retry_in_another(factory).await?;
-    a_result_with_a_retry_and_the_next_attempt_in_another_group_name_their_groups(factory).await
+    a_result_with_a_retry_and_the_next_attempt_in_another_group_name_their_groups(factory).await?;
+    a_cancel_of_a_call_no_responder_claimed_names_its_call(factory).await?;
+    a_queue_expiry_with_a_retry_names_its_call(factory).await?;
+    a_deadline_and_an_ended_stop_grace_name_the_attempt_they_stop_and_end(factory).await
 }
 
 async fn a_wait_a_dispatch_and_a_cancel_name_their_call<F: BackendFactory>(
@@ -364,6 +367,114 @@ async fn a_resolution_names_its_call_and_attempt<F: BackendFactory>(
             .await?,
     )?;
     whose.is_named_by("a queue expiry", &expired, 0);
+    Ok(())
+}
+
+async fn a_cancel_of_a_call_no_responder_claimed_names_its_call<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    for queued in [false, true] {
+        let fixture = ConformanceFixture::new(factory).await?;
+        let backend = fixture.backend();
+        let (call, whose) = admitted(&fixture, ExchangePattern::Channel, false).await?;
+        let mut time = Passing::new();
+        if queued {
+            time.on(&fixture).await?;
+            backend
+                .dispatch(&call.call_id, dispatch_to(&group(BILLING), call.deadline))
+                .await?;
+        }
+        time.on(&fixture).await?;
+        let cancelled = moved_by_cancel(
+            backend
+                .cancel(by_id(call.call_id), cancel_request())
+                .await?,
+        )?;
+        whose.is_named_by(
+            if queued {
+                "a cancel of a queued call"
+            } else {
+                "a cancel of an admitted call"
+            },
+            &cancelled,
+            0,
+        );
+    }
+    Ok(())
+}
+
+async fn a_queue_expiry_with_a_retry_names_its_call<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let (call, whose) = admitted(&fixture, ExchangePattern::RequestStream, false).await?;
+    let queue_expires_at = later(whose.admitted_at, QUEUE_FOR);
+    backend
+        .dispatch(
+            &call.call_id,
+            dispatch_to(&group(BILLING), queue_expires_at),
+        )
+        .await?;
+    fixture.clock().set(queue_expires_at)?;
+    let backing_off = applied(
+        backend
+            .resolve(queue_expired(
+                &unicast_attempt(call.call_id, 1),
+                OutcomeCode::NoResponders,
+                Next::RetryAt(later(queue_expires_at, RETRY_AFTER)),
+            ))
+            .await?,
+    )?;
+    whose.is_named_by("a queue expiry with a retry", &backing_off, 0);
+    Ok(())
+}
+
+async fn a_deadline_and_an_ended_stop_grace_name_the_attempt_they_stop_and_end<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let (call, whose, attempt) = running(&fixture, ExchangePattern::Channel).await?;
+    fixture.clock().set(call.deadline)?;
+    let stopped = applied(
+        backend
+            .resolve(of_call(ResolveReason::Deadline, call.call_id, Next::Final))
+            .await?,
+    )?;
+    whose.names_attempts(
+        "the deadline of a running call",
+        &stopped,
+        &[(&attempt, BILLING, AttemptPhase::Stopping)],
+    );
+
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let (call, whose, attempt) = running(&fixture, ExchangePattern::Channel).await?;
+    let mut time = Passing::new();
+    time.on(&fixture).await?;
+    backend
+        .cancel(by_id(call.call_id), cancel_request())
+        .await?;
+    fixture
+        .clock()
+        .set(later(backend.now().await?, STOP_GRACE))?;
+    let ended = applied(
+        backend
+            .resolve(of_attempt(
+                ResolveReason::StopGraceExpired,
+                &attempt,
+                Next::Final,
+            ))
+            .await?,
+    )?;
+    whose.names_attempts(
+        "the end of the stop grace",
+        &ended,
+        &[(&attempt, BILLING, AttemptPhase::Ended)],
+    );
     Ok(())
 }
 
@@ -568,7 +679,48 @@ pub async fn f246_a_move_of_a_broadcast_names_the_group_of_the_branch_whose_atte
     let finished_again = moved_by_cancel(backend.cancel(by_id(id), cancel_request()).await?)?;
     whose.is_named_by("a cancel sent again", &finished_again, 0);
     a_collect_decided_by_one_branch_names_the_group_of_each_attempt_it_moves(factory).await?;
-    a_deadline_names_the_group_of_each_branch_it_stops(factory).await
+    a_deadline_names_the_group_of_each_branch_it_stops(factory).await?;
+    a_retry_of_a_branch_names_the_call_it_dispatches_again(factory).await
+}
+
+async fn a_retry_of_a_branch_names_the_call_it_dispatches_again<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let mut time = Passing::new();
+    let (call, whose) = broadcast_running(&fixture, CollectRule::All, &mut time).await?;
+    let eu = branch_attempt(call.call_id, "eu");
+    time.on(&fixture).await?;
+    let retry_at = later(backend.now().await?, RETRY_AFTER);
+    let backing_off = accepted(
+        backend
+            .complete(&eu, app_error(true), Next::RetryAt(retry_at))
+            .await?,
+    )?;
+    whose.names_attempts(
+        "a retryable error of one branch",
+        &backing_off,
+        &[(&eu, "eu", AttemptPhase::Ended)],
+    );
+    fixture.clock().set(retry_at)?;
+    let dispatched = applied(
+        backend
+            .dispatch(
+                &call.call_id,
+                DispatchSpec {
+                    attempt: number(2),
+                    target: Target::Group {
+                        branch: Branch::Group(group("eu")),
+                        group: group("eu"),
+                    },
+                    ..dispatch_to(&group("eu"), call.deadline)
+                },
+            )
+            .await?,
+    )?;
+    whose.names_attempts("the dispatch of the retry of a branch", &dispatched, &[]);
+    Ok(())
 }
 
 /// A Broadcast with a running branch in `eu` and one in `us`.
@@ -670,7 +822,7 @@ async fn a_deadline_names_the_group_of_each_branch_it_stops<F: BackendFactory>(
 fn branch_attempt(call_id: ostrel_proto::identifiers::CallId, name: &str) -> AttemptRef {
     AttemptRef {
         call_id,
-        branch: ostrel_proto::identifiers::Branch::Group(group(name)),
+        branch: Branch::Group(group(name)),
         attempt: unicast_attempt(call_id, 1).attempt,
     }
 }
