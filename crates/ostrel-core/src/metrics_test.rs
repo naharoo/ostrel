@@ -311,6 +311,8 @@ fn measured() -> (Metrics, NodeId) {
     metrics.deprecated_call_admitted(&op());
     metrics.call_finished(&finished(OutcomeCode::Ok));
     metrics.attempt_ended(&ended(OutcomeCode::Ok));
+    metrics.retried(&retried(OutcomeCode::ResponderLost));
+    metrics.redelivered(&redelivered("payments"));
     metrics.reaper_claimed(ExpiryKind::Dispatch, 2);
     metrics.reaper_pass_over(ExpiryKind::Dispatch);
     metrics.sweeper_pass_began(SweepKind::Quotas);

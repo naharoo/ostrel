@@ -12,9 +12,10 @@ use ostrel_backend::{Clock, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_core::metrics::BuildInfo;
 use ostrel_proto::identifiers::{AttemptNumber, Branch, GroupName, RegId};
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{AppError, ExchangePattern, OutcomeCode};
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 use ostrel_proto::ostrel::{Delivery, Dispatch};
+use prost::Message;
 
 use super::*;
 
@@ -939,8 +940,14 @@ async fn each_branch_of_a_broadcast_is_counted_under_its_own_group() {
 }
 
 fn retryable_error() -> AttemptResult {
+    let declared = AppError {
+        r#type: "acme.orders.v1.OutOfStock".to_owned(),
+        payload: Vec::new(),
+        retryable: true,
+        message: String::new(),
+    };
     AttemptResult::AppError {
-        err: AppErrorBlob(Bytes::new()),
+        err: AppErrorBlob(Bytes::from(declared.encode_to_vec())),
         retryable: true,
     }
 }
