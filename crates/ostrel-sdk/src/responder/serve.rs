@@ -195,7 +195,9 @@ impl Serve {
                 Ended::Failed(error) => return Err(error),
                 Ended::GoAway { wait } => {
                     failures = 0;
-                    pause(wait, &mut shutdown).await;
+                    if !(shutdown.requested_at().is_some() && !responder.has_attempts()) {
+                        pause(wait, &mut shutdown).await;
+                    }
                 }
                 Ended::Broken(broken) => {
                     if responder.was_registered() {
@@ -228,7 +230,9 @@ impl Serve {
                         | Broken::Stalled
                         | Broken::RegistrationLost => {}
                     }
-                    backoff(&self.gateway, &mut failures, &mut shutdown).await;
+                    if !(shutdown.requested_at().is_some() && !responder.has_attempts()) {
+                        backoff(&self.gateway, &mut failures, &mut shutdown).await;
+                    }
                 }
             }
         }

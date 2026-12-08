@@ -48,7 +48,7 @@ pub const CAPABILITIES: &str = "attach,cancel_by_key,moved,progress";
 pub const BROADCAST_CAPABILITIES: &str = "attach,broadcast,cancel_by_key,moved,progress";
 /// The optional features of the Gateway protocol the responder runtime uses, in the `Hello` of a Session and
 /// in the `ostrel-capabilities` metadata of its rpc.
-pub const RESPONDER_CAPABILITIES: [&str; 2] = ["progress", "resume"];
+pub const RESPONDER_CAPABILITIES: [&str; 3] = ["drain_ack", "progress", "resume"];
 
 /// The client a caller reaches Ostrel through. Cloning it shares the connection and the access token.
 #[derive(Clone)]

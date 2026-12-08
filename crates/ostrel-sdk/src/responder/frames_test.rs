@@ -55,7 +55,11 @@ fn a_hello_names_the_sdk_the_protocol_the_capabilities_and_the_instance_labels()
             sdk: SDK_NAME.to_owned(),
             sdk_version: SDK_VERSION.to_owned(),
             protocol: "ostrel.gateway.v1".to_owned(),
-            capabilities: vec!["progress".to_owned(), "resume".to_owned()],
+            capabilities: vec![
+                "drain_ack".to_owned(),
+                "progress".to_owned(),
+                "resume".to_owned()
+            ],
             instance_labels: [("zone".to_owned(), "eu-west-1a".to_owned())].into(),
             resume: None,
         })
@@ -874,8 +878,16 @@ fn a_first_frame_that_carries_no_frame_is_a_violation() {
 }
 
 #[test]
-fn a_drained_is_a_violation_until_a_responder_waits_for_one() {
-    let violation = served(Frame::Drained(wire::Drained {})).expect_err("nothing awaits a Drained");
+fn a_drained_is_read_as_the_node_saying_it_claims_nothing_more() {
+    assert_eq!(
+        served(Frame::Drained(wire::Drained {})),
+        Ok(Served::Drained)
+    );
+}
+
+#[test]
+fn a_drained_nobody_asked_for_is_a_violation_that_names_it() {
+    let violation = SessionViolation::drained_unasked();
 
     assert_eq!(
         violation,
