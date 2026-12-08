@@ -92,15 +92,19 @@ impl Proxy {
 
     /// Stops forwarding without losing anything: from now on a chunk read from either side waits, in order, until
     /// [`Proxy::release`], and a connection that waits reads no more. A link that is stalled, not broken.
-    pub fn hold(&self) {}
+    pub fn hold(&self) {
+        self.state.holding.send_replace(true);
+    }
 
     /// Forwards what is held, then everything after it.
-    pub fn release(&self) {}
+    pub fn release(&self) {
+        self.state.holding.send_replace(false);
+    }
 
     /// How many chunks the relay has read and is holding now, whichever way they were going. Each connection
     /// holds at most one chunk in each direction.
     pub fn held(&self) -> usize {
-        0
+        self.state.held.load(Ordering::SeqCst)
     }
 
     /// How many connections the relay has accepted.
@@ -189,6 +193,7 @@ async fn pump(mut from: OwnedReadHalf, mut to: OwnedWriteHalf, state: Arc<State>
         if read == 0 {
             return;
         }
+        wait_while_held(&state).await;
         if state.swallowing.load(Ordering::SeqCst) {
             continue;
         }
