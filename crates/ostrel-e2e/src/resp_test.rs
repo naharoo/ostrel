@@ -46,7 +46,7 @@ fn a_chunk_that_is_not_a_resp_array_is_one_command() {
 
 #[test]
 fn an_empty_chunk_holds_no_command() {
-    assert!(commands(b"").is_empty());
+    assert_eq!(commands(b""), Vec::<&[u8]>::new());
 }
 
 #[test]
