@@ -414,6 +414,60 @@ async fn a_responder_of_a_contract_the_node_serves_no_revision_of_is_refused_and
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_responder_that_is_ready_is_served_by_the_first_call_it_gets() -> TestResult {
+    let node = Node::start().await?;
+    node.push(PACKAGE, DESCRIPTOR_SET).await?;
+    let client = node.client().await?;
+    let handlers = Stuck {
+        started: CallLog::new(),
+    }
+    .handlers()?;
+    let mut responder = Responder::start(
+        client
+            .serve(handlers)
+            .only(&[Orders::CANCEL, Orders::MOVE])
+            .group("warehouse")
+            .capacity(1),
+    );
+
+    responder.until_ready().await?;
+
+    let answered = OrdersClient::new(&client)
+        .cancel(pb::CancelOrderRequest {
+            order_id: "first".to_owned(),
+        })
+        .into_future()
+        .await;
+    assert!(answered.is_ok(), "{answered:?}");
+    responder.stop().await?;
+    node.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_responder_the_node_refuses_is_never_ready_and_fails_with_the_refusal() -> TestResult {
+    let node = Node::start().await?;
+    let client = node.client().await?;
+    let handlers = Stuck {
+        started: CallLog::new(),
+    }
+    .handlers()?;
+    let mut responder = Responder::start(client.serve(handlers).group("warehouse").capacity(1));
+
+    let ready = responder.until_ready().await;
+
+    assert_eq!(
+        ready,
+        Err(StopError::Serve(ServeError::RegistrationRefused {
+            reason: RejectReason::NotFound,
+            violations: vec!["this node serves no revision of acme.orders.v1".to_owned()],
+        }))
+    );
+    node.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_node_on_a_manual_clock_gives_the_test_the_clock_it_reads_and_serves_clients()
 -> TestResult {
     let before = SystemClock.now();
