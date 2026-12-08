@@ -341,6 +341,19 @@ pub(crate) fn progress() -> invoke_server_frame::Frame {
     })
 }
 
+/// A `Progress` frame as a node wrote it.
+pub(crate) fn progress_of(
+    percent: Option<u32>,
+    message: &str,
+    at: Option<SystemTime>,
+) -> invoke_server_frame::Frame {
+    invoke_server_frame::Frame::Progress(Progress {
+        percent,
+        message: message.to_owned(),
+        at: at.map(Into::into),
+    })
+}
+
 pub(crate) fn moved(reason: &str) -> invoke_server_frame::Frame {
     invoke_server_frame::Frame::Moved(Moved {
         reason: reason.to_owned(),

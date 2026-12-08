@@ -17,7 +17,7 @@ use crate::outcome::{Completion, Interruption, ProtocolViolation, StreamBroken};
 use crate::snapshot::CallState;
 use crate::test_support::{
     Answer, FakeGateway, NOW, accepted, accepted_call, at, carrying, failed, keepalive, logging,
-    moved, no_assertion, progress, responded, then_silent,
+    moved, no_assertion, progress, progress_of, responded, then_silent,
 };
 use crate::token::{ClientTokens, EndpointAnswer, TokenError, TokenSource};
 
@@ -546,4 +546,141 @@ fn a_whole_number_of_microseconds_is_left_as_it_is() {
 #[test]
 fn less_than_a_microsecond_left_is_nothing_left() {
     assert_eq!(whole_microseconds(Duration::from_nanos(999)), None);
+}
+
+fn report(percent: u32, message: &str) -> ProgressReport {
+    ProgressReport::new(Some(percent), message, None)
+}
+
+/// Waits on `handle` and answers what it reported to the observer, in order, and how the call ended.
+async fn reported_while_waiting(handle: CallHandle) -> (Vec<ProgressReport>, Completion) {
+    let mut reports = Vec::new();
+    let completion = handle
+        .result_reporting(|report| reports.push(report))
+        .await;
+    (reports, completion)
+}
+
+#[tokio::test(start_paused = true)]
+async fn reports_reach_the_observer_in_the_order_they_were_sent_and_the_last_one_last() {
+    let fake = FakeGateway::answering(Vec::new());
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, _signals) = waiting_on(
+        gateway,
+        carrying(vec![
+            progress_of(Some(10), "reading", None),
+            keepalive(),
+            progress_of(Some(60), "writing", None),
+            progress_of(Some(90), "closing", None),
+            responded(b"the response"),
+        ]),
+    );
+
+    let (reports, completion) = reported_while_waiting(handle).await;
+
+    assert_eq!(
+        reports,
+        vec![
+            report(10, "reading"),
+            report(60, "writing"),
+            report(90, "closing")
+        ]
+    );
+    assert_eq!(completion, Completion::Response(b"the response".to_vec()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_report_is_delivered_after_the_result() {
+    let fake = FakeGateway::answering(Vec::new());
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, _signals) = waiting_on(
+        gateway,
+        carrying(vec![
+            progress_of(Some(10), "reading", None),
+            responded(b"the response"),
+            progress_of(Some(99), "after the end", None),
+        ]),
+    );
+
+    let (reports, completion) = reported_while_waiting(handle).await;
+
+    assert_eq!(reports, vec![report(10, "reading")]);
+    assert_eq!(completion, Completion::Response(b"the response".to_vec()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_report_a_re_attached_stream_repeats_is_delivered_once_and_the_next_one_is_too() {
+    let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::Closing(vec![
+        accepted(call_id(), at(DEADLINE)),
+        progress_of(Some(50), "writing", None),
+        progress_of(Some(20), "writing again", None),
+        responded(b"the response"),
+    ])]);
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, _signals) = waiting_on(
+        gateway,
+        carrying(vec![
+            progress_of(Some(10), "reading", None),
+            progress_of(Some(50), "writing", None),
+        ]),
+    );
+
+    let (reports, completion) = reported_while_waiting(handle).await;
+
+    assert_eq!(
+        reports,
+        vec![
+            report(10, "reading"),
+            report(50, "writing"),
+            report(20, "writing again")
+        ],
+        "the repeat of the report delivered last is dropped, a lower percent after it is news"
+    );
+    assert_eq!(completion, Completion::Response(b"the response".to_vec()));
+    assert_eq!(fake.attachments().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_message_at_the_same_percent_is_a_new_report() {
+    let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::Closing(vec![
+        accepted(call_id(), at(DEADLINE)),
+        progress_of(Some(10), "still reading", None),
+        responded(b"the response"),
+    ])]);
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, _signals) = waiting_on(
+        gateway,
+        carrying(vec![progress_of(Some(10), "reading", None)]),
+    );
+
+    let (reports, _completion) = reported_while_waiting(handle).await;
+
+    assert_eq!(
+        reports,
+        vec![report(10, "reading"), report(10, "still reading")]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_report_above_a_hundred_ends_the_wait_with_the_violation_and_is_not_delivered() {
+    let fake = FakeGateway::answering(Vec::new());
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, _signals) = waiting_on(
+        gateway,
+        carrying(vec![
+            progress_of(Some(10), "reading", None),
+            progress_of(Some(101), "too far", None),
+            responded(b"the response"),
+        ]),
+    );
+
+    let (reports, completion) = reported_while_waiting(handle).await;
+
+    assert_eq!(reports, vec![report(10, "reading")]);
+    assert_eq!(
+        completion,
+        Completion::Failed(Failure::interrupted(Interruption::Protocol(
+            ProtocolViolation::ProgressOutOfRange { percent: 101 }
+        )))
+    );
 }

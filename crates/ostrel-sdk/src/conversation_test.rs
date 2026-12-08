@@ -9,7 +9,7 @@ use super::*;
 use crate::outcome::{Code, Completion, ProtocolViolation, ServerFrameKind, StreamBroken};
 use crate::test_support::{
     accepted, accepted_every, at, call_stream, carrying, declared, failed, keepalive, moved,
-    progress, responded, then_silent,
+    progress, progress_of, responded, then_silent,
 };
 
 const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
@@ -257,15 +257,66 @@ async fn no_frame_of_a_streaming_call_belongs_on_a_request_response_stream() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_progress_frame_tells_the_caller_the_call_is_alive() -> Result<(), Ended> {
-    let mut conversation = reading(carrying(vec![progress(), responded(b"the response")]));
+async fn a_progress_frame_carries_its_percent_message_and_time() -> Result<(), Ended> {
+    let mut conversation = reading(carrying(vec![
+        progress(),
+        progress_of(Some(75), "almost", Some(at(1_800_000_007))),
+        responded(b"the response"),
+    ]));
 
-    assert_eq!(conversation.read().await?, Read::Progress);
+    assert_eq!(
+        conversation.read().await?,
+        Read::Progress(ProgressReport::new(Some(40), "exporting", None))
+    );
+    assert_eq!(
+        conversation.read().await?,
+        Read::Progress(ProgressReport::new(
+            Some(75),
+            "almost",
+            Some(at(1_800_000_007))
+        ))
+    );
     assert_eq!(
         conversation.read().await?,
         Read::Completed(Completion::Response(b"the response".to_vec()))
     );
     Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_report_without_a_percent_and_one_at_each_end_of_the_scale_are_read_as_written()
+-> Result<(), Ended> {
+    let mut conversation = reading(carrying(vec![
+        progress_of(None, "starting", None),
+        progress_of(Some(0), "", None),
+        progress_of(Some(100), "done", None),
+    ]));
+
+    assert_eq!(
+        conversation.read().await?,
+        Read::Progress(ProgressReport::new(None, "starting", None))
+    );
+    assert_eq!(
+        conversation.read().await?,
+        Read::Progress(ProgressReport::new(Some(0), "", None))
+    );
+    assert_eq!(
+        conversation.read().await?,
+        Read::Progress(ProgressReport::new(Some(100), "done", None))
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_progress_percent_above_a_hundred_breaks_the_protocol() {
+    let mut conversation = reading(carrying(vec![progress_of(Some(101), "too far", None)]));
+
+    assert_eq!(
+        conversation.read().await,
+        Err(Ended::Violated(ProtocolViolation::ProgressOutOfRange {
+            percent: 101
+        }))
+    );
 }
 
 #[tokio::test(start_paused = true)]
