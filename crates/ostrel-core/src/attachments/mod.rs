@@ -25,7 +25,9 @@ pub use self::branches::{Polled, Reported};
 pub use self::call_watch::CallWatch;
 use self::lookup::Found;
 pub(crate) use self::lookup::result_expired_outcome;
-pub use self::lookup::{CallLookup, CallRefused, CallState, Finished, InProgress, TtlError};
+pub use self::lookup::{
+    CallLookup, CallRefused, CallState, Finished, InProgress, TtlError, UNKNOWN_CALL,
+};
 pub use self::progress_feed::{Offer, PROGRESS_WINDOW, ProgressFeed};
 use self::waiting::{Step, step};
 use crate::admission::caller::Caller;
