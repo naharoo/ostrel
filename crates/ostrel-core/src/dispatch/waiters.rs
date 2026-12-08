@@ -3,9 +3,13 @@
 //! lapsed node lets expire.
 
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use ostrel_backend::types::{Channel, Event, EventStream, Transition};
+use futures_util::StreamExt;
+use futures_util::stream;
+use ostrel_backend::types::{Channel, Event, EventStream, GroupInfo, Transition};
 use ostrel_proto::identifiers::{CallId, OpId, Ts};
 
 use super::{Dispatched, Dispatcher};
@@ -13,6 +17,11 @@ use crate::node_clock::instant_after;
 
 /// How many waiters one node holds before a call that starts waiting is left to the `Wait` reaper alone.
 pub const WAITER_CAP: usize = 10_000;
+
+/// How many waiters a pass or a wake serves at once. It bounds the Backend calls one pass has in flight, so a
+/// pass does not flood the Backend, and it is high enough that a pass over a full node takes a few hundred
+/// round trips of time instead of twenty thousand, well inside the lease it renews.
+const SERVING_CONCURRENCY: usize = 32;
 
 /// What a waiter holds of its call.
 #[derive(Debug, Clone)]
@@ -24,10 +33,51 @@ pub(super) struct Held {
     pub(super) leased: bool,
 }
 
+/// The places of a node: the waiters it holds and the places promised to a call that is still being made to wait.
+#[derive(Default)]
+struct Places {
+    held: BTreeMap<CallId, Held>,
+    reserved: usize,
+}
+
 /// The waiters one node holds, up to a cap: a call beyond it waits for the `Wait` reaper alone.
 pub struct Waiters {
     cap: usize,
-    held: Mutex<BTreeMap<CallId, Held>>,
+    places: Mutex<Places>,
+}
+
+/// A place promised to a call before its `Wait` entry is written, so that the entry matches the place: two
+/// calls cannot both be promised the one place left. A place not used is given back when this is dropped.
+pub(super) struct Reservation<'w> {
+    waiters: &'w Waiters,
+    counted: bool,
+}
+
+impl Reservation<'_> {
+    /// The call now waits: the waiter takes the place.
+    pub(super) fn hold(mut self, call: &super::DispatchableCall, until: Ts, leased: bool) {
+        let mut places = self.waiters.places();
+        places.held.insert(
+            call.call_id(),
+            Held {
+                op: call.op().clone(),
+                until,
+                leased,
+            },
+        );
+        if self.counted {
+            places.reserved -= 1;
+            self.counted = false;
+        }
+    }
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        if self.counted {
+            self.waiters.places().reserved -= 1;
+        }
+    }
 }
 
 impl Waiters {
@@ -35,53 +85,50 @@ impl Waiters {
     pub fn new(cap: usize) -> Self {
         Self {
             cap,
-            held: Mutex::new(BTreeMap::new()),
+            places: Mutex::new(Places::default()),
         }
     }
 
-    #[must_use]
-    pub fn cap(&self) -> usize {
-        self.cap
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.places().held.len()
     }
 
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.held().len()
+    pub(super) fn holds(&self, call_id: &CallId) -> bool {
+        self.places().held.contains_key(call_id)
     }
 
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.held().is_empty()
+    fn places(&self) -> MutexGuard<'_, Places> {
+        self.places.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    #[must_use]
-    pub fn holds(&self, call_id: &CallId) -> bool {
-        self.held().contains_key(call_id)
-    }
-
-    fn held(&self) -> MutexGuard<'_, BTreeMap<CallId, Held>> {
-        self.held.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn has_room(&self) -> bool {
-        self.held().len() < self.cap
-    }
-
-    fn hold(&self, call_id: CallId, held: Held) -> bool {
-        let mut waiters = self.held();
-        if !waiters.contains_key(&call_id) && waiters.len() >= self.cap {
-            return false;
+    /// Promises a place to the call, or none where the node holds as many waiters as its cap, counting the
+    /// places already promised. A call this node already holds keeps its place.
+    fn reserve(&self, call_id: &CallId) -> Option<Reservation<'_>> {
+        let mut places = self.places();
+        if places.held.contains_key(call_id) {
+            return Some(Reservation {
+                waiters: self,
+                counted: false,
+            });
         }
-        waiters.insert(call_id, held);
-        true
+        if places.held.len() + places.reserved >= self.cap {
+            return None;
+        }
+        places.reserved += 1;
+        Some(Reservation {
+            waiters: self,
+            counted: true,
+        })
     }
 
     fn release(&self, call_id: &CallId) {
-        self.held().remove(call_id);
+        self.places().held.remove(call_id);
     }
 
     fn held_for(&self, op: Option<&OpId>) -> Vec<(CallId, Held)> {
-        self.held()
+        self.places()
+            .held
             .iter()
             .filter(|(_, held)| op.is_none_or(|op| held.op == *op))
             .map(|(call_id, held)| (*call_id, held.clone()))
@@ -97,23 +144,10 @@ impl<'a> Dispatcher<'a> {
         self
     }
 
-    /// Whether a call that starts waiting now gets a waiter.
-    pub(super) fn has_room_for_a_waiter(&self) -> bool {
-        self.waiters.is_some_and(Waiters::has_room)
-    }
-
-    /// Holds the call that was just made to wait.
-    pub(super) fn hold_waiting(&self, call: &super::DispatchableCall, until: Ts, leased: bool) {
-        if let Some(waiters) = self.waiters {
-            waiters.hold(
-                call.call_id(),
-                Held {
-                    op: call.op().clone(),
-                    until,
-                    leased,
-                },
-            );
-        }
+    /// A place for the call that is about to be made to wait, where this node holds waiters and has one left.
+    pub(super) fn reserve_waiter(&self, call: &super::DispatchableCall) -> Option<Reservation<'a>> {
+        self.waiters
+            .and_then(|waiters| waiters.reserve(&call.call_id()))
     }
 
     /// A group may have appeared between the read of the membership that found none and the hold of the call,
@@ -147,62 +181,112 @@ impl<'a> Dispatcher<'a> {
         Ok(rechecked)
     }
 
-    /// The membership of `op` changed: dispatches the calls this node's waiters of the op hold.
+    /// The membership of `op` changed: reads it once and dispatches the calls this node's waiters of the op
+    /// hold on it, a bounded number at a time.
     pub async fn membership_changed(&self, op: &OpId) {
         let Some(waiters) = self.waiters else {
             return;
         };
-        for (call_id, _) in waiters.held_for(Some(op)) {
-            self.serve_waiter(waiters, call_id).await;
+        let held = waiters.held_for(Some(op));
+        if held.is_empty() {
+            return;
         }
+        let Some(members) = self.members_of(op).await else {
+            return;
+        };
+        stream::iter(held)
+            .for_each_concurrent(SERVING_CONCURRENCY, |(call_id, _)| {
+                let members = &members;
+                async move {
+                    self.serve_waiter(waiters, call_id, members).await;
+                }
+            })
+            .await;
     }
 
     /// The periodic pass over the waiters, the backstop of a lost notification and the liveness lease: dispatches
     /// a call whose group came unannounced and moves the `Wait` entry of every leased waiter two recheck
     /// intervals ahead. A waiter whose wait is over is let go: the reaper of its entry ends the wait.
+    ///
+    /// The pass reads the Backend's time once and the membership of each op once, however many waiters the op
+    /// has, and serves its waiters a bounded number at a time, so that it is over well before the lease it
+    /// renews runs out.
     pub async fn renew_waiters(&self) {
         let Some(waiters) = self.waiters else {
             return;
         };
+        let now = match self.backend.now().await {
+            Ok(now) => now,
+            Err(error) => {
+                tracing::warn!(%error, "the waiters were not renewed; the next pass or the reaper does");
+                return;
+            }
+        };
+        let mut live: BTreeMap<OpId, Vec<(CallId, Held)>> = BTreeMap::new();
         for (call_id, held) in waiters.held_for(None) {
-            let now = match self.backend.now().await {
-                Ok(now) => now,
-                Err(error) => {
-                    tracing::warn!(%error, "the waiters were not renewed; the next pass or the reaper does");
-                    return;
-                }
-            };
             if now >= held.until {
                 waiters.release(&call_id);
-                continue;
-            }
-            if !self.serve_waiter(waiters, call_id).await {
-                continue;
-            }
-            if held.leased {
-                self.renew_lease(waiters, call_id, held.until, now).await;
+            } else {
+                live.entry(held.op.clone())
+                    .or_default()
+                    .push((call_id, held));
             }
         }
+        let memberships: BTreeMap<OpId, Option<Vec<GroupInfo>>> =
+            stream::iter(live.keys().cloned())
+                .map(|op| async move {
+                    let members = self.members_of(&op).await;
+                    (op, members)
+                })
+                .buffer_unordered(SERVING_CONCURRENCY)
+                .collect()
+                .await;
+        stream::iter(live.into_values().flatten())
+            .for_each_concurrent(SERVING_CONCURRENCY, |(call_id, held)| {
+                let members = memberships.get(&held.op).and_then(Option::as_deref);
+                async move {
+                    let waits = match members {
+                        Some(members) => self.serve_waiter(waiters, call_id, members).await,
+                        None => true,
+                    };
+                    if waits && held.leased {
+                        self.renew_lease(waiters, call_id, held.until, now).await;
+                    }
+                }
+            })
+            .await;
     }
 
     /// Serves the waiters for as long as the future runs: dispatches the calls of an op whose membership changed
     /// as the notification arrives, and every recheck interval runs the pass that backs up a lost notification
     /// and renews the leases. A subscription that ends or is refused is made again at the next pass.
+    ///
+    /// A pass runs beside the notifications instead of before them, so a notification is served while the pass
+    /// is still reading. Both may reach the same call; only the first dispatches it, because the Backend's
+    /// `dispatch` needs the call to be waiting and answers the second `Stale`, which releases the waiter.
     pub async fn serve(&self, notified: bool) {
-        let mut pass = tokio::time::interval(self.recheck_interval);
-        pass.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut events: Option<EventStream> = None;
+        let mut ticks = tokio::time::interval(self.recheck_interval);
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut events = if notified {
+            self.subscribe_to_membership().await
+        } else {
+            None
+        };
+        let mut pass: Option<Pin<Box<dyn Future<Output = ()> + Send + '_>>> = None;
         loop {
-            if notified && events.is_none() {
-                events = self.subscribe_to_membership().await;
-            }
             tokio::select! {
                 event = next_event(&mut events) => match event {
                     Some(Event::MembershipChanged { op }) => self.membership_changed(&op).await,
                     Some(_) => {}
                     None => events = None,
                 },
-                _ = pass.tick() => self.renew_waiters().await,
+                _ = ticks.tick(), if pass.is_none() => {
+                    if notified && events.is_none() {
+                        events = self.subscribe_to_membership().await;
+                    }
+                    pass = Some(Box::pin(self.renew_waiters()));
+                }
+                () = running(&mut pass) => pass = None,
             }
         }
     }
@@ -217,9 +301,25 @@ impl<'a> Dispatcher<'a> {
         }
     }
 
-    /// Dispatches the call of one waiter; answers whether the call still waits.
-    async fn serve_waiter(&self, waiters: &Waiters, call_id: CallId) -> bool {
-        match self.wake(call_id).await {
+    /// The groups of `op` as the Backend has them now, or none, which the next wake or pass makes up for.
+    async fn members_of(&self, op: &OpId) -> Option<Vec<GroupInfo>> {
+        match self.backend.members(op).await {
+            Ok(members) => Some(members),
+            Err(error) => {
+                tracing::warn!(%op, %error, "the waiters of an op did not read its membership; the next wake or the reaper does");
+                None
+            }
+        }
+    }
+
+    /// Dispatches the call of one waiter on the membership read; answers whether the call still waits.
+    async fn serve_waiter(
+        &self,
+        waiters: &Waiters,
+        call_id: CallId,
+        members: &[GroupInfo],
+    ) -> bool {
+        match self.wake_on(call_id, members).await {
             Ok(Some(Dispatched::Waiting { .. })) => true,
             Ok(_) => {
                 waiters.release(&call_id);
@@ -242,6 +342,14 @@ impl<'a> Dispatcher<'a> {
                 tracing::warn!(%call_id, %error, "a waiter did not renew its lease; the next pass does");
             }
         }
+    }
+}
+
+/// The pass that is running, which finishes; never ready while none runs.
+async fn running(pass: &mut Option<Pin<Box<dyn Future<Output = ()> + Send + '_>>>) {
+    match pass {
+        Some(pass) => pass.as_mut().await,
+        None => std::future::pending().await,
     }
 }
 

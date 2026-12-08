@@ -5,10 +5,13 @@ use ostrel_backend::types::{CallState, Channel, Event, ExpiryId, ExpiryKind, Exp
 use ostrel_backend::{Backend, ManualClock};
 use ostrel_proto::identifiers::{CallId, OpId, Ts};
 
+use futures_util::FutureExt;
+
 use super::super::mod_test::{
     Fixture, dispatchable, dispatcher, first, fixture_with_clocks, group, housekeeping,
 };
 use super::super::{DispatchableCall, Dispatched, Waiters};
+use super::SERVING_CONCURRENCY;
 use crate::test_backend::{FailingMethod, FakeCall, TransitionReply};
 use crate::test_support::{backend_clock, local_clock};
 
@@ -308,9 +311,15 @@ async fn a_waiter_of_a_call_that_moved_on_is_released_and_nothing_is_written() {
 
     assert_eq!(
         fixture.backend.take_calls(),
-        vec![FakeCall::Call {
-            call_id: fixture.admitted.call_id
-        }]
+        vec![
+            FakeCall::Members {
+                op: fixture.admitted.op.clone()
+            },
+            FakeCall::Call {
+                call_id: fixture.admitted.call_id
+            }
+        ],
+        "the membership is read once for the op, then the call: no dispatch and no write"
     );
     assert!(!waiters.holds(&fixture.admitted.call_id));
 }
@@ -331,32 +340,96 @@ async fn a_dispatch_the_backend_answers_stale_because_another_node_won_releases_
     assert!(!waiters.holds(&fixture.admitted.call_id));
 }
 
-#[tokio::test]
-async fn two_nodes_holding_one_call_dispatch_it_once() {
-    let (fixture, _) = patient().await;
-    let first_node = Waiters::new(ROOM);
-    let second_node = Waiters::new(ROOM);
-    hold(&fixture, &first_node).await;
-    hold(&fixture, &second_node).await;
-    serve_group(&fixture);
-    fixture.backend.take_calls();
-
-    for node in [&first_node, &second_node] {
-        dispatcher(&fixture, first())
-            .holding(node)
-            .membership_changed(&fixture.admitted.op)
-            .await;
+/// Waits, for a bounded number of turns, until the Backend has been asked to dispatch `call_id`.
+async fn until_dispatch_asked(fixture: &Fixture, call_id: CallId) -> bool {
+    for _ in 0..YIELDS_BEFORE_GIVING_UP {
+        let asked = fixture.backend.take_calls();
+        if asked.iter().any(
+            |call| matches!(call, FakeCall::Dispatch { call_id: dispatching, .. } if *dispatching == call_id),
+        ) {
+            return true;
+        }
+        tokio::task::yield_now().await;
     }
+    false
+}
 
-    let dispatches = fixture
-        .backend
-        .take_calls()
-        .into_iter()
-        .filter(|call| matches!(call, FakeCall::Dispatch { .. }))
-        .count();
-    assert_eq!(dispatches, 1);
-    assert!(!first_node.holds(&fixture.admitted.call_id));
-    assert!(!second_node.holds(&fixture.admitted.call_id));
+/// A waiter's wake and the registration wake of another node both read the call waiting, then both dispatch it,
+/// the one `first` names reaching the Backend first. Answers what the registration wake returned, and the waiters.
+async fn a_waiter_and_a_registration_wake_race(
+    fixture: &Fixture,
+    waiters: &Waiters,
+    waiter_first: bool,
+) -> Vec<Dispatched> {
+    let waiter_read = fixture.backend.hold_next_call_read();
+    let wake_read = fixture.backend.hold_next_call_read();
+    let waiter_node = dispatcher(fixture, first()).holding(waiters);
+    let registering_node = dispatcher(fixture, first());
+    let call_id = fixture.admitted.call_id;
+
+    let ((), woken, dispatched) = tokio::join!(
+        waiter_node.membership_changed(&fixture.admitted.op),
+        async {
+            registering_node
+                .dispatch_waiting(&fixture.admitted.op)
+                .await
+                .expect("the registration wake lists the waiting calls")
+        },
+        async {
+            waiter_read.entered().await;
+            wake_read.entered().await;
+            let (winner, loser) = if waiter_first {
+                (&waiter_read, &wake_read)
+            } else {
+                (&wake_read, &waiter_read)
+            };
+            winner.release();
+            let dispatched = until_dispatch_asked(fixture, call_id).await;
+            loser.release();
+            dispatched
+        }
+    );
+
+    assert!(dispatched, "the first dispatch reached the Backend");
+    woken
+}
+
+#[tokio::test]
+async fn a_waiter_that_dispatches_first_wins_and_the_registration_wake_is_answered_stale() {
+    let (fixture, _) = patient().await;
+    let waiters = Waiters::new(ROOM);
+    hold(&fixture, &waiters).await;
+    serve_group(&fixture);
+
+    let woken = a_waiter_and_a_registration_wake_race(&fixture, &waiters, true).await;
+
+    assert_eq!(woken, vec![Dispatched::Stale]);
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Queued)
+    );
+    assert!(!waiters.holds(&fixture.admitted.call_id));
+}
+
+#[tokio::test]
+async fn a_registration_wake_that_dispatches_first_wins_and_the_waiter_is_answered_stale_and_released()
+ {
+    let (fixture, _) = patient().await;
+    let waiters = Waiters::new(ROOM);
+    hold(&fixture, &waiters).await;
+    serve_group(&fixture);
+
+    let woken = a_waiter_and_a_registration_wake_race(&fixture, &waiters, false).await;
+
+    assert!(
+        matches!(woken.as_slice(), [Dispatched::Queued { group, .. }] if group.to_string() == "eu"),
+        "{woken:?}"
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Queued)
+    );
+    assert!(!waiters.holds(&fixture.admitted.call_id));
 }
 
 #[tokio::test]
@@ -855,5 +928,54 @@ async fn two_admissions_that_find_one_place_left_do_not_both_write_the_two_inter
             (true, after(at, interval() * 2).min(wait_until(&fixture)))
         ],
         "the call that has the one place is leased two intervals, the other is left to the reaper at one"
+    );
+}
+
+/// The longest a gate of the test waits for the pass to reach it before the test fails, saying so.
+const GATE_BOUND: Duration = Duration::from_secs(30);
+
+#[tokio::test]
+async fn a_pass_serves_no_more_waiters_at_once_than_its_bound() {
+    let (fixture, _) = patient().await;
+    let waiters = Waiters::new(SERVING_CONCURRENCY + 1);
+    hold(&fixture, &waiters).await;
+    for _ in 0..SERVING_CONCURRENCY {
+        let call_id = another_admitted_call(&fixture).await;
+        hold_call(&fixture, &waiters, call_id).await;
+    }
+    let gates: Vec<_> = (0..=SERVING_CONCURRENCY)
+        .map(|_| fixture.backend.hold_next_call_read())
+        .collect();
+    let dispatcher = dispatcher(&fixture, first()).holding(&waiters);
+
+    let ((), (started, early, late)) = tokio::join!(dispatcher.renew_waiters(), async {
+        let mut started = 0;
+        for gate in &gates[..SERVING_CONCURRENCY] {
+            if tokio::time::timeout(GATE_BOUND, gate.entered())
+                .await
+                .is_err()
+            {
+                break;
+            }
+            started += 1;
+        }
+        let early = gates[SERVING_CONCURRENCY]
+            .entered()
+            .now_or_never()
+            .is_some();
+        gates[0].release();
+        let late = tokio::time::timeout(GATE_BOUND, gates[SERVING_CONCURRENCY].entered())
+            .await
+            .is_ok();
+        for gate in &gates {
+            gate.release();
+        }
+        (started, early, late)
+    });
+
+    assert_eq!(
+        (started, early, late),
+        (SERVING_CONCURRENCY, false, true),
+        "the bound's worth of reads start together, and the next one starts when one of them ends"
     );
 }
