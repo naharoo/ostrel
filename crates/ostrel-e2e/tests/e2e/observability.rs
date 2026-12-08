@@ -6,7 +6,7 @@ use ostrel_e2e::config_options::{ClientSpec, ConfigOptions};
 use ostrel_e2e::metrics;
 use ostrel_e2e::node_config::Extra;
 use ostrel_e2e::raw_client::call_header;
-use ostrel_e2e::wait::GRACE;
+use ostrel_e2e::wait::{GRACE, until};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::ostrel::gateway::v1::{
     GrantInvocations, InvokeClientFrame, TraceContext, invoke_client_frame, session_client_frame,
@@ -191,20 +191,34 @@ async fn the_counters_of_a_known_workload_add_up_to_its_calls_across_the_nodes_a
         .await?;
     responder.kill().await?;
     hanging.result().await;
+    let added = |now: &Counted| {
+        [
+            now.ok - before.ok,
+            now.no_responders - before.no_responders,
+            now.responder_lost - before.responder_lost,
+            now.calls - before.calls,
+            now.admitted - before.admitted,
+            now.attempts_ok - before.attempts_ok,
+            now.attempts_lost - before.attempts_lost,
+        ]
+    };
+    let wanted = [3.0, 2.0, 1.0, 6.0, 6.0, 3.0, 1.0];
+    until(
+        "every counter of the workload reaching its count",
+        GRACE,
+        || async {
+            let now = counted(&cluster).await.ok()?;
+            added(&now)
+                .iter()
+                .zip(wanted)
+                .all(|(counted, wanted)| *counted >= wanted)
+                .then_some(())
+        },
+    )
+    .await?;
     let after = counted(&cluster).await?;
 
-    assert_eq!(
-        (
-            after.ok - before.ok,
-            after.no_responders - before.no_responders,
-            after.responder_lost - before.responder_lost,
-            after.calls - before.calls,
-            after.admitted - before.admitted,
-            after.attempts_ok - before.attempts_ok,
-            after.attempts_lost - before.attempts_lost,
-        ),
-        (3.0, 2.0, 1.0, 6.0, 6.0, 3.0, 1.0)
-    );
+    assert_eq!(added(&after), wanted);
     for node in &cluster.nodes {
         for sample in metrics::parse(&node.metrics().await?) {
             for label in FORBIDDEN_LABELS {

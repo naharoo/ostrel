@@ -23,8 +23,8 @@ use prost::Message as _;
 use crate::support::{
     FIRST_BACKOFF, LONG_CALL, LONGEST_CALL, Test, accepted, after_two_heartbeats,
     cluster_serving_contracts, cluster_serving_shipping, cluster_with, create_call, options,
-    order_call, outcome_of, recorded, retry_policy, retrying, summed, triple, until_backing_off,
-    watching_reapers,
+    order_call, outcome_of, recorded, retry_policy, retrying, summed, triple, until_attempts_ended,
+    until_backing_off, watching_reapers,
 };
 use crate::waiting::until_in;
 
@@ -458,6 +458,7 @@ async fn a_cancellation_nobody_asked_for_is_a_failed_attempt_that_a_policy_retry
         )
     );
     assert_eq!(ended.attempts, 2);
+    until_attempts_ended(&cluster, "RESPONDER_FAILED", 2.0).await?;
     assert_eq!(
         summed(
             &cluster,

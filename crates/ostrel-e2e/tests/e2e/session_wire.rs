@@ -19,7 +19,7 @@ use crate::session::{
 };
 use crate::support::{
     LONG_CALL, Test, accepted, cluster_serving_contracts, issue_call, outcome_of, recorded, summed,
-    triple,
+    triple, until_attempts_ended,
 };
 use crate::waiting::until_in;
 
@@ -296,6 +296,7 @@ async fn a_session_that_lists_drain_ack_is_sent_the_invocation_it_claimed_and_th
         Vec::new(),
         "the second call ended OK on the Session that registered after, and the drained one was sent nothing"
     );
+    until_attempts_ended(&queued.cluster, "OK", 2.0).await?;
     for (outcome, expected) in [("OK", 2.0), ("RESPONDER_LOST", 0.0)] {
         assert_eq!(
             summed(
