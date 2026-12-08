@@ -16,7 +16,9 @@ use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::raw_client::{RawStream, call_header};
 use ostrel_e2e::wait::{GRACE, bounded, until};
-use ostrel_e2e::warehouse::Behaviour;
+use ostrel_e2e::warehouse::{
+    Behaviour, FIRST_PERCENT, FIRST_REPORT, SECOND_PERCENT, SECOND_REPORT,
+};
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
     AttemptRef, CallHeader, CallState as WireState, CancelAck, Executed as WireExecuted,
@@ -24,10 +26,10 @@ use ostrel_proto::ostrel::gateway::v1::{
     Progress as WireProgress, Result as WireResult, attempt_state, invoke_client_frame,
     invoke_server_frame, result as wire_result, session_client_frame, session_server_frame,
 };
-use ostrel_sdk::{CallHandle, Completion};
+use ostrel_sdk::{CallHandle, CallTimeout, Completion};
 use ostrel_testkit::billing_contract::{self, Invoices};
 use ostrel_testkit::broadcast_contract::Notices;
-use ostrel_testkit::example_contract::Orders;
+use ostrel_testkit::example_contract::{Orders, OrdersClient, pb as orders_pb};
 use prost::Message as _;
 
 use crate::broadcast::{cluster_of_groups_with, notice_header, until_started};
@@ -728,5 +730,60 @@ async fn a_caller_that_lists_progress_is_sent_the_reports_of_two_groups_of_a_bro
         ["half way in east", "half way in north"],
         "the report of each group's branch reaches the caller, the second replacing the first on the call"
     );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_generated_client_is_handed_the_reports_of_its_handler_in_the_order_they_were_made_and_the_last_report_last()
+-> Test {
+    let cluster = cluster_with(asking_for_progress()).await?;
+    let mut responder = cluster.responder(0, "warehouse", 1)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::ReportsTwice {
+        first: "first".to_owned(),
+        second: "second".to_owned(),
+        finish: "finish".to_owned(),
+    }
+    .order_id("sdk-reports");
+    let (reports, mut heard) = tokio::sync::mpsc::unbounded_channel();
+    let call = OrdersClient::new(&caller)
+        .create(orders_pb::CreateOrderRequest {
+            order_id: order.clone(),
+            sku: "A-1".to_owned(),
+            quantity: 1,
+        })
+        .timeout(CallTimeout::try_from(LONGEST_CALL)?)
+        .on_progress(move |report| drop(reports.send(report)));
+    let call = tokio::spawn(async move { call.await });
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+
+    responder.release("first").await?;
+    let first = bounded("the first report", GRACE, heard.recv()).await?;
+    cluster.advance_clock(Duration::from_secs(10)).await?;
+    responder.release("second").await?;
+    let second = bounded("the second report", GRACE, heard.recv()).await?;
+    responder.release("finish").await?;
+    let answered = bounded("the call ending", GRACE, call).await??;
+    let after_the_last = bounded("the observer being dropped", GRACE, heard.recv()).await?;
+
+    let first = first.ok_or("the observer was dropped before the first report")?;
+    let second = second.ok_or("the observer was dropped before the second report")?;
+    assert_eq!(
+        (first.percent(), first.message()),
+        (Some(FIRST_PERCENT), FIRST_REPORT)
+    );
+    assert_eq!(
+        (second.percent(), second.message()),
+        (Some(SECOND_PERCENT), SECOND_REPORT)
+    );
+    assert_eq!(
+        after_the_last, None,
+        "no report follows the last one the handler made"
+    );
+    let response = answered.map_err(|failure| format!("{failure:?}"))?;
+    assert_eq!(response.order_id, order);
     Ok(())
 }
