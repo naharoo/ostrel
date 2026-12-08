@@ -19,6 +19,17 @@ fn call_id() -> CallId {
 }
 
 /// A conversation over a call stream nothing detaches from.
+/// What a test on the paused clock waits for before it says that a silent stream was not called broken.
+const UNBOUNDED_WAIT: Duration = Duration::from_hours(24);
+
+/// Reads the next frame of a stream that is to be called broken, which fails the test when the stream is
+/// waited on for ever instead of hanging it: a pending read on a paused clock has no timer to wake it.
+async fn read_within_the_silence(conversation: &mut Conversation) -> Result<Read, Ended> {
+    tokio::time::timeout(UNBOUNDED_WAIT, conversation.read())
+        .await
+        .expect("a silent stream is called broken instead of being waited on for ever")
+}
+
 fn reading(frames: ServerFrames) -> Conversation {
     let (detach, _signals) = channel(1);
     Conversation::new(frames, detach)
@@ -128,7 +139,7 @@ async fn a_stream_that_carries_no_frame_for_three_keepalive_intervals_is_broken(
     let mut conversation = reading(frames);
 
     assert_eq!(
-        conversation.read().await,
+        read_within_the_silence(&mut conversation).await,
         Err(Ended::Broken(StreamBroken::Silent {
             without_a_frame: KEEPALIVE_INTERVAL * MISSED_KEEPALIVES
         }))
@@ -303,7 +314,8 @@ async fn silence_after_accepted(interval: Option<prost_types::Duration>) -> Dura
     let mut conversation = reading(then_silent(vec![frame]));
     conversation.read().await.expect("the call was accepted");
     let started = tokio::time::Instant::now();
-    let Err(Ended::Broken(StreamBroken::Silent { without_a_frame })) = conversation.read().await
+    let Err(Ended::Broken(StreamBroken::Silent { without_a_frame })) =
+        read_within_the_silence(&mut conversation).await
     else {
         panic!("the stream is silent");
     };
@@ -369,7 +381,7 @@ async fn the_silence_before_the_accepted_frame_is_the_default_whatever_the_frame
     let mut conversation = reading(frames);
     let started = tokio::time::Instant::now();
 
-    let read = conversation.read().await;
+    let read = read_within_the_silence(&mut conversation).await;
 
     assert_eq!(
         read,

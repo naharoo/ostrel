@@ -176,9 +176,9 @@ async fn a_call_whose_stream_goes_silent_before_ostrel_accepted_it_is_never_sent
     ]);
     let client = client(&fake, issuing());
 
-    let failure = client
-        .start(create())
+    let failure = timeout(UNBOUNDED_WAIT, client.start(create()))
         .await
+        .expect("a silent stream is called broken instead of being waited on for ever")
         .expect_err("a stream that says nothing decides nothing");
 
     assert_eq!(
@@ -723,10 +723,13 @@ async fn a_call_with_a_named_key_and_no_marking_is_never_submitted_again_whateve
             ]),
         ]);
 
-        let failure = client(&fake, issuing())
-            .start(create().idempotency_key("order-17".to_owned()))
-            .await
-            .expect_err("the op may not read the key: no resubmission");
+        let failure = timeout(
+            UNBOUNDED_WAIT,
+            client(&fake, issuing()).start(create().idempotency_key("order-17".to_owned())),
+        )
+        .await
+        .expect("a call that broke ends instead of being waited on for ever")
+        .expect_err("the op may not read the key: no resubmission");
 
         assert_eq!(failure.executed(), Executed::Unknown);
         assert_eq!(fake.headers().len(), 1, "one CallHeader was ever written");
@@ -811,9 +814,9 @@ async fn a_keyed_call_whose_stream_stayed_silent_past_the_window_is_not_submitte
     let client = client(&fake, issuing());
     let silence = KEEPALIVE_INTERVAL * MISSED_KEEPALIVES;
 
-    let failure = client
-        .start(keyed())
+    let failure = timeout(UNBOUNDED_WAIT, client.start(keyed()))
         .await
+        .expect("a silent stream is called broken instead of being waited on for ever")
         .expect_err("the silence outlasted the window of resubmission");
 
     assert_eq!(
