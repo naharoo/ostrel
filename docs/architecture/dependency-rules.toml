@@ -180,6 +180,11 @@ may_depend_on = [
 ]
 dev_may_depend_on = []
 
+[crates.ostrel-bench]
+layer = "test-support"
+may_depend_on = ["ostrel-proto", "ostrel-sdk", "ostrel-testkit", "ostrel-e2e"]
+dev_may_depend_on = []
+
 # tooling
 
 [crates.xtask]

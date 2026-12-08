@@ -25,7 +25,7 @@ use crate::node_config::{
 use crate::ports::Ports;
 use crate::raw_client::{RawClient, RawError};
 use crate::reaper_passes::{passes_over, sweeps_over};
-use crate::redis::{Redis, RedisUnavailable, Server};
+use crate::redis::{Limits, Redis, RedisUnavailable, Server};
 use crate::registration_credits::{renewed, served};
 use crate::responder_args::ResponderArgs;
 use crate::responder_process::ResponderProcess;
@@ -128,6 +128,14 @@ pub struct Cluster {
 impl Cluster {
     /// Starts Redis, migrates it, and starts `options.nodes` nodes that all answer `/readyz` with 200.
     pub async fn start(options: ClusterOptions) -> Result<Self, ClusterError> {
+        Self::start_limited(options, None).await
+    }
+
+    /// As [`Cluster::start`], on a Redis that may use at most `limits` of the machine, when there are any.
+    pub async fn start_limited(
+        options: ClusterOptions,
+        limits: Option<Limits>,
+    ) -> Result<Self, ClusterError> {
         let mut options = options;
         let federated_issuer = match options.extra.options.federation.as_mut() {
             Some(federation) => {
@@ -138,7 +146,7 @@ impl Cluster {
             None => None,
         };
         options.extra.options.validate(&options.timing)?;
-        let redis = Redis::start_of(options.server).await?;
+        let redis = Redis::start_limited(options.server, limits).await?;
         let issuer = Issuer::start().await?;
         let dir = std::env::temp_dir().join(format!("ostrel-e2e-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).map_err(ClusterError::Directory)?;
