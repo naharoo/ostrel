@@ -7,7 +7,7 @@ use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 use super::dedup::{attached, concurrently, idempotent, in_flight, record};
 use super::events::await_event;
 use super::quotas::{admit_under, slots, throttled};
-use super::retrying::of_unclaimed;
+use super::retrying::{call_of_moved, of_unclaimed};
 use super::samples::{
     CALL_TIMEOUT, claim_request, dispatch_to, earlier, group, later, new_call, op, registration,
     session, subjects, unicast_attempt,
@@ -19,9 +19,9 @@ use super::{
     BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend, conformance_start,
 };
 use crate::types::{
-    CallMove, CallRecord, CallSelector, CallState, CancelRequest, CancelResult, Channel, Event,
-    ExpiryKind, ExpirySubject, Made, Moved, NewCall, Next, QueueGroup, Registration, Resolve,
-    ResolveReason, ResolveTarget, Transition,
+    CallRecord, CallSelector, CallState, CancelRequest, CancelResult, Channel, Event, ExpiryKind,
+    ExpirySubject, Made, Moved, NewCall, Next, QueueGroup, Registration, Resolve, ResolveReason,
+    ResolveTarget, Transition,
 };
 use crate::{Backend, BackendError};
 
@@ -42,11 +42,7 @@ fn until(call: &NewCall) -> Ts {
 fn moved(made: Made, left: CallState, entered: CallState, outcome: Option<Outcome>) -> Transition {
     Transition::Applied(Moved {
         made,
-        call: CallMove {
-            left,
-            entered,
-            outcome,
-        },
+        call: call_of_moved(create(), conformance_start(), left, entered, outcome),
         attempts: Vec::new(),
     })
 }
@@ -434,11 +430,13 @@ pub async fn f151_a_responder_that_appears_takes_the_waiting_call_exactly_once<
         applied,
         vec![Moved {
             made: Made::New,
-            call: CallMove {
-                left: CallState::Waiting,
-                entered: CallState::Queued,
-                outcome: None,
-            },
+            call: call_of_moved(
+                create(),
+                conformance_start(),
+                CallState::Waiting,
+                CallState::Queued,
+                None
+            ),
             attempts: Vec::new(),
         }],
         "of ten racing dispatchers exactly one takes the waiting call"
@@ -713,16 +711,18 @@ pub async fn f153_the_deadline_cancel_and_failure_outrank_the_wait_and_remove_it
             outcome: call_outcome(cancelled.call_id, OutcomeCode::Cancelled, Executed::No, 0),
             moved: Moved {
                 made: Made::New,
-                call: CallMove {
-                    left: CallState::Waiting,
-                    entered: CallState::Completed,
-                    outcome: Some(call_outcome(
+                call: call_of_moved(
+                    create(),
+                    conformance_start(),
+                    CallState::Waiting,
+                    CallState::Completed,
+                    Some(call_outcome(
                         cancelled.call_id,
                         OutcomeCode::Cancelled,
                         Executed::No,
                         0
-                    )),
-                },
+                    ))
+                ),
                 attempts: Vec::new(),
             },
         },

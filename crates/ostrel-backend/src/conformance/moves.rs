@@ -3,7 +3,7 @@ use std::time::Duration;
 use ostrel_proto::identifiers::{AttemptRef, CallId, OpId};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
-use super::retrying::of_unclaimed;
+use super::retrying::{attempt_of_moved, call_of_moved, of_unclaimed};
 use super::samples::{later, new_call, op};
 use super::scenarios::{
     GROUP, attempt_outcome, call_outcome, call_with_stop_grace, call_with_timers, decided,
@@ -53,11 +53,7 @@ fn of_call(reason: ResolveReason, call_id: CallId, next: Next) -> Resolve {
 
 /// A call that changed state from `left` to `entered`, ending with `outcome` when `entered` is terminal.
 fn call_moved(left: CallState, entered: CallState, outcome: Option<Outcome>) -> CallMove {
-    CallMove {
-        left,
-        entered,
-        outcome,
-    }
+    call_of_moved(create(), conformance_start(), left, entered, outcome)
 }
 
 fn attempt_moved(
@@ -66,12 +62,7 @@ fn attempt_moved(
     entered: AttemptPhase,
     outcome: Option<Outcome>,
 ) -> AttemptMove {
-    AttemptMove {
-        attempt: attempt.clone(),
-        left,
-        entered,
-        outcome,
-    }
+    attempt_of_moved(create(), attempt, left, entered, outcome)
 }
 
 fn made_new(call: CallMove, attempts: Vec<AttemptMove>) -> Moved {

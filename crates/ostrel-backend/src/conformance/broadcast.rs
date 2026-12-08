@@ -36,8 +36,8 @@ use super::dedup::{TERMS, concurrently, keyed_with, record};
 use super::events::next_event;
 use super::quotas::{admit_under, slots, throttled};
 use super::retrying::{
-    BACKOFF, attempt_moved, by_id, call_moved, cancel_request, claim_one, claimed_of, deadline_of,
-    fail, number, of_unclaimed, queue_expired, timed_out,
+    BACKOFF, attempt_of_moved, by_id, call_of_moved, cancel_request, claim_one, claimed_of,
+    deadline_of, fail, number, of_unclaimed, queue_expired, timed_out,
 };
 use super::samples::{
     ATTEMPT_LEASE_TTL, claim_request, dispatch_to, earlier, group, later, new_call, op,
@@ -51,10 +51,10 @@ use super::{
     BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend, conformance_start,
 };
 use crate::types::{
-    Admission, AttemptPhase, AttemptResult, BranchRecord, CallRecord, CallState, CancelResult,
-    Channel, CollectRule, Completion, DecidedOutcome, DedupRecordState, DispatchSpec, Event,
-    EventStream, ExpiryKind, ExpirySubject, Invocation, Made, NewCall, Next, Registration,
-    ResolveReason, Target, Transition,
+    Admission, AttemptMove, AttemptPhase, AttemptResult, BranchRecord, CallMove, CallRecord,
+    CallState, CancelResult, Channel, CollectRule, Completion, DecidedOutcome, DedupRecordState,
+    DispatchSpec, Event, EventStream, ExpiryKind, ExpirySubject, Invocation, Made, Moved, NewCall,
+    Next, Registration, ResolveReason, Target, Transition,
 };
 use crate::{Backend, BackendError};
 
@@ -72,6 +72,21 @@ pub(super) fn broadcast_call(at: Ts) -> NewCall {
         policy.dispatch = Dispatch::Broadcast.into();
     }
     call
+}
+
+/// A move of a Broadcast call of [`alerts`] admitted at [`conformance_start`].
+fn call_moved(left: CallState, entered: CallState, outcome: Option<Outcome>) -> CallMove {
+    call_of_moved(alerts(), conformance_start(), left, entered, outcome)
+}
+
+/// A move of an attempt of a call of [`alerts`], in the group of its branch.
+fn attempt_moved(
+    attempt: &AttemptRef,
+    left: AttemptPhase,
+    entered: AttemptPhase,
+    outcome: Option<Outcome>,
+) -> AttemptMove {
+    attempt_of_moved(alerts(), attempt, left, entered, outcome)
 }
 
 fn with_limit(mut call: NewCall, limit: u32) -> NewCall {
@@ -1881,11 +1896,11 @@ pub async fn f92_a_waiting_broadcast_is_rescheduled_from_waiting_to_waiting_and_
     );
     assert_eq!(
         backend.wait(&id, until, Some(recheck)).await?,
-        Transition::Applied(super::retrying::made_again(
-            CallState::Waiting,
-            None,
-            Vec::new()
-        )),
+        Transition::Applied(Moved {
+            made: Made::Replay,
+            call: call_moved(CallState::Waiting, CallState::Waiting, None),
+            attempts: Vec::new()
+        }),
         "the same wait sent again is a replay"
     );
     fixture.clock().set(recheck)?;

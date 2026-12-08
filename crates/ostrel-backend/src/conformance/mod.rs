@@ -32,6 +32,7 @@ mod group_concurrency;
 mod invocation_fields;
 mod membership;
 mod meta;
+mod move_identity;
 mod moves;
 mod nodes;
 mod notifications;
@@ -224,6 +225,10 @@ pub use membership::{
 };
 pub use meta::{
     f1_now_is_monotonic_non_decreasing, f114_migrate_sets_the_layout_version_idempotently,
+};
+pub use move_identity::{
+    f245_a_move_names_the_op_pattern_and_admission_of_its_call_and_the_op_and_group_of_its_attempts,
+    f246_a_move_of_a_broadcast_names_the_group_of_the_branch_whose_attempt_it_names,
 };
 pub use moves::{
     f132_admit_says_whether_it_made_the_call_or_replayed_its_admission,
@@ -476,6 +481,8 @@ macro_rules! run_conformance {
             f134_complete_reports_the_attempt_and_call_it_ended_and_a_replay_reports_none,
             f135_resolve_reports_what_each_reason_ended_or_stopped,
             f136_cancel_reports_what_it_stopped_or_finished_and_a_repeat_reports_a_replay,
+            f245_a_move_names_the_op_pattern_and_admission_of_its_call_and_the_op_and_group_of_its_attempts,
+            f246_a_move_of_a_broadcast_names_the_group_of_the_branch_whose_attempt_it_names,
             f137_a_registration_records_its_owning_client_and_only_that_client_may_rebind_it,
             f22_dedup_admits_a_new_call_attaches_an_equal_request_and_conflicts_with_another,
             f24_an_expired_dedup_record_is_treated_absent,

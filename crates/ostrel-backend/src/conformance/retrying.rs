@@ -3,8 +3,10 @@
 
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, CallId, NodeId, OpId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_proto::identifiers::{
+    AttemptNumber, AttemptRef, Branch, CallId, GroupName, NodeId, OpId, Ts,
+};
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, Outcome, OutcomeCode};
 
 use super::events::next_event;
 use super::samples::{
@@ -116,19 +118,55 @@ pub(super) fn deadline_of(call_id: CallId) -> Resolve {
     of_call(ResolveReason::Deadline, call_id, Next::Final)
 }
 
+/// A move of a call of [`create`] admitted at [`conformance_start`]: what every scenario of this module and of
+/// the ones that share its helpers admits.
 pub(super) fn call_moved(
     left: CallState,
     entered: CallState,
     outcome: Option<Outcome>,
 ) -> CallMove {
+    call_of_moved(create(), conformance_start(), left, entered, outcome)
+}
+
+/// A move of a request-response call of `op` admitted at `admitted_at`.
+pub(super) fn call_of_moved(
+    op: OpId,
+    admitted_at: Ts,
+    left: CallState,
+    entered: CallState,
+    outcome: Option<Outcome>,
+) -> CallMove {
     CallMove {
+        op,
+        exchange_pattern: ExchangePattern::RequestResponse,
+        admitted_at,
         left,
         entered,
         outcome,
     }
 }
 
+/// The group an attempt ran in: the group of its branch, or [`GROUP`] for a unicast call.
+fn group_of(attempt: &AttemptRef) -> GroupName {
+    match &attempt.branch {
+        Branch::Group(name) => name.clone(),
+        Branch::Unicast => group(GROUP),
+    }
+}
+
+/// A move of an attempt of a call of [`create`].
 pub(super) fn attempt_moved(
+    attempt: &AttemptRef,
+    left: AttemptPhase,
+    entered: AttemptPhase,
+    outcome: Option<Outcome>,
+) -> AttemptMove {
+    attempt_of_moved(create(), attempt, left, entered, outcome)
+}
+
+/// A move of an attempt of a call of `op`.
+pub(super) fn attempt_of_moved(
+    op: OpId,
     attempt: &AttemptRef,
     left: AttemptPhase,
     entered: AttemptPhase,
@@ -136,6 +174,8 @@ pub(super) fn attempt_moved(
 ) -> AttemptMove {
     AttemptMove {
         attempt: attempt.clone(),
+        op,
+        group: group_of(attempt),
         left,
         entered,
         outcome,
