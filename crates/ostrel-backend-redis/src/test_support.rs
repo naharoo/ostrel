@@ -44,6 +44,7 @@ impl TestRedis {
         let container = GenericImage::new("redis", "7.0-alpine")
             .with_exposed_port(REDIS_PORT.tcp())
             .with_wait_for(WaitFor::message_on_stdout("Ready to accept connections"))
+            .with_container_name(crate::container_name::unique("redis"))
             .with_cmd(command)
             .start()
             .await

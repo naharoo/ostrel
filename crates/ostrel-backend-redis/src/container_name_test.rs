@@ -1,4 +1,4 @@
-use super::*;
+use crate::container_name::unique;
 
 #[test]
 fn two_names_for_one_role_differ() {

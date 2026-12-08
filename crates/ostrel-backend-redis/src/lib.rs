@@ -11,6 +11,8 @@ mod completion;
 mod connection;
 #[cfg(test)]
 mod container_name;
+#[cfg(test)]
+mod container_name_test;
 mod continuation;
 mod contracts;
 mod dedup;
