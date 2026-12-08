@@ -1352,3 +1352,7 @@ impl futures_core::Stream for Announcements {
         self.0.poll_recv(context)
     }
 }
+
+#[cfg(test)]
+#[path = "test_support_test.rs"]
+mod test_support_test;
