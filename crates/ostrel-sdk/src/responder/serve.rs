@@ -54,6 +54,8 @@ pub enum ServeError {
     },
     #[error("the node broke the session protocol: {0}")]
     Violated(SessionViolation),
+    /// What only [`Ready::wait`] answers: the responder stopped without an error before the node accepted every
+    /// registration, or was dropped without being run. [`Serve::run`] and [`Serve::run_until`] never return it.
     #[error("the responder stopped before the node accepted every registration")]
     StoppedBeforeReady,
 }
@@ -171,6 +173,9 @@ impl Serve {
     /// A signal that completes once the node accepted every registration of the responder, which a program
     /// awaits before it relies on being served. It is the signal of the responder that runs: asking again
     /// replaces the one given before, which then fails as a responder that never ran does.
+    ///
+    /// It takes `&mut self` and not `self`: a by-value form would hand the responder back together with its
+    /// signal, which reads worse than asking for the signal and then running the responder.
     pub fn ready(&mut self) -> Ready {
         let (sender, receiver) = oneshot::channel();
         self.ready = Some(sender);

@@ -544,7 +544,11 @@ impl Client {
                 Ok(Read::Decided(outcome, listed)) => {
                     return Ok(finished(outcome, received, listed));
                 }
-                Ok(Read::Accepted(_call)) => return Err(before_accepted(ServerFrameKind::Branch)),
+                Ok(Read::Accepted(_call)) => {
+                    return Err(Failure::interrupted(Interruption::Protocol(
+                        ProtocolViolation::AcceptedAfterBranch,
+                    )));
+                }
                 Ok(Read::Progress(_report)) => {
                     return Err(before_accepted(ServerFrameKind::Progress));
                 }
