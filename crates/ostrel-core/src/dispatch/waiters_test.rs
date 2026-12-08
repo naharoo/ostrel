@@ -109,6 +109,7 @@ async fn an_at_most_once_call_a_waiter_holds_has_a_lease_of_two_recheck_interval
 async fn the_lease_of_a_waiter_never_outlasts_the_end_of_the_wait() {
     let (fixture, backend_time) = patient().await;
     backend_time.advance(Duration::from_secs(2)).unwrap();
+    fixture.local.advance(Duration::from_secs(2)).unwrap();
     let waiters = Waiters::new(ROOM);
 
     hold(&fixture, &waiters).await;
