@@ -3103,3 +3103,133 @@ async fn a_pipeline_without_waiters_leaves_the_wait_to_the_reaper() {
         Ts::try_from(now.unix_micros() + i64::try_from(interval.as_micros()).unwrap()).unwrap()
     );
 }
+
+async fn keyed_admission_answered(answer: Option<Admission>) -> (Fixture, Arc<Metrics>) {
+    let mut fixture = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+    if let Some(answer) = answer {
+        script_admission(&fixture, answer);
+    }
+    let metrics = metrics_of(&fixture);
+    let _answered = pipeline(&fixture)
+        .measured_by(Arc::clone(&metrics))
+        .admit(fixture.request.clone())
+        .await;
+    (fixture, metrics)
+}
+
+fn dedup_results(fixture: &Fixture, metrics: &Metrics) -> Vec<(&'static str, Option<f64>)> {
+    ["new", "attached", "conflict", "cached", "expired"]
+        .into_iter()
+        .map(|result| {
+            (
+                result,
+                series(
+                    &metrics.render(),
+                    "ostrel_dedup_total",
+                    &[("op", &fixture.request.op), ("result", result)],
+                ),
+            )
+        })
+        .collect()
+}
+
+fn counted_once_as(result: &str) -> Vec<(&'static str, Option<f64>)> {
+    ["new", "attached", "conflict", "cached", "expired"]
+        .into_iter()
+        .map(|each| (each, (each == result).then_some(1.0)))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_call_that_claims_a_key_and_creates_its_record_is_counted_new() {
+    let (fixture, metrics) = keyed_admission_answered(None).await;
+
+    assert_eq!(dedup_results(&fixture, &metrics), counted_once_as("new"));
+}
+
+#[tokio::test]
+async fn a_call_that_claims_no_key_is_counted_by_no_dedup_result() {
+    let fixture = fixture().await;
+    let metrics = metrics_of(&fixture);
+
+    pipeline(&fixture)
+        .measured_by(Arc::clone(&metrics))
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(series(&metrics.render(), "ostrel_dedup_total", &[]), None);
+}
+
+#[tokio::test]
+async fn a_duplicate_of_a_call_in_flight_is_counted_attached_and_of_a_kept_result_cached() {
+    for (state, result) in [
+        (DedupRecordState::InFlight, "attached"),
+        (DedupRecordState::Completed { cached: true }, "cached"),
+    ] {
+        let (fixture, metrics) = keyed_admission_answered(Some(Admission::Attached {
+            call_id: original(),
+            record_state: state,
+            made: Made::New,
+        }))
+        .await;
+
+        assert_eq!(
+            dedup_results(&fixture, &metrics),
+            counted_once_as(result),
+            "{state:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_duplicate_whose_kept_result_is_gone_is_counted_expired() {
+    let (fixture, metrics) = keyed_admission_answered(Some(Admission::Attached {
+        call_id: original(),
+        record_state: DedupRecordState::Completed { cached: false },
+        made: Made::New,
+    }))
+    .await;
+
+    assert_eq!(
+        dedup_results(&fixture, &metrics),
+        counted_once_as("expired")
+    );
+}
+
+#[tokio::test]
+async fn a_key_held_for_another_request_is_counted_conflict_once_whether_or_not_the_answer_is_a_replay()
+ {
+    for made in [Made::New, Made::Replay] {
+        let (fixture, metrics) = keyed_admission_answered(Some(Admission::Conflict {
+            call_id: original(),
+            made,
+        }))
+        .await;
+
+        assert_eq!(
+            dedup_results(&fixture, &metrics),
+            counted_once_as("conflict"),
+            "{made:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_admission_the_backend_throttled_claims_no_record_and_is_counted_by_no_dedup_result() {
+    let mut fixture = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+    fixture
+        .backend
+        .script_admits([throttle(Duration::from_secs(1))]);
+    let metrics = metrics_of(&fixture);
+
+    let refused = pipeline(&fixture)
+        .measured_by(Arc::clone(&metrics))
+        .admit(fixture.request.clone())
+        .await;
+
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(series(&metrics.render(), "ostrel_dedup_total", &[]), None);
+}
