@@ -17,6 +17,8 @@ pub enum ArgsError {
     NotANumber { flag: &'static str, value: String },
     #[error("`--calls` is zero: a benchmark needs at least one call")]
     NoCalls,
+    #[error("`--poll-ms` is zero: a poll interval must be positive")]
+    NoPoll,
     #[error("`{0}` is not a Backend the harness runs on: redis, memory or both")]
     UnknownBackend(String),
 }
@@ -39,6 +41,8 @@ pub struct Options {
     pub only: Vec<String>,
     /// How many calls the call benchmarks make.
     pub calls: usize,
+    /// The claim poll interval of the nodes on Redis, in milliseconds; unset leaves the harness's own.
+    pub poll_ms: Option<u64>,
 }
 
 impl Options {
@@ -53,6 +57,7 @@ impl Options {
             backends: Backends::Both,
             only: Vec::new(),
             calls: DEFAULT_CALLS,
+            poll_ms: None,
         };
         let mut args = args.into_iter();
         while let Some(flag) = args.next() {
@@ -65,6 +70,7 @@ impl Options {
                 "--backend" => options.backends = backends(value)?,
                 "--only" => options.only.push(value),
                 "--calls" => options.calls = calls(&value)?,
+                "--poll-ms" => options.poll_ms = Some(poll_ms(&value)?),
                 _unknown => return Err(ArgsError::Unknown(flag)),
             }
         }
@@ -87,6 +93,17 @@ fn calls(value: &str) -> Result<usize, ArgsError> {
         Ok(calls) => Ok(calls),
         Err(_not_a_number) => Err(ArgsError::NotANumber {
             flag: "--calls",
+            value: value.to_owned(),
+        }),
+    }
+}
+
+fn poll_ms(value: &str) -> Result<u64, ArgsError> {
+    match value.parse::<u64>() {
+        Ok(0) => Err(ArgsError::NoPoll),
+        Ok(poll) => Ok(poll),
+        Err(_not_a_number) => Err(ArgsError::NotANumber {
+            flag: "--poll-ms",
             value: value.to_owned(),
         }),
     }

@@ -125,8 +125,8 @@ pub(crate) async fn watches(
     client: &Client,
     responder: &mut ostrel_e2e::responder_process::ResponderProcess,
     parties: &[usize],
-) -> Result<Vec<Row>, BenchError> {
-    let mut rows = Vec::new();
+    rows: &mut Vec<Row>,
+) -> Result<(), BenchError> {
     for &party_count in parties {
         let gate = format!("watch-{party_count}");
         let order = Behaviour::Gate(gate.clone()).order_id(&format!("watch-{party_count}"));
@@ -197,7 +197,7 @@ pub(crate) async fn watches(
             None,
         )?);
     }
-    Ok(rows)
+    Ok(())
 }
 
 /// A call whose first attempt fails and whose retry is due [`RETRY_BACKOFF`] later: what the call took beyond

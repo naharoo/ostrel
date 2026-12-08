@@ -71,6 +71,9 @@ impl Rig {
                     &options.responder_binary.to_string_lossy(),
                     1,
                 );
+                if let Some(poll) = options.poll_ms {
+                    cluster_options.timing.poll_interval = std::time::Duration::from_millis(poll);
+                }
                 cluster_options.extra = Extra {
                     options: ConfigOptions {
                         retry,

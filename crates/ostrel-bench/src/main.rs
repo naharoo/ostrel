@@ -84,7 +84,20 @@ async fn measure(backend: Backend, name: &str, options: &Options) -> Result<Vec<
     let mut responder = rig.responder("bench", benches::RESPONDER_CAPACITY).await?;
     match name {
         "unary" => benches::unary(&rig.client, options.calls).await,
-        "watch" => benches::watches(&rig.client, &mut responder, &WATCH_PARTIES).await,
+        "watch" => {
+            let mut rows = Vec::new();
+            let measured =
+                benches::watches(&rig.client, &mut responder, &WATCH_PARTIES, &mut rows).await;
+            if let Err(error) = measured {
+                let printed = rows.iter().map(|row| row.name.clone()).collect::<Vec<_>>();
+                writeln!(
+                    std::io::stdout(),
+                    "[{}] watch stopped: {error} (rows before it: {printed:?})",
+                    backend.name()
+                )?;
+            }
+            Ok(rows)
+        }
         _retry => benches::retry(&rig.client).await,
     }
 }
