@@ -13,11 +13,14 @@ use crate::backoff::{Draw, ReconnectBackoff};
 use crate::config::{ClientId, ClientSecret, Credentials};
 use crate::conversation::{Conversation, KEEPALIVE_INTERVAL, MISSED_KEEPALIVES, ServerFrames};
 use crate::gateway::Gateway;
-use crate::outcome::{Completion, Interruption, ProtocolViolation, StreamBroken};
+use crate::outcome::{
+    Completion, Interruption, ProtocolViolation, ServerFrameKind, StreamBroken,
+};
 use crate::snapshot::CallState;
 use crate::test_support::{
-    Answer, FakeGateway, NOW, accepted, accepted_call, at, carrying, failed, keepalive, logging,
-    moved, no_assertion, progress, progress_of, responded, then_silent,
+    Answer, FakeGateway, NOW, accepted, accepted_call, at, branch, branch_ended, branch_result,
+    call_stream, carrying, decided, failed, keepalive, logging, moved, no_assertion, progress,
+    progress_of, responded, then_silent,
 };
 use crate::token::{ClientTokens, EndpointAnswer, TokenError, TokenSource};
 
@@ -680,5 +683,392 @@ async fn a_report_above_a_hundred_ends_the_wait_with_the_violation_and_is_not_de
         Completion::Failed(Failure::interrupted(Interruption::Protocol(
             ProtocolViolation::ProgressOutOfRange { percent: 101 }
         )))
+    );
+}
+
+fn broadcasting_on(
+    gateway: Arc<Gateway>,
+    frames: ServerFrames,
+) -> (BroadcastHandle, Receiver<()>) {
+    let (handle, signals) = waiting_on(gateway, frames);
+    (handle.broadcasting(), signals)
+}
+
+fn won(group: &str, payload: &[u8]) -> BranchResult {
+    BranchResult::new(group, Completion::Response(payload.to_vec()))
+}
+
+fn violated(violation: ProtocolViolation) -> Completion {
+    Completion::Failed(Failure::interrupted(Interruption::Protocol(violation)))
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_broadcast_yields_each_branch_as_its_frame_arrives_and_then_the_decided_call() {
+    let fake = FakeGateway::answering(Vec::new());
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (mut handle, _signals) = broadcasting_on(
+        gateway,
+        carrying(vec![
+            branch(branch_result("east", b"one")),
+            keepalive(),
+            branch(branch_ended("west", OutcomeCode::ResponderLost)),
+            decided(
+                b"one",
+                vec![
+                    branch_result("east", b"one"),
+                    branch_ended("west", OutcomeCode::ResponderLost),
+                ],
+            ),
+        ]),
+    );
+
+    let first = handle.next_branch().await;
+    let second = handle.next_branch().await;
+    let end = handle.next_branch().await;
+    let collected = handle.collect().await;
+
+    assert_eq!(first, Some(won("east", b"one")));
+    assert_eq!(
+        second.map(|branch| branch.group().to_owned()),
+        Some("west".to_owned())
+    );
+    assert_eq!(end, None);
+    assert_eq!(collected.outcome(), &Completion::Response(b"one".to_vec()));
+    assert_eq!(
+        collected
+            .branches()
+            .iter()
+            .map(BranchResult::group)
+            .collect::<Vec<_>>(),
+        vec!["east", "west"]
+    );
+    assert_eq!(collected.branches()[0], won("east", b"one"));
+    assert_eq!(fake.attachments().len(), 0, "nothing re-attached");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_caller_that_only_collects_gets_every_branch_of_the_final_frame_in_its_order() {
+    let fake = FakeGateway::answering(Vec::new());
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, _signals) = broadcasting_on(
+        gateway,
+        carrying(vec![
+            branch(branch_result("west", b"two")),
+            branch(branch_result("east", b"one")),
+            decided(
+                b"one",
+                vec![branch_result("east", b"one"), branch_result("west", b"two")],
+            ),
+        ]),
+    );
+
+    let collected = handle.collect().await;
+
+    assert_eq!(
+        collected,
+        Collected::new(
+            Completion::Response(b"one".to_vec()),
+            vec![won("east", b"one"), won("west", b"two")]
+        ),
+        "the branches come in the order of the dispatch the final frame lists, not of arrival"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_broadcast_decided_with_no_branch_collects_none() {
+    let fake = FakeGateway::answering(Vec::new());
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, _signals) = broadcasting_on(
+        gateway,
+        carrying(vec![failed(OutcomeCode::Incomplete, Executed::No)]),
+    );
+
+    let collected = handle.collect().await;
+
+    assert_eq!(collected.branches(), &[]);
+    assert!(matches!(
+        collected.outcome(),
+        Completion::Failed(failure) if failure.code() == OutcomeCode::Incomplete
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dropped_broadcast_handle_reads_and_writes_nothing_more() {
+    let fake = FakeGateway::answering(Vec::new());
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (writer, frames) = call_stream();
+    let (mut handle, mut signals) = broadcasting_on(gateway, frames);
+    writer.writes(branch(branch_result("east", b"one"))).await;
+
+    let first = handle.next_branch().await;
+    assert_eq!(first, Some(won("east", b"one")));
+    assert!(!writer.is_dropped(), "the stream is still held while the handle is");
+    drop(handle);
+
+    assert!(writer.is_dropped(), "the stream is no longer read");
+    assert_eq!(
+        signals.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Disconnected),
+        "no detach was written, and the stream's own end of it is gone with the handle"
+    );
+    assert_eq!(fake.attachments().len(), 0);
+    assert_eq!(fake.cancels().len(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_branch_a_re_attached_stream_repeats_is_yielded_once() {
+    let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::Closing(vec![
+        accepted(call_id(), at(DEADLINE)),
+        branch(branch_result("east", b"one")),
+        branch(branch_result("west", b"two")),
+        decided(
+            b"one",
+            vec![branch_result("east", b"one"), branch_result("west", b"two")],
+        ),
+    ])]);
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (mut handle, _signals) = broadcasting_on(
+        gateway,
+        carrying(vec![branch(branch_result("east", b"one"))]),
+    );
+
+    let first = handle.next_branch().await;
+    let second = handle.next_branch().await;
+    let end = handle.next_branch().await;
+
+    assert_eq!(first, Some(won("east", b"one")));
+    assert_eq!(second, Some(won("west", b"two")));
+    assert_eq!(end, None, "east is not yielded a second time");
+    assert_eq!(fake.attachments().len(), 1);
+    assert_eq!(
+        handle.collect().await,
+        Collected::new(
+            Completion::Response(b"one".to_vec()),
+            vec![won("east", b"one"), won("west", b"two")]
+        )
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_final_frame_that_lists_a_branch_no_frame_carried_breaks_the_protocol() {
+    let fake = FakeGateway::answering(Vec::new());
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, _signals) = broadcasting_on(
+        gateway,
+        carrying(vec![
+            branch(branch_result("east", b"one")),
+            decided(
+                b"one",
+                vec![branch_result("east", b"one"), branch_result("west", b"two")],
+            ),
+        ]),
+    );
+
+    assert_eq!(
+        handle.collect().await,
+        Collected::new(
+            violated(ProtocolViolation::BranchMissingFromFinal {
+                group: "west".to_owned()
+            }),
+            Vec::new()
+        )
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_final_frame_that_leaves_out_a_branch_a_frame_carried_breaks_the_protocol() {
+    let fake = FakeGateway::answering(Vec::new());
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, _signals) = broadcasting_on(
+        gateway,
+        carrying(vec![
+            branch(branch_result("east", b"one")),
+            branch(branch_result("west", b"two")),
+            decided(b"one", vec![branch_result("east", b"one")]),
+        ]),
+    );
+
+    assert_eq!(
+        handle.collect().await,
+        Collected::new(
+            violated(ProtocolViolation::BranchNotInFinal {
+                group: "west".to_owned()
+            }),
+            Vec::new()
+        )
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_final_frame_that_gives_a_branch_another_result_than_its_frame_breaks_the_protocol() {
+    let fake = FakeGateway::answering(Vec::new());
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, _signals) = broadcasting_on(
+        gateway,
+        carrying(vec![
+            branch(branch_result("east", b"one")),
+            decided(b"one", vec![branch_ended("east", OutcomeCode::ResponderLost)]),
+        ]),
+    );
+
+    assert_eq!(
+        handle.collect().await,
+        Collected::new(
+            violated(ProtocolViolation::BranchDiffersFromFinal {
+                group: "east".to_owned()
+            }),
+            Vec::new()
+        )
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_final_frame_that_gives_a_branch_another_payload_than_its_frame_breaks_the_protocol() {
+    let fake = FakeGateway::answering(Vec::new());
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, _signals) = broadcasting_on(
+        gateway,
+        carrying(vec![
+            branch(branch_result("east", b"one")),
+            decided(b"one", vec![branch_result("east", b"other")]),
+        ]),
+    );
+
+    assert_eq!(
+        handle.collect().await,
+        Collected::new(
+            violated(ProtocolViolation::BranchDiffersFromFinal {
+                group: "east".to_owned()
+            }),
+            Vec::new()
+        )
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_branch_without_an_outcome_breaks_the_protocol_and_is_not_yielded() {
+    let fake = FakeGateway::answering(Vec::new());
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let mut without = branch_result("east", b"one");
+    without.outcome = None;
+    let (mut handle, _signals) =
+        broadcasting_on(gateway, carrying(vec![branch(without), decided(b"", Vec::new())]));
+
+    let yielded = handle.next_branch().await;
+
+    assert_eq!(yielded, None);
+    assert_eq!(
+        handle.collect().await,
+        Collected::new(
+            violated(ProtocolViolation::BranchWithoutOutcome {
+                group: "east".to_owned()
+            }),
+            Vec::new()
+        )
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_branch_frame_after_the_final_frame_is_never_read() {
+    let fake = FakeGateway::answering(Vec::new());
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, _signals) = broadcasting_on(
+        gateway,
+        carrying(vec![
+            branch(branch_result("east", b"one")),
+            decided(b"one", vec![branch_result("east", b"one")]),
+            branch(branch_result("west", b"late")),
+        ]),
+    );
+
+    assert_eq!(
+        handle.collect().await,
+        Collected::new(Completion::Response(b"one".to_vec()), vec![won("east", b"one")])
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_branch_frame_on_a_call_that_is_no_broadcast_breaks_the_protocol() {
+    let fake = FakeGateway::answering(Vec::new());
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, _signals) = waiting_on(
+        gateway,
+        carrying(vec![
+            branch(branch_result("east", b"one")),
+            responded(b"the response"),
+        ]),
+    );
+
+    assert_eq!(
+        handle.result().await,
+        violated(ProtocolViolation::UnexpectedFrame {
+            frame: ServerFrameKind::Branch
+        })
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_final_frame_that_lists_branches_on_a_call_that_is_no_broadcast_breaks_the_protocol() {
+    let fake = FakeGateway::answering(Vec::new());
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, _signals) = waiting_on(
+        gateway,
+        carrying(vec![decided(b"one", vec![branch_result("east", b"one")])]),
+    );
+
+    assert_eq!(
+        handle.result().await,
+        violated(ProtocolViolation::UnexpectedFrame {
+            frame: ServerFrameKind::Branch
+        })
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn progress_and_branch_frames_interleave_and_a_re_attach_repeats_neither() {
+    let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::Closing(vec![
+        accepted(call_id(), at(DEADLINE)),
+        progress_of(Some(10), "asking", None),
+        branch(branch_result("east", b"one")),
+        progress_of(Some(60), "waiting", None),
+        branch(branch_result("west", b"two")),
+        decided(
+            b"one",
+            vec![branch_result("east", b"one"), branch_result("west", b"two")],
+        ),
+    ])]);
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (mut handle, _signals) = broadcasting_on(
+        gateway,
+        carrying(vec![
+            progress_of(Some(10), "asking", None),
+            branch(branch_result("east", b"one")),
+        ]),
+    );
+    let mut reports = Vec::new();
+
+    let first = handle
+        .next_branch_reporting(|report| reports.push(report))
+        .await;
+    let second = handle
+        .next_branch_reporting(|report| reports.push(report))
+        .await;
+    let collected = handle
+        .collect_reporting(|report| reports.push(report))
+        .await;
+
+    assert_eq!(first, Some(won("east", b"one")));
+    assert_eq!(second, Some(won("west", b"two")));
+    assert_eq!(
+        reports,
+        vec![report(10, "asking"), report(60, "waiting")],
+        "the repeat of the first report, after a branch frame, is not news"
+    );
+    assert_eq!(
+        collected,
+        Collected::new(
+            Completion::Response(b"one".to_vec()),
+            vec![won("east", b"one"), won("west", b"two")]
+        )
     );
 }

@@ -12,11 +12,12 @@ use crate::backoff::ReconnectBackoff;
 use crate::config::{ClientId, ClientSecret, Credentials};
 use crate::conversation::{KEEPALIVE_INTERVAL, MISSED_KEEPALIVES};
 use crate::gateway::Gateway;
+use crate::handle::BranchResult;
 use crate::outcome::{Completion, Interruption, ProtocolViolation, ServerFrameKind, StreamBroken};
 use crate::snapshot::CallState;
 use crate::test_support::{
-    Answer, FakeGateway, NOW, accepted, accepted_attaching, at, failed, moved, no_assertion,
-    progress, responded,
+    Answer, FakeGateway, NOW, accepted, accepted_attaching, at, branch, branch_result, decided,
+    failed, moved, no_assertion, progress, responded,
 };
 use crate::token::{ClientTokens, EndpointAnswer, TokenError, TokenSource};
 
@@ -1330,4 +1331,135 @@ async fn a_call_dropped_while_it_waits_to_be_submitted_again_writes_no_further_h
         1,
         "the backoff passed ten times over after the future was dropped, and nothing was written for it"
     );
+}
+
+fn announce() -> Call {
+    Call::of(
+        "acme.broadcast.v1.Notices/Announce"
+            .parse()
+            .expect("the test's own op id"),
+        b"the notice".to_vec(),
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_broadcast_call_collects_every_branch_with_the_call_level_outcome() {
+    let fake = FakeGateway::answering(vec![Answer::Closing(vec![
+        accepted(call_id(), at(DEADLINE)),
+        branch(branch_result("east", b"one")),
+        decided(b"one", vec![branch_result("east", b"one")]),
+    ])]);
+    let client = client(&fake, issuing());
+
+    let collected = client.broadcast(announce()).await;
+
+    assert_eq!(
+        collected,
+        Collected::new(
+            Completion::Response(b"one".to_vec()),
+            vec![BranchResult::new(
+                "east",
+                Completion::Response(b"one".to_vec())
+            )]
+        )
+    );
+    assert_eq!(fake.headers().len(), 1, "the call was submitted once");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_broadcast_the_node_refuses_fails_to_start_with_its_outcome() {
+    let fake = FakeGateway::answering(vec![Answer::Closing(vec![failed(
+        OutcomeCode::NoResponders,
+        Executed::No,
+    )])]);
+    let client = client(&fake, issuing());
+
+    let failure = client
+        .start_broadcast(announce())
+        .await
+        .expect_err("a refused broadcast has no branches to wait on");
+
+    assert_eq!(failure.code(), OutcomeCode::NoResponders);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_broadcast_the_node_refuses_collects_the_failure_and_no_branch() {
+    let fake = FakeGateway::answering(vec![Answer::Closing(vec![failed(
+        OutcomeCode::NoResponders,
+        Executed::No,
+    )])]);
+    let client = client(&fake, issuing());
+
+    let collected = client.broadcast(announce()).await;
+
+    assert_eq!(collected.branches(), &[]);
+    assert!(matches!(
+        collected.outcome(),
+        Completion::Failed(failure) if failure.code() == OutcomeCode::NoResponders
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_gateway_that_sends_a_branch_before_it_accepted_a_broadcast_breaks_the_protocol() {
+    let fake = FakeGateway::answering(vec![Answer::Closing(vec![
+        branch(branch_result("east", b"one")),
+        accepted(call_id(), at(DEADLINE)),
+    ])]);
+    let client = client(&fake, issuing());
+
+    let failure = client
+        .start_broadcast(announce())
+        .await
+        .expect_err("a branch of a call that was not accepted is no call");
+
+    assert_eq!(
+        failure.interruption(),
+        Some(&Interruption::Protocol(ProtocolViolation::BeforeAccepted {
+            frame: ServerFrameKind::Branch
+        }))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_gateway_that_decides_a_broadcast_it_never_accepted_breaks_the_protocol() {
+    let fake = FakeGateway::answering(vec![Answer::Closing(vec![decided(
+        b"one",
+        vec![branch_result("east", b"one")],
+    )])]);
+    let client = client(&fake, issuing());
+
+    let failure = client
+        .start_broadcast(announce())
+        .await
+        .expect_err("a decision before an accepted call is no call to hold");
+
+    assert_eq!(
+        failure.interruption(),
+        Some(&Interruption::Protocol(
+            ProtocolViolation::CompletedBeforeAccepted
+        ))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_started_broadcast_answers_a_handle_that_yields_its_branches() -> Result<(), Failure> {
+    let fake = FakeGateway::answering(vec![Answer::Closing(vec![
+        accepted(call_id(), at(DEADLINE)),
+        branch(branch_result("east", b"one")),
+        decided(b"one", vec![branch_result("east", b"one")]),
+    ])]);
+    let client = client(&fake, issuing());
+
+    let mut handle = client.start_broadcast(announce()).await?;
+    let first = handle.next_branch().await;
+
+    assert_eq!(handle.call_id(), call_id());
+    assert_eq!(
+        first,
+        Some(BranchResult::new(
+            "east",
+            Completion::Response(b"one".to_vec())
+        ))
+    );
+    Ok(())
 }

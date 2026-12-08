@@ -8,8 +8,8 @@ use tokio::time::{advance, timeout};
 use super::*;
 use crate::outcome::{Code, Completion, ProtocolViolation, ServerFrameKind, StreamBroken};
 use crate::test_support::{
-    accepted, accepted_every, at, call_stream, carrying, declared, failed, keepalive, moved,
-    progress, progress_of, responded, then_silent,
+    accepted, accepted_every, at, branch, branch_result, call_stream, carrying, declared, decided,
+    failed, keepalive, moved, progress, progress_of, responded, then_silent,
 };
 
 const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
@@ -441,4 +441,33 @@ async fn the_silence_before_the_accepted_frame_is_the_default_whatever_the_frame
         }))
     );
     assert_eq!(started.elapsed(), KEEPALIVE_INTERVAL * MISSED_KEEPALIVES);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_branch_frame_is_read_as_the_branch_it_carries() {
+    let mut conversation = reading(carrying(vec![
+        keepalive(),
+        branch(branch_result("east", b"one")),
+    ]));
+
+    assert_eq!(
+        conversation.read().await,
+        Ok(Read::Branch(branch_result("east", b"one")))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_final_frame_that_lists_branches_is_read_with_them_in_its_order() {
+    let mut conversation = reading(carrying(vec![decided(
+        b"one",
+        vec![branch_result("west", b"two"), branch_result("east", b"one")],
+    )]));
+
+    assert_eq!(
+        conversation.read().await,
+        Ok(Read::Decided(
+            Completion::Response(b"one".to_vec()),
+            vec![branch_result("west", b"two"), branch_result("east", b"one")]
+        ))
+    );
 }

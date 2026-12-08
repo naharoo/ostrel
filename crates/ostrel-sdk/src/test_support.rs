@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 use futures_core::Stream;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
-    Accepted, AppError, AttachHeader, CallHeader, CallStatus, CancelRequest, Executed, Final,
+    Accepted, AppError, AttachHeader, BranchResult, CallHeader, CallStatus, CancelRequest, Executed, Final,
     GetCallRequest, InvokeServerFrame, Keepalive, Moved, Outcome, OutcomeCode, Progress,
     invoke_server_frame,
 };
@@ -47,6 +47,11 @@ impl Gateway {
 
     pub(crate) async fn fails(&self, status: Status) {
         self.send(Err(status)).await;
+    }
+
+    /// Whether the caller dropped the stream: nothing is read from it any more.
+    pub(crate) fn is_dropped(&self) -> bool {
+        self.frames.is_closed()
     }
 
     async fn send(&self, frame: Result<InvokeServerFrame, Status>) {
@@ -351,6 +356,53 @@ pub(crate) fn progress_of(
         percent,
         message: message.to_owned(),
         at: at.map(Into::into),
+    })
+}
+
+/// A branch of a Broadcast that ended `OK` with `payload`, as a node wrote it.
+pub(crate) fn branch_result(group: &str, payload: &[u8]) -> BranchResult {
+    BranchResult {
+        group: group.to_owned(),
+        outcome: Some(Outcome {
+            code: OutcomeCode::Ok.into(),
+            executed: Executed::Yes.into(),
+            attempts: 1,
+            ..Outcome::default()
+        }),
+        payload: payload.to_vec(),
+    }
+}
+
+/// A branch of a Broadcast that ended with `code`, as a node wrote it.
+pub(crate) fn branch_ended(group: &str, code: OutcomeCode) -> BranchResult {
+    BranchResult {
+        group: group.to_owned(),
+        outcome: Some(Outcome {
+            code: code.into(),
+            executed: Executed::Unknown.into(),
+            attempts: 1,
+            ..Outcome::default()
+        }),
+        payload: Vec::new(),
+    }
+}
+
+/// The frame that carries one branch of a Broadcast.
+pub(crate) fn branch(result: BranchResult) -> invoke_server_frame::Frame {
+    invoke_server_frame::Frame::Branch(result)
+}
+
+/// The `Final` frame of a Broadcast decided `OK` with `payload`, listing `branches`.
+pub(crate) fn decided(payload: &[u8], branches: Vec<BranchResult>) -> invoke_server_frame::Frame {
+    invoke_server_frame::Frame::Final(Final {
+        outcome: Some(Outcome {
+            code: OutcomeCode::Ok.into(),
+            executed: Executed::Yes.into(),
+            attempts: 1,
+            ..Outcome::default()
+        }),
+        payload: payload.to_vec(),
+        branches,
     })
 }
 
