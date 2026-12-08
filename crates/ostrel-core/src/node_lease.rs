@@ -56,6 +56,8 @@ impl<'a> NodeLease<'a> {
 
 /// The `NodeLease` reaper's handler: the node stopped renewing its lease, so the cluster gives it up.
 ///
+/// The lost node is named by `lost_node_id`, because `node_id` on a log line is always the logging node.
+///
 /// There is no transition to make, so the entry is acknowledged. The node's own record is left to the `Nodes`
 /// sweeper, which is all a record every read already treats as absent needs. The registrations of the
 /// responders that were connected to the node are deliberately left to their own leases, because a responder
@@ -67,7 +69,7 @@ pub async fn node_lost(
     entry: &ExpiryId,
     node_id: NodeId,
 ) -> Result<(), BackendError> {
-    tracing::info!(%node_id, "a node stopped heartbeating; the cluster gives up its lease");
+    tracing::info!(lost_node_id = %node_id, "a node stopped heartbeating; the cluster gives up its lease");
     backend
         .ack_expired(ExpiryKind::NodeLease, std::slice::from_ref(entry))
         .await
