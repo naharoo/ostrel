@@ -110,16 +110,20 @@ impl SessionRegistrations {
             });
     }
 
-    /// Gives the registration up. A claim of it whose answer is unknown outlives it, to be repeated until the
-    /// Backend answers: it may have claimed invocations that only the repeat returns.
+    /// Gives the registration up. The attempts it claimed keep running on the Session, which still holds them
+    /// as re-homed ones: a stop of one reaches the responder at once, and its end frees nothing of the
+    /// registration. A claim of it whose answer is unknown outlives it, to be repeated until the Backend
+    /// answers: it may have claimed invocations that only the repeat returns.
     pub fn release(&mut self, reg_id: &RegId) -> Result<(), UnknownRegistration> {
         let held = self.entry_mut(reg_id)?;
+        let running = std::mem::take(&mut held.in_flight);
         if held.unanswered.is_some() {
             held.released = true;
             held.credits = 0;
         } else {
             self.held.remove(reg_id);
         }
+        self.rebound.extend(running);
         Ok(())
     }
 
