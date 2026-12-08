@@ -839,7 +839,9 @@ async fn a_client_reads_its_assertion_from_the_file_it_was_projected_into() {
 
 /// A peer that accepts every connection and closes it at once, so a client that wrote to it sees the
 /// connection break under its rpc. The count of accepted connections is read once the client has seen the
-/// break, which the peer causes only after it counted the connection.
+/// break, which the peer causes only after it counted the connection. A connection never outlives its accept,
+/// so none carries a second request: each submission the client writes opens a connection of its own, and the
+/// peer, which reads no request, counts submissions as the connections it accepted.
 fn resetting() -> (Arc<AtomicUsize>, SocketAddr) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the test's own port");
     listener
