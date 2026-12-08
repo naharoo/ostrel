@@ -68,11 +68,17 @@ impl Embedded {
     }
 }
 
-async fn accepting(address: SocketAddr) -> bool {
-    matches!(
-        tokio::time::timeout(Duration::from_millis(500), TcpStream::connect(address)).await,
-        Ok(Ok(_connection))
-    )
+/// Whether something accepts connections at `address`. A refusal is the answer "no"; any other failure,
+/// including taking longer than [`PATIENCE`], is a failure of the test.
+async fn accepting(address: SocketAddr) -> Result<bool, Box<dyn Error>> {
+    match tokio::time::timeout(PATIENCE, TcpStream::connect(address)).await {
+        Ok(Ok(_connection)) => Ok(true),
+        Ok(Err(error)) if error.kind() == std::io::ErrorKind::ConnectionRefused => Ok(false),
+        Ok(Err(error)) => Err(format!("{address} neither accepted nor refused: {error}").into()),
+        Err(_stalled) => {
+            Err(format!("{address} neither accepted nor refused within {PATIENCE:?}").into())
+        }
+    }
 }
 
 async fn readyz(address: SocketAddr) -> Result<(u16, String), Box<dyn Error>> {
@@ -93,7 +99,7 @@ async fn an_embedded_node_serves_every_port_it_reports_on_loopback() -> Ok {
     for address in [data, control, ports.ops] {
         assert!(address.ip().is_loopback(), "{address} is no loopback");
         assert_ne!(address.port(), 0);
-        assert!(accepting(address).await, "{address} does not accept");
+        assert!(accepting(address).await?, "{address} does not accept");
     }
     assert_eq!(
         node.stop().await?.map_err(|abort| abort.to_string()),
@@ -136,7 +142,8 @@ async fn a_stopped_embedded_node_lets_its_ports_go() -> Ok {
     node.stop().await??;
 
     for address in [data, control, ports.ops] {
-        assert!(!accepting(address).await, "{address} still accepts");
+        std::net::TcpListener::bind(address)
+            .map_err(|error| format!("{address} was not let go: {error}"))?;
     }
     Ok(())
 }

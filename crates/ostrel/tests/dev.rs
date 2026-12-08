@@ -189,12 +189,15 @@ async fn answered(url: &str) -> Result<(u16, String), Box<dyn Error>> {
     }
 }
 
-fn accepting(port: u16) -> bool {
-    TcpStream::connect_timeout(
-        &SocketAddr::from(([127, 0, 0, 1], port)),
-        Duration::from_millis(200),
-    )
-    .is_ok()
+/// Whether something accepts connections on `port`. A refusal is the answer "no"; any other failure, including
+/// taking longer than [`ANSWER_DEADLINE`], is a failure of the test.
+fn accepting(port: u16) -> Result<bool, String> {
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    match TcpStream::connect_timeout(&address, ANSWER_DEADLINE) {
+        Ok(_connected) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => Ok(false),
+        Err(error) => Err(format!("{address} neither accepted nor refused: {error}")),
+    }
 }
 
 /// Runs a dev node until `body` has finished with it, and answers what the node and the body returned. The body
@@ -284,7 +287,11 @@ async fn a_dev_node_prints_its_banner_before_any_of_its_ports_accepts() -> Ok {
 
     let (served, accepting_after) =
         running(&cli, &secrets, &mut banner, &logs, |ports| async move {
-            Ok(ports.all().into_iter().map(accepting).collect::<Vec<_>>())
+            Ok(ports
+                .all()
+                .into_iter()
+                .map(accepting)
+                .collect::<Result<Vec<_>, _>>()?)
         })
         .await?;
 

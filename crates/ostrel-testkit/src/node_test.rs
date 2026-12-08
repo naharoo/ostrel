@@ -133,8 +133,14 @@ impl OrdersHandler for Stuck {
     }
 }
 
-fn accepting(address: SocketAddr) -> bool {
-    TcpStream::connect_timeout(&address, Duration::from_millis(500)).is_ok()
+/// Whether something accepts connections at `address`. A refusal is the answer "no"; any other failure,
+/// including taking longer than [`PATIENCE`], is a failure of the test.
+fn accepting(address: SocketAddr) -> Result<bool, String> {
+    match TcpStream::connect_timeout(&address, PATIENCE) {
+        Ok(_connected) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => Ok(false),
+        Err(error) => Err(format!("{address} neither accepted nor refused: {error}")),
+    }
 }
 
 fn every_port(node: &Node) -> Result<[SocketAddr; 3], Box<dyn Error>> {
@@ -224,12 +230,13 @@ async fn two_nodes_started_at_once_serve_on_different_ports() -> TestResult {
 async fn a_node_that_was_shut_down_lets_its_ports_go_and_another_node_starts() -> TestResult {
     let node = Node::start().await?;
     let ports = every_port(&node)?;
-    assert!(ports.iter().all(|port| accepting(*port)));
+    for port in &ports {
+        assert_eq!(accepting(*port)?, true, "{port} does not accept");
+    }
 
     node.shutdown().await?;
 
     for port in ports {
-        assert!(!accepting(port), "{port} still accepts");
         TcpListener::bind(port)?;
     }
     Node::start().await?.shutdown().await?;
