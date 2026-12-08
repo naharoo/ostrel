@@ -1410,7 +1410,7 @@ fn a_broadcast_op_with_a_header_key_tells_the_sdk_how_the_key_is_given() {
 message M {}
 service Orders {
   rpc Create(M) returns (M) {
-    option (ostrel.op) = { dispatch: BROADCAST, idempotency: { key_header: true } };
+    option (ostrel.op) = { dispatch: BROADCAST, delivery: AT_LEAST_ONCE, idempotency: { key_header: true } };
   }
 }
 ",
@@ -1418,7 +1418,7 @@ service Orders {
 
     assert_declares(
         &stub,
-        "        let call = self.options.apply(call).deduplicating_on_its_key();",
+        "        let call = self.options.apply(call).generating_a_missing_key();",
     );
     assert_declares(
         &stub,

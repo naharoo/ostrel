@@ -883,12 +883,13 @@ fn key_setter() -> Vec<String> {
 }
 
 /// What the stub tells the sdk about the key of a call before it is made, so the sdk knows whether the node
-/// can recognise a second submission of it.
+/// can recognise a second submission of it, and whether a second execution is the op's contract: only an
+/// `AT_LEAST_ONCE` op's call is marked, as the sdk submits only a marked call again.
 fn key_marking(op: &Op) -> &'static str {
-    if op.requires_a_generated_key_in_header() {
+    if !op.delivers_at_least_once() {
+        ""
+    } else if op.requires_a_generated_key_in_header() {
         ".generating_a_missing_key()"
-    } else if op.takes_key_from_header() {
-        ".deduplicating_on_its_key()"
     } else if op.key_field().is_some() {
         ".keyed_by_its_request()"
     } else {

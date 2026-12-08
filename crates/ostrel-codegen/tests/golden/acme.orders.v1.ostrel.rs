@@ -956,7 +956,7 @@ impl IntoFuture for OrdersReserveCall {
             let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.ReserveRequest".to_owned());
-            let call = self.options.apply(call).keyed_by_its_request();
+            let call = self.options.apply(call);
             completed(
                 self.ostrel.call_reporting(call, progress.observer()).await,
                 orders_reserve_error,
@@ -1076,7 +1076,7 @@ impl IntoFuture for OrdersTrackCall {
             let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.TrackRequest".to_owned());
-            let call = self.options.apply(call).keyed_by_its_request();
+            let call = self.options.apply(call);
             completed(
                 self.ostrel.call_reporting(call, progress.observer()).await,
                 orders_track_error,
@@ -1431,7 +1431,7 @@ impl IntoFuture for QuotesCreateCall {
             let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.Quote".to_owned());
-            let call = self.options.apply(call).keyed_by_its_request();
+            let call = self.options.apply(call);
             completed(
                 self.ostrel.call_reporting(call, progress.observer()).await,
                 quotes_create_error,
@@ -1991,7 +1991,7 @@ impl IntoFuture for LedgerNoteCall {
             let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.Total".to_owned());
-            let call = self.options.apply(call).deduplicating_on_its_key();
+            let call = self.options.apply(call);
             completed(
                 self.ostrel.call_reporting(call, progress.observer()).await,
                 ledger_note_error,
@@ -2117,7 +2117,7 @@ impl IntoFuture for LedgerCountCall {
             let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.Tally".to_owned());
-            let call = self.options.apply(call).keyed_by_its_request();
+            let call = self.options.apply(call);
             completed(
                 self.ostrel.call_reporting(call, progress.observer()).await,
                 ledger_count_error,
@@ -2243,7 +2243,7 @@ impl IntoFuture for LedgerSettleCall {
             let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.Receipt".to_owned());
-            let call = self.options.apply(call).keyed_by_its_request();
+            let call = self.options.apply(call);
             completed(
                 self.ostrel.call_reporting(call, progress.observer()).await,
                 ledger_settle_error,
@@ -2374,7 +2374,7 @@ impl IntoFuture for LedgerCloseCall {
             let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.Batch".to_owned());
-            let call = self.options.apply(call).keyed_by_its_request();
+            let call = self.options.apply(call);
             completed(
                 self.ostrel.call_reporting(call, progress.observer()).await,
                 ledger_close_error,
