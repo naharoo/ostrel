@@ -70,10 +70,12 @@ pub(super) async fn assert_silent(
                 direction: StreamDirection::Up,
             },
         },
-        _ => Event::CancelAttempt {
-            attempt: unicast_attempt(CallId::generate(), 1),
-            reason: "conformance silence sentinel".to_owned(),
-        },
+        Channel::Node(_) | Channel::Contracts | Channel::Membership | Channel::Queue { .. } => {
+            Event::CancelAttempt {
+                attempt: unicast_attempt(CallId::generate(), 1),
+                reason: "conformance silence sentinel".to_owned(),
+            }
+        }
     };
     backend.notify(channel, sentinel.clone()).await?;
     let first = next_event(events).await?;
