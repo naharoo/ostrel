@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use ostrel_backend::types::NewCall;
 use ostrel_config::SecretSource;
-use ostrel_proto::identifiers::{CallId, OpId, Ts};
+use ostrel_proto::identifiers::{CallId, GroupName, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 use ostrel_proto::ostrel::{Delivery, Dispatch};
@@ -146,6 +146,15 @@ pub(crate) const CREATE: &str = "acme.orders.v1.Orders/Create";
 
 pub(crate) fn create() -> OpId {
     CREATE.parse().unwrap()
+}
+
+/// The admission time and the group that the hand-made replies of the decoding tests name for the call of
+/// [`CREATE`] they describe.
+pub(crate) const MOVED_ADMITTED_AT: i64 = 1_000;
+pub(crate) const MOVED_GROUP: &str = "default";
+
+pub(crate) fn moved_group() -> GroupName {
+    MOVED_GROUP.parse().unwrap()
 }
 
 pub(crate) fn ts(unix_micros: i64) -> Ts {

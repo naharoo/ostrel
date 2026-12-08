@@ -5,8 +5,9 @@ use ostrel_proto::identifiers::{AttemptNumber, Branch};
 
 use super::*;
 use crate::error::RedisBackendError;
-use crate::test_support::ts;
+use crate::test_support::{CREATE, MOVED_ADMITTED_AT, create, ts};
 use crate::ttl::MAX_EXACT_INTEGER;
+use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 
 const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
 
@@ -374,6 +375,9 @@ fn a_dispatch_is_applied_or_stale() {
                 text("applied"),
                 Value::Array(vec![
                     text("new"),
+                    text(CREATE),
+                    Value::Int(1),
+                    Value::Int(MOVED_ADMITTED_AT),
                     text("ADMITTED"),
                     text("QUEUED"),
                     Value::Array(Vec::new()),
@@ -384,6 +388,9 @@ fn a_dispatch_is_applied_or_stale() {
         Transition::Applied(Moved {
             made: Made::New,
             call: CallMove {
+                op: create(),
+                exchange_pattern: ExchangePattern::RequestResponse,
+                admitted_at: ts(MOVED_ADMITTED_AT),
                 left: CallState::Admitted,
                 entered: CallState::Queued,
                 outcome: None,

@@ -4028,11 +4028,16 @@ impl Backend for FakeBackend {
 }
 
 /// What the fake reports a transition made: the call's states and outcome, and no attempts, which the core does
-/// not read.
+/// not read. The fake keeps no record of whose call it is, so it names the one op every call of it has.
 fn moved(left: CallState, entered: CallState, outcome: Option<Outcome>) -> Moved {
     Moved {
         made: Made::New,
         call: CallMove {
+            op: "acme.fake.v1.Fake/Do"
+                .parse()
+                .expect("the fake's op is an op id"),
+            exchange_pattern: ExchangePattern::RequestResponse,
+            admitted_at: Ts::UNIX_EPOCH,
             left,
             entered,
             outcome,

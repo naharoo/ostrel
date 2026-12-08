@@ -7,7 +7,8 @@ use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::*;
 use crate::error::RedisBackendError;
-use crate::test_support::ts;
+use crate::test_support::{CREATE, MOVED_ADMITTED_AT, MOVED_GROUP, create, moved_group, ts};
+use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 
 const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
 
@@ -153,12 +154,17 @@ fn completing() -> Completing<'static> {
 fn moved_row(made: &str, left: &str, entered: &str) -> Value {
     Value::Array(vec![
         text(made),
+        text(CREATE),
+        Value::Int(1),
+        Value::Int(MOVED_ADMITTED_AT),
         text(left),
         text(entered),
         Value::Array(vec![text("OK"), text("YES"), Value::Int(2), text("")]),
         Value::Array(vec![Value::Array(vec![
             text(""),
             Value::Int(2),
+            text(CREATE),
+            text(MOVED_GROUP),
             text("RUNNING"),
             text("ENDED"),
             Value::Array(vec![text("OK"), text("YES"), Value::Int(0), text("")]),
@@ -183,6 +189,9 @@ fn every_completion_has_its_reply() {
             moved: Moved {
                 made: Made::New,
                 call: CallMove {
+                    op: create(),
+                    exchange_pattern: ExchangePattern::RequestResponse,
+                    admitted_at: ts(MOVED_ADMITTED_AT),
                     left: CallState::Running,
                     entered: CallState::Completed,
                     outcome: Some(Outcome {
@@ -194,6 +203,8 @@ fn every_completion_has_its_reply() {
                     }),
                 },
                 attempts: vec![AttemptMove {
+                    op: create(),
+                    group: moved_group(),
                     attempt: attempt(),
                     left: AttemptPhase::Running,
                     entered: AttemptPhase::Ended,

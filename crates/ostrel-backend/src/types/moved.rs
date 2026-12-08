@@ -1,5 +1,5 @@
-use ostrel_proto::identifiers::AttemptRef;
-use ostrel_proto::ostrel::gateway::v1::Outcome;
+use ostrel_proto::identifiers::{AttemptRef, GroupName, OpId, Ts};
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome};
 
 use super::calls::CallState;
 
@@ -28,6 +28,11 @@ pub struct Moved {
 /// attempt stopping.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CallMove {
+    /// Whose call it was: its op, its exchange pattern and the Backend time it was admitted at, which a replay
+    /// and a first answer name alike.
+    pub op: OpId,
+    pub exchange_pattern: ExchangePattern,
+    pub admitted_at: Ts,
     pub left: CallState,
     pub entered: CallState,
     /// The call's final outcome, once it is terminal.
@@ -38,6 +43,9 @@ pub struct CallMove {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AttemptMove {
     pub attempt: AttemptRef,
+    /// The op of the attempt's call and the group the attempt was claimed in.
+    pub op: OpId,
+    pub group: GroupName,
     pub left: AttemptPhase,
     pub entered: AttemptPhase,
     /// The attempt's own outcome, once it ended.

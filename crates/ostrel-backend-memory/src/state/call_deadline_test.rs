@@ -40,6 +40,10 @@ fn the_deadline_completes_an_admitted_call_removes_its_entries_and_publishes() {
         Transition::Applied(Moved {
             made: Made::New,
             call: CallMove {
+                op: create(),
+                exchange_pattern:
+                    ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
+                admitted_at: ts(0),
                 left: CallState::Admitted,
                 entered: CallState::Completed,
                 outcome: Some(Outcome {

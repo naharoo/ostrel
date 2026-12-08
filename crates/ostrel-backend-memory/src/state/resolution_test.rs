@@ -740,11 +740,17 @@ fn a_lost_attempt_reports_the_attempt_and_call_it_ended() {
         Transition::Applied(Moved {
             made: Made::New,
             call: CallMove {
+                op: create(),
+                exchange_pattern:
+                    ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
+                admitted_at: ts(0),
                 left: CallState::Running,
                 entered: CallState::Completed,
                 outcome: Some(outcome(1)),
             },
             attempts: vec![AttemptMove {
+                op: create(),
+                group: group("default"),
                 attempt: attempt(call.call_id, 1),
                 left: AttemptPhase::Running,
                 entered: AttemptPhase::Ended,
@@ -792,6 +798,10 @@ fn a_wait_expiry_completes_the_waiting_call_no_responders_executed_no_and_remove
         Transition::Applied(Moved {
             made: Made::New,
             call: CallMove {
+                op: create(),
+                exchange_pattern:
+                    ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
+                admitted_at: ts(0),
                 left: CallState::Waiting,
                 entered: CallState::Completed,
                 outcome: Some(outcome),

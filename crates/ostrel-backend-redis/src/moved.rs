@@ -5,16 +5,22 @@
 use ostrel_backend::Result;
 use ostrel_backend::types::{AttemptMove, AttemptPhase, CallMove, Made, Moved};
 use ostrel_proto::identifiers::{AttemptRef, CallId};
+use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use redis::Value;
 
 use crate::call_record::{state, text_value};
 use crate::outcomes::{call_outcome, read_outcome};
 use crate::reply::Fields;
 
-/// Reads the next field of `reply` as `made, left, entered, [call outcome], [[branch, attempt, left, entered,
-/// [outcome]]…]`, an empty array being an outcome the call or attempt does not have yet.
+/// Reads the next field of `reply` as `made, op, exchange pattern, admitted at, left, entered, [call outcome],
+/// [[branch, attempt, op, group, left, entered, [outcome]]…]`, an empty array being an outcome the call or attempt
+/// does not have yet.
 pub(crate) fn moved(reply: &mut Fields, call_id: CallId) -> Result<Moved> {
     let mut row = reply.nested()?;
     let made = made(&mut row)?;
+    let op = row.parse()?;
+    let exchange_pattern = exchange_pattern(&mut row)?;
+    let admitted_at = row.ts()?;
     let left = state(&mut row)?;
     let entered = state(&mut row)?;
     let outcome = call_outcome(row.nested()?, &call_id.to_string())?;
@@ -28,12 +34,24 @@ pub(crate) fn moved(reply: &mut Fields, call_id: CallId) -> Result<Moved> {
     Ok(Moved {
         made,
         call: CallMove {
+            op,
+            exchange_pattern,
+            admitted_at,
             left,
             entered,
             outcome,
         },
         attempts,
     })
+}
+
+fn exchange_pattern(row: &mut Fields) -> Result<ExchangePattern> {
+    let code = row.int()?;
+    i32::try_from(code)
+        .ok()
+        .and_then(|code| ExchangePattern::try_from(code).ok())
+        .filter(|pattern| *pattern != ExchangePattern::Unspecified)
+        .ok_or_else(|| row.unexpected("an exchange pattern", &Value::Int(code)))
 }
 
 fn made(row: &mut Fields) -> Result<Made> {
@@ -48,6 +66,8 @@ fn made(row: &mut Fields) -> Result<Made> {
 fn attempt_move(mut row: Fields, call_id: CallId) -> Result<AttemptMove> {
     let branch = row.parse()?;
     let attempt = row.attempt_number()?;
+    let op = row.parse()?;
+    let group = row.parse()?;
     let left = phase(&mut row)?;
     let entered = phase(&mut row)?;
     let outcome = read_outcome(row.nested()?)?;
@@ -58,6 +78,8 @@ fn attempt_move(mut row: Fields, call_id: CallId) -> Result<AttemptMove> {
             branch,
             attempt,
         },
+        op,
+        group,
         left,
         entered,
         outcome,

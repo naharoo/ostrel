@@ -6,6 +6,8 @@ use ostrel_backend::BackendError;
 
 use super::*;
 use crate::error::RedisBackendError;
+use crate::test_support::{CREATE, MOVED_ADMITTED_AT, MOVED_GROUP, create, moved_group, ts};
+use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 
 const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
 
@@ -137,6 +139,9 @@ fn an_unknown_call_is_not_found() {
 fn moved_row(made: &str, left: &str, entered: &str, outcome: Value, attempts: Vec<Value>) -> Value {
     Value::Array(vec![
         text(made),
+        text(CREATE),
+        Value::Int(1),
+        Value::Int(MOVED_ADMITTED_AT),
         text(left),
         text(entered),
         outcome,
@@ -148,6 +153,8 @@ fn stopping_attempt(left: &str, entered: &str) -> Value {
     Value::Array(vec![
         text(""),
         Value::Int(1),
+        text(CREATE),
+        text(MOVED_GROUP),
         text(left),
         text(entered),
         Value::Array(Vec::new()),
@@ -163,6 +170,9 @@ fn moved(
     Moved {
         made,
         call: CallMove {
+            op: create(),
+            exchange_pattern: ExchangePattern::RequestResponse,
+            admitted_at: ts(MOVED_ADMITTED_AT),
             left,
             entered,
             outcome: None,
@@ -170,6 +180,8 @@ fn moved(
         attempts: phases
             .iter()
             .map(|(left, entered)| AttemptMove {
+                op: create(),
+                group: moved_group(),
                 attempt: AttemptRef {
                     call_id: call_id(),
                     branch: Branch::Unicast,
@@ -265,6 +277,9 @@ fn a_finished_call_returns_its_outcome_naming_the_call() {
             moved: Moved {
                 made: Made::New,
                 call: CallMove {
+                    op: create(),
+                    exchange_pattern: ExchangePattern::RequestResponse,
+                    admitted_at: ts(MOVED_ADMITTED_AT),
                     left: CallState::Queued,
                     entered: CallState::Completed,
                     outcome: Some(cancelled),

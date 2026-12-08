@@ -500,6 +500,11 @@ fn cancel_moved(state: CallState, outcome: Option<Outcome>) -> Moved {
     Moved {
         made: Made::Replay,
         call: CallMove {
+            op: "acme.orders.v1.Orders/Create"
+                .parse()
+                .expect("the sample op is an op id"),
+            exchange_pattern: ExchangePattern::RequestResponse,
+            admitted_at: Ts::UNIX_EPOCH,
             left: state,
             entered: state,
             outcome,

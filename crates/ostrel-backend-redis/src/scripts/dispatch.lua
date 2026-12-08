@@ -32,7 +32,7 @@ if mode == 'one' then
   stop_waiting(call_id, call.op)
   cancel_retry(call)
   enqueue_invocation(call, group, attempt, queue_expires_at, now, avoid, allowed_groups)
-  return {'applied', {'new', left, 'QUEUED', {}, {}}}
+  return {'applied', moved_call_row('new', left, 'QUEUED', nil, call, {})}
 end
 
 if not call.broadcast then
@@ -64,7 +64,7 @@ if mode == 'broadcast' then
   end
   redis.call('HSET', call.key, 'state', 'QUEUED')
   publish_call_changed(call_id, 'QUEUED')
-  return {'applied', {'new', left, 'QUEUED', {}, {}}}
+  return {'applied', moved_call_row('new', left, 'QUEUED', nil, call, {})}
 end
 
 local named = false
@@ -90,4 +90,4 @@ if state ~= call.call_state then
   redis.call('HSET', call.key, 'state', state)
   publish_call_changed(call_id, state)
 end
-return {'applied', {'new', call.call_state, state, {}, {}}}
+return {'applied', moved_call_row('new', call.call_state, state, nil, call, {})}

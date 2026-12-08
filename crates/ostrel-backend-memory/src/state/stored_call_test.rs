@@ -369,11 +369,17 @@ fn an_exact_replay_returns_the_original_completion_and_changes_nothing() {
                 moved: Moved {
                     made: Made::Replay,
                     call: CallMove {
+                        op: create(),
+                        exchange_pattern:
+                            ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
+                        admitted_at: ts(0),
                         left: CallState::Completed,
                         entered: CallState::Completed,
                         outcome: Some(call_level(&stored, OutcomeCode::Ok, Executed::Yes, 1)),
                     },
                     attempts: vec![AttemptMove {
+                        op: create(),
+                        group: group("default"),
                         attempt: attempt_ref.clone(),
                         left: AttemptPhase::Ended,
                         entered: AttemptPhase::Ended,
@@ -1626,11 +1632,17 @@ fn an_ok_reports_the_call_and_attempt_it_ended() {
             moved: Moved {
                 made: Made::New,
                 call: CallMove {
+                    op: create(),
+                    exchange_pattern:
+                        ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
+                    admitted_at: ts(0),
                     left: CallState::Running,
                     entered: CallState::Completed,
                     outcome: Some(call_level(&stored, OutcomeCode::Ok, Executed::Yes, 1)),
                 },
                 attempts: vec![AttemptMove {
+                    op: create(),
+                    group: group("default"),
                     attempt: attempt_ref,
                     left: AttemptPhase::Running,
                     entered: AttemptPhase::Ended,
@@ -1656,11 +1668,17 @@ fn cancelling_a_running_call_reports_its_attempt_starting_to_stop_and_a_repeat_a
             moved: Moved {
                 made: Made::New,
                 call: CallMove {
+                    op: create(),
+                    exchange_pattern:
+                        ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
+                    admitted_at: ts(0),
                     left: CallState::Running,
                     entered: CallState::Running,
                     outcome: None,
                 },
                 attempts: vec![AttemptMove {
+                    op: create(),
+                    group: group("default"),
                     attempt: attempt_ref.clone(),
                     left: AttemptPhase::Running,
                     entered: AttemptPhase::Stopping,
@@ -1676,11 +1694,17 @@ fn cancelling_a_running_call_reports_its_attempt_starting_to_stop_and_a_repeat_a
             moved: Moved {
                 made: Made::Replay,
                 call: CallMove {
+                    op: create(),
+                    exchange_pattern:
+                        ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
+                    admitted_at: ts(0),
                     left: CallState::Running,
                     entered: CallState::Running,
                     outcome: None,
                 },
                 attempts: vec![AttemptMove {
+                    op: create(),
+                    group: group("default"),
                     attempt: attempt_ref,
                     left: AttemptPhase::Stopping,
                     entered: AttemptPhase::Stopping,
@@ -1708,6 +1732,10 @@ fn cancelling_a_queued_call_reports_it_finishing_and_a_repeat_a_replay() {
             moved: Moved {
                 made: Made::New,
                 call: CallMove {
+                    op: create(),
+                    exchange_pattern:
+                        ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
+                    admitted_at: ts(0),
                     left: CallState::Queued,
                     entered: CallState::Completed,
                     outcome: Some(outcome.clone()),
@@ -1724,6 +1752,10 @@ fn cancelling_a_queued_call_reports_it_finishing_and_a_repeat_a_replay() {
             moved: Moved {
                 made: Made::Replay,
                 call: CallMove {
+                    op: create(),
+                    exchange_pattern:
+                        ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
+                    admitted_at: ts(0),
                     left: CallState::Completed,
                     entered: CallState::Completed,
                     outcome: Some(outcome),

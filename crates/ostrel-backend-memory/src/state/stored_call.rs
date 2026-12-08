@@ -4,7 +4,7 @@ use ostrel_backend::types::{
     CallRecord, CallState, CallSummary, CancelMark, CancelResult, Completion, DedupRef, Made,
     Moved, NewCall, Next, QueueGroup, RecordEffect, SessionId, StoppingMark, StoredResult,
 };
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, GroupName, NodeId, Ts};
+use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, GroupName, NodeId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, Progress};
 
 use super::call_effects::{CallEffects, CancelNotice, Enqueue, StoppedAttempt};
@@ -120,15 +120,17 @@ impl StoredAttempt {
     }
 
     /// The attempt as a move that changed nothing, which is what a replay reports.
-    fn standing(&self, attempt: AttemptRef) -> AttemptMove {
+    fn standing(&self, attempt: AttemptRef, op: &OpId) -> AttemptMove {
         let phase = self.phase();
-        self.moved_from(attempt, phase)
+        self.moved_from(attempt, op, phase)
     }
 
-    fn moved_from(&self, attempt: AttemptRef, left: AttemptPhase) -> AttemptMove {
+    fn moved_from(&self, attempt: AttemptRef, op: &OpId, left: AttemptPhase) -> AttemptMove {
         let entered = self.phase();
         AttemptMove {
             attempt,
+            op: op.clone(),
+            group: self.record.group.clone(),
             left,
             entered,
             outcome: self
@@ -409,16 +411,16 @@ impl StoredCall {
             .zip(&before.phases)
             .filter(|(attempt, left)| attempt.phase() != **left)
             .map(|(attempt, left)| {
-                attempt.moved_from(self.attempt_ref(attempt.record.attempt), *left)
+                attempt.moved_from(
+                    self.attempt_ref(attempt.record.attempt),
+                    &self.admitted.op,
+                    *left,
+                )
             })
             .collect();
         Moved {
             made: Made::New,
-            call: CallMove {
-                left: before.state,
-                entered: self.branch.state,
-                outcome: self.branch.outcome.clone(),
-            },
+            call: self.call_move(before.state, self.branch.state, self.branch.outcome.clone()),
             attempts,
         }
     }
@@ -428,17 +430,36 @@ impl StoredCall {
     fn replayed(&self, involved: impl Fn(&StoredAttempt) -> bool) -> Moved {
         Moved {
             made: Made::Replay,
-            call: CallMove {
-                left: self.branch.state,
-                entered: self.branch.state,
-                outcome: self.branch.outcome.clone(),
-            },
+            call: self.call_move(
+                self.branch.state,
+                self.branch.state,
+                self.branch.outcome.clone(),
+            ),
             attempts: self
                 .attempts
                 .iter()
                 .filter(|attempt| involved(attempt))
-                .map(|attempt| attempt.standing(self.attempt_ref(attempt.record.attempt)))
+                .map(|attempt| {
+                    attempt.standing(self.attempt_ref(attempt.record.attempt), &self.admitted.op)
+                })
                 .collect(),
+        }
+    }
+
+    /// A move of this call from `left` to `entered`, which names whose call it is.
+    pub(crate) fn call_move(
+        &self,
+        left: CallState,
+        entered: CallState,
+        outcome: Option<Outcome>,
+    ) -> CallMove {
+        CallMove {
+            op: self.admitted.op.clone(),
+            exchange_pattern: self.snapshot.exchange_pattern,
+            admitted_at: self.record.admitted_at,
+            left,
+            entered,
+            outcome,
         }
     }
 

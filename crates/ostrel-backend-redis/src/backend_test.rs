@@ -969,6 +969,7 @@ async fn admit_stores_the_call_its_watchdog_and_deadline_entries_and_lists_it_ac
             "dispatch_grace",
             "init",
             "op",
+            "pattern",
             "result_retention",
             "scope",
             "state",
@@ -984,6 +985,7 @@ async fn admit_stores_the_call_its_watchdog_and_deadline_entries_and_lists_it_ac
         .unwrap();
     for (field, value) in [
         ("op", CREATE.to_owned()),
+        ("pattern", "1".to_owned()),
         ("state", "ADMITTED".to_owned()),
         ("br::state", "ADMITTED".to_owned()),
         ("br::current_attempt", "1".to_owned()),

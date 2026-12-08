@@ -261,7 +261,7 @@ pub(super) fn retry_due_of(call_id: CallId) -> Vec<(ExpiryKind, ExpirySubject)> 
         ExpiryKind::RetryDue,
         ExpirySubject::Branch {
             call_id,
-            branch: ostrel_proto::identifiers::Branch::Unicast,
+            branch: Branch::Unicast,
         },
     )]
 }
@@ -1297,7 +1297,7 @@ pub async fn f210_an_acknowledgement_leaves_a_retry_entry_a_later_backoff_create
             ExpiryKind::RetryDue,
             ExpirySubject::Branch {
                 call_id,
-                branch: ostrel_proto::identifiers::Branch::Unicast,
+                branch: Branch::Unicast,
             }
         )],
         "the acknowledgement did not remove the entry the second backoff created: it is due at the second retry"

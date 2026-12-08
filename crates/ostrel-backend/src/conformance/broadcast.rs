@@ -2081,7 +2081,7 @@ async fn undispatched<B: Backend>(
 async fn assert_incomplete_with_no_branch<B: Backend>(
     backend: &FaultyBackend<B>,
     call: &NewCall,
-    moved: &crate::types::CallMove,
+    moved: &CallMove,
 ) -> Result<(), ConformanceError> {
     let incomplete = of_branch(call.call_id, OutcomeCode::Incomplete, Executed::No, 0);
     assert_eq!(

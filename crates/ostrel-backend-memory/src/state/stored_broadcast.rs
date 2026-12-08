@@ -7,7 +7,9 @@ use ostrel_backend::types::{
     RecordEffect, StoredResult,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, OpId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode, Progress};
+use ostrel_proto::ostrel::gateway::v1::{
+    BranchResult, ExchangePattern, Executed, Outcome, OutcomeCode, Progress,
+};
 
 use super::call_effects::CallEffects;
 use super::call_snapshot::CallSnapshot;
@@ -41,6 +43,7 @@ enum Phase {
 struct Dispatched {
     call_id: CallId,
     op: OpId,
+    exchange_pattern: ExchangePattern,
     admitted_at: Ts,
     deadline: Ts,
     retention: Duration,
@@ -317,6 +320,7 @@ impl StoredBroadcast {
         self.phase = Phase::Dispatched(Box::new(Dispatched {
             call_id: self.admitted.call_id,
             op: self.admitted.op.clone(),
+            exchange_pattern: self.snapshot.exchange_pattern,
             admitted_at: base.admitted_at,
             deadline: self.admitted.deadline,
             retention: self.snapshot.result_retention,
@@ -598,15 +602,23 @@ impl Dispatched {
             .count()
     }
 
+    /// A move of this Broadcast from `left` to `entered`, which names whose call it is.
+    fn call_move(&self, left: CallState, entered: CallState, outcome: Option<Outcome>) -> CallMove {
+        CallMove {
+            op: self.op.clone(),
+            exchange_pattern: self.exchange_pattern,
+            admitted_at: self.admitted_at,
+            left,
+            entered,
+            outcome,
+        }
+    }
+
     fn standing_move(&self) -> Moved {
         let state = self.state();
         Moved {
             made: Made::Replay,
-            call: CallMove {
-                left: state,
-                entered: state,
-                outcome: self.outcome(),
-            },
+            call: self.call_move(state, state, self.outcome()),
             attempts: Vec::new(),
         }
     }
@@ -618,11 +630,7 @@ impl Dispatched {
         };
         Moved {
             made: Made::New,
-            call: CallMove {
-                left,
-                entered: self.state(),
-                outcome: self.outcome(),
-            },
+            call: self.call_move(left, self.state(), self.outcome()),
             attempts: self
                 .branches
                 .iter()

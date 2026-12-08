@@ -76,7 +76,7 @@ fn applied(transition: Transition) -> Result<Moved, ConformanceError> {
 fn accepted(completion: Completion) -> Result<Moved, ConformanceError> {
     match completion {
         Completion::Accepted { moved, .. } => Ok(moved),
-        _ => Err(ConformanceError::Setup {
+        Completion::AlreadyCompleted | Completion::Gone => Err(ConformanceError::Setup {
             what: "the result is accepted",
         }),
     }
@@ -233,8 +233,11 @@ async fn a_result_and_its_replay_name_their_call_and_attempt<F: BackendFactory>(
     )?;
     whose.is_named_by("the same result sent again", &replay, 1);
     assert_eq!(
-        (first.attempts[0].entered, replay.attempts[0].entered),
-        (AttemptPhase::Ended, AttemptPhase::Ended)
+        (
+            first.attempts.first().map(|attempt| attempt.entered),
+            replay.attempts.first().map(|attempt| attempt.entered)
+        ),
+        (Some(AttemptPhase::Ended), Some(AttemptPhase::Ended))
     );
     Ok(())
 }

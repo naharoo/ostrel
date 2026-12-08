@@ -1,7 +1,7 @@
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{AttemptMove, AttemptPhase, CallMove, CallState, Made};
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId};
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, OpId, Ts};
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, Outcome, OutcomeCode};
 use redis::Value;
 
 use super::*;
@@ -9,6 +9,9 @@ use crate::error::RedisBackendError;
 use crate::scripts::ScriptName;
 
 const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
+const OP: &str = "acme.billing.v1.Invoices/Issue";
+const GROUP: &str = "billing-eu";
+const ADMITTED_AT: i64 = 1_234;
 
 fn call_id() -> CallId {
     CALL.parse().unwrap()
@@ -35,6 +38,8 @@ fn attempt_row(left: &str, entered: &str, outcome: Value) -> Value {
     row(vec![
         text(""),
         Value::Int(1),
+        text(OP),
+        text(GROUP),
         text(left),
         text(entered),
         outcome,
@@ -52,6 +57,18 @@ fn unexpected(error: &BackendError) -> &RedisBackendError {
     source.downcast_ref::<RedisBackendError>().unwrap()
 }
 
+fn op() -> OpId {
+    OP.parse().unwrap()
+}
+
+fn group() -> GroupName {
+    GROUP.parse().unwrap()
+}
+
+fn admitted_at() -> Ts {
+    Ts::try_from(ADMITTED_AT).unwrap()
+}
+
 fn attempt_ref() -> AttemptRef {
     AttemptRef {
         call_id: call_id(),
@@ -64,6 +81,9 @@ fn attempt_ref() -> AttemptRef {
 fn a_move_that_ended_a_call_and_its_attempt_names_both_outcomes() {
     let mut reply = reply_of(row(vec![
         text("new"),
+        text(OP),
+        Value::Int(2),
+        Value::Int(ADMITTED_AT),
         text("RUNNING"),
         text("COMPLETED"),
         outcome_row("OK", "YES", 1),
@@ -81,6 +101,9 @@ fn a_move_that_ended_a_call_and_its_attempt_names_both_outcomes() {
         Moved {
             made: Made::New,
             call: CallMove {
+                op: op(),
+                exchange_pattern: ExchangePattern::RequestStream,
+                admitted_at: admitted_at(),
                 left: CallState::Running,
                 entered: CallState::Completed,
                 outcome: Some(Outcome {
@@ -93,6 +116,8 @@ fn a_move_that_ended_a_call_and_its_attempt_names_both_outcomes() {
             },
             attempts: vec![AttemptMove {
                 attempt: attempt_ref(),
+                op: op(),
+                group: group(),
                 left: AttemptPhase::Running,
                 entered: AttemptPhase::Ended,
                 outcome: Some(Outcome {
@@ -110,6 +135,9 @@ fn a_move_that_ended_a_call_and_its_attempt_names_both_outcomes() {
 fn a_move_that_started_an_attempt_stopping_has_no_outcome() {
     let mut reply = reply_of(row(vec![
         text("new"),
+        text(OP),
+        Value::Int(2),
+        Value::Int(ADMITTED_AT),
         text("RUNNING"),
         text("RUNNING"),
         row(Vec::new()),
@@ -123,6 +151,8 @@ fn a_move_that_started_an_attempt_stopping_has_no_outcome() {
         moved.attempts,
         vec![AttemptMove {
             attempt: attempt_ref(),
+            op: op(),
+            group: group(),
             left: AttemptPhase::Running,
             entered: AttemptPhase::Stopping,
             outcome: None,
@@ -134,6 +164,9 @@ fn a_move_that_started_an_attempt_stopping_has_no_outcome() {
 fn a_replay_is_read_as_a_replay_without_attempts() {
     let mut reply = reply_of(row(vec![
         text("replay"),
+        text(OP),
+        Value::Int(2),
+        Value::Int(ADMITTED_AT),
         text("COMPLETED"),
         text("COMPLETED"),
         outcome_row("CANCELLED", "NO", 1),
@@ -160,6 +193,9 @@ fn every_call_state_and_attempt_phase_has_its_name() {
     ] {
         let mut reply = reply_of(row(vec![
             text("new"),
+            text(OP),
+            Value::Int(2),
+            Value::Int(ADMITTED_AT),
             text(name),
             text(name),
             row(Vec::new()),
@@ -174,6 +210,9 @@ fn every_call_state_and_attempt_phase_has_its_name() {
     ] {
         let mut reply = reply_of(row(vec![
             text("new"),
+            text(OP),
+            Value::Int(2),
+            Value::Int(ADMITTED_AT),
             text("RUNNING"),
             text("RUNNING"),
             row(Vec::new()),
@@ -190,6 +229,9 @@ fn every_call_state_and_attempt_phase_has_its_name() {
 fn an_unknown_made_tag_is_unexpected() {
     let mut reply = reply_of(row(vec![
         text("twice"),
+        text(OP),
+        Value::Int(2),
+        Value::Int(ADMITTED_AT),
         text("RUNNING"),
         text("RUNNING"),
         row(Vec::new()),
@@ -212,6 +254,9 @@ fn an_unknown_made_tag_is_unexpected() {
 fn an_unknown_call_state_is_unexpected() {
     let mut reply = reply_of(row(vec![
         text("new"),
+        text(OP),
+        Value::Int(2),
+        Value::Int(ADMITTED_AT),
         text("PAUSED"),
         text("RUNNING"),
         row(Vec::new()),
@@ -234,6 +279,9 @@ fn an_unknown_call_state_is_unexpected() {
 fn an_unknown_attempt_phase_is_unexpected() {
     let mut reply = reply_of(row(vec![
         text("new"),
+        text(OP),
+        Value::Int(2),
+        Value::Int(ADMITTED_AT),
         text("RUNNING"),
         text("RUNNING"),
         row(Vec::new()),
@@ -256,6 +304,9 @@ fn an_unknown_attempt_phase_is_unexpected() {
 fn a_move_with_more_fields_than_it_has_is_unexpected() {
     let mut reply = reply_of(row(vec![
         text("new"),
+        text(OP),
+        Value::Int(2),
+        Value::Int(ADMITTED_AT),
         text("RUNNING"),
         text("RUNNING"),
         row(Vec::new()),
@@ -288,5 +339,57 @@ fn a_move_that_is_not_an_array_is_unexpected() {
             expected: "an array",
             found: "bulk-string('\"new\"')".to_owned(),
         }
+    );
+}
+
+#[test]
+fn an_exchange_pattern_no_call_has_is_unexpected() {
+    for code in [0, 9, -1] {
+        let mut reply = reply_of(row(vec![
+            text("new"),
+            text(OP),
+            Value::Int(code),
+            Value::Int(ADMITTED_AT),
+            text("RUNNING"),
+            text("RUNNING"),
+            row(Vec::new()),
+            row(Vec::new()),
+        ]));
+
+        let error = moved(&mut reply, call_id()).unwrap_err();
+
+        assert_eq!(
+            unexpected(&error),
+            &RedisBackendError::UnexpectedReply {
+                script: "complete",
+                expected: "an exchange pattern",
+                found: format!("int({code})"),
+            },
+            "exchange pattern {code}"
+        );
+    }
+}
+
+#[test]
+fn an_op_that_is_not_an_op_id_is_unexpected() {
+    let mut reply = reply_of(row(vec![
+        text("new"),
+        text("not an op"),
+        Value::Int(2),
+        Value::Int(ADMITTED_AT),
+        text("RUNNING"),
+        text("RUNNING"),
+        row(Vec::new()),
+        row(Vec::new()),
+    ]));
+
+    let error = moved(&mut reply, call_id()).unwrap_err();
+
+    assert!(
+        matches!(
+            unexpected(&error),
+            RedisBackendError::UnexpectedReply { expected, .. } if expected.ends_with("OpId")
+        ),
+        "{error:?}"
     );
 }
