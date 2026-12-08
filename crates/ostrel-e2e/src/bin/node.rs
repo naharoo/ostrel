@@ -18,9 +18,11 @@ fn main() -> std::process::ExitCode {
         let path = std::path::PathBuf::from(path);
         let clock = Arc::new(FileClock::new(path.clone()));
         ostrel_backend_redis::install_process_clock(Arc::clone(&clock) as Arc<dyn Clock>);
-        ostrel_core::node_clock::forced_refresh::install_local_clock(
-            Arc::clone(&clock) as Arc<dyn Clock>
-        );
+        if clock.stands_still() {
+            ostrel_core::node_clock::forced_refresh::install_local_clock(
+                Arc::clone(&clock) as Arc<dyn Clock>
+            );
+        }
         follow_advances(path, clock);
     }
     ostrel::entry::start()
