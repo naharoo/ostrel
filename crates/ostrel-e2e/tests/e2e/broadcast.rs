@@ -1860,7 +1860,7 @@ async fn a_generated_client_that_attached_again_midway_is_handed_no_branch_twice
 #[tokio::test(flavor = "multi_thread")]
 async fn a_generated_client_whose_broadcast_ends_in_error_is_given_the_error_and_the_branches_it_was_sent()
 -> Test {
-    let (cluster, responders) = cluster_of_groups_serving_notices(&["east", "north"]).await?;
+    let (cluster, mut responders) = cluster_of_groups_serving_notices(&["east", "north"]).await?;
     let caller = cluster.client(0).await?;
     let held = notice_order(7);
 
@@ -1889,7 +1889,7 @@ async fn a_generated_client_whose_broadcast_ends_in_error_is_given_the_error_and
     assert_eq!(shown(&first)?, ("east".to_owned(), 7));
     assert_eq!(
         failed.error().executed(),
-        ostrel_sdk::Executed::Unknown,
+        ostrel_sdk::Executed::Yes,
         "{failed}"
     );
     let (error, received) = failed.into_parts();
@@ -1897,10 +1897,25 @@ async fn a_generated_client_whose_broadcast_ends_in_error_is_given_the_error_and
         matches!(&error, ostrel_sdk::CallError::Ostrel(failure) if failure.code() == ostrel_sdk::OutcomeCode::Cancelled),
         "{error:?}"
     );
+    let mut received: Vec<_> = received
+        .iter()
+        .map(|branch| {
+            let answered = branch.result().as_ref().ok().map(|total| total.value);
+            let cancelled = matches!(
+                branch.result(),
+                Err(ostrel_sdk::CallError::Ostrel(failure)) if failure.code() == ostrel_sdk::OutcomeCode::Cancelled
+            );
+            (branch.group().to_owned(), answered, cancelled)
+        })
+        .collect();
+    received.sort();
     assert_eq!(
-        received.iter().map(shown).collect::<Result<Vec<_>, _>>()?,
-        [("east".to_owned(), 7)],
-        "the branch the caller was sent is not lost with the call"
+        received,
+        [
+            ("east".to_owned(), Some(7), false),
+            ("north".to_owned(), None, true)
+        ],
+        "the branch the caller was sent is not lost with the call, nor is the one the cancel ended"
     );
     Ok(())
 }
