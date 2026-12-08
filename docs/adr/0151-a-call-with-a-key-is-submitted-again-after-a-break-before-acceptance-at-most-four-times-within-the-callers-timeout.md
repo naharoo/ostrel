@@ -40,7 +40,10 @@ is. The spec gives no bound, and the SDK cannot read a key that is a request fie
   the status's source) is a closed stream, not an answer of the gateway. Every other status (including `CANCELLED`, `UNKNOWN`,
   `DEADLINE_EXCEEDED`, `RESOURCE_EXHAUSTED`, `ABORTED` and `INTERNAL`) and every answer of the node
   (including `IDEMPOTENCY_CONFLICT` and `RESULT_EXPIRED`) reaches the caller as it is.
-- After the last submission the caller gets the last break, `UNAVAILABLE` with `executed: UNKNOWN`.
+- After the last submission the caller gets the last break, `UNAVAILABLE` with `executed: UNKNOWN`. A
+  resubmission that was never written because the client could not fetch a token for it ends the call with the
+  break of the submission before it, not with the `REJECTED/UNAUTHENTICATED` of the token: that submission may
+  have been admitted, and a rejection would tell the caller nothing ran.
 - A call without a key is never submitted twice: one `CallHeader` is ever written.
 
 ## Consequences

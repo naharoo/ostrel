@@ -164,6 +164,7 @@ impl Client {
             .and_then(|limit| started.checked_add(limit));
         let window_closes = started.checked_add(RESUBMISSION_WINDOW);
         let mut failures = 0_u32;
+        let mut last_break = None;
         loop {
             let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
             let (next, left) = match left {
@@ -203,6 +204,10 @@ impl Client {
                     if window_closes.is_some_and(|closes| now >= closes) {
                         return Err(failure);
                     }
+                    last_break = Some(failure);
+                }
+                Err(failure) if never_written(&failure) => {
+                    return Err(last_break.take().unwrap_or(failure));
                 }
                 answered => return answered,
             }
@@ -374,6 +379,16 @@ impl Client {
             }
         }
     }
+}
+
+/// Whether a failure says the submission never reached a node, because the sdk had no token to write it with.
+/// For a resubmission that says nothing of the call: an earlier submission may have been admitted, and its break
+/// is what the caller is told.
+fn never_written(failure: &Failure) -> bool {
+    matches!(
+        failure.interruption(),
+        Some(Interruption::Unauthenticated { .. })
+    )
 }
 
 /// Whether a failure says the node may have admitted the call without telling the caller, in a way another
