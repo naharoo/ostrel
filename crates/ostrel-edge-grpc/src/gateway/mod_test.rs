@@ -413,7 +413,7 @@ async fn a_cancel_of_a_call_the_listener_hides_is_still_answered_not_found_after
         .await
         .expect_err("the listener does not expose the call");
 
-    assert_eq!(refusal.code(), tonic::Code::NotFound);
+    assert_eq!(refusal.code(), Code::NotFound);
     assert_eq!(refusal.message(), "unknown call");
 }
 

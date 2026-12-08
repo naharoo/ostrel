@@ -109,7 +109,7 @@ impl GatewayService {
         match (self.calls.cancel_on)(party.clone(), call_id, reason, listener.clone()).await {
             Ok(CancelResult::Stopping { .. } | CancelResult::Finished { .. }) => call_status(
                 call_id,
-                (self.calls.look_up)(party, call_id, listener).await,
+                (self.calls.look_up_after_cancel)(call_id, listener).await,
                 true,
             ),
             Ok(CancelResult::NotFound) => {

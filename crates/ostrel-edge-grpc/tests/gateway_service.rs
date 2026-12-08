@@ -297,6 +297,9 @@ impl Node {
                     let answer = look_up.clone();
                     Box::pin(async move { answer.ok_or(CallRefused::NotFound { call_id }) })
                 }),
+                look_up_after_cancel: Arc::new(|call_id, _listener| {
+                    Box::pin(async move { Err(CallRefused::NotFound { call_id }) })
+                }),
                 cancel: Arc::new(|_party, _call_id, _reason| {
                     Box::pin(async move { Ok(CancelResult::NotFound) })
                 }),

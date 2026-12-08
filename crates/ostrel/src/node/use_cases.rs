@@ -56,6 +56,9 @@ pub fn call_use_cases(parts: CallParts) -> CallUseCases {
         look_up: Arc::new(move |party, call_id, listener| {
             Box::pin(async move { attachments.look_up(&party, call_id, &listener).await })
         }),
+        look_up_after_cancel: Arc::new(move |call_id, listener| {
+            Box::pin(async move { attachments.look_up_after_cancel(call_id, &listener).await })
+        }),
         cancel: Arc::new(move |party, call_id, reason| {
             Box::pin(async move { cancellations.cancel(&party, call_id, &reason).await })
         }),

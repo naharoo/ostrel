@@ -14,7 +14,7 @@ use tonic::{Code, Request, Status};
 
 use super::super::*;
 use crate::gateway::test_support::{
-    CLIENT, FakeNode, authenticated_client, bearer_metadata, calling_client, cancel_finished,
+    FakeNode, authenticated_client, bearer_metadata, calling_client, cancel_finished,
     cancel_stopping, deadline, ok_outcome,
 };
 

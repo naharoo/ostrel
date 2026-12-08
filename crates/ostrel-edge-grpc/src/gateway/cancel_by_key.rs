@@ -45,9 +45,11 @@ pub(super) async fn serve(
     .await;
     match answered {
         Ok(CancelResult::Stopping { call_id, .. } | CancelResult::Finished { call_id, .. }) => {
-            let looked_up =
-                (service.calls.look_up)(party, call_id, service.authentication.listener().clone())
-                    .await;
+            let looked_up = (service.calls.look_up_after_cancel)(
+                call_id,
+                service.authentication.listener().clone(),
+            )
+            .await;
             call_status(call_id, looked_up, true)
         }
         Ok(CancelResult::NotFound) => Err(Status::not_found(UNKNOWN_CALL)),

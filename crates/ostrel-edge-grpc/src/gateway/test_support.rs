@@ -418,6 +418,7 @@ struct Programmed {
     branch_polls: VecDeque<Result<Polled, CallRefused>>,
     progress_polls: VecDeque<Result<Polled, CallRefused>>,
     look_ups: VecDeque<Result<CallLookup, CallRefused>>,
+    look_ups_after_cancel: VecDeque<Result<CallLookup, CallRefused>>,
     cancels: VecDeque<Result<CancelResult, CallRefused>>,
     key_cancels: VecDeque<Result<CancelResult, KeyCancelRefused>>,
     authentications: VecDeque<Result<SessionToken, Rejection>>,
@@ -449,6 +450,7 @@ pub(crate) struct Asked {
     /// The attachment of each poll that reads the report alone, in order.
     pub(crate) progress_polled: Vec<Attachment>,
     pub(crate) looked_up: Vec<(String, CallId)>,
+    pub(crate) looked_up_after_cancel: Vec<CallId>,
     pub(crate) cancelled: Vec<(String, CallId, CancelReason)>,
     /// The party, the name of the listener, the op, the key and the reason of each cancel by key.
     pub(crate) cancelled_by_key: Vec<(Caller, String, OpId, String, CancelReason)>,
@@ -582,6 +584,14 @@ impl FakeNode {
         answer: Result<CancelResult, KeyCancelRefused>,
     ) -> &Self {
         self.programmed().key_cancels.push_back(answer);
+        self
+    }
+
+    pub(crate) fn will_look_up_after_cancel(
+        &self,
+        answer: Result<CallLookup, CallRefused>,
+    ) -> &Self {
+        self.programmed().look_ups_after_cancel.push_back(answer);
         self
     }
 
@@ -1011,6 +1021,7 @@ impl FakeNode {
         let polling = self.clone();
         let reading_branches = self.clone();
         let looking_up = self.clone();
+        let looking_up_after_cancel = self.clone();
         let cancelling = self.clone();
         let cancelling_by_key = self.clone();
         let watching = self.watching();
@@ -1076,6 +1087,17 @@ impl FakeNode {
                         .look_ups
                         .pop_front()
                         .expect("the test programmed a lookup")
+                })
+            }),
+            look_up_after_cancel: Arc::new(move |call_id, listener| {
+                let node = looking_up_after_cancel.clone();
+                Box::pin(async move {
+                    node.asked().listeners_of_named_calls.push(listener.name);
+                    node.asked().looked_up_after_cancel.push(call_id);
+                    node.programmed()
+                        .look_ups_after_cancel
+                        .pop_front()
+                        .expect("the test programmed a lookup after a cancel")
                 })
             }),
             cancel: Arc::new(move |party, call_id, reason| {
