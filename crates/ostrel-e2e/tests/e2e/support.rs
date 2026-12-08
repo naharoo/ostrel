@@ -277,13 +277,17 @@ const QUEUE_HOLD: Duration = Duration::from_secs(10);
 /// The deadline of the calls a scenario makes where the deadline plays no part.
 pub(crate) const LONG_CALL: Duration = Duration::from_secs(60);
 
-/// A cluster whose only responder has one credit and spends it on a call that never ends, so that every call
-/// after it waits in the queue, unclaimed.
+/// A cluster whose only responder registers the Orders and Invoices contracts, each with one credit of its own,
+/// and spends both on calls that never end, so that every call of either contract after them waits in the queue,
+/// unclaimed.
 pub(crate) struct Busy {
     pub cluster: Cluster,
     pub responder: ResponderProcess,
     pub caller: Client,
+    /// The `Invoices/Issue` call that holds the Invoices registration's credit.
     pub occupying: CallHandle,
+    /// The `Orders/Create` call that holds the Orders registration's credit.
+    pub occupying_orders: CallHandle,
 }
 
 pub(crate) async fn busy_responder_cluster() -> Result<Busy, Box<dyn Error>> {
@@ -303,13 +307,27 @@ pub(crate) async fn busy_responder_cluster() -> Result<Busy, Box<dyn Error>> {
     let order = Behaviour::Hang.order_id("occupying");
     let occupying = accepted(&caller, issue_call(&order, LONG_CALL)?).await?;
     responder
-        .event("the credit taken", &format!("started {order}"), GRACE)
+        .event(
+            "the Invoices credit taken",
+            &format!("started {order}"),
+            GRACE,
+        )
+        .await?;
+    let orders = Behaviour::Hang.order_id("occupying-orders");
+    let occupying_orders = accepted(&caller, create_call(&orders, LONG_CALL)?).await?;
+    responder
+        .event(
+            "the Orders credit taken",
+            &format!("started {orders}"),
+            GRACE,
+        )
         .await?;
     Ok(Busy {
         cluster,
         responder,
         caller,
         occupying,
+        occupying_orders,
     })
 }
 
