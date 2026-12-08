@@ -765,11 +765,11 @@ fn client_with_tokens_waiting(
 }
 
 /// A token the endpoint issues, which lives for `seconds`.
-fn issued(token: &str, seconds: u64) -> Result<EndpointAnswer, TokenError> {
-    Ok(EndpointAnswer {
+fn issued(token: &str, seconds: u64) -> EndpointAnswer {
+    EndpointAnswer {
         status: 200,
         body: format!(r#"{{"access_token": "{token}", "expires_in": {seconds}}}"#).into_bytes(),
-    })
+    }
 }
 
 /// A token source that answers each ask with the next of `answers`, and the number of asks it was given.
@@ -1541,7 +1541,7 @@ async fn a_keyed_call_whose_token_cannot_be_fetched_for_its_resubmission_ends_wi
         Box::new(Answer::Closing(Vec::new())),
     )]);
     let (tokens, asked) = answering_in_turn(vec![
-        issued("at-1", 1),
+        Ok(issued("at-1", 1)),
         Err(TokenError::UnexpectedStatus { status: 503 }),
     ]);
     let client = client_with_tokens_waiting(&fake, tokens, Duration::from_secs(1));
@@ -1554,8 +1554,8 @@ async fn a_keyed_call_whose_token_cannot_be_fetched_for_its_resubmission_ends_wi
     assert_eq!(
         (failure.code(), failure.executed(), failure.interruption()),
         (
-            OutcomeCode::Unavailable.into(),
-            Executed::Unknown.into(),
+            OutcomeCode::Unavailable,
+            Executed::Unknown,
             Some(&Interruption::BeforeAccepted {
                 cause: StreamBroken::Closed
             })
@@ -1577,7 +1577,7 @@ async fn a_resubmission_the_gateway_refuses_as_unauthenticated_carries_a_renewed
             responded(b"once"),
         ]),
     ]);
-    let (tokens, asked) = answering_in_turn(vec![issued("at-1", 900), issued("at-2", 900)]);
+    let (tokens, asked) = answering_in_turn(vec![Ok(issued("at-1", 900)), Ok(issued("at-2", 900))]);
     let client = client_with_tokens_waiting(&fake, tokens, Duration::from_secs(1));
 
     let completion = client.call(keyed()).await;
@@ -1605,7 +1605,7 @@ async fn a_resubmission_the_gateway_refuses_as_unauthenticated_twice_reaches_the
             responded(b"never asked"),
         ]),
     ]);
-    let (tokens, asked) = answering_in_turn(vec![issued("at-1", 900), issued("at-2", 900)]);
+    let (tokens, asked) = answering_in_turn(vec![Ok(issued("at-1", 900)), Ok(issued("at-2", 900))]);
     let client = client_with_tokens_waiting(&fake, tokens, Duration::from_secs(1));
 
     let failure = timeout(UNBOUNDED_WAIT, client.start(keyed()))

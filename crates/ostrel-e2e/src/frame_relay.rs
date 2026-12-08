@@ -538,7 +538,7 @@ impl Relay {
                 match answered.message().await {
                     Ok(Some(frame)) => {
                         if let Some(accepted) = frame.accepted() {
-                            state.announce_keepalive(accepted.keepalive_interval.clone());
+                            state.announce_keepalive(accepted.keepalive_interval);
                         }
                         let verdict = state.observe(rpc, Direction::ToClient, frame.kind());
                         if verdict == Verdict::Forward && to_client.send(Ok(frame)).await.is_err() {

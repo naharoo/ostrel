@@ -76,7 +76,11 @@ async fn create_that_lost_its_first_accepted(
                 Parting::Cut => cutter.cut_connections(),
                 Parting::Moved => {
                     relay.point_at(vec![cluster.data_address(2)]);
-                    cluster.nodes[0].terminate()?;
+                    cluster
+                        .nodes
+                        .first()
+                        .ok_or("the cluster has no node")?
+                        .terminate()?;
                 }
             }
             relay
