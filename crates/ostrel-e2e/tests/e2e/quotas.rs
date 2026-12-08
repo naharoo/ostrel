@@ -380,7 +380,7 @@ async fn a_policy_that_retries_throttled_waits_the_throttle_out_at_admission_and
 #[tokio::test(flavor = "multi_thread")]
 async fn a_policy_that_retries_throttled_waits_a_rate_quota_out_by_the_clock_and_asks_the_backend_once_more()
 -> Test {
-    let mut options =
+    let options =
         quota_options_waiting_throttles_out(1, &rate_quota("move-rate", MOVE, 0.01, 1, "exact"));
     let cluster = cluster_with(options).await?;
     let _responder = cluster.responder(0, "warehouse", 4)?;
