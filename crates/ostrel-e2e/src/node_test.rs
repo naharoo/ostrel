@@ -196,6 +196,7 @@ fn node_around(ops: u16, child: Child) -> Node {
         logs: Logs::default(),
         config_path: PathBuf::new(),
         http: reqwest::Client::new(),
+        redis_relay: None,
     }
 }
 

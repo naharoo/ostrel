@@ -11,6 +11,7 @@ use tokio::sync::watch;
 
 use crate::node_config::{Extra, NodeConfig, REDIS_URL_VAR, SIGNING_KEYS_VAR, Timing};
 use crate::ports::Ports;
+use crate::proxy::Proxy;
 use crate::shared_clock::{CLOCK_FILE_NAME, CLOCK_FILE_VAR};
 use crate::wait::{GRACE, POLL_INTERVAL, Stalled, bounded};
 
@@ -38,6 +39,8 @@ pub struct Launch {
 pub enum StartError {
     #[error("the config file cannot be written: {0}")]
     Config(std::io::Error),
+    #[error("the relay between the node and Redis cannot be started: {0}")]
+    Relay(std::io::Error),
     #[error("the node cannot be started: {0}")]
     Spawn(std::io::Error),
     #[error("the node was not ready: {0}")]
@@ -152,6 +155,7 @@ pub struct Node {
     pub logs: Logs,
     config_path: PathBuf,
     http: reqwest::Client,
+    redis_relay: Option<Proxy>,
 }
 
 impl Node {
@@ -167,6 +171,15 @@ impl Node {
         redis_url: &str,
         binds: Ports,
     ) -> Result<Self, StartError> {
+        let redis_relay = if launch.extra.redis_relay {
+            Some(relay_to(redis_url).await.map_err(StartError::Relay)?)
+        } else {
+            None
+        };
+        let redis_url = redis_relay.as_ref().map_or_else(
+            || redis_url.to_owned(),
+            |relay| format!("redis://{}", relay.address()),
+        );
         let config = NodeConfig {
             cluster_name: launch.cluster_name.clone(),
             ports: binds,
@@ -187,7 +200,7 @@ impl Node {
             .arg("--config")
             .arg(&config_path)
             .arg("serve")
-            .env(REDIS_URL_VAR, redis_url)
+            .env(REDIS_URL_VAR, &redis_url)
             .env(SIGNING_KEYS_VAR, launch.extra.options.signing_keys_json())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -210,6 +223,7 @@ impl Node {
             logs,
             config_path,
             http: reqwest::Client::new(),
+            redis_relay,
         };
         node.until_ready().await?;
         Ok(node)
@@ -368,9 +382,26 @@ impl Node {
         matches!(self.child().try_wait(), Ok(None))
     }
 
+    /// The relay this node reaches Redis through, when the launch asked for one.
+    pub fn redis_relay(&self) -> Option<&Proxy> {
+        self.redis_relay.as_ref()
+    }
+
     fn child(&mut self) -> &mut Child {
         self.child.get_mut().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// A relay in front of the Redis at `url`.
+async fn relay_to(url: &str) -> std::io::Result<Proxy> {
+    let authority = url
+        .strip_prefix("redis://")
+        .ok_or_else(|| std::io::Error::other(format!("`{url}` is not a redis:// URL")))?;
+    let address = tokio::net::lookup_host(authority)
+        .await?
+        .next()
+        .ok_or_else(|| std::io::Error::other(format!("`{authority}` names no address")))?;
+    Proxy::start(vec![address]).await
 }
 
 #[cfg(test)]

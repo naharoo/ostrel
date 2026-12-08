@@ -131,7 +131,7 @@ backend:
   kind: redis
   redis:
     url_env: {REDIS_URL_VAR}
-listeners:
+{redis_command_timeout}listeners:
   - name: internal
     kind: grpc
     bind: 127.0.0.1:{data}
@@ -178,6 +178,12 @@ housekeeping:
             claim = millis(claim_grace),
             sweep = millis(sweep_interval),
             keepalive = millis(invoke_keepalive_interval),
+            redis_command_timeout = self
+                .extra
+                .redis_command_timeout
+                .map_or_else(String::new, |timeout| {
+                    format!("    command_timeout: {}\n", millis(timeout))
+                }),
             listener_expose = listener_expose(&self.extra.listener_expose),
             housekeeping_extra = housekeeping_extra(wait_recheck_interval, stop_grace),
             client_lines = self.extra.options.client_lines(SIGNING_KEYS_VAR),

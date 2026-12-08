@@ -6,21 +6,21 @@ use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::proxy::Proxy;
+use ostrel_e2e::registration_credits::renewed;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use ostrel_proto::ostrel::gateway::v1::{Executed as WireExecuted, OutcomeCode as WireCode};
+use ostrel_testkit::billing_contract::Invoices;
 
 use crate::support::{
     Test, accepted, cluster_serving_contracts, cluster_with, create_call, invoice_of, issue_call,
     options, outcome_of, recorded, triple,
 };
 
-/// Shorter than the time a node waits for the answer of one Backend command.
-const SHORT_OUTAGE: Duration = Duration::from_secs(1);
-
 /// A lease no real delay of the machine reaches: the outage that is shorter than it lasts one second, and no
 /// scenario that uses it waits for it.
 const LEASE_NO_DELAY_REACHES: Duration = Duration::from_secs(120);
+const COMMAND_TIMEOUT_NO_DELAY_REACHES: Duration = Duration::from_secs(600);
 const LONG_CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[tokio::test(flavor = "multi_thread")]
@@ -99,26 +99,77 @@ async fn until_every_node_is(cluster: &Cluster, ready: bool) -> Test {
     Ok(())
 }
 
+/// Every node reaches Redis through a relay the scenario holds, and waits for the answer of a Backend command
+/// longer than any scenario lasts, so that no node gives up on a held command.
+fn through_relays() -> ClusterOptions {
+    let long = long_lease();
+    ClusterOptions {
+        extra: Extra {
+            redis_command_timeout: Some(COMMAND_TIMEOUT_NO_DELAY_REACHES),
+            redis_relay: true,
+            ..long.extra.clone()
+        },
+        ..long
+    }
+}
+
+/// The outage is shorter than a lease because it ends on the condition that every node met it, and that wait
+/// fails at `GRACE`, far below the lease; it is no hold of a chosen length.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_survives_a_redis_that_stops_answering_for_less_than_a_lease_and_ends_ok() -> Test {
-    let cluster = cluster_with(long_lease()).await?;
+    let cluster = cluster_with(through_relays()).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("o-paused");
     let handle = accepted(&caller, issue_call(&order, LONG_CALL_TIMEOUT)?).await?;
+    let call_id = handle.call_id();
     responder
         .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
+    let relays: Vec<&Proxy> = cluster
+        .nodes
+        .iter()
+        .filter_map(|node| node.redis_relay())
+        .collect();
+    assert_eq!(relays.len(), cluster.nodes.len());
 
-    cluster.redis.pause().await?;
-    tokio::time::sleep(SHORT_OUTAGE).await;
-    cluster.redis.unpause().await?;
+    for relay in &relays {
+        relay.hold();
+    }
+    until("every node's Backend command held", GRACE, || async {
+        relays.iter().all(|relay| relay.held() >= 1).then_some(())
+    })
+    .await?;
+    let leased_until = cluster
+        .redis
+        .registrations(Invoices::ISSUE)
+        .await?
+        .iter()
+        .map(|registration| registration.expires_at)
+        .max()
+        .ok_or("the responder holds no registration")?;
+    for relay in &relays {
+        relay.release();
+    }
     responder.release("held").await?;
     let completion = bounded("the result", GRACE * 3, handle.result()).await?;
 
     assert_eq!(invoice_of(completion)?, invoice_number(&order));
     assert_eq!(responder.count(&format!("started {order}")), 1);
+    let ended = recorded(&cluster, 1, call_id).await?;
+    let outcome = outcome_of(&ended)?;
+    assert_eq!(triple(outcome), (WireCode::Ok, WireExecuted::Yes, ""));
+    assert_eq!(outcome.attempts, 1);
+    until(
+        "the registration renewed after the release",
+        GRACE,
+        || async {
+            let listed = cluster.redis.registrations(Invoices::ISSUE).await.ok()?;
+            renewed(&listed, leased_until.saturating_add(1), 1).then_some(())
+        },
+    )
+    .await?;
     until_every_node_is(&cluster, true).await?;
     Ok(())
 }
