@@ -1183,6 +1183,69 @@ async fn a_claim_whose_answer_was_lost_is_given_up_once_the_replay_window_has_pa
     assert_eq!(held.unanswered_claims(), Vec::new());
 }
 
+#[tokio::test(start_paused = true)]
+async fn the_replay_window_of_a_lost_claim_runs_on_monotonic_time_and_not_on_the_local_clock() {
+    let (fixture, local, mut held, reg_id, call_id) = holding_a_call_to_claim().await;
+    fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
+    with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &reg_id)
+            .await
+            .expect_err("the answer of the claim was lost");
+    });
+    local
+        .advance(ostrel_backend::CLAIM_REPLAY_WINDOW)
+        .expect("the local clock stays in range");
+
+    let replayed = with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &reg_id)
+            .await
+            .expect("the repeat is answered")
+    });
+
+    let claim_ids = claim_ids_of(&fixture);
+    assert_eq!(claim_ids.len(), 2);
+    assert_eq!(
+        claim_ids[0], claim_ids[1],
+        "a local clock that jumped a whole window ahead does not end the window of the claim"
+    );
+    assert_eq!(
+        replayed
+            .iter()
+            .map(|invocation| invocation.attempt_ref.call_id)
+            .collect::<Vec<_>>(),
+        vec![call_id]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lost_claim_is_given_up_when_a_window_of_monotonic_time_has_passed_whatever_the_local_clock_says()
+ {
+    let (fixture, _local, mut held, reg_id, _call_id) = holding_a_call_to_claim().await;
+    fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
+    with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &reg_id)
+            .await
+            .expect_err("the answer of the claim was lost");
+    });
+    tokio::time::advance(ostrel_backend::CLAIM_REPLAY_WINDOW).await;
+
+    let afresh = with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &reg_id)
+            .await
+            .expect("a new claim is answered")
+    });
+
+    let claim_ids = claim_ids_of(&fixture);
+    assert_eq!(claim_ids.len(), 2, "the old claim is not sent again");
+    assert_ne!(claim_ids[0], claim_ids[1]);
+    assert_eq!(afresh, Vec::new());
+    assert_eq!(held.unanswered_claims(), Vec::new());
+}
+
 #[tokio::test]
 async fn a_repeat_that_fails_again_inside_the_window_is_not_an_error_the_session_reports_again() {
     let (fixture, _local, mut held, reg_id, _call_id) = holding_a_call_to_claim().await;
