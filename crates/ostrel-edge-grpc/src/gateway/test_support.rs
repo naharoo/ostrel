@@ -60,7 +60,7 @@ use crate::gateway::session::use_cases::{
     StoppedAttempt,
 };
 use crate::gateway::use_cases::{
-    CallUseCases, PollAttachmentWithProgress, RequestCancelOnListener, WatchCall,
+    CallUseCases, LookUpAfterCancel, PollAttachmentWithProgress, RequestCancelOnListener, WatchCall,
 };
 use crate::oauth::test_support::{NOW, at, client_auth};
 
@@ -1015,13 +1015,27 @@ impl FakeNode {
         })
     }
 
+    fn looking_up_after_cancel(&self) -> LookUpAfterCancel {
+        let node = self.clone();
+        Arc::new(move |call_id, listener| {
+            let node = node.clone();
+            Box::pin(async move {
+                node.asked().listeners_of_named_calls.push(listener.name);
+                node.asked().looked_up_after_cancel.push(call_id);
+                node.programmed()
+                    .look_ups_after_cancel
+                    .pop_front()
+                    .expect("the test programmed a lookup after a cancel")
+            })
+        })
+    }
+
     fn use_cases(&self) -> CallUseCases {
         let admitting = self.clone();
         let attaching = self.clone();
         let polling = self.clone();
         let reading_branches = self.clone();
         let looking_up = self.clone();
-        let looking_up_after_cancel = self.clone();
         let cancelling = self.clone();
         let cancelling_by_key = self.clone();
         let watching = self.watching();
@@ -1089,17 +1103,7 @@ impl FakeNode {
                         .expect("the test programmed a lookup")
                 })
             }),
-            look_up_after_cancel: Arc::new(move |call_id, listener| {
-                let node = looking_up_after_cancel.clone();
-                Box::pin(async move {
-                    node.asked().listeners_of_named_calls.push(listener.name);
-                    node.asked().looked_up_after_cancel.push(call_id);
-                    node.programmed()
-                        .look_ups_after_cancel
-                        .pop_front()
-                        .expect("the test programmed a lookup after a cancel")
-                })
-            }),
+            look_up_after_cancel: self.looking_up_after_cancel(),
             cancel: Arc::new(move |party, call_id, reason| {
                 let node = cancelling.clone();
                 Box::pin(async move {

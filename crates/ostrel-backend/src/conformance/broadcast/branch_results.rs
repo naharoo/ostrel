@@ -1119,7 +1119,7 @@ async fn f242_the_decided_snapshot_is_complete_as_a_set_when_the_excluded_groups
         .unwrap_or_default();
     assert_eq!(
         rest,
-        decided[1..].to_vec(),
+        decided.iter().skip(1).cloned().collect::<Vec<_>>(),
         "after the decision the excluded group is left out and the others keep the order of the snapshot"
     );
     let mut added_back = rest;

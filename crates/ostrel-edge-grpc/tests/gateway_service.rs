@@ -40,7 +40,7 @@ use ostrel_core::sdk_support::SupportWindow;
 use ostrel_edge_grpc::gateway::authentication::CallerAuthentication;
 use ostrel_edge_grpc::gateway::drain::{Drain, DrainSignal};
 use ostrel_edge_grpc::gateway::session::use_cases::ResponderUseCases;
-use ostrel_edge_grpc::gateway::use_cases::CallUseCases;
+use ostrel_edge_grpc::gateway::use_cases::{CallUseCases, LookUpAfterCancel};
 use ostrel_edge_grpc::gateway::{GatewayService, server};
 use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -297,9 +297,7 @@ impl Node {
                     let answer = look_up.clone();
                     Box::pin(async move { answer.ok_or(CallRefused::NotFound { call_id }) })
                 }),
-                look_up_after_cancel: Arc::new(|call_id, _listener| {
-                    Box::pin(async move { Err(CallRefused::NotFound { call_id }) })
-                }),
+                look_up_after_cancel: nothing_to_look_up_after_a_cancel(),
                 cancel: Arc::new(|_party, _call_id, _reason| {
                     Box::pin(async move { Ok(CancelResult::NotFound) })
                 }),
@@ -1202,4 +1200,9 @@ async fn an_attach_whose_capabilities_name_progress_is_sent_the_report_of_its_ca
         );
     }
     Ok(())
+}
+
+/// The status read after a cancel, for a scenario whose cancels answer nothing: no call is found.
+fn nothing_to_look_up_after_a_cancel() -> LookUpAfterCancel {
+    Arc::new(|call_id, _listener| Box::pin(async move { Err(CallRefused::NotFound { call_id }) }))
 }
