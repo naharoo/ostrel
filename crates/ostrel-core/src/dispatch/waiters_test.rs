@@ -644,21 +644,149 @@ async fn a_membership_notification_dispatches_the_calls_the_waiters_hold_before_
     assert!(!waiters.holds(&fixture.admitted.call_id));
 }
 
+/// Waits, for a bounded number of turns, until the Backend has been asked `wanted` times for what `counts`
+/// recognises, over everything it was asked since `seen` was last read.
+async fn until_asked(
+    fixture: &Fixture,
+    seen: &mut Vec<FakeCall>,
+    counts: fn(&FakeCall) -> bool,
+    wanted: usize,
+) -> bool {
+    for _ in 0..YIELDS_BEFORE_GIVING_UP {
+        seen.extend(fixture.backend.take_calls());
+        if count(seen, counts) >= wanted {
+            return true;
+        }
+        tokio::task::yield_now().await;
+    }
+    false
+}
+
 #[tokio::test(start_paused = true)]
-async fn a_node_that_is_not_notified_polls_its_waiters_every_recheck_interval() {
+async fn a_node_that_is_not_notified_polls_its_waiters_at_each_recheck_interval_and_not_before() {
     let (fixture, _) = patient().await;
     let waiters = Waiters::new(ROOM);
     hold(&fixture, &waiters).await;
+    fixture.backend.take_calls();
 
-    let dispatched = serving(&fixture, &waiters, false, async {
-        tokio::task::yield_now().await;
+    let seen_in_order = serving(&fixture, &waiters, false, async {
+        let mut seen = Vec::new();
+        let renewal: fn(&FakeCall) -> bool = |call| matches!(call, FakeCall::Wait { .. });
+        if !until_asked(&fixture, &mut seen, renewal, 1).await {
+            return false;
+        }
+        serve_group(&fixture);
+        let waiting_after_the_first_pass =
+            fixture.backend.state_of(&fixture.admitted.call_id) == Some(CallState::Waiting);
+        tokio::time::advance(interval()).await;
+        let queued_by_the_second_pass = until_state(&fixture, CallState::Queued).await;
+        waiting_after_the_first_pass && queued_by_the_second_pass
+    })
+    .await;
+
+    assert!(
+        seen_in_order,
+        "the pass at the start did not serve a group that came after it, and the pass one interval later did"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_node_that_is_not_notified_polls_again_at_the_next_interval_when_the_first_found_no_group()
+ {
+    let (fixture, _) = patient().await;
+    let waiters = Waiters::new(ROOM);
+    hold(&fixture, &waiters).await;
+    fixture.backend.take_calls();
+
+    let polled = serving(&fixture, &waiters, false, async {
+        let mut seen = Vec::new();
+        let renewal: fn(&FakeCall) -> bool = |call| matches!(call, FakeCall::Wait { .. });
+        if !until_asked(&fixture, &mut seen, renewal, 1).await {
+            return false;
+        }
+        tokio::time::advance(interval()).await;
+        if !until_asked(&fixture, &mut seen, renewal, 2).await {
+            return false;
+        }
+        let still_waiting =
+            fixture.backend.state_of(&fixture.admitted.call_id) == Some(CallState::Waiting);
         serve_group(&fixture);
         tokio::time::advance(interval()).await;
+        still_waiting && until_state(&fixture, CallState::Queued).await
+    })
+    .await;
+
+    assert!(
+        polled,
+        "two passes in a row found no group and kept the waiter; the third served the group that came"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_subscription_the_backend_refused_is_made_again_at_the_next_pass() {
+    let (fixture, _) = patient().await;
+    let waiters = Waiters::new(ROOM);
+    hold(&fixture, &waiters).await;
+    fixture.backend.fail(FailingMethod::Subscribe, 1);
+    fixture.backend.take_calls();
+
+    let served = serving(&fixture, &waiters, true, async {
+        let mut seen = Vec::new();
+        let subscription: fn(&FakeCall) -> bool = |call| matches!(call, FakeCall::Subscribe(_));
+        if !until_asked(&fixture, &mut seen, subscription, 1).await {
+            return false;
+        }
+        tokio::time::advance(interval()).await;
+        if !until_asked(&fixture, &mut seen, subscription, 2).await {
+            return false;
+        }
+        serve_group(&fixture);
+        fixture
+            .backend
+            .notify(
+                Channel::Membership,
+                Event::MembershipChanged {
+                    op: fixture.admitted.op.clone(),
+                },
+            )
+            .await
+            .expect("the fake carries the notification");
         until_state(&fixture, CallState::Queued).await
     })
     .await;
 
-    assert!(dispatched, "the periodic pass dispatched the waiting call");
+    assert!(
+        served,
+        "the refused subscription was made again at the next pass and its notification dispatched the call"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_subscription_that_ended_is_made_again_at_the_next_pass() {
+    let (fixture, _) = patient().await;
+    let waiters = Waiters::new(ROOM);
+    hold(&fixture, &waiters).await;
+    fixture.backend.take_calls();
+
+    let made_again = serving(&fixture, &waiters, true, async {
+        let mut seen = Vec::new();
+        let subscription: fn(&FakeCall) -> bool = |call| matches!(call, FakeCall::Subscribe(_));
+        if !until_asked(&fixture, &mut seen, subscription, 1).await {
+            return false;
+        }
+        fixture.backend.end_subscriptions();
+        // One turn of the runtime polls `serve`, whose only ready arm is the end of the stream, before the
+        // clock moves: the end is seen before the tick that remakes the subscription.
+        tokio::task::yield_now().await;
+        tokio::time::advance(interval()).await;
+        until_asked(&fixture, &mut seen, subscription, 2).await
+    })
+    .await;
+
+    assert!(
+        made_again,
+        "a second subscription was made after the first ended"
+    );
 }
 
 #[tokio::test(start_paused = true)]
