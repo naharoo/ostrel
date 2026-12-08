@@ -557,16 +557,27 @@ async fn reported_call(
     Ok((session, attempt, caller, call_id))
 }
 
-/// The next progress frame of a call stream, which only keepalives may precede.
+/// The next progress frame of a call stream, which only keepalives may precede. The wait for it as a whole is
+/// bounded, so keepalives that keep coming cannot hold a missing progress frame back past the bound, and the
+/// failure says how many of them came.
 async fn next_progress<Out>(
     stream: &mut RawStream<Out, InvokeServerFrame>,
 ) -> Result<WireProgress, Box<dyn Error>> {
-    loop {
-        match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
-            Some(invoke_server_frame::Frame::Progress(progress)) => return Ok(progress),
-            Some(invoke_server_frame::Frame::Keepalive(_)) => {}
-            other => return Err(format!("a progress frame was due, got {other:?}").into()),
+    let mut keepalives = 0_u32;
+    let waiting = async {
+        loop {
+            match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
+                Some(invoke_server_frame::Frame::Progress(progress)) => return Ok(progress),
+                Some(invoke_server_frame::Frame::Keepalive(_)) => keepalives += 1,
+                other => {
+                    return Err(format!("a progress frame was due, got {other:?}").into());
+                }
+            }
         }
+    };
+    match bounded("a progress frame", GRACE, waiting).await {
+        Ok(next) => next,
+        Err(stalled) => Err(format!("{stalled}, after {keepalives} keepalives").into()),
     }
 }
 
