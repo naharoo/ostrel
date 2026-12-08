@@ -1112,10 +1112,10 @@ async fn holding_a_call_to_claim() -> (
     (fixture, local, held, registered.reg_id, call_id)
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_claim_whose_answer_was_lost_is_repeated_as_the_same_claim_up_to_the_edge_of_the_replay_window()
  {
-    let (fixture, local, mut held, reg_id, call_id) = holding_a_call_to_claim().await;
+    let (fixture, _local, mut held, reg_id, call_id) = holding_a_call_to_claim().await;
     fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
     with_sessions!(&fixture, |sessions| {
         sessions
@@ -1123,13 +1123,12 @@ async fn a_claim_whose_answer_was_lost_is_repeated_as_the_same_claim_up_to_the_e
             .await
             .expect_err("the answer of the claim was lost");
     });
-    local
-        .advance(
-            ostrel_backend::CLAIM_REPLAY_WINDOW
-                .checked_sub(Duration::from_micros(1))
-                .expect("the window is longer than a microsecond"),
-        )
-        .expect("the local clock stays in range");
+    tokio::time::advance(
+        ostrel_backend::CLAIM_REPLAY_WINDOW
+            .checked_sub(Duration::from_micros(1))
+            .expect("the window is longer than a microsecond"),
+    )
+    .await;
 
     let replayed = with_sessions!(&fixture, |sessions| {
         sessions
@@ -1150,10 +1149,10 @@ async fn a_claim_whose_answer_was_lost_is_repeated_as_the_same_claim_up_to_the_e
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_claim_whose_answer_was_lost_is_given_up_once_the_replay_window_has_passed_and_the_registration_claims_afresh()
  {
-    let (fixture, local, mut held, reg_id, _call_id) = holding_a_call_to_claim().await;
+    let (fixture, _local, mut held, reg_id, _call_id) = holding_a_call_to_claim().await;
     fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
     with_sessions!(&fixture, |sessions| {
         sessions
@@ -1161,9 +1160,7 @@ async fn a_claim_whose_answer_was_lost_is_given_up_once_the_replay_window_has_pa
             .await
             .expect_err("the answer of the claim was lost");
     });
-    local
-        .advance(ostrel_backend::CLAIM_REPLAY_WINDOW)
-        .expect("the local clock stays in range");
+    tokio::time::advance(ostrel_backend::CLAIM_REPLAY_WINDOW).await;
 
     let afresh = with_sessions!(&fixture, |sessions| {
         sessions

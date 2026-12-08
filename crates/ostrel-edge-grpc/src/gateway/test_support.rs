@@ -513,8 +513,6 @@ pub(crate) struct FakeNode {
     stops: StopNotices,
     keepalive_interval: Duration,
     claim_interval: Duration,
-    /// When the node began, on the clock of the test: what the node reads as its local time counts from it.
-    started: tokio::time::Instant,
 }
 
 impl Default for FakeNode {
@@ -528,7 +526,6 @@ impl Default for FakeNode {
                 .invoke_keepalive_interval
                 .as_duration(),
             claim_interval: HousekeepingConfig::default().poll_interval.as_duration(),
-            started: tokio::time::Instant::now(),
         }
     }
 }
@@ -926,21 +923,15 @@ impl FakeNode {
         })
     }
 
-    /// The node's local time, which moves with the clock of the test.
-    fn local_now(&self) -> Ts {
-        const START_MICROS: i64 = 1_800_000_000_000_000;
-        let elapsed = i64::try_from(self.started.elapsed().as_micros()).unwrap_or(i64::MAX);
-        Ts::try_from(START_MICROS.saturating_add(elapsed)).expect("the test instant is valid")
-    }
-
     fn claiming(&self) -> ClaimInvocations {
         let node = self.clone();
         Arc::new(move |mut session, reg_id| {
             let node = node.clone();
             Box::pin(async move {
-                let given_up = session
-                    .registrations
-                    .give_up_stale_claims(&session.instance.session_id, node.local_now());
+                let given_up = session.registrations.give_up_stale_claims(
+                    &session.instance.session_id,
+                    tokio::time::Instant::now(),
+                );
                 node.asked().given_up.extend(given_up);
                 let claim = session
                     .registrations
@@ -958,7 +949,7 @@ impl FakeNode {
                     .claims
                     .pop_front()
                     .unwrap_or_else(|| Ok(Vec::new()));
-                claimed(session, reg_id, answer, node.local_now())
+                claimed(session, reg_id, answer, tokio::time::Instant::now())
             })
         })
     }
@@ -1144,7 +1135,7 @@ fn claimed(
     mut session: Session,
     reg_id: RegId,
     answer: Result<Vec<Invocation>, RegistrationError>,
-    now: Ts,
+    now: tokio::time::Instant,
 ) -> (Session, Result<Vec<Invocation>, RegistrationError>) {
     let allowed = session
         .registrations

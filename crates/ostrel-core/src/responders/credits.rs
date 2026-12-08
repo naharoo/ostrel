@@ -5,7 +5,8 @@ use std::num::NonZeroU32;
 
 use ostrel_backend::types::{ClaimId, RegRenewal, SessionId};
 use ostrel_backend::{BackendError, CLAIM_REPLAY_WINDOW};
-use ostrel_proto::identifiers::{AttemptRef, RegId, Ts};
+use ostrel_proto::identifiers::{AttemptRef, RegId};
+use tokio::time::Instant;
 
 use super::settings::Capacity;
 
@@ -42,8 +43,11 @@ struct HeldRegistration {
 #[derive(Debug, Clone, Copy)]
 struct UnansweredClaim {
     max: NonZeroU32,
-    /// The node's local time when the claim was first tried, from which its replay window runs.
-    first_tried: Ts,
+    /// The monotonic time when the claim was first tried, from which its replay window runs. The Backend's
+    /// window is a duration it keeps the claim for, so it is counted on a clock a step of the node's wall
+    /// clock cannot move: a clock stepped back would repeat a claim the Backend forgot, as a new claim with the
+    /// old `max`.
+    first_tried: Instant,
 }
 
 /// A claim the node stopped repeating because the Backend can no longer replay it.
@@ -180,7 +184,7 @@ impl SessionRegistrations {
             }))
     }
 
-    /// Notes that the Backend failed a claim of the registration, tried at the node's local time `now`. Only
+    /// Notes that the Backend failed a claim of the registration, tried at the monotonic time `now`. Only
     /// an error that says the claim was not applied says it took nothing. A lost answer, and an internal
     /// failure, which the Redis adapter reports for a script that failed after it wrote and which a script
     /// does not roll back, leave the answer unknown, from the first try of the claim on. Whether the claim was
@@ -189,7 +193,7 @@ impl SessionRegistrations {
         &mut self,
         reg_id: &RegId,
         error: &BackendError,
-        now: Ts,
+        now: Instant,
     ) -> Result<bool, UnknownRegistration> {
         let held = self.claim_entry_mut(reg_id)?;
         let was_unanswered = held.unanswered.is_some();
@@ -209,10 +213,14 @@ impl SessionRegistrations {
         Ok(was_unanswered)
     }
 
-    /// Stops repeating every claim whose replay window has passed at the node's local time `now`: what such a
+    /// Stops repeating every claim whose replay window has passed at the monotonic time `now`: what such a
     /// claim may have taken is recovered by the attempt's lease, as any lost delivery is. The registration then
     /// claims afresh under a new claim id, and a registration the responder gave up is gone.
-    pub fn give_up_stale_claims(&mut self, session_id: &SessionId, now: Ts) -> Vec<GivenUpClaim> {
+    pub fn give_up_stale_claims(
+        &mut self,
+        session_id: &SessionId,
+        now: Instant,
+    ) -> Vec<GivenUpClaim> {
         let stale: Vec<RegId> = self
             .held
             .iter()
@@ -374,10 +382,9 @@ impl SessionRegistrations {
     }
 }
 
-/// Whether the Backend can no longer replay a claim first tried at `first_tried`, at the local time `now`.
-fn window_has_passed(first_tried: Ts, now: Ts) -> bool {
-    let window = i64::try_from(CLAIM_REPLAY_WINDOW.as_micros()).unwrap_or(i64::MAX);
-    now.unix_micros().saturating_sub(first_tried.unix_micros()) >= window
+/// Whether the Backend can no longer replay a claim first tried at `first_tried`, at the time `now`.
+fn window_has_passed(first_tried: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(first_tried) >= CLAIM_REPLAY_WINDOW
 }
 
 /// A registration's claim id: its Session, its reg id and the number of claims the Backend has answered.
