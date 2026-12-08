@@ -42,6 +42,23 @@ pub enum CountError {
     },
 }
 
+/// The line the responder process says once the node holds every registration of it.
+pub const READY_LINE: &str = "ready";
+
+/// What precedes the reason on the line the responder process says when it failed before it was ready.
+pub const NOT_READY_PREFIX: &str = "not ready: ";
+
+/// Why a responder process was not shown ready.
+#[derive(Debug, thiserror::Error)]
+pub enum ReadyError {
+    #[error("the responder failed before it was ready: {reason}; it said: {seen:?}")]
+    Refused { reason: String, seen: Vec<String> },
+    #[error("the responder ended without saying it was ready; it said: {seen:?}")]
+    Ended { seen: Vec<String> },
+    #[error("the responder was not ready within {within:?}; it said: {seen:?}")]
+    NotReached { within: Duration, seen: Vec<String> },
+}
+
 /// A responder process, killed when this value is dropped.
 pub struct ResponderProcess {
     child: Child,
@@ -97,6 +114,35 @@ impl ResponderProcess {
                 .then_some(())
         })
         .await
+    }
+
+    /// Waits until the responder says that the node holds every registration of it, or says why it failed
+    /// before that, or ends.
+    pub async fn until_ready(&self, within: Duration) -> Result<(), ReadyError> {
+        let outcome = until("the responder ready", within, || async {
+            let lines = self.events.lines();
+            for line in &lines {
+                if line == READY_LINE {
+                    return Some(Ok(()));
+                }
+                if let Some(reason) = line.strip_prefix(NOT_READY_PREFIX) {
+                    return Some(Err(ReadyError::Refused {
+                        reason: reason.to_owned(),
+                        seen: lines.clone(),
+                    }));
+                }
+            }
+            self.events
+                .ended()
+                .then_some(Err(ReadyError::Ended { seen: lines }))
+        })
+        .await;
+        outcome.unwrap_or_else(|stalled| {
+            Err(ReadyError::NotReached {
+                within: stalled.within,
+                seen: self.events.lines(),
+            })
+        })
     }
 
     /// Whether the responder has reported `event` at least once, a fact that stays true once it holds.

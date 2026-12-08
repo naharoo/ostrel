@@ -36,6 +36,9 @@ pub struct ResponderArgs {
     /// How far the responder's clock runs ahead of the system clock, in milliseconds: the deadlines it reads of
     /// its attempts are measured against it.
     pub clock_ahead_ms: u64,
+    /// The group in which the responder serves the orders contract a second time, in a registration of its own
+    /// beside the first.
+    pub second_group: Option<String>,
 }
 
 impl ResponderArgs {
@@ -51,6 +54,7 @@ impl ResponderArgs {
         let mut notices = false;
         let mut token_endpoint = None;
         let mut clock_ahead_ms = 0;
+        let mut second_group = None;
         let mut args = args.into_iter();
         while let Some(flag) = args.next() {
             let value = args
@@ -70,6 +74,7 @@ impl ResponderArgs {
                 "--notices" => notices = boolean("--notices", &value)?,
                 "--token-endpoint" => token_endpoint = Some(value),
                 "--clock-ahead-ms" => clock_ahead_ms = number("--clock-ahead-ms", &value)?,
+                "--second-group" => second_group = Some(value),
                 _unknown => return Err(ArgsError::Unknown(flag)),
             }
         }
@@ -85,6 +90,7 @@ impl ResponderArgs {
             notices,
             token_endpoint,
             clock_ahead_ms,
+            second_group,
         })
     }
 
@@ -118,6 +124,9 @@ impl ResponderArgs {
                 "--clock-ahead-ms".to_owned(),
                 self.clock_ahead_ms.to_string(),
             ]);
+        }
+        if let Some(second_group) = &self.second_group {
+            args.extend(["--second-group".to_owned(), second_group.clone()]);
         }
         args
     }
