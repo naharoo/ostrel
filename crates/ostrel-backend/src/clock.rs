@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use std::task::{Context, Poll, Waker};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ostrel_proto::identifiers::Ts;
 
@@ -31,24 +31,72 @@ enum SystemClockError {
     BeyondLargestTime,
 }
 
-impl Clock for SystemClock {
+/// The two readings a system clock is made of.
+trait TimeSources: Send + Sync {
+    fn wall(&self) -> SystemTime;
+    /// The time since an arbitrary origin, on a clock that never steps.
+    fn monotonic(&self) -> Duration;
+}
+
+struct HostSources {
+    origin: Instant,
+}
+
+impl TimeSources for HostSources {
+    fn wall(&self) -> SystemTime {
+        SystemTime::now()
+    }
+
+    fn monotonic(&self) -> Duration {
+        self.origin.elapsed()
+    }
+}
+
+/// Backend time from a wall clock and a monotonic clock.
+struct TrackedClock<S> {
+    sources: S,
+}
+
+impl<S: TimeSources> TrackedClock<S> {
+    fn new(sources: S) -> Self {
+        Self { sources }
+    }
+
     #[expect(
         clippy::expect_used,
         reason = "a host clock outside 1970 to year 294247 is a broken host, not a recoverable condition"
     )]
-    fn now(&self) -> Ts {
-        ts_from_system_time(SystemTime::now())
+    fn read(&self) -> Ts {
+        ts_from_system_time(self.sources.wall())
             .expect("system time is within the backend time range")
+    }
+
+    fn sleep_until(&self, until: Ts) -> Sleep<'_> {
+        let remaining = until
+            .unix_micros()
+            .saturating_sub(self.read().unix_micros());
+        match u64::try_from(remaining) {
+            Ok(micros) if micros > 0 => Box::pin(tokio::time::sleep(Duration::from_micros(micros))),
+            _ => Box::pin(std::future::ready(())),
+        }
+    }
+}
+
+static HOST: LazyLock<TrackedClock<HostSources>> = LazyLock::new(|| {
+    TrackedClock::new(HostSources {
+        origin: Instant::now(),
+    })
+});
+
+impl Clock for SystemClock {
+    fn now(&self) -> Ts {
+        HOST.read()
     }
 
     /// Sleeps on the runtime's timer for the span from now to `until`, once: a runtime whose timer is paused
     /// must be able to finish the sleep without the system clock moving.
     fn sleep_until(&self, until: Ts) -> Sleep<'_> {
-        let remaining = until.unix_micros().saturating_sub(self.now().unix_micros());
-        match u64::try_from(remaining) {
-            Ok(micros) if micros > 0 => Box::pin(tokio::time::sleep(Duration::from_micros(micros))),
-            _ => Box::pin(std::future::ready(())),
-        }
+        HOST.sleep_until(until)
     }
 }
 

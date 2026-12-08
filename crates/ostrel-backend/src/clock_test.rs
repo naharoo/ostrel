@@ -181,6 +181,156 @@ fn system_clock_reads_the_system_time() {
     assert!(before <= now && now <= after);
 }
 
+mod tracking {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context, Poll, Waker};
+
+    use super::*;
+
+    struct FakeSources {
+        wall_micros: Mutex<u64>,
+        monotonic: Mutex<Duration>,
+    }
+
+    impl FakeSources {
+        fn at(wall_micros: u64) -> Arc<Self> {
+            Arc::new(Self {
+                wall_micros: Mutex::new(wall_micros),
+                monotonic: Mutex::new(Duration::ZERO),
+            })
+        }
+
+        fn set_wall(&self, wall_micros: u64) {
+            *self.wall_micros.lock().unwrap() = wall_micros;
+        }
+
+        fn pass(&self, by: Duration) {
+            *self.monotonic.lock().unwrap() += by;
+        }
+    }
+
+    impl TimeSources for Arc<FakeSources> {
+        fn wall(&self) -> SystemTime {
+            UNIX_EPOCH + Duration::from_micros(*self.wall_micros.lock().unwrap())
+        }
+
+        fn monotonic(&self) -> Duration {
+            *self.monotonic.lock().unwrap()
+        }
+    }
+
+    const START: u64 = 10_000_000_000;
+
+    fn clock_at_start() -> (Arc<FakeSources>, TrackedClock<Arc<FakeSources>>) {
+        let sources = FakeSources::at(START);
+        let clock = TrackedClock::new(Arc::clone(&sources));
+        (sources, clock)
+    }
+
+    fn micros(clock: &TrackedClock<Arc<FakeSources>>) -> i64 {
+        clock.read().unix_micros()
+    }
+
+    #[test]
+    fn the_first_reading_is_the_wall_clock() {
+        let (_sources, clock) = clock_at_start();
+
+        assert_eq!(micros(&clock), 10_000_000_000);
+    }
+
+    #[test]
+    fn readings_follow_a_wall_clock_that_runs_with_the_monotonic_one() {
+        let (sources, clock) = clock_at_start();
+        micros(&clock);
+
+        sources.pass(Duration::from_secs(5));
+        sources.set_wall(START + 5_000_000);
+
+        assert_eq!(micros(&clock), 10_005_000_000);
+    }
+
+    #[test]
+    fn a_wall_clock_stepped_back_does_not_set_the_reading_back() {
+        let (sources, clock) = clock_at_start();
+        micros(&clock);
+
+        sources.pass(Duration::from_secs(2));
+        sources.set_wall(START - 3_600_000_000);
+
+        assert_eq!(micros(&clock), 10_002_000_000);
+    }
+
+    #[test]
+    fn a_wall_clock_that_stands_still_does_not_hold_the_reading_back() {
+        let (sources, clock) = clock_at_start();
+        micros(&clock);
+
+        sources.pass(Duration::from_secs(3));
+
+        assert_eq!(micros(&clock), 10_003_000_000);
+    }
+
+    #[test]
+    fn a_wall_clock_stepped_forward_is_followed() {
+        let (sources, clock) = clock_at_start();
+        micros(&clock);
+
+        sources.pass(Duration::from_secs(2));
+        sources.set_wall(START + 3_600_000_000);
+
+        assert_eq!(micros(&clock), 13_600_000_000);
+    }
+
+    #[test]
+    fn readings_follow_the_wall_clock_again_once_it_passes_them() {
+        let (sources, clock) = clock_at_start();
+        micros(&clock);
+        sources.pass(Duration::from_secs(2));
+        sources.set_wall(START - 3_600_000_000);
+        assert_eq!(micros(&clock), 10_002_000_000);
+
+        sources.pass(Duration::from_secs(1));
+        sources.set_wall(START + 10_000_000);
+
+        assert_eq!(micros(&clock), 10_010_000_000);
+    }
+
+    #[test]
+    fn readings_never_go_back_across_wall_steps() {
+        let (sources, clock) = clock_at_start();
+        let mut last = micros(&clock);
+
+        for wall in [START - 5_000_000, START + 9_000_000, START - 1] {
+            sources.pass(Duration::from_millis(100));
+            sources.set_wall(wall);
+            let reading = micros(&clock);
+            assert!(reading > last, "{reading} is not after {last}");
+            last = reading;
+        }
+    }
+
+    fn poll_once(sleep: &mut Sleep<'_>) -> Poll<()> {
+        Pin::new(sleep).poll(&mut Context::from_waker(Waker::noop()))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_wall_clock_stepped_back_does_not_lengthen_a_sleep() {
+        let (sources, clock) = clock_at_start();
+        let until = ts(10_001_000_000);
+        micros(&clock);
+        sources.pass(Duration::from_millis(500));
+        sources.set_wall(START - 3_600_000_000);
+
+        let mut sleeper = clock.sleep_until(until);
+        assert_eq!(poll_once(&mut sleeper), Poll::Pending);
+        tokio::time::advance(Duration::from_millis(500)).await;
+
+        assert_eq!(poll_once(&mut sleeper), Poll::Ready(()));
+    }
+}
+
 mod sleeping {
     use std::future::Future;
     use std::pin::Pin;
