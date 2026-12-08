@@ -254,20 +254,6 @@ impl Logs {
     }
 }
 
-/// Waits, on a condition, until the logger wrote a line that says `message`, and fails with what it wrote.
-async fn until_logged(logs: &Logs, message: &str) {
-    let waiting = async {
-        while !logs.messages().iter().any(|line| line == message) {
-            tokio::task::yield_now().await;
-        }
-    };
-    tokio::time::timeout(std::time::Duration::from_secs(10), waiting)
-        .await
-        .unwrap_or_else(|_stalled| {
-            panic!("`{message}` was never logged, only {:?}", logs.messages())
-        });
-}
-
 /// Waits, on a condition, until `calls` calls reached the gate, and fails with how many did.
 async fn arrived(hold: &Hold, calls: usize) {
     tokio::time::timeout(std::time::Duration::from_secs(10), hold.until_calls(calls))
@@ -335,14 +321,29 @@ async fn until_gone(cluster: &Cluster, node: NodeId) {
         .unwrap_or_else(|_stalled| panic!("{node} never left the cluster"));
 }
 
-/// Who is in the cluster once a start that took a lease and was dropped after whatever the test dropped has
-/// given it up. A leave spawned by the earlier drop runs the same steps as this one and was spawned before
-/// it, so it has finished before this one has: what the earlier drop left in the cluster is what it gave up.
-async fn left_once_the_last_drop_gave_up(cluster: &'static Cluster) -> Vec<NodeId> {
-    let (last, last_node) = cluster.took_a_lease().await;
-    drop(last);
-    until_gone(cluster, last_node).await;
+/// Who is in the cluster once no task the test spawned is alive any more: every leave a drop started has
+/// ended, whatever order the leaves ran in, so what is left is what the drops did not give up. Nothing but a
+/// drop spawns a task in these tests.
+async fn left_once_every_spawned_leave_ended(cluster: &Cluster) -> Vec<NodeId> {
+    until_no_spawned_task_is_alive().await;
     cluster.node_ids().await
+}
+
+/// Waits, on a condition, until every task spawned on this runtime has ended, so that what it would have
+/// done is done and what it would not have done can be read as absent.
+async fn until_no_spawned_task_is_alive() {
+    let idle = async {
+        while tokio::runtime::Handle::current()
+            .metrics()
+            .num_alive_tasks()
+            > 0
+        {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), idle)
+        .await
+        .unwrap_or_else(|_stalled| panic!("a spawned task never ended"));
 }
 
 #[tokio::test]
@@ -374,7 +375,7 @@ async fn a_start_that_is_dropped_before_it_took_a_lease_gives_nothing_up() {
     drop(Taken::nothing());
 
     assert_eq!(
-        left_once_the_last_drop_gave_up(cluster).await,
+        left_once_every_spawned_leave_ended(cluster).await,
         vec![other_node]
     );
 }
@@ -387,7 +388,10 @@ async fn a_start_dropped_after_it_handed_its_lease_to_the_drain_gives_nothing_up
 
     drop(taken);
 
-    assert_eq!(left_once_the_last_drop_gave_up(cluster).await, vec![node]);
+    assert_eq!(
+        left_once_every_spawned_leave_ended(cluster).await,
+        vec![node]
+    );
 }
 
 #[tokio::test]
@@ -403,7 +407,7 @@ async fn a_start_that_ended_gives_its_lease_up_once() {
         Some(BIND_FAILED.to_owned())
     );
     assert_eq!(
-        left_once_the_last_drop_gave_up(cluster).await,
+        left_once_every_spawned_leave_ended(cluster).await,
         vec![node],
         "the refused leave was not repeated by the drop of the start"
     );
@@ -516,7 +520,7 @@ async fn a_lease_given_back_by_a_dropped_start_is_logged_where_the_start_was_dro
     async move { drop(taken) }
         .with_subscriber(logs.logger())
         .await;
-    until_logged(&logs, "this node gave its lease up").await;
+    until_no_spawned_task_is_alive().await;
 
     assert_eq!(logs.messages(), vec!["this node gave its lease up"]);
 }
