@@ -43,6 +43,7 @@ mod responders;
 mod result_replay;
 mod retention;
 mod retries;
+mod rolling_restart;
 mod startup_abort;
 mod stop_grace;
 
