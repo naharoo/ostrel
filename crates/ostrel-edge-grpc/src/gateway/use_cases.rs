@@ -11,7 +11,7 @@ use ostrel_core::admission::caller::Caller;
 use ostrel_core::admission::rejection::AdmissionError;
 use ostrel_core::admission::{AdmissionRequest, AdmittedCall};
 use ostrel_core::attachments::{
-    Attached, Attachment, CallLookup, CallRefused, CallWatch, Polled, Waiting,
+    Attached, Attachment, CallLookup, CallRefused, CallWatch, CancelAnswer, Polled, Waiting,
 };
 use ostrel_core::cancellation::{CancelReason, CancelResult, KeyCancelRefused};
 use ostrel_proto::identifiers::{CallId, OpId};
@@ -50,8 +50,11 @@ pub type LookUpCall = Arc<
 >;
 /// Where a call stands after a cancel the party was allowed to make: the attach rule does not apply, and the
 /// listener still decides which calls it shows.
-pub type LookUpAfterCancel =
-    Arc<dyn Fn(CallId, ListenerConfig) -> Answer<Result<CallLookup, CallRefused>> + Send + Sync>;
+pub type LookUpAfterCancel = Arc<
+    dyn Fn(Caller, CallId, ListenerConfig) -> Answer<Result<CancelAnswer, CallRefused>>
+        + Send
+        + Sync,
+>;
 /// A cancel the call's own stream sends: the stream was opened through its listener's check.
 pub type RequestCancel = Arc<
     dyn Fn(Caller, CallId, CancelReason) -> Answer<Result<CancelResult, CallRefused>> + Send + Sync,

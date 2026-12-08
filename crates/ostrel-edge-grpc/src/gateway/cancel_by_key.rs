@@ -7,7 +7,7 @@ use ostrel_proto::ostrel::gateway::v1::{CallStatus, KeySelector};
 use tonic::Status;
 
 use crate::gateway::GatewayService;
-use crate::gateway::call_status::call_status;
+use crate::gateway::call_status::cancel_status;
 use crate::gateway::status::{INTERNAL_DETAIL, ProtocolViolation, code_of, parse_cancel_reason};
 
 /// The capability a caller lists to cancel by key.
@@ -43,11 +43,12 @@ pub(super) async fn serve(
     match answered {
         Ok(CancelResult::Stopping { call_id, .. } | CancelResult::Finished { call_id, .. }) => {
             let looked_up = (service.calls.look_up_after_cancel)(
+                party,
                 call_id,
                 service.authentication.listener().clone(),
             )
             .await;
-            call_status(call_id, looked_up, true)
+            cancel_status(call_id, looked_up)
         }
         Ok(CancelResult::NotFound) => Err(Status::not_found(UNKNOWN_CALL)),
         Err(KeyCancelRefused::Backend(_)) => Err(Status::internal(INTERNAL_DETAIL)),

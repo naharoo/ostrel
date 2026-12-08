@@ -99,8 +99,8 @@ impl Dispatcher<'_> {
         leased: bool,
     ) -> Result<Dispatched, DispatchError> {
         let until = call.wait_until();
-        let holds = self.has_room_for_a_waiter();
-        let lease = if holds && leased {
+        let place = self.reserve_waiter(call);
+        let lease = if place.is_some() && leased {
             self.recheck_interval.saturating_mul(2)
         } else {
             self.recheck_interval
@@ -112,8 +112,8 @@ impl Dispatcher<'_> {
             .await?
         {
             Transition::Applied(_) => {
-                if holds {
-                    self.hold_waiting(call, until, leased);
+                if let Some(place) = place {
+                    place.hold(call, until, leased);
                 }
                 Ok(Dispatched::Waiting { until })
             }
@@ -260,6 +260,24 @@ impl Dispatcher<'_> {
             page.after = Some(after);
         }
         Ok(dispatched)
+    }
+
+    /// Dispatches one call a waiter holds on the membership its caller already read, unless the call is gone or
+    /// no longer waits. The membership is not read again: a group that appears after the read is announced to
+    /// the waiter, which the call keeps, or found by the next pass.
+    pub(super) async fn wake_on(
+        &self,
+        call_id: CallId,
+        members: &[GroupInfo],
+    ) -> Result<Option<Dispatched>, DispatchError> {
+        let Some(record) = self.backend.call(&call_id).await? else {
+            return Ok(None);
+        };
+        if record.state != CallState::Waiting {
+            return Ok(None);
+        }
+        let call = DispatchableCall::of_record(call_id, &record)?;
+        self.dispatch_on(&call, members).await.map(Some)
     }
 
     /// Dispatches one call a listing found waiting, unless it is gone or no longer waits.

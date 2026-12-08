@@ -1,6 +1,8 @@
 //! Where a call stands, as `GetCall` and `Cancel` answer it.
 
-use ostrel_core::attachments::{CallLookup, CallRefused, CallState, Finished, InProgress};
+use ostrel_core::attachments::{
+    CallLookup, CallRefused, CallState, CancelAnswer, Finished, InProgress,
+};
 use ostrel_proto::identifiers::{CallId, OpId};
 use ostrel_proto::ostrel::gateway::v1::{CallState as WireState, CallStatus, Outcome};
 use tonic::Status;
@@ -38,6 +40,29 @@ pub fn call_status(
             include_result,
         )),
         Err(refused) => refused_status(call_id, &refused),
+    }
+}
+
+/// Where the call a party just cancelled stands: the call's status for a party the attach rule admits, and
+/// its state alone for one it refuses.
+pub fn cancel_status(
+    call_id: CallId,
+    answer: Result<CancelAnswer, CallRefused>,
+) -> Result<CallStatus, Status> {
+    match answer {
+        Ok(CancelAnswer::Status(lookup)) => call_status(call_id, Ok(lookup), true),
+        Ok(CancelAnswer::Standing(standing)) => Ok(CallStatus {
+            call_id: call_id.to_string(),
+            state: wire_state(standing.state).into(),
+            cancel_requested: standing.cancel_requested,
+            outcome: standing.ended.map(|code| Outcome {
+                code: code.into(),
+                call_id: call_id.to_string(),
+                ..Outcome::default()
+            }),
+            ..CallStatus::default()
+        }),
+        Err(refused) => call_status(call_id, Err(refused), true),
     }
 }
 

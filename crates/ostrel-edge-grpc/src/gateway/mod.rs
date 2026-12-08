@@ -36,7 +36,7 @@ use tonic::{Request, Response, Status, Streaming};
 
 use self::accepted_call::{BranchFrames, ProgressFrames};
 use self::authentication::{AuthenticatedCaller, CallerAuthentication};
-use self::call_status::call_status;
+use self::call_status::{call_status, cancel_status};
 use self::drain::DrainSignal;
 use self::frame_stream::{FrameStream, single_frame};
 use self::frames::final_outcome;
@@ -107,10 +107,9 @@ impl GatewayService {
     ) -> Result<CallStatus, Status> {
         let listener = self.authentication.listener().clone();
         match (self.calls.cancel_on)(party.clone(), call_id, reason, listener.clone()).await {
-            Ok(CancelResult::Stopping { .. } | CancelResult::Finished { .. }) => call_status(
+            Ok(CancelResult::Stopping { .. } | CancelResult::Finished { .. }) => cancel_status(
                 call_id,
-                (self.calls.look_up_after_cancel)(call_id, listener).await,
-                true,
+                (self.calls.look_up_after_cancel)(party, call_id, listener).await,
             ),
             Ok(CancelResult::NotFound) => {
                 call_status(call_id, Err(CallRefused::NotFound { call_id }), true)

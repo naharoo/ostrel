@@ -18,7 +18,8 @@ use ostrel_core::admission::caller::{Caller, CallerAuth};
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::admission::{AdmissionRequest, AdmittedCall, GroupLimits};
 use ostrel_core::attachments::{
-    Attached, Attachment, CallLookup, CallRefused, CallState, CallWatch, Polled, Waiting,
+    Attached, Attachment, CallLookup, CallRefused, CallState, CallWatch, CancelAnswer, Polled,
+    Waiting,
 };
 use ostrel_core::cancellation::{
     CallMove, CancelReason, CancelResult, KeyCancelRefused, Made, Moved,
@@ -418,7 +419,7 @@ struct Programmed {
     branch_polls: VecDeque<Result<Polled, CallRefused>>,
     progress_polls: VecDeque<Result<Polled, CallRefused>>,
     look_ups: VecDeque<Result<CallLookup, CallRefused>>,
-    look_ups_after_cancel: VecDeque<Result<CallLookup, CallRefused>>,
+    look_ups_after_cancel: VecDeque<Result<CancelAnswer, CallRefused>>,
     cancels: VecDeque<Result<CancelResult, CallRefused>>,
     key_cancels: VecDeque<Result<CancelResult, KeyCancelRefused>>,
     authentications: VecDeque<Result<SessionToken, Rejection>>,
@@ -450,7 +451,7 @@ pub(crate) struct Asked {
     /// The attachment of each poll that reads the report alone, in order.
     pub(crate) progress_polled: Vec<Attachment>,
     pub(crate) looked_up: Vec<(String, CallId)>,
-    pub(crate) looked_up_after_cancel: Vec<CallId>,
+    pub(crate) looked_up_after_cancel: Vec<(String, CallId)>,
     pub(crate) cancelled: Vec<(String, CallId, CancelReason)>,
     /// The party, the name of the listener, the op, the key and the reason of each cancel by key.
     pub(crate) cancelled_by_key: Vec<(Caller, String, OpId, String, CancelReason)>,
@@ -589,7 +590,7 @@ impl FakeNode {
 
     pub(crate) fn will_look_up_after_cancel(
         &self,
-        answer: Result<CallLookup, CallRefused>,
+        answer: Result<CancelAnswer, CallRefused>,
     ) -> &Self {
         self.programmed().look_ups_after_cancel.push_back(answer);
         self
@@ -1017,11 +1018,13 @@ impl FakeNode {
 
     fn looking_up_after_cancel(&self) -> LookUpAfterCancel {
         let node = self.clone();
-        Arc::new(move |call_id, listener| {
+        Arc::new(move |party, call_id, listener| {
             let node = node.clone();
             Box::pin(async move {
                 node.asked().listeners_of_named_calls.push(listener.name);
-                node.asked().looked_up_after_cancel.push(call_id);
+                node.asked()
+                    .looked_up_after_cancel
+                    .push((party.client.id.clone(), call_id));
                 node.programmed()
                     .look_ups_after_cancel
                     .pop_front()

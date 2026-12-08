@@ -392,6 +392,26 @@ async fn a_held_read_of_a_call_answers_what_it_read_before_the_hold() {
     assert_eq!(after.state, CallState::Completed);
 }
 
+#[tokio::test]
+async fn a_held_wait_applies_only_after_the_hold_is_released() {
+    let backend = FakeBackend::new(backend_clock());
+    let call = admitted_call();
+    backend.admit(call.clone()).await.unwrap();
+    let gate = backend.hold_next_wait();
+    let until = Ts::try_from(5_000_000).unwrap();
+
+    let (waited, during) = tokio::join!(backend.wait(&call.call_id, until, None), async {
+        gate.entered().await;
+        let during = backend.state_of(&call.call_id);
+        gate.release();
+        during
+    });
+
+    assert!(matches!(waited.unwrap(), Transition::Applied(_)));
+    assert_eq!(during, Some(CallState::Admitted));
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Waiting));
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_delayed_admission_answers_after_its_delay_on_the_runtime_clock() {
     let backend = FakeBackend::new(backend_clock());
