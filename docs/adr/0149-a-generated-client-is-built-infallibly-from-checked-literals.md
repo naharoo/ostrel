@@ -1,6 +1,6 @@
 # 0149. A generated client is built infallibly from checked literals
 
-- Status: Accepted
+- Status: Accepted. Amends [0081](0081-rust-codegen-protoc-gen-ostrel.md)
 - Date: 2026-12-07
 
 ## Context

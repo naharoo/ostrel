@@ -1,6 +1,6 @@
 # 0171. The answer to a cancel carries the call's status only for a party the attach rule admits, and its state alone for any other
 
-- Status: Accepted
+- Status: Accepted. Amends [0142](0142-a-cancel-by-key-is-served-to-a-caller-that-lists-cancel_by_key-and-its-refusals-are-the-statuses-of-a-cancel-by-call-id.md)
 - Date: 2026-12-08
 
 ## Context
