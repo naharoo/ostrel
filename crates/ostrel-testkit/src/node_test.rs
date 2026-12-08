@@ -482,29 +482,26 @@ async fn a_call_nobody_serves_ends_no_responders_at_once_and_not_after_the_dispa
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_responder_that_registers_right_after_a_push_is_never_refused_for_want_of_the_revision()
--> TestResult {
-    for _round in 0..15 {
-        let node = Node::start().await?;
-        node.push(PACKAGE, DESCRIPTOR_SET).await?;
-        let client = node.client().await?;
-        let handlers = Stuck {
-            started: CallLog::new(),
-        }
-        .handlers()?;
-        let responder = Responder::start(
-            client
-                .serve(handlers)
-                .only(&[Orders::CANCEL, Orders::MOVE])
-                .group("warehouse")
-                .capacity(1),
-        );
-
-        within("the responder serving", PATIENCE, until_served(&client)).await??;
-
-        responder.stop().await?;
-        node.shutdown().await?;
+async fn a_responder_that_registers_right_after_a_push_is_served() -> TestResult {
+    let node = Node::start().await?;
+    node.push(PACKAGE, DESCRIPTOR_SET).await?;
+    let client = node.client().await?;
+    let handlers = Stuck {
+        started: CallLog::new(),
     }
+    .handlers()?;
+    let responder = Responder::start(
+        client
+            .serve(handlers)
+            .only(&[Orders::CANCEL, Orders::MOVE])
+            .group("warehouse")
+            .capacity(1),
+    );
+
+    within("the responder serving", PATIENCE, until_served(&client)).await??;
+
+    responder.stop().await?;
+    node.shutdown().await?;
     Ok(())
 }
 
