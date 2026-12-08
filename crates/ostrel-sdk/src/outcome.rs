@@ -369,6 +369,10 @@ pub enum ProtocolViolation {
     ProgressOutOfRange { percent: u32 },
     #[error("the branch `{group}` of the call carries no outcome")]
     BranchWithoutOutcome { group: String },
+    #[error("one stream of the call carried the branch `{group}` twice")]
+    BranchRepeated { group: String },
+    #[error("a stream of the call carried the branch `{group}` with another result than before")]
+    BranchChanged { group: String },
     #[error("the call's stream carried the branch `{group}`, which its final frame does not list")]
     BranchNotInFinal { group: String },
     #[error("the call's final frame lists the branch `{group}` with another result than its frame")]
