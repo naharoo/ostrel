@@ -165,9 +165,7 @@ impl Redis {
             return Ok(None);
         };
         let state = self.hget_text(call, &branch_field(group, "state")).await?;
-        let attempt = self
-            .hget_text(call, &branch_field(group, "current_attempt"))
-            .await?;
+        let attempt = self.hget_text(call, &branch_field(group, "begun")).await?;
         Ok(branch_record(&state, &attempt))
     }
 

@@ -38,14 +38,14 @@ pub fn branch_field(group: &str, name: &str) -> String {
     format!("br:{group}:{name}")
 }
 
-/// The record of a branch from what the Backend answered for its state and its current attempt: no record where it
-/// holds no state, and no attempt begun where it holds no attempt.
-pub fn branch_record(state: &str, current_attempt: &str) -> Option<BranchRecord> {
+/// The record of a branch from what the Backend answered for its state and the number of the last attempt it
+/// dispatched: no record where it holds no state, and no attempt begun where it holds no number.
+pub fn branch_record(state: &str, begun: &str) -> Option<BranchRecord> {
     let state = state.trim();
     if state.is_empty() {
         return None;
     }
-    let attempt = current_attempt.trim();
+    let attempt = begun.trim();
     let attempts = if attempt.is_empty() {
         0
     } else {

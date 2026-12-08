@@ -13,6 +13,7 @@ use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::{ConfigOptions, RetrySpec};
 use ostrel_e2e::frame_relay::{Direction, FrameRelay, Rpc};
 use ostrel_e2e::node_config::{Extra, Timing};
+use ostrel_e2e::node_records::BranchRecord;
 use ostrel_e2e::proxy::Proxy;
 use ostrel_e2e::raw_client::{RawClient, RawStream, call_header};
 use ostrel_e2e::responder_process::ResponderProcess;
@@ -647,6 +648,26 @@ async fn a_duplicate_of_a_running_broadcast_attaches_and_gets_the_same_final() -
     Ok(())
 }
 
+/// The record of the branch of `group` of `call_id` in the Redis of the cluster.
+async fn branch_record(
+    cluster: &Cluster,
+    call_id: CallId,
+    group: &str,
+) -> Result<Option<BranchRecord>, Box<dyn Error>> {
+    Ok(cluster
+        .redis
+        .branch_record(&call_id.to_string(), group)
+        .await?)
+}
+
+/// What the Backend records of a branch whose first attempt failed and whose retry is not yet due.
+fn backing_off_after_one_attempt() -> BranchRecord {
+    BranchRecord {
+        state: "BACKOFF".to_owned(),
+        attempts: 1,
+    }
+}
+
 /// How far the first advance goes: half a minute under the least the first retry waits.
 const UNDER_THE_LOWER_BOUND: Duration = Duration::from_secs(270);
 /// How far the second advance goes, which leaves the clock at the backoff and so at the upper bound.
@@ -679,9 +700,7 @@ async fn a_branch_that_fails_retries_alone_and_the_other_branches_run_once() -> 
     until_attempts_ended(&cluster, "RESPONDER_FAILED", 1.0).await?;
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
-    let started_before = responders[2]
-        .settled_count(&format!("started {notice}"))
-        .await?;
+    let south_before = branch_record(&cluster, call.call_id, "south").await?;
     cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
     let done = bounded(
         "the Final frame",
@@ -690,7 +709,11 @@ async fn a_branch_that_fails_retries_alone_and_the_other_branches_run_once() -> 
     )
     .await??;
 
-    assert_eq!(started_before, 1, "the retry waits for its backoff");
+    assert_eq!(
+        south_before,
+        Some(backing_off_after_one_attempt()),
+        "the retry waits for its backoff"
+    );
     let outcome = done.outcome.as_ref().ok_or("no outcome")?;
     assert_eq!(
         triple(outcome),
@@ -1548,16 +1571,15 @@ async fn a_branch_that_retries_is_sent_once_at_its_end_and_not_for_the_attempt_t
     until_attempts_ended(&cluster, "RESPONDER_FAILED", 1.0).await?;
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
-    let started_before = responders[1]
-        .settled_count(&format!("started {notice}"))
-        .await?;
+    let south_before = branch_record(&cluster, call.call_id, "south").await?;
     cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
     let south = bounded("the branch frame", GRACE, next_branch(&mut call.stream)).await??;
     responders[2].release("west-held").await?;
     let rest = frames_to_the_end(&mut call.stream).await?;
 
     assert_eq!(
-        started_before, 1,
+        south_before,
+        Some(backing_off_after_one_attempt()),
         "the first attempt of south failed and the retry waits"
     );
     assert_eq!(
