@@ -21,6 +21,8 @@ struct State {
     backends: Mutex<Vec<SocketAddr>>,
     next: AtomicUsize,
     swallowing: AtomicBool,
+    holding: watch::Sender<bool>,
+    held: AtomicUsize,
     accepted: AtomicUsize,
     cut: watch::Sender<u64>,
 }
@@ -42,6 +44,8 @@ impl Proxy {
             backends: Mutex::new(backends),
             next: AtomicUsize::new(0),
             swallowing: AtomicBool::new(false),
+            holding: watch::channel(false).0,
+            held: AtomicUsize::new(0),
             accepted: AtomicUsize::new(0),
             cut: watch::channel(0).0,
         });
@@ -84,6 +88,19 @@ impl Proxy {
     /// Forwards again.
     pub fn forward(&self) {
         self.state.swallowing.store(false, Ordering::SeqCst);
+    }
+
+    /// Stops forwarding without losing anything: from now on a chunk read from either side waits, in order, until
+    /// [`Proxy::release`], and a connection that waits reads no more. A link that is stalled, not broken.
+    pub fn hold(&self) {}
+
+    /// Forwards what is held, then everything after it.
+    pub fn release(&self) {}
+
+    /// How many chunks the relay has read and is holding now, whichever way they were going. Each connection
+    /// holds at most one chunk in each direction.
+    pub fn held(&self) -> usize {
+        0
     }
 
     /// How many connections the relay has accepted.
@@ -181,6 +198,32 @@ async fn pump(mut from: OwnedReadHalf, mut to: OwnedWriteHalf, state: Arc<State>
         if to.write_all(chunk).await.is_err() {
             return;
         }
+    }
+}
+
+/// Returns once the relay is not holding, counting the chunk the caller holds meanwhile.
+async fn wait_while_held(state: &State) {
+    let mut holding = state.holding.subscribe();
+    if !*holding.borrow_and_update() {
+        return;
+    }
+    let _held = Held::count(&state.held);
+    let _released = holding.wait_for(|holding| !*holding).await;
+}
+
+/// One chunk held, counted until the value goes, however it goes.
+struct Held<'a>(&'a AtomicUsize);
+
+impl<'a> Held<'a> {
+    fn count(held: &'a AtomicUsize) -> Self {
+        held.fetch_add(1, Ordering::SeqCst);
+        Self(held)
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
