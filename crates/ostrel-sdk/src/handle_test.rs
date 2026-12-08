@@ -152,7 +152,7 @@ async fn progress_and_keepalives_do_not_end_the_wait() {
 #[tokio::test(start_paused = true)]
 async fn a_call_whose_stream_breaks_after_it_was_accepted_re_attaches_with_the_remaining_deadline()
 {
-    logging();
+    let _logging = logging();
     let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::Closing(vec![
         accepted(call_id(), at(DEADLINE)),
         responded(b"the response"),
@@ -294,7 +294,7 @@ async fn a_call_whose_deadline_has_passed_never_re_attaches() {
 
 #[tokio::test(start_paused = true)]
 async fn a_re_attach_the_gateway_refuses_for_a_transient_reason_is_tried_again() {
-    logging();
+    let _logging = logging();
     let fake = FakeGateway::answering(Vec::new()).attaching(vec![
         Answer::Refused(Code::Unavailable, "the node is draining"),
         Answer::Closing(vec![

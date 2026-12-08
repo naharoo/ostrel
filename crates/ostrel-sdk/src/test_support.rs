@@ -132,12 +132,15 @@ pub(crate) fn no_assertion() -> ReadFile {
     Arc::new(|_path: PathBuf| Box::pin(async { Err(io::Error::from(io::ErrorKind::NotFound)) }))
 }
 
-/// Logs at debug while the test runs, so what the runtime reports on its way is formatted at least once.
-pub(crate) fn logging() {
-    let _already_installed = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::DEBUG)
-        .with_test_writer()
-        .try_init();
+/// Logs at debug on the thread that holds the guard, so what the runtime reports on its way is formatted at
+/// least once.
+pub(crate) fn logging() -> tracing::subscriber::DefaultGuard {
+    set_logger(
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_test_writer()
+            .finish(),
+    )
 }
 
 /// Whatever a test's own lock holds; nothing in these helpers panics while one is held.

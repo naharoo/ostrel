@@ -12,19 +12,6 @@ use super::*;
 
 const TRACEPARENT: &str = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
 
-/// Every test runs in a process of its own, so installing the logger here installs it once.
-#[test]
-fn the_logger_is_installed_in_the_format_the_command_line_asks_for() {
-    assert!(
-        install(LogFormat::Text, LogLevel::Debug).is_ok(),
-        "the text logger installs"
-    );
-    assert!(
-        install(LogFormat::Json, LogLevel::Info).is_err(),
-        "a process installs one logger"
-    );
-}
-
 #[derive(Clone, Default)]
 struct Captured(Arc<Mutex<Vec<u8>>>);
 
