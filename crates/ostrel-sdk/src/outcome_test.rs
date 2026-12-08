@@ -577,6 +577,7 @@ fn a_request_the_sdk_refused_to_send_never_ran_its_call() {
 fn a_result_the_sdk_cannot_read_was_produced_by_a_handler_that_ran() {
     let failure = Failure::interrupted(Interruption::UnreadableResponse {
         reason: "the response does not decode".to_owned(),
+        executed: Executed::Yes,
     });
 
     assert_eq!(failure.code(), OutcomeCode::Internal);
@@ -598,6 +599,7 @@ fn a_result_the_sdk_cannot_read_was_produced_by_a_handler_that_ran() {
 fn an_error_the_op_does_not_declare_was_reported_by_a_handler_that_ran() {
     let failure = Failure::interrupted(Interruption::UndeclaredError {
         type_name: "acme.orders.v1.Teapot".to_owned(),
+        executed: Executed::Yes,
     });
 
     assert_eq!(failure.code(), OutcomeCode::ResponderFailed);
@@ -619,9 +621,11 @@ fn a_failure_of_each_new_interruption_names_it_and_chains_it_as_its_source() {
         },
         Interruption::UnreadableResponse {
             reason: "the response does not decode".to_owned(),
+            executed: Executed::Yes,
         },
         Interruption::UndeclaredError {
             type_name: "acme.orders.v1.Teapot".to_owned(),
+            executed: Executed::Yes,
         },
     ] {
         let message = interruption.to_string();
@@ -651,12 +655,14 @@ fn a_call_error_reports_the_execution_of_every_interruption_that_stood_in_for_a_
         (
             Interruption::UnreadableResponse {
                 reason: "the response does not decode".to_owned(),
+                executed: Executed::Yes,
             },
             Executed::Yes,
         ),
         (
             Interruption::UndeclaredError {
                 type_name: "acme.orders.v1.Teapot".to_owned(),
+                executed: Executed::Yes,
             },
             Executed::Yes,
         ),
