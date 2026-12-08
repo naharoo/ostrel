@@ -558,6 +558,8 @@ struct FakeState {
     /// The gates the next `call` reads wait on, after they have read, one gate per read.
     call_holds: VecDeque<Arc<AdmitGate>>,
     branch_holds: VecDeque<Arc<AdmitGate>>,
+    /// The gates the next `wait` calls wait on, before they apply, one gate per call.
+    wait_holds: VecDeque<Arc<AdmitGate>>,
     /// The gates the next `subscribe` calls wait on, before they subscribe, one gate per call.
     subscribe_holds: VecDeque<Arc<AdmitGate>>,
     /// The membership a test set for an op, which `members` answers instead of the derived one.
@@ -764,6 +766,14 @@ impl FakeBackend {
     pub(crate) fn hold_next_call_read(&self) -> Arc<AdmitGate> {
         let gate = Arc::new(AdmitGate::default());
         self.state().call_holds.push_back(Arc::clone(&gate));
+        gate
+    }
+
+    /// The next `wait` call is recorded, then held before it applies until the returned gate is released, so a
+    /// test can let a second call run between a node's decision to wait and the wait itself.
+    pub(crate) fn hold_next_wait(&self) -> Arc<AdmitGate> {
+        let gate = Arc::new(AdmitGate::default());
+        self.state().wait_holds.push_back(Arc::clone(&gate));
         gate
     }
 
@@ -3646,6 +3656,11 @@ impl Backend for FakeBackend {
             until,
             recheck_at,
         });
+        let hold = self.state().wait_holds.pop_front();
+        if let Some(gate) = hold {
+            gate.entered.notify_one();
+            gate.release.notified().await;
+        }
         let mut state = self.state();
         match state.wait_replies.pop_front() {
             Some(TransitionReply::NotExecuted) => {
