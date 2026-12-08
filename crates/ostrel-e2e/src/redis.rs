@@ -1,5 +1,6 @@
 //! The Redis server of a test cluster, in a container that goes when the value does.
 
+use crate::node_records::{BranchRecord, branch_field, branch_record};
 use crate::registration_credits::{Registration, parse_number, registration_key};
 use testcontainers::core::{ExecCommand, IntoContainerPort, WaitFor};
 use testcontainers::runners::AsyncRunner;
@@ -150,6 +151,33 @@ impl Redis {
             }
         }
         Ok(registrations)
+    }
+
+    /// The record of the branch of `group` of the call `call_id`, as the Backend holds it now: nothing for a call
+    /// or a branch it holds nothing of.
+    pub async fn branch_record(
+        &self,
+        call_id: &str,
+        group: &str,
+    ) -> Result<Option<BranchRecord>, RedisUnavailable> {
+        let keys = self.keys(&format!("*call:{call_id}")).await?;
+        let [call] = keys.as_slice() else {
+            return Ok(None);
+        };
+        let state = self.hget_text(call, &branch_field(group, "state")).await?;
+        let attempt = self
+            .hget_text(call, &branch_field(group, "current_attempt"))
+            .await?;
+        Ok(branch_record(&state, &attempt))
+    }
+
+    async fn hget_text(&self, key: &str, field: &str) -> Result<String, RedisUnavailable> {
+        let mut read = self
+            .container
+            .exec(ExecCommand::new([self.server.cli(), "HGET", key, field]))
+            .await?;
+        let stdout = read.stdout_to_vec().await?;
+        Ok(String::from_utf8_lossy(&stdout).into_owned())
     }
 
     async fn hget(&self, key: &str, field: &str) -> Result<Option<u64>, RedisUnavailable> {
