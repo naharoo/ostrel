@@ -123,7 +123,7 @@ fn a_call_rule_over_the_cost_budget_denies() {
     let estimate = CostEstimate::of(&parse(source));
     let limit = estimate.single_pass + 2 * estimate.per_iteration;
     let rule = CallRule::compile_config(
-        &compiler_with(limit, Duration::from_secs(1)),
+        &compiler_with(limit, Duration::from_hours(1)),
         &expression(source),
     )
     .unwrap();

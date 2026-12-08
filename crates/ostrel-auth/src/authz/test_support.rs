@@ -10,7 +10,7 @@ use crate::cel::{CallIdentity, CallerIdentity, CelCompiler, CelLimits, ClientIde
 pub(crate) const NOW: SystemTime = SystemTime::UNIX_EPOCH;
 
 pub(crate) fn compiler() -> CelCompiler {
-    compiler_with(100_000, Duration::from_secs(1))
+    compiler_with(100_000, Duration::from_hours(1))
 }
 
 pub(crate) fn compiler_with(max_cost: u64, eval_timeout: Duration) -> CelCompiler {

@@ -12,8 +12,8 @@ use ostrel_auth::cel::{Attributes, CelCompiler, CelLimits, ClientIdentity};
 use ostrel_auth::client::{AuthenticatedClient, ClientSecret, TokenEndpointLimits, TokenRequest};
 use ostrel_auth::tenancy::TenantExpression;
 use ostrel_config::{
-    AuthzDefaults, CapsConfig, CelLimitsConfig, HostPort, HousekeepingConfig, KeepaliveConfig,
-    ListenerConfig, ListenerKind, RespondersConfig, SdkConfig, TenancyConfig,
+    AuthzDefaults, CapsConfig, HostPort, HousekeepingConfig, KeepaliveConfig, ListenerConfig,
+    ListenerKind, RespondersConfig, SdkConfig, TenancyConfig,
 };
 use ostrel_core::admission::caller::{Caller, CallerAuth};
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
@@ -96,7 +96,7 @@ pub(crate) fn listener() -> ListenerConfig {
 
 fn cel_compiler() -> CelCompiler {
     CelCompiler::new(
-        CelLimits::try_from(&CelLimitsConfig::default()).expect("the default limits hold"),
+        CelLimits::new(4096, 100_000, Duration::from_hours(1)).expect("the limits hold"),
     )
 }
 

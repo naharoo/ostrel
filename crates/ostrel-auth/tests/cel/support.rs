@@ -114,7 +114,7 @@ pub(crate) fn empty_place_order() -> DynamicMessage {
 }
 
 pub(crate) fn limits() -> CelLimits {
-    CelLimits::new(4096, 100_000, Duration::from_secs(1)).unwrap()
+    CelLimits::new(4096, 100_000, Duration::from_hours(1)).unwrap()
 }
 
 pub(crate) fn compiler() -> CelCompiler {

@@ -30,7 +30,8 @@ use super::{
     AdmitGate, AdmitReply, CompleteReply, FailingMethod, FakeBackend, FakeCall, TransitionReply,
 };
 use crate::test_support::{
-    BACKEND_AHEAD, LOCAL_START_MICROS, ORDERS_CONTRACT, backend_clock, event_now, next_event, orders_revision,
+    BACKEND_AHEAD, LOCAL_START_MICROS, ORDERS_CONTRACT, backend_clock, event_now, next_event,
+    orders_revision,
 };
 
 fn call_id() -> CallId {
@@ -4318,7 +4319,10 @@ async fn a_subscriber_that_falls_behind_loses_the_oldest_events_as_every_adapter
     assert_eq!(kept.first(), Some(&contracts_changed(3)));
     assert_eq!(kept.last(), Some(&contracts_changed(overflow)));
     let more = event_now(&mut events);
-    assert!(more.is_pending(), "the two oldest events are gone: {more:?}");
+    assert!(
+        more.is_pending(),
+        "the two oldest events are gone: {more:?}"
+    );
 }
 
 #[tokio::test]
@@ -4395,7 +4399,10 @@ async fn an_event_the_channel_does_not_carry_is_refused_and_delivered_to_no_one(
     );
     assert_eq!(backend.published(), Vec::new());
     let delivered = event_now(&mut events);
-    assert!(delivered.is_pending(), "nothing was delivered: {delivered:?}");
+    assert!(
+        delivered.is_pending(),
+        "nothing was delivered: {delivered:?}"
+    );
 }
 
 #[tokio::test]

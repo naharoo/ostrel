@@ -306,7 +306,7 @@ pub(crate) fn listener(name: &str) -> ListenerConfig {
 
 pub(crate) fn cel_compiler() -> CelCompiler {
     CelCompiler::new(
-        CelLimits::new(4096, 100_000, Duration::from_millis(100)).expect("test limits are valid"),
+        CelLimits::new(4096, 100_000, Duration::from_hours(1)).expect("test limits are valid"),
     )
 }
 

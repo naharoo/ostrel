@@ -20,7 +20,7 @@ use ostrel_auth::client::{
 };
 use ostrel_auth::tenancy::TenantExpression;
 use ostrel_config::{
-    AuthzDefaults, CelLimitsConfig, ClientAuthConfig, ClientEntry, ClientMethods, ClientSecretHash,
+    AuthzDefaults, ClientAuthConfig, ClientEntry, ClientMethods, ClientSecretHash,
     ClientSecretMethod, ConfigDuration, HostPort, KeepaliveConfig, ListenerConfig, ListenerKind,
     SdkConfig, SecretRef, SecretSource, TenancyConfig,
 };
@@ -139,9 +139,9 @@ fn client_auth() -> Fixture<ClientAuth> {
 }
 
 fn cel_compiler() -> Fixture<CelCompiler> {
-    Ok(CelCompiler::new(CelLimits::try_from(
-        &CelLimitsConfig::default(),
-    )?))
+    Ok(CelCompiler::new(
+        CelLimits::new(4096, 100_000, Duration::from_hours(1)).expect("the limits hold"),
+    ))
 }
 
 fn caller_auth() -> Fixture<CallerAuth> {

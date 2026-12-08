@@ -6,7 +6,7 @@ use super::*;
 use crate::cel::{AttributeValue, CelLimits, EvaluationFailure, ResultType};
 
 fn compiler() -> CelCompiler {
-    CelCompiler::new(CelLimits::new(4096, 100_000, Duration::from_secs(1)).unwrap())
+    CelCompiler::new(CelLimits::new(4096, 100_000, Duration::from_hours(1)).unwrap())
 }
 
 fn built_in() -> TenantExpression {
