@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use ostrel_backend::types::ExpiryKind;
 use ostrel_e2e::cluster::{ClusterError, ClusterOptions};
 use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::node_config::{Extra, Timing};
@@ -11,16 +12,23 @@ use ostrel_sdk::{Executed, OutcomeCode};
 
 use crate::support::{
     Test, accepted, cluster_serving_contracts, cluster_with, failed, invoice_of, issue_call,
-    options,
+    options, recorded, triple,
 };
 
 const LONG_DEADLINE: Duration = Duration::from_mins(20);
+/// How far short of the deadline the clock stops first: more than any real time the scenario takes (every wait of
+/// it is bounded by `GRACE`), so the call is still inside its deadline then.
+const SHORT_OF_THE_DEADLINE: Duration = Duration::from_mins(5);
+const FIRST_MOVE: Duration = Duration::from_mins(15);
+const _: () =
+    assert!(FIRST_MOVE.as_secs() + SHORT_OF_THE_DEADLINE.as_secs() == LONG_DEADLINE.as_secs());
 
 fn manual_clock(nodes: usize) -> ClusterOptions {
     ClusterOptions {
         extra: Extra {
             options: ConfigOptions {
                 manual_clock: true,
+                op_timeout: Some(Duration::from_mins(31)),
                 ..ConfigOptions::default()
             },
             ..Extra::default()
@@ -42,21 +50,25 @@ async fn a_call_with_a_long_deadline_ends_deadline_exceeded_once_the_clock_is_ad
     cluster.until_serving(&caller).await?;
     let order = Behaviour::Hang.order_id("slow");
     let handle = accepted(&caller, issue_call(&order, LONG_DEADLINE)?).await?;
+    let call_id = handle.call_id();
     responder
         .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
 
-    let ending = handle.result();
-    tokio::pin!(ending);
-    let early = bounded("the call not ending", Duration::from_secs(3), &mut ending).await;
+    cluster.advance_clock(FIRST_MOVE).await?;
     cluster
-        .advance_clock(LONG_DEADLINE + Duration::from_secs(1))
+        .until_reapers_passed(ExpiryKind::CallDeadline)
         .await?;
-    let completion = bounded("the call ending", GRACE, ending).await?;
+    let before = recorded(&cluster, 0, call_id).await?;
+    cluster
+        .advance_clock(SHORT_OF_THE_DEADLINE + Duration::from_secs(1))
+        .await?;
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
-    assert!(
-        early.is_err(),
-        "the call ended before the clock moved: {early:?}"
+    assert_eq!(
+        before.outcome.as_ref().map(triple),
+        None,
+        "a call short of its deadline has no outcome after the reaper passed over it twice"
     );
     let failure = failed(completion)?;
     assert_eq!(
