@@ -488,26 +488,14 @@ async fn a_responder_that_registers_right_after_a_push_is_never_refused_for_want
         let responder = Responder::start(
             client
                 .serve(handlers)
-                .only(&[Orders::MOVE])
+                .only(&[Orders::CANCEL, Orders::MOVE])
                 .group("warehouse")
                 .capacity(1),
         );
 
-        let ended = within(
-            "the responder ending",
-            Duration::from_millis(300),
-            responder.ended(),
-        )
-        .await;
+        within("the responder serving", PATIENCE, until_served(&client)).await??;
 
-        assert_eq!(
-            ended,
-            Err(Stalled {
-                what: "the responder ending".to_owned(),
-                after: Duration::from_millis(300),
-            }),
-            "a responder that serves ends only when it is refused"
-        );
+        responder.stop().await?;
         node.shutdown().await?;
     }
     Ok(())
