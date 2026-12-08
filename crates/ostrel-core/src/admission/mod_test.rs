@@ -2903,7 +2903,7 @@ async fn a_call_the_pipeline_makes_wait_gets_a_waiter_and_the_lease_of_its_place
     fixture
         .backend
         .set_members(&op(fixture.request.op.as_str()), Vec::new());
-    let waiters = crate::dispatch::Waiters::new(4);
+    let waiters = Waiters::new(4);
 
     let admitted = pipeline(&fixture)
         .holding_waiters(&waiters)

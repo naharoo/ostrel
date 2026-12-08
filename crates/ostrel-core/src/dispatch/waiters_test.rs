@@ -874,7 +874,7 @@ async fn five_waiters_of_two_ops() -> (Fixture, Waiters, OpId) {
 
 #[tokio::test]
 async fn a_pass_reads_the_time_once_and_the_membership_of_each_op_once() {
-    let (fixture, waiters, other) = five_waiters_of_two_ops().await;
+    let (fixture, waiters, other) = Box::pin(five_waiters_of_two_ops()).await;
     fixture.backend.take_calls();
 
     dispatcher(&fixture, first())
@@ -890,9 +890,12 @@ async fn a_pass_reads_the_time_once_and_the_membership_of_each_op_once() {
     );
     let mut ops_read: Vec<OpId> = calls
         .iter()
-        .filter_map(|call| match call {
-            FakeCall::Members { op } => Some(op.clone()),
-            _ => None,
+        .filter_map(|call| {
+            if let FakeCall::Members { op } = call {
+                Some(op.clone())
+            } else {
+                None
+            }
         })
         .collect();
     ops_read.sort();
@@ -913,7 +916,7 @@ async fn a_pass_reads_the_time_once_and_the_membership_of_each_op_once() {
 
 #[tokio::test]
 async fn a_wake_of_an_op_reads_its_membership_once_whatever_the_number_of_its_waiters() {
-    let (fixture, waiters, _) = five_waiters_of_two_ops().await;
+    let (fixture, waiters, _) = Box::pin(five_waiters_of_two_ops()).await;
     serve_group(&fixture);
     fixture.backend.take_calls();
 
@@ -944,7 +947,7 @@ async fn a_wake_of_an_op_reads_its_membership_once_whatever_the_number_of_its_wa
 
 #[tokio::test]
 async fn a_pass_does_not_wait_for_one_waiters_read_before_it_renews_the_others() {
-    let (fixture, waiters, _) = five_waiters_of_two_ops().await;
+    let (fixture, waiters, _) = Box::pin(five_waiters_of_two_ops()).await;
     let gate = fixture.backend.hold_next_call_read();
     fixture.backend.take_calls();
     let dispatcher = dispatcher(&fixture, first()).holding(&waiters);

@@ -10,8 +10,8 @@ use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
-    CallState as WireState, CancelRequest, Executed as WireExecuted, GetCallRequest, KeySelector,
-    OutcomeCode as WireCode, cancel_request,
+    CallState as WireState, CallStatus, CancelRequest, Executed as WireExecuted, GetCallRequest,
+    KeySelector, OutcomeCode as WireCode, cancel_request,
 };
 use ostrel_sdk::{
     CallState, CancelReason, Completion, Executed, OutcomeCode, RpcFailed, StatusRead,
@@ -114,6 +114,35 @@ async fn a_call_cancelled_before_any_claim_stays_cancelled_with_executed_no_when
     Ok(())
 }
 
+/// What a party the attach rule refuses is told by the cancel it was allowed to make: the call it cancelled and
+/// that the cancel was requested, nothing of the call itself.
+fn assert_state_alone(answered: &CallStatus, call_id: CallId) {
+    assert_eq!(
+        (
+            &answered.call_id,
+            answered.cancel_requested,
+            &answered.op,
+            answered.deadline.is_none(),
+            answered.progress.is_none(),
+            answered.outcome.is_none(),
+            answered.payload.is_empty(),
+            answered.branches.is_empty(),
+        ),
+        (
+            &call_id.to_string(),
+            true,
+            &String::new(),
+            true,
+            true,
+            true,
+            true,
+            true
+        ),
+        "the operator the cancel rule names is answered with the state of the call it stopped and nothing \
+         else, because the attach rule would not show it the call"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_client_the_cancel_rule_does_not_name_is_told_the_call_is_unknown_and_the_call_runs_on_while_a_client_it_names_stops_it_and_is_told_where_it_stands()
 -> Test {
@@ -177,30 +206,7 @@ async fn a_client_the_cancel_rule_does_not_name_is_told_the_call_is_unknown_and_
     let answered = answer
         .status
         .ok_or("the operator's cancel answered no status")?;
-    assert_eq!(
-        (
-            &answered.call_id,
-            answered.cancel_requested,
-            &answered.op,
-            answered.deadline.is_none(),
-            answered.progress.is_none(),
-            answered.outcome.is_none(),
-            answered.payload.is_empty(),
-            answered.branches.is_empty(),
-        ),
-        (
-            &call_id.to_string(),
-            true,
-            &String::new(),
-            true,
-            true,
-            true,
-            true,
-            true
-        ),
-        "the operator the cancel rule names is answered with the state of the call it stopped and nothing \
-         else, because the attach rule would not show it the call"
-    );
+    assert_state_alone(&answered, call_id);
     let read = operator
         .get_call(GetCallRequest {
             call_id: call_id.to_string(),

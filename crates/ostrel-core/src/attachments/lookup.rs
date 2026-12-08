@@ -37,6 +37,10 @@ pub enum CallLookup {
 
 /// What the answer to a cancel carries, which depends on whether the party that cancelled may also attach.
 #[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one value per cancel, which a status is the size of"
+)]
 pub enum CancelAnswer {
     /// The call as a status read finds it: the party the attach rule admits learns everything it could read.
     Status(CallLookup),
