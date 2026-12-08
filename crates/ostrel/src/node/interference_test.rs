@@ -1,4 +1,3 @@
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures_util::{FutureExt as _, StreamExt as _};
@@ -9,7 +8,7 @@ use super::*;
 use crate::node::interference::{self, Interference};
 
 /// Interference is process-wide, so the tests that install one take turns.
-static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 struct Scripted {
     drops_call_changed: AtomicBool,
@@ -55,9 +54,7 @@ fn activity(call_id: CallId) -> Event {
 #[tokio::test]
 async fn a_notification_the_interference_drops_never_reaches_the_subscriber_and_the_next_one_does()
 {
-    let _turn = ONE_AT_A_TIME
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _turn = ONE_AT_A_TIME.lock().await;
     interference::install(Scripted::new(true, false));
     let world = world().await;
     let call_id = CallId::generate();
@@ -85,9 +82,7 @@ async fn a_notification_the_interference_drops_never_reaches_the_subscriber_and_
 
 #[tokio::test]
 async fn a_notification_the_interference_delivers_reaches_the_subscriber() {
-    let _turn = ONE_AT_A_TIME
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _turn = ONE_AT_A_TIME.lock().await;
     interference::install(Scripted::new(false, false));
     let world = world().await;
     let call_id = CallId::generate();
@@ -110,9 +105,7 @@ async fn a_notification_the_interference_delivers_reaches_the_subscriber() {
 
 #[tokio::test]
 async fn with_no_interference_installed_every_notification_is_delivered() {
-    let _turn = ONE_AT_A_TIME
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _turn = ONE_AT_A_TIME.lock().await;
     interference::uninstall();
     let world = world().await;
     let call_id = CallId::generate();
@@ -133,9 +126,7 @@ async fn with_no_interference_installed_every_notification_is_delivered() {
 
 #[tokio::test]
 async fn a_dispatch_the_interference_holds_never_reaches_the_backend() {
-    let _turn = ONE_AT_A_TIME
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _turn = ONE_AT_A_TIME.lock().await;
     let world = world().await;
     let call_id = admitted(&world).await;
     interference::install(Scripted::new(false, true));
@@ -158,9 +149,7 @@ async fn a_dispatch_the_interference_holds_never_reaches_the_backend() {
 
 #[tokio::test]
 async fn a_dispatch_the_interference_does_not_hold_reaches_the_backend() {
-    let _turn = ONE_AT_A_TIME
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _turn = ONE_AT_A_TIME.lock().await;
     let world = world().await;
     let call_id = admitted(&world).await;
     interference::install(Scripted::new(false, false));
