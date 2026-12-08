@@ -118,6 +118,8 @@ pub(crate) enum Answer {
     Refused(Code, &'static str),
     /// The rpc never answers at all, as one to a node that stopped reading does.
     NeverAnswers,
+    /// The rpc answers the other answer only after this long, on the clock of the test.
+    Delayed(std::time::Duration, Box<Answer>),
 }
 
 /// Reads nothing: no platform projected an assertion for the clients of the tests that use it.
@@ -262,12 +264,18 @@ impl FakeGateway {
     }
 
     async fn stream(&self, answers: &Mutex<VecDeque<Answer>>) -> Result<Conversation, Status> {
-        let answer = next(answers).unwrap_or(Answer::Refused(Code::Unavailable, "no answer left"));
+        let mut answer =
+            next(answers).unwrap_or(Answer::Refused(Code::Unavailable, "no answer left"));
+        while let Answer::Delayed(wait, later) = answer {
+            tokio::time::sleep(wait).await;
+            answer = *later;
+        }
         let frames = match answer {
             Answer::Closing(frames) => carrying(frames),
             Answer::Silent(frames) => then_silent(frames),
             Answer::Refused(code, message) => return Err(Status::new(code, message)),
             Answer::NeverAnswers => std::future::pending().await,
+            Answer::Delayed(..) => unreachable!("every delay was waited out above"),
         };
         let (detach, signals) = channel(1);
         locked(&self.detachments).push(signals);

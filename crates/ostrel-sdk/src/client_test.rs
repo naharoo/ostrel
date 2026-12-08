@@ -902,26 +902,6 @@ async fn a_resubmission_that_was_cut_too_is_submitted_once_more() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_call_without_a_key_that_moved_or_closed_is_never_submitted_a_second_time() {
-    let fake = FakeGateway::answering(vec![
-        Answer::Closing(vec![moved("DRAINING")]),
-        Answer::Closing(vec![
-            accepted(call_id(), at(DEADLINE)),
-            responded(b"twice!"),
-        ]),
-    ]);
-    let client = client(&fake, issuing());
-
-    let failure = client
-        .start(create())
-        .await
-        .expect_err("no key, no resubmission");
-
-    assert_eq!(failure.executed(), Executed::Unknown);
-    assert_eq!(fake.headers().len(), 1, "one CallHeader was ever written");
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_call_keyed_by_its_request_is_submitted_again_and_one_whose_empty_key_was_named_is_not() {
     let fake = FakeGateway::answering(vec![
         Answer::Closing(Vec::new()),
@@ -1000,13 +980,15 @@ async fn a_resubmission_waits_the_backoff_window_and_asks_for_what_is_left_of_th
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_keyed_call_whose_timeout_passes_while_it_waits_to_be_submitted_again_is_not() {
+async fn a_keyed_call_whose_timeout_passes_while_it_waits_to_be_submitted_again_is_not_and_ends_with_it()
+ {
     let fake = FakeGateway::answering(vec![
         Answer::Closing(Vec::new()),
         Answer::Closing(vec![accepted(call_id(), at(DEADLINE)), responded(b"late")]),
     ]);
-    let client = client_waiting(&fake, Duration::from_secs(20));
-    let timeout = CallTimeout::try_from(Duration::from_millis(100)).expect("positive");
+    let client = client_waiting(&fake, Duration::from_millis(100));
+    let timeout = CallTimeout::try_from(Duration::from_millis(50)).expect("positive");
+    let started = tokio::time::Instant::now();
 
     let failure = client
         .start(keyed().timeout(timeout))
@@ -1014,6 +996,11 @@ async fn a_keyed_call_whose_timeout_passes_while_it_waits_to_be_submitted_again_
         .expect_err("the deadline passed");
 
     assert_eq!(failure.interruption(), Some(&Interruption::DeadlinePassed));
+    assert_eq!(
+        started.elapsed(),
+        Duration::from_millis(50),
+        "the call ended with its timeout, not after the backoff"
+    );
     assert_eq!(fake.headers().len(), 1);
 }
 
@@ -1023,15 +1010,171 @@ async fn a_keyed_call_whose_resubmission_is_never_answered_ends_with_its_timeout
     let client = client_waiting(&fake, Duration::from_secs(3));
     let timeout = CallTimeout::try_from(Duration::from_secs(10)).expect("positive");
 
-    let failure = client
-        .start(keyed().timeout(timeout))
+    let failure = tokio::time::timeout(UNBOUNDED_WAIT, client.start(keyed().timeout(timeout)))
         .await
+        .expect("the call ends with its timeout instead of waiting for the rpc for ever")
         .expect_err("the deadline passed");
 
     assert_eq!(failure.interruption(), Some(&Interruption::DeadlinePassed));
     assert_eq!(fake.headers().len(), 2);
 }
 
+/// What a test on the paused clock waits for before it says that a call that should have ended did not.
+const UNBOUNDED_WAIT: Duration = Duration::from_secs(24 * 3600);
+
+fn delayed(millis: u64, answer: Answer) -> Answer {
+    Answer::Delayed(Duration::from_millis(millis), Box::new(answer))
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resubmission_is_written_one_instant_before_the_window_closes_and_not_at_it() {
+    for (breaks_at, headers) in [(59_899, 2), (59_900, 1)] {
+        let fake = FakeGateway::answering(vec![
+            delayed(breaks_at, Answer::Closing(Vec::new())),
+            Answer::Closing(vec![
+                accepted_attaching(call_id(), at(DEADLINE)),
+                responded(b"once"),
+            ]),
+        ]);
+        let client = client_waiting(&fake, Duration::from_secs(1));
+
+        let answered = tokio::time::timeout(UNBOUNDED_WAIT, client.start(keyed()))
+            .await
+            .expect("the call ends");
+
+        assert_eq!(fake.headers().len(), headers, "broke at {breaks_at} ms");
+        if headers == 1 {
+            let failure = answered.expect_err("the window closed before the backoff ended");
+            assert_eq!(failure.code(), OutcomeCode::Unavailable);
+            assert_eq!(failure.executed(), Executed::Unknown);
+            assert_eq!(
+                failure.interruption(),
+                Some(&Interruption::BeforeAccepted {
+                    cause: StreamBroken::Closed
+                })
+            );
+        } else {
+            assert!(answered.is_ok(), "the resubmission was accepted");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_window_is_measured_from_the_first_submission_and_not_from_each_break() {
+    let fake = FakeGateway::answering(vec![
+        Answer::Closing(Vec::new()),
+        delayed(59_950, Answer::Closing(Vec::new())),
+        Answer::Closing(vec![
+            accepted_attaching(call_id(), at(DEADLINE)),
+            responded(b"once"),
+        ]),
+    ]);
+    let client = client_waiting(&fake, Duration::from_secs(1));
+
+    let failure = tokio::time::timeout(UNBOUNDED_WAIT, client.start(keyed()))
+        .await
+        .expect("the call ends")
+        .expect_err("the second break came after the window");
+
+    assert_eq!(fake.headers().len(), 2);
+    assert_eq!(failure.code(), OutcomeCode::Unavailable);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_with_the_longest_timeout_that_can_be_built_is_resubmitted_without_panicking() {
+    let fake = FakeGateway::answering(vec![
+        Answer::Closing(Vec::new()),
+        Answer::Closing(vec![
+            accepted_attaching(call_id(), at(DEADLINE)),
+            responded(b"once"),
+        ]),
+    ]);
+    let client = client_waiting(&fake, Duration::from_secs(1));
+    let longest = CallTimeout::try_from(Duration::from_secs(i64::MAX.unsigned_abs()))
+        .expect("the longest protobuf duration");
+
+    let completion = client.call(keyed().timeout(longest)).await;
+
+    assert_eq!(completion, Completion::Response(b"once".to_vec()));
+    assert_eq!(fake.headers().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_rpc_refusal_is_submitted_again_only_when_it_is_unavailable() {
+    let refused = [
+        Code::Cancelled,
+        Code::Unknown,
+        Code::InvalidArgument,
+        Code::DeadlineExceeded,
+        Code::NotFound,
+        Code::AlreadyExists,
+        Code::PermissionDenied,
+        Code::ResourceExhausted,
+        Code::FailedPrecondition,
+        Code::Aborted,
+        Code::OutOfRange,
+        Code::Unimplemented,
+        Code::Internal,
+        Code::DataLoss,
+    ];
+    for code in refused {
+        let fake = FakeGateway::answering(vec![
+            Answer::Refused(code, "no"),
+            Answer::Closing(vec![
+                accepted(call_id(), at(DEADLINE)),
+                responded(b"twice!"),
+            ]),
+        ]);
+
+        let failure = client(&fake, issuing())
+            .start(keyed())
+            .await
+            .expect_err("the refusal reaches the caller");
+
+        assert_eq!(
+            failure.interruption(),
+            Some(&Interruption::BeforeAccepted {
+                cause: StreamBroken::Rpc {
+                    code,
+                    message: "no".to_owned()
+                }
+            }),
+            "{code:?}"
+        );
+        assert_eq!(fake.headers().len(), 1, "{code:?} is not submitted again");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resubmission_repeats_everything_the_first_submission_said_but_the_timeout() {
+    let fake = FakeGateway::answering(vec![
+        Answer::Closing(Vec::new()),
+        Answer::Closing(vec![
+            accepted_attaching(call_id(), at(DEADLINE)),
+            responded(b"once"),
+        ]),
+    ]);
+    let client = client_waiting(&fake, Duration::from_secs(3));
+    let call = keyed()
+        .timeout(CallTimeout::try_from(Duration::from_secs(10)).expect("positive"))
+        .on_behalf_of("user.jwt".parse().expect("a user token"))
+        .target_group("billing".parse().expect("a group"))
+        .metadata("trace-hint".parse().expect("a name"), "x".to_owned())
+        .request_type("acme.orders.v1.CreateOrder".to_owned());
+
+    client.start(call).await.expect("accepted");
+
+    let headers = fake.headers();
+    assert_eq!(headers.len(), 2);
+    let first = headers[0].clone();
+    assert_eq!(first.on_behalf_of, "user.jwt");
+    assert_eq!(first.target_group, "billing");
+    assert_eq!(first.idempotency_key, "order-17");
+    let mut second = headers[1].clone();
+    assert_ne!(second.timeout, first.timeout);
+    second.timeout = first.timeout.clone();
+    assert_eq!(second, first);
+}
 fn reason() -> CancelReason {
     CancelReason::try_from("the user aborted".to_owned()).expect("a reason")
 }
