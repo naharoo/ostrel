@@ -120,10 +120,12 @@ impl std::fmt::Display for Bound {
 
 fn cut_and_say(connections: &Connections, bound: Bound) {
     let cut = connections.cut();
-    tracing::warn!(
-        cut,
-        "this node cut the connections still open when the {bound} ran out"
-    );
+    if cut > 0 {
+        tracing::warn!(
+            cut,
+            "this node cut the connections still open when the {bound} ran out"
+        );
+    }
 }
 
 fn withdraw_tasks_check(readiness: Option<&Readiness>) {
