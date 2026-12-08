@@ -108,9 +108,10 @@ async fn a_killed_responder_process_ends_its_call_responder_lost_within_a_lease_
     } = cluster.timing();
 
     responder.kill().await?;
-    cluster
-        .advance_clock(lease_ttl - SHORT_OF_THE_LEASE)
-        .await?;
+    let first_move = lease_ttl
+        .checked_sub(SHORT_OF_THE_LEASE)
+        .ok_or("the lease is shorter than the margin the clock stops short of it by")?;
+    cluster.advance_clock(first_move).await?;
     cluster
         .until_reapers_passed(ExpiryKind::AttemptLease)
         .await?;

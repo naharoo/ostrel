@@ -129,7 +129,7 @@ impl Drop for Taken {
         };
         match tokio::runtime::Handle::try_current() {
             Ok(runtime) => {
-                drop(runtime.spawn(leave(lease).in_current_span().with_current_subscriber()))
+                drop(runtime.spawn(leave(lease).in_current_span().with_current_subscriber()));
             }
             Err(_no_runtime) => {
                 tracing::warn!(

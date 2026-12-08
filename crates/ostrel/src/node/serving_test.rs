@@ -77,10 +77,7 @@ async fn an_address_bound_twice_fails_the_second_listen_naming_the_address() {
         .expect("an address nobody listens on is bound");
     let _listening = first.listen().expect("the first port listens");
 
-    let failed = second
-        .listen()
-        .err()
-        .expect("the second port cannot listen");
+    let failed = second.listen().expect_err("the second port cannot listen");
 
     assert_eq!(failed.address, address.to_string());
     assert_eq!(failed.source.kind(), std::io::ErrorKind::AddrInUse);

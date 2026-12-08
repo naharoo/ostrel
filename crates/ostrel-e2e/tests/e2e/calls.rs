@@ -105,6 +105,13 @@ const DEADLINE_ON_THE_MANUAL_CLOCK: Duration = Duration::from_mins(30);
 /// (every wait of it is bounded by `GRACE`, ten seconds), so the call is still inside its deadline then.
 const SHORT_OF_THE_DEADLINE: Duration = Duration::from_mins(5);
 
+/// The first move of the clock: the deadline less `SHORT_OF_THE_DEADLINE`.
+const FIRST_MOVE: Duration = Duration::from_mins(25);
+const _: () = assert!(
+    FIRST_MOVE.as_secs() + SHORT_OF_THE_DEADLINE.as_secs()
+        == DEADLINE_ON_THE_MANUAL_CLOCK.as_secs()
+);
+
 /// An attempt lease and a registration lease longer than the clock moves in all, so that the deadline is the
 /// only thing the moves cross and no heartbeat, which runs on real time, decides what ends the call.
 const LEASE_OUTLASTING_THE_CLOCK: Duration = Duration::from_hours(3);
@@ -128,9 +135,7 @@ async fn a_call_whose_handler_outlives_the_deadline_ends_deadline_exceeded_with_
         .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
 
-    cluster
-        .advance_clock(DEADLINE_ON_THE_MANUAL_CLOCK - SHORT_OF_THE_DEADLINE)
-        .await?;
+    cluster.advance_clock(FIRST_MOVE).await?;
     cluster
         .until_reapers_passed(ExpiryKind::CallDeadline)
         .await?;

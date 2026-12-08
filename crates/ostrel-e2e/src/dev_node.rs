@@ -134,16 +134,14 @@ impl DevNode {
                 stalled.push(format!("the {name} stream did not end: {stall}"));
             }
         }
-        let mut output = self
+        let output = self
             .errors
             .lines()
             .into_iter()
             .chain(self.logs.lines())
+            .chain(stalled.into_iter().map(|stall| format!("({stall})")))
             .collect::<Vec<_>>()
             .join("\n");
-        for stall in stalled {
-            output.push_str(&format!("\n({stall})"));
-        }
         DevNodeError::Exited { status, output }
     }
 

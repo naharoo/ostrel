@@ -329,7 +329,7 @@ async fn an_unavailable_subscribe_fails_without_subscribing() {
 async fn a_call_held_at_the_gate_reaches_the_backend_only_once_released() {
     let backend = Arc::new(faulty());
     let hold = backend.faults().hold_calls();
-    let held = tokio::spawn({
+    let claim = tokio::spawn({
         let backend = Arc::clone(&backend);
         async move { claim_expired(&backend).await }
     });
@@ -339,7 +339,7 @@ async fn a_call_held_at_the_gate_reaches_the_backend_only_once_released() {
     assert_eq!(hold.calls(), 1);
     assert_eq!(backend.inner().calls(), Vec::<&str>::new());
     hold.release();
-    assert_eq!(held.await.unwrap().unwrap().len(), 1);
+    assert_eq!(claim.await.unwrap().unwrap().len(), 1);
     assert_eq!(backend.inner().calls(), vec!["claim_expired"]);
 }
 

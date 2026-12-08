@@ -239,7 +239,7 @@ async fn config_check_without_secrets_leaves_the_references_unread() -> Ok {
 #[tokio::test]
 async fn config_check_leaves_the_backend_alone_unless_it_is_asked_to_reach_it() -> Ok {
     let path = config_file("unreachable-redis", UNREACHABLE_REDIS)?;
-    let (_held, address) = refusing::refusing();
+    let (_held, address) = refusing::refusing()?;
     let url = &|name: &str| {
         (name == "OSTREL_TEST_REDIS_URL").then(|| OsString::from(format!("redis://{address}/")))
     };
@@ -309,7 +309,7 @@ async fn migrate_writes_the_layout_and_says_so_every_time_it_runs() -> Ok {
 #[tokio::test]
 async fn migrate_fails_when_the_backend_cannot_be_reached() -> Ok {
     let path = config_file("migrate-unreachable", UNREACHABLE_REDIS)?;
-    let (_held, address) = refusing::refusing();
+    let (_held, address) = refusing::refusing()?;
 
     let ran = ostrel(
         &["--config", &path.display().to_string(), "migrate"],

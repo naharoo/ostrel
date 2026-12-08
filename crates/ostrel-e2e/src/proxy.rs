@@ -145,11 +145,13 @@ async fn connect_to_a_backend(state: &State) -> Option<TcpStream> {
 }
 
 /// Why a backend of the relay was skipped.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 enum Unreachable {
     /// It answered the connection with an error, which is how an address nobody listens on answers.
-    Failed(std::io::Error),
+    #[error("the connection failed: {0}")]
+    Failed(#[source] std::io::Error),
     /// It did not answer within `CONNECT_TIMEOUT`.
+    #[error("the connection timed out")]
     TimedOut,
 }
 

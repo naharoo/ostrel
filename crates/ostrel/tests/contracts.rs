@@ -233,7 +233,7 @@ async fn a_contract_push_without_a_token_says_which_variable_it_is_read_from() -
 
 #[tokio::test]
 async fn a_contract_push_to_a_control_plane_that_is_not_there_names_the_endpoint() -> Ok {
-    let (_held, address) = refusing::refusing();
+    let (_held, address) = refusing::refusing()?;
     let control = format!("http://{address}");
     let ran = ostrel(
         &[
