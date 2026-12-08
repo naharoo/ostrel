@@ -1080,26 +1080,176 @@ async fn a_call_to_a_current_op_is_not_counted_as_deprecated() {
     );
 }
 
-#[tokio::test]
-async fn a_call_the_pipeline_refuses_is_not_timed() {
-    let mut fixture = fixture().await;
-    fixture.request.client_token = None;
-    let metrics = metrics_of(&fixture);
+/// The value of the series of `name` that carries every one of `labels`.
+fn series(exposition: &str, name: &str, labels: &[(&str, &str)]) -> Option<f64> {
+    let matching: Vec<f64> = exposition
+        .lines()
+        .filter(|line| line.starts_with(&format!("{name}{{")))
+        .filter(|line| {
+            labels
+                .iter()
+                .all(|(key, value)| line.contains(&format!("{key}=\"{value}\"")))
+        })
+        .map(|line| {
+            line.rsplit_once(' ')
+                .expect("a series ends in its value")
+                .1
+                .parse()
+                .expect("the value is a number")
+        })
+        .collect();
+    (!matching.is_empty()).then(|| matching.iter().sum())
+}
 
-    let refused = pipeline(&fixture)
+async fn refused_with(fixture: &Fixture) -> Arc<Metrics> {
+    let metrics = metrics_of(fixture);
+    let refused = pipeline(fixture)
         .measured_by(Arc::clone(&metrics))
         .admit(fixture.request.clone())
         .await;
+    assert!(refused.is_err(), "the call is refused: {refused:?}");
+    metrics
+}
 
-    assert!(refused.is_err(), "a call without a client token is refused");
+fn refusals_of(metrics: &Metrics, outcome: &str) -> Option<f64> {
+    refusals_of_op(metrics, CREATE, outcome)
+}
+
+fn refusals_of_op(metrics: &Metrics, op: &str, outcome: &str) -> Option<f64> {
+    series(
+        &metrics.render(),
+        "ostrel_calls_total",
+        &[
+            ("op", op),
+            ("exchange_pattern", "REQUEST_RESPONSE"),
+            ("outcome", outcome),
+        ],
+    )
+}
+
+fn admissions_timed(metrics: &Metrics) -> Option<f64> {
+    series(
+        &metrics.render(),
+        "ostrel_admission_duration_seconds_count",
+        &[("op", CREATE)],
+    )
+}
+
+#[tokio::test]
+async fn a_call_the_pipeline_rejects_is_counted_rejected_and_its_admission_timed_once() {
+    let mut fixture = fixture().await;
+    fixture.request.client_token = None;
+
+    let metrics = refused_with(&fixture).await;
+
+    assert_eq!(refusals_of(&metrics, "REJECTED"), Some(1.0));
+    assert_eq!(admissions_timed(&metrics), Some(1.0));
     assert_eq!(
-        series_of_op(
+        series(&metrics.render(), "ostrel_calls_total", &[]),
+        Some(1.0),
+        "one series, one count"
+    );
+    assert_eq!(
+        series(&metrics.render(), "ostrel_call_duration_seconds_count", &[]),
+        None,
+        "a refusal is no call that ran: the duration of calls is theirs"
+    );
+}
+
+#[tokio::test]
+async fn a_throttled_admission_is_counted_throttled_and_timed_once() {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .script_admits([throttle(Duration::from_secs(1))]);
+
+    let metrics = refused_with(&fixture).await;
+
+    assert_eq!(refusals_of(&metrics, "THROTTLED"), Some(1.0));
+    assert_eq!(admissions_timed(&metrics), Some(1.0));
+}
+
+#[tokio::test]
+async fn a_key_held_for_another_request_is_counted_idempotency_conflict_whether_or_not_the_answer_is_a_replay()
+ {
+    for made in [Made::New, Made::Replay] {
+        let mut fixture = keyed_fixture("Stamp", stamped()).await;
+        header_key(&mut fixture, "stamp-1");
+        script_admission(
+            &fixture,
+            Admission::Conflict {
+                call_id: original(),
+                made,
+            },
+        );
+
+        let metrics = refused_with(&fixture).await;
+
+        assert_eq!(
+            refusals_of_op(&metrics, &fixture.request.op, "IDEMPOTENCY_CONFLICT"),
+            Some(1.0),
+            "{made:?}"
+        );
+        assert_eq!(
+            series(
+                &metrics.render(),
+                "ostrel_admission_duration_seconds_count",
+                &[("op", &fixture.request.op)]
+            ),
+            Some(1.0),
+            "{made:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_admission_the_backend_did_not_confirm_is_timed_and_not_counted_as_a_call_because_the_call_may_exist()
+ {
+    let fixture = fixture().await;
+    fixture.backend.script_admits(vec![
+        crate::test_backend::AdmitReply::Ambiguous { executed: true },
+        crate::test_backend::AdmitReply::Ambiguous { executed: true },
+        crate::test_backend::AdmitReply::Ambiguous { executed: true },
+    ]);
+
+    let metrics = refused_with(&fixture).await;
+
+    assert_eq!(admissions_timed(&metrics), Some(1.0));
+    assert_eq!(series(&metrics.render(), "ostrel_calls_total", &[]), None);
+}
+
+#[tokio::test]
+async fn a_refusal_of_an_op_no_contract_registers_is_counted_under_no_op() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/NotThere".to_owned();
+
+    let metrics = refused_with(&fixture).await;
+
+    assert_eq!(series(&metrics.render(), "ostrel_calls_total", &[]), None);
+    assert_eq!(
+        series(
             &metrics.render(),
             "ostrel_admission_duration_seconds_count",
-            CREATE
+            &[]
         ),
-        None
+        None,
+        "an op nobody registered would be a label anyone could mint"
     );
+}
+
+#[tokio::test]
+async fn an_admitted_call_is_not_counted_until_it_ends() {
+    let fixture = fixture().await;
+    let metrics = metrics_of(&fixture);
+
+    pipeline(&fixture)
+        .measured_by(Arc::clone(&metrics))
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(admissions_timed(&metrics), Some(1.0));
+    assert_eq!(series(&metrics.render(), "ostrel_calls_total", &[]), None);
 }
 
 fn group(name: &str, live_registrations: u32, advertised_credits: u64) -> GroupInfo {
