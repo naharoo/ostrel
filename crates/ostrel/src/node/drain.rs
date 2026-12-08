@@ -12,6 +12,7 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use super::readiness::{Readiness, ReadinessCheck};
+use super::serving::Connections;
 use super::startup::leave;
 
 /// One group of a node's tasks, with the switch that asks them all to stop.
@@ -81,21 +82,57 @@ impl Switch {
         let _was = self.stop.send_replace(true);
     }
 
-    /// Flips the switch and waits for every task of the group, however long they take. The ops port stops
-    /// this way, after the drain, because nothing is waiting for it any more.
-    pub async fn flip_and_join(self) {
+    /// Flips the switch and waits for the group's tasks for at most `grace`, and never past `ends_by`. If they
+    /// are still running then, every connection of `connections` is cut and the node says how many, and the
+    /// tasks are abandoned.
+    pub async fn stopped_within(
+        mut self,
+        grace: Duration,
+        ends_by: Instant,
+        connections: &Connections,
+    ) {
         self.flip();
-        let _in_time = self.joined(Duration::MAX).await;
+        let now = Instant::now();
+        let within = grace.min(ends_by.saturating_duration_since(now));
+        if self.joined(within).await {
+            cut_and_say(connections, Bound::ShutdownGrace);
+        }
     }
 
     /// Waits for every task of the group, at most `within`; answers whether the wait ran out. A task still
     /// running then is abandoned, which is what `within` is for.
-    async fn joined(mut self, within: Duration) -> bool {
+    async fn joined(&mut self, within: Duration) -> bool {
         tokio::time::timeout(within, async {
             while self.tasks.join_next().await.is_some() {}
         })
         .await
         .is_err()
+    }
+}
+
+/// The time that ran out and made the node cut what was still open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Bound {
+    DrainTimeout,
+    ShutdownGrace,
+}
+
+impl std::fmt::Display for Bound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::DrainTimeout => "drain timeout",
+            Self::ShutdownGrace => "shutdown grace",
+        })
+    }
+}
+
+fn cut_and_say(connections: &Connections, bound: Bound) {
+    let cut = connections.cut();
+    if cut > 0 {
+        tracing::warn!(
+            cut,
+            "this node cut the connections still open when the {bound} ran out"
+        );
     }
 }
 
@@ -223,12 +260,16 @@ pub struct DrainOf<'a, 'b, L> {
     /// The tasks that serve the data Listeners: flipping their switch stops them accepting, and they end
     /// once the connections they still hold are closed.
     pub listeners: Switch,
+    /// The connections the Listeners and the control port hold, which are cut when the drain timeout runs out.
+    pub connections: &'a Connections,
     /// The reapers, sweepers, lease heartbeat and polling loops, which run until the connections are gone.
     pub housekeeping: &'a mut Housekeeping<'b, L>,
     pub lease: &'a NodeLease<'a>,
-    /// `node.drain_timeout`: how long the drain takes from its start to the lease given up, whatever it
-    /// waits for on the way.
+    /// `node.drain_timeout`: how long the drain waits for the connections.
     pub timeout: Duration,
+    /// `node.shutdown_grace`: how long past `timeout` the housekeeping may still take to stop and the lease to
+    /// be given up. The drain ends no later than `timeout` plus this, whatever it waits for.
+    pub shutdown_grace: Duration,
 }
 
 /// Drains the node and answers the steps it took.
@@ -242,12 +283,14 @@ pub async fn drain<L: Future<Output = ()>>(node: DrainOf<'_, '_, L>) -> Vec<Drai
     let DrainOf {
         readiness,
         streams,
-        listeners,
+        mut listeners,
+        connections,
         housekeeping,
         lease,
         timeout,
+        shutdown_grace,
     } = node;
-    let deadline = Instant::now() + timeout;
+    let ends_by = Instant::now() + timeout + shutdown_grace;
     readiness.withdraw(ReadinessCheck::NotDraining);
     let mut steps = vec![DrainStep::MarkedNotReady];
     listeners.flip();
@@ -256,16 +299,34 @@ pub async fn drain<L: Future<Output = ()>>(node: DrainOf<'_, '_, L>) -> Vec<Drai
     steps.push(DrainStep::MovedCallStreams);
     let timed_out = housekeeping.alongside(listeners.joined(timeout)).await;
     if timed_out {
-        tracing::warn!("the drain timeout ran out with connections still open");
+        cut_and_say(connections, Bound::DrainTimeout);
+        let closed = housekeeping
+            .alongside(tokio::time::timeout_at(ends_by, connections.none_open()))
+            .await;
+        if closed.is_err() {
+            tracing::warn!(
+                open = connections.open(),
+                "connections of this node were still open when its shutdown ended"
+            );
+        }
     }
+    drop(listeners);
     steps.push(DrainStep::WaitedForConnections { timed_out });
-    if housekeeping.stopped_by(deadline).await {
+    if housekeeping.stopped_by(ends_by).await {
         steps.push(DrainStep::StoppedHousekeeping);
     } else {
         tracing::warn!("the housekeeping of a draining node did not stop in time");
         steps.push(DrainStep::AbandonedHousekeeping);
     }
-    let given_up = leave(lease).await;
+    let given_up = match tokio::time::timeout_at(ends_by, leave(lease)).await {
+        Ok(given_up) => given_up,
+        Err(_unanswered) => {
+            tracing::warn!(
+                "this node did not give its lease up in time; the cluster waits it out instead"
+            );
+            false
+        }
+    };
     steps.push(DrainStep::LeftTheCluster { given_up });
     steps
 }

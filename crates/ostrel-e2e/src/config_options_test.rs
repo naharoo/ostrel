@@ -536,6 +536,7 @@ fn the_drain_and_housekeeping_timing_a_scenario_sets_is_the_config() {
     let timing = Timing {
         drain_timeout: Duration::from_secs(3),
         stream_drain_grace: Duration::from_millis(500),
+        shutdown_grace: Duration::from_millis(700),
         stop_grace: Some(Duration::from_secs(2)),
         wait_recheck_interval: Some(Duration::from_millis(300)),
         ..Timing::default()
@@ -548,6 +549,7 @@ fn the_drain_and_housekeeping_timing_a_scenario_sets_is_the_config() {
         loaded.node.stream_drain_grace,
         ConfigDuration::from_millis(500)
     );
+    assert_eq!(loaded.node.shutdown_grace, ConfigDuration::from_millis(700));
     assert_eq!(
         loaded.housekeeping.stop_grace,
         Some(ConfigDuration::from_secs(2))

@@ -1,10 +1,17 @@
 //! Binding and serving the ports of a node: the data Listeners, the control port and the ops port.
 
 use std::future::Future;
+use std::io;
 use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use axum::Router;
+use axum::extract::ConnectInfo;
 use ostrel_config::HostPort;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::sync::watch;
 
 use super::drain::Switch;
 
@@ -14,7 +21,7 @@ use super::drain::Switch;
 pub struct BindFailed {
     pub address: String,
     #[source]
-    pub source: std::io::Error,
+    pub source: io::Error,
 }
 
 /// An address a node took but could not start to listen on, which is a start it must abort: on Linux the
@@ -24,7 +31,7 @@ pub struct BindFailed {
 pub struct ListenFailed {
     pub address: String,
     #[source]
-    pub source: std::io::Error,
+    pub source: io::Error,
 }
 
 /// An address a node has taken and does not yet listen on: a client that connects to it is refused, as it is
@@ -79,14 +86,14 @@ pub async fn bound(address: &HostPort) -> Result<Bound, BindFailed> {
         }
     }
     Err(failed(last_failure.unwrap_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
             "the address resolves to nothing",
         )
     })))
 }
 
-fn bind_socket(address: SocketAddr) -> std::io::Result<(tokio::net::TcpSocket, SocketAddr)> {
+fn bind_socket(address: SocketAddr) -> io::Result<(tokio::net::TcpSocket, SocketAddr)> {
     let socket = if address.is_ipv4() {
         tokio::net::TcpSocket::new_v4()?
     } else {
@@ -101,19 +108,197 @@ fn bind_socket(address: SocketAddr) -> std::io::Result<(tokio::net::TcpSocket, S
     Ok((socket, taken))
 }
 
+/// The connections a group of ports holds open, which a node cuts when its bound for closing them runs out.
+#[derive(Clone)]
+pub struct Connections {
+    shared: Arc<Shared>,
+}
+
+struct Shared {
+    open: watch::Sender<usize>,
+    cut: watch::Sender<bool>,
+}
+
+impl Connections {
+    pub fn new() -> Self {
+        Self {
+            shared: Arc::new(Shared {
+                open: watch::Sender::new(0),
+                cut: watch::Sender::new(false),
+            }),
+        }
+    }
+
+    /// How many of the tracked connections have not been dropped.
+    pub fn open(&self) -> usize {
+        *self.shared.open.borrow()
+    }
+
+    /// Resolves once no tracked connection is open, which is when the tasks that served them have ended.
+    pub async fn none_open(&self) {
+        let mut open = self.shared.open.subscribe();
+        drop(open.wait_for(|open| *open == 0).await);
+    }
+
+    /// Counts `io` as open until it is dropped, and lets [`Connections::cut`] end it.
+    pub fn track<Io>(&self, io: Io) -> Tracked<Io> {
+        self.shared.open.send_modify(|open| *open += 1);
+        let mut cut = self.shared.cut.subscribe();
+        Tracked {
+            io,
+            shared: Arc::clone(&self.shared),
+            cut_seen: false,
+            cut: Box::pin(async move {
+                // The sender lives in `Shared`, which this connection holds, so the wait only ends by the cut.
+                drop(cut.wait_for(|cut| *cut).await);
+            }),
+        }
+    }
+
+    /// Ends every connection that is open, and every one that is tracked later: their reads end and their
+    /// writes fail, so the tasks that serve them finish and the sockets close. Answers how many were open.
+    pub fn cut(&self) -> usize {
+        let open = self.open();
+        let _was = self.shared.cut.send_replace(true);
+        open
+    }
+}
+
+impl Default for Connections {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// A connection that [`Connections`] counts and can cut.
+pub struct Tracked<Io> {
+    io: Io,
+    shared: Arc<Shared>,
+    cut_seen: bool,
+    cut: Pin<Box<dyn Future<Output = ()> + Send + Sync>>,
+}
+
+impl<Io> Tracked<Io> {
+    fn is_cut(&mut self, cx: &mut Context<'_>) -> bool {
+        if !self.cut_seen && self.cut.as_mut().poll(cx).is_ready() {
+            self.cut_seen = true;
+        }
+        self.cut_seen
+    }
+}
+
+impl<Io> Drop for Tracked<Io> {
+    fn drop(&mut self) {
+        self.shared.open.send_modify(|open| *open -= 1);
+    }
+}
+
+impl<Io: AsyncRead + Unpin> AsyncRead for Tracked<Io> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        if self.is_cut(cx) {
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut self.io).poll_read(cx, buf)
+    }
+}
+
+impl<Io: AsyncWrite + Unpin> AsyncWrite for Tracked<Io> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        if self.is_cut(cx) {
+            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+        }
+        Pin::new(&mut self.io).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if self.is_cut(cx) {
+            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+        }
+        Pin::new(&mut self.io).poll_flush(cx)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        if self.is_cut(cx) {
+            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+        }
+        Pin::new(&mut self.io).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.io.is_write_vectored()
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+}
+
+/// A listener whose accepted connections are tracked.
+struct Counting {
+    listener: tokio::net::TcpListener,
+    connections: Connections,
+}
+
+impl axum::serve::Listener for Counting {
+    type Io = Tracked<tokio::net::TcpStream>;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        let (io, address) = axum::serve::Listener::accept(&mut self.listener).await;
+        (self.connections.track(io), address)
+    }
+
+    fn local_addr(&self) -> io::Result<Self::Addr> {
+        axum::serve::Listener::local_addr(&self.listener)
+    }
+}
+
+/// The address of a peer as the connections of [`Counting`] report it, which the node hands on as the
+/// `SocketAddr` its handlers read.
+#[derive(Clone, Copy)]
+struct Peer(SocketAddr);
+
+impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, Counting>> for Peer {
+    fn connect_info(stream: axum::serve::IncomingStream<'_, Counting>) -> Self {
+        Self(*stream.remote_addr())
+    }
+}
+
+async fn as_socket_addr(
+    ConnectInfo(Peer(peer)): ConnectInfo<Peer>,
+    mut request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let _earlier = request.extensions_mut().insert(ConnectInfo(peer));
+    next.run(request).await
+}
+
 /// Says in the log, from the node's own task, that `listener` starts to be served, and serves `router` on it as
-/// part of `switch`.
+/// part of `switch`, its connections being counted in `connections`.
 pub fn serve_port(
     switch: &mut Switch,
     name: &'static str,
     listener: tokio::net::TcpListener,
+    connections: &Connections,
     router: Router,
 ) {
     if let Ok(address) = listener.local_addr() {
         tracing::info!(%address, "this node serves a port");
     }
     let stop = switch.signal();
-    switch.run(name, serving(listener, router, stop));
+    switch.run(name, serving(listener, connections.clone(), router, stop));
 }
 
 /// Serves `router` until `stop`, then lets the connections it still holds close.
@@ -122,12 +307,18 @@ pub fn serve_port(
 /// token endpoint's rate limits both read it.
 pub async fn serving(
     listener: tokio::net::TcpListener,
+    connections: Connections,
     router: Router,
     stop: impl Future<Output = ()> + Send + 'static,
 ) {
+    let listener = Counting {
+        listener,
+        connections,
+    };
+    let router = router.layer(axum::middleware::from_fn(as_socket_addr));
     let served = axum::serve(
         listener,
-        router.into_make_service_with_connect_info::<SocketAddr>(),
+        router.into_make_service_with_connect_info::<Peer>(),
     )
     .with_graceful_shutdown(stop)
     .await;

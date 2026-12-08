@@ -49,6 +49,7 @@ cluster:
 node:
   drain_timeout: duration            # [SD] 30s
   stream_drain_grace: duration       # [SD] 5s
+  shutdown_grace: duration           # [SD] 5s ; after drain_timeout, how long the ops port is waited for before its connections are cut; > 0
 
 backend:
   kind: memory | redis               # REQUIRED

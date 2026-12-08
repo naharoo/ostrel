@@ -142,6 +142,7 @@ impl ClusterConfig {
     pub fn validate(&self) -> Result<(), ConfigViolations> {
         let mut report = Report::default();
         report.non_empty("cluster.name", &self.cluster.name);
+        timing::check_node(&self.node, &mut report);
         backend::check(&self.backend, &mut report);
         listeners::check_listeners(self, &mut report);
         control::check(&self.control, &mut report);
