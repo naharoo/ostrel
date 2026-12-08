@@ -152,7 +152,7 @@ fn a_final_frame_of_an_app_error_that_carries_no_error_is_a_broken_protocol() {
     assert_eq!(failure.code(), OutcomeCode::Internal);
     assert_eq!(failure.executed(), Executed::Unknown);
     assert_eq!(
-        failure.to_string(),
+        chain(&failure).join(": "),
         "the call ended INTERNAL, executed UNKNOWN: the gateway broke the call protocol: \
          its final frame reports an error the op declares and no error"
     );
@@ -217,7 +217,7 @@ fn a_final_frame_of_a_failure_carries_every_field_of_its_outcome() {
     assert_eq!(failure.retry_after(), None);
     assert_eq!(failure.interruption(), None, "Ostrel decided this call");
     assert_eq!(
-        failure.to_string(),
+        chain(&failure).join(": "),
         "the call ended REJECTED, executed NO: the caller may not call this op"
     );
 }
@@ -289,7 +289,7 @@ fn a_stream_that_broke_before_the_call_was_accepted_never_says_the_call_did_not_
         "the node may have admitted the call already"
     );
     assert_eq!(
-        failure.to_string(),
+        chain(&failure).join(": "),
         "the call ended UNAVAILABLE, executed UNKNOWN: the call's stream broke before Ostrel \
          accepted the call, which may have admitted it already: the gateway closed the call's \
          stream without a final frame"
@@ -303,7 +303,7 @@ fn a_deadline_that_passed_while_re_attaching_ends_the_call_deadline_exceeded() {
     assert_eq!(failure.code(), OutcomeCode::DeadlineExceeded);
     assert_eq!(failure.executed(), Executed::Unknown);
     assert_eq!(
-        failure.to_string(),
+        chain(&failure).join(": "),
         "the call ended DEADLINE_EXCEEDED, executed UNKNOWN: the call's deadline passed while the \
          sdk was re-attaching to it"
     );
@@ -334,7 +334,7 @@ fn a_caller_that_cannot_authenticate_never_ran_its_call() {
         "a call with no token is never sent"
     );
     assert_eq!(
-        failure.to_string(),
+        chain(&failure).join(": "),
         "the call ended REJECTED, executed NO: the caller has no access token: the token endpoint \
          answered 503, which is no token response"
     );
@@ -356,7 +356,7 @@ fn a_failure_the_sdk_stood_in_for_names_what_interrupted_the_call() {
         ))
     );
     assert_eq!(
-        failure.to_string(),
+        chain(&failure).join(": "),
         "the call ended INTERNAL, executed UNKNOWN: the gateway broke the call protocol: a \
          request-response call's stream carried an item"
     );
@@ -504,7 +504,7 @@ fn a_call_error_that_carries_a_failure_reports_the_execution_of_that_failure() {
 
     assert_eq!(refused.executed(), Executed::Unknown);
     assert_eq!(
-        refused.to_string(),
+        chain(&refused).join(": "),
         "the call ended INTERNAL, executed UNKNOWN: the gateway broke the call protocol: a server \
          frame of the call's stream carries no frame"
     );
@@ -525,7 +525,7 @@ fn a_failure_whose_outcome_said_nothing_more_reports_only_its_code_and_its_execu
         panic!("an overloaded call is a failure, got {completion:?}");
     };
     assert_eq!(
-        failure.to_string(),
+        chain(&failure).join(": "),
         "the call ended OVERLOADED, executed NO"
     );
 }
@@ -567,7 +567,7 @@ fn a_request_the_sdk_refused_to_send_never_ran_its_call() {
     );
     assert_eq!(failure.detail_code(), "");
     assert_eq!(
-        failure.to_string(),
+        chain(&failure).join(": "),
         "the call ended REJECTED, executed NO: the sdk refused the request before sending it: the \
          idempotency key field `order_id` of `acme.orders.v1.Orders/Create` is empty"
     );
@@ -589,7 +589,7 @@ fn a_result_the_sdk_cannot_read_was_produced_by_a_handler_that_ran() {
         "the handler returned the result the sdk cannot read"
     );
     assert_eq!(
-        failure.to_string(),
+        chain(&failure).join(": "),
         "the call ended INTERNAL, executed YES: the result the responder sent cannot be read: the \
          response does not decode"
     );
@@ -607,7 +607,7 @@ fn an_error_the_op_does_not_declare_was_reported_by_a_handler_that_ran() {
     assert_eq!(failure.detail_code(), "UNDECLARED_ERROR");
     assert_eq!(failure.executed(), Executed::Yes);
     assert_eq!(
-        failure.to_string(),
+        chain(&failure).join(": "),
         "the call ended RESPONDER_FAILED, executed YES: the responder reported \
          `acme.orders.v1.Teapot`, which the op does not declare"
     );

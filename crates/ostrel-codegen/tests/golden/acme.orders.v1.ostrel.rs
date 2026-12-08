@@ -2714,7 +2714,7 @@ impl NoticesAnnounceCollectFailed {
 
 impl fmt::Display for NoticesAnnounceCollectFailed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&self.error, f)
+        f.write_str("the call of `acme.orders.v1.Notices/Announce` was not decided with a response")
     }
 }
 
@@ -2976,7 +2976,7 @@ impl NoticesConfirmCollectFailed {
 
 impl fmt::Display for NoticesConfirmCollectFailed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&self.error, f)
+        f.write_str("the call of `acme.orders.v1.Notices/Confirm` was not decided with a response")
     }
 }
 

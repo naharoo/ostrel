@@ -1230,7 +1230,10 @@ fn collect_failed_item(service: &Service, op: &Op) -> Vec<String> {
         String::new(),
         format!("impl fmt::Display for {failed} {{"),
         "    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {".to_owned(),
-        "        fmt::Display::fmt(&self.error, f)".to_owned(),
+        format!(
+            "        f.write_str({:?})",
+            format!("the call of `{}` was not decided with a response", op.id())
+        ),
         "    }".to_owned(),
         "}".to_owned(),
         String::new(),
