@@ -350,6 +350,42 @@ async fn attaching_to_a_call_that_already_ended_answers_how_it_ended() -> Result
 }
 
 #[tokio::test(start_paused = true)]
+async fn attaching_to_a_finished_broadcast_answers_how_it_ended_from_the_final_frame_alone()
+-> Result<(), Failure> {
+    let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::Closing(vec![decided(
+        b"one",
+        vec![branch_result("east", b"one")],
+    )])]);
+    let client = client(&fake, issuing());
+
+    let attachment = client.attach(call_id(), None).await?;
+
+    let Attachment::Ended(completion) = attachment else {
+        panic!("a finished Broadcast is answered its outcome, got {attachment:?}");
+    };
+    assert_eq!(completion, Completion::Response(b"one".to_vec()));
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn attaching_to_a_finished_broadcast_that_ended_without_a_response_answers_the_failure()
+-> Result<(), Failure> {
+    let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::Closing(vec![failed(
+        OutcomeCode::NoResponders,
+        Executed::No,
+    )])]);
+    let client = client(&fake, issuing());
+
+    let attachment = client.attach(call_id(), None).await?;
+
+    let Attachment::Ended(Completion::Failed(failure)) = attachment else {
+        panic!("a finished call is answered its failure, got {attachment:?}");
+    };
+    assert_eq!(failure.code(), OutcomeCode::NoResponders);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
 async fn attaching_to_a_call_no_node_knows_answers_the_refusal() -> Result<(), Failure> {
     let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::Closing(vec![failed(
         OutcomeCode::Rejected,
