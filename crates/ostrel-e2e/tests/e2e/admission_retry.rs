@@ -1,5 +1,9 @@
 //! A call whose admission meets a Backend that does not answer is retried by its node until the call's
 //! deadline, as a replay of the same call id.
+//!
+//! That the retries end at the deadline and not before is not asserted here, where it could only be read from
+//! elapsed real time: the paused-clock test `the_call_deadline_caps_the_budget` of `ostrel-core`'s admission
+//! retry tests pins it, on an injected clock, to exactly the deadline.
 
 use std::time::Duration;
 
