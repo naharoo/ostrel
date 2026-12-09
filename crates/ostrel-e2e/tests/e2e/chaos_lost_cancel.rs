@@ -6,7 +6,8 @@
 //!
 //! A seed chooses the node that drops (the node the responder reaches the cluster through), the node the caller
 //! is connected to, and the point: the cancel of a running unicast attempt, or the cancel of a Broadcast whose
-//! branch of one group is on the node that drops, the others being told by their notices at once.
+//! branch of one group is on the node that drops, the others being told by their notices; every handler reads the
+//! cancel's reason.
 
 use ostrel_e2e::chaos::{Chaos, REPLAY_VAR, seed_of_case};
 use ostrel_e2e::cluster::Cluster;
@@ -159,7 +160,7 @@ async fn unicast(schedule: Schedule) -> Test {
 
 /// Every branch of a Broadcast runs and the caller cancels it: the node that drops loses the notice of the
 /// branch of the group that reaches the cluster through it, whose handler is told by its heartbeat, and the
-/// other branches are told at once.
+/// other branches are told by their notices, each with the reason of the cancel.
 async fn broadcast(schedule: Schedule) -> Test {
     let cluster = cluster_serving_broadcast_with(options()).await?;
     let interventions = Interventions::in_dir(cluster.dir().to_path_buf());
@@ -195,15 +196,15 @@ async fn broadcast(schedule: Schedule) -> Test {
             )
             .await?;
     }
-    responders
-        .first()
-        .ok_or("no responder on the dropping node")?
-        .event(
-            "the branch on the dropping node told why it was stopped",
-            &stopped_line(&notice),
-            GRACE,
-        )
-        .await?;
+    for responder in &responders {
+        responder
+            .event(
+                "the branch told why it was stopped",
+                &stopped_line(&notice),
+                GRACE,
+            )
+            .await?;
+    }
     for responder in &mut responders {
         responder.release("held").await?;
     }
