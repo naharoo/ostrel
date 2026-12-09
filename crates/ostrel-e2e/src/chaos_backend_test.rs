@@ -140,6 +140,7 @@ async fn a_dispatch_the_interference_does_not_hold_answers_as_the_backend_does()
         .now_or_never()
         .expect("the dispatch answered at once");
 
+    assert!(answered.is_ok(), "{answered:?}");
     assert_eq!(format!("{answered:?}"), format!("{bare:?}"));
 }
 
