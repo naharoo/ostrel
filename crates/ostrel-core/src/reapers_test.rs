@@ -1229,3 +1229,47 @@ async fn a_pass_that_deferred_an_entry_is_not_counted_and_the_pass_that_handles_
     assert_eq!((handling.claimed, handling.deferred), (1, 0));
     assert_eq!(passes_over(&metrics, "dispatch"), Some(1.0));
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_pass_that_left_claimed_entries_unhandled_for_want_of_time_says_so_naming_them() {
+    let (logs, _logger) = logging();
+    let node = Node::admitted(OUTLIVES_THE_LEASE).await;
+    let other = new_call(
+        OUTLIVES_THE_LEASE,
+        Ts::try_from(node.fixture.backend.now_micros()).expect("the test instant is valid"),
+    );
+    let other_id = other.call_id;
+    node.fixture
+        .backend
+        .admit(other)
+        .await
+        .expect("the second call is admitted");
+    node.advance(DISPATCH_GRACE);
+    let gate = node.fixture.backend.hold_next_call_read();
+
+    let reapers = node.reapers();
+    let (pass, ()) = tokio::join!(
+        async {
+            reapers
+                .pass(ExpiryKind::Dispatch)
+                .await
+                .expect("the reaper claims the due watchdogs")
+        },
+        async {
+            gate.entered().await;
+            tokio::time::advance(HANDLING_WINDOW).await;
+            gate.release();
+        }
+    );
+
+    assert_eq!((pass.claimed, pass.deferred), (2, 1));
+    let left = [node.fixture.call_id, other_id]
+        .into_iter()
+        .find(|id| node.fixture.backend.state_of(id) == Some(CallState::Admitted))
+        .expect("one call is left admitted");
+    let said = logs.lines_with("a pass left claimed entries unhandled");
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("WARN"), "{}", said[0]);
+    assert!(said[0].contains("kind=Dispatch"), "{}", said[0]);
+    assert!(said[0].contains(&left.to_string()), "{}", said[0]);
+}
