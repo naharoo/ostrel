@@ -2568,6 +2568,124 @@ mod test_clock {
 
         assert_eq!(stored_keys(&redis).await, ["test:exp:NodeLease"]);
     }
+
+    /// A call that waits for a responder until five seconds after the clock's now, as the build before the index of
+    /// an op's waiting calls wrote it: the `Wait` entry and the call, and no member of the op's waiting index.
+    async fn waiting_as_an_earlier_build_wrote_it(
+        redis: &TestRedis,
+        backend: &RedisBackend,
+        clock: &ManualClock,
+    ) -> NewCall {
+        let mut call = sample_call();
+        call.deadline = Ts::try_from(4_000_000_000_000_000).unwrap();
+        backend.admit(call.clone()).await.unwrap();
+        let until = Ts::try_from(clock.now().unix_micros() + 5_000_000).unwrap();
+        backend.wait(&call.call_id, until, None).await.unwrap();
+        let removed: i64 = redis
+            .admin()
+            .await
+            .zrem(WAITING_INDEX, call.call_id.to_string())
+            .await
+            .unwrap();
+        assert_eq!(removed, 1);
+        assert_eq!(scored(redis, WAITING_INDEX).await, []);
+        call
+    }
+
+    async fn claimed_wait_entry_of(backend: &RedisBackend, call: &NewCall) {
+        let claimed = backend
+            .claim_expired(ExpiryKind::Wait, 10, Duration::from_secs(30))
+            .await
+            .unwrap();
+        assert_eq!(
+            claimed
+                .iter()
+                .map(|entry| (entry.kind(), entry.subject().clone()))
+                .collect::<Vec<_>>(),
+            [(
+                ExpiryKind::Wait,
+                ostrel_backend::types::ExpirySubject::Call(call.call_id)
+            )],
+            "the Wait reaper claims the entry of the call the index never held"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_waiting_call_written_before_the_waiting_index_is_dispatched_by_its_wait_reaper_once_a_group_serves_its_op()
+     {
+        let redis = TestRedis::start().await;
+        let (backend, clock) = connect_at(&redis, 5_000_000).await;
+        let call = waiting_as_an_earlier_build_wrote_it(&redis, &backend, &clock).await;
+        let wake_found = backend
+            .calls(
+                CallFilter {
+                    op: Some(create()),
+                    state: Some(StateFilter::Is(CallState::Waiting)),
+                    ..CallFilter::default()
+                },
+                Page {
+                    after: None,
+                    limit: NonZeroU32::new(100).unwrap(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            wake_found.items,
+            [],
+            "the registration's wake does not find it"
+        );
+        backend.register(registration("default")).await.unwrap();
+        clock.advance(Duration::from_secs(5)).unwrap();
+        claimed_wait_entry_of(&backend, &call).await;
+
+        let queue_expires_at = Ts::try_from(clock.now().unix_micros() + 10_000_000).unwrap();
+        let dispatched = backend
+            .dispatch(&call.call_id, to_default(queue_expires_at))
+            .await
+            .unwrap();
+
+        assert!(
+            matches!(dispatched, Transition::Applied(_)),
+            "{dispatched:?}"
+        );
+        let record = backend.call(&call.call_id).await.unwrap().unwrap();
+        assert_eq!(record.state, CallState::Queued);
+        assert_eq!(scored(&redis, "test:exp:Wait").await, []);
+        assert_eq!(scored(&redis, WAITING_INDEX).await, []);
+    }
+
+    #[tokio::test]
+    async fn a_waiting_call_written_before_the_waiting_index_ends_no_responders_at_its_wait_through_its_wait_reaper()
+     {
+        let redis = TestRedis::start().await;
+        let (backend, clock) = connect_at(&redis, 5_000_000).await;
+        let call = waiting_as_an_earlier_build_wrote_it(&redis, &backend, &clock).await;
+        clock.advance(Duration::from_secs(5)).unwrap();
+        claimed_wait_entry_of(&backend, &call).await;
+
+        let resolved = backend
+            .resolve(Resolve {
+                reason: ResolveReason::WaitExpired,
+                target: ResolveTarget::Call(call.call_id),
+                next: Next::Final,
+            })
+            .await
+            .unwrap();
+
+        let Transition::Applied(moved) = resolved else {
+            panic!("expected the wait expiry to apply, got {resolved:?}");
+        };
+        assert_eq!(
+            (moved.call.left, moved.call.entered),
+            (CallState::Waiting, CallState::Completed)
+        );
+        assert_eq!(
+            moved.call.outcome.map(|outcome| outcome.code),
+            Some(i32::from(OutcomeCode::NoResponders))
+        );
+        assert_eq!(scored(&redis, "test:exp:Wait").await, []);
+    }
 }
 
 fn idempotent_sample() -> NewCall {
