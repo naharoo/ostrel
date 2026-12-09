@@ -276,12 +276,11 @@ impl<'a> Dispatcher<'a> {
         };
         let mut pass: Option<Pin<Box<dyn Future<Output = ()> + Send + '_>>> = None;
         loop {
+            // A fixed order, so the outcome never depends on the runtime's pick when arms are ready together;
+            // the stream comes last so that a flood of notifications cannot hold back the pass and the leases
+            // it renews.
             tokio::select! {
-                event = next_event(&mut events) => match event {
-                    Some(Event::MembershipChanged { op }) => self.membership_changed(&op).await,
-                    Some(_) => {}
-                    None => events = None,
-                },
+                biased;
                 () = pass_due(local, next_pass), if pass.is_none() => {
                     next_pass = instant_after(local.now(), self.recheck_interval);
                     if notified && events.is_none() {
@@ -290,6 +289,11 @@ impl<'a> Dispatcher<'a> {
                     pass = Some(Box::pin(self.renew_waiters()));
                 }
                 () = running(&mut pass) => pass = None,
+                event = next_event(&mut events) => match event {
+                    Some(Event::MembershipChanged { op }) => self.membership_changed(&op).await,
+                    Some(_) => {}
+                    None => events = None,
+                },
             }
         }
     }
