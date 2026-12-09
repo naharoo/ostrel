@@ -131,8 +131,8 @@ pub enum ConfigWarning {
     },
 }
 
-impl std::fmt::Display for ConfigWarning {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for ConfigWarning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::QuotaKeyAnonymous {
                 index,
@@ -235,7 +235,6 @@ impl CheckedConfig {
             )
         {
             return Ok(Self {
-                warnings,
                 config,
                 cel,
                 policy,
@@ -245,6 +244,7 @@ impl CheckedConfig {
                 user_tokens,
                 control,
                 ownership,
+                warnings,
             });
         }
         Err(ConfigProblems(problems))

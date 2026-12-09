@@ -124,7 +124,7 @@ async fn a_failing_issuer_is_asked_again_at_its_wait_and_not_before() {
     within("the first wait", time.waits_begun(1)).await;
     assert_eq!(time.requested(), vec![FIRST_WARMUP_WAIT]);
 
-    time.advance(FIRST_WARMUP_WAIT - Duration::from_millis(1));
+    time.advance(Duration::from_millis(999));
     assert_eq!(issuer.requests(), 1);
     time.advance(Duration::from_millis(1));
     within("the retry", issuer.request_arrives()).await;
