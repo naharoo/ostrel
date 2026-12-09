@@ -1522,14 +1522,45 @@ pub(crate) async fn within_real_time<T>(what: &str, wait: impl Future<Output = T
 }
 
 async fn within<T>(bound: Duration, what: &str, wait: impl Future<Output = T>) -> T {
-    let (expired, reached) = tokio::sync::oneshot::channel::<()>();
-    std::thread::spawn(move || {
-        std::thread::sleep(bound);
-        let _delivered = expired.send(());
-    });
-    tokio::select! {
+    let (watchdog, reached) = Watchdog::start(bound);
+    let waited = tokio::select! {
         waited = wait => waited,
         _bound_reached = reached => panic!("{what} did not end within {bound:?} of real time"),
+    };
+    drop(watchdog);
+    waited
+}
+
+/// A thread that says on a channel when `bound` of real time has passed, and ends at once when dropped, so a
+/// wait that ends in time leaves no thread sleeping out the bound.
+struct Watchdog {
+    release: Option<std::sync::mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Watchdog {
+    fn start(bound: Duration) -> (Self, tokio::sync::oneshot::Receiver<()>) {
+        let (expired, reached) = tokio::sync::oneshot::channel::<()>();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            if released.recv_timeout(bound) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                let _delivered = expired.send(());
+            }
+        });
+        let watchdog = Self {
+            release: Some(release),
+            thread: Some(thread),
+        };
+        (watchdog, reached)
+    }
+}
+
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        drop(self.release.take());
+        if let Some(thread) = self.thread.take() {
+            thread.join().expect("the watchdog thread does not panic");
+        }
     }
 }
 

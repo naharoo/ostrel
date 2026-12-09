@@ -41,3 +41,16 @@ async fn a_wait_that_ends_is_answered_with_what_it_ended_with() {
 
     assert_eq!(ended, 7);
 }
+
+#[test]
+fn a_watchdog_that_is_dropped_ends_its_thread_at_once_instead_of_sleeping_out_its_bound() {
+    let (ended, told) = std::sync::mpsc::channel::<()>();
+    let _dropper = std::thread::spawn(move || {
+        let (watchdog, _reached) = Watchdog::start(Duration::from_secs(3600));
+        drop(watchdog);
+        let _told = ended.send(());
+    });
+
+    told.recv_timeout(Duration::from_secs(20))
+        .expect("the watchdog thread ended when it was dropped");
+}
