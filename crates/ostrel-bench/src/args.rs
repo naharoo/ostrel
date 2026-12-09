@@ -7,6 +7,9 @@ const RESPONDER_BINARY: &str = "ostrel-e2e-responder";
 const DEFAULT_CALLS: usize = 2_000;
 /// The connections the parties of a watch share: well under the streams a node accepts on one connection.
 const DEFAULT_WATCH_CONNECTIONS: usize = 20;
+const DEFAULT_RUNS: usize = 5;
+/// The connections per node of the performance targets.
+const DEFAULT_CONNECTIONS: usize = 20_000;
 
 /// Why a command line is not one the harness runs on.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -73,8 +76,8 @@ impl Options {
             calls: DEFAULT_CALLS,
             poll_ms: None,
             watch_connections: DEFAULT_WATCH_CONNECTIONS,
-            runs: 0,
-            connections: 0,
+            runs: DEFAULT_RUNS,
+            connections: DEFAULT_CONNECTIONS,
         };
         let mut args = args.into_iter();
         while let Some(flag) = args.next() {
@@ -89,6 +92,8 @@ impl Options {
                 "--calls" => options.calls = calls(&value)?,
                 "--poll-ms" => options.poll_ms = Some(poll_ms(&value)?),
                 "--watch-connections" => options.watch_connections = connections(&value)?,
+                "--runs" => options.runs = runs(&value)?,
+                "--connections" => options.connections = connections_to_open(&value)?,
                 _unknown => return Err(ArgsError::Unknown(flag)),
             }
         }
@@ -133,6 +138,28 @@ fn connections(value: &str) -> Result<usize, ArgsError> {
         Ok(connections) => Ok(connections),
         Err(_not_a_number) => Err(ArgsError::NotANumber {
             flag: "--watch-connections",
+            value: value.to_owned(),
+        }),
+    }
+}
+
+fn runs(value: &str) -> Result<usize, ArgsError> {
+    match value.parse::<usize>() {
+        Ok(0) => Err(ArgsError::NoRuns),
+        Ok(runs) => Ok(runs),
+        Err(_not_a_number) => Err(ArgsError::NotANumber {
+            flag: "--runs",
+            value: value.to_owned(),
+        }),
+    }
+}
+
+fn connections_to_open(value: &str) -> Result<usize, ArgsError> {
+    match value.parse::<usize>() {
+        Ok(0) => Err(ArgsError::NoConnectionsToOpen),
+        Ok(connections) => Ok(connections),
+        Err(_not_a_number) => Err(ArgsError::NotANumber {
+            flag: "--connections",
             value: value.to_owned(),
         }),
     }

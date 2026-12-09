@@ -43,18 +43,90 @@ pub struct Aggregate {
 }
 
 /// The median (the mean of the two middle values for an even count) and the extremes of `values`.
-pub fn spread_of_durations(_values: &[Duration]) -> Result<Spread<Duration>, SummaryError> {
-    Err(SummaryError::NoTime)
+pub fn spread_of_durations(values: &[Duration]) -> Result<Spread<Duration>, SummaryError> {
+    let mut sorted = values.to_vec();
+    sorted.sort_unstable();
+    let (min, max) = ends(&sorted)?;
+    let median = match middle(&sorted) {
+        Middle::One(value) => value,
+        Middle::Two(low, high) => low + high.saturating_sub(low) / 2,
+    };
+    Ok(Spread { median, min, max })
 }
 
 /// The median (the mean of the two middle values for an even count) and the extremes of `values`.
-pub fn spread_of_rates(_values: &[f64]) -> Result<Spread<f64>, SummaryError> {
-    Err(SummaryError::NoTime)
+pub fn spread_of_rates(values: &[f64]) -> Result<Spread<f64>, SummaryError> {
+    let mut sorted = values.to_vec();
+    sorted.sort_unstable_by(f64::total_cmp);
+    let (min, max) = ends(&sorted)?;
+    let median = match middle(&sorted) {
+        Middle::One(value) => value,
+        Middle::Two(low, high) => f64::midpoint(low, high),
+    };
+    Ok(Spread { median, min, max })
 }
 
 /// The runs of one benchmark as one row of spreads.
-pub fn aggregate(_rows: &[Row]) -> Result<Aggregate, SummaryError> {
-    Err(SummaryError::NoTime)
+pub fn aggregate(rows: &[Row]) -> Result<Aggregate, SummaryError> {
+    let first = rows.first().ok_or(SummaryError::NoSamples)?;
+    for row in rows {
+        if row.name != first.name {
+            return Err(SummaryError::DifferentBenchmarks {
+                first: first.name.clone(),
+                other: row.name.clone(),
+            });
+        }
+        if row.n != first.n {
+            return Err(SummaryError::DifferentSamples {
+                name: first.name.clone(),
+                first: first.n,
+                other: row.n,
+            });
+        }
+        if row.rate.is_some() != first.rate.is_some() {
+            return Err(SummaryError::RateInSomeRuns {
+                name: first.name.clone(),
+            });
+        }
+    }
+    let of = |pick: fn(&Row) -> Duration| {
+        spread_of_durations(&rows.iter().map(pick).collect::<Vec<_>>())
+    };
+    let rates: Vec<f64> = rows.iter().filter_map(|row| row.rate).collect();
+    Ok(Aggregate {
+        name: first.name.clone(),
+        runs: rows.len(),
+        n: first.n,
+        p50: of(|row| row.p50)?,
+        p99: of(|row| row.p99)?,
+        max: of(|row| row.max)?,
+        rate: if first.rate.is_some() {
+            Some(spread_of_rates(&rates)?)
+        } else {
+            None
+        },
+    })
+}
+
+enum Middle<T> {
+    One(T),
+    Two(T, T),
+}
+
+fn middle<T: Copy>(sorted: &[T]) -> Middle<T> {
+    let half = sorted.len() / 2;
+    match (sorted.get(half.wrapping_sub(1)), sorted.get(half)) {
+        (Some(&low), Some(&high)) if sorted.len().is_multiple_of(2) => Middle::Two(low, high),
+        (_, Some(&value)) => Middle::One(value),
+        _else => unreachable!("a sorted slice with a first value has a middle one"),
+    }
+}
+
+fn ends<T: Copy>(sorted: &[T]) -> Result<(T, T), SummaryError> {
+    match (sorted.first(), sorted.last()) {
+        (Some(&min), Some(&max)) => Ok((min, max)),
+        _else => Err(SummaryError::NoSamples),
+    }
 }
 
 /// One benchmark: its name, how many samples it took and what they say.
