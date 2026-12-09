@@ -14,7 +14,7 @@ use ostrel_e2e::gates::Gates;
 use ostrel_e2e::responder_args::ResponderArgs;
 use ostrel_e2e::responder_process::{NOT_READY_PREFIX, READY_LINE};
 use ostrel_e2e::warehouse::Warehouse;
-use ostrel_sdk::{Client, Config, Credentials, Endpoint};
+use ostrel_sdk::{Client, Config, Credentials, Endpoint, Serve};
 use ostrel_testkit::billing_contract::InvoicesHandler;
 use ostrel_testkit::example_contract::{Notices, NoticesHandler, Orders, OrdersHandler};
 use tokio::io::{AsyncBufReadExt as _, BufReader};
@@ -90,20 +90,25 @@ async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
         .capacity(args.capacity)
         .drain_timeout(drain_timeout);
     let serving = if args.shipping {
-        serving
+        let shipping = serving
             .and_serve(warehouse.shipping_handlers()?)
             .group(&args.group)
             .capacity(args.capacity)
-            .drain_timeout(drain_timeout)
+            .drain_timeout(drain_timeout);
+        zoned(shipping, args.zone_labels, &args.group)
     } else {
         serving
     };
     let serving = match &args.second_group {
-        Some(second_group) => serving
-            .and_serve(warehouse_in(second_group, &gates, true).shipping_handlers()?)
-            .group(second_group)
-            .capacity(args.capacity)
-            .drain_timeout(drain_timeout),
+        Some(second_group) => zoned(
+            serving
+                .and_serve(warehouse_in(second_group, &gates, true).shipping_handlers()?)
+                .group(second_group)
+                .capacity(args.capacity)
+                .drain_timeout(drain_timeout),
+            args.zone_labels,
+            second_group,
+        ),
         None => serving,
     };
     let serving = if args.broadcast {
@@ -131,6 +136,15 @@ async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
     announcing.await?;
     served?;
     Ok(())
+}
+
+/// The registration just declared, labelled with the `zone` of its group when the scenario asks for labels.
+fn zoned(serving: Serve, labelled: bool, group: &str) -> Serve {
+    if labelled {
+        serving.label("zone", group)
+    } else {
+        serving
+    }
 }
 
 /// The warehouse of the registration in `group`, whose reports name the group when the responder has two.

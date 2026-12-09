@@ -77,7 +77,11 @@ fn a_responder_labels_no_registration_when_the_command_line_names_no_zone_labels
         line.windows(2)
             .any(|pair| pair == ["--zone-labels", "false"])
     );
-    assert!(!ResponderArgs::parse(line).expect("the line reads back").zone_labels);
+    assert!(
+        !ResponderArgs::parse(line)
+            .expect("the line reads back")
+            .zone_labels
+    );
 }
 
 #[test]
