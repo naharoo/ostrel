@@ -19,10 +19,10 @@ use std::time::Duration;
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Backend;
 pub use ostrel_backend::types::GroupLimits;
-use ostrel_backend::types::{DedupRecordState, DedupSpec, NewCall};
+use ostrel_backend::types::{Admission, DedupRecordState, DedupSpec, NewCall};
 use ostrel_config::{HousekeepingConfig, ListenerConfig, MetadataConfig, QuotaConfig};
 use ostrel_proto::identifiers::{CallId, GroupName, NodeId, OpId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{Identity, TraceContext};
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Identity, TraceContext};
 use ostrel_proto::ostrel::group_selection;
 use ostrel_proto::ostrel::internal::v1::{
     CallMetadata, CallRecordInit, ForwardBlob, PolicySnapshot,
@@ -31,7 +31,6 @@ use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::op_policy::EffectiveOpPolicy;
 use prost::Message as _;
 use prost_reflect::DynamicMessage;
-use tokio::time::Instant;
 
 use crate::admission::admit_retry::{
     ADMIT_TRIES, AdmissionRetry, AdmitAnswer, AdmitFailure, AdmitRetryBudget, admit_through,
@@ -52,12 +51,13 @@ use crate::admission::request_hash::request_hash;
 use crate::admission::request_payload::validate_request;
 use crate::dispatch::DispatchPlan;
 use crate::dispatch::{DispatchableCall, Dispatcher, GroupDraw, GroupSelection, Waiters};
-use crate::metrics::Metrics;
+use crate::metrics::{DedupResult, Metrics};
 use crate::node_clock::{NodeClock, instant_after, system_time};
 use crate::policy_snapshot::policy_snapshot;
-use crate::quotas::applied::{exact_checks, resolve_quotas};
+use crate::quotas::applied::{AppliedQuota, exact_checks, resolve_quotas};
 use crate::quotas::definition::applicable_quotas;
-use crate::quotas::local::LocalQuotas;
+use crate::quotas::local::{LocalAdmitError, LocalQuotas};
+use crate::retry_decision::BackoffDraw;
 use crate::supported_semantics::check_supported_semantics;
 
 /// A call as the edge hands it to the core.
@@ -99,7 +99,8 @@ pub struct AdmittedCall {
     pub selection: GroupSelection,
     /// How many attempts of the op each group may run at once, which group selection weighs.
     pub group_limits: GroupLimits,
-    /// Whether the call is unicast or a Broadcast with its collect rule.
+    /// Whether the call this admission created is unicast or a Broadcast with its collect rule. A caller that
+    /// joined a call created nothing, and its attachment learns the kind of the call it joined by reading it.
     pub plan: DispatchPlan,
 }
 
@@ -117,6 +118,7 @@ pub struct AdmissionPipeline<'a> {
     node_id: NodeId,
     metrics: Option<Arc<Metrics>>,
     waiters: Option<&'a Waiters>,
+    backoff: BackoffDraw<'a>,
 }
 
 impl<'a> AdmissionPipeline<'a> {
@@ -148,6 +150,7 @@ impl<'a> AdmissionPipeline<'a> {
             node_id,
             metrics: None,
             waiters: None,
+            backoff: BackoffDraw::UNIFORM,
         }
     }
 
@@ -159,6 +162,19 @@ impl<'a> AdmissionPipeline<'a> {
         self
     }
 
+    /// The retries of the calls this pipeline dispatches are drawn with `backoff`, as every other caller of the
+    /// retry rule on the node draws its own.
+    #[must_use]
+    pub fn backing_off_by(mut self, backoff: BackoffDraw<'a>) -> Self {
+        self.backoff = backoff;
+        self
+    }
+
+    /// The draw the retries of the calls this pipeline dispatches follow.
+    pub fn backoff(&self) -> BackoffDraw<'a> {
+        self.backoff
+    }
+
     /// A call this pipeline makes wait gets a waiter in `waiters`.
     #[must_use]
     pub fn holding_waiters(mut self, waiters: &'a Waiters) -> Self {
@@ -166,12 +182,26 @@ impl<'a> AdmissionPipeline<'a> {
         self
     }
 
+    /// The time on the node's local clock since `started`.
+    fn since(&self, started: Ts) -> Duration {
+        admit_retry::spent_between(started, self.clock.local_now())
+    }
+
     /// Admits the call, or ends it with the outcome of the step that refused it.
     pub async fn admit(&self, request: AdmissionRequest) -> Result<AdmittedCall, AdmissionError> {
-        let started = Instant::now();
-        let admitted = self.admit_call(request).await?;
+        let started = self.clock.local_now();
+        let mut resolved = None;
+        let answered = Box::pin(self.admit_call(&request, &mut resolved)).await;
+        let took = self.since(started);
+        let admitted = match answered {
+            Ok(admitted) => admitted,
+            Err(refusal) => {
+                self.refusal_observed(&request, resolved, &refusal, took);
+                return Err(refusal);
+            }
+        };
         if let Some(metrics) = &self.metrics {
-            metrics.admission_observed(&admitted.op, started.elapsed());
+            metrics.admission_observed(&admitted.op, took);
             if admitted.deprecated {
                 metrics.deprecated_call_admitted(&admitted.op);
             }
@@ -180,6 +210,61 @@ impl<'a> AdmissionPipeline<'a> {
             self.dispatch(&admitted).await;
         }
         Ok(admitted)
+    }
+
+    /// Observes the admission `refusal` ended and, where the call may not exist, counts it under the outcome
+    /// the caller gets. Only an op a contract registers is a label: any other name was minted by the caller. The
+    /// op is the one the admission resolved; a refusal before that resolves it again, as no revision can have
+    /// changed what it names meanwhile.
+    fn refusal_observed(
+        &self,
+        request: &AdmissionRequest,
+        resolved: Option<OpLabels>,
+        refusal: &AdmissionError,
+        took: Duration,
+    ) {
+        let Some(metrics) = &self.metrics else {
+            return;
+        };
+        let labels = match resolved {
+            Some(labels) => labels,
+            None => match resolve_op(self.latest, &request.op, &request.listener) {
+                Ok(op) => OpLabels::of(&op),
+                Err(_unregistered) => return,
+            },
+        };
+        metrics.admission_observed(&labels.op, took);
+        if let Some(outcome) = refusal.counted_outcome() {
+            metrics.call_refused(&labels.op, labels.exchange_pattern, outcome);
+        }
+    }
+
+    /// One try of the admission of a call of `op`: the quotas of this node, then the Backend. A quota that refuses
+    /// the try is counted.
+    async fn admission_try(
+        &self,
+        op: &OpId,
+        quotas: &[AppliedQuota],
+        call: NewCall,
+    ) -> Result<Admission, LocalAdmitError> {
+        let answered = self
+            .local_quotas
+            .admit(self.backend, self.clock, quotas, call)
+            .await;
+        if let Some(metrics) = &self.metrics
+            && let Ok(Admission::Throttled { quota, .. }) = &answered
+        {
+            metrics.throttled(op, quota);
+        }
+        answered
+    }
+
+    fn dedup_observed(&self, op: &OpId, answer: AdmitAnswer, claims_key: bool) {
+        if let Some(metrics) = &self.metrics
+            && let Some(result) = dedup_result(answer, claims_key)
+        {
+            metrics.dedup_answered(op, result);
+        }
     }
 
     /// Dispatches the call the Backend admitted, as the reaper of its `Dispatch` watchdog does for a call whose
@@ -191,7 +276,8 @@ impl<'a> AdmissionPipeline<'a> {
             self.clock,
             &self.housekeeping,
             GroupDraw::UNIFORM,
-        );
+        )
+        .backing_off_by(self.backoff);
         let dispatcher = match self.waiters {
             Some(waiters) => dispatcher.holding(waiters),
             None => dispatcher,
@@ -209,12 +295,16 @@ impl<'a> AdmissionPipeline<'a> {
         }
     }
 
-    async fn admit_call(&self, request: AdmissionRequest) -> Result<AdmittedCall, AdmissionError> {
+    async fn admit_call(
+        &self,
+        request: &AdmissionRequest,
+        resolved: &mut Option<OpLabels>,
+    ) -> Result<AdmittedCall, AdmissionError> {
         let admitted_at = self
             .clock
             .backend_now()
             .map_err(|_out_of_range| Rejection::DeadlineUnrepresentable)?;
-        let now = system_time(self.clock.local_now());
+        let now = system_time(self.clock.local_wall_now());
         let caller = identify_caller(
             &request.listener,
             request.client_token.as_deref(),
@@ -223,6 +313,7 @@ impl<'a> AdmissionPipeline<'a> {
             now,
         )?;
         let op = resolve_op(self.latest, &request.op, &request.listener)?;
+        *resolved = Some(OpLabels::of(&op));
         check_listener_support(&op, &request.listener)?;
         check_supported_semantics(&op.policy, op.exchange_pattern).map_err(Rejection::from)?;
         let payload = validate_request(
@@ -258,7 +349,7 @@ impl<'a> AdmissionPipeline<'a> {
         let plan = DispatchPlan::of_snapshot(call_id, &snapshot)
             .map_err(|error| Rejection::AdmissionInvalid(error.to_string()))?;
         let mut new_call = self.new_call(
-            &request,
+            request,
             &op,
             &caller,
             &snapshot,
@@ -274,10 +365,8 @@ impl<'a> AdmissionPipeline<'a> {
         let budget =
             AdmitRetryBudget::new(ADMIT_TRIES).following(AdmissionRetry::of_snapshot(&snapshot));
         let answer = match admit_through(
-            |call| {
-                self.local_quotas
-                    .admit(self.backend, self.clock, &quotas, call)
-            },
+            |call| self.admission_try(&op.id, &quotas, call),
+            self.clock.local(),
             &new_call,
             budget,
             until_deadline,
@@ -287,9 +376,10 @@ impl<'a> AdmissionPipeline<'a> {
             Ok(answer) => answer,
             Err(failure) => return Err(refused_admission(failure, call_id)),
         };
-        let (call_id, attached) = self.joined(answer, call_id).await?;
+        self.dedup_observed(&op.id, answer, claim.is_some());
+        let waits_on = self.joined(answer, call_id, &op).await?;
         Ok(AdmittedCall {
-            call_id,
+            call_id: waits_on.call_id(),
             op: op.id.clone(),
             revision: op.revision.meta().revision.get(),
             admitted_at,
@@ -298,7 +388,7 @@ impl<'a> AdmissionPipeline<'a> {
             effective_wait_for_responder: Duration::from_millis(snapshot.wait_for_responder_ms),
             effective_max_attempts: tightened.max_attempts,
             effective_attempt_timeout: snapshot.attempt_timeout_ms.map(Duration::from_millis),
-            attached,
+            attached: matches!(waits_on, WaitsOn::Joined(_)),
             deprecated: op.deprecated,
             selection,
             group_limits,
@@ -317,24 +407,25 @@ impl<'a> AdmissionPipeline<'a> {
         Ok(Duration::from_micros(u64::try_from(left).unwrap_or(0)))
     }
 
-    /// The call the caller waits on and whether it joined it: its own, or the one that holds its key. A key
-    /// held by another request, or by a call whose result the record did not keep, ends the call instead.
+    /// The call the caller waits on: its own, or the one that holds its key. A key held by another request, or
+    /// by a call whose result the record did not keep, ends the call instead.
     async fn joined(
         &self,
         answer: AdmitAnswer,
         own: CallId,
-    ) -> Result<(CallId, bool), AdmissionError> {
+        op: &ResolvedOp,
+    ) -> Result<WaitsOn, AdmissionError> {
         match answer {
-            AdmitAnswer::New => Ok((own, false)),
+            AdmitAnswer::New => Ok(WaitsOn::Own(own)),
             AdmitAnswer::Attached {
                 call_id,
                 record_state,
             } => match record_state {
                 DedupRecordState::Completed { cached: false } => {
-                    Err(self.result_expired(call_id).await)
+                    Err(self.result_expired(call_id, op).await)
                 }
                 DedupRecordState::InFlight | DedupRecordState::Completed { cached: true } => {
-                    Ok((call_id, true))
+                    Ok(WaitsOn::Joined(call_id))
                 }
             },
             AdmitAnswer::Conflict { call_id } => {
@@ -343,8 +434,20 @@ impl<'a> AdmissionPipeline<'a> {
         }
     }
 
-    /// How the call that holds the key ended, for the duplicate that finds its result gone.
-    async fn result_expired(&self, original: CallId) -> AdmissionError {
+    /// How the call that holds the key ended, for the duplicate that finds its result gone. An original the Backend
+    /// does not confirm leaves the duplicate with the `INTERNAL` its caller gets and no call of its own to count it
+    /// when it ends, so it is counted here.
+    async fn result_expired(&self, original: CallId, op: &ResolvedOp) -> AdmissionError {
+        let error = self.original_ended(original).await;
+        if error.counted_outcome().is_none()
+            && let Some(metrics) = &self.metrics
+        {
+            metrics.call_refused(&op.id, op.exchange_pattern, error.outcome().code());
+        }
+        error
+    }
+
+    async fn original_ended(&self, original: CallId) -> AdmissionError {
         match self.backend.call(&original).await {
             Ok(Some(record)) => match record.outcome {
                 Some(outcome) => AdmissionError::ResultExpired {
@@ -458,6 +561,20 @@ impl<'a> AdmissionPipeline<'a> {
     }
 }
 
+/// The call a caller waits on.
+enum WaitsOn {
+    Own(CallId),
+    Joined(CallId),
+}
+
+impl WaitsOn {
+    fn call_id(&self) -> CallId {
+        match self {
+            Self::Own(call_id) | Self::Joined(call_id) => *call_id,
+        }
+    }
+}
+
 /// The key a call claims and the Dedup Record claim the Backend takes for it.
 struct Claim {
     key: IdempotencyKey,
@@ -502,7 +619,37 @@ fn deadline(admitted_at: Ts, timeout: Duration) -> Result<Ts, AdmissionError> {
     Ok(deadline)
 }
 
-/// How a call whose admission did not succeed ends.
+/// What a counter labels a call with, of the op its admission resolved.
+struct OpLabels {
+    op: OpId,
+    exchange_pattern: ExchangePattern,
+}
+
+impl OpLabels {
+    fn of(op: &ResolvedOp) -> Self {
+        Self {
+            op: op.id.clone(),
+            exchange_pattern: op.exchange_pattern,
+        }
+    }
+}
+
+/// What the Backend answered to a call, as a Dedup Record sees it: `new` is counted only for a call that claims a
+/// key, as a call without one creates no record; none for it otherwise.
+fn dedup_result(answer: AdmitAnswer, claims_key: bool) -> Option<DedupResult> {
+    match answer {
+        AdmitAnswer::New => claims_key.then_some(DedupResult::New),
+        AdmitAnswer::Attached { record_state, .. } => Some(match record_state {
+            DedupRecordState::InFlight => DedupResult::Attached,
+            DedupRecordState::Completed { cached: true } => DedupResult::Cached,
+            DedupRecordState::Completed { cached: false } => DedupResult::Expired,
+        }),
+        AdmitAnswer::Conflict { .. } => Some(DedupResult::Conflict),
+    }
+}
+
+/// How a call whose admission did not succeed ends: the outcome its caller gets. `Ambiguous` and `Contradicted`
+/// leave `call_id` in the error, as the call may exist and the caller attaches to it with that id.
 fn refused_admission(failure: AdmitFailure, call_id: CallId) -> AdmissionError {
     match failure {
         AdmitFailure::Unavailable => AdmissionError::Unavailable,

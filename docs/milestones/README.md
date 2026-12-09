@@ -5,7 +5,7 @@ This directory is **transient**: it drives the implementation of the roadmap in 
 | Milestone | Plan | Status |
 |---|---|---|
 | M1 — Core loop (Rust only) | [M1.md](M1.md) | Delivered: every work package merged, acceptance criteria pass |
-| M2 — Reliability semantics | [M2.md](M2.md) | Approved, in progress |
+| M2 — Reliability semantics | [M2.md](M2.md) | Delivered: every work package merged, acceptance criteria pass |
 | M3 — Streaming (Rust only) | decomposed when M2 is accepted | Not started |
 | M4 — Users, tenancy and a hardened gRPC edge | decomposed when M3 is accepted | Not started |
 | M5 — The HTTP edge | decomposed when M4 is accepted | Not started |

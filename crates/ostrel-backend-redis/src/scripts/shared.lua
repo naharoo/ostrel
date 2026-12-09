@@ -335,7 +335,7 @@ local function load_call(call_id, now, branch)
     branch_field(branch, 'inv'), branch_field(branch, 'group'), branch_field(branch, 'pending'),
     branch_field(branch, 'outcome'), 'expires_at', 'dedup', 'dedup_window', 'max_cached', 'admitted_at', 'wait_until',
     branch_field(branch, 'retries'), branch_field(branch, 'redeliveries'), branch_field(branch, 'begun'),
-    'dispatch', 'branches', 'collect', 'decided', 'state')
+    'dispatch', 'branches', 'collect', 'decided', 'state', 'pattern', 'init')
   if not f[1] or has_expired(f[15], now) or not f[9] then
     return nil
   end
@@ -347,7 +347,7 @@ local function load_call(call_id, now, branch)
     wait_until = tonumber(f[20]), retries = tonumber(f[21]) or 0, redeliveries = tonumber(f[22]) or 0,
     begun = attempts_begun(f[9], tonumber(f[10]), tonumber(f[23])), branch = branch, broadcast = f[24] == 'BROADCAST',
     dispatched = f[25] ~= false, names = decoded(f[25]) or {}, rule = decoded(f[26]), decided = decoded(f[27]),
-    call_state = f[28]}
+    call_state = f[28], pattern = f[29], init = f[30]}
 end
 
 -- The claimed attempts of the call, oldest first, each `{number, record}` with its record decoded.
@@ -711,9 +711,20 @@ local function stop_live_attempts(call, attempts, reason, now)
   announce_state(call, 'RUNNING')
 end
 
+-- What the transition this script makes led to, as moves report it: `nothing`, a `retry` after the outcome of the
+-- attempt retried, or a `redelivery` in a group.
+local led_to = {'nothing'}
+
+-- The outcome of an attempt as a led_to names it: its outcome row, an execution it does not know being
+-- unspecified.
+local function retried_outcome_row(outcome)
+  return {outcome.code, outcome.executed or 'EXECUTED_UNSPECIFIED', tonumber(outcome.attempts or '0'), outcome.details or ''}
+end
+
 -- Sends the call to BACKOFF with its next attempt due at `at`: the attempt that ended, or never started, is followed
--- by the next number.
-local function back_off(call, at)
+-- by the next number. `retried_after` is the outcome of that attempt.
+local function back_off(call, at, retried_after)
+  led_to = {'retry', retried_outcome_row(retried_after)}
   local following, retries = call.current_attempt + 1, call.retries + 1
   set_branch_state(call, 'BACKOFF')
   redis.call('HSET', call.key, branch_field(call.branch, 'begun'), digits(call.begun),
@@ -750,6 +761,7 @@ end
 
 -- Queues the next attempt at once in `group` until `queue_expires_at`.
 local function redeliver(call, group, queue_expires_at, now)
+  led_to = {'redelivery', group}
   local redeliveries = call.redeliveries + 1
   redis.call('HSET', call.key, branch_field(call.branch, 'redeliveries'), digits(redeliveries))
   call.redeliveries = redeliveries
@@ -798,7 +810,7 @@ local function end_attempt_and_call(call, attempts, attempt, ended, source, won,
     return
   end
   if upon.kind == 'retry' then
-    back_off(call, upon.at)
+    back_off(call, upon.at, attempt.record.outcome)
   elseif upon.kind == 'redeliver' then
     redeliver(call, attempt.record.group, digits(upon.at), now)
   else
@@ -832,13 +844,25 @@ local function attempt_move_row(call, attempt, left, entered)
   if entered == 'ENDED' then
     outcome = outcome_row(attempt.record.outcome)
   end
-  return {call.branch, attempt.number, left, entered, outcome}
+  return {call.branch, attempt.number, call.op, attempt.record.group, left, entered, outcome}
 end
 
--- `made`, the call's state before and after, its outcome and the attempts that moved, as the adapter reads them.
+-- The exchange pattern of the call as a number, or its stored record when the call was admitted by a build that did
+-- not write `pattern`, for the adapter to decode: a script cannot read a protobuf.
+local function pattern_or_record(call)
+  return tonumber(call.pattern) or call.init or 0
+end
+
+-- `made`, whose call it was (its op, exchange pattern and admission time), the call's state before and after, its
+-- outcome, the attempts that moved and what the transition led to, as the adapter reads them.
+local function moved_call_row(made, left, entered, outcome, call, attempts_moved)
+  return {made, call.op, pattern_or_record(call), call.admitted_at, left, entered, outcome_row(outcome), attempts_moved,
+    led_to}
+end
+
 -- The call is read from `call`, which `complete_call` keeps true: a completed call may be gone from Redis already.
 local function move_row(made, left, call, attempts_moved)
-  return {made, left, call.state, outcome_row(call.outcome), attempts_moved}
+  return moved_call_row(made, left, call.state, call.outcome, call, attempts_moved)
 end
 
 -- What a transition made of the call since `before`: its state and outcome and each attempt whose phase changed.
@@ -872,7 +896,7 @@ local COLLECT_SATISFIED = 'COLLECT_SATISFIED'
 local COLLECT_DETAILS = '\50\17COLLECT_SATISFIED'
 
 local function append_moves(moves, row)
-  for _, move in ipairs(row[5]) do
+  for _, move in ipairs(row[8]) do
     table.insert(moves, move)
   end
 end
@@ -1039,5 +1063,5 @@ local function broadcast_standing(call, moves)
   if call.call_state == 'COMPLETED' and call.decided then
     outcome = call.decided.outcome
   end
-  return move_row('replay', call.call_state, {state = call.call_state, outcome = outcome}, moves)
+  return moved_call_row('replay', call.call_state, call.call_state, outcome, call, moves)
 end

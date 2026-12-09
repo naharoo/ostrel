@@ -13,8 +13,8 @@ use super::dedup::concurrently;
 use super::events::next_event;
 use super::quotas::{admit_under, slots, throttled};
 use super::retrying::{
-    SHORT_LEASE, TimedOut, attempt_of, branch_of, by_id, cancel_request, fail, lost, of_attempt,
-    queue_expired, run_leased, timed_out_for_retry,
+    SHORT_LEASE, TimedOut, attempt_of, attempt_of_moved, branch_of, by_id, cancel_request, fail,
+    lost, of_attempt, queue_expired, run_leased, timed_out_for_retry,
 };
 use super::samples::{
     ATTEMPT_LEASE_TTL, claim_request, dispatch_to, group, later, new_call, op, registration,
@@ -28,10 +28,9 @@ use super::{
     BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend, conformance_start,
 };
 use crate::types::{
-    Admission, AttemptMove, AttemptPhase, AttemptProgress, AttemptResult, CallState, CancelResult,
-    Channel, Completion, DispatchSpec, Event, ExpiryKind, Invocation, MAX_BACKEND_TIME_MICROS,
-    NewCall, Next, QueueGroup, Registration, Resolve, ResolveReason, ResolveTarget, Target,
-    Transition,
+    Admission, AttemptPhase, AttemptProgress, AttemptResult, CallState, CancelResult, Channel,
+    Completion, DispatchSpec, Event, ExpiryKind, Invocation, MAX_BACKEND_TIME_MICROS, NewCall,
+    Next, QueueGroup, Registration, Resolve, ResolveReason, ResolveTarget, Target, Transition,
 };
 use crate::{Backend, BackendError};
 
@@ -1347,15 +1346,16 @@ async fn f171_case<F: BackendFactory>(
     assert!(!is_final, "its end does not finish the call");
     assert_eq!(
         moved.attempts,
-        vec![AttemptMove {
-            attempt: second.attempt_ref.clone(),
-            left: AttemptPhase::Running,
-            entered: AttemptPhase::Ended,
-            outcome: Some(super::scenarios::with_declared_error(
+        vec![attempt_of_moved(
+            place(),
+            &second.attempt_ref,
+            AttemptPhase::Running,
+            AttemptPhase::Ended,
+            Some(super::scenarios::with_declared_error(
                 attempt_outcome(OutcomeCode::AppError, Executed::No),
                 true
-            )),
-        }],
+            ))
+        )],
         "it ends only itself, whatever the continuation"
     );
     let branch = branch_of(backend, &call_id).await?;

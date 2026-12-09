@@ -6,7 +6,7 @@ use ostrel_backend::types::ExpiryKind;
 use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::node_config::Timing;
 use ostrel_e2e::raw_client::call_header;
-use ostrel_e2e::wait::{GRACE, bounded};
+use ostrel_e2e::wait::{GRACE, bounded, read_within};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use ostrel_proto::ostrel::gateway::v1::{
     Detach, Executed as WireExecuted, InvokeClientFrame, OutcomeCode as WireCode,
@@ -219,7 +219,11 @@ async fn a_call_whose_caller_detached_is_ended_deadline_exceeded_by_the_reaper_o
             frame: Some(invoke_client_frame::Frame::Detach(Detach {})),
         })
         .await?;
-    while stream.next(GRACE).await?.is_some() {}
+    read_within::<_, Box<dyn std::error::Error>>("the stream ending", GRACE, async {
+        while stream.next(GRACE).await?.is_some() {}
+        Ok(())
+    })
+    .await?;
     cluster
         .advance_clock(DEADLINE_ON_THE_MANUAL_CLOCK + Duration::from_secs(1))
         .await?;

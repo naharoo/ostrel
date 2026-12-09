@@ -79,7 +79,7 @@ impl Ports {
 
 fn config_file(name: &str, yaml: &str) -> Result<PathBuf, Box<dyn Error>> {
     let path = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("dev-{name}-{}.yaml", std::process::id()));
+        .join(format!("dev-{name}-{}.yaml", uuid::Uuid::now_v7()));
     std::fs::write(&path, yaml)?;
     Ok(path)
 }
@@ -859,9 +859,10 @@ const LINKED_BY_THE_NODE: [&str; 13] = [
     "ostrel-registry",
 ];
 
-/// The crates the binary does not link: the HTTP edge the node does not serve yet, the client SDK, and the
+/// The crates the binary does not link: the HTTP edge the node does not serve yet, the client SDK, the benchmark harness and the
 /// test crates. They are scanned all the same, except the end-to-end harness, which binds on purpose.
-const NOT_LINKED_BY_THE_NODE: [&str; 4] = [
+const NOT_LINKED_BY_THE_NODE: [&str; 5] = [
+    "ostrel-bench",
     "ostrel-edge-http",
     "ostrel-e2e",
     "ostrel-sdk",

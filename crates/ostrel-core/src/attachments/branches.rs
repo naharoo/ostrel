@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use ostrel_proto::identifiers::Ts;
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, Progress};
 
-use super::{Attachment, Attachments, CallRefused, Waiting};
+use super::{Attachment, Attachments, CallRefused, Waiting, lookup};
 
 /// What one wake of an attachment produced: the branches to send before anything else, and what the wake
 /// tells the party to do next.
@@ -47,13 +47,14 @@ impl Attachments<'_> {
     /// The branches are read before the call, so a branch list that comes back was read while the call had
     /// decided nothing, and a decision that lands between the two reads makes the one read of the call answer
     /// with the decided branches, from which the earlier list is dropped. A call that is not a Broadcast costs
-    /// the one read of the call; a Broadcast costs the read of its branches besides.
+    /// the one read of the call, but for the first poll of a caller that joined the call, which reads it once more
+    /// for its kind and keeps the answer; a Broadcast costs the read of its branches besides.
     pub async fn poll_with_branches(
         &self,
         attachment: &Attachment,
         given: &BTreeSet<String>,
     ) -> Result<Polled, CallRefused> {
-        if !attachment.is_broadcast() {
+        if !self.is_broadcast(attachment).await? {
             let (waiting, progress) = self.poll_reporting(attachment).await?;
             return Ok(Polled {
                 branches: Vec::new(),
@@ -80,6 +81,26 @@ impl Attachments<'_> {
             waiting,
             progress,
         })
+    }
+}
+
+impl Attachments<'_> {
+    /// Whether the attachment's call is a Broadcast: what the attachment knows, or else what the record of the
+    /// call says, read by the one rule an attach uses.
+    async fn is_broadcast(&self, attachment: &Attachment) -> Result<bool, CallRefused> {
+        if let Some(known) = attachment.broadcast_known() {
+            return Ok(known);
+        }
+        let call_id = attachment.call_id();
+        let record = self
+            .backend
+            .call(&call_id)
+            .await
+            .map_err(CallRefused::Backend)?
+            .ok_or(CallRefused::NotFound { call_id })?;
+        let broadcast = lookup::is_broadcast(&record);
+        attachment.learn_broadcast(broadcast);
+        Ok(broadcast)
     }
 }
 

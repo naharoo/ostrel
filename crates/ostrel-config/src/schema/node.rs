@@ -8,6 +8,10 @@ use crate::{ConfigDuration, HostPort};
 pub struct NodeConfig {
     pub drain_timeout: ConfigDuration,
     pub stream_drain_grace: ConfigDuration,
+    /// How long past `drain_timeout` a node still takes to stop: it bounds the wait for the connections it cut to
+    /// close, for the housekeeping to stop, for the lease to be given up and for the ops port to stop before its
+    /// connections are cut. The whole shutdown ends no later than `drain_timeout` plus this.
+    pub shutdown_grace: ConfigDuration,
 }
 
 impl Default for NodeConfig {
@@ -15,6 +19,7 @@ impl Default for NodeConfig {
         Self {
             drain_timeout: ConfigDuration::from_secs(30),
             stream_drain_grace: ConfigDuration::from_secs(5),
+            shutdown_grace: ConfigDuration::from_secs(5),
         }
     }
 }

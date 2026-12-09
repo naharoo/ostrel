@@ -3,11 +3,13 @@ use std::time::Duration;
 
 use ostrel_backend::types::{
     AttemptRecord, CallMove, CallRecord, CallState, CallSummary, CancelMark, CancelResult,
-    CollectRule, Completion, DecidedOutcome, DedupTerms, Made, Moved, NewCall, Next, QueueGroup,
-    RecordEffect, StoredResult,
+    CollectRule, Completion, DecidedOutcome, DedupTerms, LedTo, Made, Moved, NewCall, Next,
+    QueueGroup, RecordEffect, StoredResult,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, OpId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode, Progress};
+use ostrel_proto::ostrel::gateway::v1::{
+    BranchResult, ExchangePattern, Executed, Outcome, OutcomeCode, Progress,
+};
 
 use super::call_effects::CallEffects;
 use super::call_snapshot::CallSnapshot;
@@ -41,6 +43,7 @@ enum Phase {
 struct Dispatched {
     call_id: CallId,
     op: OpId,
+    exchange_pattern: ExchangePattern,
     admitted_at: Ts,
     deadline: Ts,
     retention: Duration,
@@ -317,6 +320,7 @@ impl StoredBroadcast {
         self.phase = Phase::Dispatched(Box::new(Dispatched {
             call_id: self.admitted.call_id,
             op: self.admitted.op.clone(),
+            exchange_pattern: self.snapshot.exchange_pattern,
             admitted_at: base.admitted_at,
             deadline: self.admitted.deadline,
             retention: self.snapshot.result_retention,
@@ -598,15 +602,24 @@ impl Dispatched {
             .count()
     }
 
+    /// A move of this Broadcast from `left` to `entered`, which names whose call it is.
+    fn call_move(&self, left: CallState, entered: CallState, outcome: Option<Outcome>) -> CallMove {
+        CallMove {
+            led_to: LedTo::Nothing,
+            op: self.op.clone(),
+            exchange_pattern: self.exchange_pattern,
+            admitted_at: self.admitted_at,
+            left,
+            entered,
+            outcome,
+        }
+    }
+
     fn standing_move(&self) -> Moved {
         let state = self.state();
         Moved {
             made: Made::Replay,
-            call: CallMove {
-                left: state,
-                entered: state,
-                outcome: self.outcome(),
-            },
+            call: self.call_move(state, state, self.outcome()),
             attempts: Vec::new(),
         }
     }
@@ -616,18 +629,27 @@ impl Dispatched {
             Seen::One(observed) => (observed.state(), &[][..]),
             Seen::Many { state, branches } => (*state, branches.as_slice()),
         };
+        let branch_moves: Vec<Moved> = self
+            .branches
+            .iter()
+            .zip(observed)
+            .map(|(stored, before)| stored.moved_since(before))
+            .collect();
+        let led_to = branch_moves
+            .iter()
+            .map(|moved| &moved.call.led_to)
+            .find(|led_to| **led_to != LedTo::Nothing)
+            .cloned()
+            .unwrap_or(LedTo::Nothing);
         Moved {
             made: Made::New,
             call: CallMove {
-                left,
-                entered: self.state(),
-                outcome: self.outcome(),
+                led_to,
+                ..self.call_move(left, self.state(), self.outcome())
             },
-            attempts: self
-                .branches
-                .iter()
-                .zip(observed)
-                .flat_map(|(stored, before)| stored.moved_since(before).attempts)
+            attempts: branch_moves
+                .into_iter()
+                .flat_map(|moved| moved.attempts)
                 .collect(),
         }
     }
@@ -691,6 +713,10 @@ impl Dispatched {
             let standing = self.standing_move();
             let moved = Moved {
                 attempts: moved.attempts,
+                call: CallMove {
+                    led_to: moved.call.led_to,
+                    ..standing.call
+                },
                 ..standing
             };
             return (Completion::Accepted { is_final, moved }, effects);

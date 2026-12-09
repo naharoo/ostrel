@@ -2,8 +2,8 @@ local call_id, op, init, deadline = ARGV[1], ARGV[2], ARGV[3], ARGV[4]
 local dispatch_grace, attempt_timeout, progress_interval, stop_grace = ARGV[5], ARGV[6], ARGV[7], ARGV[8]
 local result_retention, tenant, scope, client_id = ARGV[9], ARGV[10], ARGV[11], ARGV[12]
 local dedup, request_hash, dedup_window, max_cached = ARGV[13], ARGV[14], ARGV[15], ARGV[16]
-local group_limits, dispatch = ARGV[17], ARGV[18]
-local quotas = parse_quotas(19)
+local group_limits, dispatch, exchange_pattern = ARGV[17], ARGV[18], ARGV[19]
+local quotas = parse_quotas(20)
 local call = keys.call(call_id)
 local now = backend_now()
 local admitted = redis.call('HMGET', call, 'init', 'deadline', 'dispatch_grace', 'expires_at', 'dedup', 'request_hash')
@@ -61,7 +61,7 @@ redis.call('HSET', call, 'op', op, 'init', init, 'admitted_at', digits(now), 'de
   'dispatch_grace', dispatch_grace, 'result_retention', result_retention, 'state', 'ADMITTED',
   branch_field(unicast, 'state'), 'ADMITTED', branch_field(unicast, 'current_attempt'), '1',
   branch_field(unicast, 'retries'), '0', branch_field(unicast, 'redeliveries'), '0',
-  'tenant', tenant, 'scope', scope, 'client_id', client_id)
+  'tenant', tenant, 'scope', scope, 'client_id', client_id, 'pattern', exchange_pattern)
 if attempt_timeout ~= '' then
   redis.call('HSET', call, 'attempt_timeout', attempt_timeout)
 end

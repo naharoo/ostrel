@@ -1,5 +1,7 @@
 use ostrel_proto::canonical_descriptor_set::canonicalize;
+use ostrel_proto::ostrel::{Collect, Delivery, Dispatch, OpOptions, collect, idempotency};
 use ostrel_testkit::billing_contract::{CONTENT_HASH, DESCRIPTOR_SET};
+use ostrel_testkit::example_contract::DESCRIPTOR_SET as ORDERS_DESCRIPTOR_SET;
 
 use super::*;
 
@@ -31,6 +33,169 @@ fn a_contract_whose_rpc_takes_another_request_has_another_hash() {
         .expect("the billing contract has an Invoices/Issue rpc");
 
     assert_ne!(changed.content_hash, CONTENT_HASH);
+}
+
+const ORDER_OPS: [&str; 7] = [
+    "Create", "Amend", "Restock", "Cancel", "Reserve", "Track", "Move",
+];
+
+fn orders() -> Contract {
+    Contract::of(ORDERS_DESCRIPTOR_SET).expect("the orders contract canonicalises")
+}
+
+fn reserve_as_a_broadcast(options: &mut OpOptions) {
+    options.dispatch = Dispatch::Broadcast.into();
+    options.collect = Some(Collect {
+        policy: collect::Policy::All.into(),
+        quorum: None,
+    });
+}
+
+#[test]
+fn the_options_of_an_op_are_read_as_the_contract_declares_them() {
+    let options = orders()
+        .op_options("Orders", "Create")
+        .expect("Orders/Create exists");
+
+    assert_eq!(options.delivery, i32::from(Delivery::AtLeastOnce));
+    assert_eq!(options.dispatch, i32::from(Dispatch::Unspecified));
+    assert_eq!(
+        options
+            .idempotency
+            .and_then(|idempotency| idempotency.source),
+        Some(idempotency::Source::KeyField("order_id".to_owned()))
+    );
+}
+
+#[test]
+fn a_revision_that_changes_the_dispatch_of_one_op_carries_it_and_every_other_op_keeps_its_options()
+{
+    let original = orders();
+
+    let changed = original
+        .clone()
+        .with_op_options("Orders", "Reserve", reserve_as_a_broadcast)
+        .expect("Orders/Reserve exists");
+
+    let reserve = changed.op_options("Orders", "Reserve").expect("read back");
+    assert_eq!(reserve.dispatch, i32::from(Dispatch::Broadcast));
+    assert_eq!(
+        reserve.collect,
+        Some(Collect {
+            policy: collect::Policy::All.into(),
+            quorum: None,
+        })
+    );
+    assert_eq!(
+        reserve
+            .idempotency
+            .and_then(|idempotency| idempotency.source),
+        Some(idempotency::Source::KeyField("reservation_id".to_owned())),
+        "the options the change did not touch stay"
+    );
+    for op in ORDER_OPS.into_iter().filter(|op| *op != "Reserve") {
+        assert_eq!(
+            changed.op_options("Orders", op).expect("read back"),
+            original.op_options("Orders", op).expect("read back"),
+            "Orders/{op} keeps its options"
+        );
+    }
+    assert_ne!(changed.content_hash, original.content_hash);
+    let rehashed = canonicalize(&changed.descriptor_set).expect("the bytes canonicalise");
+    assert_eq!(rehashed.content_hash().as_str(), changed.content_hash);
+}
+
+#[test]
+fn a_revision_that_changes_the_options_of_an_op_that_declares_none_gives_it_those_and_no_other_op_changes()
+ {
+    let original = orders();
+    assert_eq!(
+        original
+            .op_options("Orders", "Move")
+            .expect("Orders/Move exists"),
+        OpOptions::default(),
+        "the contract declares no option for Orders/Move"
+    );
+
+    let changed = original
+        .clone()
+        .with_op_options("Orders", "Move", reserve_as_a_broadcast)
+        .expect("Orders/Move exists");
+
+    let moved = changed.op_options("Orders", "Move").expect("read back");
+    assert_eq!(moved.dispatch, i32::from(Dispatch::Broadcast));
+    assert_eq!(
+        moved.collect,
+        Some(Collect {
+            policy: collect::Policy::All.into(),
+            quorum: None,
+        })
+    );
+    for op in ORDER_OPS.into_iter().filter(|op| *op != "Move") {
+        assert_eq!(
+            changed.op_options("Orders", op).expect("read back"),
+            original.op_options("Orders", op).expect("read back"),
+            "Orders/{op} keeps its options"
+        );
+    }
+}
+
+#[test]
+fn a_revision_that_adds_an_rpc_keeps_the_options_of_every_op_and_the_added_rpc_copies_the_first() {
+    let original = orders();
+
+    let changed = original
+        .clone()
+        .with_rpc("Orders", "Archive")
+        .expect("the orders contract has an Orders service");
+
+    for op in ORDER_OPS {
+        assert_eq!(
+            changed.op_options("Orders", op).expect("read back"),
+            original.op_options("Orders", op).expect("read back"),
+            "Orders/{op} keeps its options"
+        );
+    }
+    assert_eq!(
+        changed.op_options("Orders", "Archive").expect("read back"),
+        original.op_options("Orders", "Create").expect("read back")
+    );
+}
+
+#[test]
+fn a_revision_that_changes_a_request_type_keeps_the_options_of_every_op() {
+    let original = orders();
+
+    let changed = original
+        .clone()
+        .with_request_type("Orders", "Create", ".acme.orders.v1.ReserveRequest")
+        .expect("Orders/Create exists");
+
+    for op in ORDER_OPS {
+        assert_eq!(
+            changed.op_options("Orders", op).expect("read back"),
+            original.op_options("Orders", op).expect("read back"),
+            "Orders/{op} keeps its options"
+        );
+    }
+}
+
+#[test]
+fn the_options_of_an_op_the_contract_does_not_have_are_refused_by_name() {
+    assert_eq!(
+        orders()
+            .op_options("Orders", "Nothing")
+            .expect_err("no such rpc")
+            .to_string(),
+        "the contract has no rpc `Orders/Nothing`"
+    );
+    assert_eq!(
+        orders()
+            .with_op_options("Nobody", "Do", reserve_as_a_broadcast)
+            .expect_err("no such service")
+            .to_string(),
+        "the contract has no service `Nobody`"
+    );
 }
 
 #[test]

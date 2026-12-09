@@ -10,10 +10,12 @@ fmt:
 fmt-check:
     cargo fmt --all --check
 
-# Clippy on every target, with every feature and with the default ones (the build that ships), warnings denied
+# Clippy on every target, with every feature and with the default ones, warnings denied; then the product alone,
+# the one build in which no other crate of the workspace turns `test-clock` on
 lint:
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
     cargo clippy --workspace --all-targets --locked -- -D warnings
+    cargo clippy -p ostrel --locked -- -D warnings
 
 # Enforce the crate dependency rules in docs/architecture/dependency-rules.toml
 arch:
@@ -36,10 +38,12 @@ conformance:
 e2e:
     cargo nextest run --package ostrel-e2e --all-features --locked --no-tests=warn --test-threads 2
 
-# The first milestone's demo: a caller, three nodes on Redis and a responder (needs Docker)
+# The demos (need Docker): a caller, three nodes on Redis and a Responder; then a call that survives a killed
+# Responder, and a throttle with its retry_after
 demo:
     cargo build --package ostrel-e2e --bins --locked
     cargo run --package ostrel-e2e --example m1_demo --locked
+    cargo run --package ostrel-e2e --example m2_demo --locked
 
 # API docs, rustdoc warnings denied
 doc:
@@ -55,9 +59,10 @@ coverage:
     cargo llvm-cov report --lcov --output-path lcov.info
     cargo llvm-cov report --summary-only
 
-# Benchmarks
-bench:
-    cargo bench --workspace --all-features --locked --exclude ostrel-e2e
+# Benchmarks: real nodes over the SDK on a Redis limited to 2 vCPU and 3 GiB, and on the memory Backend (needs Docker); asserts no number
+bench *args:
+    cargo build --release --locked --package ostrel-e2e --bins
+    cargo run --release --locked --package ostrel-bench -- {{args}}
 
 # The done-gate: everything a change must pass
 ready: fmt-check lint arch test doc deny

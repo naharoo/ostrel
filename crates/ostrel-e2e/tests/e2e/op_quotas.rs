@@ -21,7 +21,6 @@ use crate::support::{Test, cluster_serving_shipping_with, sort_call};
 
 /// A `Shipments/Weigh` of `parcel_id` through the generated client, ended as the call's outcome says.
 async fn weighed(
-    cluster: &Cluster,
     shipments: &ShipmentsClient,
     parcel_id: &str,
     whole: Duration,
@@ -36,7 +35,7 @@ async fn weighed(
             failure.code(),
             failure.executed(),
             failure.detail_code().to_owned(),
-            Wait::of(failure.retry_after(), whole, cluster.since_ready.ran()),
+            Wait::of(failure.retry_after(), whole),
         ),
         Err(declared @ CallError::App(_)) => {
             return Err(format!("the weigh ended with a declared error: {declared}").into());
@@ -94,7 +93,7 @@ async fn weighed_recording(
     whole: Duration,
 ) -> Result<(Ended, usize), Box<dyn Error>> {
     let before = call_records(cluster).await?;
-    let ended = weighed(cluster, shipments, parcel_id, whole).await?;
+    let ended = weighed(shipments, parcel_id, whole).await?;
     let after = call_records(cluster).await?;
     Ok((ended, after.difference(&before).count()))
 }
@@ -118,13 +117,13 @@ async fn an_ops_own_local_concurrency_quota_holds_each_node_to_its_share_and_a_s
     cluster.until_serving(&first).await?;
     let holding = hold_parcels(&first, &responder, "held", 2, sort_call).await?;
 
-    let third_on_the_same_node = sorted(&cluster, &first, "third").await?;
-    let first_on_the_other_node = sorted(&cluster, &second, "other-node").await?;
+    let third_on_the_same_node = sorted(&first, "third").await?;
+    let first_on_the_other_node = sorted(&second, "other-node").await?;
     responder.release("held").await?;
     for handle in holding {
         bounded("a held parcel ending", GRACE, handle.result()).await?;
     }
-    let after_the_release = sorted(&cluster, &first, "after").await?;
+    let after_the_release = sorted(&first, "after").await?;
 
     assert_eq!(
         third_on_the_same_node,
@@ -136,10 +135,6 @@ async fn an_ops_own_local_concurrency_quota_holds_each_node_to_its_share_and_a_s
     Ok(())
 }
 
-async fn sorted(
-    cluster: &Cluster,
-    client: &Client,
-    parcel_id: &str,
-) -> Result<Ended, Box<dyn Error>> {
-    crate::quotas::ended(cluster, client, sort_call(parcel_id, CALL_TIMEOUT)?, WHOLE).await
+async fn sorted(client: &Client, parcel_id: &str) -> Result<Ended, Box<dyn Error>> {
+    crate::quotas::ended(client, sort_call(parcel_id, CALL_TIMEOUT)?, WHOLE).await
 }

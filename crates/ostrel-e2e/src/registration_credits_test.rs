@@ -3,6 +3,21 @@ use super::*;
 const OP: &str = "acme.billing.v1.Invoices/Issue";
 
 #[test]
+fn an_entry_of_the_members_set_names_its_registration_after_its_group() {
+    assert_eq!(registration_id("warehouse\u{1f}reg-7"), Some("reg-7"));
+    assert_eq!(registration_id("warehouse"), None);
+}
+
+#[test]
+fn an_entry_of_the_members_set_names_its_group_before_its_registration() {
+    assert_eq!(
+        registration_group("warehouse\u{1f}reg-7"),
+        Some("warehouse")
+    );
+    assert_eq!(registration_group("warehouse"), None);
+}
+
+#[test]
 fn a_registrations_hash_lies_under_the_prefix_of_the_members_set() {
     assert_eq!(
         registration_key(
@@ -147,4 +162,36 @@ fn the_leases_are_renewed_once_every_listed_registration_ends_at_or_after_the_fl
     assert!(!renewed(&[ending(5_000)], 5_000, 2), "one is not listed");
     assert!(!renewed(&[], 5_000, 1));
     assert!(renewed(&[], 5_000, 0));
+}
+
+fn sessions(ids: &[&str]) -> BTreeSet<String> {
+    ids.iter().map(|id| (*id).to_owned()).collect()
+}
+
+#[test]
+fn a_session_that_held_a_registration_before_is_not_new() {
+    assert_eq!(
+        new_sessions(&sessions(&["a", "b"]), &sessions(&["b", "a"])),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_session_that_held_a_registration_before_and_no_longer_does_is_not_new() {
+    assert_eq!(
+        new_sessions(&sessions(&["a", "b"]), &sessions(&["b"])),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn the_sessions_that_hold_a_registration_only_now_are_new_in_order() {
+    assert_eq!(
+        new_sessions(&sessions(&["b"]), &sessions(&["z", "b", "c"])),
+        vec!["c".to_owned(), "z".to_owned()]
+    );
+    assert_eq!(
+        new_sessions(&sessions(&[]), &sessions(&["a"])),
+        vec!["a".to_owned()]
+    );
 }

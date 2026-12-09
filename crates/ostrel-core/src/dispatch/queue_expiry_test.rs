@@ -149,9 +149,14 @@ async fn an_unclaimed_invocation_ends_its_attempt_overloaded_while_its_op_has_a_
 {
     let fixture = queued().await;
 
-    let expired = expire_unclaimed(&fixture.backend, &fixture.entry, &fixture.attempt)
-        .await
-        .expect("the queue expiry ends the attempt");
+    let expired = expire_unclaimed(
+        &fixture.backend,
+        &fixture.entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the queue expiry ends the attempt");
 
     assert_eq!(expired, QueueExpiry::Ended(PreClaimOutcome::Overloaded));
     assert_eq!(
@@ -188,9 +193,14 @@ async fn an_unclaimed_invocation_of_a_pinned_call_reports_its_own_group() {
         vec![group("eu", 3, 9), group("tenant-acme", 0, 0)],
     );
 
-    let expired = expire_unclaimed(&fixture.backend, &fixture.entry, &fixture.attempt)
-        .await
-        .expect("the queue expiry ends the attempt");
+    let expired = expire_unclaimed(
+        &fixture.backend,
+        &fixture.entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the queue expiry ends the attempt");
 
     assert_eq!(
         expired,
@@ -213,9 +223,14 @@ async fn an_unclaimed_invocation_of_a_pinned_call_reports_its_own_group() {
 
 async fn expired_with(fixture: &Fixture, members: Vec<GroupInfo>) -> QueueExpiry {
     fixture.backend.set_members(&fixture.op, members);
-    expire_unclaimed(&fixture.backend, &fixture.entry, &fixture.attempt)
-        .await
-        .expect("the queue expiry ends the attempt")
+    expire_unclaimed(
+        &fixture.backend,
+        &fixture.entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the queue expiry ends the attempt")
 }
 
 #[tokio::test]
@@ -339,9 +354,14 @@ async fn an_unclaimed_invocation_ends_its_attempt_no_responders_without_a_live_r
         .backend
         .set_members(&fixture.op, vec![group("eu", 0, 4)]);
 
-    let expired = expire_unclaimed(&fixture.backend, &fixture.entry, &fixture.attempt)
-        .await
-        .expect("the queue expiry ends the attempt");
+    let expired = expire_unclaimed(
+        &fixture.backend,
+        &fixture.entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the queue expiry ends the attempt");
 
     assert_eq!(expired, QueueExpiry::Ended(PreClaimOutcome::NoResponders));
     assert_eq!(
@@ -366,9 +386,14 @@ async fn an_unclaimed_invocation_past_the_deadline_leaves_the_outcome_to_the_dea
         .advance(Duration::from_secs(31))
         .expect("the test clock stays in range");
 
-    let expired = expire_unclaimed(&fixture.backend, &fixture.entry, &fixture.attempt)
-        .await
-        .expect("the queue expiry leaves the call alone");
+    let expired = expire_unclaimed(
+        &fixture.backend,
+        &fixture.entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the queue expiry leaves the call alone");
 
     assert_eq!(expired, QueueExpiry::Stale);
     assert_eq!(
@@ -404,9 +429,14 @@ async fn the_queue_expiry_of_a_call_that_no_longer_exists_acknowledges_its_entry
         attempt: AttemptNumber::FIRST,
     };
 
-    let expired = expire_unclaimed(&fixture.backend, &fixture.entry, &gone)
-        .await
-        .expect("the queue expiry has nothing to do");
+    let expired = expire_unclaimed(
+        &fixture.backend,
+        &fixture.entry,
+        &gone,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the queue expiry has nothing to do");
 
     assert_eq!(expired, QueueExpiry::Stale);
     assert_eq!(
@@ -428,9 +458,14 @@ async fn a_queue_expiry_whose_invocation_moved_on_acknowledges_its_entry() {
     let fixture = queued().await;
     fixture.backend.script_resolves([TransitionReply::Stale]);
 
-    let expired = expire_unclaimed(&fixture.backend, &fixture.entry, &fixture.attempt)
-        .await
-        .expect("the queue expiry has nothing to do");
+    let expired = expire_unclaimed(
+        &fixture.backend,
+        &fixture.entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the queue expiry has nothing to do");
 
     assert_eq!(expired, QueueExpiry::Stale);
     let acknowledged = fixture
@@ -446,7 +481,13 @@ async fn a_membership_the_node_cannot_read_leaves_the_entry_to_the_next_reaper()
     let fixture = queued().await;
     fixture.backend.fail(FailingMethod::Members, 1);
 
-    let failed = expire_unclaimed(&fixture.backend, &fixture.entry, &fixture.attempt).await;
+    let failed = expire_unclaimed(
+        &fixture.backend,
+        &fixture.entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await;
 
     assert!(
         matches!(failed, Err(QueueExpiryError::Backend(_))),
@@ -480,7 +521,13 @@ async fn a_queue_expiry_of_a_record_whose_pinned_group_is_not_a_group_name_is_re
     "Not A Group".clone_into(&mut record.init.pinned_group);
     fixture.backend.set_record(fixture.call_id, record);
 
-    let refused = expire_unclaimed(&fixture.backend, &fixture.entry, &fixture.attempt).await;
+    let refused = expire_unclaimed(
+        &fixture.backend,
+        &fixture.entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await;
 
     assert!(
         matches!(
@@ -511,7 +558,13 @@ async fn a_queue_expiry_of_a_record_whose_op_is_not_an_op_id_is_refused() {
     record.init.op_id = "Orders".to_owned();
     fixture.backend.set_record(fixture.call_id, record);
 
-    let refused = expire_unclaimed(&fixture.backend, &fixture.entry, &fixture.attempt).await;
+    let refused = expire_unclaimed(
+        &fixture.backend,
+        &fixture.entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await;
 
     assert!(
         matches!(
@@ -546,9 +599,14 @@ async fn an_unclaimed_invocation_the_policy_retries_sends_its_call_to_backoff() 
         .expect("a queued invocation has a Queue entry");
     let now = fixture.clock.now();
 
-    let expired = expire_unclaimed(&fixture.backend, &entry, &fixture.attempt)
-        .await
-        .expect("the expiry is handled");
+    let expired = expire_unclaimed(
+        &fixture.backend,
+        &entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the expiry is handled");
 
     assert_eq!(expired, QueueExpiry::Retried(PreClaimOutcome::Overloaded));
     assert!(
@@ -572,6 +630,50 @@ async fn an_unclaimed_invocation_the_policy_retries_sends_its_call_to_backoff() 
 }
 
 #[tokio::test]
+async fn an_unclaimed_invocation_is_retried_at_the_time_the_injected_draw_gives() {
+    use crate::test_support::{
+        A_QUARTER_SECOND, CallFixture, a_quarter_second_after, jittered_fully, retrying,
+    };
+    use ostrel_proto::ostrel::RetryOn;
+
+    let fixture = CallFixture::queued_with(long_call(), |policy| {
+        retrying(2, &[RetryOn::Overloaded])(policy);
+        jittered_fully(policy);
+    })
+    .await;
+    fixture
+        .backend
+        .set_members(&crate::test_support::op(CREATE), vec![group("eu", 2, 4)]);
+    let (entry, _) = fixture
+        .attempt_entry(ExpiryKind::Queue)
+        .expect("a queued invocation has a Queue entry");
+    let retry_at = a_quarter_second_after(fixture.clock.now());
+
+    let expired = expire_unclaimed(
+        &fixture.backend,
+        &entry,
+        &fixture.attempt,
+        &A_QUARTER_SECOND,
+    )
+    .await
+    .expect("the expiry is handled");
+
+    assert_eq!(expired, QueueExpiry::Retried(PreClaimOutcome::Overloaded));
+    assert!(
+        fixture
+            .backend
+            .take_calls()
+            .contains(&FakeCall::Resolve(Resolve {
+                reason: ResolveReason::QueueExpired {
+                    outcome: PreClaimOutcome::Overloaded.outcome(),
+                },
+                target: ResolveTarget::Attempt(fixture.attempt.clone()),
+                next: Next::RetryAt(retry_at),
+            }))
+    );
+}
+
+#[tokio::test]
 async fn an_unclaimed_invocation_the_policy_does_not_retry_ends_its_call() {
     use crate::test_support::{CallFixture, retrying};
     use ostrel_proto::ostrel::RetryOn;
@@ -584,9 +686,14 @@ async fn an_unclaimed_invocation_the_policy_does_not_retry_ends_its_call() {
         .attempt_entry(ExpiryKind::Queue)
         .expect("a queued invocation has a Queue entry");
 
-    let expired = expire_unclaimed(&fixture.backend, &entry, &fixture.attempt)
-        .await
-        .expect("the expiry is handled");
+    let expired = expire_unclaimed(
+        &fixture.backend,
+        &entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the expiry is handled");
 
     assert_eq!(expired, QueueExpiry::Ended(PreClaimOutcome::NoResponders));
     assert_eq!(

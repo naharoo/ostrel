@@ -38,13 +38,13 @@ const TABLE: [(&str, &str, &[&str], bool); 24] = [
         "ostrel_redeliveries_total",
         "counter",
         &["op", "group", "node"],
-        false,
+        true,
     ),
     (
         "ostrel_retries_total",
         "counter",
         &["op", "outcome", "node"],
-        false,
+        true,
     ),
     ("ostrel_calls_in_flight", "gauge", &["op"], false),
     ("ostrel_queue_depth", "gauge", &["op", "group"], false),
@@ -311,6 +311,8 @@ fn measured() -> (Metrics, NodeId) {
     metrics.deprecated_call_admitted(&op());
     metrics.call_finished(&finished(OutcomeCode::Ok));
     metrics.attempt_ended(&ended(OutcomeCode::Ok));
+    metrics.retried(&retried(OutcomeCode::ResponderLost));
+    metrics.redelivered(&redelivered("payments"));
     metrics.reaper_claimed(ExpiryKind::Dispatch, 2);
     metrics.reaper_pass_over(ExpiryKind::Dispatch);
     metrics.sweeper_pass_began(SweepKind::Quotas);
@@ -811,4 +813,93 @@ fn every_sweep_kind_is_labelled_in_snake_case() {
         .collect();
 
     assert_eq!(labels, expected.map(|(_, label)| label));
+}
+
+fn retried(code: OutcomeCode) -> Retried {
+    Retried {
+        op: op(),
+        outcome: code,
+    }
+}
+
+fn redelivered(name: &str) -> Redelivered {
+    Redelivered {
+        op: op(),
+        group: GroupName::try_from(name).expect("a group name"),
+    }
+}
+
+#[test]
+fn a_retry_is_counted_under_the_op_and_the_outcome_of_the_attempt_retried() {
+    let node = node();
+    let metrics = metrics_of(node);
+    metrics.retried(&retried(OutcomeCode::ResponderLost));
+    metrics.retried(&retried(OutcomeCode::ResponderLost));
+    metrics.retried(&retried(OutcomeCode::NoResponders));
+
+    let read = exposed(&metrics.render());
+
+    let node = node.to_string();
+    assert_eq!(
+        read.value(
+            "ostrel_retries_total",
+            &[("op", OP), ("outcome", "RESPONDER_LOST"), ("node", &node)]
+        ),
+        Some(2.0)
+    );
+    assert_eq!(
+        read.value(
+            "ostrel_retries_total",
+            &[("op", OP), ("outcome", "NO_RESPONDERS"), ("node", &node)]
+        ),
+        Some(1.0)
+    );
+}
+
+#[test]
+fn a_redelivery_is_counted_under_the_op_and_the_group() {
+    let node = node();
+    let metrics = metrics_of(node);
+    metrics.redelivered(&redelivered("payments"));
+    metrics.redelivered(&redelivered("payments"));
+    metrics.redelivered(&redelivered("shipping"));
+
+    let read = exposed(&metrics.render());
+
+    let node = node.to_string();
+    assert_eq!(
+        read.value(
+            "ostrel_redeliveries_total",
+            &[("op", OP), ("group", "payments"), ("node", &node)]
+        ),
+        Some(2.0)
+    );
+    assert_eq!(
+        read.value(
+            "ostrel_redeliveries_total",
+            &[("op", OP), ("group", "shipping"), ("node", &node)]
+        ),
+        Some(1.0)
+    );
+}
+
+#[test]
+fn the_group_label_of_a_redelivery_is_left_out_where_the_config_turns_it_off() {
+    let node = node();
+    let metrics = Metrics::new(node, false, &build());
+    metrics.redelivered(&redelivered("payments"));
+    metrics.redelivered(&redelivered("shipping"));
+
+    let read = exposed(&metrics.render());
+
+    let expected: BTreeSet<String> = ["op", "node"].into_iter().map(str::to_owned).collect();
+    assert_eq!(read.label_names("ostrel_redeliveries_total"), expected);
+    assert_eq!(
+        read.value(
+            "ostrel_redeliveries_total",
+            &[("op", OP), ("node", &node.to_string())]
+        ),
+        Some(2.0),
+        "both groups count under the one series"
+    );
 }

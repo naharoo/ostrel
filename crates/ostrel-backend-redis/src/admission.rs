@@ -4,6 +4,7 @@ use ostrel_backend::types::{Admission, CallRecordError, Made, NewCall, QuotaTerm
 use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::Dispatch;
+use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use redis::Value;
 
 use crate::call_record::text_value;
@@ -64,6 +65,8 @@ pub(crate) struct Admitting<'c> {
     group_limits: String,
     /// Whether the call goes to one group or to every group.
     dispatch: Dispatch,
+    /// The exchange pattern the call's record names, which every move of the call reports.
+    exchange_pattern: ExchangePattern,
 }
 
 impl<'c> Admitting<'c> {
@@ -93,6 +96,7 @@ impl<'c> Admitting<'c> {
             quotas: validated.quotas,
             group_limits: crate::group_limits::encode(&validated.group_limits),
             dispatch: validated.dispatch,
+            exchange_pattern: validated.exchange_pattern,
         })
     }
 
@@ -125,7 +129,12 @@ impl<'c> Admitting<'c> {
         } else {
             ""
         };
-        push_args(&self.quotas, args.text(&self.group_limits).text(dispatch))
+        push_args(
+            &self.quotas,
+            args.text(&self.group_limits)
+                .text(dispatch)
+                .text(i32::from(self.exchange_pattern)),
+        )
     }
 
     /// A call id admitted already, or answered already, is a replay when it was sent with the same record,

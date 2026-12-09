@@ -1,14 +1,18 @@
-//! What a node can say about a call or an attempt that has just ended, read from the call's record.
+//! What a node can say about the calls and attempts a transition ended, read from the move the Backend answered it
+//! with.
 //!
-//! The Backend answers a transition with whether it applied, and nothing of what the call became. A node
-//! that wants to measure the end of a call reads the record once the transition applied, and this module is
-//! what it makes of the record.
+//! A transition answers what it made, in the same atomic step: the call and attempts it moved, whose they were,
+//! and the outcomes they ended with. A node counts from that answer alone and never reads the call back, so a
+//! replayed transition, which made nothing, counts nothing, and a node that dies after a transition lost only
+//! the count of that one answer.
 
 use std::time::Duration;
 
-use ostrel_backend::BackendError;
-use ostrel_backend::types::CallRecord;
-use ostrel_proto::identifiers::{AttemptRef, GroupName, OpId, OpIdError, Ts};
+use ostrel_backend::types::{
+    AttemptMove, AttemptPhase, CallMove, CallState, CancelResult, Completion, LedTo, Made, Moved,
+    Transition,
+};
+use ostrel_proto::identifiers::{CallId, GroupName, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
 
 use crate::node_clock::BackendTimeOutOfRange;
@@ -30,31 +34,43 @@ pub struct AttemptEnded {
     pub outcome: OutcomeCode,
 }
 
-/// Why a record cannot be measured. Each is a record no node of this release wrote, so the measurement is
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Retried {
+    pub op: OpId,
+    /// The outcome of the attempt that is retried.
+    pub outcome: OutcomeCode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Redelivered {
+    pub op: OpId,
+    /// The group the redelivered attempt was claimed in.
+    pub group: GroupName,
+}
+
+/// Why a move cannot be measured. Each is an answer no Backend of this release gives, so the measurement is
 /// skipped and the cause logged.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Unobservable {
-    #[error("the record of call {call_id} names op {named:?}, which is not an op id: {error}")]
-    OpNotAnOpId {
-        call_id: String,
-        named: String,
-        error: OpIdError,
-    },
-    #[error("the record of call {call_id} names exchange pattern {code}, which a call never has")]
-    UnreadableExchangePattern { call_id: String, code: i32 },
-    #[error("the record of call {call_id} has outcome code {code}, which no outcome carries")]
+    #[error("call {call_id} has outcome code {code}, which no outcome carries")]
     UnreadableOutcome { call_id: String, code: i32 },
-    #[error("call {call_id} is completed and has no outcome")]
-    CompletedWithoutOutcome { call_id: String },
-    #[error("attempt {attempt} of call {call_id} ended and has no outcome")]
-    AttemptEndedWithoutOutcome { call_id: String, attempt: u32 },
+    #[error("a call completed and its move names no outcome")]
+    CompletedWithoutOutcome,
+    #[error("attempt {attempt} ended and its move names no outcome")]
+    AttemptEndedWithoutOutcome { attempt: u32 },
+    #[error(
+        "the retry of the attempt is not counted: its outcome has the code {code}, which no outcome code names"
+    )]
+    UnreadableRetriedOutcome { code: i32 },
 }
 
-/// What a node measured of the end a transition made, and what it could not measure.
+/// What a node measured of the ends a transition made, and what it could not measure.
 #[derive(Debug, Default)]
 pub struct Measured {
-    pub attempt: Option<AttemptEnded>,
+    pub attempts: Vec<AttemptEnded>,
     pub call: Option<CallFinished>,
+    pub retried: Option<Retried>,
+    pub redelivered: Option<Redelivered>,
     pub unmeasured: Vec<Unmeasured>,
 }
 
@@ -62,43 +78,76 @@ pub struct Measured {
 /// what it measures.
 #[derive(Debug, thiserror::Error)]
 pub enum Unmeasured {
-    #[error("the call could not be read: {0}")]
-    Read(BackendError),
     #[error("{0}")]
     Time(BackendTimeOutOfRange),
     #[error("{0}")]
     Record(Unobservable),
 }
 
-/// What there is to measure in `record`, the call as the node read it after a transition applied, given the
-/// attempt that transition ended, if it ended one, and the node's estimate of Backend time. A call that is
-/// no longer there was swept, and has nothing left to measure.
-pub fn measure_end(
-    record: Result<Option<CallRecord>, BackendError>,
-    finished_at: Result<Ts, BackendTimeOutOfRange>,
-    attempt: Option<&AttemptRef>,
-) -> Measured {
-    let record = match record {
-        Ok(Some(record)) => record,
-        Ok(None) => return Measured::default(),
-        Err(error) => {
-            return Measured {
-                unmeasured: vec![Unmeasured::Read(error)],
-                ..Measured::default()
-            };
-        }
-    };
+/// The move a completion made; none for a result that was already completed or whose attempt is gone.
+pub fn moved_by_completion(completion: &Completion) -> Option<&Moved> {
+    match completion {
+        Completion::Accepted { moved, .. } => Some(moved),
+        Completion::AlreadyCompleted | Completion::Gone => None,
+    }
+}
+
+/// The move a transition made; none for one that found its precondition gone.
+pub fn moved_by_transition(transition: &Transition) -> Option<&Moved> {
+    match transition {
+        Transition::Applied(moved) => Some(moved),
+        Transition::Stale => None,
+    }
+}
+
+/// The call a cancel found and the move it made or found made; none for a call the cancel did not find.
+pub fn moved_by_cancel(cancelled: &CancelResult) -> Option<(&CallId, &Moved)> {
+    match cancelled {
+        CancelResult::Stopping { call_id, moved }
+        | CancelResult::Finished { call_id, moved, .. } => Some((call_id, moved)),
+        CancelResult::NotFound => None,
+    }
+}
+
+/// What there is to measure in `moved`, given the node's estimate of Backend time at the instant it read the
+/// answer. A replay made nothing and has nothing to measure; of a move that made something, each attempt that
+/// entered `Ended` from another phase and the call, if it entered `Completed` from another state, are measured.
+pub fn measure_moved(moved: &Moved, finished_at: Result<Ts, BackendTimeOutOfRange>) -> Measured {
     let mut measured = Measured::default();
-    if let Some(attempt) = attempt {
-        match attempt_ended(&record, attempt) {
-            Ok(ended) => measured.attempt = ended,
+    if moved.made == Made::Replay {
+        return measured;
+    }
+    match &moved.call.led_to {
+        LedTo::Nothing => {}
+        LedTo::Retry { outcome } => match retried_outcome(outcome.code) {
+            Ok(code) => {
+                measured.retried = Some(Retried {
+                    op: moved.call.op.clone(),
+                    outcome: code,
+                });
+            }
+            Err(error) => measured.unmeasured.push(Unmeasured::Record(error)),
+        },
+        LedTo::Redelivery { group } => {
+            measured.redelivered = Some(Redelivered {
+                op: moved.call.op.clone(),
+                group: group.clone(),
+            });
+        }
+    }
+    for attempt in &moved.attempts {
+        if attempt.entered != AttemptPhase::Ended || attempt.left == AttemptPhase::Ended {
+            continue;
+        }
+        match attempt_ended(attempt) {
+            Ok(ended) => measured.attempts.push(ended),
             Err(error) => measured.unmeasured.push(Unmeasured::Record(error)),
         }
     }
-    if record.state.is_terminal() {
+    if moved.call.entered == CallState::Completed && moved.call.left != CallState::Completed {
         match finished_at {
-            Ok(finished_at) => match call_finished(&record, finished_at) {
-                Ok(finished) => measured.call = finished,
+            Ok(finished_at) => match call_finished(&moved.call, finished_at) {
+                Ok(finished) => measured.call = Some(finished),
                 Err(error) => measured.unmeasured.push(Unmeasured::Record(error)),
             },
             Err(error) => measured.unmeasured.push(Unmeasured::Time(error)),
@@ -107,83 +156,43 @@ pub fn measure_end(
     measured
 }
 
-/// The end of the call, if its record is final. `finished_at` is the node's estimate of Backend time.
-pub fn call_finished(
-    record: &CallRecord,
-    finished_at: Ts,
-) -> Result<Option<CallFinished>, Unobservable> {
-    if !record.state.is_terminal() {
-        return Ok(None);
-    }
-    let call_id = &record.init.call_id;
-    let outcome = record
+fn call_finished(call: &CallMove, finished_at: Ts) -> Result<CallFinished, Unobservable> {
+    let outcome = call
         .outcome
         .as_ref()
-        .ok_or_else(|| Unobservable::CompletedWithoutOutcome {
-            call_id: call_id.clone(),
-        })?;
-    let pattern = record.init.exchange_pattern;
-    let exchange_pattern = ExchangePattern::try_from(pattern)
-        .ok()
-        .filter(|known| *known != ExchangePattern::Unspecified)
-        .ok_or_else(|| Unobservable::UnreadableExchangePattern {
-            call_id: call_id.clone(),
-            code: pattern,
-        })?;
-    Ok(Some(CallFinished {
-        op: op_of(record)?,
-        exchange_pattern,
-        outcome: outcome_code(call_id, outcome.code)?,
+        .ok_or(Unobservable::CompletedWithoutOutcome)?;
+    Ok(CallFinished {
+        op: call.op.clone(),
+        exchange_pattern: call.exchange_pattern,
+        outcome: outcome_code(&outcome.call_id, outcome.code)?,
         duration: u64::try_from(
             finished_at
                 .unix_micros()
-                .saturating_sub(record.admitted_at.unix_micros()),
+                .saturating_sub(call.admitted_at.unix_micros()),
         )
         .map_or(Duration::ZERO, Duration::from_micros),
-    }))
+    })
 }
 
-/// The end of `attempt`, if the record says it ended.
-pub fn attempt_ended(
-    record: &CallRecord,
-    attempt: &AttemptRef,
-) -> Result<Option<AttemptEnded>, Unobservable> {
-    let Some(made) = record
-        .branches
-        .iter()
-        .filter(|branch| branch.branch == attempt.branch)
-        .flat_map(|branch| &branch.attempts)
-        .find(|made| made.attempt == attempt.attempt)
-    else {
-        return Ok(None);
-    };
-    if made.ended_at.is_none() {
-        return Ok(None);
-    }
-    let outcome =
-        made.outcome
-            .as_ref()
-            .ok_or_else(|| Unobservable::AttemptEndedWithoutOutcome {
-                call_id: record.init.call_id.clone(),
-                attempt: attempt.attempt.get(),
-            })?;
-    Ok(Some(AttemptEnded {
-        op: op_of(record)?,
-        group: made.group.clone(),
-        outcome: outcome_code(&record.init.call_id, outcome.code)?,
-    }))
+fn retried_outcome(code: i32) -> Result<OutcomeCode, Unobservable> {
+    OutcomeCode::try_from(code)
+        .ok()
+        .filter(|known| *known != OutcomeCode::Unspecified)
+        .ok_or(Unobservable::UnreadableRetriedOutcome { code })
 }
 
-fn op_of(record: &CallRecord) -> Result<OpId, Unobservable> {
-    record
-        .init
-        .op_id
-        .parse()
-        .map_err(|error| Unobservable::OpNotAnOpId {
-            call_id: record.init.call_id.clone(),
-            named: record.init.op_id.clone(),
-            error,
-        })
+fn attempt_ended(attempt: &AttemptMove) -> Result<AttemptEnded, Unobservable> {
+    let outcome = attempt
+        .outcome
+        .as_ref()
+        .ok_or(Unobservable::AttemptEndedWithoutOutcome {
+            attempt: attempt.attempt.attempt.get(),
+        })?;
+    Ok(AttemptEnded {
+        op: attempt.op.clone(),
+        group: attempt.group.clone(),
+        outcome: outcome_code(&attempt.attempt.call_id.to_string(), outcome.code)?,
+    })
 }
 
 fn outcome_code(call_id: &str, code: i32) -> Result<OutcomeCode, Unobservable> {

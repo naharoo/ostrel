@@ -9,7 +9,7 @@ use ostrel_e2e::metrics;
 use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::raw_client::{RawStream, call_header};
 use ostrel_e2e::responder_process::ResponderProcess;
-use ostrel_e2e::wait::{CALL_TIMEOUT_NO_DELAY_REACHES, GRACE};
+use ostrel_e2e::wait::{CALL_TIMEOUT_NO_DELAY_REACHES, GRACE, bounded, read_within};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::Jitter;
@@ -212,13 +212,32 @@ pub(crate) struct Written {
     pub call_keys: Vec<String>,
 }
 
+/// The outcomes under which a node counts a call its admission refused: such a call was neither admitted nor
+/// ran, though its admission was timed and it is counted among the calls. `INTERNAL` is one: a Backend that finds
+/// the admission invalid, and a duplicate whose original cannot be confirmed, are counted under it, so a scenario
+/// that reads `written` ends no call `INTERNAL`. An admission the Backend did not confirm is timed and counted
+/// nowhere: `written` takes it for an admitted call, which it is only if the call exists.
+const REFUSAL_OUTCOMES: [&str; 6] = [
+    "REJECTED",
+    "THROTTLED",
+    "UNAVAILABLE",
+    "IDEMPOTENCY_CONFLICT",
+    "RESULT_EXPIRED",
+    "INTERNAL",
+];
+
 pub(crate) async fn written(cluster: &Cluster) -> Result<Written, Box<dyn Error>> {
     let mut admitted = 0.0;
     let mut ended = 0.0;
     for node in &cluster.nodes {
         let samples = metrics::parse(&node.metrics().await?);
-        admitted += metrics::sum(&samples, "ostrel_admission_duration_seconds_count", &[]);
-        ended += metrics::sum(&samples, "ostrel_calls_total", &[]);
+        let refused: f64 = REFUSAL_OUTCOMES
+            .iter()
+            .map(|outcome| metrics::sum(&samples, "ostrel_calls_total", &[("outcome", outcome)]))
+            .sum();
+        admitted +=
+            metrics::sum(&samples, "ostrel_admission_duration_seconds_count", &[]) - refused;
+        ended += metrics::sum(&samples, "ostrel_calls_total", &[]) - refused;
     }
     Ok(Written {
         admitted,
@@ -376,28 +395,38 @@ pub(crate) fn cancel_frame(reason: &str) -> InvokeClientFrame {
 pub(crate) async fn accepted_call_id<Out>(
     stream: &mut RawStream<Out, InvokeServerFrame>,
 ) -> Result<CallId, Box<dyn Error>> {
-    loop {
-        match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
-            Some(invoke_server_frame::Frame::Accepted(accepted)) => {
-                return Ok(accepted.call_id.parse()?);
+    read_within::<_, Box<dyn Error>>("the Accepted frame of a call", GRACE, async {
+        loop {
+            match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
+                Some(invoke_server_frame::Frame::Accepted(accepted)) => {
+                    return Ok(accepted.call_id.parse()?);
+                }
+                Some(invoke_server_frame::Frame::Keepalive(_)) => {}
+                other => {
+                    return Err(format!("the stream answered {other:?} before Accepted").into());
+                }
             }
-            Some(invoke_server_frame::Frame::Keepalive(_)) => {}
-            other => return Err(format!("the stream answered {other:?} before Accepted").into()),
         }
-    }
+    })
+    .await
 }
 
 /// The `Accepted` frame the node writes next, skipping the keepalives before it.
 pub(crate) async fn accepted_frame<Out>(
     stream: &mut RawStream<Out, InvokeServerFrame>,
 ) -> Result<Accepted, Box<dyn Error>> {
-    loop {
-        match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
-            Some(invoke_server_frame::Frame::Accepted(accepted)) => return Ok(accepted),
-            Some(invoke_server_frame::Frame::Keepalive(_)) => {}
-            other => return Err(format!("the stream answered {other:?} before Accepted").into()),
+    read_within::<_, Box<dyn Error>>("the Accepted frame of a call", GRACE, async {
+        loop {
+            match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
+                Some(invoke_server_frame::Frame::Accepted(accepted)) => return Ok(accepted),
+                Some(invoke_server_frame::Frame::Keepalive(_)) => {}
+                other => {
+                    return Err(format!("the stream answered {other:?} before Accepted").into());
+                }
+            }
         }
-    }
+    })
+    .await
 }
 
 /// The `Final` frame the node writes next, skipping the frames of a call that is not a Broadcast before it.
@@ -405,39 +434,114 @@ pub(crate) async fn accepted_frame<Out>(
 pub(crate) async fn final_of<Out>(
     stream: &mut RawStream<Out, InvokeServerFrame>,
 ) -> Result<Final, Box<dyn Error>> {
-    loop {
-        match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
-            Some(invoke_server_frame::Frame::Final(done)) => return Ok(done),
-            Some(
-                invoke_server_frame::Frame::Keepalive(_) | invoke_server_frame::Frame::Accepted(_),
-            ) => {}
-            other => return Err(format!("the stream answered {other:?} before Final").into()),
+    read_within::<_, Box<dyn Error>>("the Final frame of a call", GRACE, async {
+        loop {
+            match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
+                Some(invoke_server_frame::Frame::Final(done)) => return Ok(done),
+                Some(
+                    invoke_server_frame::Frame::Keepalive(_)
+                    | invoke_server_frame::Frame::Accepted(_),
+                ) => {}
+                other => return Err(format!("the stream answered {other:?} before Final").into()),
+            }
         }
-    }
+    })
+    .await
 }
+
+/// What a Broadcast that is never decided is waited for, in all: the keepalives of the stream do not extend it.
+pub(crate) const BROADCAST_FINAL_BOUND: Duration = Duration::from_secs(30);
 
 /// The `Final` frame of a Broadcast, after the `branch` frames of a caller that lists `broadcast`, which must
 /// be exactly one per branch the `Final` carries, each equal to the entry of its group, all before the
-/// `Final`, and nothing after it.
+/// `Final`, and nothing after it. The whole wait is bounded, so that a Broadcast nothing decides fails with
+/// the stall that names it.
 pub(crate) async fn broadcast_final_of<Out>(
     stream: &mut RawStream<Out, InvokeServerFrame>,
 ) -> Result<Final, Box<dyn Error>> {
-    let mut frames = Vec::new();
-    let done = loop {
+    broadcast_final_within(stream, BROADCAST_FINAL_BOUND).await
+}
+
+/// [`broadcast_final_of`] with `bound` as the whole wait for the `Final` frame.
+pub(crate) async fn broadcast_final_within<Out>(
+    stream: &mut RawStream<Out, InvokeServerFrame>,
+    bound: Duration,
+) -> Result<Final, Box<dyn Error>> {
+    broadcast_final_after(stream, Vec::new(), bound).await
+}
+
+/// [`broadcast_final_within`] for a stream whose `branch` frames `frames` were read already.
+pub(crate) async fn broadcast_final_after<Out>(
+    stream: &mut RawStream<Out, InvokeServerFrame>,
+    mut frames: Vec<BranchResult>,
+    bound: Duration,
+) -> Result<Final, Box<dyn Error>> {
+    let done = bounded(
+        "the Final frame of a Broadcast",
+        bound,
+        final_after_branches(stream, &mut frames),
+    )
+    .await??;
+    if stream.next(GRACE).await?.is_some() {
+        return Err("a frame followed the Final frame".into());
+    }
+    assert_frames_are_the_branches_of(&frames, &done)?;
+    Ok(done)
+}
+
+/// The `branch` frames of a Broadcast that is not decided yet, read until one has come of each of `groups`: the
+/// branches of those groups have ended. A `Final` frame before that is a failure, and the whole wait is bounded.
+pub(crate) async fn branch_frames_of<Out>(
+    stream: &mut RawStream<Out, InvokeServerFrame>,
+    groups: &[&str],
+) -> Result<Vec<BranchResult>, Box<dyn Error>> {
+    bounded(
+        "the branch frames of the groups",
+        BROADCAST_FINAL_BOUND,
+        branches_of_groups(stream, groups),
+    )
+    .await?
+}
+
+async fn branches_of_groups<Out>(
+    stream: &mut RawStream<Out, InvokeServerFrame>,
+    groups: &[&str],
+) -> Result<Vec<BranchResult>, Box<dyn Error>> {
+    let mut frames: Vec<BranchResult> = Vec::new();
+    while !groups
+        .iter()
+        .all(|group| frames.iter().any(|frame| frame.group == *group))
+    {
         match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
-            Some(invoke_server_frame::Frame::Final(done)) => break done,
+            Some(invoke_server_frame::Frame::Branch(branch)) => frames.push(branch),
+            Some(
+                invoke_server_frame::Frame::Keepalive(_) | invoke_server_frame::Frame::Accepted(_),
+            ) => {}
+            other => {
+                return Err(format!(
+                    "the stream answered {other:?} before the branches of {groups:?} ended"
+                )
+                .into());
+            }
+        }
+    }
+    Ok(frames)
+}
+
+async fn final_after_branches<Out>(
+    stream: &mut RawStream<Out, InvokeServerFrame>,
+    frames: &mut Vec<BranchResult>,
+) -> Result<Final, Box<dyn Error>> {
+    loop {
+        match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
+            Some(invoke_server_frame::Frame::Final(done)) => return Ok(done),
             Some(invoke_server_frame::Frame::Branch(branch)) => frames.push(branch),
             Some(
                 invoke_server_frame::Frame::Keepalive(_) | invoke_server_frame::Frame::Accepted(_),
             ) => {}
             other => return Err(format!("the stream answered {other:?} before Final").into()),
         }
-    };
-    if stream.next(GRACE).await?.is_some() {
-        return Err("a frame followed the Final frame".into());
     }
-    assert_frames_are_the_branches_of(&frames, &done)?;
-    Ok(done)
 }
 
 /// That `frames` are one per branch of `done`, each equal to its entry.
@@ -511,6 +615,28 @@ pub(crate) async fn until_backing_off(
     Ok(())
 }
 
+pub(crate) use ostrel_e2e::config_options::TOKENS_OUT_OF_REACH_OF_THE_CLOCK;
+
+/// How far the clock goes to end the second a retried invocation keeps the Session that failed away: more than
+/// the second, which only a move of the clock passes.
+pub(crate) const PAST_THE_AVOIDING: Duration = Duration::from_secs(2);
+
+/// Waits until the retry of the call is queued, which it is only once its backoff has passed and the Session
+/// that failed is the only one to serve it, and then moves the clock past the second the Backend keeps that
+/// Session from it.
+pub(crate) async fn past_the_avoiding_of_the_retry(
+    cluster: &Cluster,
+    call_id: CallId,
+) -> Result<(), Box<dyn Error>> {
+    ostrel_e2e::wait::until("the retry queued", GRACE, || async {
+        let status = recorded(cluster, 0, call_id).await.ok()?;
+        (status.state() == ostrel_proto::ostrel::gateway::v1::CallState::Queued).then_some(())
+    })
+    .await?;
+    cluster.advance_clock(PAST_THE_AVOIDING).await?;
+    Ok(())
+}
+
 /// Waits until the nodes together have recorded the end of `at_least` attempts with `outcome`, which a node
 /// counts once the Backend holds the end: for a call with several branches, where the state of the call says
 /// nothing of one branch.
@@ -530,11 +656,17 @@ pub(crate) async fn until_attempts_ended(
 }
 
 /// The first backoff of the retries of a [`retrying`] cluster: with equal jitter, the first retry waits at
-/// least half of it and at most all of it. The nodes read the manual clock as an offset on their own time, which
-/// flows while a scenario runs, so a backoff is minutes: the seconds a scenario takes cannot cross its bounds.
+/// least half of it and at most all of it. The manual clock stands still between the jumps of a scenario, so a
+/// backoff ends only by a jump that passes it.
 pub(crate) const FIRST_BACKOFF: Duration = Duration::from_mins(10);
 /// How long an attempt lease of a [`retrying`] cluster lasts on its manual clock.
 pub(crate) const LEASE_TTL: Duration = Duration::from_mins(15);
+/// `options` with tokens that no jump of the manual clock reaches, for a scenario that moves the clock by a lease.
+pub(crate) fn with_tokens_out_of_reach_of_the_clock(mut options: ClusterOptions) -> ClusterOptions {
+    options.extra.options.token_ttl = Some(TOKENS_OUT_OF_REACH_OF_THE_CLOCK);
+    options
+}
+
 /// A heartbeat that flows in real time: a scenario that moves the clock by more than a lease and waits for the
 /// registrations to be renewed (`advance_clock_renewing`) needs the responders' heartbeats to land inside the
 /// failure bound. Far below a third of [`LEASE_TTL`], which no stall of a machine crosses.

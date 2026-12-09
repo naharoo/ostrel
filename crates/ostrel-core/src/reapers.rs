@@ -153,10 +153,10 @@ impl<'a> Reapers<'a> {
             .await?;
         let claimed_at = tokio::time::Instant::now();
         let mut failed = 0;
-        let mut deferred = 0;
+        let mut deferred = Vec::new();
         for entry in &due {
             if claimed_at.elapsed() >= HANDLING_WINDOW {
-                deferred += 1;
+                deferred.push(entry);
                 continue;
             }
             let not_handled = async {
@@ -170,15 +170,21 @@ impl<'a> Reapers<'a> {
             .await;
             failed += usize::from(not_handled);
         }
-        if deferred == 0
-            && let Some(metrics) = &self.metrics
-        {
-            metrics.reaper_pass_over(kind);
+        if deferred.is_empty() {
+            if let Some(metrics) = &self.metrics {
+                metrics.reaper_pass_over(kind);
+            }
+        } else {
+            tracing::warn!(
+                %kind,
+                ?deferred,
+                "a pass left claimed entries unhandled for want of time; they come due again after the claim ttl"
+            );
         }
         Ok(ReaperPass {
             kind,
             claimed: due.len(),
-            deferred,
+            deferred: deferred.len(),
             failed,
         })
     }
@@ -205,17 +211,25 @@ impl<'a> Reapers<'a> {
             (ExpiryKind::CallDeadline, ExpirySubject::Call(call_id)) => {
                 Handled::DeadlineReached(deadline_due(self.backend, id, *call_id).await?)
             }
-            (ExpiryKind::Queue, ExpirySubject::Attempt(attempt)) => {
-                Handled::QueueExpired(expire_unclaimed(self.backend, id, attempt).await?)
-            }
+            (ExpiryKind::Queue, ExpirySubject::Attempt(attempt)) => Handled::QueueExpired(
+                expire_unclaimed(self.backend, id, attempt, &self.dispatcher.backoff()).await?,
+            ),
             (ExpiryKind::AttemptLease, ExpirySubject::Attempt(attempt)) => {
-                Handled::AttemptLeaseEnded(lease_lost(self.backend, id, attempt).await?)
+                Handled::AttemptLeaseEnded(
+                    lease_lost(self.backend, id, attempt, &self.dispatcher.backoff()).await?,
+                )
             }
             (ExpiryKind::AttemptTimeout, ExpirySubject::Attempt(attempt)) => {
-                Handled::AttemptTimedOut(stop_timed_out_attempt(self.backend, id, attempt).await?)
+                Handled::AttemptTimedOut(
+                    stop_timed_out_attempt(self.backend, id, attempt, &self.dispatcher.backoff())
+                        .await?,
+                )
             }
             (ExpiryKind::Progress, ExpirySubject::Attempt(attempt)) => {
-                Handled::SilentAttemptStopped(stop_silent_attempt(self.backend, id, attempt).await?)
+                Handled::SilentAttemptStopped(
+                    stop_silent_attempt(self.backend, id, attempt, &self.dispatcher.backoff())
+                        .await?,
+                )
             }
             (ExpiryKind::StopGrace, ExpirySubject::Attempt(attempt)) => {
                 Handled::StopGraceEnded(give_up_stopping(self.backend, id, attempt).await?)

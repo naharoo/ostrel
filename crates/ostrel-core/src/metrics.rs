@@ -6,11 +6,13 @@
 
 use std::borrow::Cow;
 use std::fmt;
+use std::hash::Hash;
 use std::time::Duration;
 
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{ExpiryKind, SweepKind};
 use ostrel_proto::identifiers::{NodeId, OpId};
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
 use prometheus_client::encoding::{
     EncodeLabel as _, EncodeLabelSet, LabelSetEncoder, prometheus_text,
 };
@@ -20,7 +22,7 @@ use prometheus_client::metrics::gauge::Gauge;
 use prometheus_client::metrics::histogram::{Histogram, exponential_buckets};
 use prometheus_client::registry::Registry;
 
-use crate::observation::{AttemptEnded, CallFinished};
+use crate::observation::{AttemptEnded, CallFinished, Redelivered, Retried};
 
 pub const CONTENT_TYPE: &str = prometheus_text::CONTENT_TYPE;
 
@@ -34,6 +36,45 @@ pub struct BuildInfo<'a> {
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct OpLabels {
     op: String,
+}
+
+/// What the Backend answered to a call that claims a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DedupResult {
+    /// The Backend created the Dedup Record.
+    New,
+    /// A duplicate of a call that has not finished.
+    Attached,
+    /// A duplicate of a call whose kept result is returned.
+    Cached,
+    /// A duplicate of a call whose kept result is gone.
+    Expired,
+    /// The key is held for another request.
+    Conflict,
+}
+
+impl DedupResult {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::New => "new",
+            Self::Attached => "attached",
+            Self::Cached => "cached",
+            Self::Expired => "expired",
+            Self::Conflict => "conflict",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct DedupLabels {
+    op: String,
+    result: &'static str,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct ThrottleLabels {
+    op: String,
+    quota: String,
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
@@ -66,6 +107,29 @@ impl EncodeLabelSet for AttemptLabels {
         }
         ("outcome", self.outcome).encode(encoder.encode_label())
     }
+}
+
+/// The labels of a redelivery, whose `group` is left out where the config turns it off, as an attempt's is.
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct RedeliveryLabels {
+    op: String,
+    group: Option<String>,
+}
+
+impl EncodeLabelSet for RedeliveryLabels {
+    fn encode(&self, encoder: &mut LabelSetEncoder<'_>) -> Result<(), fmt::Error> {
+        ("op", self.op.as_str()).encode(encoder.encode_label())?;
+        if let Some(group) = &self.group {
+            ("group", group.as_str()).encode(encoder.encode_label())?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct RetryLabels {
+    op: String,
+    outcome: &'static str,
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
@@ -102,6 +166,67 @@ fn request_duration_histogram() -> Histogram {
     Histogram::new(exponential_buckets(0.0005, 2.0, 16))
 }
 
+fn build_info_gauge(build: &BuildInfo<'_>) -> Family<BuildLabels, Gauge> {
+    let family = Family::<BuildLabels, Gauge>::default();
+    family
+        .get_or_create(&BuildLabels {
+            version: build.version.to_owned(),
+            protocol: build.protocol.to_owned(),
+        })
+        .set(1);
+    family
+}
+
+/// A family of counters, registered under `name` (which the exposition ends in `_total`).
+fn counters<Labels>(registry: &mut Registry, name: &str, help: &str) -> Family<Labels, Counter>
+where
+    Labels: Clone + Hash + Eq + EncodeLabelSet + fmt::Debug + Send + Sync + 'static,
+{
+    let family = Family::default();
+    registry.register(name, help, family.clone());
+    family
+}
+
+/// The counters of what an admission answered: a dedup result and a refusing quota.
+fn admission_counters(
+    registry: &mut Registry,
+) -> (
+    Family<DedupLabels, Counter>,
+    Family<ThrottleLabels, Counter>,
+) {
+    let dedup = counters(
+        registry,
+        "ostrel_dedup",
+        "Calls that claimed an idempotency key, by what the Backend answered",
+    );
+    let throttled = counters(
+        registry,
+        "ostrel_throttled",
+        "Admission tries a quota refused",
+    );
+    (dedup, throttled)
+}
+
+/// The counters of what the end of an attempt led to: a redelivery and a retry.
+fn led_to_counters(
+    registry: &mut Registry,
+) -> (
+    Family<RedeliveryLabels, Counter>,
+    Family<RetryLabels, Counter>,
+) {
+    let redeliveries = counters(
+        registry,
+        "ostrel_redeliveries",
+        "Attempts queued again after the attempt that held them ended without an answer",
+    );
+    let retries = counters(
+        registry,
+        "ostrel_retries",
+        "Attempts scheduled after the attempt retried ended or was stopped",
+    );
+    (redeliveries, retries)
+}
+
 /// Every metric a node exposes. A node holds one, shared by everything that measures.
 #[derive(Debug)]
 pub struct Metrics {
@@ -110,8 +235,12 @@ pub struct Metrics {
     admission_duration: HistogramFamily<OpLabels>,
     deprecated_calls: Family<OpLabels, Counter>,
     calls: Family<CallLabels, Counter>,
+    dedup: Family<DedupLabels, Counter>,
+    throttled: Family<ThrottleLabels, Counter>,
     call_duration: HistogramFamily<CallOutcomeLabels>,
     attempts: Family<AttemptLabels, Counter>,
+    redeliveries: Family<RedeliveryLabels, Counter>,
+    retries: Family<RetryLabels, Counter>,
     reaper_claims: Family<KindLabels, Counter>,
     reaper_passes: Family<KindLabels, Counter>,
     sweeper_passes: Family<KindLabels, Counter>,
@@ -128,12 +257,18 @@ impl Metrics {
             [(Cow::Borrowed("node"), Cow::Owned(node.to_string()))].into_iter(),
         );
         let calls = Family::default();
+        let (dedup, throttled) = admission_counters(&mut registry);
         let call_duration =
             Family::new_with_constructor(call_duration_histogram as fn() -> Histogram);
         let admission_duration =
             Family::new_with_constructor(request_duration_histogram as fn() -> Histogram);
         let attempts = Family::default();
-        let deprecated_calls = Family::default();
+        let (redeliveries, retries) = led_to_counters(&mut registry);
+        let deprecated_calls = counters(
+            &mut registry,
+            "ostrel_deprecated_calls",
+            "Calls admitted to an op its contract deprecates",
+        );
         let backend_requests =
             Family::new_with_constructor(request_duration_histogram as fn() -> Histogram);
         let backend_errors = Family::default();
@@ -141,13 +276,7 @@ impl Metrics {
         let reaper_passes = Family::default();
         let sweeper_passes = Family::default();
         let registry_invalid_ops = Gauge::default();
-        let build_info = Family::<BuildLabels, Gauge>::default();
-        build_info
-            .get_or_create(&BuildLabels {
-                version: build.version.to_owned(),
-                protocol: build.protocol.to_owned(),
-            })
-            .set(1);
+        let build_info = build_info_gauge(build);
 
         registry.register(
             "ostrel_calls",
@@ -165,11 +294,6 @@ impl Metrics {
             admission_duration.clone(),
         );
         registry.register("ostrel_attempts", "Attempts that ended", attempts.clone());
-        registry.register(
-            "ostrel_deprecated_calls",
-            "Calls admitted to an op its contract deprecates",
-            deprecated_calls.clone(),
-        );
         registry.register(
             "ostrel_backend_requests_seconds",
             "Seconds a Backend method call took",
@@ -211,8 +335,12 @@ impl Metrics {
             admission_duration,
             deprecated_calls,
             calls,
+            dedup,
+            throttled,
             call_duration,
             attempts,
+            redeliveries,
+            retries,
             reaper_claims,
             reaper_passes,
             sweeper_passes,
@@ -247,6 +375,55 @@ impl Metrics {
         self.call_duration
             .get_or_create(&CallOutcomeLabels { op, outcome })
             .observe(finished.duration.as_secs_f64());
+    }
+
+    /// A call the admission refused: it is counted under the outcome the caller got and has no duration, as it
+    /// never ran.
+    pub fn call_refused(&self, op: &OpId, exchange_pattern: ExchangePattern, outcome: OutcomeCode) {
+        self.calls
+            .get_or_create(&CallLabels {
+                op: op.to_string(),
+                exchange_pattern: exchange_pattern.as_str_name(),
+                outcome: outcome.as_str_name(),
+            })
+            .inc();
+    }
+
+    pub fn dedup_answered(&self, op: &OpId, result: DedupResult) {
+        self.dedup
+            .get_or_create(&DedupLabels {
+                op: op.to_string(),
+                result: result.label(),
+            })
+            .inc();
+    }
+
+    /// An admission try that the quota `quota` refused.
+    pub fn throttled(&self, op: &OpId, quota: &str) {
+        self.throttled
+            .get_or_create(&ThrottleLabels {
+                op: op.to_string(),
+                quota: quota.to_owned(),
+            })
+            .inc();
+    }
+
+    pub fn retried(&self, retried: &Retried) {
+        self.retries
+            .get_or_create(&RetryLabels {
+                op: retried.op.to_string(),
+                outcome: retried.outcome.as_str_name(),
+            })
+            .inc();
+    }
+
+    pub fn redelivered(&self, redelivered: &Redelivered) {
+        self.redeliveries
+            .get_or_create(&RedeliveryLabels {
+                op: redelivered.op.to_string(),
+                group: self.group_label.then(|| redelivered.group.to_string()),
+            })
+            .inc();
     }
 
     pub fn attempt_ended(&self, ended: &AttemptEnded) {

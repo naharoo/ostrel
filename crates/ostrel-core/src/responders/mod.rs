@@ -10,6 +10,7 @@ pub mod credits;
 pub mod detail;
 pub mod heartbeat;
 pub mod invocation_types;
+pub mod queue_watch;
 pub mod registration;
 pub mod responder_contract;
 pub mod result;
@@ -38,6 +39,7 @@ pub use self::credits::{
 };
 pub use self::heartbeat::{AttemptHeartbeat, InvalidProgressReport, ProgressReport};
 pub use self::invocation_types::InvocationTypes;
+pub use self::queue_watch::{QueueWatch, Reopened};
 pub use self::registration::{
     AcceptedRegistration, RegisterRefused, RegistrationRequest, RegistrationRules,
     accept_registration,
@@ -49,10 +51,15 @@ pub use self::session_token::{SessionToken, Unauthenticated};
 pub use self::settings::{Capacity, InstanceLabels, InstanceLabelsError};
 use crate::dispatch::{Dispatcher, GroupDraw};
 use crate::node_clock::NodeClock;
+use crate::retry_decision::BackoffDraw;
+use crate::subscriptions::Subscriptions;
 /// The Backend types these use cases carry, re-exported for the driving adapter that serves a Session and
 /// may not depend on `ostrel-backend` itself.
 pub use ostrel_backend::BackendError;
 pub use ostrel_backend::types::{AttemptState, Invocation, LeaseState, RevisionNumber, SessionId};
+pub use ostrel_backend::types::{
+    Channel as BackendChannel, Event as BackendEvent, QueueGroup as BackendQueueGroup,
+};
 
 /// One responder instance's Session on this node: the Session's id, the Client its `Hello` authenticated as
 /// and the instance labels every attempt it claims keeps.
@@ -163,7 +170,9 @@ pub struct ResponderSessions<'a> {
     responders: RespondersConfig,
     caps: CapsConfig,
     node_id: NodeId,
+    subscriptions: Subscriptions,
     waking: Option<Waking>,
+    backoff: BackoffDraw<'a>,
 }
 
 struct Waking {
@@ -197,8 +206,17 @@ impl<'a> ResponderSessions<'a> {
             responders: responders.clone(),
             caps: caps.clone(),
             node_id,
+            subscriptions: Subscriptions::of_node(backend.capabilities(), node_id),
             waking: None,
+            backoff: BackoffDraw::UNIFORM,
         }
+    }
+
+    /// Draws the jitter of the backoff of the retry a result asks for, and of the calls this node dispatches
+    /// when a registration wakes them, from `backoff`, which is the uniform draw unless a node says otherwise.
+    #[must_use]
+    pub fn backing_off_by(self, backoff: BackoffDraw<'a>) -> Self {
+        Self { backoff, ..self }
     }
 
     /// A registration this node accepts dispatches the calls waiting for the responders of its ops at once,
@@ -255,10 +273,16 @@ impl<'a> ResponderSessions<'a> {
             instance.token.client(),
             held,
             &self.rules(),
-            crate::node_clock::system_time(self.clock.local_now()),
+            crate::node_clock::system_time(self.clock.local_wall_now()),
         )
         .map_err(RegisterError::Refused)?;
         let lease_expires_at = self.lease_end()?;
+        let queues = QueueWatch::of_registration(
+            &self.subscriptions,
+            accepted.reg_id,
+            &accepted.group,
+            &accepted.ops,
+        );
         self.backend
             .register(Registration {
                 reg_id: accepted.reg_id,
@@ -284,6 +308,7 @@ impl<'a> ResponderSessions<'a> {
                 | BackendError::Internal { .. }) => RegisterError::Backend(other),
             })?;
         held.hold(accepted.reg_id, accepted.capacity);
+        held.watch_queues(&accepted.reg_id, queues);
         self.ask_for_a_wake(&accepted.ops);
         Ok(Registered {
             reg_id: accepted.reg_id,
@@ -316,7 +341,8 @@ impl<'a> ResponderSessions<'a> {
             self.clock,
             &waking.housekeeping,
             GroupDraw::UNIFORM,
-        );
+        )
+        .backing_off_by(self.backoff);
         for op in ops {
             if let Err(error) = dispatcher.dispatch_waiting(op).await {
                 tracing::warn!(%op, %error, "the calls waiting for a registered op were not dispatched; their reaper does");
@@ -493,6 +519,12 @@ impl<'a> ResponderSessions<'a> {
         }))
     }
 
+    /// Subscribes to the channels of a registration's queues for at most [`QueueWatch::OPEN_BOUND`], which the
+    /// Session's loop does beside its frames, never inside a claim.
+    pub async fn reopen_queue_watch(&self, channels: &[BackendChannel]) -> Reopened {
+        QueueWatch::subscribe(self.backend, channels).await
+    }
+
     /// Claims as many invocations as the registration has credits, and nothing at all while it has none. Each
     /// invocation claimed spends a credit and counts as in flight until its attempt ends. A claim whose answer
     /// the Backend lost is repeated as it was made, with no credit needed, while the Backend can still replay it,
@@ -574,6 +606,7 @@ impl<'a> ResponderSessions<'a> {
             &instance.session_id,
             attempt,
             reported,
+            &self.backoff,
         )
         .await;
         if matches!(

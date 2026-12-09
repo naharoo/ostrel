@@ -15,7 +15,7 @@ use ostrel_core::cancellation::Cancellations;
 use ostrel_core::responders::session_token::SessionToken;
 use ostrel_core::responders::{ResponderInstance, ResponderSessions, SessionId};
 use ostrel_edge_grpc::gateway::session::use_cases::{
-    DeclareInvocationTypes, ResponderUseCases, Session,
+    DeclareInvocationTypes, ReopenQueueWatch, ResponderUseCases, Session,
 };
 use ostrel_edge_grpc::gateway::use_cases::CallUseCases;
 
@@ -101,6 +101,11 @@ fn declaring_types(sessions: &'static ResponderSessions<'static>) -> DeclareInvo
     Arc::new(move |op, revision| {
         Box::pin(async move { sessions.invocation_types(&op, revision).await })
     })
+}
+
+/// The subscriptions a Session asks for again when a registration's queue watch is closed.
+fn reopening_queue_watches(sessions: &'static ResponderSessions<'static>) -> ReopenQueueWatch {
+    Arc::new(move |channels| Box::pin(async move { sessions.reopen_queue_watch(&channels).await }))
 }
 
 /// Binds every responder use case to the node's Sessions.
@@ -194,6 +199,7 @@ pub fn responder_use_cases(
             })
         }),
         types: declaring_types(sessions),
+        reopen: reopening_queue_watches(sessions),
         complete: Arc::new(move |mut session: Session, attempt, reported| {
             Box::pin(async move {
                 let completed = sessions

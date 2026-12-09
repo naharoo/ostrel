@@ -9,11 +9,12 @@ use tokio::io::{AsyncBufReadExt as _, AsyncRead, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::watch;
 
+use crate::interference::{CHAOS_DIR_VAR, LAUNCH_TOKEN_VAR};
 use crate::node_config::{Extra, NodeConfig, REDIS_URL_VAR, SIGNING_KEYS_VAR, Timing};
 use crate::ports::Ports;
 use crate::proxy::Proxy;
-use crate::shared_clock::{CLOCK_FILE_NAME, CLOCK_FILE_VAR};
-use crate::wait::{GRACE, POLL_INTERVAL, Stalled, bounded};
+use crate::shared_clock::{CLOCK_FILE_NAME, CLOCK_FILE_VAR, CLOCK_TOKEN_VAR};
+use crate::wait::{Alarms, GRACE, POLL_INTERVAL, Stalled, bounded};
 
 /// How long any read of a node's ops port is given before it fails: the suite's own failure bound.
 pub const HTTP_READ_BOUND: Duration = GRACE;
@@ -37,6 +38,11 @@ pub struct Launch {
     pub extra: Extra,
 }
 
+/// The directory whose arm files the node honours, or none where the scenario arms nothing.
+pub(crate) fn chaos_dir_of(launch: &Launch) -> Option<&Path> {
+    launch.extra.interference.then_some(launch.dir.as_path())
+}
+
 /// Why a node did not start.
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
@@ -57,13 +63,23 @@ pub enum StartError {
 pub struct Logs {
     lines: Arc<Mutex<Vec<String>>>,
     open_streams: Arc<watch::Sender<usize>>,
+    alarms: Arc<Alarms>,
 }
 
 impl Default for Logs {
+    /// Logs whose warnings and errors join those every stall reports.
     fn default() -> Self {
+        Self::noting_in(Arc::clone(Alarms::global()))
+    }
+}
+
+impl Logs {
+    /// Logs that note the warnings and errors of the streams collected from in `alarms`.
+    pub fn noting_in(alarms: Arc<Alarms>) -> Self {
         Self {
             lines: Arc::default(),
             open_streams: Arc::new(watch::Sender::new(0)),
+            alarms,
         }
     }
 }
@@ -120,6 +136,16 @@ impl Logs {
         *self.open_streams.borrow() == 0
     }
 
+    /// Whether a node logged `message` with `field` set to `value`, as one line of JSON.
+    pub fn says(&self, message: &str, field: &str, value: &str) -> bool {
+        self.lines().iter().any(|line| {
+            serde_json::from_str::<serde_json::Value>(line).is_ok_and(|line| {
+                line.get("msg").and_then(serde_json::Value::as_str) == Some(message)
+                    && line.get(field).and_then(serde_json::Value::as_str) == Some(value)
+            })
+        })
+    }
+
     pub fn lines(&self) -> Vec<String> {
         self.lines
             .lock()
@@ -141,6 +167,7 @@ impl Logs {
             let _ended = StreamEnded(Arc::clone(&logs.open_streams));
             let mut lines = BufReader::new(stream).lines();
             while let Ok(Some(line)) = lines.next_line().await {
+                logs.alarms.note(&line);
                 logs.push(line);
             }
         });
@@ -164,6 +191,7 @@ pub struct Node {
     config_path: PathBuf,
     http: reqwest::Client,
     redis_relay: Option<Proxy>,
+    launch_token: String,
 }
 
 impl Node {
@@ -200,6 +228,7 @@ impl Node {
             .dir
             .join(format!("node-{}.yaml", uuid::Uuid::now_v7()));
         std::fs::write(&config_path, config.render()).map_err(StartError::Config)?;
+        let launch_token = uuid::Uuid::now_v7().to_string();
         let mut command = Command::new(&launch.binary);
         if let Some(level) = &launch.extra.log_level {
             command.arg("--log-level").arg(level);
@@ -214,8 +243,15 @@ impl Node {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        if let Some(dir) = chaos_dir_of(launch) {
+            command
+                .env(CHAOS_DIR_VAR, dir)
+                .env(LAUNCH_TOKEN_VAR, &launch_token);
+        }
         if launch.extra.options.manual_clock {
-            command.env(CLOCK_FILE_VAR, launch.dir.join(CLOCK_FILE_NAME));
+            command
+                .env(CLOCK_FILE_VAR, launch.dir.join(CLOCK_FILE_NAME))
+                .env(CLOCK_TOKEN_VAR, &launch_token);
         }
         let mut child = command.spawn().map_err(StartError::Spawn)?;
         let logs = Logs::default();
@@ -232,6 +268,7 @@ impl Node {
             config_path,
             http: reqwest::Client::new(),
             redis_relay,
+            launch_token,
         };
         node.until_ready().await?;
         Ok(node)
@@ -387,6 +424,12 @@ impl Node {
             within,
         })?;
         Ok(self.logs.completed_after_exit(status, GRACE).await?)
+    }
+
+    /// The name of this launch of the node: the manual clock's moves are acknowledged under it and the files of
+    /// the chaos interference are named by it, where a process id is reused once its process has ended.
+    pub fn launch_token(&self) -> &str {
+        &self.launch_token
     }
 
     /// The process id of the node, until it has exited: a process that exited and was not yet waited for has

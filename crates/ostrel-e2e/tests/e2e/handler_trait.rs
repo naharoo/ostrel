@@ -9,6 +9,7 @@ use ostrel_backend::types::ExpiryKind;
 use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::config_options::{ConfigOptions, RetrySpec};
 use ostrel_e2e::node_config::{Extra, Timing};
+use ostrel_e2e::session_fence::Dead;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, CARRIER, REFUSAL_MESSAGE, RETRY_MESSAGE};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -21,10 +22,10 @@ use ostrel_testkit::shipping_contract::{ShipmentsClient, pb as shipping};
 use prost::Message as _;
 
 use crate::support::{
-    FIRST_BACKOFF, LEASE_TTL, LONG_CALL, LONGEST_CALL, Test, accepted, cluster_serving_contracts,
+    FIRST_BACKOFF, LONG_CALL, LONGEST_CALL, Test, accepted, cluster_serving_contracts,
     cluster_serving_shipping, cluster_with, create_call, on_a_manual_clock, options, order_call,
-    outcome_of, recorded, retry_policy, retrying, summed, triple, until_attempts_ended,
-    until_backing_off,
+    outcome_of, past_the_avoiding_of_the_retry, recorded, retry_policy, retrying, summed, triple,
+    until_attempts_ended, until_backing_off, with_tokens_out_of_reach_of_the_clock,
 };
 use crate::waiting::until_in;
 
@@ -57,6 +58,7 @@ async fn a_retryable_declared_error_is_retried_and_the_call_ends_with_the_later_
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
+    past_the_avoiding_of_the_retry(&cluster, call_id).await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
     assert_eq!(
@@ -237,7 +239,7 @@ async fn a_handler_that_returns_its_cancellation_after_a_cancel_ends_the_call_ca
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cancellation_returned_by_the_second_attempt_of_a_redelivered_call_ends_it_cancelled_by_the_ack()
 -> Test {
-    let cluster = cluster_with(on_a_manual_clock(1)).await?;
+    let cluster = cluster_with(with_tokens_out_of_reach_of_the_clock(on_a_manual_clock(1))).await?;
     let mut lost = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
@@ -247,10 +249,13 @@ async fn a_cancellation_returned_by_the_second_attempt_of_a_redelivered_call_end
     let call_id = handle.call_id();
     lost.event("the first attempt starting", &started, GRACE)
         .await?;
+    let session = cluster.session_serving(Orders::CREATE, "warehouse").await?;
     let standby = cluster.responder(0, "warehouse", 1)?;
-    lost.kill().await?;
+    standby.until_ready(GRACE).await?;
+    let killed = cluster.kill_responder(&mut lost, None, &session).await?;
+    let call = call_id.to_string();
     cluster
-        .advance_clock_renewing(LEASE_TTL + Duration::from_secs(1), Orders::CREATE, 1)
+        .advance_clock_past_the_lease(Orders::CREATE, 1, &[Dead::new(&killed, &call)])
         .await?;
     standby
         .event("the redelivered attempt starting", &started, GRACE)
@@ -449,6 +454,7 @@ async fn a_retryable_declared_error_of_an_op_that_retries_on_nothing_else_is_ret
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
+    past_the_avoiding_of_the_retry(&cluster, call_id).await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
     assert_eq!(
@@ -522,6 +528,7 @@ async fn a_cancellation_nobody_asked_for_is_a_failed_attempt_that_a_policy_retry
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
+    past_the_avoiding_of_the_retry(&cluster, call_id).await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
     let Completion::Failed(failure) = &completion else {

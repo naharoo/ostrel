@@ -632,6 +632,152 @@ async fn an_attach_to_a_call_in_progress_knows_whether_it_is_a_broadcast_from_th
     );
 }
 
+#[tokio::test]
+async fn a_joined_caller_is_sent_the_branches_of_a_broadcast_it_learns_from_its_own_first_read() {
+    let fleet = BroadcastFixture::running(CallSettings::default(), |_policy| {}).await;
+    answer(&fleet, "us", b"us-response").await;
+
+    let polled = wake(
+        &fleet,
+        &Attachment::joined(fleet.call_id, fleet.deadline),
+        &given(&[]),
+    )
+    .await
+    .expect("the wake is answered");
+
+    assert_eq!(
+        polled.branches,
+        vec![the_branch(&fleet, "us", b"us-response").await]
+    );
+}
+
+#[tokio::test]
+async fn a_wake_of_a_joined_caller_reads_the_call_to_learn_its_kind_before_the_branches_and_the_call()
+ {
+    let fleet = BroadcastFixture::running(CallSettings::default(), |_policy| {}).await;
+
+    let polled = wake(
+        &fleet,
+        &Attachment::joined(fleet.call_id, fleet.deadline),
+        &given(&[]),
+    )
+    .await
+    .expect("the wake is answered");
+
+    assert_eq!(
+        polled,
+        Polled {
+            branches: Vec::new(),
+            waiting: polling_after_a_second(),
+            progress: None,
+        }
+    );
+    assert_eq!(
+        the_calls(&fleet),
+        vec![
+            FakeCall::Call {
+                call_id: fleet.call_id
+            },
+            FakeCall::BranchResults {
+                call_id: fleet.call_id,
+                excluded: given(&[]),
+            },
+            FakeCall::Call {
+                call_id: fleet.call_id
+            },
+        ],
+        "one read of the call more than the wake of an attachment that knows its kind"
+    );
+}
+
+#[tokio::test]
+async fn a_joined_caller_of_a_unicast_call_is_sent_no_branch_and_no_branch_is_read() {
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let node = Node::of(&fixture.backend).await;
+    fixture.backend.take_calls();
+
+    let polled = attachments(&node, &fixture.backend, &fixture.latest)
+        .poll_with_branches(
+            &Attachment::joined(fixture.call_id, fixture.deadline),
+            &given(&[]),
+        )
+        .await
+        .expect("a unicast call answers");
+
+    assert_eq!(
+        polled,
+        Polled {
+            branches: Vec::new(),
+            waiting: polling_after_a_second(),
+            progress: None,
+        }
+    );
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![
+            FakeCall::Call {
+                call_id: fixture.call_id
+            },
+            FakeCall::Call {
+                call_id: fixture.call_id
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_joined_caller_whose_first_read_finds_no_record_is_refused_not_found() {
+    let fleet = BroadcastFixture::running(CallSettings::default(), |_policy| {}).await;
+    fleet.backend.lose_record(fleet.call_id);
+
+    let refused = wake(
+        &fleet,
+        &Attachment::joined(fleet.call_id, fleet.deadline),
+        &given(&[]),
+    )
+    .await;
+
+    assert_eq!(
+        refused,
+        Err(CallRefused::NotFound {
+            call_id: fleet.call_id
+        })
+    );
+    assert_eq!(
+        the_calls(&fleet),
+        vec![FakeCall::Call {
+            call_id: fleet.call_id
+        }]
+    );
+}
+
+#[tokio::test]
+async fn a_joined_caller_whose_first_read_fails_is_refused_with_the_failure() {
+    let fleet = BroadcastFixture::running(CallSettings::default(), |_policy| {}).await;
+    let node = Node::of(&fleet.backend).await;
+    fleet.backend.fail(FailingMethod::Call, 1);
+    fleet.backend.take_calls();
+
+    let refused = attachments(&node, &fleet.backend, &fleet.latest)
+        .poll_with_branches(
+            &Attachment::joined(fleet.call_id, fleet.deadline),
+            &given(&[]),
+        )
+        .await;
+
+    assert!(
+        matches!(refused, Err(CallRefused::Backend(_))),
+        "{refused:?}"
+    );
+    assert_eq!(
+        the_calls(&fleet),
+        vec![FakeCall::Call {
+            call_id: fleet.call_id
+        }],
+        "a branch is read only once the call is known to be a Broadcast"
+    );
+}
+
 fn a_report(percent: Option<u32>, message: &str) -> Progress {
     Progress {
         percent,
@@ -771,6 +917,67 @@ async fn a_wake_of_a_unicast_call_carries_the_report_its_record_holds_with_the_t
             call_id: fixture.call_id
         }],
         "the report comes from the read of the call the wake already makes"
+    );
+}
+
+#[tokio::test]
+async fn a_caller_that_joined_a_call_has_the_kind_of_the_call_read_once_for_all_its_polls() {
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let node = Node::of(&fixture.backend).await;
+    let joined = Attachment::joined(fixture.call_id, fixture.deadline);
+    let later_poll_of_the_party = joined.clone();
+    fixture.backend.take_calls();
+
+    for attachment in [&joined, &later_poll_of_the_party] {
+        attachments(&node, &fixture.backend, &fixture.latest)
+            .poll_with_branches(attachment, &given(&[]))
+            .await
+            .expect("a unicast call answers");
+    }
+
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![
+            FakeCall::Call {
+                call_id: fixture.call_id
+            };
+            3
+        ],
+        "the first poll reads the call for its kind and for its answer, the second only for its answer"
+    );
+}
+
+#[tokio::test]
+async fn a_caller_that_joined_a_broadcast_has_its_branches_read_by_every_poll_and_the_kind_read_once()
+ {
+    let fleet = BroadcastFixture::running(CallSettings::default(), |_policy| {}).await;
+    answer(&fleet, "eu", b"e").await;
+    let node = Node::of(&fleet.backend).await;
+    let joined = Attachment::joined(fleet.call_id, fleet.deadline);
+    let later_poll_of_the_party = joined.clone();
+    fleet.backend.take_calls();
+
+    let first = attachments(&node, &fleet.backend, &fleet.latest)
+        .poll_with_branches(&joined, &given(&[]))
+        .await
+        .expect("the call answers");
+    let second = attachments(&node, &fleet.backend, &fleet.latest)
+        .poll_with_branches(&later_poll_of_the_party, &given(&[]))
+        .await
+        .expect("the call answers");
+
+    let reads_of_the_call = the_calls(&fleet)
+        .into_iter()
+        .filter(|call| matches!(call, FakeCall::Call { .. }))
+        .count();
+    assert_eq!(
+        (
+            first.branches.len(),
+            second.branches.len(),
+            reads_of_the_call
+        ),
+        (1, 1, 3),
+        "the first poll reads the call for its kind and for its answer, the second only for its answer"
     );
 }
 

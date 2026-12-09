@@ -5,12 +5,12 @@ use bytes::Bytes;
 use ostrel_backend::conformance::call_every_method;
 use ostrel_backend::types::{
     Admission, AppErrorBlob, AttemptProgress, AttemptState, CallFilter, CallSelector, CallState,
-    CallSummary, CancelRequest, CancelResult, Capabilities, Made, NewCall, Page, Paged,
-    ResolveReason, ResolveTarget, StateFilter,
+    CallSummary, CancelRequest, CancelResult, Capabilities, LedTo, Made, NewCall, Page, Paged,
+    ResolveReason, ResolveTarget, StateFilter, Transition,
 };
 use ostrel_backend::{BackendError, LAYOUT_VERSION, LayoutCheckError, check_layout};
 use ostrel_proto::identifiers::{AttemptNumber, CallId, GroupName, NodeId};
-use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, Outcome, OutcomeCode};
 use redis::AsyncCommands;
 
 use super::*;
@@ -946,6 +946,206 @@ async fn key_exists(redis: &TestRedis, key: &str) -> bool {
 
 const QUEUE: &str = "test:q:acme.orders.v1.Orders/Create:default";
 
+/// A call admitted by a build that did not write the `pattern` field of the call hash.
+async fn admit_as_an_earlier_build_did(
+    redis: &TestRedis,
+    backend: &RedisBackend,
+    pattern: ExchangePattern,
+) -> NewCall {
+    let mut call = sample_call();
+    call.record.exchange_pattern = pattern.into();
+    backend.admit(call.clone()).await.unwrap();
+    let removed: i64 = redis
+        .admin()
+        .await
+        .hdel(format!("test:call:{}", call.call_id), "pattern")
+        .await
+        .unwrap();
+    assert_eq!(removed, 1);
+    call
+}
+
+#[tokio::test]
+async fn a_call_admitted_without_a_stored_pattern_dispatches_naming_the_pattern_of_its_record() {
+    for pattern in [
+        ExchangePattern::RequestResponse,
+        ExchangePattern::RequestStream,
+        ExchangePattern::StreamRequest,
+        ExchangePattern::Channel,
+    ] {
+        let redis = TestRedis::start().await;
+        let backend = connect(&redis).await;
+        let call = admit_as_an_earlier_build_did(&redis, &backend, pattern).await;
+        let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+
+        let dispatched = backend
+            .dispatch(&call.call_id, to_default(queue_expires_at))
+            .await
+            .unwrap();
+
+        let Transition::Applied(moved) = dispatched else {
+            panic!("expected the dispatch to apply, got {dispatched:?}");
+        };
+        assert_eq!(moved.call.exchange_pattern, pattern);
+        assert_eq!(moved.call.op, call.op);
+    }
+}
+
+#[tokio::test]
+async fn a_call_admitted_without_a_stored_pattern_cancels_naming_the_pattern_of_its_record() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let call =
+        admit_as_an_earlier_build_did(&redis, &backend, ExchangePattern::RequestStream).await;
+
+    let cancelled = backend
+        .cancel(
+            CallSelector::CallId(call.call_id),
+            CancelRequest {
+                reason: "no".to_owned(),
+                by: "client".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let CancelResult::Finished { moved, .. } = cancelled else {
+        panic!("expected the cancel to finish the call, got {cancelled:?}");
+    };
+    assert_eq!(moved.call.exchange_pattern, ExchangePattern::RequestStream);
+    assert_eq!(moved.call.op, call.op);
+}
+
+/// Admits, queues and has a responder claim a request-stream call, then removes the `pattern` field of its call
+/// hash as a build that did not write it left the hash. Returns the claimed attempt.
+async fn run_as_an_earlier_build_did(
+    redis: &TestRedis,
+    backend: &RedisBackend,
+    call: &mut NewCall,
+) -> AttemptRef {
+    call.record.exchange_pattern = ExchangePattern::RequestStream.into();
+    let attempt = run_call(redis, backend, call).await;
+    let removed: i64 = redis
+        .admin()
+        .await
+        .hdel(format!("test:call:{}", call.call_id), "pattern")
+        .await
+        .unwrap();
+    assert_eq!(removed, 1);
+    attempt
+}
+
+fn result_ok() -> AttemptResult {
+    AttemptResult::Ok {
+        result: Bytes::from_static(b"order 42"),
+    }
+}
+
+#[tokio::test]
+async fn a_call_admitted_without_a_stored_pattern_completes_and_replays_naming_its_pattern() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let mut call = sample_call();
+    call.record.policy.as_mut().unwrap().result_retention_ms = 900_000;
+    let attempt = run_as_an_earlier_build_did(&redis, &backend, &mut call).await;
+
+    let first = backend
+        .complete(&attempt, result_ok(), Next::Final)
+        .await
+        .unwrap();
+    let replay = backend
+        .complete(&attempt, result_ok(), Next::Final)
+        .await
+        .unwrap();
+
+    for (completion, made) in [(first, Made::New), (replay, Made::Replay)] {
+        let Completion::Accepted { moved, .. } = completion else {
+            panic!("expected the result to be accepted, got {completion:?}");
+        };
+        assert_eq!(moved.made, made);
+        assert_eq!(moved.call.exchange_pattern, ExchangePattern::RequestStream);
+        assert_eq!(moved.call.op, call.op);
+    }
+}
+
+#[tokio::test]
+async fn a_call_admitted_without_a_stored_pattern_completes_naming_its_pattern_when_nothing_is_retained()
+ {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let mut call = sample_call();
+    let attempt = run_as_an_earlier_build_did(&redis, &backend, &mut call).await;
+
+    let completion = backend
+        .complete(&attempt, result_ok(), Next::Final)
+        .await
+        .unwrap();
+
+    let Completion::Accepted { moved, .. } = completion else {
+        panic!("expected the result to be accepted, got {completion:?}");
+    };
+    assert_eq!(moved.made, Made::New);
+    assert_eq!(moved.call.exchange_pattern, ExchangePattern::RequestStream);
+}
+
+#[tokio::test]
+async fn a_call_admitted_without_a_stored_pattern_cancels_and_replays_naming_its_pattern() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let mut call = sample_call();
+    run_as_an_earlier_build_did(&redis, &backend, &mut call).await;
+    let cancel = || {
+        backend.cancel(
+            CallSelector::CallId(call.call_id),
+            CancelRequest {
+                reason: "no".to_owned(),
+                by: "client".to_owned(),
+            },
+        )
+    };
+
+    let first = cancel().await.unwrap();
+    let replay = cancel().await.unwrap();
+
+    for (cancelled, made) in [(first, Made::New), (replay, Made::Replay)] {
+        let CancelResult::Stopping { moved, .. } = cancelled else {
+            panic!("expected the running call to be stopping, got {cancelled:?}");
+        };
+        assert_eq!(moved.made, made);
+        assert_eq!(moved.call.exchange_pattern, ExchangePattern::RequestStream);
+        assert_eq!(moved.call.op, call.op);
+    }
+}
+
+#[tokio::test]
+async fn a_call_admitted_without_a_stored_pattern_resolves_naming_its_pattern() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let mut call = sample_call();
+    run_as_an_earlier_build_did(&redis, &backend, &mut call).await;
+
+    let resolved = backend
+        .resolve(Resolve {
+            reason: ResolveReason::Fail {
+                outcome: Outcome {
+                    code: OutcomeCode::Internal.into(),
+                    ..Outcome::default()
+                },
+            },
+            target: ResolveTarget::Call(call.call_id),
+            next: Next::Final,
+        })
+        .await
+        .unwrap();
+
+    let Transition::Applied(moved) = resolved else {
+        panic!("expected the failure to apply, got {resolved:?}");
+    };
+    assert_eq!(moved.made, Made::New);
+    assert_eq!(moved.call.exchange_pattern, ExchangePattern::RequestStream);
+    assert_eq!(moved.call.op, call.op);
+}
+
 #[tokio::test]
 async fn admit_stores_the_call_its_watchdog_and_deadline_entries_and_lists_it_active() {
     let redis = TestRedis::start().await;
@@ -969,6 +1169,7 @@ async fn admit_stores_the_call_its_watchdog_and_deadline_entries_and_lists_it_ac
             "dispatch_grace",
             "init",
             "op",
+            "pattern",
             "result_retention",
             "scope",
             "state",
@@ -984,6 +1185,7 @@ async fn admit_stores_the_call_its_watchdog_and_deadline_entries_and_lists_it_ac
         .unwrap();
     for (field, value) in [
         ("op", CREATE.to_owned()),
+        ("pattern", "1".to_owned()),
         ("state", "ADMITTED".to_owned()),
         ("br::state", "ADMITTED".to_owned()),
         ("br::current_attempt", "1".to_owned()),
@@ -2366,6 +2568,124 @@ mod test_clock {
 
         assert_eq!(stored_keys(&redis).await, ["test:exp:NodeLease"]);
     }
+
+    /// A call that waits for a responder until five seconds after the clock's now, as the build before the index of
+    /// an op's waiting calls wrote it: the `Wait` entry and the call, and no member of the op's waiting index.
+    async fn waiting_as_an_earlier_build_wrote_it(
+        redis: &TestRedis,
+        backend: &RedisBackend,
+        clock: &ManualClock,
+    ) -> NewCall {
+        let mut call = sample_call();
+        call.deadline = Ts::try_from(4_000_000_000_000_000).unwrap();
+        backend.admit(call.clone()).await.unwrap();
+        let until = Ts::try_from(clock.now().unix_micros() + 5_000_000).unwrap();
+        backend.wait(&call.call_id, until, None).await.unwrap();
+        let removed: i64 = redis
+            .admin()
+            .await
+            .zrem(WAITING_INDEX, call.call_id.to_string())
+            .await
+            .unwrap();
+        assert_eq!(removed, 1);
+        assert_eq!(scored(redis, WAITING_INDEX).await, []);
+        call
+    }
+
+    async fn claimed_wait_entry_of(backend: &RedisBackend, call: &NewCall) {
+        let claimed = backend
+            .claim_expired(ExpiryKind::Wait, 10, Duration::from_secs(30))
+            .await
+            .unwrap();
+        assert_eq!(
+            claimed
+                .iter()
+                .map(|entry| (entry.kind(), entry.subject().clone()))
+                .collect::<Vec<_>>(),
+            [(
+                ExpiryKind::Wait,
+                ostrel_backend::types::ExpirySubject::Call(call.call_id)
+            )],
+            "the Wait reaper claims the entry of the call the index never held"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_waiting_call_written_before_the_waiting_index_is_dispatched_by_its_wait_reaper_once_a_group_serves_its_op()
+     {
+        let redis = TestRedis::start().await;
+        let (backend, clock) = connect_at(&redis, 5_000_000).await;
+        let call = waiting_as_an_earlier_build_wrote_it(&redis, &backend, &clock).await;
+        let wake_found = backend
+            .calls(
+                CallFilter {
+                    op: Some(create()),
+                    state: Some(StateFilter::Is(CallState::Waiting)),
+                    ..CallFilter::default()
+                },
+                Page {
+                    after: None,
+                    limit: NonZeroU32::new(100).unwrap(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            wake_found.items,
+            [],
+            "the registration's wake does not find it"
+        );
+        backend.register(registration("default")).await.unwrap();
+        clock.advance(Duration::from_secs(5)).unwrap();
+        claimed_wait_entry_of(&backend, &call).await;
+
+        let queue_expires_at = Ts::try_from(clock.now().unix_micros() + 10_000_000).unwrap();
+        let dispatched = backend
+            .dispatch(&call.call_id, to_default(queue_expires_at))
+            .await
+            .unwrap();
+
+        assert!(
+            matches!(dispatched, Transition::Applied(_)),
+            "{dispatched:?}"
+        );
+        let record = backend.call(&call.call_id).await.unwrap().unwrap();
+        assert_eq!(record.state, CallState::Queued);
+        assert_eq!(scored(&redis, "test:exp:Wait").await, []);
+        assert_eq!(scored(&redis, WAITING_INDEX).await, []);
+    }
+
+    #[tokio::test]
+    async fn a_waiting_call_written_before_the_waiting_index_ends_no_responders_at_its_wait_through_its_wait_reaper()
+     {
+        let redis = TestRedis::start().await;
+        let (backend, clock) = connect_at(&redis, 5_000_000).await;
+        let call = waiting_as_an_earlier_build_wrote_it(&redis, &backend, &clock).await;
+        clock.advance(Duration::from_secs(5)).unwrap();
+        claimed_wait_entry_of(&backend, &call).await;
+
+        let resolved = backend
+            .resolve(Resolve {
+                reason: ResolveReason::WaitExpired,
+                target: ResolveTarget::Call(call.call_id),
+                next: Next::Final,
+            })
+            .await
+            .unwrap();
+
+        let Transition::Applied(moved) = resolved else {
+            panic!("expected the wait expiry to apply, got {resolved:?}");
+        };
+        assert_eq!(
+            (moved.call.left, moved.call.entered),
+            (CallState::Waiting, CallState::Completed)
+        );
+        assert_eq!(
+            moved.call.outcome.map(|outcome| outcome.code),
+            Some(i32::from(OutcomeCode::NoResponders))
+        );
+        assert_eq!(scored(&redis, "test:exp:Wait").await, []);
+    }
 }
 
 fn idempotent_sample() -> NewCall {
@@ -2543,13 +2863,19 @@ async fn a_redelivery_queues_the_next_attempt_and_the_dispatch_that_follows_a_re
     );
 }
 
-/// The attempt record of `call` as the scripts before the retry continuations wrote it: no `accepted_final`.
+/// The attempt record of `call` as the scripts before the retry continuations wrote it: no `accepted_final` and no
+/// `accepted_led_to`.
 async fn age_attempt_record(redis: &TestRedis, call: &NewCall, attempt: u32) {
     let key = format!("test:call:{}", call.call_id);
     let field = format!("att::{attempt}");
     let json = hash_field(redis, &key, &field).await.unwrap();
     let mut record: serde_json::Value = serde_json::from_str(&json).unwrap();
-    record.as_object_mut().unwrap().remove("accepted_final");
+    for kept_since in ["accepted_final", "accepted_led_to"] {
+        assert!(
+            record.as_object_mut().unwrap().remove(kept_since).is_some(),
+            "a result accepted by this build keeps {kept_since}"
+        );
+    }
     let _: () = redis
         .admin()
         .await
@@ -2655,6 +2981,59 @@ async fn a_result_accepted_before_the_retry_continuations_replays_as_final() {
         "a result accepted by the old scripts made its call final"
     );
     assert_eq!(moved.made, Made::Replay);
+    assert_eq!(
+        moved.call.led_to,
+        LedTo::Nothing,
+        "an answer kept without what it led to counts nothing, and is never refused"
+    );
+}
+
+#[tokio::test]
+async fn a_retry_and_a_redelivery_of_a_call_written_by_an_earlier_build_name_what_they_led_to() {
+    for redeliver in [false, true] {
+        let redis = TestRedis::start().await;
+        let backend = connect(&redis).await;
+        let call = sample_call();
+        let attempt = run_call(&redis, &backend, &call).await;
+        let key = format!("test:call:{}", call.call_id);
+        for field in ["pattern", "br::begun", "br::retries", "br::redeliveries"] {
+            let removed: i64 = redis.admin().await.hdel(&key, field).await.unwrap();
+            assert_eq!(removed, 1, "this build writes {field}");
+        }
+        let at = Ts::try_from(redis_time_micros(&redis).await + 2_000_000).unwrap();
+        let next = if redeliver {
+            Next::Redeliver {
+                queue_expires_at: at,
+            }
+        } else {
+            Next::RetryAt(at)
+        };
+
+        let completion = backend
+            .complete(&attempt, retryable_failure(), next)
+            .await
+            .unwrap();
+
+        let Completion::Accepted { moved, .. } = completion else {
+            panic!("expected the result to be accepted, got {completion:?}");
+        };
+        let expected = if redeliver {
+            LedTo::Redelivery {
+                group: "default".parse().unwrap(),
+            }
+        } else {
+            LedTo::Retry {
+                outcome: Outcome {
+                    code: OutcomeCode::ResponderFailed.into(),
+                    executed: Executed::Unknown.into(),
+                    detail: "boom".to_owned(),
+                    detail_code: "BOOM".to_owned(),
+                    ..Outcome::default()
+                },
+            }
+        };
+        assert_eq!(moved.call.led_to, expected);
+    }
 }
 
 #[tokio::test]

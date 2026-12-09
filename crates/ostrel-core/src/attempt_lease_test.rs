@@ -16,7 +16,8 @@ use crate::attempt_timeout::{TimedOutAttempt, stop_timed_out_attempt};
 use crate::call_deadline::reach_deadline;
 use crate::test_backend::{FailingMethod, FakeCall, TransitionReply};
 use crate::test_support::{
-    BroadcastFixture, CallFixture, CallSettings, UNTOUCHED_BRANCH, at_least_once, retrying,
+    A_QUARTER_SECOND, BroadcastFixture, CallFixture, CallSettings, UNTOUCHED_BRANCH,
+    a_quarter_second_after, at_least_once, jittered_fully, retrying,
 };
 use ostrel_proto::ostrel::RetryOn;
 
@@ -70,9 +71,14 @@ async fn a_lost_lease_ends_the_attempt_and_its_call_responder_lost() {
         .attempt_entry(ExpiryKind::AttemptLease)
         .expect("a claimed attempt has a lease");
 
-    let ended = lease_lost(&fixture.backend, &entry, &fixture.attempt)
-        .await
-        .expect("the lost lease ends the attempt");
+    let ended = lease_lost(
+        &fixture.backend,
+        &entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the lost lease ends the attempt");
 
     assert_eq!(ended, AttemptLeaseEnded::Ended);
     assert_eq!(
@@ -111,9 +117,14 @@ async fn a_lost_lease_completes_a_stopping_attempt_with_the_outcome_its_call_had
         .attempt_entry(ExpiryKind::AttemptLease)
         .expect("a stopping attempt still holds its lease");
 
-    let ended = lease_lost(&fixture.backend, &entry, &fixture.attempt)
-        .await
-        .expect("the lost lease ends the attempt");
+    let ended = lease_lost(
+        &fixture.backend,
+        &entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the lost lease ends the attempt");
 
     assert_eq!(ended, AttemptLeaseEnded::Ended);
     assert_eq!(
@@ -130,9 +141,14 @@ async fn a_lease_renewed_since_it_was_claimed_is_left_for_the_next_reaper() {
         .attempt_entry(ExpiryKind::AttemptLease)
         .expect("a claimed attempt has a lease");
 
-    let ended = lease_lost(&fixture.backend, &entry, &fixture.attempt)
-        .await
-        .expect("the lease is not lost");
+    let ended = lease_lost(
+        &fixture.backend,
+        &entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the lease is not lost");
 
     assert_eq!(ended, AttemptLeaseEnded::Renewed);
     assert_eq!(
@@ -175,9 +191,14 @@ async fn the_lease_of_an_attempt_that_already_ended_is_acknowledged() {
     let completed = fixture.backend.outcome_of(&fixture.call_id);
     fixture.backend.take_calls();
 
-    let ended = lease_lost(&fixture.backend, &entry, &fixture.attempt)
-        .await
-        .expect("the lease has nothing left to watch");
+    let ended = lease_lost(
+        &fixture.backend,
+        &entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the lease has nothing left to watch");
 
     assert_eq!(ended, AttemptLeaseEnded::Gone);
     assert_eq!(
@@ -215,7 +236,7 @@ async fn the_lease_of_an_attempt_of_a_call_nothing_holds_is_acknowledged() {
         attempt: AttemptNumber::FIRST,
     };
 
-    let ended = lease_lost(&fixture.backend, &entry, &gone)
+    let ended = lease_lost(&fixture.backend, &entry, &gone, &BackoffDraw::UNIFORM)
         .await
         .expect("the lease has nothing left to watch");
 
@@ -237,7 +258,13 @@ async fn a_lost_lease_the_backend_did_not_take_is_reported() {
         .backend
         .script_resolves([TransitionReply::NotExecuted]);
 
-    let failed = lease_lost(&fixture.backend, &entry, &fixture.attempt).await;
+    let failed = lease_lost(
+        &fixture.backend,
+        &entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await;
 
     assert!(
         matches!(failed, Err(BackendError::NotExecuted { .. })),
@@ -257,7 +284,13 @@ async fn a_lease_whose_call_cannot_be_read_is_reported() {
         .expect("a claimed attempt has a lease");
     fixture.backend.fail(FailingMethod::Call, 1);
 
-    let failed = lease_lost(&fixture.backend, &entry, &fixture.attempt).await;
+    let failed = lease_lost(
+        &fixture.backend,
+        &entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await;
 
     assert!(
         matches!(failed, Err(BackendError::NotExecuted { .. })),
@@ -278,7 +311,7 @@ async fn a_lease_the_backend_would_not_acknowledge_is_reported() {
     };
     fixture.backend.fail(FailingMethod::AckExpired, 1);
 
-    let failed = lease_lost(&fixture.backend, &entry, &gone).await;
+    let failed = lease_lost(&fixture.backend, &entry, &gone, &BackoffDraw::UNIFORM).await;
 
     assert!(
         matches!(failed, Err(BackendError::NotExecuted { .. })),
@@ -330,9 +363,14 @@ async fn an_at_least_once_attempt_whose_lease_ends_is_redelivered_at_once_to_its
         .expect("the test clock stays in range");
     let entry = lease_of(&fixture, 1);
 
-    let ended = lease_lost(&fixture.backend, &entry, &fixture.attempt)
-        .await
-        .expect("the lost lease is handled");
+    let ended = lease_lost(
+        &fixture.backend,
+        &entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the lost lease is handled");
 
     assert_eq!(ended, AttemptLeaseEnded::Redelivered);
     assert_eq!(
@@ -368,9 +406,14 @@ async fn an_attempt_is_redelivered_until_max_redeliveries_and_then_ends_responde
             .expect("the test clock stays in range");
         let entry = lease_of(&fixture, number);
         ended.push(
-            lease_lost(&fixture.backend, &entry, &fixture.attempt_number(number))
-                .await
-                .expect("the lost lease is handled"),
+            lease_lost(
+                &fixture.backend,
+                &entry,
+                &fixture.attempt_number(number),
+                &BackoffDraw::UNIFORM,
+            )
+            .await
+            .expect("the lost lease is handled"),
         );
         if number < 3 {
             fixture.claim(&format!("claim-{}", number + 1)).await;
@@ -413,9 +456,14 @@ async fn an_attempt_of_a_policy_that_allows_no_redelivery_ends_responder_lost() 
         .expect("the test clock stays in range");
     let entry = lease_of(&fixture, 1);
 
-    let ended = lease_lost(&fixture.backend, &entry, &fixture.attempt)
-        .await
-        .expect("the lost lease is handled");
+    let ended = lease_lost(
+        &fixture.backend,
+        &entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the lost lease is handled");
 
     assert_eq!(ended, AttemptLeaseEnded::Ended);
     assert_eq!(resolved(&fixture), vec![lost(&fixture.attempt)]);
@@ -433,9 +481,14 @@ async fn an_at_most_once_attempt_is_never_redelivered() {
         .expect("the test clock stays in range");
     let entry = lease_of(&fixture, 1);
 
-    let ended = lease_lost(&fixture.backend, &entry, &fixture.attempt)
-        .await
-        .expect("the lost lease is handled");
+    let ended = lease_lost(
+        &fixture.backend,
+        &entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the lost lease is handled");
 
     assert_eq!(ended, AttemptLeaseEnded::Ended);
     assert_eq!(resolved(&fixture), vec![lost(&fixture.attempt)]);
@@ -454,9 +507,14 @@ async fn an_attempt_that_was_stopping_is_not_redelivered() {
     let entry = lease_of(&fixture, 1);
     fixture.backend.take_calls();
 
-    let ended = lease_lost(&fixture.backend, &entry, &fixture.attempt)
-        .await
-        .expect("the lost lease is handled");
+    let ended = lease_lost(
+        &fixture.backend,
+        &entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the lost lease is handled");
 
     assert_eq!(ended, AttemptLeaseEnded::Ended);
     assert_eq!(resolved(&fixture), vec![lost(&fixture.attempt)]);
@@ -475,9 +533,14 @@ async fn an_attempt_is_not_redelivered_once_the_deadline_is_reached() {
         .expect("the test clock stays in range");
     let entry = lease_of(&fixture, 1);
 
-    let ended = lease_lost(&fixture.backend, &entry, &fixture.attempt)
-        .await
-        .expect("the lost lease is handled");
+    let ended = lease_lost(
+        &fixture.backend,
+        &entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the lost lease is handled");
 
     assert_eq!(ended, AttemptLeaseEnded::Ended);
     assert_eq!(resolved(&fixture), vec![lost(&fixture.attempt)]);
@@ -510,9 +573,14 @@ async fn a_lost_lease_with_no_redelivery_left_is_retried_by_the_rule_of_the_poli
         .attempt_entry(ExpiryKind::AttemptLease)
         .expect("a claimed attempt has a lease");
 
-    let ended = lease_lost(&fixture.backend, &entry, &fixture.attempt)
-        .await
-        .expect("the lost lease ends the attempt");
+    let ended = lease_lost(
+        &fixture.backend,
+        &entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the lost lease ends the attempt");
 
     assert_eq!(ended, AttemptLeaseEnded::Retried);
     assert!(
@@ -536,6 +604,45 @@ async fn a_lost_lease_with_no_redelivery_left_is_retried_by_the_rule_of_the_poli
 }
 
 #[tokio::test]
+async fn a_lost_lease_is_retried_at_the_time_the_injected_draw_gives() {
+    let fixture = CallFixture::running_with(OUTLIVES_THE_LEASE, |policy| {
+        at_least_once(0)(policy);
+        retrying(2, &[RetryOn::ResponderLost])(policy);
+        jittered_fully(policy);
+    })
+    .await;
+    fixture
+        .clock
+        .advance(PAST_THE_LEASE)
+        .expect("the test clock stays in range");
+    let retry_at = a_quarter_second_after(fixture.clock.now());
+    let (entry, _) = fixture
+        .attempt_entry(ExpiryKind::AttemptLease)
+        .expect("a claimed attempt has a lease");
+
+    let ended = lease_lost(
+        &fixture.backend,
+        &entry,
+        &fixture.attempt,
+        &A_QUARTER_SECOND,
+    )
+    .await
+    .expect("the lost lease ends the attempt");
+
+    assert_eq!(ended, AttemptLeaseEnded::Retried);
+    assert!(
+        fixture
+            .backend
+            .take_calls()
+            .contains(&FakeCall::Resolve(Resolve {
+                reason: ResolveReason::AttemptLost,
+                target: ResolveTarget::Attempt(fixture.attempt.clone()),
+                next: Next::RetryAt(retry_at),
+            }))
+    );
+}
+
+#[tokio::test]
 async fn an_at_most_once_attempt_lost_is_never_retried_even_when_the_policy_lists_the_outcome() {
     let fixture =
         CallFixture::running_with(OUTLIVES_THE_LEASE, retrying(2, &[RetryOn::ResponderLost])).await;
@@ -547,9 +654,14 @@ async fn an_at_most_once_attempt_lost_is_never_retried_even_when_the_policy_list
         .attempt_entry(ExpiryKind::AttemptLease)
         .expect("a claimed attempt has a lease");
 
-    let ended = lease_lost(&fixture.backend, &entry, &fixture.attempt)
-        .await
-        .expect("the lost lease ends the attempt");
+    let ended = lease_lost(
+        &fixture.backend,
+        &entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the lost lease ends the attempt");
 
     assert_eq!(ended, AttemptLeaseEnded::Ended);
     assert_eq!(
@@ -572,15 +684,25 @@ async fn the_lost_lease_of_an_attempt_a_redelivery_replaced_ends_nothing_and_ask
         .advance(PAST_THE_LEASE)
         .expect("the test clock stays in range");
     let entry = lease_of(&fixture, 1);
-    let first = lease_lost(&fixture.backend, &entry, &fixture.attempt)
-        .await
-        .expect("the lost lease is redelivered");
+    let first = lease_lost(
+        &fixture.backend,
+        &entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the lost lease is redelivered");
     assert_eq!(first, AttemptLeaseEnded::Redelivered);
     fixture.backend.take_calls();
 
-    let again = lease_lost(&fixture.backend, &entry, &fixture.attempt)
-        .await
-        .expect("the replayed entry is handled");
+    let again = lease_lost(
+        &fixture.backend,
+        &entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the replayed entry is handled");
 
     assert_eq!(again, AttemptLeaseEnded::Gone);
     assert_eq!(resolved(&fixture), vec![lost(&fixture.attempt)]);
@@ -618,9 +740,14 @@ async fn stopped_for_retry_with_its_lease_lost(
     let (timeout, _) = fixture
         .attempt_entry(ExpiryKind::AttemptTimeout)
         .expect("a claimed attempt of a call with an attempt timeout has an entry");
-    let stopped = stop_timed_out_attempt(&fixture.backend, &timeout, &fixture.attempt)
-        .await
-        .expect("the attempt timed out");
+    let stopped = stop_timed_out_attempt(
+        &fixture.backend,
+        &timeout,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the attempt timed out");
     assert_eq!(stopped, TimedOutAttempt::StoppedForRetry);
     fixture
         .clock
@@ -635,9 +762,14 @@ async fn assert_ended_alone_with_its_retry_kept(fixture: &CallFixture, entry: &E
     let retry_at = retry_entry(fixture).map(|(_, due_at)| due_at);
     assert!(retry_at.is_some(), "the retry is scheduled");
 
-    let ended = lease_lost(&fixture.backend, entry, &fixture.attempt)
-        .await
-        .expect("the lost lease is handled");
+    let ended = lease_lost(
+        &fixture.backend,
+        entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the lost lease is handled");
 
     assert_eq!(ended, AttemptLeaseEnded::Ended);
     assert_eq!(resolved(fixture), vec![lost(&fixture.attempt)]);
@@ -689,12 +821,22 @@ async fn an_attempt_is_redelivered_until_the_instant_before_the_deadline_and_not
             .expect("the test clock stays in range");
     }
 
-    let early = lease_lost(&before.backend, &lease_of(&before, 1), &before.attempt)
-        .await
-        .expect("the lost lease is handled");
-    let on_time = lease_lost(&at.backend, &lease_of(&at, 1), &at.attempt)
-        .await
-        .expect("the lost lease is handled");
+    let early = lease_lost(
+        &before.backend,
+        &lease_of(&before, 1),
+        &before.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the lost lease is handled");
+    let on_time = lease_lost(
+        &at.backend,
+        &lease_of(&at, 1),
+        &at.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the lost lease is handled");
 
     assert_eq!(early, AttemptLeaseEnded::Redelivered);
     assert_eq!(on_time, AttemptLeaseEnded::Ended);
@@ -720,9 +862,14 @@ async fn assert_stopping_attempt_whose_lease_is_lost_ends_with_the_pending_outco
     let entry = lease_of(fixture, 1);
     fixture.backend.take_calls();
 
-    let ended = lease_lost(&fixture.backend, &entry, &fixture.attempt)
-        .await
-        .expect("the lost lease is handled");
+    let ended = lease_lost(
+        &fixture.backend,
+        &entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the lost lease is handled");
 
     assert_eq!(ended, AttemptLeaseEnded::Ended);
     assert_eq!(resolved(fixture), vec![lost(&fixture.attempt)]);
@@ -775,9 +922,14 @@ async fn the_lost_lease_of_an_attempt_stopping_for_its_timeout_is_not_redelivere
     let (timeout, _) = fixture
         .attempt_entry(ExpiryKind::AttemptTimeout)
         .expect("a claimed attempt of a call with an attempt timeout has an entry");
-    let stopped = stop_timed_out_attempt(&fixture.backend, &timeout, &fixture.attempt)
-        .await
-        .expect("the attempt timed out");
+    let stopped = stop_timed_out_attempt(
+        &fixture.backend,
+        &timeout,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the attempt timed out");
     assert_eq!(stopped, TimedOutAttempt::Stopped);
 
     assert_stopping_attempt_whose_lease_is_lost_ends_with_the_pending_outcome(
@@ -819,7 +971,7 @@ async fn a_lost_lease_of_one_branch_redelivers_that_branch_and_touches_no_other(
         .lease_entry(&attempt)
         .expect("a claimed attempt has a lease");
 
-    let ended = lease_lost(&fleet.backend, &entry, &attempt)
+    let ended = lease_lost(&fleet.backend, &entry, &attempt, &BackoffDraw::UNIFORM)
         .await
         .expect("the lost lease ends the attempt");
 
@@ -863,7 +1015,7 @@ async fn a_lost_lease_of_one_branch_with_no_redelivery_left_retries_that_branch_
         .lease_entry(&attempt)
         .expect("a claimed attempt has a lease");
 
-    let ended = lease_lost(&fleet.backend, &entry, &attempt)
+    let ended = lease_lost(&fleet.backend, &entry, &attempt, &BackoffDraw::UNIFORM)
         .await
         .expect("the lost lease ends the attempt");
 
@@ -900,7 +1052,7 @@ async fn a_lost_lease_of_one_branch_that_nothing_retries_ends_that_branch_alone(
         .lease_entry(&attempt)
         .expect("a claimed attempt has a lease");
 
-    let ended = lease_lost(&fleet.backend, &entry, &attempt)
+    let ended = lease_lost(&fleet.backend, &entry, &attempt, &BackoffDraw::UNIFORM)
         .await
         .expect("the lost lease ends the attempt");
 

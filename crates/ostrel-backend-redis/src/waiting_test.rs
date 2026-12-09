@@ -1,13 +1,14 @@
 use ostrel_backend::BackendError;
-use ostrel_backend::types::{CallMove, CallState, Made, Moved, Transition};
+use ostrel_backend::types::{CallMove, CallState, LedTo, Made, Moved, Transition};
 use ostrel_proto::identifiers::CallId;
 use redis::Value;
 
 use super::*;
 use crate::error::RedisBackendError;
 use crate::scripts::ScriptArgs;
-use crate::test_support::ts;
+use crate::test_support::{CREATE, MOVED_ADMITTED_AT, create, ts};
 use crate::ttl::MAX_EXACT_INTEGER;
+use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 
 const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
 
@@ -31,10 +32,14 @@ fn applied(made: &str, left: &str) -> Value {
         text("applied"),
         Value::Array(vec![
             text(made),
+            text(CREATE),
+            Value::Int(1),
+            Value::Int(MOVED_ADMITTED_AT),
             text(left),
             text("WAITING"),
             Value::Array(Vec::new()),
             Value::Array(Vec::new()),
+            Value::Array(vec![text("nothing")]),
         ]),
     ])
 }
@@ -146,6 +151,10 @@ fn reads_what_the_script_made_or_that_the_call_has_moved_on() {
             Transition::Applied(Moved {
                 made,
                 call: CallMove {
+                    led_to: LedTo::Nothing,
+                    op: create(),
+                    exchange_pattern: ExchangePattern::RequestResponse,
+                    admitted_at: ts(MOVED_ADMITTED_AT),
                     left: left_state,
                     entered: CallState::Waiting,
                     outcome: None,

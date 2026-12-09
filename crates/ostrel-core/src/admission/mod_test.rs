@@ -26,8 +26,7 @@ use crate::test_backend::{FailingMethod, FakeBackend, FakeCall, TransitionReply}
 use crate::test_support::{
     BACKEND_AHEAD, KEYED_CONTRACT, LOCAL_START_MICROS, ORDERS_CONTRACT, access_token,
     authz_defaults, backend_clock, cel_compiler, client_auth, config, create_order_payload,
-    keyed_message, listener, local_clock, op, orders_revision, synced_revisions, system_time,
-    tenant_expression,
+    keyed_message, listener, op, orders_revision, synced_revisions, system_time, tenant_expression,
 };
 
 const CREATE: &str = "acme.orders.v1.Orders/Create";
@@ -40,9 +39,14 @@ type RejectionCase = (
     Vec<FakeCall>,
 );
 
+fn spent_since(fixture: &Fixture, started: Ts) -> Duration {
+    let spent = fixture.local.now().unix_micros() - started.unix_micros();
+    Duration::from_micros(u64::try_from(spent).unwrap())
+}
+
 struct Fixture {
     backend: FakeBackend,
-    local: Arc<ostrel_backend::ManualClock>,
+    local: Arc<crate::test_support::AutoClock>,
     latest: Arc<LatestRevisions>,
     clock: NodeClock,
     cel: CelCompiler,
@@ -53,7 +57,7 @@ async fn fixture() -> Fixture {
     let backend = FakeBackend::new(backend_clock());
     backend.store_revision(orders_revision(ORDERS_CONTRACT, 1));
     let latest = synced_revisions(&backend).await;
-    let local = local_clock();
+    let local = crate::test_support::auto_local_clock();
     let clock = NodeClock::sync(Arc::clone(&local) as Arc<dyn Clock>, &backend)
         .await
         .unwrap();
@@ -646,7 +650,7 @@ async fn a_throttled_admission_of_an_op_that_retries_it_is_admitted_after_the_re
         throttle(Duration::from_secs(3)),
         throttle(Duration::from_secs(2)),
     ]);
-    let started = Instant::now();
+    let started = fixture.local.now();
 
     let admitted = pipeline(&fixture)
         .admit(fixture.request.clone())
@@ -656,7 +660,7 @@ async fn a_throttled_admission_of_an_op_that_retries_it_is_admitted_after_the_re
     assert_eq!(fixture.backend.admitted().len(), 1);
     assert_eq!(fixture.backend.admitted()[0].0.call_id, admitted.call_id);
     assert_eq!(
-        started.elapsed(),
+        spent_since(&fixture, started),
         Duration::from_secs(5),
         "each wait is the retry_after, the backoff being the shorter"
     );
@@ -695,6 +699,10 @@ impl Clock for SteppingClock {
             .fetch_add(step, std::sync::atomic::Ordering::SeqCst);
         Ts::try_from(read).unwrap()
     }
+
+    fn sleep_until(&self, _until: Ts) -> ostrel_backend::Sleep<'_> {
+        Box::pin(std::future::ready(()))
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -712,7 +720,6 @@ async fn the_time_an_admission_spent_before_its_first_try_is_not_given_back_to_i
     fixture
         .backend
         .script_admits(vec![crate::test_backend::AdmitReply::NotExecuted; 1000]);
-    let started = Instant::now();
 
     let refused = pipeline(&fixture).admit(fixture.request.clone()).await;
 
@@ -720,11 +727,85 @@ async fn the_time_an_admission_spent_before_its_first_try_is_not_given_back_to_i
         matches!(refused, Err(AdmissionError::Unavailable)),
         "{refused:?}"
     );
-    assert!(
-        started.elapsed() <= Duration::from_secs(10),
-        "the call's deadline is 30 s after the first read of the clock and two reads were spent: {:?}",
-        started.elapsed()
+    assert_eq!(
+        admit_calls(&fixture),
+        1,
+        "the call's deadline is 30 s after the first read of the clock and each read spends 10 s of it, so the wait before a second try would leave no time for it"
     );
+}
+
+/// A fixture whose clock reads `wall` as the outside world's time and `floored` as the node's own.
+async fn fixture_on_a_clock_stepped_back(floored: Ts, wall: Ts) -> Fixture {
+    let mut fixture = fixture().await;
+    let local = Arc::new(crate::test_support::SteppedBackClock { floored, wall });
+    fixture.clock = NodeClock::sync(local as Arc<dyn Clock>, &fixture.backend)
+        .await
+        .unwrap();
+    fixture
+}
+
+fn micros(unix_micros: i64) -> Ts {
+    Ts::try_from(unix_micros).unwrap()
+}
+
+#[tokio::test]
+async fn a_token_the_wall_clock_has_not_expired_is_admitted_after_the_wall_clock_stepped_back() {
+    let wall = micros(LOCAL_START_MICROS);
+    let fixture =
+        fixture_on_a_clock_stepped_back(micros(LOCAL_START_MICROS + 1_200_000_000), wall).await;
+    let mut request = fixture.request.clone();
+    request.client_token = Some(access_token("orders-app", system_time(wall)));
+
+    let admitted = pipeline(&fixture).admit(request).await;
+
+    assert!(admitted.is_ok(), "{admitted:?}");
+}
+
+#[tokio::test]
+async fn a_token_the_wall_clock_has_expired_is_refused_whatever_the_floored_clock_reads() {
+    let wall = micros(LOCAL_START_MICROS + 1_200_000_000);
+    let fixture = fixture_on_a_clock_stepped_back(micros(LOCAL_START_MICROS), wall).await;
+    let mut request = fixture.request.clone();
+    request.client_token = Some(access_token(
+        "orders-app",
+        system_time(micros(LOCAL_START_MICROS)),
+    ));
+
+    let refused = pipeline(&fixture)
+        .admit(request)
+        .await
+        .map_err(|error| error.outcome().reject_reason);
+
+    assert_eq!(
+        refused.unwrap_err(),
+        i32::from(RejectReason::Unauthenticated)
+    );
+}
+
+#[tokio::test]
+async fn the_now_of_a_call_rule_is_the_wall_time_of_the_clock() {
+    let wall = micros(LOCAL_START_MICROS);
+    let fixture =
+        fixture_on_a_clock_stepped_back(micros(LOCAL_START_MICROS + 60_000_000), wall).await;
+    let mut authz = config().auth.authz;
+    authz.default_call = CelExpression::new("now == timestamp('2027-01-15T08:00:00Z')");
+    let defaults = ostrel_auth::authz::AuthzDefaultRules::compile(&cel_compiler(), &authz)
+        .expect("the defaults compile");
+    let pipeline = AdmissionPipeline::new(
+        &fixture.backend,
+        &fixture.latest,
+        &fixture.clock,
+        &CallerAuth::new(client_auth(), tenant_expression(), defaults),
+        &fixture.cel,
+        &config().metadata,
+        &housekeeping(),
+        &cluster_quotas(),
+        fixture.request.node_id,
+    );
+
+    let admitted = pipeline.admit(fixture.request.clone()).await;
+
+    assert!(admitted.is_ok(), "{admitted:?}");
 }
 
 #[tokio::test]
@@ -1023,8 +1104,6 @@ async fn an_admission_is_timed_from_its_start_to_the_admitted_call() {
         .unwrap();
 
     let backoff = admit_retry::backoff(&admitted.call_id, 1);
-    let waited_before_the_retry =
-        Duration::from_millis(u64::try_from(backoff.as_micros().div_ceil(1000)).unwrap());
     let exposition = metrics.render();
     assert_eq!(
         series_of_op(
@@ -1036,8 +1115,8 @@ async fn an_admission_is_timed_from_its_start_to_the_admitted_call() {
     );
     assert_eq!(
         series_of_op(&exposition, "ostrel_admission_duration_seconds_sum", CREATE),
-        Some(waited_before_the_retry.as_secs_f64()),
-        "the only time the admission took is the wait before its retry, which the timer rounds up to a whole millisecond"
+        Some(backoff.as_secs_f64()),
+        "the only time the admission took is the wait before its retry, read on the node's clock"
     );
 }
 
@@ -1080,26 +1159,260 @@ async fn a_call_to_a_current_op_is_not_counted_as_deprecated() {
     );
 }
 
-#[tokio::test]
-async fn a_call_the_pipeline_refuses_is_not_timed() {
-    let mut fixture = fixture().await;
-    fixture.request.client_token = None;
-    let metrics = metrics_of(&fixture);
+/// The value of the series of `name` that carries every one of `labels`.
+fn series(exposition: &str, name: &str, labels: &[(&str, &str)]) -> Option<f64> {
+    let matching: Vec<f64> = exposition
+        .lines()
+        .filter(|line| line.starts_with(&format!("{name}{{")))
+        .filter(|line| {
+            labels
+                .iter()
+                .all(|(key, value)| line.contains(&format!("{key}=\"{value}\"")))
+        })
+        .map(|line| {
+            line.rsplit_once(' ')
+                .expect("a series ends in its value")
+                .1
+                .parse()
+                .expect("the value is a number")
+        })
+        .collect();
+    (!matching.is_empty()).then(|| matching.iter().sum())
+}
 
-    let refused = pipeline(&fixture)
+async fn refused_with(fixture: &Fixture) -> Arc<Metrics> {
+    let metrics = metrics_of(fixture);
+    let refused = pipeline(fixture)
         .measured_by(Arc::clone(&metrics))
         .admit(fixture.request.clone())
         .await;
+    assert!(refused.is_err(), "the call is refused: {refused:?}");
+    metrics
+}
 
-    assert!(refused.is_err(), "a call without a client token is refused");
+fn refusals_of(metrics: &Metrics, outcome: &str) -> Option<f64> {
+    refusals_of_op(metrics, CREATE, outcome)
+}
+
+fn refusals_of_op(metrics: &Metrics, op: &str, outcome: &str) -> Option<f64> {
+    series(
+        &metrics.render(),
+        "ostrel_calls_total",
+        &[
+            ("op", op),
+            ("exchange_pattern", "REQUEST_RESPONSE"),
+            ("outcome", outcome),
+        ],
+    )
+}
+
+fn admissions_timed(metrics: &Metrics) -> Option<f64> {
+    series(
+        &metrics.render(),
+        "ostrel_admission_duration_seconds_count",
+        &[("op", CREATE)],
+    )
+}
+
+#[tokio::test]
+async fn a_call_the_pipeline_rejects_is_counted_rejected_and_its_admission_timed_once() {
+    let mut fixture = fixture().await;
+    fixture.request.client_token = None;
+
+    let metrics = refused_with(&fixture).await;
+
+    assert_eq!(refusals_of(&metrics, "REJECTED"), Some(1.0));
+    assert_eq!(admissions_timed(&metrics), Some(1.0));
     assert_eq!(
-        series_of_op(
+        series(&metrics.render(), "ostrel_calls_total", &[]),
+        Some(1.0),
+        "one series, one count"
+    );
+    assert_eq!(
+        series(&metrics.render(), "ostrel_call_duration_seconds_count", &[]),
+        None,
+        "a refusal is no call that ran: the duration of calls is theirs"
+    );
+}
+
+#[tokio::test]
+async fn a_throttled_admission_is_counted_throttled_and_timed_once() {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .script_admits([throttle(Duration::from_secs(1))]);
+
+    let metrics = refused_with(&fixture).await;
+
+    assert_eq!(refusals_of(&metrics, "THROTTLED"), Some(1.0));
+    assert_eq!(admissions_timed(&metrics), Some(1.0));
+}
+
+#[tokio::test]
+async fn a_key_held_for_another_request_is_counted_idempotency_conflict_whether_or_not_the_answer_is_a_replay()
+ {
+    for made in [Made::New, Made::Replay] {
+        let mut fixture = keyed_fixture("Stamp", stamped()).await;
+        header_key(&mut fixture, "stamp-1");
+        script_admission(
+            &fixture,
+            Admission::Conflict {
+                call_id: original(),
+                made,
+            },
+        );
+
+        let metrics = refused_with(&fixture).await;
+
+        assert_eq!(
+            refusals_of_op(&metrics, &fixture.request.op, "IDEMPOTENCY_CONFLICT"),
+            Some(1.0),
+            "{made:?}"
+        );
+        assert_eq!(
+            series(
+                &metrics.render(),
+                "ostrel_admission_duration_seconds_count",
+                &[("op", &fixture.request.op)]
+            ),
+            Some(1.0),
+            "{made:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_admission_the_backend_did_not_confirm_is_timed_and_not_counted_as_a_call_because_the_call_may_exist()
+ {
+    let fixture = fixture().await;
+    fixture.backend.script_admits(vec![
+        crate::test_backend::AdmitReply::Ambiguous { executed: true },
+        crate::test_backend::AdmitReply::Ambiguous { executed: true },
+        crate::test_backend::AdmitReply::Ambiguous { executed: true },
+    ]);
+
+    let metrics = refused_with(&fixture).await;
+
+    assert_eq!(admissions_timed(&metrics), Some(1.0));
+    assert_eq!(series(&metrics.render(), "ostrel_calls_total", &[]), None);
+}
+
+/// Exactly the refusals `outcome` names were counted, once, and the admission was timed once.
+fn counted_once_as_the_only_call(metrics: &Metrics, outcome: &str) {
+    assert_eq!(refusals_of(metrics, outcome), Some(1.0));
+    assert_eq!(
+        series(&metrics.render(), "ostrel_calls_total", &[]),
+        Some(1.0),
+        "one series, one count"
+    );
+    assert_eq!(admissions_timed(metrics), Some(1.0));
+}
+
+#[tokio::test]
+async fn an_admission_every_try_of_which_the_backend_proved_unexecuted_is_counted_unavailable() {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .script_admits(vec![crate::test_backend::AdmitReply::NotExecuted; 3]);
+
+    let metrics = refused_with(&fixture).await;
+
+    counted_once_as_the_only_call(&metrics, "UNAVAILABLE");
+}
+
+#[tokio::test]
+async fn an_admission_the_backend_found_invalid_is_counted_internal() {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .script_admits([crate::test_backend::AdmitReply::Invalid {
+            detail: "the record contradicts itself".to_owned(),
+        }]);
+
+    let metrics = refused_with(&fixture).await;
+
+    counted_once_as_the_only_call(&metrics, "INTERNAL");
+}
+
+#[tokio::test]
+async fn an_answer_the_backend_gives_that_contradicts_the_request_is_timed_and_not_counted() {
+    let fixture = fixture().await;
+    script_admission(
+        &fixture,
+        Admission::Conflict {
+            call_id: original(),
+            made: Made::New,
+        },
+    );
+
+    let metrics = refused_with(&fixture).await;
+
+    assert_eq!(admissions_timed(&metrics), Some(1.0));
+    assert_eq!(series(&metrics.render(), "ostrel_calls_total", &[]), None);
+}
+
+#[tokio::test]
+async fn a_duplicate_whose_kept_result_is_gone_is_counted_result_expired_once_and_not_internal() {
+    let (fixture, first) = keyed_duplicate_fixture().await;
+    finished_call(
+        &fixture,
+        first,
+        Outcome {
+            code: OutcomeCode::Ok.into(),
+            executed: Executed::Yes.into(),
+            attempts: 1,
+            call_id: first.to_string(),
+            ..Outcome::default()
+        },
+    )
+    .await;
+    answer_kept_result_gone(&fixture, first);
+
+    let metrics = refused_with(&fixture).await;
+
+    assert_eq!(
+        refusals_of_op(&metrics, &fixture.request.op, "RESULT_EXPIRED"),
+        Some(1.0)
+    );
+    assert_eq!(
+        series(&metrics.render(), "ostrel_calls_total", &[]),
+        Some(1.0),
+        "one series, one count"
+    );
+}
+
+#[tokio::test]
+async fn a_refusal_of_an_op_no_contract_registers_is_counted_under_no_op() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/NotThere".to_owned();
+
+    let metrics = refused_with(&fixture).await;
+
+    assert_eq!(series(&metrics.render(), "ostrel_calls_total", &[]), None);
+    assert_eq!(
+        series(
             &metrics.render(),
             "ostrel_admission_duration_seconds_count",
-            CREATE
+            &[]
         ),
-        None
+        None,
+        "an op nobody registered would be a label anyone could mint"
     );
+}
+
+#[tokio::test]
+async fn an_admitted_call_is_not_counted_until_it_ends() {
+    let fixture = fixture().await;
+    let metrics = metrics_of(&fixture);
+
+    pipeline(&fixture)
+        .measured_by(Arc::clone(&metrics))
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(admissions_timed(&metrics), Some(1.0));
+    assert_eq!(series(&metrics.render(), "ostrel_calls_total", &[]), None);
 }
 
 fn group(name: &str, live_registrations: u32, advertised_credits: u64) -> GroupInfo {
@@ -1161,6 +1474,45 @@ async fn an_admitted_call_is_dispatched_at_once_to_the_group_that_has_responders
     assert_eq!(
         fixture.backend.state_of(&admitted.call_id),
         Some(CallState::Queued)
+    );
+}
+
+#[tokio::test]
+async fn the_retry_of_a_call_the_pipeline_dispatched_is_drawn_by_the_pipelines_draw() {
+    let contract = ORDERS_CONTRACT
+        .replace(
+            "wait_for_responder: \"5s\",\n      retry: {\n        max_attempts: 3, retry_on: [NO_RESPONDERS],\n        backoff: { initial: \"1s\", multiplier: 2.0, max: \"30s\", jitter: NONE }",
+            "retry: {\n        max_attempts: 3, retry_on: [NO_RESPONDERS],\n        backoff: { initial: \"1s\", multiplier: 2.0, max: \"30s\", jitter: FULL }",
+        );
+    assert_ne!(contract, ORDERS_CONTRACT, "the op's policy was rewritten");
+    let backend = FakeBackend::new(backend_clock());
+    backend.store_revision(orders_revision(&contract, 1));
+    let mut fixture = fixture().await;
+    fixture.latest = synced_revisions(&backend).await;
+    fixture.backend = backend;
+    fixture.request.op = "acme.orders.v1.Orders/PatientRetrying".to_owned();
+
+    let admitted = pipeline(&fixture)
+        .backing_off_by(crate::test_support::A_QUARTER_SECOND)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    let due_at = fixture
+        .backend
+        .expiry_entry(
+            ExpiryKind::RetryDue,
+            &ExpirySubject::Branch {
+                call_id: admitted.call_id,
+                branch: Branch::Unicast,
+            },
+        )
+        .map(|(_, due_at)| due_at);
+    assert_eq!(
+        due_at,
+        Some(crate::test_support::a_quarter_second_after(micros(
+            fixture.backend.now_micros()
+        )))
     );
 }
 
@@ -1363,7 +1715,7 @@ async fn keyed_fixture(name: &str, payload: Vec<u8>) -> Fixture {
     let backend = FakeBackend::new(backend_clock());
     backend.store_revision(orders_revision(KEYED_CONTRACT, 1));
     let latest = synced_revisions(&backend).await;
-    let local = local_clock();
+    let local = crate::test_support::auto_local_clock();
     let clock = NodeClock::sync(Arc::clone(&local) as Arc<dyn Clock>, &backend)
         .await
         .unwrap();
@@ -1786,6 +2138,48 @@ async fn an_attach_the_backend_answers_again_after_a_lost_reply_is_the_same_atta
     assert!(attached.attached);
     assert_eq!(attached.call_id, first);
     nothing_else_was_done(&fixture);
+}
+
+#[tokio::test]
+async fn a_duplicate_joins_the_call_that_holds_its_key_whatever_the_backend_can_read_of_that_call()
+{
+    for record_state in [
+        DedupRecordState::InFlight,
+        DedupRecordState::Completed { cached: true },
+    ] {
+        let mut fixture = keyed_fixture("Stamp", stamped()).await;
+        header_key(&mut fixture, "stamp-1");
+        let first = original();
+        script_admission(
+            &fixture,
+            Admission::Attached {
+                call_id: first,
+                record_state,
+                made: Made::New,
+            },
+        );
+        fixture.backend.fail(FailingMethod::Call, 1);
+        fixture.backend.take_calls();
+
+        let joined = pipeline(&fixture)
+            .admit(fixture.request.clone())
+            .await
+            .unwrap_or_else(|error| panic!("{record_state:?}: {error:?}"));
+
+        assert_eq!(
+            (joined.attached, joined.call_id),
+            (true, first),
+            "{record_state:?}"
+        );
+        assert!(
+            !fixture
+                .backend
+                .take_calls()
+                .iter()
+                .any(|call| matches!(call, FakeCall::Call { .. })),
+            "{record_state:?}: the admission of a duplicate reads no call record"
+        );
+    }
 }
 
 #[tokio::test]
@@ -2439,18 +2833,12 @@ async fn a_local_throttle_of_an_op_that_retries_it_is_waited_out_for_exactly_its
     let pipeline = pipeline_with(&fixture, &[quota]);
     pipeline.admit(fixture.request.clone()).await.unwrap();
     fixture.backend.take_calls();
-    let local = Arc::clone(&fixture.local);
-    let started = Instant::now();
+    let started = fixture.local.now();
 
-    let admitting = pipeline.admit(fixture.request.clone());
-    let advancing = async {
-        tokio::time::sleep(Duration::from_millis(600)).await;
-        local.advance(Duration::from_secs(1)).unwrap();
-    };
-    let (admitted, ()) = tokio::join!(admitting, advancing);
+    let admitted = pipeline.admit(fixture.request.clone()).await;
 
     admitted.unwrap();
-    assert_eq!(started.elapsed(), Duration::from_secs(1));
+    assert_eq!(spent_since(&fixture, started), Duration::from_secs(1));
     assert_eq!(
         admit_calls(&fixture),
         1,
@@ -2633,10 +3021,11 @@ async fn a_keyed_call_the_backend_attaches_to_another_sent_its_exact_rate_and_ho
             1,
         )),
     ];
+    let held = original();
     script_admission(
         &fixture,
         Admission::Attached {
-            call_id: original(),
+            call_id: held,
             record_state: DedupRecordState::InFlight,
             made: Made::New,
         },
@@ -2653,7 +3042,8 @@ async fn a_keyed_call_the_backend_attaches_to_another_sent_its_exact_rate_and_ho
         !calls
             .iter()
             .any(|call| matches!(call, FakeCall::Call { .. })),
-        "the attach held no slot, so the next call found the quota below its limit and read no record"
+        "an attach reads no call record, and it held no slot, so the next call found the quota below its \
+         limit and read none either: {calls:?}"
     );
     let sent: Vec<_> = calls
         .into_iter()
@@ -2706,13 +3096,17 @@ async fn admission_that_ends(
         nanos: i32::try_from(timeout.subsec_nanos()).unwrap(),
     });
     fixture.backend.script_admits(replies);
-    let started = Instant::now();
+    let started = fixture.local.now();
     let outcome = pipeline(&fixture)
         .admit(fixture.request.clone())
         .await
         .map_err(|error| error.outcome())
         .unwrap_err();
-    (outcome, admit_calls(&fixture), started.elapsed())
+    (
+        outcome,
+        admit_calls(&fixture),
+        spent_since(&fixture, started),
+    )
 }
 
 #[tokio::test(start_paused = true)]
@@ -2951,5 +3345,291 @@ async fn a_pipeline_without_waiters_leaves_the_wait_to_the_reaper() {
     assert_eq!(
         due,
         Ts::try_from(now.unix_micros() + i64::try_from(interval.as_micros()).unwrap()).unwrap()
+    );
+}
+
+async fn keyed_admission_answered(answer: Option<Admission>) -> (Fixture, Arc<Metrics>) {
+    let mut fixture = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+    if let Some(answer) = answer {
+        script_admission(&fixture, answer);
+    }
+    let metrics = metrics_of(&fixture);
+    let _answered = pipeline(&fixture)
+        .measured_by(Arc::clone(&metrics))
+        .admit(fixture.request.clone())
+        .await;
+    (fixture, metrics)
+}
+
+fn dedup_results(fixture: &Fixture, metrics: &Metrics) -> Vec<(&'static str, Option<f64>)> {
+    ["new", "attached", "conflict", "cached", "expired"]
+        .into_iter()
+        .map(|result| {
+            (
+                result,
+                series(
+                    &metrics.render(),
+                    "ostrel_dedup_total",
+                    &[("op", &fixture.request.op), ("result", result)],
+                ),
+            )
+        })
+        .collect()
+}
+
+fn counted_once_as(result: &str) -> Vec<(&'static str, Option<f64>)> {
+    ["new", "attached", "conflict", "cached", "expired"]
+        .into_iter()
+        .map(|each| (each, (each == result).then_some(1.0)))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_call_that_claims_a_key_and_creates_its_record_is_counted_new() {
+    let (fixture, metrics) = keyed_admission_answered(None).await;
+
+    assert_eq!(dedup_results(&fixture, &metrics), counted_once_as("new"));
+}
+
+#[tokio::test]
+async fn a_call_that_claims_no_key_is_counted_by_no_dedup_result() {
+    let fixture = fixture().await;
+    let metrics = metrics_of(&fixture);
+
+    pipeline(&fixture)
+        .measured_by(Arc::clone(&metrics))
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(series(&metrics.render(), "ostrel_dedup_total", &[]), None);
+}
+
+#[tokio::test]
+async fn a_duplicate_of_a_call_in_flight_is_counted_attached_and_of_a_kept_result_cached() {
+    for (state, result) in [
+        (DedupRecordState::InFlight, "attached"),
+        (DedupRecordState::Completed { cached: true }, "cached"),
+    ] {
+        let (fixture, metrics) = keyed_admission_answered(Some(Admission::Attached {
+            call_id: original(),
+            record_state: state,
+            made: Made::New,
+        }))
+        .await;
+
+        assert_eq!(
+            dedup_results(&fixture, &metrics),
+            counted_once_as(result),
+            "{state:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_duplicate_whose_kept_result_is_gone_is_counted_expired() {
+    let (fixture, metrics) = keyed_admission_answered(Some(Admission::Attached {
+        call_id: original(),
+        record_state: DedupRecordState::Completed { cached: false },
+        made: Made::New,
+    }))
+    .await;
+
+    assert_eq!(
+        dedup_results(&fixture, &metrics),
+        counted_once_as("expired")
+    );
+}
+
+/// A keyed request, and the call that holds its key as `first`.
+async fn keyed_duplicate_fixture() -> (Fixture, CallId) {
+    let mut fixture = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+    (fixture, original())
+}
+
+/// The Backend answers the request with a duplicate of `first` whose kept result is gone.
+fn answer_kept_result_gone(fixture: &Fixture, first: CallId) {
+    script_admission(
+        fixture,
+        Admission::Attached {
+            call_id: first,
+            record_state: DedupRecordState::Completed { cached: false },
+            made: Made::New,
+        },
+    );
+}
+
+/// The duplicate has no call of its own, so its caller's `INTERNAL` is its only count in `ostrel_calls_total`, once,
+/// beside its count in `ostrel_dedup_total`.
+async fn counted_internal_once_beside_expired(fixture: &Fixture) {
+    let metrics = metrics_of(fixture);
+    let refused = pipeline(fixture)
+        .measured_by(Arc::clone(&metrics))
+        .admit(fixture.request.clone())
+        .await;
+    assert!(refused.is_err(), "the duplicate is refused: {refused:?}");
+
+    assert_eq!(
+        refusals_of_op(&metrics, &fixture.request.op, "INTERNAL"),
+        Some(1.0)
+    );
+    assert_eq!(dedup_results(fixture, &metrics), counted_once_as("expired"));
+}
+
+#[tokio::test]
+async fn a_duplicate_whose_kept_result_is_gone_and_whose_call_the_backend_cannot_read_is_counted_internal()
+ {
+    let (fixture, first) = keyed_duplicate_fixture().await;
+    answer_kept_result_gone(&fixture, first);
+    fixture.backend.fail(FailingMethod::Call, 1);
+
+    counted_internal_once_beside_expired(&fixture).await;
+}
+
+#[tokio::test]
+async fn a_duplicate_whose_kept_result_is_gone_and_whose_call_has_no_record_is_counted_internal() {
+    let (fixture, first) = keyed_duplicate_fixture().await;
+    answer_kept_result_gone(&fixture, first);
+
+    counted_internal_once_beside_expired(&fixture).await;
+}
+
+#[tokio::test]
+async fn a_duplicate_whose_kept_result_is_gone_and_whose_call_has_no_outcome_is_counted_internal() {
+    let (fixture, first) = keyed_duplicate_fixture().await;
+    fixture
+        .backend
+        .set_members(&op(&keyed_op("Stamp")), vec![group("eu", 2, 4)]);
+    let stored = pipeline(&fixture)
+        .admit(AdmissionRequest {
+            options: CallOptions::default(),
+            ..fixture.request.clone()
+        })
+        .await
+        .unwrap();
+    let record = fixture
+        .backend
+        .call(&stored.call_id)
+        .await
+        .unwrap()
+        .expect("the call has a record");
+    assert_eq!(record.outcome, None);
+    fixture.backend.set_record(first, record);
+    answer_kept_result_gone(&fixture, first);
+
+    counted_internal_once_beside_expired(&fixture).await;
+}
+
+#[tokio::test]
+async fn a_key_held_for_another_request_is_counted_conflict_once_whether_or_not_the_answer_is_a_replay()
+ {
+    for made in [Made::New, Made::Replay] {
+        let (fixture, metrics) = keyed_admission_answered(Some(Admission::Conflict {
+            call_id: original(),
+            made,
+        }))
+        .await;
+
+        assert_eq!(
+            dedup_results(&fixture, &metrics),
+            counted_once_as("conflict"),
+            "{made:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_admission_the_backend_throttled_claims_no_record_and_is_counted_by_no_dedup_result() {
+    let mut fixture = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+    fixture
+        .backend
+        .script_admits([throttle(Duration::from_secs(1))]);
+    let metrics = metrics_of(&fixture);
+
+    let refused = pipeline(&fixture)
+        .measured_by(Arc::clone(&metrics))
+        .admit(fixture.request.clone())
+        .await;
+
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(series(&metrics.render(), "ostrel_dedup_total", &[]), None);
+}
+
+fn throttled_by(quota: &str) -> crate::test_backend::AdmitReply {
+    crate::test_backend::AdmitReply::Answer(Admission::Throttled {
+        quota: quota.to_owned(),
+        retry_after: Duration::ZERO,
+    })
+}
+
+fn throttles(metrics: &Metrics, op: &str, quota: &str) -> Option<f64> {
+    series(
+        &metrics.render(),
+        "ostrel_throttled_total",
+        &[("op", op), ("quota", quota)],
+    )
+}
+
+#[tokio::test]
+async fn a_throttled_admission_is_counted_under_the_quota_that_refused_it() {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .script_admits([throttle(Duration::from_secs(1))]);
+
+    let metrics = refused_with(&fixture).await;
+
+    assert_eq!(throttles(&metrics, CREATE, "per-tenant"), Some(1.0));
+    assert_eq!(
+        series(&metrics.render(), "ostrel_throttled_total", &[]),
+        Some(1.0)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_try_a_quota_refuses_is_counted_under_its_own_quota_though_the_call_is_admitted_in_the_end()
+ {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Persistent".to_owned();
+    fixture.backend.script_admits([
+        throttled_by("per-tenant"),
+        throttled_by("per-client"),
+        throttled_by("per-tenant"),
+    ]);
+    let metrics = metrics_of(&fixture);
+
+    pipeline(&fixture)
+        .measured_by(Arc::clone(&metrics))
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    let op = "acme.orders.v1.Orders/Persistent";
+    assert_eq!(throttles(&metrics, op, "per-tenant"), Some(2.0));
+    assert_eq!(throttles(&metrics, op, "per-client"), Some(1.0));
+    assert_eq!(
+        series(&metrics.render(), "ostrel_calls_total", &[]),
+        None,
+        "the call was admitted: a throttle that was retried is no refusal"
+    );
+}
+
+#[tokio::test]
+async fn an_admission_no_quota_refused_counts_no_throttle() {
+    let fixture = fixture().await;
+    let metrics = metrics_of(&fixture);
+
+    pipeline(&fixture)
+        .measured_by(Arc::clone(&metrics))
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        series(&metrics.render(), "ostrel_throttled_total", &[]),
+        None
     );
 }

@@ -7,13 +7,13 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use ostrel_backend::types::{Admission, DedupRecordState, NewCall};
-use ostrel_backend::{Backend, BackendError};
+use ostrel_backend::{Backend, BackendError, Clock};
 use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::Delivery;
 use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 use ostrel_proto::ostrel::internal::v1::PolicySnapshot;
-use tokio::time::Instant;
 
+use crate::node_clock::instant_after;
 use crate::quotas::local::LocalAdmitError;
 use crate::retry_decision::{BackoffDraw, RetryQuery, RetryRule, retry_at};
 
@@ -156,17 +156,20 @@ pub enum AdmitFailure {
 /// Admits the call, retrying with the same `call_id` while the budget allows. A throttled admission, and an
 /// unavailable Backend, are retried as the call's retry rule retries them: only while it lists them, the
 /// attempts the call may make are not used up and a retry can finish before the deadline, after the op's
-/// backoff and at least the quota's `retry_after`, and never sooner than the backoff floor. Where the rule
+/// backoff and at least the quota's `retry_after` (every wait counted from when the try was answered, as the
+/// Backend counts its `retry_after` from when its script ran), and never sooner than the backoff floor. Where the rule
 /// does not retry an unavailable Backend, the call still gets the tries of the budget, each after the node's own
 /// backoff, and stops before a wait would leave a try less than [`ADMIT_TRY_FLOOR`] before the deadline.
 pub async fn admit_with_retries(
     backend: &dyn Backend,
+    clock: &dyn Clock,
     call: &NewCall,
     budget: AdmitRetryBudget,
     until_deadline: Duration,
 ) -> Result<AdmitAnswer, AdmitFailure> {
     admit_through(
         |call| async { backend.admit(call).await.map_err(LocalAdmitError::Backend) },
+        clock,
         call,
         budget,
         until_deadline,
@@ -178,6 +181,7 @@ pub async fn admit_with_retries(
 /// try, and answers as `Backend::admit` does.
 pub async fn admit_through<F, Attempt>(
     attempt: F,
+    clock: &dyn Clock,
     call: &NewCall,
     budget: AdmitRetryBudget,
     until_deadline: Duration,
@@ -186,18 +190,25 @@ where
     F: Fn(NewCall) -> Attempt,
     Attempt: Future<Output = Result<Admission, LocalAdmitError>>,
 {
-    let started = Instant::now();
+    let started = clock.now();
     let mut tries = 0_u32;
     let mut failed_tries = 0_u32;
     let mut every_try_proved_not_executed = true;
     loop {
-        let remaining = until_deadline.saturating_sub(started.elapsed());
+        let tried_at = clock.now();
+        let elapsed = spent_between(started, tried_at);
+        let remaining = until_deadline.saturating_sub(elapsed);
         tries = tries.saturating_add(1);
-        let delay = match tokio::time::timeout(remaining, attempt(call.clone())).await {
-            Ok(Ok(Admission::Admitted { call_id, .. })) if call_id == call.call_id => {
+        let answer = answered_before(
+            clock,
+            instant_after(tried_at, remaining),
+            Box::pin(attempt(call.clone())),
+        );
+        let wake_at = match answer.await {
+            Some(Ok(Admission::Admitted { call_id, .. })) if call_id == call.call_id => {
                 return Ok(AdmitAnswer::New);
             }
-            Ok(Ok(Admission::Attached {
+            Some(Ok(Admission::Attached {
                 call_id,
                 record_state,
                 ..
@@ -207,21 +218,21 @@ where
                     record_state,
                 });
             }
-            Ok(Ok(Admission::Conflict { call_id, .. })) if call.dedup.is_some() => {
+            Some(Ok(Admission::Conflict { call_id, .. })) if call.dedup.is_some() => {
                 return Ok(AdmitAnswer::Conflict { call_id });
             }
-            Ok(Ok(Admission::Throttled { quota, retry_after })) => {
+            Some(Ok(Admission::Throttled { quota, retry_after })) => {
                 let ended = Outcome {
                     code: OutcomeCode::Throttled.into(),
                     retry_after: prost_types::Duration::try_from(retry_after).ok(),
                     ..Outcome::default()
                 };
-                let Some(wait) = budget.wait(
-                    &ended,
-                    tries - 1,
-                    &call.call_id,
-                    (started.elapsed(), until_deadline),
-                ) else {
+                let answered_at = clock.now();
+                let spent = spent_between(started, answered_at);
+                let Some((wait, wake_at)) = budget
+                    .wait(&ended, tries - 1, &call.call_id, (spent, until_deadline))
+                    .and_then(|wait| Some((wait, instant_after(answered_at, wait)?)))
+                else {
                     return Err(AdmitFailure::Throttled { quota, retry_after });
                 };
                 tracing::debug!(
@@ -230,18 +241,18 @@ where
                     ?wait,
                     "the admission was throttled; it is tried again"
                 );
-                wait
+                wake_at
             }
-            Ok(Ok(admission)) => return Err(AdmitFailure::Contradicted(admission)),
-            Ok(Err(LocalAdmitError::ShareUnenforceable(unenforceable))) => {
+            Some(Ok(admission)) => return Err(AdmitFailure::Contradicted(admission)),
+            Some(Err(LocalAdmitError::ShareUnenforceable(unenforceable))) => {
                 return Err(AdmitFailure::ShareUnenforceable {
                     detail: unenforceable.to_string(),
                 });
             }
-            Ok(Err(LocalAdmitError::Backend(BackendError::Invalid { detail }))) => {
+            Some(Err(LocalAdmitError::Backend(BackendError::Invalid { detail }))) => {
                 return Err(AdmitFailure::Invalid { detail });
             }
-            Ok(Err(LocalAdmitError::Backend(error))) => {
+            Some(Err(LocalAdmitError::Backend(error))) => {
                 if !error.proves_not_executed() {
                     every_try_proved_not_executed = false;
                 }
@@ -249,37 +260,92 @@ where
                     return Err(AdmitFailure::Ambiguous);
                 }
                 failed_tries += 1;
-                let ended = Outcome {
-                    code: OutcomeCode::Unavailable.into(),
-                    ..Outcome::default()
+                let answered_at = clock.now();
+                let Some(wake_at) = unavailable_wake(
+                    &budget,
+                    call,
+                    &UnavailableTry {
+                        tries,
+                        failed_tries,
+                        answered_at,
+                        spent: spent_between(started, answered_at),
+                    },
+                    until_deadline,
+                ) else {
+                    break;
                 };
-                let by_the_rule = budget.wait(
-                    &ended,
-                    tries - 1,
-                    &call.call_id,
-                    (started.elapsed(), until_deadline),
-                );
-                match by_the_rule {
-                    Some(wait) => wait,
-                    None if failed_tries >= budget.tries.get() => break,
-                    None => {
-                        let wait = backoff(&call.call_id, tries);
-                        let left = until_deadline.saturating_sub(started.elapsed());
-                        if !leaves_time_for_a_try(wait, left) {
-                            break;
-                        }
-                        wait
-                    }
-                }
+                wake_at
             }
-            Err(_no_answer) => return Err(AdmitFailure::Ambiguous),
+            None => return Err(AdmitFailure::Ambiguous),
         };
-        tokio::time::sleep(delay).await;
+        clock.sleep_until(wake_at).await;
     }
     if every_try_proved_not_executed {
         Err(AdmitFailure::Unavailable)
     } else {
         Err(AdmitFailure::Ambiguous)
+    }
+}
+
+/// A try that found the Backend unavailable, as the wait after it is decided.
+struct UnavailableTry {
+    tries: u32,
+    failed_tries: u32,
+    answered_at: Ts,
+    spent: Duration,
+}
+
+/// When to try again after an unavailable Backend: as the call's retry rule says, else after the node's own
+/// backoff while the budget has tries left and a try still fits before the deadline; none ends the admission.
+fn unavailable_wake(
+    budget: &AdmitRetryBudget,
+    call: &NewCall,
+    answered: &UnavailableTry,
+    until_deadline: Duration,
+) -> Option<Ts> {
+    let ended = Outcome {
+        code: OutcomeCode::Unavailable.into(),
+        ..Outcome::default()
+    };
+    let by_the_rule = budget
+        .wait(
+            &ended,
+            answered.tries - 1,
+            &call.call_id,
+            (answered.spent, until_deadline),
+        )
+        .and_then(|wait| instant_after(answered.answered_at, wait));
+    if by_the_rule.is_some() {
+        return by_the_rule;
+    }
+    if answered.failed_tries >= budget.tries.get() {
+        return None;
+    }
+    let wait = backoff(&call.call_id, answered.tries);
+    let left = until_deadline.saturating_sub(answered.spent);
+    instant_after(answered.answered_at, wait).filter(|_| leaves_time_for_a_try(wait, left))
+}
+
+/// The time from `started` to `at`, which is none for an `at` before `started`.
+pub(super) fn spent_between(started: Ts, at: Ts) -> Duration {
+    let spent = at.unix_micros().saturating_sub(started.unix_micros());
+    Duration::from_micros(u64::try_from(spent).unwrap_or(0))
+}
+
+/// What `attempt` answers if it answers before the clock reads `bound`; none when it does not. A try with no
+/// bound, because the call's deadline is beyond the largest time there is, waits for its answer.
+async fn answered_before<T>(
+    clock: &dyn Clock,
+    bound: Option<Ts>,
+    attempt: impl Future<Output = T>,
+) -> Option<T> {
+    let Some(bound) = bound else {
+        return Some(attempt.await);
+    };
+    tokio::select! {
+        biased;
+        answer = attempt => Some(answer),
+        () = clock.sleep_until(bound) => None,
     }
 }
 

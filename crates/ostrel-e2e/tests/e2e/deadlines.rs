@@ -21,8 +21,8 @@ use ostrel_testkit::billing_contract::pb as billing;
 use prost::Message as _;
 
 use crate::support::{
-    HEARTBEAT_THAT_RENEWS, Test, accepted, cluster_with, failed, invoice_of, issue_call, options,
-    outcome_of, recorded, triple,
+    HEARTBEAT_THAT_RENEWS, TOKENS_OUT_OF_REACH_OF_THE_CLOCK, Test, accepted, cluster_with, failed,
+    invoice_of, issue_call, options, outcome_of, recorded, triple,
 };
 
 /// What a caller gives a call, which the cluster's timeout allows.
@@ -31,8 +31,8 @@ const CALL_TIMEOUT: Duration = Duration::from_mins(20);
 const FIVE_SECONDS_BEFORE_THE_DEADLINE: Duration = Duration::from_secs(20 * 60 - 5);
 /// The longest a call may last on these clusters, and so the longest a caller may give one.
 const LONGEST_CALL: Duration = Duration::from_mins(31);
-/// How much more than the node's refresh of its clock offset a wait on the clock is given: a node learns of a
-/// move of the manual clock when it next reads Backend time.
+/// What a wait that follows a move of the manual clock is given beyond `GRACE`. It only bounds how long a
+/// failure takes to be reported: a move is carried into the nodes before `advance_clock` returns.
 const CLOCK_REFRESH: Duration = Duration::from_secs(10);
 
 fn on_a_manual_clock(nodes: usize, lease_ttl: Duration) -> ClusterOptions {
@@ -41,6 +41,7 @@ fn on_a_manual_clock(nodes: usize, lease_ttl: Duration) -> ClusterOptions {
             options: ConfigOptions {
                 manual_clock: true,
                 op_timeout: Some(LONGEST_CALL),
+                token_ttl: Some(TOKENS_OUT_OF_REACH_OF_THE_CLOCK),
                 ..ConfigOptions::default()
             },
             ..Extra::default()
@@ -323,6 +324,62 @@ async fn the_deadline_reaches_the_handler_on_another_node_long_before_its_next_h
     );
     let status = recorded(&cluster, 2, call_id).await?;
     assert_eq!(outcome_of(&status)?.attempts, 1);
+    responder.release("never").await?;
+    Ok(())
+}
+
+/// One minute past the fifteen the access tokens of this scenario's cluster last: the node closes the Session of a
+/// responder whose token has expired at its next check.
+const PAST_THE_TOKEN: Duration = Duration::from_mins(16);
+/// How far the clock still has to go from [`PAST_THE_TOKEN`] to pass the deadline of a call given `CALL_TIMEOUT`.
+const REST_OF_THE_DEADLINE: Duration = Duration::from_secs(4 * 60 + 1);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deadline_that_passes_while_the_responder_has_no_session_reaches_its_handler_with_the_first_heartbeat_of_the_next_one()
+-> Test {
+    let mut options = on_a_manual_clock(3, Duration::from_hours(3));
+    options.timing.heartbeat_interval = HEARTBEAT_THAT_RENEWS;
+    options.extra.options.token_ttl = Some(Duration::from_mins(15));
+    let cluster = cluster_with(options).await?;
+    let through_relay = FrameRelay::start(vec![cluster.data_address(1)]).await?;
+    let mut responder = cluster.responder_through(&through_relay.endpoint(), 1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::AfterCancelled("never".to_owned()).order_id("between-sessions");
+    let handle = accepted(&caller, issue_call(&order, CALL_TIMEOUT)?).await?;
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+    let hellos = through_relay.count(Rpc::Session, Direction::ToNode, "Hello")?;
+    through_relay.hold(Rpc::Session, Direction::ToNode);
+
+    cluster.advance_clock(PAST_THE_TOKEN).await?;
+    through_relay
+        .until_count(
+            "the responder opening a Session again",
+            Rpc::Session,
+            Direction::ToNode,
+            "Hello",
+            hellos + 1,
+            GRACE + CLOCK_REFRESH,
+        )
+        .await?;
+    cluster.advance_clock(REST_OF_THE_DEADLINE).await?;
+    let completion = bounded("the deadline", GRACE + CLOCK_REFRESH, handle.result()).await?;
+    through_relay.release(Rpc::Session, Direction::ToNode);
+
+    responder
+        .event(
+            "the handler told to stop",
+            &format!("cancelled {order}"),
+            GRACE + CLOCK_REFRESH,
+        )
+        .await?;
+    let failure = failed(completion)?;
+    assert_eq!(
+        (failure.code(), failure.executed(), failure.detail_code()),
+        (OutcomeCode::DeadlineExceeded, Executed::Unknown, "")
+    );
     responder.release("never").await?;
     Ok(())
 }

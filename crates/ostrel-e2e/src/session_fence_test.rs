@@ -1,0 +1,81 @@
+use super::*;
+
+fn lines(items: &[&str]) -> Vec<String> {
+    items.iter().map(|item| (*item).to_owned()).collect()
+}
+
+fn ended_line(session: &str) -> String {
+    format!(
+        r#"{{"level":"INFO","msg":"a session ended; no frame of it is handled any more","session_id":"{session}"}}"#
+    )
+}
+
+fn set(items: &[&str]) -> BTreeSet<String> {
+    items.iter().map(|item| (*item).to_owned()).collect()
+}
+
+#[test]
+fn the_ids_of_the_sessions_that_ended_are_read_from_their_lines() {
+    let log = vec![
+        r#"{"level":"INFO","msg":"this node is ready"}"#.to_owned(),
+        ended_line("s_1"),
+        ended_line("s_2"),
+    ];
+    assert_eq!(ended_sessions(&log), set(&["s_1", "s_2"]));
+    assert_eq!(ended_sessions(&[]), set(&[]));
+}
+
+#[test]
+fn another_sessions_end_does_not_say_that_this_session_ended() {
+    let log = vec![ended_line("s_2")];
+    assert!(!has_ended(&log, "s_1"));
+    assert!(!has_ended(&[], "s_1"));
+}
+
+#[test]
+fn a_sessions_own_end_says_that_it_ended() {
+    let log = vec![ended_line("s_2"), ended_line("s_1")];
+    assert!(has_ended(&log, "s_1"));
+}
+
+#[test]
+fn a_session_id_that_only_contains_another_is_not_it() {
+    let log = vec![ended_line("s_10")];
+    assert!(!has_ended(&log, "s_1"));
+}
+
+#[test]
+fn the_one_registered_session_that_did_not_end_is_the_live_one() {
+    let live = the_one_live_session(&set(&["s_1", "s_2"]), &set(&["s_1"]));
+    assert_eq!(live, Ok(LiveSession("s_2".to_owned())));
+}
+
+#[test]
+fn two_live_sessions_are_not_told_apart_and_are_listed() {
+    let live = the_one_live_session(&set(&["s_1", "s_2", "s_3"]), &set(&["s_3"]));
+    assert_eq!(live, Err(vec!["s_1".to_owned(), "s_2".to_owned()]));
+}
+
+#[test]
+fn no_live_session_is_an_error_that_lists_none() {
+    let live = the_one_live_session(&set(&["s_1"]), &set(&["s_1"]));
+    assert_eq!(live, Err(Vec::new()));
+    assert_eq!(the_one_live_session(&set(&[]), &set(&[])), Err(Vec::new()));
+}
+
+#[test]
+fn the_lease_ends_of_one_call_are_picked_out_of_a_scored_listing() {
+    let listing = lines(&[
+        "c_1|blue",
+        "1796793824200011",
+        "c_2|blue",
+        "1796794424200011",
+        "c_1|green",
+        "1796793000000000",
+    ]);
+    assert_eq!(
+        lease_ends_of("c_1", &listing),
+        vec![1_796_793_824_200_011, 1_796_793_000_000_000]
+    );
+    assert_eq!(lease_ends_of("c_3", &listing), Vec::<u64>::new());
+}

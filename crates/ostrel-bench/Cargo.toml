@@ -1,0 +1,28 @@
+[package]
+name = "ostrel-bench"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64 = { workspace = true }
+bytes = { workspace = true }
+futures-util = { workspace = true }
+ostrel-backend = { path = "../ostrel-backend" }
+ostrel-backend-redis = { path = "../ostrel-backend-redis" }
+ostrel-config = { path = "../ostrel-config" }
+ostrel-core = { path = "../ostrel-core" }
+ostrel-e2e = { path = "../ostrel-e2e" }
+ostrel-proto = { path = "../ostrel-proto" }
+ostrel-sdk = { path = "../ostrel-sdk" }
+ostrel-testkit = { path = "../ostrel-testkit" }
+prost = { workspace = true }
+reqwest = { workspace = true, features = ["json"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
+
+[lints]
+workspace = true

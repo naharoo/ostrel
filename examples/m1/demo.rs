@@ -1,6 +1,6 @@
 //! The first milestone, end to end: a caller, three nodes on Redis, and a responder.
 //!
-//! Run it with `just demo`. It starts a Redis container and three `ostrel serve` processes, pushes the example
+//! Run it with `just demo`, which runs the second milestone's demo after it. It starts a Redis container and three `ostrel serve` processes, pushes the example
 //! contracts, serves them from a responder process, calls through one node while the responder is on another,
 //! reads the call back, cancels a second call and reads the counters the nodes keep.
 

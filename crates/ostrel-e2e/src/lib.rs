@@ -4,13 +4,18 @@
 //! `ostrel-sdk` clients, and serves its ops from a responder that runs as a process of its own when the
 //! scenario kills it.
 
+pub mod chaos;
+pub mod chaos_backend;
 pub mod cluster;
 pub mod config_options;
+pub mod container_name;
 pub mod descriptors;
 pub mod dev_node;
 pub mod frame_relay;
 pub mod gates;
+pub mod interference;
 pub mod issuer;
+pub mod lease_jump;
 pub mod metrics;
 pub mod node;
 pub mod node_config;
@@ -26,6 +31,7 @@ pub mod resp;
 pub mod responder_args;
 pub mod responder_process;
 pub mod retry_wait;
+pub mod session_fence;
 pub mod session_frames;
 pub mod shared_clock;
 pub mod wait;

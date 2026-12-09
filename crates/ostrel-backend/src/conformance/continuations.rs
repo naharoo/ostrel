@@ -8,15 +8,16 @@ use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::retrying::{
     SHORT_LEASE, accepted, attempt_moved, branch_of, claim_one, claimed_of, dispatch_attempt, fail,
-    lost, made_again, of_attempt, of_call, plain_call, queue_expired, register_responder,
-    retry_due_of, run_leased, standing, timed_out, wait_expired,
+    led_to_by, lost, made_again, of_attempt, of_call, plain_call, queue_expired,
+    register_responder, retry_due_of, run_leased, standing, timed_out, wait_expired,
 };
 use super::samples::{ATTEMPT_LEASE_TTL, dispatch_to, group, later, unicast_attempt};
 use super::scenarios::Running;
 use super::scenarios::{GROUP, app_error, attempt_outcome, record_of, with_declared_error};
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::types::{
-    AttemptPhase, CallState, Completion, ExpiryKind, Next, Resolve, ResolveReason, Transition,
+    AttemptPhase, CallState, Completion, ExpiryKind, LedTo, Next, Resolve, ResolveReason,
+    Transition,
 };
 use crate::{Backend, BackendError};
 
@@ -62,15 +63,20 @@ async fn a_retry_sent_again<F: BackendFactory>(factory: &F) -> Result<(), Confor
             .await?,
         accepted(
             false,
-            made_again(
-                CallState::Backoff,
-                None,
-                vec![attempt_moved(
-                    &running.attempt(),
-                    AttemptPhase::Ended,
-                    AttemptPhase::Ended,
-                    Some(retryable_error_ended())
-                )]
+            led_to_by(
+                made_again(
+                    CallState::Backoff,
+                    None,
+                    vec![attempt_moved(
+                        &running.attempt(),
+                        AttemptPhase::Ended,
+                        AttemptPhase::Ended,
+                        Some(retryable_error_ended())
+                    )]
+                ),
+                LedTo::Retry {
+                    outcome: retryable_error_ended()
+                }
             )
         ),
         "a retry whose answer was lost and which was sent again reports a replay"
@@ -106,15 +112,20 @@ async fn a_redelivery_sent_again<F: BackendFactory>(factory: &F) -> Result<(), C
             .await?,
         accepted(
             false,
-            made_again(
-                CallState::Queued,
-                None,
-                vec![attempt_moved(
-                    &running.attempt(),
-                    AttemptPhase::Ended,
-                    AttemptPhase::Ended,
-                    Some(retryable_error_ended())
-                )]
+            led_to_by(
+                made_again(
+                    CallState::Queued,
+                    None,
+                    vec![attempt_moved(
+                        &running.attempt(),
+                        AttemptPhase::Ended,
+                        AttemptPhase::Ended,
+                        Some(retryable_error_ended())
+                    )]
+                ),
+                LedTo::Redelivery {
+                    group: group(GROUP)
+                }
             )
         ),
         "a redelivery whose answer was lost and which was sent again reports a replay"

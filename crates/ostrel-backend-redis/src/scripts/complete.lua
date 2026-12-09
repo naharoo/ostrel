@@ -21,8 +21,9 @@ if attempt.record.accepted == identity then
   -- A result accepted before `accepted_final` was kept made its call final.
   local standing = replayed(call, attempts, function(other) return other == attempt end)
   if call.dispatched then
-    standing = broadcast_standing(call, standing[5])
+    standing = broadcast_standing(call, standing[8])
   end
+  standing[9] = attempt.record.accepted_led_to or {'nothing'}
   return {'accepted', attempt.record.accepted_final or '1', standing}
 end
 if call.outcome then
@@ -40,6 +41,7 @@ attempt.record.accepted = identity
 end_attempt_and_call(call, attempts, attempt, ended, ended, wins, now, payload, result_size, upon)
 -- The call is final when it has its outcome; the identity is kept for an exact replay, with the answer it got.
 attempt.record.accepted_final = call.outcome and '1' or '0'
+attempt.record.accepted_led_to = led_to
 save_attempt(call, attempt)
 if call.dispatched then
   return {'accepted', attempt.record.accepted_final, broadcast_moved(call, attempts, before, now)}

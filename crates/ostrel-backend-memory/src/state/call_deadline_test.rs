@@ -1,7 +1,7 @@
 use std::num::NonZeroU32;
 
 use ostrel_backend::types::{
-    CallMove, CallState, Event, ExpiryKind, Made, Moved, Next, Resolve, ResolveReason,
+    CallMove, CallState, Event, ExpiryKind, LedTo, Made, Moved, Next, Resolve, ResolveReason,
     ResolveTarget, Transition,
 };
 use ostrel_proto::identifiers::CallId;
@@ -40,6 +40,11 @@ fn the_deadline_completes_an_admitted_call_removes_its_entries_and_publishes() {
         Transition::Applied(Moved {
             made: Made::New,
             call: CallMove {
+                led_to: LedTo::Nothing,
+                op: create(),
+                exchange_pattern:
+                    ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
+                admitted_at: ts(0),
                 left: CallState::Admitted,
                 entered: CallState::Completed,
                 outcome: Some(Outcome {

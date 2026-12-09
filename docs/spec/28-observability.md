@@ -57,6 +57,14 @@ Call metrics use **only** the labels `op`, `group`, `exchange_pattern`, `outcome
 | `ostrel_kms_requests_total` | counter | operation, outcome, node |
 | `ostrel_build_info` | gauge | version, protocol, node |
 
+A call's duration (`ostrel_call_duration_seconds`) ends when the node read the answer of the transition that finished it, in Backend time [SD]. A call the admission refused is counted in `ostrel_calls_total` under the outcome its caller gets and observed in `ostrel_admission_duration_seconds`, once per request, and has no call duration; only an op a contract registers labels such a refusal, so a request naming any other op is counted under none, and an admission the Backend did not confirm is timed and not counted, as its call may exist and is counted when it ends [SD].
+
+`ostrel_dedup_total` counts a call that claims an idempotency key by what the Backend answered, once per request: `new` where it created the Dedup Record, `attached` for a duplicate of a call that has not finished, `cached` for a duplicate whose kept result is returned, `expired` for a duplicate whose kept result is gone, `conflict` for a key held for another request; a call that claims no key, and one whose admission was refused before the Backend answered, is counted by none [SD].
+
+`ostrel_throttled_total` counts each admission try that a quota refused, under the name of that quota, including a try the op's retry rule then sends again, so it can exceed the calls that end `THROTTLED`, and does not count a try whose answer was lost [SD].
+
+`ostrel_retries_total` counts each retry the Backend scheduled, under the outcome code of the attempt that is retried: its own outcome when it ended, the outcome of the failure the core decided for an attempt no responder claimed, and the outcome of its timer for an attempt stopped for the retry [SD]. `ostrel_redeliveries_total` counts each redelivery under the op and the group the redelivered attempt was claimed in [SD]. Both are counted from the answer of the transition that made them, never from a replay ([ADR 0174](../adr/0174-a-move-names-what-the-end-of-an-attempt-led-to-so-that-retries-and-redeliveries-are-counted-from-the-answer-of-a-transition.md)).
+
 `op` and `group` are bounded by registered contracts/groups; operators with very many groups can disable the `group` label via config `observability.metrics.group_label: false` [SD].
 
 ## 28.4 Audit log

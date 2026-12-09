@@ -11,6 +11,7 @@ use ostrel_proto::ostrel::gateway::v1::{
     CallState as WireState, Executed as WireExecuted, OutcomeCode as WireCode,
 };
 use ostrel_sdk::{Executed, OutcomeCode};
+use ostrel_testkit::billing_contract::Invoices;
 
 use crate::support::{
     LEASE_TTL, LONG_CALL, LONGEST_CALL, Test, accepted, cluster_serving_contracts, cluster_with,
@@ -89,7 +90,12 @@ async fn three_nodes_reaping_one_lost_responder_make_one_transition_between_them
     responder
         .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
-    responder.kill().await?;
+    let session = cluster
+        .session_serving(Invoices::ISSUE, "warehouse")
+        .await?;
+    cluster
+        .kill_responder(&mut responder, None, &session)
+        .await?;
     cluster
         .advance_clock(LEASE_TTL + Duration::from_secs(1))
         .await?;

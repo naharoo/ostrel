@@ -37,7 +37,7 @@ use ostrel_backend::types::{
     Channel, ClaimId, ClaimRequest, CollectRule, Completion, ContractChange, ContractChanges,
     Cursor, DecidedOutcome, DedupRecord, DedupRecordState, DedupTerms, DispatchSpec, Event,
     EventStream, Expired, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState,
-    Made, Moved, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RecordEffect, RegFilter,
+    LedTo, Made, Moved, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RecordEffect, RegFilter,
     RegRenewal, Registration, RegistrationInfo, Resolve, ResolveReason, ResolveTarget, Revision,
     RevisionMeta, RevisionNumber, RevisionWrite, Seq, SessionId, StoppingMark, StoredResult,
     StreamItem, StreamRef, StreamState, SweepKind, Target, Transition, WrappedDek, dedup_hash,
@@ -63,6 +63,11 @@ const CAPABILITIES: Capabilities = Capabilities {
     durable: false,
     multi_node: false,
     max_value_bytes: 1024 * 1024,
+};
+
+const NOTIFYING_CAPABILITIES: Capabilities = Capabilities {
+    notifications: true,
+    ..CAPABILITIES
 };
 
 /// A method the fake received, with the arguments the tests look at.
@@ -581,6 +586,8 @@ struct FakeState {
     published: Vec<(Channel, Event)>,
     /// The open subscriptions: the channels each holds, and where its events go.
     subscriptions: Vec<Subscription>,
+    /// The subscriptions `end_subscriptions` ended, to tell when their subscribers let go of the stream.
+    ended_subscriptions: Vec<Subscription>,
 }
 
 struct Subscription {
@@ -663,6 +670,8 @@ pub(crate) struct FakeBackend {
     state: Mutex<FakeState>,
     /// While set, `calls` answers only once the gate is released.
     calls_gate: Mutex<Option<Arc<tokio::sync::watch::Sender<bool>>>>,
+    /// Whether the fake says it publishes notifications, as the adapters that do.
+    notifying: std::sync::atomic::AtomicBool,
 }
 
 impl FakeBackend {
@@ -671,7 +680,14 @@ impl FakeBackend {
             clock,
             state: Mutex::new(FakeState::default()),
             calls_gate: Mutex::new(None),
+            notifying: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// From now on the fake says it publishes notifications, so nodes subscribe to channels.
+    pub(crate) fn notifying(&self) {
+        self.notifying
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// How many subscriptions still have a stream held by a subscriber.
@@ -682,19 +698,38 @@ impl FakeBackend {
     }
 
     /// Ends every open subscription, as only a Backend that shuts down does: each stream yields `None` once it
-    /// has delivered what it holds. No adapter's stream ends while it runs, so a test that calls this is about
-    /// a subscriber's defence, not about the adapters' behaviour.
+    /// has delivered what it holds, and its subscriber is woken. No adapter's stream ends while it runs, so a
+    /// test that calls this is about a subscriber's defence, not about the adapters' behaviour.
     pub(crate) fn end_subscriptions(&self) {
-        let ended = std::mem::take(&mut self.state().subscriptions);
+        self.end_every_subscription(true);
+    }
+
+    /// Ends every open subscription as `end_subscriptions` does, without waking its subscriber: the end is there
+    /// for the subscriber's next poll, which something else causes, as when the end arrives together with
+    /// the tick of a timer.
+    pub(crate) fn end_subscriptions_unannounced(&self) {
+        self.end_every_subscription(false);
+    }
+
+    /// How many of the streams `end_subscriptions` ended are still held by their subscribers.
+    pub(crate) fn ended_streams_held(&self) -> usize {
+        let mut state = self.state();
+        state.ended_subscriptions.retain(Subscription::is_open);
+        state.ended_subscriptions.len()
+    }
+
+    fn end_every_subscription(&self, announce: bool) {
+        let mut state = self.state();
+        let ended = std::mem::take(&mut state.subscriptions);
         for subscription in ended {
-            let Some(inbox) = subscription.inbox.upgrade() else {
-                continue;
-            };
-            let mut inbox = inbox.lock().unwrap_or_else(PoisonError::into_inner);
-            inbox.ended = true;
-            if let Some(waker) = inbox.waker.take() {
-                waker.wake();
+            if let Some(inbox) = subscription.inbox.upgrade() {
+                let mut inbox = inbox.lock().unwrap_or_else(PoisonError::into_inner);
+                inbox.ended = true;
+                if announce && let Some(waker) = inbox.waker.take() {
+                    waker.wake();
+                }
             }
+            state.ended_subscriptions.push(subscription);
         }
     }
 
@@ -3487,7 +3522,11 @@ fn scripted<T>(kind: fn(Box<FakeFailure>) -> BackendError) -> Result<T> {
 #[async_trait::async_trait]
 impl Backend for FakeBackend {
     fn capabilities(&self) -> &Capabilities {
-        &CAPABILITIES
+        if self.notifying.load(std::sync::atomic::Ordering::SeqCst) {
+            &NOTIFYING_CAPABILITIES
+        } else {
+            &CAPABILITIES
+        }
     }
 
     async fn now(&self) -> Result<Ts> {
@@ -4028,11 +4067,17 @@ impl Backend for FakeBackend {
 }
 
 /// What the fake reports a transition made: the call's states and outcome, and no attempts, which the core does
-/// not read.
+/// not read. The fake keeps no record of whose call it is, so it names the one op every call of it has.
 fn moved(left: CallState, entered: CallState, outcome: Option<Outcome>) -> Moved {
     Moved {
         made: Made::New,
         call: CallMove {
+            led_to: LedTo::Nothing,
+            op: "acme.fake.v1.Fake/Do"
+                .parse()
+                .expect("the fake's op is an op id"),
+            exchange_pattern: ExchangePattern::RequestResponse,
+            admitted_at: Ts::UNIX_EPOCH,
             left,
             entered,
             outcome,

@@ -10,10 +10,36 @@ use tokio::time::Instant;
 
 use super::*;
 use crate::retry_decision::RetryRule;
-use crate::test_backend::{AdmitReply, FakeBackend, FakeCall};
+use crate::test_backend::{AdmitGate, AdmitReply, FakeBackend, FakeCall};
 use crate::test_support::{backend_clock, op};
 
 const WITHIN: Duration = Duration::from_secs(6);
+
+/// A clock that moves with the runtime's paused timer, as the node's waits did before they were made on the
+/// `Clock` port: it reads the start time plus the time the timer has advanced, and sleeps on the timer.
+struct PausedClock {
+    origin: Instant,
+}
+
+fn paused() -> PausedClock {
+    PausedClock {
+        origin: Instant::now(),
+    }
+}
+
+impl Clock for PausedClock {
+    fn now(&self) -> Ts {
+        let elapsed = i64::try_from(self.origin.elapsed().as_micros()).unwrap();
+        Ts::try_from(1_000_000_000_000_000 + elapsed).unwrap()
+    }
+
+    fn sleep_until(&self, until: Ts) -> ostrel_backend::Sleep<'_> {
+        let remaining = until.unix_micros() - self.now().unix_micros();
+        Box::pin(tokio::time::sleep(Duration::from_micros(
+            u64::try_from(remaining).unwrap_or(0),
+        )))
+    }
+}
 
 /// The retry rule of an op that lists `retry_on`, tries until the deadline for all practical purposes, waits a
 /// hundred milliseconds without jitter and needs a hundred milliseconds to finish a try.
@@ -75,7 +101,7 @@ async fn an_admitted_call_needs_one_try() {
     let backend = FakeBackend::new(backend_clock());
     let call = new_call();
 
-    let admitted = admit_with_retries(&backend, &call, budget(), WITHIN).await;
+    let admitted = admit_with_retries(&backend, &paused(), &call, budget(), WITHIN).await;
 
     assert_eq!(
         (admitted, backend.take_calls(), backend.admitted().len()),
@@ -89,7 +115,7 @@ async fn unexecuted_tries_are_retried_with_the_same_call() {
     backend.script_admits([AdmitReply::NotExecuted, AdmitReply::NotExecuted]);
     let call = new_call();
 
-    let admitted = admit_with_retries(&backend, &call, budget(), WITHIN).await;
+    let admitted = admit_with_retries(&backend, &paused(), &call, budget(), WITHIN).await;
 
     assert_eq!(
         (admitted, backend.take_calls(), backend.admitted().len()),
@@ -103,7 +129,7 @@ async fn an_ambiguous_try_that_admitted_the_call_is_answered_by_the_replay() {
     backend.script_admits([AdmitReply::Ambiguous { executed: true }]);
     let call = new_call();
 
-    let admitted = admit_with_retries(&backend, &call, budget(), WITHIN).await;
+    let admitted = admit_with_retries(&backend, &paused(), &call, budget(), WITHIN).await;
 
     assert_eq!(
         (admitted, backend.take_calls(), backend.admitted().len()),
@@ -118,7 +144,7 @@ async fn three_unexecuted_tries_prove_the_call_unavailable() {
     backend.script_admits(vec![AdmitReply::NotExecuted; 3]);
     let call = new_call();
 
-    let admitted = admit_with_retries(&backend, &call, budget(), WITHIN).await;
+    let admitted = admit_with_retries(&backend, &paused(), &call, budget(), WITHIN).await;
 
     assert_eq!(
         (admitted, backend.take_calls(), backend.admitted().len()),
@@ -132,7 +158,7 @@ async fn three_ambiguous_tries_leave_the_call_ambiguous() {
     backend.script_admits(vec![AdmitReply::Ambiguous { executed: false }; 3]);
     let call = new_call();
 
-    let admitted = admit_with_retries(&backend, &call, budget(), WITHIN).await;
+    let admitted = admit_with_retries(&backend, &paused(), &call, budget(), WITHIN).await;
 
     assert_eq!(
         (admitted, backend.take_calls()),
@@ -150,7 +176,7 @@ async fn an_ambiguous_try_before_unexecuted_ones_leaves_the_call_ambiguous() {
     ]);
     let call = new_call();
 
-    let admitted = admit_with_retries(&backend, &call, budget(), WITHIN).await;
+    let admitted = admit_with_retries(&backend, &paused(), &call, budget(), WITHIN).await;
 
     assert_eq!(
         (admitted, backend.take_calls()),
@@ -169,7 +195,7 @@ async fn an_ambiguous_last_try_leaves_the_call_ambiguous() {
     ]);
     let call = new_call();
 
-    let admitted = admit_with_retries(&backend, &call, budget(), WITHIN).await;
+    let admitted = admit_with_retries(&backend, &paused(), &call, budget(), WITHIN).await;
 
     assert_eq!(
         (admitted, backend.take_calls()),
@@ -184,7 +210,7 @@ async fn a_try_without_an_answer_within_the_budget_leaves_the_call_ambiguous() {
     let call = new_call();
     let started = Instant::now();
 
-    let admitted = admit_with_retries(&backend, &call, budget(), WITHIN).await;
+    let admitted = admit_with_retries(&backend, &paused(), &call, budget(), WITHIN).await;
 
     assert_eq!(
         (admitted, backend.take_calls(), started.elapsed()),
@@ -200,7 +226,7 @@ async fn the_call_deadline_caps_the_budget() {
     let until_deadline = Duration::from_millis(1500);
     let started = Instant::now();
 
-    let admitted = admit_with_retries(&backend, &call, budget(), until_deadline).await;
+    let admitted = admit_with_retries(&backend, &paused(), &call, budget(), until_deadline).await;
 
     assert_eq!(
         (admitted, started.elapsed()),
@@ -215,7 +241,7 @@ async fn retries_stay_within_the_budget() {
     let call = new_call();
     let started = Instant::now();
 
-    admit_with_retries(&backend, &call, budget(), WITHIN)
+    admit_with_retries(&backend, &paused(), &call, budget(), WITHIN)
         .await
         .unwrap_err();
 
@@ -228,7 +254,7 @@ async fn no_time_left_before_the_deadline_allows_one_try_only() {
     backend.script_admits(vec![AdmitReply::NotExecuted; 3]);
     let call = new_call();
 
-    let admitted = admit_with_retries(&backend, &call, budget(), Duration::ZERO).await;
+    let admitted = admit_with_retries(&backend, &paused(), &call, budget(), Duration::ZERO).await;
 
     assert_eq!(
         (admitted, backend.take_calls()),
@@ -243,7 +269,7 @@ async fn a_budget_of_one_try_never_retries() {
     let call = new_call();
     let one_try = AdmitRetryBudget::new(NonZeroU32::MIN);
 
-    let admitted = admit_with_retries(&backend, &call, one_try, WITHIN).await;
+    let admitted = admit_with_retries(&backend, &paused(), &call, one_try, WITHIN).await;
 
     assert_eq!(
         (admitted, backend.take_calls()),
@@ -259,12 +285,12 @@ async fn a_conflict_is_not_retried_and_leaves_the_call_ambiguous() {
         dispatch_grace: Duration::from_secs(9),
         ..call.clone()
     };
-    admit_with_retries(&backend, &earlier, budget(), WITHIN)
+    admit_with_retries(&backend, &paused(), &earlier, budget(), WITHIN)
         .await
         .unwrap();
     backend.take_calls();
 
-    let admitted = admit_with_retries(&backend, &call, budget(), WITHIN).await;
+    let admitted = admit_with_retries(&backend, &paused(), &call, budget(), WITHIN).await;
 
     assert_eq!(
         (admitted, backend.take_calls()),
@@ -280,7 +306,7 @@ async fn an_admission_the_backend_rejects_as_invalid_is_not_retried_whatever_the
     call.record.revision = 0;
     let everything = budget().following(Some(eligible()));
 
-    let admitted = admit_with_retries(&backend, &call, everything, WITHIN).await;
+    let admitted = admit_with_retries(&backend, &paused(), &call, everything, WITHIN).await;
 
     assert_eq!(
         (admitted, backend.take_calls()),
@@ -311,8 +337,8 @@ async fn an_admission_other_than_this_call_admitted_is_a_contradiction() {
     ]);
     let call = new_call();
 
-    let first = admit_with_retries(&backend, &call, budget(), WITHIN).await;
-    let second = admit_with_retries(&backend, &call, budget(), WITHIN).await;
+    let first = admit_with_retries(&backend, &paused(), &call, budget(), WITHIN).await;
+    let second = admit_with_retries(&backend, &paused(), &call, budget(), WITHIN).await;
 
     assert_eq!(
         (first, second, backend.take_calls()),
@@ -378,7 +404,7 @@ async fn a_throttle_is_returned_at_once_to_a_policy_that_does_not_retry_it() {
     let call = new_call();
     let started = Instant::now();
 
-    let admitted = admit_with_retries(&backend, &call, budget(), WITHIN).await;
+    let admitted = admit_with_retries(&backend, &paused(), &call, budget(), WITHIN).await;
 
     assert_eq!(
         (admitted, backend.take_calls(), started.elapsed()),
@@ -399,6 +425,7 @@ async fn a_throttle_is_retried_with_the_same_call_after_its_retry_after() {
 
     let admitted = admit_with_retries(
         &backend,
+        &paused(),
         &call,
         budget().following(Some(eligible())),
         WITHIN,
@@ -425,6 +452,7 @@ async fn a_throttle_whose_retry_after_is_below_the_ops_backoff_waits_the_ops_bac
 
     let admitted = admit_with_retries(
         &backend,
+        &paused(),
         &call,
         budget().following(Some(eligible())),
         WITHIN,
@@ -448,6 +476,7 @@ async fn a_retry_after_that_ends_exactly_at_the_deadline_is_returned_at_once() {
 
     let admitted = admit_with_retries(
         &backend,
+        &paused(),
         &call,
         budget().following(Some(eligible())),
         Duration::from_secs(5),
@@ -485,6 +514,7 @@ async fn a_retry_after_that_leaves_exactly_the_time_a_try_needs_is_waited_out_an
 
     let admitted = admit_with_retries(
         &backend,
+        &paused(),
         &call,
         budget().following(Some(eligible())),
         Duration::from_secs(5),
@@ -516,6 +546,7 @@ async fn a_retry_after_that_leaves_less_than_the_time_a_try_needs_ends_the_call_
 
     let admitted = admit_with_retries(
         &backend,
+        &paused(),
         &call,
         budget().following(Some(eligible())),
         Duration::from_secs(5),
@@ -544,6 +575,7 @@ async fn a_backoff_that_leaves_less_than_the_time_a_try_needs_ends_an_unavailabl
 
     let admitted = admit_with_retries(
         &backend,
+        &paused(),
         &call,
         budget().following(Some(following(&[RetryOn::Unavailable]))),
         until_deadline,
@@ -572,6 +604,7 @@ async fn a_try_sent_after_throttles_that_does_not_answer_in_the_time_left_is_amb
 
     let admitted = admit_with_retries(
         &backend,
+        &paused(),
         &call,
         budget().following(Some(eligible())),
         Duration::from_secs(5),
@@ -597,7 +630,7 @@ async fn a_throttle_after_an_ambiguous_try_is_the_answer_of_a_policy_that_does_n
     ]);
     let call = new_call();
 
-    let admitted = admit_with_retries(&backend, &call, budget(), WITHIN).await;
+    let admitted = admit_with_retries(&backend, &paused(), &call, budget(), WITHIN).await;
 
     assert_eq!(
         (admitted, backend.take_calls()),
@@ -619,6 +652,7 @@ async fn a_throttle_after_an_ambiguous_try_is_retried_by_a_policy_that_retries_i
 
     let admitted = admit_with_retries(
         &backend,
+        &paused(),
         &call,
         budget().following(Some(following(&[RetryOn::Throttled]))),
         WITHIN,
@@ -643,7 +677,8 @@ async fn a_throttle_is_not_a_failed_try_of_the_three_a_policy_that_does_not_retr
     ]);
     let call = new_call();
 
-    let admitted = admit_with_retries(&backend, &call, throttled_only.clone(), WITHIN).await;
+    let admitted =
+        admit_with_retries(&backend, &paused(), &call, throttled_only.clone(), WITHIN).await;
 
     assert_eq!(
         (admitted, backend.take_calls(), backend.admitted().len()),
@@ -659,7 +694,7 @@ async fn a_throttle_is_not_a_failed_try_of_the_three_a_policy_that_does_not_retr
     ]);
     let other = new_call();
 
-    let ended = admit_with_retries(&unavailable, &other, throttled_only, WITHIN).await;
+    let ended = admit_with_retries(&unavailable, &paused(), &other, throttled_only, WITHIN).await;
 
     assert_eq!(
         (ended, unavailable.take_calls().len()),
@@ -677,6 +712,7 @@ async fn a_throttle_without_a_retry_after_still_waits_the_backoff_floor_between_
 
     let admitted = admit_with_retries(
         &backend,
+        &paused(),
         &call,
         budget().following(Some(eligible())),
         WITHIN,
@@ -707,6 +743,7 @@ async fn a_throttle_that_lasts_to_the_deadline_ends_the_call_with_its_last_retry
 
     let admitted = admit_with_retries(
         &backend,
+        &paused(),
         &call,
         budget().following(Some(eligible())),
         until_deadline,
@@ -732,6 +769,7 @@ async fn a_retry_after_that_ends_past_the_deadline_is_returned_at_once() {
 
     let admitted = admit_with_retries(
         &backend,
+        &paused(),
         &call,
         budget().following(Some(eligible())),
         Duration::from_secs(5),
@@ -756,6 +794,7 @@ async fn a_policy_that_retries_only_unavailable_returns_a_throttle_at_once() {
 
     let admitted = admit_with_retries(
         &backend,
+        &paused(),
         &call,
         budget().following(Some(following(&[RetryOn::Unavailable]))),
         WITHIN,
@@ -779,6 +818,7 @@ async fn a_policy_that_retries_unavailable_tries_until_the_deadline_and_not_thre
 
     let admitted = admit_with_retries(
         &backend,
+        &paused(),
         &call,
         budget().following(Some(eligible())),
         WITHIN,
@@ -802,6 +842,7 @@ async fn a_backend_that_stays_unavailable_ends_the_call_unavailable_at_the_deadl
 
     let admitted = admit_with_retries(
         &backend,
+        &paused(),
         &call,
         budget().following(Some(eligible())),
         until_deadline,
@@ -830,6 +871,7 @@ async fn an_ambiguous_admission_is_replayed_until_the_backend_answers_and_makes_
 
     let admitted = admit_with_retries(
         &backend,
+        &paused(),
         &call,
         budget().following(Some(eligible())),
         WITHIN,
@@ -856,6 +898,7 @@ async fn an_admission_never_proved_unexecuted_ends_ambiguous_at_the_deadline() {
 
     let admitted = admit_with_retries(
         &backend,
+        &paused(),
         &call,
         budget().following(Some(eligible())),
         until_deadline,
@@ -883,6 +926,7 @@ async fn a_conflict_for_a_call_that_claims_no_key_is_a_contradiction_and_is_neve
 
     let admitted = admit_with_retries(
         &backend,
+        &paused(),
         &call,
         budget().following(Some(eligible())),
         WITHIN,
@@ -943,6 +987,7 @@ async fn a_policy_that_allows_one_attempt_tries_a_throttled_admission_once() {
 
     let admitted = admit_with_retries(
         &backend,
+        &paused(),
         &call,
         budget().following(Some(following_at_most(&[RetryOn::Throttled], 1))),
         WITHIN,
@@ -968,6 +1013,7 @@ async fn a_policy_that_allows_two_attempts_tries_a_throttled_admission_twice() {
 
     let admitted = admit_with_retries(
         &backend,
+        &paused(),
         &call,
         budget().following(Some(following_at_most(&[RetryOn::Throttled], 2))),
         WITHIN,
@@ -993,6 +1039,7 @@ async fn a_policy_that_allows_three_attempts_tries_a_throttled_admission_three_t
 
     let admitted = admit_with_retries(
         &backend,
+        &paused(),
         &call,
         budget().following(Some(following_at_most(&[RetryOn::Throttled], 3))),
         WITHIN,
@@ -1017,6 +1064,7 @@ async fn a_throttled_admission_is_admitted_by_the_last_try_the_attempts_allow() 
 
     let admitted = admit_with_retries(
         &backend,
+        &paused(),
         &call,
         budget().following(Some(following_at_most(&[RetryOn::Throttled], 3))),
         WITHIN,
@@ -1038,6 +1086,7 @@ async fn a_policy_that_retries_unavailable_with_five_attempts_tries_an_unavailab
 
     let admitted = admit_with_retries(
         &backend,
+        &paused(),
         &call,
         budget().following(Some(following_at_most(&[RetryOn::Unavailable], 5))),
         WITHIN,
@@ -1048,4 +1097,460 @@ async fn a_policy_that_retries_unavailable_with_five_attempts_tries_an_unavailab
         (admitted, backend.take_calls()),
         (Err(AdmitFailure::Unavailable), admits(&call, 5))
     );
+}
+
+mod on_the_injected_clock {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Waker};
+
+    use ostrel_backend::ManualClock;
+
+    use super::*;
+
+    type Admitting<'a> = Pin<Box<dyn Future<Output = Result<AdmitAnswer, AdmitFailure>> + 'a>>;
+
+    fn manual() -> Arc<ManualClock> {
+        Arc::new(ManualClock::new(
+            Ts::try_from(1_000_000_000_000_000).unwrap(),
+        ))
+    }
+
+    fn poll_once(admitting: &mut Admitting<'_>) -> Poll<Result<AdmitAnswer, AdmitFailure>> {
+        admitting
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+    }
+
+    fn start<'a>(
+        backend: &'a FakeBackend,
+        clock: &'a ManualClock,
+        call: &'a NewCall,
+        budget: AdmitRetryBudget,
+        until_deadline: Duration,
+    ) -> Admitting<'a> {
+        Box::pin(admit_with_retries(
+            backend,
+            clock,
+            call,
+            budget,
+            until_deadline,
+        ))
+    }
+
+    #[tokio::test]
+    async fn a_throttled_admission_asks_again_when_the_clock_has_moved_by_its_retry_after() {
+        let backend = FakeBackend::new(backend_clock());
+        backend.script_admits([AdmitReply::Answer(throttled(Duration::from_secs(2)))]);
+        let call = new_call();
+        let clock = manual();
+        let mut admitting = start(
+            &backend,
+            &clock,
+            &call,
+            budget().following(Some(eligible())),
+            WITHIN,
+        );
+
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        assert_eq!(
+            (backend.take_calls(), clock.sleepers()),
+            (admits(&call, 1), 1)
+        );
+        clock.advance(Duration::from_micros(1_999_999)).unwrap();
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        assert_eq!(backend.take_calls(), admits(&call, 0));
+        clock.advance(Duration::from_micros(1)).unwrap();
+
+        assert_eq!(poll_once(&mut admitting), Poll::Ready(Ok(AdmitAnswer::New)));
+        assert_eq!(backend.take_calls(), admits(&call, 1));
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_backend_is_asked_again_when_the_clock_has_moved_by_the_nodes_backoff() {
+        let backend = FakeBackend::new(backend_clock());
+        backend.script_admits([AdmitReply::NotExecuted]);
+        let call = new_call();
+        let clock = manual();
+        let wait = backoff(&call.call_id, 1);
+        let mut admitting = start(&backend, &clock, &call, budget(), WITHIN);
+
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        assert_eq!(
+            (backend.take_calls(), clock.sleepers()),
+            (admits(&call, 1), 1)
+        );
+        clock
+            .advance(wait.checked_sub(Duration::from_micros(1)).unwrap())
+            .unwrap();
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        assert_eq!(backend.take_calls(), admits(&call, 0));
+        clock.advance(Duration::from_micros(1)).unwrap();
+
+        assert_eq!(poll_once(&mut admitting), Poll::Ready(Ok(AdmitAnswer::New)));
+        assert_eq!(backend.take_calls(), admits(&call, 1));
+    }
+
+    #[tokio::test]
+    async fn the_time_a_deadline_has_left_is_counted_on_the_injected_clock() {
+        let backend = FakeBackend::new(backend_clock());
+        backend.script_admits([
+            AdmitReply::Answer(throttled(Duration::from_secs(1))),
+            AdmitReply::Answer(throttled(Duration::from_millis(2_500))),
+        ]);
+        let call = new_call();
+        let clock = manual();
+        let mut admitting = start(
+            &backend,
+            &clock,
+            &call,
+            budget().following(Some(eligible())),
+            Duration::from_secs(3),
+        );
+
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        clock.advance(Duration::from_secs(1)).unwrap();
+
+        assert_eq!(
+            poll_once(&mut admitting),
+            Poll::Ready(Err(throttled_failure(Duration::from_millis(2_500))))
+        );
+        assert_eq!(backend.take_calls(), admits(&call, 2));
+    }
+
+    #[tokio::test]
+    async fn a_throttled_admission_never_asks_again_while_the_clock_stands_still() {
+        let backend = FakeBackend::new(backend_clock());
+        backend.script_admits([AdmitReply::Answer(throttled(Duration::from_millis(100)))]);
+        let call = new_call();
+        let clock = manual();
+        let mut admitting = start(
+            &backend,
+            &clock,
+            &call,
+            budget().following(Some(eligible())),
+            WITHIN,
+        );
+
+        let polls = (0..3)
+            .map(|_| poll_once(&mut admitting))
+            .collect::<Vec<_>>();
+
+        assert_eq!(polls, vec![Poll::Pending; 3]);
+        assert_eq!(backend.take_calls(), admits(&call, 1));
+    }
+
+    #[tokio::test]
+    async fn a_throttle_answered_after_the_clock_passed_its_retry_after_is_still_waited_out_from_its_answer()
+     {
+        let backend = FakeBackend::new(backend_clock());
+        let gate = Arc::new(AdmitGate::default());
+        backend.script_admits([AdmitReply::Held {
+            gate: Arc::clone(&gate),
+            then: Box::new(AdmitReply::Answer(throttled(Duration::from_secs(2)))),
+        }]);
+        let call = new_call();
+        let clock = manual();
+        let mut admitting = start(
+            &backend,
+            &clock,
+            &call,
+            budget().following(Some(eligible())),
+            WITHIN,
+        );
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        gate.entered().await;
+
+        clock.advance(Duration::from_secs(3)).unwrap();
+        gate.release();
+
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        assert_eq!(backend.take_calls(), admits(&call, 1));
+        clock.advance(Duration::from_secs(2)).unwrap();
+
+        assert_eq!(poll_once(&mut admitting), Poll::Ready(Ok(AdmitAnswer::New)));
+        assert_eq!(backend.take_calls(), admits(&call, 1));
+    }
+
+    #[tokio::test]
+    async fn a_throttle_is_retried_a_retry_after_after_it_was_answered_not_after_it_was_asked() {
+        let backend = FakeBackend::new(backend_clock());
+        let gate = Arc::new(AdmitGate::default());
+        backend.script_admits([AdmitReply::Held {
+            gate: Arc::clone(&gate),
+            then: Box::new(AdmitReply::Answer(throttled(Duration::from_secs(2)))),
+        }]);
+        let call = new_call();
+        let clock = manual();
+        let mut admitting = start(
+            &backend,
+            &clock,
+            &call,
+            budget().following(Some(eligible())),
+            WITHIN,
+        );
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        gate.entered().await;
+        clock.advance(Duration::from_secs(1)).unwrap();
+        gate.release();
+
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        clock.advance(Duration::from_micros(1_999_999)).unwrap();
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        assert_eq!(backend.take_calls(), admits(&call, 1));
+        clock.advance(Duration::from_micros(1)).unwrap();
+
+        assert_eq!(poll_once(&mut admitting), Poll::Ready(Ok(AdmitAnswer::New)));
+        assert_eq!(backend.take_calls(), admits(&call, 1));
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_backend_is_asked_again_a_backoff_after_it_answered_not_after_it_was_asked()
+     {
+        let backend = FakeBackend::new(backend_clock());
+        let gate = Arc::new(AdmitGate::default());
+        backend.script_admits([AdmitReply::Held {
+            gate: Arc::clone(&gate),
+            then: Box::new(AdmitReply::NotExecuted),
+        }]);
+        let call = new_call();
+        let clock = manual();
+        let wait = backoff(&call.call_id, 1);
+        let mut admitting = start(&backend, &clock, &call, budget(), WITHIN);
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        gate.entered().await;
+        clock.advance(Duration::from_secs(1)).unwrap();
+        gate.release();
+
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        clock
+            .advance(wait.checked_sub(Duration::from_micros(1)).unwrap())
+            .unwrap();
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        assert_eq!(backend.take_calls(), admits(&call, 1));
+        clock.advance(Duration::from_micros(1)).unwrap();
+
+        assert_eq!(poll_once(&mut admitting), Poll::Ready(Ok(AdmitAnswer::New)));
+        assert_eq!(backend.take_calls(), admits(&call, 1));
+    }
+
+    #[tokio::test]
+    async fn the_time_a_try_took_to_be_answered_counts_against_the_deadline_of_the_retry_it_decides()
+     {
+        let backend = FakeBackend::new(backend_clock());
+        let gate = Arc::new(AdmitGate::default());
+        backend.script_admits([AdmitReply::Held {
+            gate: Arc::clone(&gate),
+            then: Box::new(AdmitReply::Answer(throttled(Duration::from_millis(2_500)))),
+        }]);
+        let call = new_call();
+        let clock = manual();
+        let mut admitting = start(
+            &backend,
+            &clock,
+            &call,
+            budget().following(Some(eligible())),
+            Duration::from_secs(3),
+        );
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        gate.entered().await;
+        clock.advance(Duration::from_secs(1)).unwrap();
+        gate.release();
+
+        assert_eq!(
+            poll_once(&mut admitting),
+            Poll::Ready(Err(throttled_failure(Duration::from_millis(2_500))))
+        );
+        assert_eq!(backend.take_calls(), admits(&call, 1));
+    }
+
+    const THE_WAIT: Duration = Duration::from_millis(100);
+
+    fn manual_ending_in(micros_left: i64) -> Arc<ManualClock> {
+        Arc::new(ManualClock::new(
+            Ts::try_from(i64::MAX - micros_left).unwrap(),
+        ))
+    }
+
+    #[tokio::test]
+    async fn a_wait_that_ends_exactly_at_the_largest_time_is_slept() {
+        let backend = FakeBackend::new(backend_clock());
+        backend.script_admits([AdmitReply::Answer(throttled(THE_WAIT))]);
+        let call = new_call();
+        let clock = manual_ending_in(100_000);
+        let mut admitting = start(
+            &backend,
+            &clock,
+            &call,
+            budget().following(Some(eligible())),
+            WITHIN,
+        );
+
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+
+        assert_eq!(
+            (backend.take_calls(), clock.sleepers()),
+            (admits(&call, 1), 1)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_throttle_whose_wait_would_end_past_the_largest_time_ends_the_call_throttled_without_another_try()
+     {
+        let backend = FakeBackend::new(backend_clock());
+        backend.script_admits([AdmitReply::Answer(throttled(THE_WAIT))]);
+        let call = new_call();
+        let clock = manual_ending_in(99_999);
+        let mut admitting = start(
+            &backend,
+            &clock,
+            &call,
+            budget().following(Some(eligible())),
+            WITHIN,
+        );
+
+        assert_eq!(
+            poll_once(&mut admitting),
+            Poll::Ready(Err(throttled_failure(THE_WAIT)))
+        );
+
+        assert_eq!(
+            (backend.take_calls(), clock.sleepers()),
+            (admits(&call, 1), 0)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_backend_whose_wait_would_end_past_the_largest_time_ends_the_call_unavailable()
+     {
+        let backend = FakeBackend::new(backend_clock());
+        backend.script_admits([AdmitReply::NotExecuted]);
+        let call = new_call();
+        let clock = manual_ending_in(49_999);
+        let mut admitting = start(&backend, &clock, &call, budget(), WITHIN);
+
+        assert_eq!(
+            poll_once(&mut admitting),
+            Poll::Ready(Err(AdmitFailure::Unavailable))
+        );
+
+        assert_eq!(
+            (backend.take_calls(), clock.sleepers()),
+            (admits(&call, 1), 0)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_backend_the_rule_retries_whose_wait_would_end_past_the_largest_time_ends_the_call_unavailable()
+     {
+        let backend = FakeBackend::new(backend_clock());
+        backend.script_admits([AdmitReply::NotExecuted]);
+        let call = new_call();
+        let clock = manual_ending_in(49_999);
+        let mut admitting = start(
+            &backend,
+            &clock,
+            &call,
+            budget().following(Some(eligible())),
+            WITHIN,
+        );
+
+        assert_eq!(
+            poll_once(&mut admitting),
+            Poll::Ready(Err(AdmitFailure::Unavailable))
+        );
+
+        assert_eq!(
+            (backend.take_calls(), clock.sleepers()),
+            (admits(&call, 1), 0)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_ambiguous_try_whose_wait_would_end_past_the_largest_time_ends_the_call_ambiguous() {
+        let backend = FakeBackend::new(backend_clock());
+        backend.script_admits([AdmitReply::Ambiguous { executed: true }]);
+        let call = new_call();
+        let clock = manual_ending_in(49_999);
+        let mut admitting = start(&backend, &clock, &call, budget(), WITHIN);
+
+        assert_eq!(
+            poll_once(&mut admitting),
+            Poll::Ready(Err(AdmitFailure::Ambiguous))
+        );
+
+        assert_eq!(
+            (backend.take_calls(), clock.sleepers()),
+            (admits(&call, 1), 0)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_try_without_an_answer_ends_ambiguous_when_the_clock_reaches_the_deadline() {
+        let backend = FakeBackend::new(backend_clock());
+        backend.script_admits([AdmitReply::NoAnswer]);
+        let call = new_call();
+        let clock = manual();
+        let mut admitting = start(&backend, &clock, &call, budget(), WITHIN);
+
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        assert_eq!(clock.sleepers(), 1);
+        clock
+            .advance(WITHIN.checked_sub(Duration::from_micros(1)).unwrap())
+            .unwrap();
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        clock.advance(Duration::from_micros(1)).unwrap();
+
+        assert_eq!(
+            poll_once(&mut admitting),
+            Poll::Ready(Err(AdmitFailure::Ambiguous))
+        );
+        assert_eq!(backend.take_calls(), admits(&call, 1));
+    }
+
+    #[tokio::test]
+    async fn the_bound_of_a_later_try_counts_from_the_start_of_the_admission() {
+        let backend = FakeBackend::new(backend_clock());
+        backend.script_admits([AdmitReply::NotExecuted, AdmitReply::NoAnswer]);
+        let call = new_call();
+        let clock = manual();
+        let wait = backoff(&call.call_id, 1);
+        let mut admitting = start(&backend, &clock, &call, budget(), WITHIN);
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        clock.advance(wait).unwrap();
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        assert_eq!(backend.take_calls(), admits(&call, 2));
+
+        clock
+            .advance(
+                WITHIN
+                    .checked_sub(wait)
+                    .and_then(|left| left.checked_sub(Duration::from_micros(1)))
+                    .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        clock.advance(Duration::from_micros(1)).unwrap();
+
+        assert_eq!(
+            poll_once(&mut admitting),
+            Poll::Ready(Err(AdmitFailure::Ambiguous))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_try_is_not_bound_by_a_deadline_past_the_largest_time() {
+        let backend = FakeBackend::new(backend_clock());
+        backend.script_admits([AdmitReply::NoAnswer]);
+        let call = new_call();
+        let clock = manual_ending_in(1_000);
+        let mut admitting = start(&backend, &clock, &call, budget(), WITHIN);
+
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        clock.advance(Duration::from_micros(1_000)).unwrap();
+
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        assert_eq!(clock.sleepers(), 0);
+    }
 }

@@ -1,0 +1,133 @@
+//! The command line of the harness.
+
+use std::path::{Path, PathBuf};
+
+const NODE_BINARY: &str = "ostrel-e2e-node";
+const RESPONDER_BINARY: &str = "ostrel-e2e-responder";
+const DEFAULT_CALLS: usize = 2_000;
+/// The connections the parties of a watch share: well under the streams a node accepts on one connection.
+const DEFAULT_WATCH_CONNECTIONS: usize = 20;
+
+/// Why a command line is not one the harness runs on.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ArgsError {
+    #[error("`{0}` is not an argument of the harness")]
+    Unknown(String),
+    #[error("`{0}` needs a value")]
+    NoValue(String),
+    #[error("`{flag}` is {value}, which is not a number")]
+    NotANumber { flag: &'static str, value: String },
+    #[error("`--calls` is zero: a benchmark needs at least one call")]
+    NoCalls,
+    #[error("`--poll-ms` is zero: a poll interval must be positive")]
+    NoPoll,
+    #[error("`--watch-connections` is zero: the parties of a watch need a connection")]
+    NoConnections,
+    #[error("`{0}` is not a Backend the harness runs on: redis, memory or both")]
+    UnknownBackend(String),
+}
+
+/// The Backends the benchmarks run on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Backends {
+    Redis,
+    Memory,
+    Both,
+}
+
+/// What a run is asked to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Options {
+    pub node_binary: PathBuf,
+    pub responder_binary: PathBuf,
+    pub backends: Backends,
+    /// The benchmarks to run, by name; none means all of them.
+    pub only: Vec<String>,
+    /// How many calls the call benchmarks make.
+    pub calls: usize,
+    /// The claim poll interval of the nodes on Redis, in milliseconds; unset leaves the harness's own.
+    pub poll_ms: Option<u64>,
+    /// How many client connections the parties of the watch benchmark share.
+    pub watch_connections: usize,
+}
+
+impl Options {
+    /// The options `args` ask for; the binaries not named are the ones in `binaries`.
+    pub fn parse(
+        args: impl IntoIterator<Item = String>,
+        binaries: &Path,
+    ) -> Result<Self, ArgsError> {
+        let mut options = Self {
+            node_binary: binaries.join(NODE_BINARY),
+            responder_binary: binaries.join(RESPONDER_BINARY),
+            backends: Backends::Both,
+            only: Vec::new(),
+            calls: DEFAULT_CALLS,
+            poll_ms: None,
+            watch_connections: DEFAULT_WATCH_CONNECTIONS,
+        };
+        let mut args = args.into_iter();
+        while let Some(flag) = args.next() {
+            let value = args
+                .next()
+                .ok_or_else(|| ArgsError::NoValue(flag.clone()))?;
+            match flag.as_str() {
+                "--node-binary" => options.node_binary = value.into(),
+                "--responder-binary" => options.responder_binary = value.into(),
+                "--backend" => options.backends = backends(value)?,
+                "--only" => options.only.push(value),
+                "--calls" => options.calls = calls(&value)?,
+                "--poll-ms" => options.poll_ms = Some(poll_ms(&value)?),
+                "--watch-connections" => options.watch_connections = connections(&value)?,
+                _unknown => return Err(ArgsError::Unknown(flag)),
+            }
+        }
+        Ok(options)
+    }
+}
+
+fn backends(name: String) -> Result<Backends, ArgsError> {
+    match name.as_str() {
+        "redis" => Ok(Backends::Redis),
+        "memory" => Ok(Backends::Memory),
+        "both" => Ok(Backends::Both),
+        _unknown => Err(ArgsError::UnknownBackend(name)),
+    }
+}
+
+fn calls(value: &str) -> Result<usize, ArgsError> {
+    match value.parse::<usize>() {
+        Ok(0) => Err(ArgsError::NoCalls),
+        Ok(calls) => Ok(calls),
+        Err(_not_a_number) => Err(ArgsError::NotANumber {
+            flag: "--calls",
+            value: value.to_owned(),
+        }),
+    }
+}
+
+fn poll_ms(value: &str) -> Result<u64, ArgsError> {
+    match value.parse::<u64>() {
+        Ok(0) => Err(ArgsError::NoPoll),
+        Ok(poll) => Ok(poll),
+        Err(_not_a_number) => Err(ArgsError::NotANumber {
+            flag: "--poll-ms",
+            value: value.to_owned(),
+        }),
+    }
+}
+
+fn connections(value: &str) -> Result<usize, ArgsError> {
+    match value.parse::<usize>() {
+        Ok(0) => Err(ArgsError::NoConnections),
+        Ok(connections) => Ok(connections),
+        Err(_not_a_number) => Err(ArgsError::NotANumber {
+            flag: "--watch-connections",
+            value: value.to_owned(),
+        }),
+    }
+}
+
+#[cfg(test)]
+#[path = "args_test.rs"]
+mod args_test;

@@ -35,7 +35,7 @@ impl Drop for ConfigFile {
 
 fn config_file(name: &str, yaml: &str) -> ConfigFile {
     let path =
-        std::env::temp_dir().join(format!("ostrel-start-{}-{name}.yaml", std::process::id()));
+        std::env::temp_dir().join(format!("ostrel-start-{}-{name}.yaml", uuid::Uuid::now_v7()));
     std::fs::write(&path, yaml).expect("the fixture is written");
     ConfigFile(path)
 }

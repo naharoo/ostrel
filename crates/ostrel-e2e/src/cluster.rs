@@ -1,5 +1,6 @@
 //! A cluster of `ostrel serve` processes on one Redis, with the clients and responders that talk to it.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -23,14 +24,17 @@ use crate::node_config::{
     CLIENT_ID, CLIENT_SECRET, Extra, NodeConfig, REDIS_URL_VAR, SIGNING_KEYS_VAR, Timing,
 };
 use crate::ports::Ports;
+use crate::proxy::Proxy;
 use crate::raw_client::{RawClient, RawError};
 use crate::reaper_passes::{passes_over, sweeps_over};
-use crate::redis::{Redis, RedisUnavailable, Server};
+use crate::redis::{Limits, Redis, RedisUnavailable, Server};
 use crate::registration_credits::{renewed, served};
 use crate::responder_args::ResponderArgs;
 use crate::responder_process::ResponderProcess;
-use crate::retry_wait::Stopwatch;
-use crate::shared_clock::{CLOCK_FILE_NAME, CLOCK_FILE_VAR, ClockFile, ClockFileError};
+use crate::session_fence::{Dead, Ended, LiveSession, the_one_live_session};
+use crate::shared_clock::{
+    CLOCK_FILE_NAME, CLOCK_FILE_VAR, CLOCK_TOKEN_VAR, ClockFile, ClockFileError,
+};
 use crate::wait::{GRACE, Stalled, until};
 
 /// The environment variable the CLI reads its control token from.
@@ -71,6 +75,28 @@ pub enum ClusterError {
     Clock(#[from] ClockFileError),
     #[error("the cluster was not started with a manual clock")]
     NoManualClock,
+    #[error(transparent)]
+    JumpPastTheLease(#[from] crate::lease_jump::JumpPastTheLease),
+    #[error(
+        "a registration serving {op} lapsed in the jump of the clock and its responder registered again, in the Sessions {new:?}"
+    )]
+    RegistrationsLapsed { op: String, new: Vec<String> },
+    #[error(
+        "the lease of the attempt of the killed responder on {call_id} ends at {end}, past {reached}, where the second jump of the clock reaches: it was renewed after the kill"
+    )]
+    DeadAttemptRenewed {
+        call_id: String,
+        end: u64,
+        reached: u64,
+    },
+    #[error(
+        "the Sessions {live:?} hold registrations of the group {group} serving {op} and none has ended: exactly one was to be told as a responder's"
+    )]
+    SessionNotTold {
+        op: String,
+        group: String,
+        live: Vec<String>,
+    },
     #[error(transparent)]
     Issuer(#[from] IssuerError),
     #[error("the cluster has no client `{0}` with a way for the harness to authenticate as it")]
@@ -117,8 +143,6 @@ pub struct Cluster {
     /// The issuer of the client assertions, when the options name a federation.
     pub federated_issuer: Option<Issuer>,
     clock: Option<ClockFile>,
-    /// Started when the nodes are ready, before any scenario call writes state a `retry_after` is read against.
-    pub since_ready: Stopwatch,
     pub nodes: Vec<Node>,
     launch: Launch,
     responder_binary: PathBuf,
@@ -128,6 +152,14 @@ pub struct Cluster {
 impl Cluster {
     /// Starts Redis, migrates it, and starts `options.nodes` nodes that all answer `/readyz` with 200.
     pub async fn start(options: ClusterOptions) -> Result<Self, ClusterError> {
+        Self::start_limited(options, None).await
+    }
+
+    /// As [`Cluster::start`], on a Redis that may use at most `limits` of the machine, when there are any.
+    pub async fn start_limited(
+        options: ClusterOptions,
+        limits: Option<Limits>,
+    ) -> Result<Self, ClusterError> {
         let mut options = options;
         let federated_issuer = match options.extra.options.federation.as_mut() {
             Some(federation) => {
@@ -138,7 +170,7 @@ impl Cluster {
             None => None,
         };
         options.extra.options.validate(&options.timing)?;
-        let redis = Redis::start_of(options.server).await?;
+        let redis = Redis::start_limited(options.server, limits).await?;
         let issuer = Issuer::start().await?;
         let dir = std::env::temp_dir().join(format!("ostrel-e2e-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).map_err(ClusterError::Directory)?;
@@ -164,7 +196,6 @@ impl Cluster {
             issuer,
             federated_issuer,
             clock,
-            since_ready: Stopwatch::start(),
             nodes,
             launch,
             responder_binary: options.responder_binary,
@@ -195,7 +226,7 @@ impl Cluster {
         for node in &self.nodes {
             until("a node reading the advanced clock", GRACE, || async move {
                 match node.pid() {
-                    Some(pid) => (clock.acknowledged(pid)? >= reached).then_some(()),
+                    Some(_) => (clock.acknowledged(node.launch_token())? >= reached).then_some(()),
                     None => Some(()),
                 }
             })
@@ -214,6 +245,7 @@ impl Cluster {
         op: &str,
         registrations: usize,
     ) -> Result<(), ClusterError> {
+        crate::lease_jump::within_the_lease(by, self.launch.timing.lease_ttl)?;
         let before = self.redis.registrations(op).await?;
         let floor = before
             .iter()
@@ -241,16 +273,136 @@ impl Cluster {
         })
     }
 
-    /// The Backend's time in microseconds: the system clock moved by the manual clock's offset, which is what the
-    /// nodes hand the Backend.
+    /// The Session of the one responder of `group` that serves `op` and whose Session no node has ended: read it
+    /// while a single responder of the group serves `op`, before another that serves it starts, and hand it to
+    /// [`Cluster::kill_responder`]. Several live Sessions are an error: the harness never guesses which one is
+    /// a responder's.
+    pub async fn session_serving(
+        &self,
+        op: &str,
+        group: &str,
+    ) -> Result<LiveSession, ClusterError> {
+        self.session_serving_besides(op, group, &[]).await
+    }
+
+    /// As [`Cluster::session_serving`], for a responder started after those whose Sessions are `known`.
+    pub async fn session_serving_besides(
+        &self,
+        op: &str,
+        group: &str,
+        known: &[&LiveSession],
+    ) -> Result<LiveSession, ClusterError> {
+        let registered = self
+            .redis
+            .registered_sessions_of(op, |registered_group| registered_group == group)
+            .await?;
+        let mut ended = self.ended_sessions();
+        ended.extend(known.iter().map(|session| session.as_str().to_owned()));
+        the_one_live_session(&registered, &ended).map_err(|live| ClusterError::SessionNotTold {
+            op: op.to_owned(),
+            group: group.to_owned(),
+            live,
+        })
+    }
+
+    /// Kills `responder`, whose Session is `session`, and answers once a node has logged the end of that
+    /// Session, so that no frame of the responder is handled from then on. A responder behind `front` has its
+    /// connection through the relay cut as well: the relay may hold frames of it that it would otherwise still
+    /// deliver.
+    pub async fn kill_responder(
+        &self,
+        responder: &mut ResponderProcess,
+        front: Option<&Proxy>,
+        session: &LiveSession,
+    ) -> Result<Ended, ClusterError> {
+        responder.kill().await?;
+        if let Some(front) = front {
+            front.cut_connections();
+        }
+        until(
+            "the node ending the killed responder's Session",
+            GRACE,
+            || async {
+                self.ended_sessions()
+                    .contains(session.as_str())
+                    .then_some(())
+            },
+        )
+        .await?;
+        Ok(Ended::witnessed())
+    }
+
+    fn ended_sessions(&self) -> BTreeSet<String> {
+        self.nodes
+            .iter()
+            .flat_map(|node| crate::session_fence::ended_sessions(&node.logs.lines()))
+            .collect()
+    }
+
+    /// Moves the clock past `lease_ttl`, so that the lease of whatever nobody renews ends, in two jumps of two
+    /// thirds of it that wait for `registrations` registrations serving `op` to have renewed after each. A single
+    /// jump past the lease also ends the lease of every registration that must survive: the Backend refuses its
+    /// renewal and its responder binds it again in a new Session after a backoff that no scenario orders.
+    ///
+    /// `dead` names each killed responder whose attempt must lapse, with the call it ran: a [`Dead`] is made of
+    /// the [`Ended`] that [`Cluster::kill_responder`] answers, so every one of them has had its Session ended at
+    /// the node before the first jump. Before the second, the lease of each such attempt is read from the Backend
+    /// and must be behind the clock the second jump reaches.
+    pub async fn advance_clock_past_the_lease(
+        &self,
+        op: &str,
+        registrations: usize,
+        dead: &[Dead<'_>],
+    ) -> Result<(), ClusterError> {
+        let step = self.launch.timing.lease_ttl / 3 * 2;
+        let before = self.redis.registered_sessions(op).await?;
+        self.advance_clock_renewing(step, op, registrations).await?;
+        self.lapsing(dead, step).await?;
+        self.advance_clock_renewing(step, op, registrations).await?;
+        let after = self.redis.registered_sessions(op).await?;
+        let new = crate::registration_credits::new_sessions(&before, &after);
+        if new.is_empty() {
+            Ok(())
+        } else {
+            Err(ClusterError::RegistrationsLapsed {
+                op: op.to_owned(),
+                new,
+            })
+        }
+    }
+
+    async fn lapsing(&self, dead: &[Dead<'_>], step: Duration) -> Result<(), ClusterError> {
+        let reached = self
+            .backend_micros()?
+            .saturating_add(u64::try_from(step.as_micros()).unwrap_or(u64::MAX));
+        for attempt in dead {
+            let ends = self.redis.attempt_lease_ends(attempt.call_id).await?;
+            if let Some(end) = ends.into_iter().find(|end| *end > reached) {
+                return Err(ClusterError::DeadAttemptRenewed {
+                    call_id: attempt.call_id.to_owned(),
+                    end,
+                    reached,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// The Backend's time in microseconds: the clock's start (the system clock where it flows) moved by the manual
+    /// clock's offset, which is what the nodes hand the Backend.
     fn backend_micros(&self) -> Result<u64, ClusterError> {
         let offset = match &self.clock {
             Some(clock) => clock.offset()?,
             None => Duration::ZERO,
         };
-        let since_epoch = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(io_error)?;
+        let since_epoch = match self.clock.as_ref().and_then(ClockFile::started_at) {
+            Some(start) => {
+                Duration::from_micros(u64::try_from(start.unix_micros()).map_err(io_error)?)
+            }
+            None => std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(io_error)?,
+        };
         u64::try_from((since_epoch + offset).as_micros()).map_err(io_error)
     }
 
@@ -551,7 +703,7 @@ impl Cluster {
         self.responder_at(&self.node(node).data_endpoint(), group, capacity)
     }
 
-    /// Starts a responder process whose clock runs `ahead` of the system clock the nodes' clocks flow with, so
+    /// Starts a responder process whose clock runs `ahead` of the clock the nodes read, so
     /// that it reads the deadline of every attempt it is given `ahead` earlier than the nodes do.
     pub fn responder_clock_ahead(
         &self,
@@ -853,7 +1005,7 @@ impl Cluster {
                 "descriptor_set": BASE64.encode(descriptor_set),
                 "force": force,
             }))
-            .timeout(Duration::from_secs(10));
+            .timeout(GRACE);
         if let Some(token) = token {
             request = request.bearer_auth(token);
         }
@@ -895,7 +1047,9 @@ async fn migrate(launch: &Launch) -> Result<(), ClusterError> {
         .env(REDIS_URL_VAR, &launch.redis_url)
         .env(SIGNING_KEYS_VAR, launch.extra.options.signing_keys_json());
     if launch.extra.options.manual_clock {
-        migrating.env(CLOCK_FILE_VAR, launch.dir.join(CLOCK_FILE_NAME));
+        migrating
+            .env(CLOCK_FILE_VAR, launch.dir.join(CLOCK_FILE_NAME))
+            .env(CLOCK_TOKEN_VAR, uuid::Uuid::now_v7().to_string());
     }
     let ran = migrating.stdin(Stdio::null()).output().await?;
     if ran.status.success() {

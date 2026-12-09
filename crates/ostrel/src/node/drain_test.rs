@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::io;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -19,9 +20,21 @@ use super::*;
 use crate::config_check::{CheckedConfig, Secrets};
 use crate::dev::settings::DevSettings;
 use crate::node::readiness::{Readiness, ReadinessCheck};
+use crate::node::serving::Connections;
 use crate::node::{Loops, housekeeping_loops};
 
 const SECOND: Duration = Duration::from_secs(1);
+const GRACE: Duration = Duration::from_secs(5);
+
+/// An instant no test of the ops port's own grace reaches.
+/// The end of a shutdown whose drain timeout is `timeout`, as the node computes it once when it starts to stop.
+fn ends_after(timeout: Duration) -> tokio::time::Instant {
+    tokio::time::Instant::now() + timeout + GRACE
+}
+
+fn far_away() -> tokio::time::Instant {
+    tokio::time::Instant::now() + Duration::from_secs(3600)
+}
 
 fn start() -> Ts {
     Ts::try_from(1_800_000_000_000_000).expect("an instant")
@@ -44,6 +57,7 @@ struct Node {
     readiness: Arc<Readiness>,
     streams: Drain,
     listeners: Switch,
+    connections: Connections,
     housekeeping: Switch,
     lease: &'static NodeLease<'static>,
     synced: &'static NodeClock,
@@ -92,6 +106,7 @@ impl Node {
             readiness,
             streams: Drain::new(),
             listeners: Switch::new(),
+            connections: Connections::new(),
             housekeeping: Switch::new(),
             lease,
             synced: node_clock,
@@ -154,9 +169,11 @@ impl Node {
                 readiness: &self.readiness,
                 streams: &self.streams,
                 listeners: self.listeners,
+                connections: &self.connections,
                 housekeeping: &mut housekeeping,
                 lease: self.lease,
                 timeout,
+                ends_by: ends_after(timeout),
             }) => steps,
             () = watching => unreachable!("the watch ends with the test"),
         };
@@ -263,9 +280,11 @@ async fn housekeeping_that_does_not_stop_in_time_is_abandoned_and_said_so() {
         readiness: &node.readiness,
         streams: &node.streams,
         listeners: std::mem::take(&mut node.listeners),
+        connections: &node.connections,
         housekeeping: &mut housekeeping,
         lease: node.lease,
         timeout: Duration::from_secs(30),
+        ends_by: ends_after(Duration::from_secs(30)),
     })
     .await;
 
@@ -304,9 +323,11 @@ async fn a_lease_that_cannot_be_given_up_is_said_so_and_does_not_keep_the_node_r
         readiness: &node.readiness,
         streams: &node.streams,
         listeners: std::mem::take(&mut node.listeners),
+        connections: &node.connections,
         housekeeping: &mut housekeeping,
         lease: node.lease,
         timeout: Duration::from_secs(30),
+        ends_by: ends_after(Duration::from_secs(30)),
     })
     .await;
 
@@ -544,9 +565,11 @@ async fn a_drain_whose_lease_cannot_be_given_up_says_so_once_and_never_that_it_w
         readiness: &node.readiness,
         streams: &node.streams,
         listeners: std::mem::take(&mut node.listeners),
+        connections: &node.connections,
         housekeeping: &mut housekeeping,
         lease: node.lease,
         timeout: Duration::from_secs(30),
+        ends_by: ends_after(Duration::from_secs(30)),
     })
     .await;
 
@@ -558,4 +581,458 @@ async fn a_drain_whose_lease_cannot_be_given_up_says_so_once_and_never_that_it_w
         "{lines:?}"
     );
     assert_eq!(count("this node gave its lease up"), 0, "{lines:?}");
+}
+
+/// How a connection answers the node's request that it close.
+#[derive(Clone, Copy)]
+enum Peer {
+    AnswersShutdownPing,
+    IgnoresShutdownPing,
+}
+
+/// A connection as a serving task holds it: its own task, which the node does not own and which ends only when
+/// the connection does, and the end of the socket the client holds.
+fn a_connection(
+    switch: &mut Switch,
+    connections: &Connections,
+    peer: Peer,
+) -> tokio::io::DuplexStream {
+    use tokio::io::AsyncReadExt as _;
+    let (server_end, client_end) = tokio::io::duplex(64);
+    let mut server_end = connections.track(server_end);
+    let shutdown_asked = switch.signal();
+    switch.run("a connection", async move {
+        let connection = tokio::spawn(async move {
+            let mut byte = [0_u8; 1];
+            match peer {
+                Peer::AnswersShutdownPing => tokio::select! {
+                    () = shutdown_asked => {}
+                    _read = server_end.read(&mut byte) => {}
+                },
+                Peer::IgnoresShutdownPing => {
+                    let _read = server_end.read(&mut byte).await;
+                }
+            }
+        });
+        let _ended = connection.await;
+    });
+    client_end
+}
+
+/// Reads what the client end of a connection sees once the node is done with it: the end of the stream.
+async fn closed_by_the_node(mut client_end: tokio::io::DuplexStream) -> usize {
+    use tokio::io::AsyncReadExt as _;
+    let mut byte = [0_u8; 1];
+    tokio::time::timeout(Duration::from_secs(3600), client_end.read(&mut byte))
+        .await
+        .expect("the node closed the connection")
+        .expect("the connection ends cleanly")
+}
+
+fn cut_lines(logs: &Logs) -> Vec<String> {
+    logs.lines()
+        .into_iter()
+        .filter(|line| line.contains("cut="))
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn connections_that_answer_the_shutdown_ping_end_before_the_drain_timeout_and_none_is_cut() {
+    let (logs, _logger) = logging();
+    let mut node = Node::new().await;
+    let client = a_connection(
+        &mut node.listeners,
+        &node.connections,
+        Peer::AnswersShutdownPing,
+    );
+
+    let drained = node.drained(Duration::from_secs(30)).await;
+
+    assert!(
+        drained
+            .steps
+            .contains(&DrainStep::WaitedForConnections { timed_out: false }),
+        "{:?}",
+        drained.steps
+    );
+    assert_eq!(cut_lines(&logs), Vec::<String>::new());
+    assert_eq!(closed_by_the_node(client).await, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn connections_that_ignore_the_shutdown_ping_are_cut_when_the_drain_timeout_runs_out_and_the_node_says_how_many()
+ {
+    let (logs, _logger) = logging();
+    let timeout = Duration::from_secs(30);
+    let mut node = Node::new().await;
+    let first = a_connection(
+        &mut node.listeners,
+        &node.connections,
+        Peer::IgnoresShutdownPing,
+    );
+    let second = a_connection(
+        &mut node.listeners,
+        &node.connections,
+        Peer::IgnoresShutdownPing,
+    );
+
+    let drained = node.drained(timeout).await;
+
+    assert_eq!(
+        drained.took, timeout,
+        "the cut is at the drain timeout, not after it"
+    );
+    assert!(
+        drained
+            .steps
+            .contains(&DrainStep::WaitedForConnections { timed_out: true }),
+        "{:?}",
+        drained.steps
+    );
+    let cut = cut_lines(&logs);
+    assert_eq!(cut.len(), 1, "{cut:?}");
+    assert!(cut[0].contains("WARN"), "{}", cut[0]);
+    assert!(
+        cut[0].contains("this node cut the connections still open when the drain timeout ran out"),
+        "{}",
+        cut[0]
+    );
+    assert!(cut[0].contains("cut=2"), "{}", cut[0]);
+    assert_eq!(closed_by_the_node(first).await, 0);
+    assert_eq!(closed_by_the_node(second).await, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_the_connections_still_open_at_the_drain_timeout_are_cut_and_counted() {
+    let (logs, _logger) = logging();
+    let mut node = Node::new().await;
+    let honouring = a_connection(
+        &mut node.listeners,
+        &node.connections,
+        Peer::AnswersShutdownPing,
+    );
+    let ignoring = a_connection(
+        &mut node.listeners,
+        &node.connections,
+        Peer::IgnoresShutdownPing,
+    );
+
+    let _drained = node.drained(Duration::from_secs(30)).await;
+
+    let cut = cut_lines(&logs);
+    assert_eq!(cut.len(), 1, "{cut:?}");
+    assert!(cut[0].contains("cut=1"), "{}", cut[0]);
+    assert_eq!(closed_by_the_node(honouring).await, 0);
+    assert_eq!(closed_by_the_node(ignoring).await, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_drain_that_cut_connections_still_gives_the_lease_up() {
+    let mut node = Node::new().await;
+    let _client = a_connection(
+        &mut node.listeners,
+        &node.connections,
+        Peer::IgnoresShutdownPing,
+    );
+    let backend = node.backend;
+
+    let drained = node.drained(Duration::from_secs(30)).await;
+
+    assert_eq!(
+        drained.steps.last(),
+        Some(&DrainStep::LeftTheCluster { given_up: true })
+    );
+    assert_eq!(backend.nodes().await.expect("the nodes read"), Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ops_port_whose_connections_answer_the_shutdown_ping_ends_at_once_and_nothing_is_cut() {
+    let (logs, _logger) = logging();
+    let connections = Connections::new();
+    let mut ops = Switch::new();
+    let client = a_connection(&mut ops, &connections, Peer::AnswersShutdownPing);
+    let started = tokio::time::Instant::now();
+
+    ops.stopped_within(GRACE, far_away(), &connections).await;
+
+    assert_eq!(started.elapsed(), Duration::ZERO);
+    assert_eq!(cut_lines(&logs), Vec::<String>::new());
+    assert_eq!(closed_by_the_node(client).await, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ops_port_whose_connection_ignores_the_shutdown_ping_is_cut_at_the_shutdown_grace_and_the_node_says_so()
+ {
+    let (logs, _logger) = logging();
+    let connections = Connections::new();
+    let mut ops = Switch::new();
+    let client = a_connection(&mut ops, &connections, Peer::IgnoresShutdownPing);
+    let grace = Duration::from_secs(5);
+    let started = tokio::time::Instant::now();
+
+    ops.stopped_within(grace, far_away(), &connections).await;
+
+    assert_eq!(started.elapsed(), grace);
+    let cut = cut_lines(&logs);
+    assert_eq!(cut.len(), 1, "{cut:?}");
+    assert!(cut[0].contains("WARN"), "{}", cut[0]);
+    assert!(
+        cut[0].contains("this node cut the connections still open when the shutdown grace ran out"),
+        "{}",
+        cut[0]
+    );
+    assert!(cut[0].contains("cut=1"), "{}", cut[0]);
+    assert_eq!(closed_by_the_node(client).await, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ops_port_with_no_connection_ends_at_once_and_says_nothing() {
+    let (logs, _logger) = logging();
+    let connections = Connections::new();
+    let ops = Switch::new();
+    let started = tokio::time::Instant::now();
+
+    ops.stopped_within(GRACE, far_away(), &connections).await;
+
+    assert_eq!(started.elapsed(), Duration::ZERO);
+    assert_eq!(cut_lines(&logs), Vec::<String>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_drain_that_ran_out_on_a_task_that_holds_no_connection_cuts_nothing_and_says_nothing() {
+    let (logs, _logger) = logging();
+    let node = Node::new().await.with_a_connection_that_stays_open();
+
+    let drained = node.drained(Duration::from_secs(30)).await;
+
+    assert!(
+        drained
+            .steps
+            .contains(&DrainStep::WaitedForConnections { timed_out: true }),
+        "{:?}",
+        drained.steps
+    );
+    assert_eq!(cut_lines(&logs), Vec::<String>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ops_port_that_ran_out_on_a_task_that_holds_no_connection_cuts_nothing_and_says_nothing()
+{
+    let (logs, _logger) = logging();
+    let connections = Connections::new();
+    let mut ops = Switch::new();
+    ops.run("a task that never ends", std::future::pending());
+    let grace = Duration::from_secs(5);
+    let started = tokio::time::Instant::now();
+
+    ops.stopped_within(grace, far_away(), &connections).await;
+
+    assert_eq!(started.elapsed(), grace);
+    assert_eq!(cut_lines(&logs), Vec::<String>::new());
+}
+
+/// A node whose housekeeping is `loops`, drained with `node.drain_timeout` of 30 s and `node.shutdown_grace` of
+/// 5 s: the steps it took, how long it took on the paused clock, and what it logged.
+async fn drained_with<L: Future<Output = ()>>(
+    node: &mut Node,
+    housekeeping: &mut Housekeeping<'_, L>,
+) -> (Vec<DrainStep>, Duration) {
+    let started = tokio::time::Instant::now();
+    let steps = tokio::time::timeout(
+        Duration::from_secs(40),
+        drain(DrainOf {
+            readiness: &node.readiness,
+            streams: &node.streams,
+            listeners: std::mem::take(&mut node.listeners),
+            connections: &node.connections,
+            housekeeping,
+            lease: node.lease,
+            timeout: Duration::from_secs(30),
+            ends_by: ends_after(Duration::from_secs(30)),
+        }),
+    )
+    .await
+    .expect("the drain ended before 40 s, ten past the end of the shutdown");
+    (steps, started.elapsed())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lease_give_up_the_backend_does_not_answer_by_the_end_of_the_shutdown_is_abandoned_and_said_so()
+ {
+    let (logs, _logger) = logging();
+    let mut node = Node::new().await;
+    let mut loops = std::pin::pin!(std::future::ready(()));
+    let mut housekeeping = Housekeeping::new(Switch::new(), loops.as_mut());
+    let held = node.backend.faults().hold_calls();
+
+    let (steps, took) = drained_with(&mut node, &mut housekeeping).await;
+
+    assert_eq!(
+        held.calls(),
+        1,
+        "the leave reached the Backend and was held"
+    );
+    assert_eq!(
+        steps.last(),
+        Some(&DrainStep::LeftTheCluster { given_up: false })
+    );
+    assert_eq!(
+        took,
+        Duration::from_secs(35),
+        "the drain timeout plus the shutdown grace"
+    );
+    let lines = logs.lines();
+    let count = |text: &str| lines.iter().filter(|line| line.contains(text)).count();
+    assert_eq!(
+        count("this node did not give its lease up in time"),
+        1,
+        "{lines:?}"
+    );
+    assert_eq!(count("this node gave its lease up"), 0, "{lines:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn housekeeping_that_does_not_stop_is_abandoned_at_the_end_of_the_shutdown_not_the_drain_timeout()
+ {
+    let mut node = Node::new().await;
+    let mut stuck = std::pin::pin!(std::future::pending::<()>());
+    let mut housekeeping = Housekeeping::new(Switch::new(), stuck.as_mut());
+
+    let (steps, took) = drained_with(&mut node, &mut housekeeping).await;
+
+    assert!(
+        steps.contains(&DrainStep::AbandonedHousekeeping),
+        "{steps:?}"
+    );
+    assert_eq!(took, Duration::from_secs(35));
+}
+
+#[tokio::test(start_paused = true)]
+async fn housekeeping_that_stops_between_the_drain_timeout_and_the_end_of_the_shutdown_is_waited_for()
+ {
+    let mut node = Node::new().await.with_a_connection_that_stays_open();
+    let switch = Switch::new();
+    let stop = switch.stopper().signal();
+    let mut loops = std::pin::pin!(async move {
+        stop.await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    });
+    let mut housekeeping = Housekeeping::new(switch, loops.as_mut());
+
+    let (steps, took) = drained_with(&mut node, &mut housekeeping).await;
+
+    assert!(steps.contains(&DrainStep::StoppedHousekeeping), "{steps:?}");
+    assert_eq!(took, Duration::from_secs(33));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ops_port_is_cut_no_later_than_the_end_of_the_shutdown_even_when_its_own_grace_is_longer()
+ {
+    let connections = Connections::new();
+    let mut ops = Switch::new();
+    let client = a_connection(&mut ops, &connections, Peer::IgnoresShutdownPing);
+    let started = tokio::time::Instant::now();
+
+    ops.stopped_within(
+        Duration::from_secs(5),
+        started + Duration::from_secs(2),
+        &connections,
+    )
+    .await;
+
+    assert_eq!(started.elapsed(), Duration::from_secs(2));
+    assert_eq!(closed_by_the_node(client).await, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ops_port_stopped_after_the_end_of_the_shutdown_is_cut_at_once() {
+    let connections = Connections::new();
+    let mut ops = Switch::new();
+    let client = a_connection(&mut ops, &connections, Peer::IgnoresShutdownPing);
+    let started = tokio::time::Instant::now();
+
+    ops.stopped_within(GRACE, started, &connections).await;
+
+    assert_eq!(started.elapsed(), Duration::ZERO);
+    assert_eq!(closed_by_the_node(client).await, 0);
+}
+
+/// A connection of a serving task that ignores the shutdown ping. When the cut ends its read, the serving task ends
+/// at once, as the task that accepted it does, and a handler the cut interrupted goes on for `lingers` before
+/// the connection is dropped: `lingered` answers whether `node` still held its lease when it was dropped, and
+/// is never answered by a connection that is never dropped.
+fn a_connection_whose_handler_outlives_the_cut(
+    node: &mut Node,
+    lingers: Option<Duration>,
+) -> tokio::sync::oneshot::Receiver<bool> {
+    use tokio::io::AsyncReadExt as _;
+    let (lingered, was_lingering) = tokio::sync::oneshot::channel();
+    let (read_ended, serving_ends) = tokio::sync::oneshot::channel::<()>();
+    let (server_end, client_end) = tokio::io::duplex(64);
+    let mut server_end = node.connections.track(server_end);
+    let (backend, id) = (node.backend, node.id);
+    drop(tokio::spawn(async move {
+        let _client_end = client_end;
+        let mut byte = [0_u8; 1];
+        let _read = server_end.read(&mut byte).await;
+        let _told = read_ended.send(());
+        let Some(lingers) = lingers else {
+            return std::future::pending::<()>().await;
+        };
+        tokio::time::sleep(lingers).await;
+        let holding = backend
+            .nodes()
+            .await
+            .is_ok_and(|nodes| nodes.iter().any(|node| node.node_id == id));
+        drop(server_end);
+        let _told = lingered.send(holding);
+    }));
+    node.listeners.run("a connection", async move {
+        let _ended = serving_ends.await;
+    });
+    was_lingering
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_lease_is_given_up_only_after_the_connections_the_cut_ended_have_closed() {
+    let mut node = Node::new().await;
+    let lingering = a_connection_whose_handler_outlives_the_cut(&mut node, Some(3 * SECOND));
+
+    let drained = node.drained(Duration::from_secs(30)).await;
+
+    assert_eq!(
+        lingering.await,
+        Ok(true),
+        "the connection closed while the node still held its lease"
+    );
+    assert_eq!(drained.took, Duration::from_secs(33));
+    assert_eq!(
+        drained.steps.last(),
+        Some(&DrainStep::LeftTheCluster { given_up: true })
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connection_that_never_closes_after_the_cut_is_given_up_on_at_the_end_of_the_shutdown_and_said_so()
+ {
+    let (logs, _logger) = logging();
+    let mut node = Node::new().await;
+    let _never_dropped = a_connection_whose_handler_outlives_the_cut(&mut node, None);
+
+    let drained = node.drained(Duration::from_secs(30)).await;
+
+    assert_eq!(drained.took, Duration::from_secs(35));
+    assert_eq!(
+        drained.steps.last(),
+        Some(&DrainStep::LeftTheCluster { given_up: true })
+    );
+    let lines = logs.lines();
+    let said: Vec<&String> = lines
+        .iter()
+        .filter(|line| {
+            line.contains("connections of this node were still open when its shutdown ended")
+        })
+        .collect();
+    assert_eq!(said.len(), 1, "{lines:?}");
+    assert!(said[0].contains("open=1"), "{}", said[0]);
 }

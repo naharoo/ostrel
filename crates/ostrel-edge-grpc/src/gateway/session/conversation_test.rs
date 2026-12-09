@@ -17,13 +17,16 @@ use tonic::Code;
 use super::*;
 use crate::gateway::session::frames::wire_attempt;
 use crate::gateway::test_support::{
-    FakeNode, ResponderSession, attempt_of, capturing_logs, deadline, hello, hello_listing,
+    FakeNode, Quiet, ResponderSession, attempt_of, capturing_logs, deadline, hello, hello_listing,
     hello_resuming, invocation as claimed, open_session, refused, reg_id, register,
     registered as registration, session_frame, session_frame_of_result, session_token, spent_token,
 };
 
 /// Long enough for the claims of a Session to come due several times over.
 const FOUR_CLAIM_INTERVALS: Duration = Duration::from_secs(4);
+
+/// Three claim ticks and no fourth, so that no tick falls on the end of the wait.
+const THREE_AND_A_HALF_CLAIM_INTERVALS: Duration = Duration::from_millis(3_500);
 
 /// A Session that has read its `Welcome` and holds one registration with room for two invocations.
 async fn registered_session(node: &FakeNode) -> ResponderSession {
@@ -2022,5 +2025,256 @@ async fn a_repeat_after_an_internal_failure_that_the_backend_answers_empty_settl
         node.asked().claimed,
         vec![reg_id(), reg_id()],
         "one repeat, which settled the claim: the drain does not loop"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_queued_for_a_registration_of_a_draining_session_claims_nothing() {
+    let node = FakeNode::new();
+    node.will_claim(Ok(Vec::new()));
+    let wakes = node.will_watch_queues(reg_id());
+    let mut session = acknowledged_session(&node).await;
+    session.send(grant(1)).await;
+    session.send(drain()).await;
+    assert_eq!(session.next_frame().await, drained());
+
+    wakes.queue();
+    wakes.read().await;
+
+    assert_eq!(
+        node.asked().claimed,
+        vec![reg_id()],
+        "only the claim of the grant, made before the drain"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_queued_for_one_of_two_registrations_claims_for_that_one_alone() {
+    let node = FakeNode::new();
+    let other = RegId::generate();
+    let (first_wakes, other_wakes) = (
+        node.will_watch_queues(reg_id()),
+        node.will_watch_queues(other),
+    );
+    node.will_register(Ok(registration()))
+        .will_register(Ok(ostrel_core::responders::Registered {
+            reg_id: other,
+            ..registration()
+        }));
+    let mut session = open_session(&node, hello(), &[]).await;
+    session.welcome().await;
+    for _ in 0..2 {
+        session
+            .send(session_frame(Client::Register(register())))
+            .await;
+        assert!(matches!(
+            session.next_frame().await.frame,
+            Some(Server::Registered(_))
+        ));
+    }
+    node.will_claim(Ok(vec![claimed(attempt_of(CallId::generate()))]));
+
+    other_wakes.queue();
+    other_wakes.read().await;
+
+    assert_eq!(node.asked().claimed, vec![other]);
+    drop(first_wakes);
+}
+
+/// A Session whose one registration holds a queue watch with no subscription, and the credits to claim.
+async fn session_with_a_closed_queue_watch(node: &FakeNode) -> ResponderSession {
+    node.will_watch_closed_queues(reg_id());
+    registered_session(node).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_answers_a_heartbeat_while_the_subscription_of_a_registration_is_being_reopened()
+{
+    let node = FakeNode::new();
+    node.will_renew(Ok(vec![(
+        reg_id(),
+        LeaseState::Ok {
+            expires_at: deadline(),
+        },
+    )]));
+    let reopening = node.will_hold_the_reopens();
+    let mut session = session_with_a_closed_queue_watch(&node).await;
+    reopening.entered().await;
+
+    session
+        .send(session_frame(Client::Heartbeat(Heartbeat {
+            in_flight: Vec::new(),
+        })))
+        .await;
+
+    assert_eq!(
+        session.next_frame().await.frame,
+        Some(Server::HeartbeatAck(HeartbeatAck {
+            registrations: vec![RegState {
+                reg_id: reg_id().to_string(),
+                live: true,
+                lease_expires_at: Some(Timestamp {
+                    seconds: 1_800_000_030,
+                    nanos: 0,
+                }),
+            }],
+            attempts: Vec::new(),
+        }))
+    );
+    assert_eq!(node.asked().reopened.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_registration_whose_subscription_was_reopened_claims_at_once_for_the_calls_queued_meanwhile()
+ {
+    let node = FakeNode::new();
+    let queued_meanwhile = attempt_of(CallId::generate());
+    let reopening = node.will_hold_the_reopens();
+    node.will_reopen(Ok(Box::pin(Quiet)));
+    node.will_renew(Ok(vec![(
+        reg_id(),
+        LeaseState::Ok {
+            expires_at: deadline(),
+        },
+    )]));
+    let mut session = session_with_a_closed_queue_watch(&node).await;
+    session.send(grant(1)).await;
+    session
+        .send(session_frame(Client::Heartbeat(Heartbeat {
+            in_flight: Vec::new(),
+        })))
+        .await;
+    assert!(matches!(
+        session.next_frame().await.frame,
+        Some(Server::HeartbeatAck(_))
+    ));
+    reopening.entered().await;
+    let claims_before = node.asked().claimed.len();
+    node.will_claim(Ok(vec![claimed(queued_meanwhile.clone())]));
+    let released_at = Instant::now();
+
+    reopening.open_one();
+
+    let Some(Server::Invocation(invocation)) = session.next_frame().await.frame else {
+        panic!("the claim that follows the reopen carries the invocation");
+    };
+    assert_eq!(invocation.r#ref, Some(wire_attempt(&queued_meanwhile)));
+    assert_eq!(Instant::now() - released_at, Duration::ZERO);
+    assert_eq!(node.asked().claimed.len(), claims_before + 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reopen_that_panicked_is_logged_and_asked_for_again_at_the_next_tick() {
+    let (logs, _logger) = capturing_logs();
+    let node = FakeNode::new();
+    node.will_panic_in_the_reopens(1);
+    let mut session = session_with_a_closed_queue_watch(&node).await;
+
+    tokio::time::sleep(THREE_AND_A_HALF_CLAIM_INTERVALS).await;
+    session.hang_up();
+
+    assert!(session.ended().await);
+    let reopens = node.asked().reopened.len();
+    assert_eq!(
+        reopens, 4,
+        "the one that panicked, when the registration was answered, and one at each of the three ticks"
+    );
+    assert!(
+        logs.line_with("a queue watch's reopen did not finish")
+            .is_some(),
+        "{}",
+        logs.text()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_registration_whose_watch_is_closed_is_subscribed_as_soon_as_it_is_answered() {
+    let node = FakeNode::new();
+    let reopening = node.will_hold_the_reopens();
+    let started = Instant::now();
+
+    let _session = session_with_a_closed_queue_watch(&node).await;
+    reopening.entered().await;
+
+    assert_eq!(Instant::now() - started, Duration::ZERO);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resumed_registration_whose_watch_is_closed_is_subscribed_as_soon_as_it_is_answered() {
+    let node = FakeNode::new();
+    node.will_watch_closed_queues(reg_id());
+    node.will_resume(Ok(ostrel_core::responders::Resumed {
+        registrations: vec![Ok(registration())],
+        attempts: Vec::new(),
+    }));
+    let reopening = node.will_hold_the_reopens();
+    let started = Instant::now();
+
+    let mut session = open_session(
+        &node,
+        hello_resuming(wire::Resume {
+            previous_session_id: "s_before".to_owned(),
+            registrations: vec![register()],
+            in_flight: Vec::new(),
+        }),
+        &[],
+    )
+    .await;
+    session.welcome().await;
+    reopening.entered().await;
+
+    assert_eq!(Instant::now() - started, Duration::ZERO);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_subscription_the_backend_refuses_again_leaves_a_registration_one_claim_per_tick() {
+    let node = FakeNode::new();
+    let mut session = session_with_a_closed_queue_watch(&node).await;
+    let claims_before = node.asked().claimed.len();
+
+    tokio::time::sleep(THREE_AND_A_HALF_CLAIM_INTERVALS).await;
+    session.hang_up();
+
+    assert!(session.ended().await);
+    let reopens = node.asked().reopened.len();
+    let claims = node.asked().claimed.len() - claims_before;
+    assert_eq!(
+        (reopens, claims),
+        (4, 3),
+        "one reopen when the registration was answered and one at each tick, which claims once; a refused reopen claims no more"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_that_drains_does_not_reopen_the_subscription_of_a_registration() {
+    let node = FakeNode::new();
+    let mut session = session_with_a_closed_queue_watch(&node).await;
+
+    session.send(drain()).await;
+    tokio::time::sleep(FOUR_CLAIM_INTERVALS).await;
+    session.hang_up();
+
+    assert!(session.ended().await);
+    assert_eq!(
+        node.asked().reopened.len(),
+        1,
+        "only the one made when the registration was answered, before the drain"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_that_does_not_drain_reopens_the_subscription_at_its_claim_ticks_and_not_between()
+{
+    let node = FakeNode::new();
+    let mut session = session_with_a_closed_queue_watch(&node).await;
+
+    tokio::time::sleep(THREE_AND_A_HALF_CLAIM_INTERVALS).await;
+    session.hang_up();
+
+    assert!(session.ended().await);
+    assert_eq!(
+        node.asked().reopened.len(),
+        4,
+        "one when the registration was answered and one at each of the three ticks"
     );
 }

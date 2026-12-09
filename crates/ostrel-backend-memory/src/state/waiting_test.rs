@@ -1,7 +1,7 @@
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{
     CallMove, CallSelector, CallState, CancelRequest, Channel, Event, ExpiryKind, ExpirySubject,
-    Made, Moved, Transition,
+    LedTo, Made, Moved, Transition,
 };
 use ostrel_proto::identifiers::CallId;
 
@@ -12,6 +12,10 @@ fn waited(made: Made, left: CallState, entered: CallState) -> Transition {
     Transition::Applied(Moved {
         made,
         call: CallMove {
+            led_to: LedTo::Nothing,
+            op: create(),
+            exchange_pattern: ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
+            admitted_at: ts(0),
             left,
             entered,
             outcome: None,

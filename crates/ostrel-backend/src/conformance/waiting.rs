@@ -7,7 +7,7 @@ use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 use super::dedup::{attached, concurrently, idempotent, in_flight, record};
 use super::events::await_event;
 use super::quotas::{admit_under, slots, throttled};
-use super::retrying::of_unclaimed;
+use super::retrying::{call_of_moved, of_unclaimed};
 use super::samples::{
     CALL_TIMEOUT, claim_request, dispatch_to, earlier, group, later, new_call, op, registration,
     session, subjects, unicast_attempt,
@@ -19,9 +19,9 @@ use super::{
     BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend, conformance_start,
 };
 use crate::types::{
-    CallMove, CallRecord, CallSelector, CallState, CancelRequest, CancelResult, Channel, Event,
-    ExpiryKind, ExpirySubject, Made, Moved, NewCall, Next, QueueGroup, Registration, Resolve,
-    ResolveReason, ResolveTarget, Transition,
+    CallRecord, CallSelector, CallState, CancelRequest, CancelResult, Channel, Event, ExpiryKind,
+    ExpirySubject, Made, Moved, NewCall, Next, QueueGroup, Registration, Resolve, ResolveReason,
+    ResolveTarget, Transition,
 };
 use crate::{Backend, BackendError};
 
@@ -39,14 +39,32 @@ fn until(call: &NewCall) -> Ts {
     earlier(call.deadline, CALL_TIMEOUT.saturating_sub(WAIT))
 }
 
-fn moved(made: Made, left: CallState, entered: CallState, outcome: Option<Outcome>) -> Transition {
+fn new_move(call: &NewCall, left: CallState, entered: CallState) -> Transition {
+    moved(call, Made::New, left, entered, None)
+}
+
+fn replay_move(call: &NewCall, left: CallState, entered: CallState) -> Transition {
+    moved(call, Made::Replay, left, entered, None)
+}
+
+/// The time `call` was admitted at: the time the test set before it admitted the call, which its deadline is
+/// [`CALL_TIMEOUT`] after.
+fn admitted_at(call: &NewCall) -> Ts {
+    earlier(call.deadline, CALL_TIMEOUT)
+}
+
+/// What a transition of `call` that made no attempt move says, the call having been admitted at the time the
+/// test set before admitting it.
+fn moved(
+    call: &NewCall,
+    made: Made,
+    left: CallState,
+    entered: CallState,
+    outcome: Option<Outcome>,
+) -> Transition {
     Transition::Applied(Moved {
         made,
-        call: CallMove {
-            left,
-            entered,
-            outcome,
-        },
+        call: call_of_moved(create(), admitted_at(call), left, entered, outcome),
         attempts: Vec::new(),
     })
 }
@@ -92,7 +110,7 @@ async fn waiting_call<B: Backend>(backend: &FaultyBackend<B>) -> Result<NewCall,
     let call = admitted_call(backend).await?;
     assert_eq!(
         backend.wait(&call.call_id, until(&call), None).await?,
-        moved(Made::New, CallState::Admitted, CallState::Waiting, None),
+        new_move(&call, CallState::Admitted, CallState::Waiting),
         "an admitted call starts to wait"
     );
     Ok(call)
@@ -185,7 +203,7 @@ pub async fn f150_wait_moves_an_admitted_call_to_waiting_and_reschedules_a_waiti
     let mut events = backend.subscribe(&[Channel::Call(call.call_id)]).await?;
     assert_eq!(
         backend.wait(&call.call_id, wait_until, None).await?,
-        moved(Made::New, CallState::Admitted, CallState::Waiting, None),
+        new_move(&call, CallState::Admitted, CallState::Waiting),
         "waiting moves the call from ADMITTED to WAITING and moves no attempt"
     );
     await_event(
@@ -240,14 +258,14 @@ async fn reschedule<B: Backend>(
         backend
             .wait(&call.call_id, wait_until, Some(recheck))
             .await?,
-        moved(Made::New, CallState::Waiting, CallState::Waiting, None),
+        new_move(call, CallState::Waiting, CallState::Waiting),
         "a waiting call is re-scheduled, and still waiting"
     );
     assert_eq!(
         backend
             .wait(&call.call_id, wait_until, Some(recheck))
             .await?,
-        moved(Made::Replay, CallState::Waiting, CallState::Waiting, None),
+        replay_move(call, CallState::Waiting, CallState::Waiting),
         "the same re-schedule sent again is a replay"
     );
     assert_eq!(
@@ -273,7 +291,7 @@ async fn reschedule<B: Backend>(
         backend
             .wait(&call.call_id, wait_until, Some(later_recheck))
             .await?,
-        moved(Made::New, CallState::Waiting, CallState::Waiting, None),
+        new_move(call, CallState::Waiting, CallState::Waiting),
         "a call whose entry a reaper holds is re-scheduled all the same"
     );
     fixture.clock().set(later_recheck)?;
@@ -328,7 +346,7 @@ pub async fn f100_a_waiting_call_whose_node_died_is_dispatched_by_a_reaper_once_
     let lease = later(conformance_start(), 2 * RECHECK);
     assert_eq!(
         backend.wait(&call.call_id, wait_until, Some(lease)).await?,
-        moved(Made::New, CallState::Admitted, CallState::Waiting, None),
+        new_move(&call, CallState::Admitted, CallState::Waiting),
         "the waiting node holds the call with a lease shorter than the wait"
     );
 
@@ -352,7 +370,7 @@ pub async fn f100_a_waiting_call_whose_node_died_is_dispatched_by_a_reaper_once_
         backend
             .wait(&call.call_id, wait_until, Some(second_lease))
             .await?,
-        moved(Made::New, CallState::Waiting, CallState::Waiting, None),
+        new_move(&call, CallState::Waiting, CallState::Waiting),
         "no responder yet and the wait goes on: the reaper re-schedules the call"
     );
 
@@ -371,7 +389,7 @@ pub async fn f100_a_waiting_call_whose_node_died_is_dispatched_by_a_reaper_once_
         backend
             .dispatch(&call.call_id, dispatch_to(&group(GROUP), call.deadline))
             .await?,
-        moved(Made::New, CallState::Waiting, CallState::Queued, None),
+        new_move(&call, CallState::Waiting, CallState::Queued),
         "a responder exists: the reaper dispatches the call"
     );
     assert_eq!(
@@ -434,11 +452,13 @@ pub async fn f151_a_responder_that_appears_takes_the_waiting_call_exactly_once<
         applied,
         vec![Moved {
             made: Made::New,
-            call: CallMove {
-                left: CallState::Waiting,
-                entered: CallState::Queued,
-                outcome: None,
-            },
+            call: call_of_moved(
+                create(),
+                conformance_start(),
+                CallState::Waiting,
+                CallState::Queued,
+                None
+            ),
             attempts: Vec::new(),
         }],
         "of ten racing dispatchers exactly one takes the waiting call"
@@ -555,6 +575,7 @@ pub async fn f152_a_wait_expires_at_its_end_by_backend_time_and_exactly_one_reap
     assert_eq!(
         backend.resolve(wait_expired(call.call_id)).await?,
         moved(
+            &call,
             Made::New,
             CallState::Waiting,
             CallState::Completed,
@@ -674,6 +695,7 @@ pub async fn f153_the_deadline_cancel_and_failure_outrank_the_wait_and_remove_it
     assert_eq!(
         backend.resolve(deadline_of(call.call_id)).await?,
         moved(
+            &call,
             Made::New,
             CallState::Waiting,
             CallState::Completed,
@@ -713,16 +735,18 @@ pub async fn f153_the_deadline_cancel_and_failure_outrank_the_wait_and_remove_it
             outcome: call_outcome(cancelled.call_id, OutcomeCode::Cancelled, Executed::No, 0),
             moved: Moved {
                 made: Made::New,
-                call: CallMove {
-                    left: CallState::Waiting,
-                    entered: CallState::Completed,
-                    outcome: Some(call_outcome(
+                call: call_of_moved(
+                    create(),
+                    admitted_at(&cancelled),
+                    CallState::Waiting,
+                    CallState::Completed,
+                    Some(call_outcome(
                         cancelled.call_id,
                         OutcomeCode::Cancelled,
                         Executed::No,
                         0
-                    )),
-                },
+                    ))
+                ),
                 attempts: Vec::new(),
             },
         },
@@ -744,6 +768,7 @@ pub async fn f153_the_deadline_cancel_and_failure_outrank_the_wait_and_remove_it
             ))
             .await?,
         moved(
+            &failed,
             Made::New,
             CallState::Waiting,
             CallState::Completed,
@@ -833,6 +858,7 @@ pub async fn f154_an_invocation_queued_for_a_responder_to_appear_expires_at_the_
             })
             .await?,
         moved(
+            &expired,
             Made::New,
             CallState::Queued,
             CallState::Completed,
@@ -964,7 +990,7 @@ pub async fn f157_a_wait_whose_answer_was_lost_reports_a_replay_and_one_not_exec
     fixture.faults().duplicate(1);
     assert_eq!(
         backend.wait(&lost.call_id, until(&lost), None).await?,
-        moved(Made::Replay, CallState::Waiting, CallState::Waiting, None),
+        replay_move(&lost, CallState::Waiting, CallState::Waiting),
         "a wait executed twice, as after a lost answer, reports the replay of the wait it made"
     );
     assert_eq!(
@@ -978,7 +1004,7 @@ pub async fn f157_a_wait_whose_answer_was_lost_reports_a_replay_and_one_not_exec
         backend
             .wait(&lost.call_id, until(&lost), Some(recheck))
             .await?,
-        moved(Made::Replay, CallState::Waiting, CallState::Waiting, None),
+        replay_move(&lost, CallState::Waiting, CallState::Waiting),
         "so does a re-schedule"
     );
     fixture.clock().set(recheck)?;
@@ -1006,7 +1032,7 @@ pub async fn f157_a_wait_whose_answer_was_lost_reports_a_replay_and_one_not_exec
         backend
             .wait(&refused.call_id, until(&refused), None)
             .await?,
-        moved(Made::New, CallState::Admitted, CallState::Waiting, None),
+        new_move(&refused, CallState::Admitted, CallState::Waiting),
         "sent again it makes the wait"
     );
     Ok(())

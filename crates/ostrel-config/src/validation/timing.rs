@@ -1,11 +1,15 @@
 use super::{Report, ViolationKind};
-use crate::{ConfigDuration, HousekeepingConfig, RespondersConfig};
+use crate::{ConfigDuration, HousekeepingConfig, NodeConfig, RespondersConfig};
 
 const MIN_HEARTBEATS_PER_LEASE_TTL: u32 = 3;
 
 /// The longest `housekeeping.invoke_keepalive_interval` a node accepts: a caller clamps the interval its
 /// `Accepted` frame names to one hour, so a longer one would be read as this one and break the stream early.
 const MAX_INVOKE_KEEPALIVE_INTERVAL: ConfigDuration = ConfigDuration::from_hours(1);
+
+pub(super) fn check_node(node: &NodeConfig, report: &mut Report) {
+    report.positive_duration("node.shutdown_grace", node.shutdown_grace);
+}
 
 pub(super) fn check_responders(responders: &RespondersConfig, report: &mut Report) {
     report.positive_duration("responders.lease_ttl", responders.lease_ttl);

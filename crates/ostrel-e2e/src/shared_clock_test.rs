@@ -1,3 +1,6 @@
+use std::future::Future;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
 use ostrel_backend::{Clock, SystemClock};
@@ -43,15 +46,29 @@ fn micros(ts: Ts) -> i64 {
 }
 
 #[test]
-fn a_clock_whose_file_does_not_exist_reads_the_system_clock() {
+fn a_clock_whose_file_does_not_exist_starts_at_the_system_clock_and_stands_still() {
     let (_dir, path) = path();
-    let clock = FileClock::new(path);
-
     let before = SystemClock.now();
-    let read = clock.now();
+    let clock = FileClock::new(path).expect("the clock is made");
     let after = SystemClock.now();
 
-    assert!(micros(before) <= micros(read) && micros(read) <= micros(after));
+    let first = clock.now();
+    let second = clock.now();
+
+    assert_eq!(first, second);
+    assert!(micros(before) <= micros(first) && micros(first) <= micros(after));
+}
+
+#[test]
+fn a_new_clock_file_records_the_time_every_clock_of_the_cluster_starts_at() {
+    let (_dir, path) = path();
+    let before = SystemClock.now();
+
+    let file = ClockFile::create(path).expect("the file is made");
+
+    let started = file.started_at().expect("the file records its start");
+    let after = SystemClock.now();
+    assert!(micros(before) <= micros(started) && micros(started) <= micros(after));
 }
 
 #[test]
@@ -61,45 +78,6 @@ fn a_new_clock_file_holds_no_offset() {
     let file = ClockFile::create(path).expect("the file is made");
 
     assert_eq!(file.offset(), Ok(Duration::ZERO));
-}
-
-#[test]
-fn a_clock_made_on_a_file_that_was_moved_starts_at_the_offset_of_the_file() {
-    let (_dir, path) = path();
-    let file = ClockFile::create(path.clone()).expect("the file is made");
-    file.advance(HALF_AN_HOUR).expect("the file is written");
-
-    let before = SystemClock.now();
-    let read = FileClock::new(path).now();
-    let after = SystemClock.now();
-
-    assert!(
-        micros(read) >= micros(before) + 1_800_000_000
-            && micros(read) <= micros(after) + 1_800_000_000,
-        "{read:?}"
-    );
-}
-
-#[test]
-fn an_advance_of_the_file_moves_no_clock_until_the_clock_adopts_the_offset() {
-    let (_dir, path) = path();
-    let file = ClockFile::create(path.clone()).expect("the file is made");
-    let clock = FileClock::new(path);
-
-    file.advance(HALF_AN_HOUR).expect("the file is written");
-    let unmoved = clock.now();
-    let after_unmoved = SystemClock.now();
-    let before = SystemClock.now();
-    clock.adopt(HALF_AN_HOUR);
-    let moved = clock.now();
-    let after = SystemClock.now();
-
-    assert!(micros(unmoved) <= micros(after_unmoved), "{unmoved:?}");
-    assert!(
-        micros(moved) >= micros(before) + 1_800_000_000
-            && micros(moved) <= micros(after) + 1_800_000_000,
-        "{moved:?}"
-    );
 }
 
 #[test]
@@ -115,47 +93,81 @@ fn advances_add_up() {
 }
 
 #[test]
-fn a_clock_never_goes_back_when_it_is_given_a_lower_offset() {
+fn a_clock_cannot_be_made_on_a_file_that_holds_no_number() {
     let (_dir, path) = path();
-    let clock = FileClock::new(path);
-    clock.adopt(HALF_AN_HOUR);
-    let first = clock.now();
-
-    clock.adopt(Duration::from_secs(5));
-    let second = clock.now();
-
-    assert!(micros(second) >= micros(first), "{first:?} then {second:?}");
-}
-
-#[test]
-fn a_clock_made_on_a_file_that_holds_no_number_reads_the_system_clock() {
-    let (_dir, path) = path();
+    ClockFile::create(path.clone()).expect("the file is made");
     std::fs::write(&path, "not a number").expect("the file is written by hand");
-    let clock = FileClock::new(path);
 
-    let before = SystemClock.now();
-    let read = clock.now();
-    let after = SystemClock.now();
+    let made = FileClock::new(path);
 
-    assert!(micros(before) <= micros(read) && micros(read) <= micros(after));
+    assert_eq!(
+        made.err(),
+        Some(ClockFileError::Unreadable {
+            content: "not a number".to_owned()
+        })
+    );
 }
 
 #[test]
-fn an_offset_beyond_the_largest_time_leaves_the_clock_where_it_was() {
+fn a_clock_cannot_be_made_on_a_file_that_cannot_be_read() {
     let (_dir, path) = path();
-    let clock = FileClock::new(path);
-    clock.adopt(HALF_AN_HOUR);
+    std::fs::create_dir(&path).expect("a directory stands where the file should be");
 
-    clock.adopt(Duration::MAX);
-    let before = SystemClock.now();
-    let read = clock.now();
-    let after = SystemClock.now();
+    let made = FileClock::new(path);
 
     assert!(
-        micros(read) >= micros(before) + 1_800_000_000
-            && micros(read) <= micros(after) + 1_800_000_000,
-        "{read:?}"
+        matches!(made.err(), Some(ClockFileError::Io(_))),
+        "an unreadable file is an I/O error"
     );
+}
+
+mod looking {
+    use super::*;
+
+    #[test]
+    fn a_new_offset_is_carried_into_the_clock_and_reported_once() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path.clone()).expect("the file is made");
+        let clock = FileClock::new(path).expect("the clock is made");
+        let start = clock.now();
+        let mut seen = None;
+        file.advance(HALF_AN_HOUR).expect("the file is written");
+
+        let first = look(&file, &clock, &mut seen);
+        let again = look(&file, &clock, &mut seen);
+
+        assert_eq!((first, again), (Ok(Some(HALF_AN_HOUR)), Ok(None)));
+        assert_eq!(micros(clock.now()), micros(start) + 1_800_000_000);
+    }
+
+    #[test]
+    fn a_file_that_holds_no_number_is_a_failure_of_the_look() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path.clone()).expect("the file is made");
+        let clock = FileClock::new(path.clone()).expect("the clock is made");
+        std::fs::write(&path, "not a number").expect("the file is written by hand");
+
+        let looked = look(&file, &clock, &mut None);
+
+        assert_eq!(
+            looked,
+            Err(ClockFileError::Unreadable {
+                content: "not a number".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn a_file_that_is_gone_is_a_failure_of_the_look() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path.clone()).expect("the file is made");
+        let clock = FileClock::new(path.clone()).expect("the clock is made");
+        std::fs::remove_file(&path).expect("the file is removed");
+
+        let looked = look(&file, &clock, &mut None);
+
+        assert!(matches!(looked, Err(ClockFileError::Io(_))), "{looked:?}");
+    }
 }
 
 #[test]
@@ -195,37 +207,37 @@ fn an_advance_on_a_file_that_is_gone_is_an_error() {
 }
 
 #[test]
-fn a_process_that_acknowledged_an_offset_is_read_back_with_it_and_no_other_is() {
+fn a_launch_that_acknowledged_an_offset_is_read_back_with_it_and_no_other_is() {
     let (_dir, path) = path();
     let file = ClockFile::create(path).expect("the file is made");
 
-    file.acknowledge(41, HALF_AN_HOUR)
+    file.acknowledge("launch-a", HALF_AN_HOUR)
         .expect("the acknowledgement is written");
 
-    assert_eq!(file.acknowledged(41), Some(HALF_AN_HOUR));
-    assert_eq!(file.acknowledged(42), None);
+    assert_eq!(file.acknowledged("launch-a"), Some(HALF_AN_HOUR));
+    assert_eq!(file.acknowledged("launch-b"), None);
 }
 
 #[test]
-fn a_later_acknowledgement_of_a_process_replaces_its_earlier_one() {
+fn a_later_acknowledgement_of_a_launch_replaces_its_earlier_one() {
     let (_dir, path) = path();
     let file = ClockFile::create(path).expect("the file is made");
-    file.acknowledge(41, HALF_AN_HOUR)
+    file.acknowledge("launch-a", HALF_AN_HOUR)
         .expect("the acknowledgement is written");
 
-    file.acknowledge(41, HALF_AN_HOUR * 2)
+    file.acknowledge("launch-a", HALF_AN_HOUR * 2)
         .expect("the acknowledgement is written");
 
-    assert_eq!(file.acknowledged(41), Some(HALF_AN_HOUR * 2));
+    assert_eq!(file.acknowledged("launch-a"), Some(HALF_AN_HOUR * 2));
 }
 
 #[test]
 fn an_acknowledgement_that_is_no_offset_is_read_as_none() {
     let (dir, path) = path();
     let file = ClockFile::create(path).expect("the file is made");
-    std::fs::write(dir.path().join("clock-ack-41"), "soon").expect("the file is written");
+    std::fs::write(dir.path().join("clock-ack-launch-a"), "soon").expect("the file is written");
 
-    assert_eq!(file.acknowledged(41), None);
+    assert_eq!(file.acknowledged("launch-a"), None);
 }
 
 #[test]
@@ -245,7 +257,198 @@ fn an_acknowledgement_beyond_the_largest_offset_is_refused() {
     let file = ClockFile::create(path).expect("the file is made");
 
     assert_eq!(
-        file.acknowledge(41, Duration::MAX),
+        file.acknowledge("launch-a", Duration::MAX),
         Err(ClockFileError::Overflow)
     );
+}
+
+mod stepping {
+    use std::cell::Cell;
+
+    use super::*;
+
+    #[test]
+    fn an_offset_is_acknowledged_under_the_launch_token_after_the_clocks_have_read_it() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path.clone()).expect("the file is made");
+        let clock = FileClock::new(path).expect("the clock is made");
+        let mut seen = None;
+        file.advance(HALF_AN_HOUR).expect("the file is written");
+        let acknowledged_when_refreshed = Cell::new(Some(Duration::MAX));
+
+        step(&file, &clock, "launch-a", &mut seen, || {
+            acknowledged_when_refreshed.set(file.acknowledged("launch-a"));
+        })
+        .expect("the step succeeds");
+
+        assert_eq!(acknowledged_when_refreshed.get(), None);
+        assert_eq!(file.acknowledged("launch-a"), Some(HALF_AN_HOUR));
+        assert_eq!(file.acknowledged("launch-b"), None);
+    }
+
+    #[test]
+    fn an_offset_already_seen_is_neither_refreshed_nor_acknowledged_again() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path.clone()).expect("the file is made");
+        let clock = FileClock::new(path).expect("the clock is made");
+        let mut seen = Some(Duration::ZERO);
+        let refreshes = Cell::new(0_u32);
+
+        step(&file, &clock, "launch-a", &mut seen, || {
+            refreshes.set(refreshes.get() + 1);
+        })
+        .expect("the step succeeds");
+
+        assert_eq!(refreshes.get(), 0);
+        assert_eq!(file.acknowledged("launch-a"), None);
+    }
+
+    #[test]
+    fn an_acknowledgement_that_cannot_be_written_is_a_failure_of_the_step() {
+        let (dir, path) = path();
+        let file = ClockFile::create(path.clone()).expect("the file is made");
+        let clock = FileClock::new(path).expect("the clock is made");
+        std::fs::create_dir(dir.path().join("clock-ack-launch-a"))
+            .expect("a directory stands where the acknowledgement should be");
+        file.advance(HALF_AN_HOUR).expect("the file is written");
+
+        let stepped = step(&file, &clock, "launch-a", &mut None, || {});
+
+        assert!(matches!(stepped, Err(ClockFileError::Io(_))), "{stepped:?}");
+    }
+}
+
+mod stands_still {
+    use super::*;
+
+    fn made(path: &std::path::Path) -> ClockFile {
+        ClockFile::create(path.to_path_buf()).expect("the file is made")
+    }
+
+    fn read_twice(clock: &FileClock) -> (Ts, Ts) {
+        let first = clock.now();
+        let second = clock.now();
+        (first, second)
+    }
+
+    #[test]
+    fn a_clock_on_a_new_file_stands_still_at_the_time_the_file_was_made() {
+        let (_dir, path) = path();
+        let before = SystemClock.now();
+        let _file = made(&path);
+        let after = SystemClock.now();
+
+        let clock = FileClock::new(path).expect("the clock is made");
+
+        let (first, second) = read_twice(&clock);
+        assert_eq!(first, second);
+        assert!(micros(before) <= micros(first) && micros(first) <= micros(after));
+    }
+
+    #[test]
+    fn every_clock_on_a_file_starts_at_the_same_time_whenever_it_is_made() {
+        let (_dir, path) = path();
+        let _file = made(&path);
+
+        let early = FileClock::new(path.clone())
+            .expect("the clock is made")
+            .now();
+        let late = FileClock::new(path).expect("the clock is made").now();
+
+        assert_eq!(early, late);
+    }
+
+    #[test]
+    fn a_clock_made_on_a_file_that_was_moved_starts_at_the_offset_of_the_file() {
+        let (_dir, path) = path();
+        let file = made(&path);
+        let start = FileClock::new(path.clone())
+            .expect("the clock is made")
+            .now();
+        file.advance(HALF_AN_HOUR).expect("the file is written");
+
+        let read = FileClock::new(path).expect("the clock is made").now();
+
+        assert_eq!(micros(read), micros(start) + 1_800_000_000);
+    }
+
+    #[test]
+    fn an_advance_of_the_file_moves_no_clock_until_the_clock_adopts_the_offset() {
+        let (_dir, path) = path();
+        let file = made(&path);
+        let clock = FileClock::new(path).expect("the clock is made");
+        let start = clock.now();
+
+        file.advance(HALF_AN_HOUR).expect("the file is written");
+        let unmoved = clock.now();
+        clock.adopt(HALF_AN_HOUR).expect("the offset is adopted");
+        let moved = clock.now();
+
+        assert_eq!(unmoved, start);
+        assert_eq!(micros(moved), micros(start) + 1_800_000_000);
+    }
+
+    #[test]
+    fn a_clock_never_goes_back_when_it_is_given_a_lower_offset() {
+        let (_dir, path) = path();
+        let _file = made(&path);
+        let clock = FileClock::new(path).expect("the clock is made");
+        let start = clock.now();
+        clock.adopt(HALF_AN_HOUR).expect("the offset is adopted");
+        let first = clock.now();
+
+        clock
+            .adopt(Duration::from_secs(5))
+            .expect("the offset is adopted");
+
+        assert_eq!(clock.now(), first);
+        assert_eq!(micros(first), micros(start) + 1_800_000_000);
+    }
+
+    #[test]
+    fn an_offset_beyond_the_largest_time_leaves_the_clock_where_it_was() {
+        let (_dir, path) = path();
+        let _file = made(&path);
+        let clock = FileClock::new(path).expect("the clock is made");
+        let start = clock.now();
+        clock.adopt(HALF_AN_HOUR).expect("the offset is adopted");
+
+        clock.adopt(Duration::MAX).expect("the offset is adopted");
+
+        assert_eq!(micros(clock.now()), micros(start) + 1_800_000_000);
+    }
+
+    #[test]
+    fn a_sleeper_on_the_file_clock_ends_when_the_clock_adopts_an_offset_that_reaches_it() {
+        let (_dir, path) = path();
+        let _file = made(&path);
+        let clock = FileClock::new(path).expect("the clock is made");
+        let until = Ts::try_from(micros(clock.now()) + 60_000_000).unwrap();
+        let woken = Arc::new(AtomicUsize::new(0));
+        let waker = Waker::from(Arc::new(Counting(Arc::clone(&woken))));
+        let mut sleeper = clock.sleep_until(until);
+        let poll = |sleeper: &mut ostrel_backend::Sleep<'_>| {
+            Future::poll(sleeper.as_mut(), &mut Context::from_waker(&waker))
+        };
+        assert_eq!(poll(&mut sleeper), Poll::Pending);
+
+        clock
+            .adopt(Duration::from_secs(59))
+            .expect("the offset is adopted");
+        assert_eq!(woken.load(Ordering::SeqCst), 0);
+        clock
+            .adopt(Duration::from_secs(60))
+            .expect("the offset is adopted");
+
+        assert_eq!(woken.load(Ordering::SeqCst), 1);
+        assert_eq!(poll(&mut sleeper), Poll::Ready(()));
+    }
+
+    struct Counting(Arc<AtomicUsize>);
+
+    impl Wake for Counting {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
 }

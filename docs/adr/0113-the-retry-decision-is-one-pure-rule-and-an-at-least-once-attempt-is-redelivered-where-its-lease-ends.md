@@ -1,6 +1,6 @@
 # 0113. The retry decision is one pure rule, and an at-least-once attempt is redelivered where its lease ends
 
-- Status: Accepted
+- Status: Accepted. Amended by [0187](0187-the-backoff-draw-of-a-node-is-injected-into-everything-that-ends-an-attempt.md)
 - Date: 2026-12-05
 
 ## Context

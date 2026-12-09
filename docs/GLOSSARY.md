@@ -151,6 +151,7 @@ Rules:
 | **Claim grace** | `housekeeping.claim_grace`: the time an unclaimed invocation waits in its queue at least, because advertised credits are approximate; the queue expiry of a dispatch is never earlier than a claim grace from now. |
 | **Headroom** | The time a retry must leave before a call's deadline to run in: a *retry headroom*. |
 | **Continuation** | What a transition that ends an attempt is told to do next, decided by the core's one retry rule: `Final`, `RetryAt`, `Redeliver`, `Stop`, `StopAndRetryAt` (`Next` in code). The Backend applies it only inside its own transition and only where the attempt is still the one it was decided for. |
+| **Led to** | What the end of an attempt led to in one transition, which the transition's answer names so that a node counts a retry or a redelivery from the answer alone: `Nothing`, `Retry { outcome }` or `Redelivery { group }` (`LedTo` in code, `led_to` of a move). Not a **Continuation**, which is what a transition is told to do. |
 | **Dispatch plan** | What a dispatch is of: a unicast call, a Broadcast that has no branch yet, or one branch of a Broadcast that backed off for a retry (`DispatchPlan` in code). |
 | **Wake** | The dispatch of the calls waiting for an op that a node makes when it accepts a registration of the op, through the Backend's listing of calls by op and state; best effort, the `Wait` reaper being the guarantee. |
 | **Waiter** | The in-memory entry of the admitting node for a call that waits for a responder and is delivered at most once (unicast or Broadcast): call id, op, end of the wait, and whether the node renews the call's `Wait` entry. A node holds at most `WAITER_CAP` of them; a call beyond the cap waits for the `Wait` reaper alone, and a node that dies leaves its calls to the reaper of another node. |
@@ -221,7 +222,9 @@ Rules:
 | **Dispatch watchdog** | The `Dispatch` expiry entry created at admission so a call can never stay `ADMITTED` if its node dies. |
 | **Notification** | A hint published by the Backend on a channel when state changes. Never the source of truth; every consumer also polls. |
 | **Notification channel** | Where the Backend publishes notifications: `Contracts`, `Membership`, `Queue{op, group}`, `Call(call_id)` or `Node(node_id)`; `Channel` in code. Not to be confused with a stream channel or the `CHANNEL` exchange pattern. |
-| **Clock** | The port that gives Backend time to adapters without a clock of their own (the in-memory Backend): `SystemClock` in production, `ManualClock` in tests, which only moves forward. |
+| **Clock** | The port that gives time: Backend time to adapters without a clock of their own (the in-memory Backend), and the instants a node reads and waits on for the durations that decide what it does (`now`, `sleep_until`). `SystemClock` in production, which never reads earlier than its previous reading plus the monotonic time since it, and `ManualClock` in tests, which only moves forward. |
+| **Sleeper** | A wait on an instant of a `Clock`, made by `Clock::sleep_until`: it ends once the clock reads that instant or later, and at once when it already does. A `ManualClock` ends a sleeper only when it is moved to reach the instant, never by real time. |
+| **Stand-still clock** | The clock of a cluster of the end-to-end harness on a manual clock: it reads the time its clock file was made plus the offset a scenario has advanced, and does not move between advances. |
 | **Capabilities** | Flags a Backend adapter declares (`native_expiry`, `notifications`, `durable`, `multi_node`, `max_value_bytes`); they degrade behaviour gracefully, never change semantics. |
 | **Conformance suite** | The executable specification of Backend behaviour; an adapter is correct iff it passes it. |
 | **Backend factory** | What an adapter gives the conformance suite to create a fresh Backend, reading time from an injected `ManualClock`, for every conformance test; `BackendFactory` in code. |
@@ -252,3 +255,5 @@ Rules:
 | **Owning client** | The client that owns a registration, recorded when it is made: only that client re-binds the registration to a new Session. |
 | **Replay** | A request the Backend finds already made, as a transition sent again after its answer was lost: it moves nothing and its answer says so. |
 | **Scrape** | A read of `/metrics` on the ops port. A gauge that is sampled rather than measured along the way, such as the invalid ops of the registry, is read at it. |
+| **Seed** | In a chaos test, the number from which the schedule of a scenario is drawn: what is hit (the victim) and at which observed point, never at which time. The same seed gives the same schedule. |
+| **Interference** | In a test harness, what a scenario arms on a node through files the node reads: dropping every notification of one kind or holding every Backend `dispatch`, each acknowledged by the node in a line the scenario waits for. A node honours it only where its scenario asks. |

@@ -1,5 +1,5 @@
-use ostrel_proto::identifiers::AttemptRef;
-use ostrel_proto::ostrel::gateway::v1::Outcome;
+use ostrel_proto::identifiers::{AttemptRef, GroupName, OpId, Ts};
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome};
 
 use super::calls::CallState;
 
@@ -28,16 +28,39 @@ pub struct Moved {
 /// attempt stopping.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CallMove {
+    /// Whose call it was: its op, its exchange pattern and the Backend time it was admitted at, which a replay
+    /// and a first answer name alike.
+    pub op: OpId,
+    pub exchange_pattern: ExchangePattern,
+    pub admitted_at: Ts,
     pub left: CallState,
     pub entered: CallState,
     /// The call's final outcome, once it is terminal.
     pub outcome: Option<Outcome>,
+    /// What the end of an attempt led to, which a Broadcast branch's call state does not show.
+    pub led_to: LedTo,
+}
+
+/// What the end of an attempt led to: a transition leads to at most one of them. A replay names what the first
+/// answer named.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LedTo {
+    /// The transition scheduled no further attempt.
+    Nothing,
+    /// The attempt's branch backs off for another attempt, after the attempt that `outcome` is of: an attempt
+    /// that ended, or one that stopped for it, or one no responder claimed.
+    Retry { outcome: Outcome },
+    /// The attempt's invocation was queued again in `group`, the group the attempt was claimed in.
+    Redelivery { group: GroupName },
 }
 
 /// The phase an attempt left and the phase it entered.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AttemptMove {
     pub attempt: AttemptRef,
+    /// The op of the attempt's call and the group the attempt was claimed in.
+    pub op: OpId,
+    pub group: GroupName,
     pub left: AttemptPhase,
     pub entered: AttemptPhase,
     /// The attempt's own outcome, once it ended.

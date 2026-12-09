@@ -3,8 +3,10 @@
 
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, CallId, NodeId, OpId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_proto::identifiers::{
+    AttemptNumber, AttemptRef, Branch, CallId, GroupName, NodeId, OpId, Ts,
+};
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, Outcome, OutcomeCode};
 
 use super::events::next_event;
 use super::samples::{
@@ -22,8 +24,8 @@ use crate::Backend;
 use crate::types::{
     AttemptMove, AttemptPhase, AttemptRecord, BranchRecord, CallMove, CallSelector, CallState,
     CancelRequest, CancelResult, Channel, Completion, DispatchSpec, Event, ExpiryKind,
-    ExpirySubject, Invocation, Made, Moved, NewCall, Next, QueueGroup, Registration, Resolve,
-    ResolveReason, ResolveTarget, Transition,
+    ExpirySubject, Invocation, LedTo, Made, Moved, NewCall, Next, QueueGroup, Registration,
+    Resolve, ResolveReason, ResolveTarget, Transition,
 };
 
 pub(super) const BACKOFF: Duration = Duration::from_secs(2);
@@ -116,19 +118,76 @@ pub(super) fn deadline_of(call_id: CallId) -> Resolve {
     of_call(ResolveReason::Deadline, call_id, Next::Final)
 }
 
+/// A move of a call of [`create`] admitted at [`conformance_start`]: what every scenario of this module and of
+/// the ones that share its helpers admits.
 pub(super) fn call_moved(
     left: CallState,
     entered: CallState,
     outcome: Option<Outcome>,
 ) -> CallMove {
+    call_of_moved(create(), conformance_start(), left, entered, outcome)
+}
+
+/// `call` with what its transition led to.
+pub(super) fn leading_to(call: CallMove, led_to: LedTo) -> CallMove {
+    CallMove { led_to, ..call }
+}
+
+/// The retry of an attempt that ended with the outcome a failing party decided with `code`.
+pub(super) fn retrying_after(code: OutcomeCode) -> LedTo {
+    LedTo::Retry {
+        outcome: decided(code, ""),
+    }
+}
+
+/// `moved` with what its transition led to.
+pub(super) fn led_to_by(moved: Moved, led_to: LedTo) -> Moved {
+    Moved {
+        call: leading_to(moved.call, led_to),
+        ..moved
+    }
+}
+
+/// A move of a request-response call of `op` admitted at `admitted_at`.
+pub(super) fn call_of_moved(
+    op: OpId,
+    admitted_at: Ts,
+    left: CallState,
+    entered: CallState,
+    outcome: Option<Outcome>,
+) -> CallMove {
     CallMove {
+        led_to: LedTo::Nothing,
+        op,
+        exchange_pattern: ExchangePattern::RequestResponse,
+        admitted_at,
         left,
         entered,
         outcome,
     }
 }
 
+/// The group an attempt ran in: the group of its branch, or [`GROUP`] for a unicast call.
+fn group_of(attempt: &AttemptRef) -> GroupName {
+    match &attempt.branch {
+        Branch::Group(name) => name.clone(),
+        Branch::Unicast => group(GROUP),
+    }
+}
+
+/// A move of an attempt of a call of [`create`].
 pub(super) fn attempt_moved(
+    attempt: &AttemptRef,
+    left: AttemptPhase,
+    entered: AttemptPhase,
+    outcome: Option<Outcome>,
+) -> AttemptMove {
+    attempt_of_moved(create(), attempt, left, entered, outcome)
+}
+
+/// A move of an attempt of a call of `op`.
+pub(super) fn attempt_of_moved(
+    op: OpId,
     attempt: &AttemptRef,
     left: AttemptPhase,
     entered: AttemptPhase,
@@ -136,6 +195,8 @@ pub(super) fn attempt_moved(
 ) -> AttemptMove {
     AttemptMove {
         attempt: attempt.clone(),
+        op,
+        group: group_of(attempt),
         left,
         entered,
         outcome,
@@ -221,7 +282,7 @@ pub(super) fn retry_due_of(call_id: CallId) -> Vec<(ExpiryKind, ExpirySubject)> 
         ExpiryKind::RetryDue,
         ExpirySubject::Branch {
             call_id,
-            branch: ostrel_proto::identifiers::Branch::Unicast,
+            branch: Branch::Unicast,
         },
     )]
 }
@@ -413,7 +474,12 @@ pub async fn f37_a_retry_ends_the_attempt_and_the_call_waits_in_backoff_until_on
         accepted(
             false,
             made_new(
-                call_moved(CallState::Running, CallState::Backoff, None),
+                leading_to(
+                    call_moved(CallState::Running, CallState::Backoff, None),
+                    LedTo::Retry {
+                        outcome: ended.clone()
+                    }
+                ),
                 vec![attempt_moved(
                     &running.attempt(),
                     AttemptPhase::Running,
@@ -597,7 +663,10 @@ pub async fn f84_a_pre_claim_no_responders_or_overloaded_with_a_retry_goes_to_ba
                 ))
                 .await?,
             applied(
-                call_moved(CallState::Queued, CallState::Backoff, None),
+                leading_to(
+                    call_moved(CallState::Queued, CallState::Backoff, None),
+                    retrying_after(code)
+                ),
                 Vec::new()
             ),
             "a queue expiry with {code:?} and a retry sends the queued call to BACKOFF"
@@ -628,7 +697,10 @@ pub async fn f84_a_pre_claim_no_responders_or_overloaded_with_a_retry_goes_to_ba
             .resolve(wait_expired(call.call_id, Next::RetryAt(retry_at)))
             .await?,
         applied(
-            call_moved(CallState::Waiting, CallState::Backoff, None),
+            leading_to(
+                call_moved(CallState::Waiting, CallState::Backoff, None),
+                retrying_after(OutcomeCode::NoResponders)
+            ),
             Vec::new()
         ),
         "a wait expiry with a retry sends the waiting call to BACKOFF"
@@ -650,7 +722,10 @@ pub async fn f84_a_pre_claim_no_responders_or_overloaded_with_a_retry_goes_to_ba
             ))
             .await?,
         applied(
-            call_moved(CallState::Admitted, CallState::Backoff, None),
+            leading_to(
+                call_moved(CallState::Admitted, CallState::Backoff, None),
+                retrying_after(OutcomeCode::NoResponders)
+            ),
             Vec::new()
         ),
         "a pre-claim failure of an admitted call with a retry sends it to BACKOFF"
@@ -692,7 +767,10 @@ pub async fn f85_a_retry_due_with_no_usable_group_retries_again_or_ends_the_call
             ))
             .await?,
         applied(
-            call_moved(CallState::Backoff, CallState::Backoff, None),
+            leading_to(
+                call_moved(CallState::Backoff, CallState::Backoff, None),
+                retrying_after(OutcomeCode::NoResponders)
+            ),
             Vec::new()
         ),
         "attempt 2 found no usable group and is retried: the call stays in BACKOFF"
@@ -787,7 +865,12 @@ pub async fn f38_a_redelivery_returns_the_call_to_the_queue_of_its_group_as_the_
             .resolve(lost(&running.attempt(), redeliver.clone()))
             .await?,
         applied(
-            call_moved(CallState::Running, CallState::Queued, None),
+            leading_to(
+                call_moved(CallState::Running, CallState::Queued, None),
+                LedTo::Redelivery {
+                    group: group(GROUP)
+                }
+            ),
             vec![attempt_moved(
                 &running.attempt(),
                 AttemptPhase::Running,
@@ -1257,7 +1340,7 @@ pub async fn f210_an_acknowledgement_leaves_a_retry_entry_a_later_backoff_create
             ExpiryKind::RetryDue,
             ExpirySubject::Branch {
                 call_id,
-                branch: ostrel_proto::identifiers::Branch::Unicast,
+                branch: Branch::Unicast,
             }
         )],
         "the acknowledgement did not remove the entry the second backoff created: it is due at the second retry"

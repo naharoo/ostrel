@@ -1,11 +1,12 @@
-use ostrel_backend::types::{AttemptMove, AttemptPhase, CallMove, CallState, Made, Moved};
+use ostrel_backend::types::{AttemptMove, AttemptPhase, CallMove, CallState, LedTo, Made, Moved};
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::*;
 use crate::error::{RedisBackendError, UnsupportedFeature};
 use crate::outcomes::{DecidedOutcomeError, encoded_details};
-use crate::test_support::ts;
+use crate::test_support::{CREATE, MOVED_ADMITTED_AT, MOVED_GROUP, create, moved_group, ts};
+use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 
 const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
 
@@ -667,6 +668,9 @@ fn a_resolution_is_applied_with_what_it_moved_or_stale() {
         text("applied"),
         Value::Array(vec![
             text("new"),
+            text(CREATE),
+            Value::Int(1),
+            Value::Int(MOVED_ADMITTED_AT),
             text("RUNNING"),
             text("COMPLETED"),
             Value::Array(vec![
@@ -678,6 +682,8 @@ fn a_resolution_is_applied_with_what_it_moved_or_stale() {
             Value::Array(vec![Value::Array(vec![
                 text(""),
                 Value::Int(2),
+                text(CREATE),
+                text(MOVED_GROUP),
                 text("RUNNING"),
                 text("ENDED"),
                 Value::Array(vec![
@@ -687,6 +693,7 @@ fn a_resolution_is_applied_with_what_it_moved_or_stale() {
                     text(""),
                 ]),
             ])]),
+            Value::Array(vec![text("nothing")]),
         ]),
     ]);
 
@@ -695,6 +702,10 @@ fn a_resolution_is_applied_with_what_it_moved_or_stale() {
         Transition::Applied(Moved {
             made: Made::New,
             call: CallMove {
+                led_to: LedTo::Nothing,
+                op: create(),
+                exchange_pattern: ExchangePattern::RequestResponse,
+                admitted_at: ts(MOVED_ADMITTED_AT),
                 left: CallState::Running,
                 entered: CallState::Completed,
                 outcome: Some(Outcome {
@@ -706,6 +717,8 @@ fn a_resolution_is_applied_with_what_it_moved_or_stale() {
                 }),
             },
             attempts: vec![AttemptMove {
+                op: create(),
+                group: moved_group(),
                 attempt: attempt(),
                 left: AttemptPhase::Running,
                 entered: AttemptPhase::Ended,

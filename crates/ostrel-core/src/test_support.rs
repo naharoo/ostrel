@@ -1,8 +1,9 @@
 //! A cluster, a contract, Clients and clocks shared by the core's unit tests.
 
 use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
@@ -18,7 +19,7 @@ use ostrel_backend::types::{
     ExpiryId, ExpiryKind, ExpirySubject, NewCall, Registration, Revision, RevisionMeta,
     RevisionNumber, SessionId, Target,
 };
-use ostrel_backend::{Backend as _, Clock as _, ManualClock};
+use ostrel_backend::{Backend as _, Clock, ManualClock};
 use ostrel_config::{
     ClientAuthConfig, ClientEntry, ClientMethods, ClientSecretHash, ClientSecretMethod,
     ClusterConfig, ConfigDuration, ListenerConfig, SecretRef, SecretSource,
@@ -1145,6 +1146,31 @@ pub(crate) fn retrying(
     }
 }
 
+/// The policy of an op whose backoff is fully jittered, so that the draw alone decides each retry's delay.
+pub(crate) fn jittered_fully(policy: &mut PolicySnapshot) {
+    let backoff = policy
+        .retry
+        .as_mut()
+        .and_then(|retry| retry.backoff.as_mut())
+        .expect("the test policy retries with a backoff");
+    backoff.jitter = Jitter::Full.into();
+}
+
+/// The delay the draw `A_QUARTER_SECOND` gives the first retry of a fully jittered backoff.
+const QUARTER_SECOND_MICROS: u64 = 250_000;
+
+/// A backoff draw that always answers a quarter of a second, which no production draw answers twice.
+pub(crate) const A_QUARTER_SECOND: crate::retry_decision::BackoffDraw<'static> =
+    crate::retry_decision::BackoffDraw {
+        below: &|_bound| QUARTER_SECOND_MICROS,
+    };
+
+/// The retry time of the first retry of an attempt that ended at `ended_at`, under `A_QUARTER_SECOND`.
+pub(crate) fn a_quarter_second_after(ended_at: Ts) -> Ts {
+    let delay = i64::try_from(QUARTER_SECOND_MICROS).expect("a quarter of a second fits");
+    Ts::try_from(ended_at.unix_micros() + delay).expect("the test instant is valid")
+}
+
 /// The one group the lifecycle fixtures serve `Create` from.
 pub(crate) fn group() -> GroupName {
     "eu".parse().expect("the test group name is valid")
@@ -1196,6 +1222,80 @@ pub(crate) fn new_call(settings: CallSettings, admitted_at: Ts) -> NewCall {
 
 fn milliseconds(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).expect("a test duration fits in milliseconds")
+}
+
+/// A manual clock whose sleepers do not wait for a test to move it: a sleep ends when the runtime's paused timer
+/// finds nothing else to run, and moves the clock to its instant, so that a test of something that waits runs
+/// through the wait and reads, on the clock, how long it took. A task racing the sleep gets to run first. Needs
+/// the runtime's paused time.
+#[derive(Debug)]
+pub(crate) struct AutoClock(ManualClock);
+
+impl AutoClock {
+    pub(crate) fn new(start: Ts) -> Self {
+        Self(ManualClock::new(start))
+    }
+}
+
+impl std::ops::Deref for AutoClock {
+    type Target = ManualClock;
+
+    fn deref(&self) -> &ManualClock {
+        &self.0
+    }
+}
+
+impl Clock for AutoClock {
+    fn now(&self) -> Ts {
+        self.0.now()
+    }
+
+    fn sleep_until(&self, until: Ts) -> ostrel_backend::Sleep<'_> {
+        Box::pin(async move {
+            let ahead = until
+                .unix_micros()
+                .saturating_sub(self.0.now().unix_micros());
+            let Ok(micros) = u64::try_from(ahead) else {
+                return;
+            };
+            if micros == 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_micros(micros)).await;
+            if until > self.0.now() {
+                self.0
+                    .set(until)
+                    .expect("the clock moves forward to the instant");
+            }
+        })
+    }
+}
+
+/// A clock whose wall time is behind its floored time, as a host's wall clock stepped back leaves it: it never
+/// moves and never wakes a sleeper.
+pub(crate) struct SteppedBackClock {
+    pub(crate) floored: Ts,
+    pub(crate) wall: Ts,
+}
+
+impl Clock for SteppedBackClock {
+    fn now(&self) -> Ts {
+        self.floored
+    }
+
+    fn wall_now(&self) -> Ts {
+        self.wall
+    }
+
+    fn sleep_until(&self, _until: Ts) -> ostrel_backend::Sleep<'_> {
+        Box::pin(std::future::pending())
+    }
+}
+
+pub(crate) fn auto_local_clock() -> Arc<AutoClock> {
+    Arc::new(AutoClock::new(
+        Ts::try_from(LOCAL_START_MICROS).expect("test time is valid"),
+    ))
 }
 
 pub(crate) fn local_clock() -> Arc<ManualClock> {
@@ -1264,6 +1364,104 @@ pub(crate) fn with_logger<T>(
     tracing::subscriber::with_default(subscriber, run)
 }
 
+/// What a test's logger wrote.
+#[derive(Clone, Default)]
+pub(crate) struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl tracing_subscriber::fmt::MakeWriter<'_> for Logs {
+    type Writer = Self;
+
+    fn make_writer(&self) -> Self {
+        self.clone()
+    }
+}
+
+impl Logs {
+    pub(crate) fn line_with(&self, message: &str) -> Option<String> {
+        self.lines_with(message).into_iter().next()
+    }
+
+    pub(crate) fn lines_with(&self, message: &str) -> Vec<String> {
+        let bytes = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        String::from_utf8_lossy(&bytes)
+            .lines()
+            .filter(|line| line.contains(message))
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+/// A logger for the thread that holds the guard, which is the one thread a `current_thread` test runs on.
+pub(crate) fn logging() -> (Logs, tracing::subscriber::DefaultGuard) {
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(logs.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .finish();
+    (logs, set_logger(subscriber))
+}
+
 #[cfg(test)]
 #[path = "test_support_test.rs"]
 mod test_support_test;
+
+/// How long a test may hold its thread before the watchdog ends the process. Reached only by a test that
+/// hangs: a test that finishes never waits on it.
+const HANG_BOUND: Duration = Duration::from_secs(30);
+
+/// Ends a test that never gives its thread back, which no timeout of a paused runtime can: such a timeout only
+/// fires once the runtime idles. The thread it starts waits for the test to drop the guard, and once the bound
+/// of real time has passed says what hung and ends the process, so the test fails instead of hanging.
+pub(crate) struct Watchdog {
+    done: mpsc::Sender<()>,
+}
+
+impl Watchdog {
+    pub(crate) fn watch(what: &'static str) -> Self {
+        Self::reporting_to(what, HANG_BOUND, |report| {
+            drop(writeln!(std::io::stderr(), "{report}"));
+            std::process::abort();
+        })
+    }
+
+    pub(crate) fn reporting_to(
+        what: &'static str,
+        bound: Duration,
+        report: impl FnOnce(String) + Send + 'static,
+    ) -> Self {
+        let (done, finished) = mpsc::channel();
+        std::thread::spawn(move || {
+            if finished.recv_timeout(bound) == Err(mpsc::RecvTimeoutError::Timeout) {
+                report(format!(
+                    "{what} did not give its thread back within {bound:?} of real time"
+                ));
+            }
+        });
+        Self { done }
+    }
+}
+
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        self.done.send(()).unwrap_or(());
+    }
+}

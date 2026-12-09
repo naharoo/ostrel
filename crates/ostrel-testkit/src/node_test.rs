@@ -248,10 +248,12 @@ async fn two_nodes_started_at_once_serve_on_different_ports() -> TestResult {
 }
 
 const H2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+const FRAME_HEADERS: u8 = 1;
 const FRAME_SETTINGS: u8 = 4;
 const FRAME_PING: u8 = 6;
 const FRAME_GOAWAY: u8 = 7;
 const FLAG_ACK: u8 = 1;
+const FLAG_END_HEADERS: u8 = 4;
 
 /// An HTTP/2 connection the test owns, opened to one port of a node. It never reconnects, and it honours what a
 /// node's graceful shutdown asks of it (acknowledging settings and pings), so the node's wait for its
@@ -290,6 +292,24 @@ impl HeldConnection {
         }
     }
 
+    /// Opens a request that it never finishes, and returns once the node has read it: a ping sent after the
+    /// request is answered.
+    async fn with_an_unfinished_request(mut self) -> Result<Self, Box<dyn Error>> {
+        let token = *b"heldping";
+        let headers = [&[0x83_u8, 0x86, 0x84, 0x01, 0x04][..], b"node"].concat();
+        let mut request = frame(FRAME_HEADERS, FLAG_END_HEADERS, &headers)?;
+        request[8] = 1;
+        self.0.write_all(&request).await?;
+        self.0.write_all(&frame(FRAME_PING, 0, &token)?).await?;
+        loop {
+            let (kind, flags, payload) =
+                within("the answer to the ping", PATIENCE, self.read_frame()).await??;
+            if kind == FRAME_PING && flags & FLAG_ACK != 0 && payload == token {
+                return Ok(self);
+            }
+        }
+    }
+
     async fn read_frame(&mut self) -> Result<(u8, u8, Vec<u8>), std::io::Error> {
         let mut header = [0_u8; 9];
         self.0.read_exact(&mut header).await?;
@@ -297,6 +317,24 @@ impl HeldConnection {
         let mut payload = vec![0_u8; usize::try_from(length).unwrap_or(usize::MAX)];
         self.0.read_exact(&mut payload).await?;
         Ok((header[3], header[4], payload))
+    }
+
+    /// Reads what the node sends and answers none of it, until the node ends the connection.
+    async fn until_cut(mut self) -> Result<(), std::io::Error> {
+        loop {
+            match self.read_frame().await {
+                Ok(_ignored) => {}
+                Err(ended)
+                    if matches!(
+                        ended.kind(),
+                        std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset
+                    ) =>
+                {
+                    return Ok(());
+                }
+                Err(failed) => return Err(failed),
+            }
+        }
     }
 
     /// Answers the node until it closes the connection, and says whether the node announced that it was going
@@ -373,6 +411,26 @@ async fn a_node_that_was_shut_down_ends_the_connection_held_on_each_of_its_ports
     node.shutdown().await?;
 
     assert_every_connection_closed_after_goaway(ending).await
+}
+
+/// A client that completed the handshake on the ops port, holds a request it never finishes and ignores the
+/// node's `GOAWAY` keeps the port's connection busy for ever; the node's shutdown cuts it at its shutdown grace
+/// instead of waiting for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_with_a_request_on_its_ops_port_that_never_ends_still_shuts_down() -> TestResult {
+    let mut settings = DevSettings::built_in().on_free_ports();
+    settings.config.node.shutdown_grace = "200ms".parse()?;
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let node = Node::start_on(settings, clock).await?;
+    let stuck = HeldConnection::open(node.ports().ops)
+        .await?
+        .with_an_unfinished_request()
+        .await?;
+
+    node.shutdown().await?;
+
+    within("the connection ending", PATIENCE, stuck.until_cut()).await??;
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]

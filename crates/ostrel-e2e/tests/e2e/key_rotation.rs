@@ -92,6 +92,7 @@ async fn tokens_signed_by_the_old_key_verify_on_every_node_through_both_rolling_
                     .map(|other| cluster.data_address(other))
                     .collect(),
             );
+            let caller = cluster.client_of(&callers.endpoint()).await?;
             cluster.until_serving(&caller).await?;
             served += 1;
             let order = format!("rotation-{served}");

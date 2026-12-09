@@ -48,6 +48,7 @@ pub struct Timing {
     pub claim_grace: Duration,
     pub drain_timeout: Duration,
     pub stream_drain_grace: Duration,
+    pub shutdown_grace: Duration,
     pub sweep_interval: Duration,
     pub invoke_keepalive_interval: Duration,
     /// Unset leaves the config's own interval.
@@ -68,6 +69,7 @@ impl Default for Timing {
             claim_grace: GRACE_NO_DELAY_REACHES,
             drain_timeout: Duration::from_secs(8),
             stream_drain_grace: Duration::from_secs(1),
+            shutdown_grace: Duration::from_secs(1),
             sweep_interval: Duration::from_secs(1),
             invoke_keepalive_interval: Duration::from_secs(2),
             wait_recheck_interval: None,
@@ -105,6 +107,9 @@ pub struct Extra {
     pub redis_command_timeout: Option<Duration>,
     /// Whether each node reaches Redis through a relay of its own that the scenario can hold.
     pub redis_relay: bool,
+    /// Whether the nodes honour the arm files of a scenario that drops their notifications or holds their Backend
+    /// calls; only a scenario that arms one asks.
+    pub interference: bool,
 }
 
 /// Long enough that no delay of a machine reaches it: no scenario has a node give up on a Backend command by the
@@ -127,6 +132,7 @@ impl NodeConfig {
             claim_grace,
             drain_timeout,
             stream_drain_grace,
+            shutdown_grace,
             sweep_interval,
             invoke_keepalive_interval,
             wait_recheck_interval,
@@ -140,6 +146,7 @@ cluster:
 node:
   drain_timeout: {drain}
   stream_drain_grace: {stream_drain_grace}
+  shutdown_grace: {shutdown_grace}
 backend:
   kind: redis
   redis:
@@ -183,6 +190,7 @@ housekeeping:
             name = self.cluster_name,
             drain = millis(drain_timeout),
             stream_drain_grace = millis(stream_drain_grace),
+            shutdown_grace = millis(shutdown_grace),
             lease = millis(lease_ttl),
             heartbeat = millis(heartbeat_interval),
             reaper = millis(reaper_interval),

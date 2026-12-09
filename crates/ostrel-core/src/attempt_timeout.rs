@@ -8,7 +8,7 @@ use ostrel_proto::identifiers::AttemptRef;
 use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 
 use crate::attempt_end::next_after;
-use crate::retry_decision::ATTEMPT_TIMEOUT;
+use crate::retry_decision::{ATTEMPT_TIMEOUT, BackoffDraw};
 
 /// What the expiry of an attempt's timeout did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +34,7 @@ pub async fn stop_timed_out_attempt(
     backend: &dyn Backend,
     entry: &ExpiryId,
     attempt: &AttemptRef,
+    draw: &BackoffDraw<'_>,
 ) -> Result<TimedOutAttempt, BackendError> {
     let Some(record) = backend.call(&attempt.call_id).await? else {
         return acknowledge(backend, entry).await;
@@ -49,6 +50,7 @@ pub async fn stop_timed_out_attempt(
         attempt.attempt,
         &timed_out,
         backend.now().await?,
+        draw,
     );
     let retried = matches!(next, Next::StopAndRetryAt(_));
     let stop = Resolve {

@@ -134,6 +134,7 @@ cluster:
 node:
   drain_timeout: 8000ms
   stream_drain_grace: 1000ms
+  shutdown_grace: 1000ms
 backend:
   kind: redis
   redis:

@@ -1,11 +1,11 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use tokio::io::AsyncWriteExt as _;
 use tokio::process::{Child, Command};
 
 use super::*;
-use crate::wait::until;
+use crate::wait::{Alarms, until};
 
 #[tokio::test]
 async fn logs_hold_every_line_a_stream_wrote_in_order() {
@@ -218,6 +218,7 @@ fn node_around(ops: u16, child: Child) -> Node {
         config_path: PathBuf::new(),
         http: reqwest::Client::new(),
         redis_relay: None,
+        launch_token: uuid::Uuid::now_v7().to_string(),
     }
 }
 
@@ -393,4 +394,89 @@ async fn a_status_read_that_is_answered_within_its_bound_reads_the_status() {
 #[tokio::test]
 async fn every_http_read_of_a_node_is_given_the_failure_bound_of_the_suite() {
     assert_eq!(HTTP_READ_BOUND, GRACE);
+}
+
+#[tokio::test]
+async fn the_warnings_and_errors_a_node_prints_are_noted_as_alarms_and_the_rest_is_not() {
+    let alarms = Arc::new(Alarms::new());
+    let logs = Logs::noting_in(Arc::clone(&alarms));
+    let printed: &'static [u8] = br#"{"level":"INFO","msg":"this node is ready"}
+{"level":"WARN","msg":"a due entry was not handled; it comes due again"}
+"#;
+
+    logs.collect_from(printed);
+    logs.completed(GRACE).await.expect("the stream ends");
+
+    assert_eq!(
+        alarms.lines(),
+        vec![
+            r#"{"level":"WARN","msg":"a due entry was not handled; it comes due again"}"#
+                .to_owned()
+        ]
+    );
+    assert_eq!(logs.lines().len(), 2);
+}
+
+fn logs_of(lines: &[&str]) -> Logs {
+    let logs = Logs::default();
+    for line in lines {
+        logs.push((*line).to_owned());
+    }
+    logs
+}
+
+#[test]
+fn logs_say_a_message_of_a_field_when_a_line_of_that_message_carries_that_value() {
+    let logs = logs_of(&[
+        "not json at all",
+        r#"{"level":"DEBUG","msg":"a call watch is open","call_id":"c-1"}"#,
+    ]);
+
+    assert!(logs.says("a call watch is open", "call_id", "c-1"));
+}
+
+#[test]
+fn logs_do_not_say_a_message_for_another_value_another_field_or_another_message() {
+    let logs = logs_of(&[
+        r#"{"level":"DEBUG","msg":"a call watch is open","call_id":"c-1"}"#,
+        r#"{"level":"DEBUG","msg":"a call watch closed","call_id":"c-2"}"#,
+    ]);
+
+    assert_eq!(
+        (
+            logs.says("a call watch is open", "call_id", "c-2"),
+            logs.says("a call watch is open", "group", "c-1"),
+            logs.says("a call watch is closed", "call_id", "c-1"),
+        ),
+        (false, false, false)
+    );
+}
+
+fn launch_with(interference: bool) -> Launch {
+    Launch {
+        binary: PathBuf::from("ostrel"),
+        dir: PathBuf::from("/the/dir/of/the/cluster"),
+        cluster_name: "e2e-test".to_owned(),
+        redis_url: "redis://127.0.0.1:1".to_owned(),
+        control_issuer: "http://127.0.0.1:1".to_owned(),
+        control_jwks_uri: "http://127.0.0.1:1/jwks".to_owned(),
+        timing: Timing::default(),
+        extra: Extra {
+            interference,
+            ..Extra::default()
+        },
+    }
+}
+
+#[test]
+fn a_node_honours_the_arm_files_of_its_cluster_only_where_the_scenario_asks() {
+    assert_eq!(
+        chaos_dir_of(&launch_with(true)),
+        Some(Path::new("/the/dir/of/the/cluster"))
+    );
+}
+
+#[test]
+fn a_node_of_a_scenario_that_arms_nothing_is_told_of_no_directory() {
+    assert_eq!(chaos_dir_of(&launch_with(false)), None);
 }

@@ -13,11 +13,11 @@ pub mod serving;
 mod start;
 mod startup;
 pub mod use_cases;
+mod wall_clock;
 
 use std::future::Future;
 use std::io::Write;
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use axum::Router;
 use ostrel_auth::cel::CelCompiler;
@@ -38,6 +38,7 @@ use ostrel_core::node_clock::{BACKEND_TIME_REFRESH_INTERVAL, NodeClock};
 use ostrel_core::node_lease::NodeLease;
 use ostrel_core::reapers::Reapers;
 use ostrel_core::responders::{ResponderSessions, wake_channel};
+use ostrel_core::retry_decision::BackoffDraw;
 use ostrel_core::sdk_support::SupportWindow;
 use ostrel_core::stop_notices::{StopNotices, follow_stops};
 use ostrel_core::sweepers::Sweepers;
@@ -56,10 +57,11 @@ use self::embedding::Port;
 use self::listeners::{ListenerUnsupported, servable};
 use self::metered_backend::MeteredBackend;
 use self::readiness::{Readiness, ReadinessCheck};
-use self::serving::{BindFailed, ListenFailed, serve_port};
+use self::serving::{BindFailed, Connections, ListenFailed, serve_port};
 use self::start::Start;
 pub use self::startup::StartStep;
 use self::startup::{Checkpoints, Started, Taken, ended};
+use self::wall_clock::wall_clock;
 use crate::backend::BackendOpenError;
 use crate::cli::Cli;
 use crate::config_check::ConfigProblems;
@@ -120,18 +122,27 @@ impl std::fmt::Display for Listeners {
 
 impl std::error::Error for Listeners {}
 
-/// Reads the wall clock, which is what every access token is checked against.
-fn wall_clock() -> Arc<dyn Fn() -> SystemTime + Send + Sync> {
-    Arc::new(SystemTime::now)
-}
-
 /// Runs the node the config file names until `shutdown` resolves, then drains it.
 pub async fn serve(
     cli: &Cli,
     secrets: &SecretSource<'_>,
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), StartupAbort> {
-    run(Start::Serve { cli }, secrets, shutdown).await
+    serve_decorated(cli, secrets, Box::new(|opened| opened), shutdown).await
+}
+
+/// What a program that composes its own node makes of the Backend the node opened, before the node measures
+/// and uses it.
+pub type DecorateBackend = Box<dyn FnOnce(Box<dyn Backend>) -> Box<dyn Backend> + Send>;
+
+/// Runs the node the config file names like [`serve`], on the Backend `decorate` makes of the one it opened.
+pub async fn serve_decorated(
+    cli: &Cli,
+    secrets: &SecretSource<'_>,
+    decorate: DecorateBackend,
+    shutdown: impl Future<Output = ()>,
+) -> Result<(), StartupAbort> {
+    run(Start::Serve { cli }, secrets, decorate, shutdown).await
 }
 
 /// Runs a dev node, which says what it is on `banner` before it binds a port, until `shutdown` resolves.
@@ -148,6 +159,7 @@ pub async fn dev(
             banner,
         },
         secrets,
+        Box::new(|opened| opened),
         shutdown,
     )
     .await
@@ -161,12 +173,20 @@ pub async fn dev(
 async fn run(
     mut start: Start<'_>,
     secrets: &SecretSource<'_>,
+    decorate: DecorateBackend,
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), StartupAbort> {
     let mut shutdown = std::pin::pin!(shutdown);
     let mut taken = Taken::nothing();
     let checkpoints = Checkpoints::new(shutdown.as_mut(), start.stop_step());
-    let outcome = Box::pin(starting(&mut start, secrets, checkpoints, &mut taken)).await;
+    let outcome = Box::pin(starting(
+        &mut start,
+        secrets,
+        decorate,
+        checkpoints,
+        &mut taken,
+    ))
+    .await;
     ended(taken, outcome).await
 }
 
@@ -189,6 +209,7 @@ macro_rules! unless_asked_to_stop {
 async fn starting(
     start: &mut Start<'_>,
     secrets: &SecretSource<'_>,
+    decorate: DecorateBackend,
     mut checkpoints: Checkpoints<'_, impl Future<Output = ()>>,
     taken: &mut Taken,
 ) -> Result<Started, StartupAbort> {
@@ -215,7 +236,7 @@ async fn starting(
     unless_asked_to_stop!(checkpoints, StartStep::Backend);
 
     let opened = start.open_backend(&config.backend, secrets).await?;
-    let unmeasured: &'static dyn Backend = Box::leak(opened.backend);
+    let unmeasured: &'static dyn Backend = Box::leak(decorate(opened.backend));
     check_layout(unmeasured.layout_version().await?)?;
     unless_asked_to_stop!(checkpoints, StartStep::Lease);
 
@@ -296,6 +317,8 @@ async fn starting(
     readiness.satisfy(ReadinessCheck::TasksRunning);
     let mut ports = Switch::watched_by(Arc::clone(&readiness));
     let mut ops = Switch::new();
+    let served = Connections::new();
+    let ops_connections = Connections::new();
 
     unless_asked_to_stop!(checkpoints, StartStep::Ops);
     start.announce()?;
@@ -304,6 +327,7 @@ async fn starting(
         &mut ops,
         "the ops port",
         ops_listener,
+        &ops_connections,
         ops_port::router(
             Arc::clone(&readiness),
             ops_port::Scrape {
@@ -329,7 +353,7 @@ async fn starting(
                 latest,
             },
             Arc::new(control_auth),
-            wall_clock(),
+            wall_clock(clock),
         );
         Some((control_listener, admin_api))
     } else {
@@ -355,9 +379,11 @@ async fn starting(
                 node_id,
             )
             .measured_by(Arc::clone(&metrics))
+            .backing_off_by(BackoffDraw::UNIFORM)
             .holding_waiters(waiters),
         ));
         let waiting = Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM)
+            .backing_off_by(BackoffDraw::UNIFORM)
             .holding(waiters);
         let waiters_stop = ports.signal();
         let notified = backend.capabilities().notifications;
@@ -389,6 +415,7 @@ async fn starting(
                 &config.caps,
                 node_id,
             )
+            .backing_off_by(BackoffDraw::UNIFORM)
             .waking_waiting_calls(&config.housekeeping, wake_requests),
         ));
         let waking = ports.signal();
@@ -405,7 +432,7 @@ async fn starting(
             let stop = ports.signal();
             ports.run("the stop notice follower", async move {
                 tokio::select! {
-                    () = follow_stops(backend, node_id, &following, retry_after) => {}
+                    () = follow_stops(backend, clock.local(), node_id, &following, retry_after) => {}
                     () = stop => {}
                 }
             });
@@ -415,7 +442,7 @@ async fn starting(
             attachments,
             cancellations,
         });
-        let responders = use_cases::responder_use_cases(sessions, &client.auth, wall_clock());
+        let responders = use_cases::responder_use_cases(sessions, &client.auth, wall_clock(clock));
         let sdks = SupportWindow::new(version::binary_release(), &config.sdk);
         for listener in &served_listeners {
             unless_asked_to_stop!(checkpoints, StartStep::Listener);
@@ -428,7 +455,7 @@ async fn starting(
                 authentication: CallerAuthentication::new(
                     listener.clone(),
                     caller_auth.clone(),
-                    wall_clock(),
+                    wall_clock(clock),
                 ),
                 drain: streams.signal(),
                 sdks: sdks.clone(),
@@ -439,7 +466,12 @@ async fn starting(
             };
             data_ports.push((
                 bound_listener,
-                data_listener(listener, service, client, config.auth.client.as_ref()),
+                data_listener(
+                    listener,
+                    service,
+                    (client, clock),
+                    config.auth.client.as_ref(),
+                ),
             ));
         }
     }
@@ -455,10 +487,16 @@ async fn starting(
         .map(|(bound_listener, router)| bound_listener.listen().map(|listener| (listener, router)))
         .collect::<Result<Vec<_>, _>>()?;
     if let Some((control_listener, admin_api)) = control_port {
-        serve_port(&mut ports, "the control port", control_listener, admin_api);
+        serve_port(
+            &mut ports,
+            "the control port",
+            control_listener,
+            &served,
+            admin_api,
+        );
     }
     for (listener, router) in data_ports {
-        serve_port(&mut ports, "a data listener", listener, router);
+        serve_port(&mut ports, "a data listener", listener, &served, router);
     }
 
     taken.handed_to_drain();
@@ -467,17 +505,23 @@ async fn starting(
     tracing::info!(%node_id, "this node is ready");
 
     housekeeping.alongside(checkpoints.into_shutdown()).await;
+    let drain_timeout = config.node.drain_timeout.as_duration();
+    let shutdown_grace = config.node.shutdown_grace.as_duration();
+    let ends_by = tokio::time::Instant::now() + drain_timeout + shutdown_grace;
     let steps = drain(DrainOf {
         readiness: &readiness,
         streams: &streams,
         listeners: ports,
+        connections: &served,
         housekeeping: &mut housekeeping,
         lease,
-        timeout: config.node.drain_timeout.as_duration(),
+        timeout: drain_timeout,
+        ends_by,
     })
     .await;
     tracing::info!(?steps, "this node drained");
-    ops.flip_and_join().await;
+    ops.stopped_within(shutdown_grace, ends_by, &ops_connections)
+        .await;
     Ok(Started::Ran)
 }
 
@@ -516,7 +560,8 @@ async fn housekeeping_loops(loops: Loops<'_>) {
     } = loops;
     let reapers = Reapers::new(
         backend,
-        Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM),
+        Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM)
+            .backing_off_by(BackoffDraw::UNIFORM),
         &config.housekeeping,
         IntervalJitter::UNIFORM,
     )
@@ -596,7 +641,7 @@ async fn single_replica_warning(
 fn data_listener(
     listener: &ListenerConfig,
     service: GatewayService,
-    client: &ClientAuthentication,
+    (client, clock): (&ClientAuthentication, &'static NodeClock),
     client_config: Option<&ClientAuthConfig>,
 ) -> Router {
     let gateway = Router::new().fallback_service(server(service));
@@ -609,7 +654,7 @@ fn data_listener(
             Arc::clone(&client.limits),
             &AuthorizationServerMetadata::from_config(client_config),
             TrustedProxies::new(listener.trusted_proxies.clone()),
-            wall_clock(),
+            wall_clock(clock),
         )
         .into_router(),
     )

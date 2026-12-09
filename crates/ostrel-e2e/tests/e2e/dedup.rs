@@ -20,9 +20,9 @@ use ostrel_testkit::example_contract::{Orders, pb};
 use prost::Message as _;
 
 use crate::support::{
-    FIRST_BACKOFF, LONG_CALL, LONGEST_CALL, Test, accepted, accepted_call_id, accepted_frame,
-    cancel_frame, cluster_with, failed, final_of, options, outcome_of, recorded, retry_policy,
-    retrying, triple, written,
+    FIRST_BACKOFF, LONG_CALL, LONGEST_CALL, TOKENS_OUT_OF_REACH_OF_THE_CLOCK, Test, accepted,
+    accepted_call_id, accepted_frame, cancel_frame, cluster_with, failed, final_of, options,
+    outcome_of, recorded, retry_policy, retrying, triple, written,
 };
 
 const OTHER_CLIENT: &str = "e2e-other";
@@ -41,7 +41,7 @@ fn create_call(order_id: &str, sku: &str) -> Result<Call, Box<dyn std::error::Er
     create_call_within(order_id, sku, LONG_CALL)
 }
 
-fn create_call_within(
+pub(crate) fn create_call_within(
     order_id: &str,
     sku: &str,
     timeout: Duration,
@@ -104,6 +104,7 @@ fn manual_clock(nodes: usize, extra: ConfigOptions) -> ClusterOptions {
         extra: Extra {
             options: ConfigOptions {
                 manual_clock: true,
+                token_ttl: Some(TOKENS_OUT_OF_REACH_OF_THE_CLOCK),
                 ..extra
             },
             ..Extra::default()
@@ -322,8 +323,7 @@ async fn a_duplicate_of_a_result_over_the_cache_limit_ends_result_expired_with_t
     Ok(())
 }
 
-/// How far under the end of the window a duplicate comes: the nodes read the manual clock as an offset on their
-/// own time, which keeps flowing, so the scenario cannot cross a minute.
+/// How far a duplicate comes after the first call: a minute before the end of the dedup window.
 const A_MINUTE_BEFORE_THE_WINDOW_ENDS: Duration = Duration::from_mins(59);
 
 #[tokio::test(flavor = "multi_thread")]

@@ -20,7 +20,8 @@ use ostrel_e2e::node_records::BranchRecord;
 use ostrel_e2e::proxy::Proxy;
 use ostrel_e2e::raw_client::{RawClient, RawStream, call_header};
 use ostrel_e2e::responder_process::ResponderProcess;
-use ostrel_e2e::wait::{GRACE, bounded, until};
+use ostrel_e2e::session_fence::Dead;
+use ostrel_e2e::wait::{GRACE, bounded, read_within, until};
 use ostrel_e2e::warehouse::{Behaviour, notice_gate, notice_order, receipt_number};
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
@@ -36,7 +37,7 @@ use ostrel_testkit::example_contract::{
 use prost::Message as _;
 
 use crate::support::{
-    LEASE_TTL, LONG_CALL, Test, accepted_frame, assert_frames_are_the_branches_of,
+    LONG_CALL, PAST_THE_AVOIDING, Test, accepted_frame, assert_frames_are_the_branches_of,
     broadcast_final_of, cancel_frame, cluster_serving_broadcast_with, cluster_serving_contracts,
     options, outcome_of, recorded, retry_policy, retrying, summed, triple, until_attempts_ended,
     until_groups_serve,
@@ -554,6 +555,7 @@ fn on_a_manual_clock(nodes: usize) -> ClusterOptions {
             options: ConfigOptions {
                 manual_clock: true,
                 op_timeout: Some(LONGEST_CALL),
+                token_ttl: Some(crate::support::TOKENS_OUT_OF_REACH_OF_THE_CLOCK),
                 ..ConfigOptions::default()
             },
             ..Extra::default()
@@ -671,6 +673,23 @@ fn backing_off_after_one_attempt() -> BranchRecord {
     }
 }
 
+/// Waits until the retry of the branch of `group` is queued, which it is only once its backoff has passed and the
+/// Session that failed is the only one of its group, and then moves the clock past the second the Backend keeps
+/// that Session from it.
+async fn past_the_avoiding_of_the_retry_of(
+    cluster: &Cluster,
+    call_id: CallId,
+    group: &str,
+) -> Result<(), Box<dyn Error>> {
+    until("the retry of the branch queued", GRACE, || async {
+        let record = branch_record(cluster, call_id, group).await.ok()??;
+        (record.state == "QUEUED").then_some(())
+    })
+    .await?;
+    cluster.advance_clock(PAST_THE_AVOIDING).await?;
+    Ok(())
+}
+
 /// How far the first advance goes: half a minute under the least the first retry waits.
 const UNDER_THE_LOWER_BOUND: Duration = Duration::from_secs(270);
 /// How far the second advance goes, which leaves the clock at the backoff and so at the upper bound.
@@ -705,6 +724,7 @@ async fn a_branch_that_fails_retries_alone_and_the_other_branches_run_once() -> 
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     let south_before = branch_record(&cluster, call.call_id, "south").await?;
     cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
+    past_the_avoiding_of_the_retry_of(&cluster, call.call_id, "south").await?;
     let done = bounded(
         "the Final frame",
         GRACE,
@@ -745,7 +765,10 @@ const LONGEST_CALL_ON_THE_CLOCK: Duration = crate::support::LONGEST_CALL;
 #[tokio::test(flavor = "multi_thread")]
 async fn a_branch_whose_responder_is_killed_is_redelivered_alone_and_the_other_branches_run_once()
 -> Test {
-    let cluster = cluster_serving_broadcast_with(crate::support::on_a_manual_clock(4)).await?;
+    let cluster = cluster_serving_broadcast_with(
+        crate::support::with_tokens_out_of_reach_of_the_clock(crate::support::on_a_manual_clock(4)),
+    )
+    .await?;
     let east = cluster.broadcast_responder(1, "east", 2)?;
     let north = cluster.broadcast_responder(2, "north", 2)?;
     let mut lost = cluster.broadcast_responder(3, "south", 2)?;
@@ -768,10 +791,20 @@ async fn a_branch_whose_responder_is_killed_is_redelivered_alone_and_the_other_b
             .event("the branch starting", &started, GRACE)
             .await?;
     }
+    let session = cluster.session_serving(Notices::REPLICATE, "south").await?;
     let mut standby = cluster.broadcast_responder(3, "south", 2)?;
-    lost.kill().await?;
+    standby.until_ready(GRACE).await?;
+    for group in ["east", "north"] {
+        until("a surviving branch ended", GRACE, || async {
+            let record = branch_record(&cluster, call.call_id, group).await.ok()??;
+            (record.state == "COMPLETED").then_some(())
+        })
+        .await?;
+    }
+    let killed = cluster.kill_responder(&mut lost, None, &session).await?;
+    let called = call.call_id.to_string();
     cluster
-        .advance_clock_renewing(LEASE_TTL + Duration::from_secs(1), Notices::REPLICATE, 3)
+        .advance_clock_past_the_lease(Notices::REPLICATE, 3, &[Dead::new(&killed, &called)])
         .await?;
     standby
         .event("the redelivered branch starting", &started, GRACE)
@@ -1279,23 +1312,26 @@ async fn a_broadcast_throttled_at_admission_is_waited_out_and_runs_every_branch_
 async fn next_content<Out>(
     stream: &mut RawStream<Out, InvokeServerFrame>,
 ) -> Result<invoke_server_frame::Frame, Box<dyn Error>> {
-    loop {
-        match stream
-            .next(GRACE)
-            .await?
-            .and_then(|frame| frame.frame)
-            .ok_or("the stream ended")?
-        {
-            invoke_server_frame::Frame::Keepalive(_) => {}
-            frame @ (invoke_server_frame::Frame::Accepted(_)
-            | invoke_server_frame::Frame::Item(_)
-            | invoke_server_frame::Frame::Credits(_)
-            | invoke_server_frame::Frame::Progress(_)
-            | invoke_server_frame::Frame::Branch(_)
-            | invoke_server_frame::Frame::Final(_)
-            | invoke_server_frame::Frame::Moved(_)) => return Ok(frame),
+    read_within::<_, Box<dyn Error>>("a frame that is not a keepalive", GRACE, async {
+        loop {
+            match stream
+                .next(GRACE)
+                .await?
+                .and_then(|frame| frame.frame)
+                .ok_or("the stream ended")?
+            {
+                invoke_server_frame::Frame::Keepalive(_) => {}
+                frame @ (invoke_server_frame::Frame::Accepted(_)
+                | invoke_server_frame::Frame::Item(_)
+                | invoke_server_frame::Frame::Credits(_)
+                | invoke_server_frame::Frame::Progress(_)
+                | invoke_server_frame::Frame::Branch(_)
+                | invoke_server_frame::Frame::Final(_)
+                | invoke_server_frame::Frame::Moved(_)) => return Ok(frame),
+            }
         }
-    }
+    })
+    .await
 }
 
 /// The next frame, which must be a `branch`.
@@ -1582,6 +1618,7 @@ async fn a_branch_that_retries_is_sent_once_at_its_end_and_not_for_the_attempt_t
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     let south_before = branch_record(&cluster, call.call_id, "south").await?;
     cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
+    past_the_avoiding_of_the_retry_of(&cluster, call.call_id, "south").await?;
     let south = bounded("the branch frame", GRACE, next_branch(&mut call.stream)).await??;
     responders[2].release("west-held").await?;
     let rest = frames_to_the_end(&mut call.stream).await?;

@@ -1,6 +1,6 @@
 # 0131. A node moves its own clock before the time its scripts hand the Backend
 
-- Status: Accepted. Amends [0110](0110-an-advance-of-the-manual-clock-reaches-every-node-before-the-harness-returns.md)
+- Status: Accepted. Amends [0110](0110-an-advance-of-the-manual-clock-reaches-every-node-before-the-harness-returns.md). Amended by [0177](0177-a-cluster-on-a-manual-clock-can-stand-still-between-its-advances.md)
 - Date: 2026-12-07
 
 ## Context

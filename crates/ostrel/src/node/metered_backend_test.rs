@@ -5,15 +5,17 @@ use std::time::Duration;
 use bytes::Bytes;
 use ostrel_backend::conformance::{FaultyBackend, call_every_method, conformance_start};
 use ostrel_backend::types::{
-    ClaimId, ClaimRequest, DispatchSpec, Registration, ResolveReason, SweepKind, Target,
+    AppErrorBlob, ClaimId, ClaimRequest, CollectRule, DispatchSpec, Registration, ResolveReason,
+    SweepKind, Target,
 };
 use ostrel_backend::{Clock, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_core::metrics::BuildInfo;
 use ostrel_proto::identifiers::{AttemptNumber, Branch, GroupName, RegId};
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{AppError, ExchangePattern, OutcomeCode};
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 use ostrel_proto::ostrel::{Delivery, Dispatch};
+use prost::Message;
 
 use super::*;
 
@@ -121,6 +123,14 @@ fn later(at: Ts, by: Duration) -> Ts {
 
 /// A unicast, at-most-once request-response call of the op, admitted at `admitted_at`.
 fn new_call(admitted_at: Ts) -> NewCall {
+    new_call_of(
+        admitted_at,
+        ExchangePattern::RequestResponse,
+        Dispatch::Unicast,
+    )
+}
+
+fn new_call_of(admitted_at: Ts, pattern: ExchangePattern, dispatch: Dispatch) -> NewCall {
     let call_id = CallId::generate();
     NewCall {
         call_id,
@@ -132,9 +142,9 @@ fn new_call(admitted_at: Ts) -> NewCall {
             revision: 1,
             content_hash: "sha256:0000000000000000000000000000000000000000000000000000000000000001"
                 .to_owned(),
-            exchange_pattern: ExchangePattern::RequestResponse.into(),
+            exchange_pattern: pattern.into(),
             policy: Some(PolicySnapshot {
-                dispatch: Dispatch::Unicast.into(),
+                dispatch: dispatch.into(),
                 delivery: Delivery::AtMostOnce.into(),
                 timeout_ms: 60_000,
                 result_retention_ms: 86_400_000,
@@ -168,12 +178,16 @@ async fn admitted(world: &World) -> CallId {
 }
 
 fn registration(world: &World) -> Registration {
+    registration_in(world, group(), "session-1")
+}
+
+fn registration_in(world: &World, group: GroupName, session: &str) -> Registration {
     Registration {
         reg_id: RegId::generate(),
         client_id: "client-a".to_owned(),
-        session_id: SessionId::try_from("session-1").expect("a session id"),
+        session_id: SessionId::try_from(session).expect("a session id"),
         node_id: world.node,
-        group: group(),
+        group,
         ops: vec![op()],
         capacity: 4,
         labels: BTreeMap::new(),
@@ -681,8 +695,7 @@ async fn a_pass_that_found_nothing_due_counts_nothing() {
 }
 
 #[tokio::test]
-async fn known_limitation_a_replayed_result_is_counted_again_because_the_port_does_not_say_it_was_a_replay()
- {
+async fn a_replayed_result_counts_nothing_because_the_answer_says_it_is_a_replay() {
     let world = world().await;
     let attempt = running(&world).await;
     world
@@ -701,6 +714,335 @@ async fn known_limitation_a_replayed_result_is_counted_again_because_the_port_do
         matches!(replay, Completion::Accepted { is_final: true, .. }),
         "an exact replay is answered with the original completion"
     );
-    assert_eq!(world.total("ostrel_calls_total", &[]), Some(2.0));
+    assert_eq!(world.total("ostrel_calls_total", &[]), Some(1.0));
+    assert_eq!(world.total("ostrel_attempts_total", &[]), Some(1.0));
+}
+
+#[tokio::test]
+async fn a_cancel_of_a_call_that_had_already_ended_counts_nothing() {
+    let world = world().await;
+    let attempt = running(&world).await;
+    world
+        .metered
+        .complete(&attempt, ok_result(), Next::Final)
+        .await
+        .expect("the result is answered");
+
+    let cancelled = world
+        .metered
+        .cancel(CallSelector::CallId(attempt.call_id), cancel_request())
+        .await
+        .expect("the cancel is answered");
+
+    assert!(
+        matches!(cancelled, CancelResult::Finished { .. }),
+        "the call is finished already: {cancelled:?}"
+    );
+    assert_eq!(
+        world.total("ostrel_calls_total", &[("op", OP), ("outcome", "OK")]),
+        Some(1.0),
+        "the call was counted once, when its result ended it"
+    );
+    assert_eq!(
+        world.total("ostrel_calls_total", &[("outcome", "CANCELLED")]),
+        None
+    );
+}
+
+#[tokio::test]
+async fn an_end_is_counted_from_the_answer_without_reading_the_call_back() {
+    let world = world().await;
+    let attempt = running(&world).await;
+    let reads = || {
+        world.total(
+            "ostrel_backend_requests_seconds_count",
+            &[("method", "call")],
+        )
+    };
+    let before = reads();
+
+    world
+        .metered
+        .complete(&attempt, ok_result(), Next::Final)
+        .await
+        .expect("the result is answered");
+
+    assert_eq!(reads(), before, "the call was not read after the result");
+    assert_eq!(world.total("ostrel_calls_total", &[]), Some(1.0));
+}
+
+/// Registers a responder of `group` and has it claim the one invocation waiting for it.
+async fn claimed_in(world: &World, group: GroupName, session: &str) -> AttemptRef {
+    let registration = registration_in(world, group, session);
+    world
+        .metered
+        .register(registration.clone())
+        .await
+        .expect("the registration is written");
+    let claimed = world
+        .metered
+        .claim_invocations(ClaimRequest {
+            claim_id: ClaimId::try_from(format!("claim-{session}").as_str()).expect("a claim id"),
+            reg_id: registration.reg_id,
+            session_id: registration.session_id,
+            node_id: registration.node_id,
+            max: 1,
+            lease_ttl: Duration::from_secs(30),
+        })
+        .await
+        .expect("the invocation is claimed");
+    claimed
+        .into_iter()
+        .next()
+        .expect("one invocation is claimed")
+        .attempt_ref
+}
+
+#[tokio::test]
+async fn a_resolution_is_counted_under_the_pattern_and_the_group_its_move_names() {
+    let world = world().await;
+    let billing = GroupName::try_from("billing-eu").expect("a group name");
+    let registration = registration_in(&world, billing.clone(), "billing-session");
+    world
+        .metered
+        .register(registration)
+        .await
+        .expect("the registration is written");
+    let call = new_call_of(
+        world.backend_time(),
+        ExchangePattern::RequestStream,
+        Dispatch::Unicast,
+    );
+    let call_id = call.call_id;
+    world
+        .metered
+        .admit(call)
+        .await
+        .expect("the call is admitted");
+    world
+        .metered
+        .dispatch(
+            &call_id,
+            DispatchSpec {
+                target: Target::Group {
+                    branch: Branch::Unicast,
+                    group: billing.clone(),
+                },
+                attempt: AttemptNumber::FIRST,
+                queue_expires_at: later(world.backend_time(), Duration::from_secs(30)),
+                avoid_session: None,
+                collect: None,
+            },
+        )
+        .await
+        .expect("the call is dispatched");
+    let attempt = claimed_in(&world, billing, "billing-session").await;
+    world.advance(Duration::from_secs(31));
+
+    let transition = world
+        .metered
+        .resolve(Resolve {
+            reason: ResolveReason::AttemptLost,
+            target: ResolveTarget::Attempt(attempt),
+            next: Next::Final,
+        })
+        .await
+        .expect("the resolution is answered");
+
+    assert!(matches!(transition, Transition::Applied(_)));
+    assert_eq!(
+        world.total(
+            "ostrel_calls_total",
+            &[
+                ("op", OP),
+                ("exchange_pattern", "REQUEST_STREAM"),
+                ("outcome", "RESPONDER_LOST")
+            ]
+        ),
+        Some(1.0)
+    );
+    assert_eq!(
+        world.total(
+            "ostrel_attempts_total",
+            &[
+                ("op", OP),
+                ("group", "billing-eu"),
+                ("outcome", "RESPONDER_LOST")
+            ]
+        ),
+        Some(1.0)
+    );
+    assert_eq!(world.total("ostrel_calls_total", &[]), Some(1.0));
+    assert_eq!(world.total("ostrel_attempts_total", &[]), Some(1.0));
+}
+
+#[tokio::test]
+async fn each_branch_of_a_broadcast_is_counted_under_its_own_group() {
+    let world = world().await;
+    let eu = GroupName::try_from("eu").expect("a group name");
+    let us = GroupName::try_from("us").expect("a group name");
+    let call = new_call_of(
+        world.backend_time(),
+        ExchangePattern::StreamRequest,
+        Dispatch::Broadcast,
+    );
+    let call_id = call.call_id;
+    world
+        .metered
+        .admit(call)
+        .await
+        .expect("the call is admitted");
+    world
+        .metered
+        .dispatch(
+            &call_id,
+            DispatchSpec {
+                target: Target::Broadcast {
+                    groups: vec![eu.clone(), us.clone()],
+                },
+                attempt: AttemptNumber::FIRST,
+                queue_expires_at: later(world.backend_time(), Duration::from_secs(30)),
+                avoid_session: None,
+                collect: Some(CollectRule::FirstOk),
+            },
+        )
+        .await
+        .expect("the Broadcast is dispatched");
+    let eu_attempt = claimed_in(&world, eu, "eu-session").await;
+    let us_attempt = claimed_in(&world, us, "us-session").await;
+
+    world
+        .metered
+        .complete(&eu_attempt, ok_result(), Next::Final)
+        .await
+        .expect("the result is answered");
+    world
+        .metered
+        .complete(&us_attempt, ok_result(), Next::Final)
+        .await
+        .expect("the result is answered");
+
+    for group in ["eu", "us"] {
+        assert_eq!(
+            world.total("ostrel_attempts_total", &[("op", OP), ("group", group)]),
+            Some(1.0),
+            "{group} is counted once"
+        );
+    }
     assert_eq!(world.total("ostrel_attempts_total", &[]), Some(2.0));
+    assert_eq!(
+        world.total(
+            "ostrel_calls_total",
+            &[("op", OP), ("exchange_pattern", "STREAM_REQUEST")]
+        ),
+        Some(1.0)
+    );
+}
+
+fn retryable_error() -> AttemptResult {
+    let declared = AppError {
+        r#type: "acme.orders.v1.OutOfStock".to_owned(),
+        payload: Vec::new(),
+        retryable: true,
+        message: String::new(),
+    };
+    AttemptResult::AppError {
+        err: AppErrorBlob(Bytes::from(declared.encode_to_vec())),
+        retryable: true,
+    }
+}
+
+#[tokio::test]
+async fn a_result_the_backend_scheduled_a_retry_for_counts_one_retry_and_its_replay_counts_none() {
+    let world = world().await;
+    let attempt = running(&world).await;
+    let retry_at = later(world.backend_time(), Duration::from_secs(5));
+
+    for _ in 0..2 {
+        world
+            .metered
+            .complete(&attempt, retryable_error(), Next::RetryAt(retry_at))
+            .await
+            .expect("the result is answered");
+    }
+
+    assert_eq!(
+        world.total(
+            "ostrel_retries_total",
+            &[("op", OP), ("outcome", "APP_ERROR")]
+        ),
+        Some(1.0)
+    );
+    assert_eq!(world.total("ostrel_retries_total", &[]), Some(1.0));
+    assert_eq!(world.total("ostrel_redeliveries_total", &[]), None);
+}
+
+#[tokio::test]
+async fn a_result_the_backend_queued_again_counts_one_redelivery_in_the_group_of_its_attempt() {
+    let world = world().await;
+    let attempt = running(&world).await;
+    let queue_expires_at = later(world.backend_time(), Duration::from_secs(5));
+
+    for _ in 0..2 {
+        world
+            .metered
+            .complete(
+                &attempt,
+                retryable_error(),
+                Next::Redeliver { queue_expires_at },
+            )
+            .await
+            .expect("the result is answered");
+    }
+
+    assert_eq!(
+        world.total(
+            "ostrel_redeliveries_total",
+            &[("op", OP), ("group", "payments")]
+        ),
+        Some(1.0)
+    );
+    assert_eq!(world.total("ostrel_redeliveries_total", &[]), Some(1.0));
+    assert_eq!(world.total("ostrel_retries_total", &[]), None);
+}
+
+#[tokio::test]
+async fn an_attempt_lost_with_a_retry_counts_a_retry_after_the_outcome_responder_lost() {
+    let world = world().await;
+    let attempt = running(&world).await;
+    world.advance(Duration::from_secs(31));
+    let retry_at = later(world.backend_time(), Duration::from_secs(5));
+
+    world
+        .metered
+        .resolve(Resolve {
+            reason: ResolveReason::AttemptLost,
+            target: ResolveTarget::Attempt(attempt),
+            next: Next::RetryAt(retry_at),
+        })
+        .await
+        .expect("the resolution is answered");
+
+    assert_eq!(
+        world.total(
+            "ostrel_retries_total",
+            &[("op", OP), ("outcome", "RESPONDER_LOST")]
+        ),
+        Some(1.0)
+    );
+}
+
+#[tokio::test]
+async fn a_final_result_counts_neither_a_retry_nor_a_redelivery() {
+    let world = world().await;
+    let attempt = running(&world).await;
+
+    world
+        .metered
+        .complete(&attempt, ok_result(), Next::Final)
+        .await
+        .expect("the result is answered");
+
+    assert_eq!(world.total("ostrel_retries_total", &[]), None);
+    assert_eq!(world.total("ostrel_redeliveries_total", &[]), None);
 }

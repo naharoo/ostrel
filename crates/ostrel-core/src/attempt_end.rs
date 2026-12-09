@@ -31,15 +31,17 @@ pub fn allows_retries(record: &CallRecord) -> bool {
 /// the retry scheduled beside it or, where there is none, that outcome as the one its call waits with.
 ///
 /// Only the current attempt of a branch that has no pending outcome, in a call with no cancel, is retried; any other attempt
-/// ends only itself, and a call whose snapshot holds no usable retry rule never retries.
+/// ends only itself, and a call whose snapshot holds no usable retry rule never retries. `draw` decides the
+/// jitter of the backoff a retry waits.
 pub fn next_after(
     record: &CallRecord,
     branch: &Branch,
     attempt: AttemptNumber,
     outcome: &Outcome,
     now: Ts,
+    draw: &BackoffDraw<'_>,
 ) -> Next {
-    let retry_at = retry_time(record, branch, attempt, outcome, now);
+    let retry_at = retry_time(record, branch, attempt, outcome, now, draw);
     match (is_stopped_by_a_timer(outcome), retry_at) {
         (false, Some(at)) => Next::RetryAt(at),
         (false, None) => Next::Final,
@@ -74,6 +76,7 @@ fn retry_time(
     attempt: AttemptNumber,
     outcome: &Outcome,
     now: Ts,
+    draw: &BackoffDraw<'_>,
 ) -> Option<Ts> {
     let snapshot = record.init.policy.as_ref()?;
     let rule = RetryRule::of_snapshot(snapshot.retry.as_ref()?).ok()?;
@@ -98,7 +101,7 @@ fn retry_time(
         timeout: Duration::from_millis(snapshot.timeout_ms),
         attempt_timeout: snapshot.attempt_timeout_ms.map(Duration::from_millis),
     };
-    retry_at(&query, &BackoffDraw::UNIFORM)
+    retry_at(&query, draw)
 }
 
 #[cfg(test)]
