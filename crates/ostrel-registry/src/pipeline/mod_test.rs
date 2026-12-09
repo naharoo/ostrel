@@ -1013,6 +1013,17 @@ fn open_cluster(quota_glob: &str) -> ClusterConfig {
     .expect("test config parses")
 }
 
+/// [`open_cluster`] whose `edge` Listener requires client auth and whose cluster quota covers no op of the
+/// package, so the contract of [`OPEN_OP_WITH_QUOTAS`] warns of nothing there.
+fn closed_cluster() -> ClusterConfig {
+    let edge = "  - name: edge\n    kind: http\n    bind: 0.0.0.0:7702\n    expose: [open]\n";
+    let yaml = CLUSTER_YAML.replace("registry:\n", &format!("{edge}registry:\n"));
+    ClusterConfig::from_yaml(&format!(
+        "{yaml}quotas:\n  - name: per-sku\n    ops: [\"nothing.*\"]\n    kind: rate\n    key: \"'all'\"\n    rate_per_second: 5\n    burst: 5\n"
+    ))
+    .expect("test config parses")
+}
+
 const OPEN_OP_WITH_QUOTAS: &str = r#"
 message M {}
 service Orders {
@@ -1091,15 +1102,34 @@ async fn a_push_whose_quotas_a_caller_nobody_identified_or_a_cluster_quota_defea
 }
 
 #[tokio::test]
-async fn the_revision_a_warned_push_wrote_is_the_one_a_push_without_warnings_writes() {
-    let warned = Cluster::of(&open_cluster("acme.*"));
-    let quiet = Cluster::new();
-    let warned_report = warned
+async fn the_revision_a_warned_push_wrote_is_the_one_the_same_contract_writes_where_it_warns_of_nothing()
+ {
+    let warns = Cluster::of(&open_cluster("acme.*"));
+    let quiet = Cluster::of(&closed_cluster());
+    let package = ContractPackage::try_from("acme.orders.v1").unwrap();
+
+    let warned_report = warns
+        .push(&orders_team(), &pushed_set(OPEN_OP_WITH_QUOTAS))
+        .await
+        .unwrap();
+    let quiet_report = quiet
         .push(&orders_team(), &pushed_set(OPEN_OP_WITH_QUOTAS))
         .await
         .unwrap();
 
-    let again = warned
+    assert_eq!(
+        semantic_warnings(&warned_report.checked),
+        expected_quota_warnings()
+    );
+    assert_eq!(semantic_warnings(&quiet_report.checked), []);
+    assert_eq!(
+        warns.backend.stored_revision_writes(&package),
+        quiet.backend.stored_revision_writes(&package)
+    );
+    assert_eq!(warns.backend.stored_revision_writes(&package).len(), 1);
+    assert_eq!(warns.backend.put_revision_calls(), 1);
+
+    let again = warns
         .push(&orders_team(), &pushed_set(OPEN_OP_WITH_QUOTAS))
         .await
         .unwrap();
@@ -1111,15 +1141,6 @@ async fn the_revision_a_warned_push_wrote_is_the_one_a_push_without_warnings_wri
         expected_quota_warnings(),
         "a push of what is already the latest revision warns again"
     );
-    let quiet_report = quiet
-        .push(
-            &orders_team(),
-            &pushed_set("message M {}\nservice Orders { rpc Create(M) returns (M); }"),
-        )
-        .await
-        .unwrap();
-    assert_eq!(semantic_warnings(&quiet_report.checked), []);
-    assert_eq!(quiet_report.revision, warned_report.revision);
 }
 
 #[tokio::test]

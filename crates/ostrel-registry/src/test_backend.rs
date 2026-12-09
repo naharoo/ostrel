@@ -253,6 +253,17 @@ impl FakeBackend {
         self.state.lock().unwrap().contracts_calls
     }
 
+    /// Every stored revision of the contract, written fields and descriptor set included, oldest first.
+    pub(crate) fn stored_revision_writes(&self, package: &ContractPackage) -> Vec<Revision> {
+        self.state
+            .lock()
+            .unwrap()
+            .revisions
+            .get(package)
+            .cloned()
+            .unwrap_or_default()
+    }
+
     pub(crate) fn stored_revisions(&self, package: &ContractPackage) -> Vec<RevisionMeta> {
         self.state
             .lock()
