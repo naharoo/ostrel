@@ -2164,6 +2164,30 @@ async fn a_registration_whose_subscription_was_reopened_claims_at_once_for_the_c
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_reopen_that_panicked_is_logged_and_asked_for_again_at_the_next_tick() {
+    let (logs, _logger) = capturing_logs();
+    let node = FakeNode::new();
+    node.will_panic_in_the_reopens(1);
+    let mut session = session_with_a_closed_queue_watch(&node).await;
+
+    tokio::time::sleep(THREE_AND_A_HALF_CLAIM_INTERVALS).await;
+    session.hang_up();
+
+    assert!(session.ended().await);
+    let reopens = node.asked().reopened.len();
+    assert_eq!(
+        reopens, 4,
+        "the one that panicked, when the registration was answered, and one at each of the three ticks"
+    );
+    assert!(
+        logs.line_with("a queue watch's reopen did not finish")
+            .is_some(),
+        "{}",
+        logs.text()
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_registration_whose_watch_is_closed_is_subscribed_as_soon_as_it_is_answered() {
     let node = FakeNode::new();
     let reopening = node.will_hold_the_reopens();

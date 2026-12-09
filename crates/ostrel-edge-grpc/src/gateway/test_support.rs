@@ -441,6 +441,7 @@ struct Programmed {
     reopens: VecDeque<Reopened>,
     reopen_gate: Option<Arc<tokio::sync::Semaphore>>,
     reopen_entered: Option<Arc<tokio::sync::Notify>>,
+    reopen_panics: usize,
 }
 
 /// What the fake use cases were asked, in the order they were asked.
@@ -721,6 +722,12 @@ impl FakeNode {
     /// What the next reopen of a queue watch answers; a reopen with nothing programmed is refused.
     pub(crate) fn will_reopen(&self, answer: Reopened) -> &Self {
         self.programmed().reopens.push_back(answer);
+        self
+    }
+
+    /// The next `times` reopens of a queue watch panic once asked, as a task of the Session that failed would.
+    pub(crate) fn will_panic_in_the_reopens(&self, times: usize) -> &Self {
+        self.programmed().reopen_panics = times;
         self
     }
 
@@ -1074,6 +1081,13 @@ impl FakeNode {
                 if let Some(gate) = gate {
                     gate.acquire().await.expect("the gate stays open").forget();
                 }
+                let panics = {
+                    let mut programmed = node.programmed();
+                    let panics = programmed.reopen_panics > 0;
+                    programmed.reopen_panics = programmed.reopen_panics.saturating_sub(1);
+                    panics
+                };
+                assert!(!panics, "the fake's reopen was told to panic");
                 node.programmed()
                     .reopens
                     .pop_front()
