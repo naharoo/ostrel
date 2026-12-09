@@ -162,10 +162,8 @@ impl OrdersClient {
                 inner: handle,
                 progress: ProgressObserver::default(),
             })),
-            Ok(Attachment::Ended(_ended)) => Ok(OrdersCreateAttachment::Ended(
-                Err(interrupted(Interruption::InvalidRequest {
-                    detail: "the end of an attached call is not read yet".to_owned(),
-                })),
+            Ok(Attachment::Ended(completion)) => Ok(OrdersCreateAttachment::Ended(
+                completed(completion, orders_create_error),
             )),
             Err(failure) => Err(CallError::Ostrel(failure)),
         }
@@ -192,10 +190,8 @@ impl OrdersClient {
                 inner: handle,
                 progress: ProgressObserver::default(),
             })),
-            Ok(Attachment::Ended(_ended)) => Ok(OrdersAmendAttachment::Ended(
-                Err(interrupted(Interruption::InvalidRequest {
-                    detail: "the end of an attached call is not read yet".to_owned(),
-                })),
+            Ok(Attachment::Ended(completion)) => Ok(OrdersAmendAttachment::Ended(
+                completed(completion, orders_amend_error),
             )),
             Err(failure) => Err(CallError::Ostrel(failure)),
         }
@@ -222,10 +218,8 @@ impl OrdersClient {
                 inner: handle,
                 progress: ProgressObserver::default(),
             })),
-            Ok(Attachment::Ended(_ended)) => Ok(OrdersRestockAttachment::Ended(
-                Err(interrupted(Interruption::InvalidRequest {
-                    detail: "the end of an attached call is not read yet".to_owned(),
-                })),
+            Ok(Attachment::Ended(completion)) => Ok(OrdersRestockAttachment::Ended(
+                completed(completion, orders_restock_error),
             )),
             Err(failure) => Err(CallError::Ostrel(failure)),
         }
@@ -253,10 +247,8 @@ impl OrdersClient {
                 inner: handle,
                 progress: ProgressObserver::default(),
             })),
-            Ok(Attachment::Ended(_ended)) => Ok(OrdersCancelAttachment::Ended(
-                Err(interrupted(Interruption::InvalidRequest {
-                    detail: "the end of an attached call is not read yet".to_owned(),
-                })),
+            Ok(Attachment::Ended(completion)) => Ok(OrdersCancelAttachment::Ended(
+                completed(completion, orders_cancel_error),
             )),
             Err(failure) => Err(CallError::Ostrel(failure)),
         }
@@ -283,10 +275,8 @@ impl OrdersClient {
                 inner: handle,
                 progress: ProgressObserver::default(),
             })),
-            Ok(Attachment::Ended(_ended)) => Ok(OrdersReserveAttachment::Ended(
-                Err(interrupted(Interruption::InvalidRequest {
-                    detail: "the end of an attached call is not read yet".to_owned(),
-                })),
+            Ok(Attachment::Ended(completion)) => Ok(OrdersReserveAttachment::Ended(
+                completed(completion, orders_reserve_error),
             )),
             Err(failure) => Err(CallError::Ostrel(failure)),
         }
@@ -313,10 +303,8 @@ impl OrdersClient {
                 inner: handle,
                 progress: ProgressObserver::default(),
             })),
-            Ok(Attachment::Ended(_ended)) => Ok(OrdersTrackAttachment::Ended(
-                Err(interrupted(Interruption::InvalidRequest {
-                    detail: "the end of an attached call is not read yet".to_owned(),
-                })),
+            Ok(Attachment::Ended(completion)) => Ok(OrdersTrackAttachment::Ended(
+                completed(completion, orders_track_error),
             )),
             Err(failure) => Err(CallError::Ostrel(failure)),
         }
@@ -343,10 +331,8 @@ impl OrdersClient {
                 inner: handle,
                 progress: ProgressObserver::default(),
             })),
-            Ok(Attachment::Ended(_ended)) => Ok(OrdersMoveAttachment::Ended(
-                Err(interrupted(Interruption::InvalidRequest {
-                    detail: "the end of an attached call is not read yet".to_owned(),
-                })),
+            Ok(Attachment::Ended(completion)) => Ok(OrdersMoveAttachment::Ended(
+                completed(completion, orders_move_error),
             )),
             Err(failure) => Err(CallError::Ostrel(failure)),
         }
@@ -618,10 +604,10 @@ impl OrdersCreateHandle {
     pub async fn result(
         mut self,
     ) -> Result<crate::pb::CreateOrderResponse, CallError<OrdersCreateError>> {
-        let _ended = self.inner.result_reporting(self.progress.observer()).await;
-        Err(interrupted(Interruption::InvalidRequest {
-            detail: "the end of a started call is not read yet".to_owned(),
-        }))
+        completed(
+            self.inner.result_reporting(self.progress.observer()).await,
+            orders_create_error,
+        )
     }
 
     /// Asks Ostrel to stop the call, for every party waiting on it. A reason longer than the gateway keeps
@@ -840,10 +826,10 @@ impl OrdersAmendHandle {
     pub async fn result(
         mut self,
     ) -> Result<crate::pb::CreateOrderResponse, CallError<OrdersAmendError>> {
-        let _ended = self.inner.result_reporting(self.progress.observer()).await;
-        Err(interrupted(Interruption::InvalidRequest {
-            detail: "the end of a started call is not read yet".to_owned(),
-        }))
+        completed(
+            self.inner.result_reporting(self.progress.observer()).await,
+            orders_amend_error,
+        )
     }
 
     /// Asks Ostrel to stop the call, for every party waiting on it. A reason longer than the gateway keeps
@@ -1059,10 +1045,10 @@ impl OrdersRestockHandle {
     pub async fn result(
         mut self,
     ) -> Result<crate::pb::CreateOrderResponse, CallError<OrdersRestockError>> {
-        let _ended = self.inner.result_reporting(self.progress.observer()).await;
-        Err(interrupted(Interruption::InvalidRequest {
-            detail: "the end of a started call is not read yet".to_owned(),
-        }))
+        completed(
+            self.inner.result_reporting(self.progress.observer()).await,
+            orders_restock_error,
+        )
     }
 
     /// Asks Ostrel to stop the call, for every party waiting on it. A reason longer than the gateway keeps
@@ -1254,10 +1240,10 @@ impl OrdersCancelHandle {
     pub async fn result(
         mut self,
     ) -> Result<crate::pb::Acknowledgement, CallError<OrdersCancelError>> {
-        let _ended = self.inner.result_reporting(self.progress.observer()).await;
-        Err(interrupted(Interruption::InvalidRequest {
-            detail: "the end of a started call is not read yet".to_owned(),
-        }))
+        completed(
+            self.inner.result_reporting(self.progress.observer()).await,
+            orders_cancel_error,
+        )
     }
 
     /// Asks Ostrel to stop the call, for every party waiting on it. A reason longer than the gateway keeps
@@ -1451,10 +1437,10 @@ impl OrdersReserveHandle {
     pub async fn result(
         mut self,
     ) -> Result<crate::pb::Acknowledgement, CallError<OrdersReserveError>> {
-        let _ended = self.inner.result_reporting(self.progress.observer()).await;
-        Err(interrupted(Interruption::InvalidRequest {
-            detail: "the end of a started call is not read yet".to_owned(),
-        }))
+        completed(
+            self.inner.result_reporting(self.progress.observer()).await,
+            orders_reserve_error,
+        )
     }
 
     /// Asks Ostrel to stop the call, for every party waiting on it. A reason longer than the gateway keeps
@@ -1642,10 +1628,10 @@ impl OrdersTrackHandle {
     pub async fn result(
         mut self,
     ) -> Result<crate::pb::Acknowledgement, CallError<OrdersTrackError>> {
-        let _ended = self.inner.result_reporting(self.progress.observer()).await;
-        Err(interrupted(Interruption::InvalidRequest {
-            detail: "the end of a started call is not read yet".to_owned(),
-        }))
+        completed(
+            self.inner.result_reporting(self.progress.observer()).await,
+            orders_track_error,
+        )
     }
 
     /// Asks Ostrel to stop the call, for every party waiting on it. A reason longer than the gateway keeps
@@ -1833,10 +1819,10 @@ impl OrdersMoveHandle {
     pub async fn result(
         mut self,
     ) -> Result<crate::pb::Acknowledgement, CallError<OrdersMoveError>> {
-        let _ended = self.inner.result_reporting(self.progress.observer()).await;
-        Err(interrupted(Interruption::InvalidRequest {
-            detail: "the end of a started call is not read yet".to_owned(),
-        }))
+        completed(
+            self.inner.result_reporting(self.progress.observer()).await,
+            orders_move_error,
+        )
     }
 
     /// Asks Ostrel to stop the call, for every party waiting on it. A reason longer than the gateway keeps
@@ -1932,10 +1918,8 @@ impl QuotesClient {
                 inner: handle,
                 progress: ProgressObserver::default(),
             })),
-            Ok(Attachment::Ended(_ended)) => Ok(QuotesCreateAttachment::Ended(
-                Err(interrupted(Interruption::InvalidRequest {
-                    detail: "the end of an attached call is not read yet".to_owned(),
-                })),
+            Ok(Attachment::Ended(completion)) => Ok(QuotesCreateAttachment::Ended(
+                completed(completion, quotes_create_error),
             )),
             Err(failure) => Err(CallError::Ostrel(failure)),
         }
@@ -1962,10 +1946,8 @@ impl QuotesClient {
                 inner: handle,
                 progress: ProgressObserver::default(),
             })),
-            Ok(Attachment::Ended(_ended)) => Ok(QuotesPriceAttachment::Ended(
-                Err(interrupted(Interruption::InvalidRequest {
-                    detail: "the end of an attached call is not read yet".to_owned(),
-                })),
+            Ok(Attachment::Ended(completion)) => Ok(QuotesPriceAttachment::Ended(
+                completed(completion, quotes_price_error),
             )),
             Err(failure) => Err(CallError::Ostrel(failure)),
         }
@@ -2180,10 +2162,10 @@ impl QuotesCreateHandle {
     pub async fn result(
         mut self,
     ) -> Result<crate::pb::QuoteResponse, CallError<QuotesCreateError>> {
-        let _ended = self.inner.result_reporting(self.progress.observer()).await;
-        Err(interrupted(Interruption::InvalidRequest {
-            detail: "the end of a started call is not read yet".to_owned(),
-        }))
+        completed(
+            self.inner.result_reporting(self.progress.observer()).await,
+            quotes_create_error,
+        )
     }
 
     /// Asks Ostrel to stop the call, for every party waiting on it. A reason longer than the gateway keeps
@@ -2398,10 +2380,10 @@ impl QuotesPriceHandle {
 
     /// How the call ended: its response, the error it declares, or the outcome Ostrel ended it with.
     pub async fn result(mut self) -> Result<crate::pb::QuoteResponse, CallError<QuotesPriceError>> {
-        let _ended = self.inner.result_reporting(self.progress.observer()).await;
-        Err(interrupted(Interruption::InvalidRequest {
-            detail: "the end of a started call is not read yet".to_owned(),
-        }))
+        completed(
+            self.inner.result_reporting(self.progress.observer()).await,
+            quotes_price_error,
+        )
     }
 
     /// Asks Ostrel to stop the call, for every party waiting on it. A reason longer than the gateway keeps
@@ -2510,10 +2492,8 @@ impl LedgerClient {
                 inner: handle,
                 progress: ProgressObserver::default(),
             })),
-            Ok(Attachment::Ended(_ended)) => Ok(LedgerPostAttachment::Ended(
-                Err(interrupted(Interruption::InvalidRequest {
-                    detail: "the end of an attached call is not read yet".to_owned(),
-                })),
+            Ok(Attachment::Ended(completion)) => Ok(LedgerPostAttachment::Ended(
+                completed(completion, ledger_post_error),
             )),
             Err(failure) => Err(CallError::Ostrel(failure)),
         }
@@ -2540,10 +2520,8 @@ impl LedgerClient {
                 inner: handle,
                 progress: ProgressObserver::default(),
             })),
-            Ok(Attachment::Ended(_ended)) => Ok(LedgerNoteAttachment::Ended(
-                Err(interrupted(Interruption::InvalidRequest {
-                    detail: "the end of an attached call is not read yet".to_owned(),
-                })),
+            Ok(Attachment::Ended(completion)) => Ok(LedgerNoteAttachment::Ended(
+                completed(completion, ledger_note_error),
             )),
             Err(failure) => Err(CallError::Ostrel(failure)),
         }
@@ -2570,10 +2548,8 @@ impl LedgerClient {
                 inner: handle,
                 progress: ProgressObserver::default(),
             })),
-            Ok(Attachment::Ended(_ended)) => Ok(LedgerCountAttachment::Ended(
-                Err(interrupted(Interruption::InvalidRequest {
-                    detail: "the end of an attached call is not read yet".to_owned(),
-                })),
+            Ok(Attachment::Ended(completion)) => Ok(LedgerCountAttachment::Ended(
+                completed(completion, ledger_count_error),
             )),
             Err(failure) => Err(CallError::Ostrel(failure)),
         }
@@ -2600,10 +2576,8 @@ impl LedgerClient {
                 inner: handle,
                 progress: ProgressObserver::default(),
             })),
-            Ok(Attachment::Ended(_ended)) => Ok(LedgerSettleAttachment::Ended(
-                Err(interrupted(Interruption::InvalidRequest {
-                    detail: "the end of an attached call is not read yet".to_owned(),
-                })),
+            Ok(Attachment::Ended(completion)) => Ok(LedgerSettleAttachment::Ended(
+                completed(completion, ledger_settle_error),
             )),
             Err(failure) => Err(CallError::Ostrel(failure)),
         }
@@ -2630,10 +2604,8 @@ impl LedgerClient {
                 inner: handle,
                 progress: ProgressObserver::default(),
             })),
-            Ok(Attachment::Ended(_ended)) => Ok(LedgerCloseAttachment::Ended(
-                Err(interrupted(Interruption::InvalidRequest {
-                    detail: "the end of an attached call is not read yet".to_owned(),
-                })),
+            Ok(Attachment::Ended(completion)) => Ok(LedgerCloseAttachment::Ended(
+                completed(completion, ledger_close_error),
             )),
             Err(failure) => Err(CallError::Ostrel(failure)),
         }
@@ -2852,10 +2824,10 @@ impl LedgerPostHandle {
 
     /// How the call ended: its response, the error it declares, or the outcome Ostrel ended it with.
     pub async fn result(mut self) -> Result<crate::pb::Total, CallError<LedgerPostError>> {
-        let _ended = self.inner.result_reporting(self.progress.observer()).await;
-        Err(interrupted(Interruption::InvalidRequest {
-            detail: "the end of a started call is not read yet".to_owned(),
-        }))
+        completed(
+            self.inner.result_reporting(self.progress.observer()).await,
+            ledger_post_error,
+        )
     }
 
     /// Asks Ostrel to stop the call, for every party waiting on it. A reason longer than the gateway keeps
@@ -3048,10 +3020,10 @@ impl LedgerNoteHandle {
 
     /// How the call ended: its response, the error it declares, or the outcome Ostrel ended it with.
     pub async fn result(mut self) -> Result<crate::pb::Total, CallError<LedgerNoteError>> {
-        let _ended = self.inner.result_reporting(self.progress.observer()).await;
-        Err(interrupted(Interruption::InvalidRequest {
-            detail: "the end of a started call is not read yet".to_owned(),
-        }))
+        completed(
+            self.inner.result_reporting(self.progress.observer()).await,
+            ledger_note_error,
+        )
     }
 
     /// Asks Ostrel to stop the call, for every party waiting on it. A reason longer than the gateway keeps
@@ -3243,10 +3215,10 @@ impl LedgerCountHandle {
 
     /// How the call ended: its response, the error it declares, or the outcome Ostrel ended it with.
     pub async fn result(mut self) -> Result<crate::pb::Total, CallError<LedgerCountError>> {
-        let _ended = self.inner.result_reporting(self.progress.observer()).await;
-        Err(interrupted(Interruption::InvalidRequest {
-            detail: "the end of a started call is not read yet".to_owned(),
-        }))
+        completed(
+            self.inner.result_reporting(self.progress.observer()).await,
+            ledger_count_error,
+        )
     }
 
     /// Asks Ostrel to stop the call, for every party waiting on it. A reason longer than the gateway keeps
@@ -3438,10 +3410,10 @@ impl LedgerSettleHandle {
 
     /// How the call ended: its response, the error it declares, or the outcome Ostrel ended it with.
     pub async fn result(mut self) -> Result<crate::pb::Total, CallError<LedgerSettleError>> {
-        let _ended = self.inner.result_reporting(self.progress.observer()).await;
-        Err(interrupted(Interruption::InvalidRequest {
-            detail: "the end of a started call is not read yet".to_owned(),
-        }))
+        completed(
+            self.inner.result_reporting(self.progress.observer()).await,
+            ledger_settle_error,
+        )
     }
 
     /// Asks Ostrel to stop the call, for every party waiting on it. A reason longer than the gateway keeps
@@ -3638,10 +3610,10 @@ impl LedgerCloseHandle {
 
     /// How the call ended: its response, the error it declares, or the outcome Ostrel ended it with.
     pub async fn result(mut self) -> Result<crate::pb::Total, CallError<LedgerCloseError>> {
-        let _ended = self.inner.result_reporting(self.progress.observer()).await;
-        Err(interrupted(Interruption::InvalidRequest {
-            detail: "the end of a started call is not read yet".to_owned(),
-        }))
+        completed(
+            self.inner.result_reporting(self.progress.observer()).await,
+            ledger_close_error,
+        )
     }
 
     /// Asks Ostrel to stop the call, for every party waiting on it. A reason longer than the gateway keeps

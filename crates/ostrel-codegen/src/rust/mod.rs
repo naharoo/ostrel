@@ -641,11 +641,11 @@ fn attach_method(service: &Service, op: &Op) -> Vec<String> {
         "                inner: handle,".to_owned(),
         "                progress: ProgressObserver::default(),".to_owned(),
         "            })),".to_owned(),
-        format!("            Ok(Attachment::Ended(_ended)) => Ok({attachment}::Ended("),
-        "                Err(interrupted(Interruption::InvalidRequest {".to_owned(),
-        "                    detail: \"the end of an attached call is not read yet\".to_owned(),"
-            .to_owned(),
-        "                })),".to_owned(),
+        format!("            Ok(Attachment::Ended(completion)) => Ok({attachment}::Ended("),
+        format!(
+            "                completed(completion, {}),",
+            decoder_of(service, op)
+        ),
         "            )),".to_owned(),
         "            Err(failure) => Err(CallError::Ostrel(failure)),".to_owned(),
         "        }".to_owned(),
@@ -1185,10 +1185,10 @@ fn handle_items(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<Vec<
         &ended,
     ));
     handle_lines.extend([
-        "        let _ended = self.inner.result_reporting(self.progress.observer()).await;".to_owned(),
-        "        Err(interrupted(Interruption::InvalidRequest {".to_owned(),
-        "            detail: \"the end of a started call is not read yet\".to_owned(),".to_owned(),
-        "        }))".to_owned(),
+        "        completed(".to_owned(),
+        "            self.inner.result_reporting(self.progress.observer()).await,".to_owned(),
+        format!("            {},", decoder_of(service, op)),
+        "        )".to_owned(),
         "    }".to_owned(),
         String::new(),
         "    /// Asks Ostrel to stop the call, for every party waiting on it. A reason longer than the gateway keeps"

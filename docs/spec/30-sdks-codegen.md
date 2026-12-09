@@ -64,18 +64,13 @@ match res {
 }
 
 // long call with a handle
-let op = Orders::MOVE.parse()?;
-if let Attachment::Running(handle) = ostrel
-    .start(Call::of(op, move_request.encode_to_vec()))
-    .await?
-{
-    tracing::info!("{}", handle.call_id()); // start returns after Accepted
-    handle.cancel("user aborted".to_owned().try_into()?).await?;
-    let ended = handle.result().await; // how the call ended: Response, Declared or Failed
-    tracing::info!("{ended:?}");
-}
-if let Attachment::Running(joined) = ostrel.attach(call_id, None).await? {
-    joined.detach().await; // leaves the call running
+let handle = orders.create(order).start().await?; // returns after Accepted
+tracing::info!("{}", handle.call_id());
+let ended = handle.result().await; // typed as the awaited call is; or handle.cancel("user aborted").await, handle.detach()
+tracing::info!("{ended:?}");
+match orders.attach_create(call_id).await? {
+    OrdersCreateAttachment::Running(joined) => joined.detach().await, // leaves the call running
+    OrdersCreateAttachment::Ended(ended) => tracing::info!("{ended:?}"),
 }
 
 // broadcast: the decided call with every branch; branches() hands them over as they end instead
@@ -112,6 +107,7 @@ Python 3.10+: asyncio API (`await orders.create(req, on_behalf_of=…)`), async 
 Generated clients build their op ids and content hashes with `ostrel_proto::op_id!` and `ostrel_proto::content_hash!` (Rust), which refuse an invalid literal at build time.
 
 - Every call has `on_progress(..)`, handing the responder's reports to the function given ([ADR 0153](../adr/0153-a-call-of-a-generated-client-hands-the-reports-of-its-responder-to-the-function-its-caller-gives.md)). A Broadcast op's call has `branches()` and `collect()` and no `.await` of its own ([ADR 0154](../adr/0154-a-broadcast-caller-reads-branches-as-a-stream-and-collects-the-decided-call-as-a-result-that-keeps-the-branches.md)).
+- Every call that is not a Broadcast has `start()`, which answers once Ostrel accepted the call with a handle typed as the awaited call is: `call_id()`, `result()`, `cancel(reason)` and `detach()`. The client has `attach_<op>(call_id)` for each such op, which answers with the handle of the running call or with how it had already ended; it is a method of the op, not a generic of the response type, because the errors an op declares belong to the op.
 - One method per op; request-response methods return the typed response or `CallError<OpError>` where `OpError` is the union of declared errors.
 - **Idempotency**: for `key_field` ops, the stub validates the field is present/non-empty before sending (local `INVALID_ARGUMENT` otherwise). For `key_header` ops with `AT_LEAST_ONCE`, the stub requires either an explicit `.idempotency_key(..)` or auto-generates a UUIDv4 per logical call (reused on SDK resubmission).
 - `TARGETED` ops expose `.target_group(..)` (omitted when the op's policy defines `target`).

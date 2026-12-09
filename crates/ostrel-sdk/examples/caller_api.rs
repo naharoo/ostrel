@@ -5,11 +5,10 @@ use std::error::Error;
 use std::time::Duration;
 
 use ostrel_sdk::identifiers::CallId;
-use ostrel_sdk::{Attachment, Call, CallError, Client, OutcomeCode};
+use ostrel_sdk::{CallError, Client, OutcomeCode};
 use ostrel_testkit::example_contract::{
-    NoticesClient, Orders, OrdersClient, OrdersCreateError, pb,
+    NoticesClient, OrdersClient, OrdersCreateAttachment, OrdersCreateError, pb,
 };
-use prost::Message as _;
 
 #[expect(
     dead_code,
@@ -17,7 +16,7 @@ use prost::Message as _;
 )]
 async fn caller(
     request: pb::CreateOrderRequest,
-    move_request: pb::CancelOrderRequest,
+    order: pb::CreateOrderRequest,
     user_jwt: &str,
     call_id: CallId,
 ) -> Result<(), Box<dyn Error>> {
@@ -49,18 +48,13 @@ async fn caller(
     }
 
     // long call with a handle
-    let op = Orders::MOVE.parse()?;
-    if let Attachment::Running(handle) = ostrel
-        .start(Call::of(op, move_request.encode_to_vec()))
-        .await?
-    {
-        tracing::info!("{}", handle.call_id()); // start returns after Accepted
-        handle.cancel("user aborted".to_owned().try_into()?).await?;
-        let ended = handle.result().await; // how the call ended: Response, Declared or Failed
-        tracing::info!("{ended:?}");
-    }
-    if let Attachment::Running(joined) = ostrel.attach(call_id, None).await? {
-        joined.detach().await; // leaves the call running
+    let handle = orders.create(order).start().await?; // returns after Accepted
+    tracing::info!("{}", handle.call_id());
+    let ended = handle.result().await; // typed as the awaited call is; or handle.cancel("user aborted").await, handle.detach()
+    tracing::info!("{ended:?}");
+    match orders.attach_create(call_id).await? {
+        OrdersCreateAttachment::Running(joined) => joined.detach().await, // leaves the call running
+        OrdersCreateAttachment::Ended(ended) => tracing::info!("{ended:?}"),
     }
 
     // broadcast: the decided call with every branch; branches() hands them over as they end instead

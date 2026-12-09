@@ -1611,7 +1611,7 @@ fn the_handle_of_a_started_call_reads_its_end_through_the_decoder_of_its_op() {
 
     assert_declares(
         &stub,
-        "    pub async fn result(mut self) -> Result<crate::pb::CreateOrderResponse, CallError<OrdersCreateError>> {\n        \
+        "    pub async fn result(\n        mut self,\n    ) -> Result<crate::pb::CreateOrderResponse, CallError<OrdersCreateError>> {\n        \
          completed(\n            \
          self.inner.result_reporting(self.progress.observer()).await,\n            \
          orders_create_error,\n        )\n    }",

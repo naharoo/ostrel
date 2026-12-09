@@ -129,8 +129,8 @@ impl CallHandle {
     /// [`CallHandle::cancel`] for a reason given as text, which is refused when it is longer than the
     /// gateway keeps, before anything is sent.
     pub async fn cancel_because(&self, reason: &str) -> Result<CallSnapshot, CancelError> {
-        let _unread = reason;
-        Ok(self.cancel(CancelReason::try_from(String::new())?).await?)
+        let reason = CancelReason::try_from(reason.to_owned())?;
+        Ok(self.cancel(reason).await?)
     }
 
     /// Stops waiting for the call without affecting it: it keeps running, and another attachment can wait
