@@ -2,13 +2,14 @@
 //! the first refusal. Every connection presents one access token, fetched once, so the token endpoint's rate
 //! limit never bounds the count.
 
+use std::io::Write as _;
 use std::ops::Range;
 use std::time::{Duration, Instant as Clock};
 
 use ostrel_bench::connections::{
     BATCH, HELD_CALL_TIMEOUT, Held, StreamRead, TOKEN_LIFE, Verdict, batches, classify,
-    open_files_of_limits, resident_bytes_of_status, responder_capacities, tally, token_refresh_due,
-    verdict_of,
+    limits_line, open_files_of_limits, resident_bytes_of_status, responder_capacities, tally,
+    token_refresh_due, verdict_of,
 };
 use ostrel_bench::refusal::{Refused, refusal_of};
 use ostrel_e2e::raw_client::{RawClient, RawError, RawStream};
@@ -44,6 +45,14 @@ struct Holder {
 /// held exactly when its own stream delivers the `OK` result on the connection it was opened on.
 pub(crate) async fn connections(rig: &Rig, asked: usize) -> Result<Held, BenchError> {
     let pid = rig.node_pid()?;
+    let harness_limits = open_files_of_limits(&std::fs::read_to_string("/proc/self/limits")?)?;
+    let node_limits =
+        open_files_of_limits(&std::fs::read_to_string(format!("/proc/{pid}/limits"))?)?;
+    writeln!(
+        std::io::stdout(),
+        "{}",
+        limits_line(harness_limits, node_limits, pid)
+    )?;
     let mut responders = Vec::new();
     for capacity in responder_capacities(asked) {
         responders.push(rig.responder("bench", capacity).await?);
@@ -54,6 +63,7 @@ pub(crate) async fn connections(rig: &Rig, asked: usize) -> Result<Held, BenchEr
         ..CallHeader::default()
     };
     let mut token = Token::fetch(rig).await?;
+    let resident_before_bytes = resident_of(pid)?;
     let mut holders: Vec<Holder> = Vec::with_capacity(asked);
     let mut bound = None;
     for batch in batches(asked, BATCH) {
@@ -71,7 +81,7 @@ pub(crate) async fn connections(rig: &Rig, asked: usize) -> Result<Held, BenchEr
             break;
         }
     }
-    let status = std::fs::read_to_string(format!("/proc/{pid}/status"))?;
+    let resident_bytes = resident_of(pid)?;
     let opened = holders.len();
     for responder in &mut responders {
         responder.release(HELD_GATE).await?;
@@ -85,9 +95,17 @@ pub(crate) async fn connections(rig: &Rig, asked: usize) -> Result<Held, BenchEr
         held: told.held,
         lost: told.lost,
         unconfirmed: told.unconfirmed,
-        resident_bytes: resident_bytes_of_status(&status)?,
+        resident_before_bytes,
+        resident_bytes,
         bound,
     })
+}
+
+/// The resident memory of the node process now.
+fn resident_of(pid: u32) -> Result<u64, BenchError> {
+    Ok(resident_bytes_of_status(&std::fs::read_to_string(
+        format!("/proc/{pid}/status"),
+    )?)?)
 }
 
 /// What each held call's own stream delivers, all read together within one bound.

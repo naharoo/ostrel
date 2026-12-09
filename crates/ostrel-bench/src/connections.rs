@@ -141,6 +141,9 @@ pub struct Held {
     pub lost: Vec<Lost>,
     /// The calls whose stream said nothing within the bound.
     pub unconfirmed: usize,
+    /// The node's resident memory before the first open.
+    pub resident_before_bytes: u64,
+    /// The node's resident memory when the memory was read, with every call held at the gate.
     pub resident_bytes: u64,
     pub bound: Option<Bound>,
 }
@@ -180,11 +183,52 @@ pub fn capacity_line(held: &Held) -> String {
         format!(" of {} opened ({})", held.opened, told.join("; "))
     };
     format!(
-        "connections: asked {}, held {}{lost}, node resident {:.1} MiB at that count; measured once, as a capacity and not a latency, so it has no spread; stopped by: {stopped}",
+        "connections: asked {}, held {}{lost}, {}; measured once, as a capacity and not a latency, so it has no spread; stopped by: {stopped}",
         held.asked,
         held.held,
-        mebibytes(held.resident_bytes),
+        resident_text(held),
     )
+}
+
+/// The memory before the first open and at the read, their difference and what each held connection accounts for
+/// of it.
+fn resident_text(held: &Held) -> String {
+    let before = mebibytes(held.resident_before_bytes);
+    let after = mebibytes(held.resident_bytes);
+    let per_held = match held.held {
+        0 => "none held to divide it by".to_owned(),
+        count => format!(
+            "{:+.1} KiB per held connection",
+            (after - before) * 1024.0 / usize_as_f64(count)
+        ),
+    };
+    format!(
+        "node resident {before:.1} MiB before the first open, {after:.1} MiB at the memory read, a difference of {:+.1} MiB, {per_held}",
+        after - before
+    )
+}
+
+/// The limits of open files of the harness and of the node, with the files they were read from.
+pub fn limits_line(harness: OpenFiles, node: OpenFiles, node_pid: u32) -> String {
+    let told =
+        |limits: OpenFiles| format!("{}/{}", limit_text(limits.soft), limit_text(limits.hard));
+    format!(
+        "open files limits, soft/hard: harness {} (read from /proc/self/limits), node {} (read from /proc/{node_pid}/limits)",
+        told(harness),
+        told(node)
+    )
+}
+
+fn limit_text(limit: Option<u64>) -> String {
+    limit.map_or_else(|| "unlimited".to_owned(), |limit| limit.to_string())
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a count of connections is exact as a float"
+)]
+fn usize_as_f64(count: usize) -> f64 {
+    count as f64
 }
 
 #[expect(

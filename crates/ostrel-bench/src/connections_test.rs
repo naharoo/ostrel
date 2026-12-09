@@ -576,18 +576,18 @@ fn resident(before_mib: u64, after_mib: u64, held_count: usize) -> Held {
     }
 }
 
-fn asked_line(run: &Held) -> String {
+fn resident_part(run: &Held) -> String {
     let line = capacity_line(run);
     let start = line.find("node resident").unwrap();
     let end = line.find("; measured once").unwrap();
-    line[start..end].to_owned()
+    line.get(start..end).unwrap().to_owned()
 }
 
 #[test]
 fn the_resident_memory_is_told_before_the_first_open_and_at_the_read_with_the_difference_per_held_connection()
  {
     assert_eq!(
-        asked_line(&resident(100, 910, 20_000)),
+        resident_part(&resident(100, 910, 20_000)),
         "node resident 100.0 MiB before the first open, 910.0 MiB at the memory read, a difference of +810.0 MiB, +41.5 KiB per held connection"
     );
 }
@@ -595,7 +595,7 @@ fn the_resident_memory_is_told_before_the_first_open_and_at_the_read_with_the_di
 #[test]
 fn the_difference_per_held_connection_is_in_kib_of_the_held_and_not_of_the_asked() {
     assert_eq!(
-        asked_line(&resident(50, 70, 2_000)),
+        resident_part(&resident(50, 70, 2_000)),
         "node resident 50.0 MiB before the first open, 70.0 MiB at the memory read, a difference of +20.0 MiB, +10.2 KiB per held connection"
     );
 }
@@ -603,7 +603,7 @@ fn the_difference_per_held_connection_is_in_kib_of_the_held_and_not_of_the_asked
 #[test]
 fn a_node_that_read_smaller_after_the_opens_tells_a_negative_difference() {
     assert_eq!(
-        asked_line(&resident(100, 90, 10)),
+        resident_part(&resident(100, 90, 10)),
         "node resident 100.0 MiB before the first open, 90.0 MiB at the memory read, a difference of -10.0 MiB, -1024.0 KiB per held connection"
     );
 }
@@ -611,7 +611,7 @@ fn a_node_that_read_smaller_after_the_opens_tells_a_negative_difference() {
 #[test]
 fn a_run_that_held_nothing_has_no_difference_to_divide() {
     assert_eq!(
-        asked_line(&resident(100, 130, 0)),
+        resident_part(&resident(100, 130, 0)),
         "node resident 100.0 MiB before the first open, 130.0 MiB at the memory read, a difference of +30.0 MiB, none held to divide it by"
     );
 }
