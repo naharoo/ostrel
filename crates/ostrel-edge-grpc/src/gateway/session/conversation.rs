@@ -43,6 +43,7 @@ pub(crate) async fn converse(
         gone,
         drain_ack,
     } = opened;
+    let session_id = session.instance.session_id.to_string();
     let opening = std::iter::once(welcome(
         &session.instance,
         service.node_id,
@@ -60,6 +61,7 @@ pub(crate) async fn converse(
         Step::Go(session) => exchange(service, session, drain_ack, frames, sink).await,
         Step::Over => {}
     }
+    tracing::info!(%session_id, "a session ended; no frame of it is handled any more");
 }
 
 /// What a node tells a responder about one of the registrations it asked for.

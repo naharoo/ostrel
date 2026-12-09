@@ -23,6 +23,7 @@ use crate::node_config::{
     CLIENT_ID, CLIENT_SECRET, Extra, NodeConfig, REDIS_URL_VAR, SIGNING_KEYS_VAR, Timing,
 };
 use crate::ports::Ports;
+use crate::proxy::Proxy;
 use crate::raw_client::{RawClient, RawError};
 use crate::reaper_passes::{passes_over, sweeps_over};
 use crate::redis::{Redis, RedisUnavailable, Server};
@@ -30,6 +31,7 @@ use crate::registration_credits::{renewed, served};
 use crate::responder_args::ResponderArgs;
 use crate::responder_process::ResponderProcess;
 use crate::retry_wait::Stopwatch;
+use crate::session_fence::{Dead, Ended};
 use crate::shared_clock::{CLOCK_FILE_NAME, CLOCK_FILE_VAR, ClockFile, ClockFileError};
 use crate::wait::{GRACE, Stalled, until};
 
@@ -77,6 +79,14 @@ pub enum ClusterError {
         "a registration serving {op} lapsed in the jump of the clock and its responder registered again, in the Sessions {new:?}"
     )]
     RegistrationsLapsed { op: String, new: Vec<String> },
+    #[error(
+        "the lease of the attempt of the killed responder on {call_id} ends at {end}, past {reached}, where the second jump of the clock reaches: it was renewed after the kill"
+    )]
+    DeadAttemptRenewed {
+        call_id: String,
+        end: u64,
+        reached: u64,
+    },
     #[error(transparent)]
     Issuer(#[from] IssuerError),
     #[error("the cluster has no client `{0}` with a way for the harness to authenticate as it")]
@@ -248,18 +258,54 @@ impl Cluster {
         })
     }
 
+    /// Kills `responder` and answers once the node that held its Session has ended it, so that no frame of the
+    /// responder is handled from then on. A responder behind `front` has its connection through the relay cut as
+    /// well: the relay may hold frames of it that it would otherwise still deliver.
+    pub async fn kill_responder(
+        &self,
+        responder: &mut ResponderProcess,
+        front: Option<&Proxy>,
+    ) -> Result<Ended, ClusterError> {
+        let wanted = self.sessions_ended() + 1;
+        responder.kill().await?;
+        if let Some(front) = front {
+            front.cut_connections();
+        }
+        until(
+            "the node ending the killed responder's Session",
+            GRACE,
+            || async { (self.sessions_ended() >= wanted).then_some(()) },
+        )
+        .await?;
+        Ok(Ended::witnessed())
+    }
+
+    fn sessions_ended(&self) -> usize {
+        self.nodes
+            .iter()
+            .map(|node| crate::session_fence::sessions_ended(&node.logs.lines()))
+            .sum()
+    }
+
     /// Moves the clock past `lease_ttl`, so that the lease of whatever nobody renews ends, in two jumps of two
     /// thirds of it that wait for `registrations` registrations serving `op` to have renewed after each. A single
     /// jump past the lease also ends the lease of every registration that must survive: the Backend refuses its
     /// renewal and its responder binds it again in a new Session after a backoff that no scenario orders.
+    ///
+    /// `dead` names each killed responder whose attempt must lapse, with the call it ran: a [`Dead`] is made of
+    /// the [`Ended`] that [`Cluster::kill_responder`] answers, so every one of them has had its Session ended at
+    /// the node before the first jump. Before the second, the lease of each such attempt is read from the Backend
+    /// and must be behind the clock the second jump reaches.
     pub async fn advance_clock_past_the_lease(
         &self,
         op: &str,
         registrations: usize,
+        dead: &[Dead<'_>],
     ) -> Result<(), ClusterError> {
         let step = self.launch.timing.lease_ttl / 3 * 2;
         let before = self.redis.registered_sessions(op).await?;
         self.advance_clock_renewing(step, op, registrations).await?;
+        self.lapsing(dead, step).await?;
         self.advance_clock_renewing(step, op, registrations).await?;
         let after = self.redis.registered_sessions(op).await?;
         let new = crate::registration_credits::new_sessions(&before, &after);
@@ -271,6 +317,23 @@ impl Cluster {
                 new,
             })
         }
+    }
+
+    async fn lapsing(&self, dead: &[Dead<'_>], step: Duration) -> Result<(), ClusterError> {
+        let reached = self
+            .backend_micros()?
+            .saturating_add(u64::try_from(step.as_micros()).unwrap_or(u64::MAX));
+        for attempt in dead {
+            let ends = self.redis.attempt_lease_ends(attempt.call_id).await?;
+            if let Some(end) = ends.into_iter().find(|end| *end > reached) {
+                return Err(ClusterError::DeadAttemptRenewed {
+                    call_id: attempt.call_id.to_owned(),
+                    end,
+                    reached,
+                });
+            }
+        }
+        Ok(())
     }
 
     /// The Backend's time in microseconds: the clock's start (the system clock where it flows) moved by the manual

@@ -75,6 +75,7 @@ mod no_call_is_lost {
     use ostrel_e2e::node_config::Timing;
     use ostrel_e2e::proxy::Proxy;
     use ostrel_e2e::responder_process::ResponderProcess;
+    use ostrel_e2e::session_fence::Dead;
     use ostrel_e2e::wait::{GRACE, bounded};
     use ostrel_e2e::warehouse::Behaviour;
     use ostrel_proto::ostrel::gateway::v1::{Executed as WireExecuted, OutcomeCode as WireCode};
@@ -426,9 +427,17 @@ mod no_call_is_lost {
                         4,
                     )?;
                     standby.until_ready(GRACE).await?;
-                    self.responder.kill().await?;
+                    let killed = self
+                        .cluster
+                        .kill_responder(&mut self.responder, None)
+                        .await?;
+                    let (call_a, call_b) = (a.call_id().to_string(), b.call_id().to_string());
                     self.cluster
-                        .advance_clock_past_the_lease(Orders::CREATE, 1)
+                        .advance_clock_past_the_lease(
+                            Orders::CREATE,
+                            1,
+                            &[Dead::new(&killed, &call_a), Dead::new(&killed, &call_b)],
+                        )
                         .await?;
                     standby
                         .event("the redelivered first call", &started_a, GRACE)
@@ -543,6 +552,7 @@ mod no_second_execution {
     use ostrel_e2e::node_config::Timing;
     use ostrel_e2e::proxy::Proxy;
     use ostrel_e2e::responder_process::ResponderProcess;
+    use ostrel_e2e::session_fence::Dead;
     use ostrel_e2e::wait::{GRACE, bounded, until};
     use ostrel_e2e::warehouse::Behaviour;
     use ostrel_proto::ostrel::gateway::v1::CallState as WireState;
@@ -792,11 +802,15 @@ mod no_second_execution {
                 self.cluster
                     .responder_at(&self.responder_front.endpoint(), "warehouse", 4)?;
             standby.until_ready(GRACE).await?;
-            self.responder.kill().await?;
+            let killed = self
+                .cluster
+                .kill_responder(&mut self.responder, None)
+                .await?;
             let duplicate = accepted(&self.duplicator, self.call()?).await?;
             assert_eq!(duplicate.call_id(), first.call_id());
+            let called = first.call_id().to_string();
             self.cluster
-                .advance_clock_past_the_lease(Orders::CREATE, 1)
+                .advance_clock_past_the_lease(Orders::CREATE, 1, &[Dead::new(&killed, &called)])
                 .await?;
             standby
                 .event("the redelivered call", &self.started, GRACE)

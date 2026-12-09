@@ -9,6 +9,7 @@ use ostrel_backend::types::ExpiryKind;
 use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::config_options::{ConfigOptions, RetrySpec};
 use ostrel_e2e::node_config::{Extra, Timing};
+use ostrel_e2e::session_fence::Dead;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, CARRIER, REFUSAL_MESSAGE, RETRY_MESSAGE};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -250,9 +251,10 @@ async fn a_cancellation_returned_by_the_second_attempt_of_a_redelivered_call_end
         .await?;
     let standby = cluster.responder(0, "warehouse", 1)?;
     standby.until_ready(GRACE).await?;
-    lost.kill().await?;
+    let killed = cluster.kill_responder(&mut lost, None).await?;
+    let call = call_id.to_string();
     cluster
-        .advance_clock_past_the_lease(Orders::CREATE, 1)
+        .advance_clock_past_the_lease(Orders::CREATE, 1, &[Dead::new(&killed, &call)])
         .await?;
     standby
         .event("the redelivered attempt starting", &started, GRACE)

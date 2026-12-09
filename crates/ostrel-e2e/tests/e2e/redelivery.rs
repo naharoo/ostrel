@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use ostrel_backend::types::ExpiryKind;
 use ostrel_e2e::proxy::Proxy;
+use ostrel_e2e::session_fence::Dead;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::ostrel::gateway::v1::CallState as WireState;
@@ -38,9 +39,10 @@ async fn a_killed_responders_at_least_once_call_is_redelivered_at_once_and_ends_
         .await?;
     let mut standby = cluster.responder(0, "warehouse", 1)?;
     standby.until_ready(GRACE).await?;
-    lost.kill().await?;
+    let killed = cluster.kill_responder(&mut lost, None).await?;
+    let call = call_id.to_string();
     cluster
-        .advance_clock_past_the_lease(Orders::CREATE, 1)
+        .advance_clock_past_the_lease(Orders::CREATE, 1, &[Dead::new(&killed, &call)])
         .await?;
     standby
         .event("the redelivered attempt starting", &started, GRACE)
@@ -100,23 +102,18 @@ async fn a_frame_of_the_killed_responder_handled_after_the_first_jump_does_not_k
         front.until_holding(),
     )
     .await?;
-    lost.kill().await?;
+    let killed = cluster.kill_responder(&mut lost, Some(&front)).await?;
     let step = LEASE_TTL / 3 * 2;
+    let called = handle.call_id().to_string();
+    let dead = [Dead::new(&killed, &called)];
     let (jumped, ()) = tokio::join!(
-        cluster.advance_clock_past_the_lease(Orders::CREATE, 1),
+        cluster.advance_clock_past_the_lease(Orders::CREATE, 1, &dead),
         async {
             if cluster.until_every_node_read_clock(step).await.is_ok() {
                 front.release();
             }
         }
     );
-    if jumped.is_err() {
-        for l in cluster.nodes[0].logs.lines() {
-            if !l.contains("audit") {
-                eprintln!("DEBUG {l}");
-            }
-        }
-    }
     jumped?;
     standby
         .event("the redelivered attempt starting", &started, GRACE)

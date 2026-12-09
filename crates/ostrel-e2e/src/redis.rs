@@ -177,6 +177,31 @@ impl Redis {
         Ok(sessions)
     }
 
+    /// The ends of the leases of the attempts of the call `call_id`, as the Backend holds them now.
+    pub async fn attempt_lease_ends(&self, call_id: &str) -> Result<Vec<u64>, RedisUnavailable> {
+        let mut ends = Vec::new();
+        for key in self.keys("*exp:AttemptLease").await? {
+            let mut listed = self
+                .container
+                .exec(ExecCommand::new([
+                    self.server.cli(),
+                    "ZRANGE",
+                    key.as_str(),
+                    "0",
+                    "-1",
+                    "WITHSCORES",
+                ]))
+                .await?;
+            let stdout = listed.stdout_to_vec().await?;
+            let listing: Vec<String> = String::from_utf8_lossy(&stdout)
+                .lines()
+                .map(str::to_owned)
+                .collect();
+            ends.extend(crate::session_fence::lease_ends_of(call_id, &listing));
+        }
+        Ok(ends)
+    }
+
     /// The record of the branch of `group` of the call `call_id`, as the Backend holds it now: nothing for a call
     /// or a branch it holds nothing of.
     pub async fn branch_record(
