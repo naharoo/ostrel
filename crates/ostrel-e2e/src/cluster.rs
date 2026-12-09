@@ -289,7 +289,7 @@ impl Cluster {
     fn sessions_ended(&self) -> usize {
         self.nodes
             .iter()
-            .map(|node| crate::session_fence::sessions_ended(&node.logs.lines()))
+            .map(|node| crate::session_fence::ended_sessions(&node.logs.lines()).len())
             .sum()
     }
 
