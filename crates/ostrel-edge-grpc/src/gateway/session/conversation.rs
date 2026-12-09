@@ -419,22 +419,29 @@ async fn claim(
             return Step::Go(session);
         }
     };
-    let mut delivered = Vec::with_capacity(claimed.len());
     for claimed in &claimed {
         let types = (service.responders.types)(claimed.op.clone(), claimed.revision).await;
-        let time_left = (service.responders.time_left)(claimed);
-        match invocation(claimed, reg_id, &types, time_left) {
-            Ok(frame) => delivered.push(frame),
-            Err(unreadable) => {
-                tracing::warn!(
-                    reason = %unreadable,
-                    call_id = %claimed.attempt_ref.call_id,
-                    "an invocation this node cannot read was not delivered"
-                );
-            }
+        let written = sink
+            .send_with(|| {
+                let time_left = (service.responders.time_left)(claimed);
+                match invocation(claimed, reg_id, &types, time_left) {
+                    Ok(frame) => Some(frame),
+                    Err(unreadable) => {
+                        tracing::warn!(
+                            reason = %unreadable,
+                            call_id = %claimed.attempt_ref.call_id,
+                            "an invocation this node cannot read was not delivered"
+                        );
+                        None
+                    }
+                }
+            })
+            .await;
+        if written.is_err() {
+            return Step::Over;
         }
     }
-    write(sink, delivered, session).await
+    Step::Go(session)
 }
 
 /// Renews the leases of the Session's registrations and re-binds the attempts it reports in flight. A

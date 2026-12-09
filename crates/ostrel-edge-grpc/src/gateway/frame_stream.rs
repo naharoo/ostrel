@@ -46,6 +46,17 @@ impl<T> FrameSink<T> {
             .map_err(|_gone| CallerGone)
     }
 
+    /// Writes the frame `make` returns, building it only once the stream has room for it, so that what the
+    /// frame says about the instant it is written is true of that instant. `make` returning nothing writes
+    /// nothing.
+    pub async fn send_with(&self, make: impl FnOnce() -> Option<T>) -> Result<(), CallerGone> {
+        let room = self.frames.reserve().await.map_err(|_gone| CallerGone)?;
+        if let Some(frame) = make() {
+            room.send(Ok(frame));
+        }
+        Ok(())
+    }
+
     /// Resolves when the side that reads this sink's stream is gone: the conversation it was sent to has ended.
     #[cfg(test)]
     pub async fn closed(&self) {

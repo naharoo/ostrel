@@ -9,8 +9,8 @@ use ostrel_core::responders::{
 use ostrel_proto::identifiers::{AttemptRef, CallId, RegId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
     AttemptHeartbeat, CancelAck, Deregister, GrantInvocations, Heartbeat, HeartbeatAck, Progress,
-    ReAuth, ReAuthOk, RegState, Register, RegisterFailed, Registered, RejectReason, ResultAck,
-    SessionItem, session_client_frame::Frame as Client, session_server_frame::Frame as Server,
+    ReAuth, ReAuthOk, RegState, RegisterFailed, Registered, RejectReason, ResultAck, SessionItem,
+    session_client_frame::Frame as Client, session_server_frame::Frame as Server,
 };
 use prost_types::Timestamp;
 use tonic::Code;
@@ -2408,7 +2408,7 @@ async fn session_waiting_to_write_the_last_of(
     let mut session = open_session(node, hello_listing(&["resume"]), &[]).await;
     session.welcome().await;
     session
-        .send(session_frame(Client::Register(Register {
+        .send(session_frame(Client::Register(wire::Register {
             capacity: room,
             ..register()
         })))
@@ -2427,7 +2427,7 @@ async fn an_invocation_the_node_had_to_wait_to_write_is_told_the_time_left_when_
     let node = FakeNode::new();
     let mut session = session_waiting_to_write_the_last_of(&node, FRAME_BUFFER + 1).await;
 
-    node.will_read_the_time(before_the_deadline(20_000_000));
+    node.will_read_the_time(before_the_deadline(10_000_000));
     let mut times_left = Vec::new();
     for _ in 0..=FRAME_BUFFER {
         times_left.push(next_invocation(&mut session).await.time_left);
