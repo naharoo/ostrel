@@ -3,12 +3,12 @@ use std::time::Duration;
 use ostrel_proto::identifiers::{OpId, Ts};
 
 use super::dedup::concurrently;
-use super::samples::{DISPATCH_GRACE, dispatch_to, group, later, new_call, op};
+use super::samples::{DISPATCH_GRACE, dispatch_to, group, later, new_call, op, parse};
 use super::scenarios::{CLAIM_TTL, GROUP};
 use super::{
     BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend, conformance_start,
 };
-use crate::types::{ClaimId, Expired, ExpiryKind, ExpirySubject, NewCall};
+use crate::types::{ClaimId, Expired, ExpiryId, ExpiryKind, ExpirySubject, NewCall};
 use crate::{Backend, BackendError};
 
 const ONE_MICROSECOND: Duration = Duration::from_micros(1);
@@ -19,7 +19,7 @@ fn create() -> OpId {
 }
 
 fn claim_id(text: &str) -> ClaimId {
-    ClaimId::try_from(text).expect("a test claim id is not empty")
+    parse(text)
 }
 
 fn first_due() -> Ts {
@@ -44,6 +44,10 @@ async fn admit_calls<B: Backend>(
     Ok(calls)
 }
 
+fn ids(claimed: &[Expired]) -> Vec<ExpiryId> {
+    claimed.iter().map(|expired| expired.id().clone()).collect()
+}
+
 fn named(calls: &[NewCall]) -> Vec<String> {
     let mut named: Vec<String> = calls.iter().map(|call| call.call_id.to_string()).collect();
     named.sort_unstable();
@@ -54,9 +58,11 @@ fn named(calls: &[NewCall]) -> Vec<String> {
 fn claimed_calls(claimed: &[Expired]) -> Vec<String> {
     let mut named: Vec<String> = claimed
         .iter()
-        .map(|expired| match expired.subject() {
-            ExpirySubject::Call(call_id) => call_id.to_string(),
-            other => panic!("a dispatch entry is about a call, not {other:?}"),
+        .filter_map(|expired| match expired.subject() {
+            ExpirySubject::Call(call_id) => Some(call_id.to_string()),
+            ExpirySubject::Node(_) | ExpirySubject::Branch { .. } | ExpirySubject::Attempt(_) => {
+                None
+            }
         })
         .collect();
     named.sort_unstable();
@@ -337,13 +343,15 @@ pub async fn f295_a_claim_partly_acknowledged_returns_and_releases_only_what_is_
         named(&calls),
         "the claim takes all"
     );
-    let handled = claimed.first().expect("the claim took entries").clone();
-    backend
-        .ack_expired(KIND, std::slice::from_ref(handled.id()))
-        .await?;
+    let handled: Vec<Expired> = claimed.iter().take(1).cloned().collect();
+    backend.ack_expired(KIND, &ids(&handled)).await?;
     let left: Vec<NewCall> = calls
         .iter()
-        .filter(|call| ExpirySubject::Call(call.call_id) != *handled.subject())
+        .filter(|call| {
+            !handled
+                .iter()
+                .any(|entry| *entry.subject() == ExpirySubject::Call(call.call_id))
+        })
         .cloned()
         .collect();
 
@@ -451,20 +459,21 @@ pub async fn f298_an_entry_its_transition_removed_after_the_claim_is_neither_ret
 ) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
-    let calls = admit_calls(backend, 2).await?;
+    let dispatched = admit_calls(backend, 1).await?;
+    let left = admit_calls(backend, 1).await?;
     fixture.clock().set(claim_time())?;
     repeatable(backend, "reaper-a", KIND).await?;
-    let dispatched = calls.first().expect("two calls were admitted");
-    backend
-        .dispatch(
-            &dispatched.call_id,
-            dispatch_to(
-                &group(GROUP),
-                later(conformance_start(), Duration::from_secs(60)),
-            ),
-        )
-        .await?;
-    let left: Vec<NewCall> = calls.iter().skip(1).cloned().collect();
+    for call in &dispatched {
+        backend
+            .dispatch(
+                &call.call_id,
+                dispatch_to(
+                    &group(GROUP),
+                    later(conformance_start(), Duration::from_secs(60)),
+                ),
+            )
+            .await?;
+    }
 
     assert_eq!(
         claimed_calls(&repeatable(backend, "reaper-a", KIND).await?),

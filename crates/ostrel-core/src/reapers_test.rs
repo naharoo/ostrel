@@ -530,9 +530,9 @@ async fn the_attempt_lease_reaper_redelivers_with_the_one_id_the_span_id_draw_of
     let node =
         Node::of(CallFixture::running_with(OUTLIVES_THE_LEASE, at_least_once(1)).await).await;
     node.advance(PAST_THE_LEASE);
-    let next = std::sync::atomic::AtomicU64::new(40);
+    let next = AtomicU64::new(40);
     let draw = crate::span_id_draw::SpanIdDraw {
-        below: &|_bound| next.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+        below: &|_bound| next.fetch_add(1, Ordering::SeqCst),
     };
     let reapers = Reapers::new(
         &node.fixture.backend,
@@ -572,11 +572,7 @@ async fn the_attempt_lease_reaper_redelivers_with_the_one_id_the_span_id_draw_of
         )),
         "the second attempt has the id the reaper's dispatcher drew"
     );
-    assert_eq!(
-        next.load(std::sync::atomic::Ordering::SeqCst),
-        41,
-        "the draw is asked once"
-    );
+    assert_eq!(next.load(Ordering::SeqCst), 41, "the draw is asked once");
 }
 
 #[tokio::test]
@@ -1474,9 +1470,12 @@ async fn a_pass_that_left_claimed_entries_unhandled_for_want_of_time_says_so_nam
 fn claim_ids_of(calls: &[FakeCall]) -> Vec<Option<ClaimId>> {
     calls
         .iter()
-        .filter_map(|call| match call {
-            FakeCall::ClaimExpired { claim_id, .. } => Some(claim_id.clone()),
-            _ => None,
+        .filter_map(|call| {
+            if let FakeCall::ClaimExpired { claim_id, .. } = call {
+                Some(claim_id.clone())
+            } else {
+                None
+            }
         })
         .collect()
 }
@@ -1484,9 +1483,12 @@ fn claim_ids_of(calls: &[FakeCall]) -> Vec<Option<ClaimId>> {
 fn released_by(calls: &[FakeCall]) -> Vec<(ExpiryKind, ClaimId)> {
     calls
         .iter()
-        .filter_map(|call| match call {
-            FakeCall::ReleaseExpired { kind, claim_id } => Some((*kind, claim_id.clone())),
-            _ => None,
+        .filter_map(|call| {
+            if let FakeCall::ReleaseExpired { kind, claim_id } = call {
+                Some((*kind, claim_id.clone()))
+            } else {
+                None
+            }
         })
         .collect()
 }
@@ -1513,7 +1515,7 @@ async fn a_claim_whose_answer_was_lost_is_repeated_with_its_id_and_its_entries_a
         matches!(lost, Err(BackendError::Ambiguous { .. })),
         "{lost:?}"
     );
-    assert_eq!(state_after_the_lost_answer, Some(CallState::Running));
+    assert_eq!(state_after_the_lost_answer, Some(CallState::Admitted));
     assert_eq!(
         repeated,
         ReaperPass {

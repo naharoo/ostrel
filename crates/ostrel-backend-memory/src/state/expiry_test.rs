@@ -466,7 +466,7 @@ fn releasing_makes_due_only_what_the_claim_still_holds() {
         )
         .unwrap();
     let other = node_lease(NodeId::generate());
-    expiry.schedule(other.clone(), ts(10));
+    expiry.schedule(other, ts(10));
     expiry.claim(ExpiryKind::NodeLease, ts(11), batch(5), ts(41));
 
     expiry.release(ExpiryKind::NodeLease, &claim_id("a"), ts(20));

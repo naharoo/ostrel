@@ -337,7 +337,7 @@ pub(crate) fn later(at: Ts, by: Duration) -> Ts {
     clippy::expect_used,
     reason = "every sample literal is a valid identifier, so parsing cannot fail"
 )]
-fn parse<'a, T>(text: &'a str) -> T
+pub(crate) fn parse<'a, T>(text: &'a str) -> T
 where
     T: TryFrom<&'a str>,
     T::Error: std::fmt::Debug,
