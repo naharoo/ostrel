@@ -2,18 +2,21 @@
 //! the first refusal. Every connection presents one access token, fetched once, so the token endpoint's rate
 //! limit never bounds the count.
 
-use std::time::Duration;
+use std::ops::Range;
+use std::time::{Duration, Instant as Clock};
 
 use ostrel_bench::connections::{
-    Held, StreamRead, Verdict, classify, open_files_of_limits, resident_bytes_of_status,
-    responder_capacities, steps, tally, verdict_of,
+    BATCH, HELD_CALL_TIMEOUT, Held, StreamRead, TOKEN_LIFE, Verdict, batches, classify,
+    open_files_of_limits, resident_bytes_of_status, responder_capacities, tally, token_refresh_due,
+    verdict_of,
 };
 use ostrel_bench::refusal::{Refused, refusal_of};
-use ostrel_e2e::raw_client::{RawClient, RawError, RawStream, call_header};
+use ostrel_e2e::raw_client::{RawClient, RawError, RawStream};
 use ostrel_e2e::wait::GRACE;
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::ostrel::gateway::v1::{
-    InvokeClientFrame, InvokeServerFrame, OutcomeCode, invoke_client_frame, invoke_server_frame,
+    CallHeader, InvokeClientFrame, InvokeServerFrame, OutcomeCode, invoke_client_frame,
+    invoke_server_frame,
 };
 use ostrel_testkit::billing_contract::{Invoices, pb as billing};
 use prost::Message as _;
@@ -45,18 +48,27 @@ pub(crate) async fn connections(rig: &Rig, asked: usize) -> Result<Held, BenchEr
     for capacity in responder_capacities(asked) {
         responders.push(rig.responder("bench", capacity).await?);
     }
-    let (endpoint, token) = rig.endpoint_and_token().await?;
+    let template = CallHeader {
+        op: Invoices::ISSUE.to_owned(),
+        timeout: Some(HELD_CALL_TIMEOUT.try_into()?),
+        ..CallHeader::default()
+    };
+    let mut token = Token::fetch(rig).await?;
     let mut holders: Vec<Holder> = Vec::with_capacity(asked);
     let mut bound = None;
-    'steps: for target in steps(asked) {
-        while holders.len() < target {
-            match open_one(&endpoint, &token, holders.len()).await {
+    for batch in batches(asked, BATCH) {
+        if token_refresh_due(token.fetched.elapsed(), TOKEN_LIFE) {
+            token = Token::fetch(rig).await?;
+        }
+        for opened in open_batch(&token, batch, &template).await? {
+            match opened {
                 Ok(holder) => holders.push(holder),
-                Err(refused) => {
-                    bound = Some(bound_of(pid, &refused)?);
-                    break 'steps;
-                }
+                Err(refused) if bound.is_none() => bound = Some(bound_of(pid, &refused)?),
+                Err(_later) => {}
             }
+        }
+        if bound.is_some() {
+            break;
         }
     }
     let status = std::fs::read_to_string(format!("/proc/{pid}/status"))?;
@@ -118,15 +130,64 @@ async fn read_result(call: &mut RawStream<InvokeClientFrame, InvokeServerFrame>)
     }
 }
 
-async fn open_one(endpoint: &str, token: &str, index: usize) -> Result<Holder, Refused> {
+/// The endpoint of the node and the access token the connections present, with the time it was fetched on the
+/// harness's clock.
+struct Token {
+    endpoint: String,
+    value: String,
+    fetched: Clock,
+}
+
+impl Token {
+    async fn fetch(rig: &Rig) -> Result<Self, BenchError> {
+        let (endpoint, value) = rig.endpoint_and_token().await?;
+        Ok(Self {
+            endpoint,
+            value,
+            fetched: Clock::now(),
+        })
+    }
+}
+
+/// The calls of the connections `batch` opened together, in the order of their indices.
+async fn open_batch(
+    token: &Token,
+    batch: Range<usize>,
+    template: &CallHeader,
+) -> Result<Vec<Result<Holder, Refused>>, BenchError> {
+    let mut opening = JoinSet::new();
+    for index in batch {
+        let endpoint = token.endpoint.clone();
+        let value = token.value.clone();
+        let template = template.clone();
+        opening.spawn(async move { (index, open_one(&endpoint, &value, index, template).await) });
+    }
+    let mut opened = Vec::new();
+    while let Some(done) = opening.join_next().await {
+        opened.push(done?);
+    }
+    opened.sort_by_key(|(index, _outcome)| *index);
+    Ok(opened
+        .into_iter()
+        .map(|(_index, outcome)| outcome)
+        .collect())
+}
+
+async fn open_one(
+    endpoint: &str,
+    token: &str,
+    index: usize,
+    template: CallHeader,
+) -> Result<Holder, Refused> {
     let client = RawClient::with_token(endpoint, token).map_err(|error| refusal_of(&error))?;
     let order = Behaviour::Gate(HELD_GATE.to_owned()).order_id(&format!("held-{index}"));
+    let header = CallHeader {
+        payload: Some(billing::IssueRequest { order_id: order }.encode_to_vec()),
+        ..template
+    };
     let mut call = client.invoke();
     call.send(InvokeClientFrame {
-        frame: Some(invoke_client_frame::Frame::Header(call_header(
-            Invoices::ISSUE,
-            billing::IssueRequest { order_id: order }.encode_to_vec(),
-        ))),
+        frame: Some(invoke_client_frame::Frame::Header(header)),
     })
     .await
     .map_err(|error| refusal_of(&error))?;

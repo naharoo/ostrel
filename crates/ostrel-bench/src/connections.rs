@@ -2,6 +2,9 @@
 //! the count, which calls were still open when memory was read and the summary of the runs.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
+use std::ops::Range;
+use std::time::Duration;
 
 use ostrel_config::CapsConfig;
 use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
@@ -192,18 +195,38 @@ fn mebibytes(bytes: u64) -> f64 {
     bytes as f64 / (1024.0 * 1024.0)
 }
 
-/// The connections opened between two looks at the node.
-const STEP: usize = 1_000;
+/// How many connections are opened at once: a batch is awaited as a whole before the next begins.
+pub const BATCH: NonZeroUsize = match NonZeroUsize::new(100) {
+    Some(size) => size,
+    None => NonZeroUsize::MIN,
+};
+
+/// How long the access token the harness holds is valid: the default `token_ttl` of a node.
+pub const TOKEN_LIFE: Duration = Duration::from_mins(15);
+
+/// The deadline of a held call. It is out of reach of a run (the longest the harness lets one take is an hour)
+/// and within the node's default cap on a call's timeout, so that no held call ends by its deadline.
+pub const HELD_CALL_TIMEOUT: Duration = Duration::from_hours(3);
 
 /// How close to its file limit a node counts as at it: its own listeners, the Backend connection and the logs
 /// hold files besides the connections.
 const NODE_FILE_SLACK: u64 = 16;
 
-/// The counts to open connections up to, one step after the other, ending at `asked`.
-pub fn steps(asked: usize) -> Vec<usize> {
-    (1..=asked.div_ceil(STEP))
-        .map(|step| (step * STEP).min(asked))
+/// The index ranges of the connections to open together, in order, each `size` long and the last what is left of
+/// `asked`.
+pub fn batches(asked: usize, size: NonZeroUsize) -> Vec<Range<usize>> {
+    (0..asked.div_ceil(size.get()))
+        .map(|batch| {
+            let start = batch * size.get();
+            start..start.saturating_add(size.get()).min(asked)
+        })
         .collect()
+}
+
+/// Whether a token of the age `age` of a life of `life` is to be replaced: at half its life or later, so that no
+/// connection is opened with a token about to expire.
+pub fn token_refresh_due(age: Duration, life: Duration) -> bool {
+    age.checked_mul(2).is_none_or(|doubled| doubled >= life)
 }
 
 /// The resident memory in bytes the status text of a process reports.

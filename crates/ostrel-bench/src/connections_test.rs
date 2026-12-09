@@ -14,6 +14,10 @@ use crate::refusal::Refused;
 
 const MIB: u64 = 1024 * 1024;
 
+fn range(start: usize, end: usize) -> Range<usize> {
+    start..end
+}
+
 fn size(count: usize) -> NonZeroUsize {
     NonZeroUsize::new(count).unwrap()
 }
@@ -35,8 +39,8 @@ fn a_count_one_over_a_batch_boundary_has_a_batch_of_one() {
 
 #[test]
 fn a_count_under_a_batch_is_one_batch() {
-    assert_eq!(batches(1, size(100)), [0..1]);
-    assert_eq!(batches(99, size(100)), [0..99]);
+    assert_eq!(batches(1, size(100)), [range(0, 1)]);
+    assert_eq!(batches(99, size(100)), [range(0, 99)]);
 }
 
 #[test]
