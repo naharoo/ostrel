@@ -303,3 +303,94 @@ async fn a_lookup_soon_after_a_failed_warm_fetch_makes_no_fetch() {
     );
     assert_eq!(fetcher.fetches(), 1);
 }
+
+// A cache that holds keys older than the refresh interval, whose refresh the test holds.
+
+async fn cache_refreshing_under_a_held_fetch(refreshed: KeySet) -> (JwksCache, HeldFetch) {
+    let held = HeldFetch::answering(Ok(refreshed));
+    let cache = JwksCache::new(held.fetch_key_set(), policy());
+    held.release();
+    assert!(cache.key_set(Some("a"), at(T0)).await.is_ok());
+    assert_eq!(held.fetches(), 1);
+    (cache, held)
+}
+
+const PAST_REFRESH: u64 = T0 + 700;
+
+#[tokio::test]
+async fn a_known_kid_past_the_refresh_age_is_answered_while_another_lookup_holds_the_refresh() {
+    let (cache, held) = cache_refreshing_under_a_held_fetch(set("a")).await;
+    let mut refresh = std::pin::pin!(cache.key_set(Some("a"), at(PAST_REFRESH)));
+    assert!(poll_once(refresh.as_mut()).is_pending());
+    assert_eq!(held.fetches(), 2);
+
+    let mut known = std::pin::pin!(cache.key_set(Some("a"), at(PAST_REFRESH)));
+    let answer = poll_once(known.as_mut());
+    held.release();
+
+    assert!(matches!(answer, Poll::Ready(Ok(_))), "{answer:?}");
+    assert!(refresh.await.is_ok());
+    assert_eq!(held.fetches(), 2);
+}
+
+#[tokio::test]
+async fn an_unknown_kid_waits_for_the_refresh_in_flight_and_is_judged_by_the_keys_it_fetched() {
+    let (cache, held) = cache_refreshing_under_a_held_fetch(set("a")).await;
+    let mut refresh = std::pin::pin!(cache.key_set(Some("a"), at(PAST_REFRESH)));
+    assert!(poll_once(refresh.as_mut()).is_pending());
+
+    let mut unknown = std::pin::pin!(cache.key_set(Some("b"), at(PAST_REFRESH)));
+    assert!(poll_once(unknown.as_mut()).is_pending());
+    held.release();
+
+    assert!(refresh.await.is_ok());
+    assert_eq!(
+        unknown.await.err(),
+        Some(JwksCacheError::UnknownKey {
+            kid: Some("b".to_owned())
+        })
+    );
+    assert_eq!(held.fetches(), 2);
+}
+
+#[tokio::test]
+async fn a_waiter_whose_fetching_lookup_is_dropped_answers_keys_unavailable_and_frees_the_fetch() {
+    let held = HeldFetch::answering(Ok(set("a")));
+    let cache = JwksCache::new(held.fetch_key_set(), policy());
+    {
+        let mut fetching = Box::pin(cache.key_set(Some("a"), at(T0)));
+        assert!(poll_once(fetching.as_mut()).is_pending());
+        let mut waiter = std::pin::pin!(cache.key_set(Some("a"), at(T0)));
+        assert!(poll_once(waiter.as_mut()).is_pending());
+        drop(fetching);
+        assert_eq!(
+            waiter.await.err(),
+            Some(JwksCacheError::KeysUnavailable)
+        );
+    }
+    assert_eq!(held.fetches(), 1);
+
+    held.release();
+    assert!(cache.key_set(Some("a"), at(T0 + 31)).await.is_ok());
+    assert_eq!(held.fetches(), 2);
+}
+
+#[tokio::test]
+async fn a_made_up_kid_inside_the_min_refetch_interval_starts_no_fetch_while_a_refresh_is_held() {
+    let (cache, held) = cache_refreshing_under_a_held_fetch(set("a")).await;
+    let mut refresh = std::pin::pin!(cache.key_set(Some("a"), at(PAST_REFRESH)));
+    assert!(poll_once(refresh.as_mut()).is_pending());
+
+    let mut made_up = std::pin::pin!(cache.key_set(Some("zzz"), at(PAST_REFRESH + 1)));
+    assert!(poll_once(made_up.as_mut()).is_pending());
+    held.release();
+
+    assert!(refresh.await.is_ok());
+    assert_eq!(
+        made_up.await.err(),
+        Some(JwksCacheError::UnknownKey {
+            kid: Some("zzz".to_owned())
+        })
+    );
+    assert_eq!(held.fetches(), 2);
+}
