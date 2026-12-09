@@ -149,7 +149,7 @@ ostrel.serve(MyOrders { db })
 
 - Ostrel binary and all SDKs share one semver version line.
 - Gateway protocol: `ostrel.gateway.v1`; only compatible changes within v1; a breaking change introduces `ostrel.gateway.v2` served side by side during a deprecation period.
-- **Capability negotiation**: `Hello.capabilities` / `Welcome.capabilities`, and the `ostrel-sdk` / `ostrel-capabilities` metadata headers on every RPC ([§23.1](23-edge-grpc.md)), list optional features; a feature is used only if both sides list it. v1 capability names: `resume`, `progress`, `broadcast`, `streams`, `stream_bytes_credits`, `cancel_by_key`, `moved`, `attach`, `drain_ack`, `registration_labels`, `time_left`. Older SDKs keep working without newer features.
+- **Capability negotiation**: `Hello.capabilities` / `Welcome.capabilities`, and the `ostrel-sdk` / `ostrel-capabilities` metadata headers on every RPC ([§23.1](23-edge-grpc.md)), list optional features; a feature is used only if both sides list it. v1 capability names: `resume`, `progress`, `broadcast`, `streams`, `stream_bytes_credits`, `cancel_by_key`, `moved`, `attach`, `drain_ack`, `registration_labels`. Older SDKs keep working without newer features.
 - **Support window**: an Ostrel release with minor `M` (same major) treats SDK minors `≥ M−4` as `SUPPORTED`; `M−6 ≤ minor < M−4` as `DEPRECATED` (works, `Welcome.sdk_status = DEPRECATED`, logged, shown in UI) [SD tiering]; older as unsupported → rejected with `REJECTED/SDK_UNSUPPORTED`. SDK versions per client are visible in the Control plane (registrations list, nodes' connection stats).
 - Generated code declares its required runtime range and fails fast on mismatch.
 

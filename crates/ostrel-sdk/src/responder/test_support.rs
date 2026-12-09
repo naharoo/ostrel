@@ -597,19 +597,6 @@ pub(crate) fn welcome_listing_drain_ack() -> wire::Welcome {
     }
 }
 
-/// The `Welcome` of a node that sends the time an attempt has left.
-pub(crate) fn welcome_listing_time_left() -> wire::Welcome {
-    wire::Welcome {
-        capabilities: vec![
-            "drain_ack".to_owned(),
-            "progress".to_owned(),
-            "resume".to_owned(),
-            "time_left".to_owned(),
-        ],
-        ..welcome()
-    }
-}
-
 /// The `Welcome` of a node that keeps the labels of each registration.
 pub(crate) fn welcome_listing_registration_labels() -> wire::Welcome {
     wire::Welcome {
@@ -668,6 +655,11 @@ pub(crate) fn invocation_frame(
         revision: 1,
         exchange_pattern: wire::ExchangePattern::RequestResponse.into(),
         deadline: Some(at(DEADLINE).into()),
+        time_left: Some(
+            Duration::from_secs(DEADLINE - NOW)
+                .try_into()
+                .expect("a time the wire holds"),
+        ),
         attempt: number,
         payload: Some(payload.to_vec()),
         client: Some(wire::Identity {
@@ -769,7 +761,7 @@ pub(crate) fn invoked(call: &str, number: u32) -> Invoked {
             attempt: attempt(call, number),
             ..details()
         },
-        time_left: None,
+        time_left: Some(Duration::from_secs(DEADLINE - NOW)),
     }
 }
 

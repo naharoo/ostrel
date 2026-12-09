@@ -328,7 +328,6 @@ async fn a_session_that_holds_no_registration_renews_nothing() {
     let session = Session {
         instance,
         registrations: SessionRegistrations::default(),
-        lists_time_left: false,
         lists_registration_labels: false,
     };
 

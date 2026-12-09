@@ -422,10 +422,7 @@ async fn claim(
     let mut delivered = Vec::with_capacity(claimed.len());
     for claimed in &claimed {
         let types = (service.responders.types)(claimed.op.clone(), claimed.revision).await;
-        let time_left = session
-            .lists_time_left
-            .then(|| (service.responders.time_left)(claimed))
-            .flatten();
+        let time_left = (service.responders.time_left)(claimed);
         match invocation(claimed, reg_id, &types, time_left) {
             Ok(frame) => delivered.push(frame),
             Err(unreadable) => {

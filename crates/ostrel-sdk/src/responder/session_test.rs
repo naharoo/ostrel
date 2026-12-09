@@ -25,7 +25,7 @@ use crate::responder::test_support::{
     invocation_through, invocation_with_time_left, issued, issuing_tokens, registered,
     registered_as, result_ack, running, running_state, serving, settled, tokens_that_answer,
     tokens_that_stop_answering_after, welcome, welcome_listing_drain_ack,
-    welcome_listing_registration_labels, welcome_listing_time_left, wire_attempt,
+    welcome_listing_registration_labels, wire_attempt,
 };
 use crate::test_support::{NOW, at, within_real_time};
 use crate::token::TokenError;
@@ -3132,12 +3132,7 @@ async fn stopped_after(
 #[tokio::test(start_paused = true)]
 async fn a_handler_is_stopped_when_the_time_its_node_gave_has_passed() {
     assert_eq!(
-        stopped_after(
-            welcome(),
-            at(DEADLINE),
-            Some(Duration::from_secs(5))
-        )
-        .await,
+        stopped_after(welcome(), at(DEADLINE), Some(Duration::from_secs(5))).await,
         Duration::from_secs(5)
     );
 }
@@ -3145,12 +3140,7 @@ async fn a_handler_is_stopped_when_the_time_its_node_gave_has_passed() {
 #[tokio::test(start_paused = true)]
 async fn a_responder_whose_wall_clock_is_an_hour_ahead_serves_the_attempt_to_the_end_of_its_time() {
     assert_eq!(
-        stopped_after(
-            welcome(),
-            at(NOW - 3_600),
-            Some(Duration::from_secs(20))
-        )
-        .await,
+        stopped_after(welcome(), at(NOW - 3_600), Some(Duration::from_secs(20))).await,
         Duration::from_secs(20)
     );
 }
@@ -3158,41 +3148,32 @@ async fn a_responder_whose_wall_clock_is_an_hour_ahead_serves_the_attempt_to_the
 #[tokio::test(start_paused = true)]
 async fn a_responder_whose_wall_clock_is_an_hour_behind_stops_the_handler_at_the_end_of_its_time() {
     assert_eq!(
-        stopped_after(
-            welcome(),
-            at(NOW + 3_600),
-            Some(Duration::from_secs(5))
-        )
-        .await,
+        stopped_after(welcome(), at(NOW + 3_600), Some(Duration::from_secs(5))).await,
         Duration::from_secs(5)
     );
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_attempt_with_no_time_left_is_told_its_deadline_passed_at_once() {
-    assert_eq!(
-        stopped_after(
-            welcome(),
-            at(DEADLINE),
-            Some(Duration::ZERO)
-        )
-        .await,
-        Duration::ZERO
-    );
-}
+async fn an_attempt_with_no_time_left_is_stopped_before_its_handler_first_runs() {
+    let node = FakeNode::new();
+    let _running = running(serving(
+        &node,
+        handlers(vec![handler(CREATE, |ctx, _payload| async move {
+            Handled::Response(vec![u8::from(ctx.is_cancelled())])
+        })]),
+    ));
+    let mut session = node.session().await;
+    session.established().await;
 
-#[tokio::test(start_paused = true)]
-async fn the_time_left_of_a_node_that_does_not_list_time_left_is_not_read() {
-    assert_eq!(
-        stopped_after(
-            welcome_listing_drain_ack(),
+    session
+        .send(invocation_with_time_left(
             at(DEADLINE),
-            Some(Duration::from_secs(5))
-        )
-        .await,
-        Duration::from_secs(30),
-        "the deadline instant decides, as it did before the field"
-    );
+            Some(Duration::ZERO),
+        ))
+        .await;
+    let result = session.result_acking_heartbeats().await;
+
+    assert_eq!(payload_of(&result), [1]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -3208,7 +3189,7 @@ async fn an_invocation_with_no_time_left_runs_until_the_node_asks_it_to_stop() {
         .send(invocation_with_time_left(at(NOW - 3_600), None))
         .await;
 
-    tokio::time::advance(Duration::from_secs(86_400)).await;
+    advance(Duration::from_secs(60)).await;
     session.send(cancel(CALL, 1, "the customer gave up")).await;
     let result = session.result_acking_heartbeats().await;
 

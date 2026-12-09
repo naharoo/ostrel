@@ -2312,20 +2312,6 @@ async fn next_invocation(session: &mut ResponderSession) -> wire::Invocation {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_session_that_lists_time_left_is_told_what_the_attempt_has_left() {
-    let node = FakeNode::new();
-    node.will_claim(Ok(vec![claimed(attempt_of(CallId::generate()))]));
-    let mut session = session_listing(&node, &["resume", "time_left"]).await;
-
-    session.send(grant(1)).await;
-
-    assert_eq!(
-        next_invocation(&mut session).await.time_left,
-        Some(seconds(30))
-    );
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_session_is_told_what_the_attempt_has_left_whatever_its_hello_lists() {
     let node = FakeNode::new();
     node.will_claim(Ok(vec![claimed(attempt_of(CallId::generate()))]));
@@ -2359,7 +2345,7 @@ async fn an_attempt_with_a_deadline_of_its_own_is_told_what_is_left_of_the_earli
         attempt_deadline: Some(before_the_deadline(25_000_000)),
         ..claimed(attempt_of(CallId::generate()))
     }]));
-    let mut session = session_listing(&node, &["time_left"]).await;
+    let mut session = session_listing(&node, &["resume"]).await;
 
     session.send(grant(1)).await;
 
@@ -2374,7 +2360,7 @@ async fn an_attempt_past_its_deadline_is_told_zero_never_a_negative_time() {
     let node = FakeNode::new();
     node.will_read_the_time(before_the_deadline(-1_000_000));
     node.will_claim(Ok(vec![claimed(attempt_of(CallId::generate()))]));
-    let mut session = session_listing(&node, &["time_left"]).await;
+    let mut session = session_listing(&node, &["resume"]).await;
 
     session.send(grant(1)).await;
 
@@ -2389,7 +2375,7 @@ async fn a_redelivered_attempt_is_told_what_it_has_left_when_the_node_sends_it_a
     let node = FakeNode::new();
     let attempt = attempt_of(CallId::generate());
     node.will_claim(Ok(vec![claimed(attempt.clone())]));
-    let mut session = session_listing(&node, &["time_left"]).await;
+    let mut session = session_listing(&node, &["resume"]).await;
     session.send(grant(1)).await;
     assert_eq!(
         next_invocation(&mut session).await.time_left,
@@ -2423,7 +2409,7 @@ async fn each_attempt_of_a_call_is_told_its_own_time_left() {
         attempt_deadline: Some(before_the_deadline(2_000_000)),
         ..claimed(retry)
     }]));
-    let mut session = session_listing(&node, &["time_left"]).await;
+    let mut session = session_listing(&node, &["resume"]).await;
 
     session.send(grant(1)).await;
     let one = next_invocation(&mut session).await;

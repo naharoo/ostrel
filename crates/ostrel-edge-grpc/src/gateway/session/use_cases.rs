@@ -22,9 +22,6 @@ use ostrel_proto::identifiers::{AttemptRef, OpId, RegId};
 pub struct Session {
     pub instance: ResponderInstance,
     pub registrations: SessionRegistrations,
-    /// Whether the `Hello` lists `time_left`, which is what makes the node send an invocation the time its
-    /// attempt has left.
-    pub lists_time_left: bool,
     /// Whether the `Hello` lists `registration_labels`, which is what makes the node read the labels of each
     /// `Register` and keep them with its registration.
     pub lists_registration_labels: bool,

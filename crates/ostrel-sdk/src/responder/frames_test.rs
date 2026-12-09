@@ -888,12 +888,10 @@ fn an_invocation_carries_the_time_its_attempt_has_left_as_the_node_told_it() {
 
 #[test]
 fn an_invocation_with_no_time_left_carries_none() {
-    let invoked = invoked(invocation_frame(
-        CALL,
-        1,
-        "acme.orders.v1.Orders/Create",
-        b"",
-    ));
+    let invoked = invoked(wire::Invocation {
+        time_left: None,
+        ..invocation_frame(CALL, 1, "acme.orders.v1.Orders/Create", b"")
+    });
 
     assert_eq!(invoked.time_left, None);
 }

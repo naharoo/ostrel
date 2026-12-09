@@ -31,7 +31,6 @@ use crate::token::{AccessToken, TokenError};
 const PROGRESS: &str = "progress";
 /// The capability a node lists when it answers a `Drain` with `Drained`.
 const DRAIN_ACK: &str = "drain_ack";
-const TIME_LEFT: &str = "time_left";
 /// The capability a node lists when it keeps the labels each `Register` declares with its registration.
 const REGISTRATION_LABELS: &str = "registration_labels";
 /// The capability a node lists when it re-binds a reconnecting responder's registrations.
@@ -573,12 +572,7 @@ impl Responder {
                 reason,
                 violations,
             } => Err(self.refused(live, &reg_ref, reason, violations)),
-            Served::Invocation(mut invoked) => {
-                if !live.welcomed.lists(TIME_LEFT) {
-                    invoked.time_left = None;
-                }
-                self.invoked(*invoked)
-            }
+            Served::Invocation(invoked) => self.invoked(*invoked),
             Served::UnreadableInvocation(unreadable) => self.unreadable(unreadable),
             Served::HeartbeatAck {
                 registrations,
@@ -664,7 +658,7 @@ impl Responder {
         let attempt = invoked.details.attempt.clone();
         let started = match charged {
             Charged::To(index) => match self.registrations.handler(index, &invoked.op).cloned() {
-                Some(handler) => self.attempts.start(invoked, handler, self.gateway.now()),
+                Some(handler) => self.attempts.start(invoked, handler),
                 None => self.attempts.report_unrunnable(attempt, Failed::NoHandler),
             },
             Charged::ToNone => self

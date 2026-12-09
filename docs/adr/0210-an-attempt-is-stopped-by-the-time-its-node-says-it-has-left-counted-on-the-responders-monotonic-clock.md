@@ -9,13 +9,13 @@
 
 ## Decision
 
-`Invocation.time_left` (a `google.protobuf.Duration`) is what the attempt has left when the node writes the frame: the earlier of the call's deadline and the attempt's own, less the node's Backend time, counted to the microsecond. An attempt whose instant has come or passed is sent a time of zero, never a negative one: the field is set, so zero tells "no time" apart from "not told". The node computes it as it writes each invocation, so a redelivered attempt and a retry each carry their own. Where the node cannot read Backend time the field is left unset and the instants decide.
+`Invocation.time_left` (a `google.protobuf.Duration`) is what the attempt has left when the node writes the frame: the earlier of the call's deadline and the attempt's own, less the node's Backend time, counted to the microsecond. An attempt whose instant has come or passed is sent a time of zero, never a negative one: the field is set, so zero tells "no time" apart from "not told". The node computes it as it writes each invocation, so a redelivered attempt and a retry each carry their own. Where the node cannot read Backend time the field is left unset.
 
-The capability is `time_left`, listed by the node in every `Welcome` and by the SDK in its `Hello`. The node sends the field only to a Session whose `Hello` lists it; the SDK reads it only on a Session whose `Welcome` lists it. Any other pairing behaves as before the field, and the frame of a peer that does not list it is byte for byte what it was.
+There is no capability: the node sends the field in every `Invocation` and the SDK always reads it.
 
-A responder that reads it stops the handler when that time has passed on its monotonic clock, counted from the moment it reads the frame, so the transit of the frame makes the stop later than the node's own deadline, never earlier; the node's deadline still ends the call. Zero stops the handler before it runs. The responder's wall clock is not read for the stop. A negative time is a frame the SDK cannot read: the invocation is unreadable but answerable, as one whose deadline is no point in time.
+A responder stops the handler when that time has passed on its monotonic clock, counted from the moment it reads the frame, so the transit of the frame makes the stop later than the node's own deadline, never earlier; the node's deadline still ends the call. Zero stops the handler before it runs. The responder's wall clock is read for no stop at all. An `Invocation` without the field has no stop of the responder's own: the node's stop notice ends the handler. A negative time is a frame the SDK cannot read: the invocation is unreadable but answerable, as one whose deadline is no point in time.
 
-`deadline` and `attempt_deadline` stay in the frame for display, `Ctx::deadline` and a peer without the capability.
+`deadline` and `attempt_deadline` stay in the frame for display, `Ctx::deadline` and `Ctx::attempt_deadline`.
 
 ## Consequences
 

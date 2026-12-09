@@ -13,7 +13,7 @@ use ostrel_proto::identifiers::AttemptRef;
 use ostrel_proto::ostrel::gateway::v1 as wire;
 use tonic::Status;
 
-use self::frames::{DRAIN_ACK, REGISTRATION_LABELS, TIME_LEFT};
+use self::frames::{DRAIN_ACK, REGISTRATION_LABELS};
 use self::hello::{MetadataSdk, agreed_sdk, first_hello, resumed};
 use self::use_cases::Session;
 use crate::gateway::GatewayService;
@@ -78,7 +78,6 @@ async fn open(
     let session = Session {
         instance,
         registrations: SessionRegistrations::default(),
-        lists_time_left: hello.capabilities.iter().any(|listed| listed == TIME_LEFT),
         lists_registration_labels: hello
             .capabilities
             .iter()

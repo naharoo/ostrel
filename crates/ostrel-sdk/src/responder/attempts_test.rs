@@ -15,10 +15,6 @@ use crate::responder::test_support::{
 };
 use crate::test_support::{NOW, at, within_real_time};
 
-fn now() -> SystemTime {
-    at(NOW)
-}
-
 /// A handler that answers why its attempt was stopped, once it was.
 fn answering_why_it_was_stopped() -> Handler {
     handler(CREATE, |ctx, _payload| async move {
@@ -41,7 +37,7 @@ fn waiting_for(release: &Arc<Notify>) -> Handler {
 
 fn started(attempts: &mut Attempts, call: &str, number: u32, handler: Handler) {
     attempts
-        .start(invoked(call, number), handler, now())
+        .start(invoked(call, number), handler)
         .expect("a new attempt starts");
 }
 
@@ -82,7 +78,7 @@ async fn an_attempt_is_not_started_twice() {
     started(&mut attempts, CALL, 1, echoing(CREATE));
 
     let error = attempts
-        .start(invoked(CALL, 1), echoing(CREATE), now())
+        .start(invoked(CALL, 1), echoing(CREATE))
         .expect_err("one attempt runs once");
 
     assert_eq!(
@@ -466,8 +462,9 @@ async fn a_handler_started_after_its_deadline_is_told_so_at_once() {
     let mut attempts = Attempts::new();
     let mut late = invoked(CALL, 1);
     late.details.deadline = at(NOW - 1);
+    late.time_left = Some(Duration::ZERO);
     attempts
-        .start(late, answering_why_it_was_stopped(), now())
+        .start(late, answering_why_it_was_stopped())
         .expect("a new attempt");
 
     attempts.finish_next().await;
@@ -520,8 +517,9 @@ async fn a_cancellation_returned_by_a_handler_started_after_its_deadline_is_held
     let mut attempts = Attempts::new();
     let mut late = invoked(CALL, 1);
     late.details.deadline = at(NOW - 1);
+    late.time_left = Some(Duration::ZERO);
     attempts
-        .start(late, returning_its_cancellation_when_stopped(), now())
+        .start(late, returning_its_cancellation_when_stopped())
         .expect("a new attempt");
 
     nothing_finishes(&mut attempts).await;
@@ -977,7 +975,6 @@ async fn stopped_after_each(
                     Handled::Response(Vec::new())
                 }
             }),
-            now(),
         )
         .expect("a new attempt");
     tokio::task::yield_now().await;
@@ -1051,7 +1048,6 @@ async fn answering_whether_stopped_on_its_first_poll(
             handler(CREATE, |ctx, _payload| async move {
                 Handled::Response(vec![u8::from(ctx.is_cancelled())])
             }),
-            now(),
         )
         .expect("a new attempt");
     let finished = within_real_time("the handler to finish", attempts.finish_next()).await;
@@ -1103,12 +1099,11 @@ async fn a_handler_given_no_time_left_is_never_stopped_by_the_responder_whatever
                     Handled::Response(vec![u8::from(ctx.is_cancelled())])
                 }
             }),
-            now(),
         )
         .expect("a new attempt");
     tokio::task::yield_now().await;
 
-    advance(Duration::from_secs(86_400)).await;
+    advance(Duration::from_hours(24)).await;
     tokio::task::yield_now().await;
     release.notify_one();
     within_real_time("the handler to finish", attempts.finish_next()).await;
