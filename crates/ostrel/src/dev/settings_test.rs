@@ -159,7 +159,8 @@ fn the_settings_allow_every_call_where_an_op_defines_no_rule() {
 
 #[test]
 fn a_config_file_keeps_everything_but_its_backend_and_its_auth() {
-    let settings = settings_of("production", PRODUCTION);
+    let fixture = file("production", PRODUCTION);
+    let settings = DevSettings::from_file(fixture.path()).expect("the fixture's settings load");
 
     assert_eq!(settings.config.cluster.name, "production");
     assert_eq!(
@@ -168,7 +169,7 @@ fn a_config_file_keeps_everything_but_its_backend_and_its_auth() {
     );
     assert_eq!(
         settings.source,
-        ConfigSource::File(fixture_path("production"))
+        ConfigSource::File(fixture.path().to_path_buf())
     );
 }
 
