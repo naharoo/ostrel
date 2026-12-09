@@ -543,3 +543,87 @@ pub async fn f304_an_entry_moved_back_to_due_and_claimed_by_another_claim_in_the
     );
     Ok(())
 }
+
+pub async fn f305_a_claim_whose_hold_lapsed_neither_releases_nor_repeats_the_entries_of_the_repeatable_claim_that_took_them<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let calls = admit_calls(backend, 2).await?;
+    fixture.clock().set(claim_time())?;
+    repeatable(backend, "reaper-a", KIND).await?;
+
+    let taken_at = later(claim_time(), CLAIM_TTL);
+    fixture.clock().set(taken_at)?;
+    assert_eq!(
+        claimed_calls(&repeatable(backend, "reaper-b", KIND).await?),
+        named(&calls),
+        "a second repeatable claim takes what the lapsed hold released"
+    );
+    fixture
+        .clock()
+        .set(later(taken_at, Duration::from_secs(1)))?;
+    backend.release_expired(KIND, &claim_id("reaper-a")).await?;
+    assert_eq!(
+        anonymous_claim(backend, KIND).await?,
+        Vec::<String>::new(),
+        "the release of the lapsed claim makes nothing due"
+    );
+    assert_eq!(
+        repeatable(backend, "reaper-a", KIND).await?,
+        Vec::new(),
+        "the lapsed id sent again claims afresh and finds nothing due, not the entries of the second claim"
+    );
+    fixture.clock().set(later(taken_at, CLAIM_TTL))?;
+    assert_eq!(
+        anonymous_claim(backend, KIND).await?,
+        named(&calls),
+        "neither the release nor the repeat of the lapsed claim touched the second claim's hold"
+    );
+    Ok(())
+}
+
+pub async fn f306_an_entry_moved_after_the_claim_is_neither_returned_by_a_repeat_nor_made_due_by_a_release<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let renewing = node("1.0.0");
+    backend.node_heartbeat(&renewing, NODE_TTL).await?;
+    let claimed_at = later(conformance_start(), NODE_TTL);
+    fixture.clock().set(claimed_at)?;
+    let kind = ExpiryKind::NodeLease;
+    let subject = vec![(kind, ExpirySubject::Node(renewing.node_id))];
+    let first = backend
+        .claim_expired_repeatable(claim_id("reaper-a"), kind, 100, CLAIM_TTL)
+        .await?;
+    assert_eq!(subjects(&first), subject, "the claim takes the lease");
+
+    let renewed_at = later(claimed_at, Duration::from_secs(1));
+    fixture.clock().set(renewed_at)?;
+    backend.node_heartbeat(&renewing, NODE_TTL).await?;
+    assert_eq!(
+        backend
+            .claim_expired_repeatable(claim_id("reaper-a"), kind, 100, CLAIM_TTL)
+            .await?,
+        Vec::new(),
+        "the heartbeat moved the lease: a repeat does not return it"
+    );
+    backend.release_expired(kind, &claim_id("reaper-a")).await?;
+    assert_eq!(
+        subjects(&backend.claim_expired(kind, 100, CLAIM_TTL).await?),
+        Vec::new(),
+        "a release does not pull the moved lease to now"
+    );
+    fixture.clock().set(later(renewed_at, NODE_TTL))?;
+    assert_eq!(
+        subjects(&backend.claim_expired(kind, 100, CLAIM_TTL).await?),
+        subject,
+        "the lease is due where the heartbeat put it"
+    );
+    Ok(())
+}

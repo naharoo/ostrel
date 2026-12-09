@@ -365,6 +365,8 @@ pub use expiry_claims::{
     f297_fifty_parallel_reapers_claiming_by_id_return_every_due_entry_exactly_once,
     f298_an_entry_its_transition_removed_after_the_claim_is_neither_returned_nor_brought_back,
     f304_an_entry_moved_back_to_due_and_claimed_by_another_claim_in_the_same_instant_is_that_claims_alone,
+    f305_a_claim_whose_hold_lapsed_neither_releases_nor_repeats_the_entries_of_the_repeatable_claim_that_took_them,
+    f306_an_entry_moved_after_the_claim_is_neither_returned_by_a_repeat_nor_made_due_by_a_release,
 };
 pub use invocation_fields::{
     f206_an_invocation_carries_the_declared_errors_progress_interval_and_tenant_of_its_call,
@@ -737,6 +739,8 @@ macro_rules! run_conformance {
             f302_a_cancel_at_or_after_the_call_deadline_leaves_the_pending_end_of_another_attempt_as_the_deadline_decides,
             f303_a_result_the_stopping_attempt_produces_after_the_call_deadline_wins_over_the_end_of_another_attempt,
             f304_an_entry_moved_back_to_due_and_claimed_by_another_claim_in_the_same_instant_is_that_claims_alone,
+            f305_a_claim_whose_hold_lapsed_neither_releases_nor_repeats_the_entries_of_the_repeatable_claim_that_took_them,
+            f306_an_entry_moved_after_the_claim_is_neither_returned_by_a_repeat_nor_made_due_by_a_release,
             f279_a_report_id_of_one_attempt_is_a_new_report_on_the_next_attempt_of_the_branch,
             f280_the_branches_of_a_broadcast_that_report_with_one_id_make_two_reports,
             f281_a_retry_dispatched_while_the_attempt_it_stopped_still_stops_has_an_id_of_its_own,

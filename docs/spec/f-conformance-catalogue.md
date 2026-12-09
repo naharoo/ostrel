@@ -135,3 +135,5 @@ F301 the end of the stopping attempt one microsecond before the deadline complet
 F302 a cancel at the deadline instant or after it, of a call holding the end of another attempt as pending, is recorded and leaves what the deadline decides: `DEADLINE_EXCEEDED`, or the produced result
 F303 a result the stopping attempt produces after the deadline wins over the end of another attempt, with the deadline applied before or after
 F304 an entry its own transition moved back to due, taken by another claim in the same instant with the same claim ttl, is that claim's alone: a repeat of the first claim does not return it and a release of the first claim does not make it due
+F305 a claim whose hold lapsed, after another repeatable claim took its entries, neither releases them nor repeats them: its release makes nothing due and the lapsed id claims afresh
+F306 an entry a transition moved after the claim (a node lease renewed by a heartbeat) is not returned by a repeat and is not made due by a release; it is due where the transition put it
