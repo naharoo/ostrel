@@ -219,6 +219,62 @@ impl ClaimRequest {
     }
 }
 
+/// What a claim answered: the invocations it started, and whether it stopped at the bound on the entries it may
+/// pass over in a queue, so that more may be claimable. It derefs to its invocations.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Claimed {
+    pub invocations: Vec<Invocation>,
+    pub stopped_at_bound: bool,
+}
+
+impl Claimed {
+    /// A claim that read every queue it needed to.
+    pub fn complete(invocations: Vec<Invocation>) -> Self {
+        Self {
+            invocations,
+            stopped_at_bound: false,
+        }
+    }
+}
+
+impl std::ops::Deref for Claimed {
+    type Target = Vec<Invocation>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.invocations
+    }
+}
+
+impl std::ops::DerefMut for Claimed {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.invocations
+    }
+}
+
+impl IntoIterator for Claimed {
+    type Item = Invocation;
+    type IntoIter = std::vec::IntoIter<Invocation>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.invocations.into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a Claimed {
+    type Item = &'a Invocation;
+    type IntoIter = std::slice::Iter<'a, Invocation>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.invocations.iter()
+    }
+}
+
+impl PartialEq<Vec<Invocation>> for Claimed {
+    fn eq(&self, other: &Vec<Invocation>) -> bool {
+        self.invocations == *other
+    }
+}
+
 /// One claimed delivery of an attempt to a responder. The `payload`, `metadata` (an encoded `CallMetadata`) and
 /// `forward` (an encoded `ForwardBlob`) are user data, enveloped when payload encryption applies.
 #[derive(Debug, Clone, PartialEq)]

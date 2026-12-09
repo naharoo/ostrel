@@ -153,7 +153,8 @@ async fn claim<B: Backend>(
 ) -> Result<Vec<Invocation>, ConformanceError> {
     Ok(backend
         .claim_invocations(claim_request(responder, claim_id, max))
-        .await?)
+        .await?
+        .invocations)
 }
 
 fn refs(invocations: &[Invocation]) -> Vec<AttemptRef> {

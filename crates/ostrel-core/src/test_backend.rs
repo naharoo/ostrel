@@ -34,14 +34,14 @@ use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptRecord, AttemptResult, AttemptState,
     AuditEvent, AuditFilter, BranchRecord, CallFilter, CallMove, CallRecord, CallSelector,
     CallState, CallSummary, CancelMark, CancelReason, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimId, ClaimRequest, CollectRule, Completion, ContractChange, ContractChanges,
-    Cursor, DecidedOutcome, DedupRecord, DedupRecordState, DedupTerms, DispatchSpec,
-    DispatchedAttempt, Event, EventStream, Expired, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo,
-    Invocation, LeaseState, LedTo, Made, Moved, NewCall, Next, NodeInfo, Page, Paged, PutRevision,
-    RecordEffect, RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve, ResolveReason,
-    ResolveTarget, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq, SessionId, SpanId,
-    StoppingMark, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Target, Transition,
-    WrappedDek, dedup_hash, expires_at,
+    Channel, ClaimId, ClaimRequest, Claimed, CollectRule, Completion, ContractChange,
+    ContractChanges, Cursor, DecidedOutcome, DedupRecord, DedupRecordState, DedupTerms,
+    DispatchSpec, DispatchedAttempt, Event, EventStream, Expired, ExpiryId, ExpiryKind,
+    ExpirySubject, GroupInfo, Invocation, LeaseState, LedTo, Made, Moved, NewCall, Next, NodeInfo,
+    Page, Paged, PutRevision, RecordEffect, RegFilter, RegRenewal, Registration, RegistrationInfo,
+    Resolve, ResolveReason, ResolveTarget, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
+    Seq, SessionId, SpanId, StoppingMark, StoredResult, StreamItem, StreamRef, StreamState,
+    SweepKind, Target, Transition, WrappedDek, dedup_hash, expires_at,
 };
 use ostrel_backend::{Backend, BackendError, Clock, ManualClock, Result};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -3805,9 +3805,9 @@ impl Backend for FakeBackend {
         self.apply_dispatch(*call, &d)
     }
 
-    async fn claim_invocations(&self, c: ClaimRequest) -> Result<Vec<Invocation>> {
+    async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed> {
         self.record(FakeCall::ClaimInvocations(c.clone()));
-        self.apply_claim(&c)
+        self.apply_claim(&c).map(Claimed::complete)
     }
 
     async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion> {

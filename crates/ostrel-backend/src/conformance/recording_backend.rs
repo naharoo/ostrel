@@ -18,7 +18,7 @@ use ostrel_proto::ostrel::gateway::v1::{BranchResult, ExchangePattern, TraceCont
 use crate::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimRequest, Completion, ContractChanges, DedupRecord, DispatchSpec, Event,
+    Channel, ClaimRequest, Claimed, Completion, ContractChanges, DedupRecord, DispatchSpec, Event,
     EventStream, Expired, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState,
     NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
     RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq,
@@ -212,9 +212,9 @@ impl Backend for RecordingBackend {
         self.refuse("dispatch")
     }
 
-    async fn claim_invocations(&self, _c: ClaimRequest) -> Result<Vec<Invocation>> {
+    async fn claim_invocations(&self, _c: ClaimRequest) -> Result<Claimed> {
         self.record("claim_invocations");
-        Ok(vec![Self::claimed_invocation()])
+        Ok(Claimed::complete(vec![Self::claimed_invocation()]))
     }
 
     async fn complete(

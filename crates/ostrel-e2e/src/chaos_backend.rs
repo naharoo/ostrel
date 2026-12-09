@@ -13,10 +13,10 @@ use futures_core::Stream;
 use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimRequest, Completion, ContractChanges, DedupRecord, DispatchSpec, Event,
-    EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, Invocation, LeaseState, NewCall, Next,
-    NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo,
-    Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq, SessionId, StoredResult,
+    Channel, ClaimRequest, Claimed, Completion, ContractChanges, DedupRecord, DispatchSpec, Event,
+    EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, NewCall, Next, NodeInfo,
+    Page, Paged, PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve,
+    Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq, SessionId, StoredResult,
     StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, Result};
@@ -164,7 +164,7 @@ impl Backend for ChaosBackend {
         self.inner.dispatch(call, d).await
     }
 
-    async fn claim_invocations(&self, c: ClaimRequest) -> Result<Vec<Invocation>> {
+    async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed> {
         self.inner.claim_invocations(c).await
     }
 

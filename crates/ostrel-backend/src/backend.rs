@@ -11,10 +11,10 @@ use crate::Result;
 use crate::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimRequest, Completion, ContractChanges, DedupRecord, DispatchSpec, Event,
-    EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, Invocation, LeaseState, NewCall, Next,
-    NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo,
-    Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq, SessionId, StoredResult,
+    Channel, ClaimRequest, Claimed, Completion, ContractChanges, DedupRecord, DispatchSpec, Event,
+    EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, NewCall, Next, NodeInfo,
+    Page, Paged, PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve,
+    Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq, SessionId, StoredResult,
     StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
 };
 #[cfg(doc)]
@@ -24,6 +24,10 @@ use crate::types::{Made, Moved};
 /// same invocations, and after it the claim id is a new claim. A node that does not know whether its claim was
 /// applied repeats it only within this window.
 pub const CLAIM_REPLAY_WINDOW: Duration = Duration::from_secs(60);
+
+/// How many entries of one queue a claim passes over, skipped or deleted as stale, before it stops and says so.
+/// An entry a claim takes is never counted. The registration's cursor of the queue is where its next claim goes on.
+pub const CLAIM_PASS_BOUND: u32 = 256;
 
 /// The port to the Backend, which holds all state shared by the nodes of a cluster.
 ///
@@ -86,8 +90,10 @@ pub trait Backend: Send + Sync + 'static {
     async fn wait(&self, call: &CallId, until: Ts, recheck_at: Option<Ts>) -> Result<Transition>;
     /// Enqueues the invocation(s) of the target branch(es) → `QUEUED`; precondition-checked per branch.
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition>;
-    /// Claims eligible queued invocations for a registration → `RUNNING`. Idempotent by `c.claim_id`.
-    async fn claim_invocations(&self, c: ClaimRequest) -> Result<Vec<Invocation>>;
+    /// Claims eligible queued invocations for a registration → `RUNNING`. Idempotent by `c.claim_id`: a replay
+    /// returns the same answer and moves no cursor. A claim passes over at most [`CLAIM_PASS_BOUND`] entries of
+    /// each queue; the answer says whether it stopped at that bound, so that more may be claimable.
+    async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed>;
     /// Records a responder's result under the first-wins and attempt-currency rules; `next` applies when the
     /// result is a non-final outcome of the current attempt. An exact replay returns the original completion.
     async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion>;

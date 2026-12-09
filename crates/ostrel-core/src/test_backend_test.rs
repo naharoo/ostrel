@@ -4795,7 +4795,10 @@ async fn the_fake_does_not_claim_the_invocation_of_a_branch_for_another_group_or
         .await
         .unwrap();
 
-    assert_eq!((other_group, expired), (Vec::new(), Vec::new()));
+    assert_eq!(
+        (other_group.invocations, expired.invocations),
+        (Vec::new(), Vec::new())
+    );
 }
 
 fn eu_group() -> ostrel_proto::identifiers::GroupName {

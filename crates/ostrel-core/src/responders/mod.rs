@@ -581,7 +581,7 @@ impl<'a> ResponderSessions<'a> {
                 .map(|invocation| invocation.attempt_ref.clone()),
         )
         .map_err(RegistrationError::UnknownRegistration)?;
-        Ok(invocations)
+        Ok(invocations.invocations)
     }
 
     /// The message types of an op, as the revision a call was admitted under declares them. Empty where this

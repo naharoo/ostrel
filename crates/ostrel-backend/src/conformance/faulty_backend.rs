@@ -14,10 +14,10 @@ use super::faults::{ClaimFate, Delivery, Faults, InjectedFault, NotificationDeli
 use crate::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimRequest, Completion, ContractChanges, DedupRecord, DispatchSpec, Event,
-    EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, Invocation, LeaseState, NewCall, Next,
-    NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo,
-    Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq, SessionId, StoredResult,
+    Channel, ClaimRequest, Claimed, Completion, ContractChanges, DedupRecord, DispatchSpec, Event,
+    EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, NewCall, Next, NodeInfo,
+    Page, Paged, PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve,
+    Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq, SessionId, StoredResult,
     StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
 };
 use crate::{Backend, BackendError, Result};
@@ -66,15 +66,16 @@ impl<B: Backend> FaultyBackend<B> {
         }
     }
 
-    async fn deliver_claim<T, Call, Reply>(&self, call: Call) -> Result<Vec<T>>
+    async fn deliver_claim<T, Call, Reply>(&self, call: Call) -> Result<T>
     where
+        T: Default,
         Call: Fn() -> Reply + Send,
-        Reply: Future<Output = Result<Vec<T>>> + Send,
+        Reply: Future<Output = Result<T>> + Send,
     {
         let claimed = self.deliver(call).await?;
         match self.faults.take_claim_fate() {
             ClaimFate::Kept => Ok(claimed),
-            ClaimFate::Dropped => Ok(Vec::new()),
+            ClaimFate::Dropped => Ok(T::default()),
         }
     }
 }
@@ -193,7 +194,7 @@ impl<B: Backend> Backend for FaultyBackend<B> {
         self.deliver(|| self.inner.dispatch(call, d.clone())).await
     }
 
-    async fn claim_invocations(&self, c: ClaimRequest) -> Result<Vec<Invocation>> {
+    async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed> {
         self.deliver_claim(|| self.inner.claim_invocations(c.clone()))
             .await
     }

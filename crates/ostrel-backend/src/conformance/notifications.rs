@@ -250,7 +250,8 @@ pub async fn f65_a_call_completes_end_to_end_by_polling_with_notifications_dropp
         fixture.clock().advance(poll_interval)?;
         claimed = backend
             .claim_invocations(claim_request(&responder, &format!("poll-{poll}"), 1))
-            .await?;
+            .await?
+            .invocations;
         if !claimed.is_empty() {
             break;
         }
