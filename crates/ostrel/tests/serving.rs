@@ -204,6 +204,32 @@ async fn a_node_serves_its_probes_and_its_ports_and_drains_with_a_zero_exit() ->
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_node_that_says_it_is_ready_answers_readyz_with_200_on_the_first_read() -> Ok {
+    let path = config_file("serving-ready-line", &config())?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let logs = Captured::default();
+
+    let serving = serve(&cli, &secrets, async move {
+        let _asked = stopped.await;
+    })
+    .with_subscriber(logger_of(&logs));
+    let probing = async {
+        let ports = Ports::of_the_ready_node(&logs).await?;
+        let first = answered(&format!("http://127.0.0.1:{}/readyz", ports.ops)).await?;
+        let _asked = stop.send(());
+        Ok::<_, Box<dyn Error>>(first)
+    };
+
+    let (served, probed) = tokio::join!(Box::pin(serving), probing);
+
+    assert_eq!(probed?, (200, "ok".to_owned()));
+    assert!(served.is_ok(), "a node that drained exits zero");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_node_hands_the_backend_it_opened_to_its_decorator_once_and_runs_on_what_it_returns() -> Ok
 {
     let path = config_file("serving-decorated", &config())?;

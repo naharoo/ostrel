@@ -4,6 +4,8 @@ use std::collections::BTreeSet;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use tokio::sync::Notify;
+
 /// How recently the Backend must have answered a `now()` for a node to call it reachable.
 pub const BACKEND_FRESHNESS: Duration = Duration::from_secs(5);
 
@@ -50,6 +52,7 @@ impl ReadinessCheck {
 pub struct Readiness {
     satisfied: Mutex<BTreeSet<ReadinessCheck>>,
     backend_answered_at: Mutex<Option<Instant>>,
+    changed: Notify,
 }
 
 impl Readiness {
@@ -61,12 +64,19 @@ impl Readiness {
     /// Records that the condition holds. Recording it again changes nothing.
     pub fn satisfy(&self, check: ReadinessCheck) {
         self.locked().insert(check);
+        self.changed.notify_waiters();
     }
 
     /// Waits until the condition holds.
     pub async fn until_satisfied(&self, check: ReadinessCheck) {
-        let _never = check;
-        std::future::pending::<()>().await;
+        loop {
+            let mut changed = std::pin::pin!(self.changed.notified());
+            changed.as_mut().enable();
+            if self.locked().contains(&check) {
+                return;
+            }
+            changed.await;
+        }
     }
 
     /// Records that the condition no longer holds, which is what a drain does to `NotDraining`.

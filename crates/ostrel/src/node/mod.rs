@@ -508,6 +508,9 @@ async fn starting(
 
     taken.handed_to_drain();
     readiness.satisfy(ReadinessCheck::NotDraining);
+    housekeeping
+        .alongside(readiness.until_satisfied(ReadinessCheck::ContractsLoaded))
+        .await;
     start.ready();
     tracing::info!(%node_id, "this node is ready");
 
