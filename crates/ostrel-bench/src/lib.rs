@@ -3,6 +3,7 @@
 pub mod affinity;
 pub mod args;
 pub mod command_stats;
+pub mod connections;
 pub mod cpu_plan;
 pub mod samples;
 pub mod table;
