@@ -72,6 +72,12 @@ pub enum ClusterError {
     #[error("the cluster was not started with a manual clock")]
     NoManualClock,
     #[error(transparent)]
+    JumpPastTheLease(#[from] crate::lease_jump::JumpPastTheLease),
+    #[error(
+        "a registration serving {op} lapsed in the jump of the clock and its responder registered again, in the Sessions {new:?}"
+    )]
+    RegistrationsLapsed { op: String, new: Vec<String> },
+    #[error(transparent)]
     Issuer(#[from] IssuerError),
     #[error("the cluster has no client `{0}` with a way for the harness to authenticate as it")]
     UnknownClient(String),
@@ -214,6 +220,7 @@ impl Cluster {
         op: &str,
         registrations: usize,
     ) -> Result<(), ClusterError> {
+        crate::lease_jump::within_the_lease(by, self.launch.timing.lease_ttl)?;
         let before = self.redis.registrations(op).await?;
         let floor = before
             .iter()
@@ -251,8 +258,19 @@ impl Cluster {
         registrations: usize,
     ) -> Result<(), ClusterError> {
         let step = self.launch.timing.lease_ttl / 3 * 2;
+        let before = self.redis.registered_sessions(op).await?;
         self.advance_clock_renewing(step, op, registrations).await?;
-        self.advance_clock_renewing(step, op, registrations).await
+        self.advance_clock_renewing(step, op, registrations).await?;
+        let after = self.redis.registered_sessions(op).await?;
+        let new = crate::registration_credits::new_sessions(&before, &after);
+        if new.is_empty() {
+            Ok(())
+        } else {
+            Err(ClusterError::RegistrationsLapsed {
+                op: op.to_owned(),
+                new,
+            })
+        }
     }
 
     /// The Backend's time in microseconds: the clock's start (the system clock where it flows) moved by the manual

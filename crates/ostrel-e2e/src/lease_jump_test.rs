@@ -1,13 +1,11 @@
 use super::*;
 
 const LEASE: Duration = Duration::from_mins(15);
+const JUST_UNDER_THE_LEASE: Duration = Duration::from_micros(899_999_999);
 
 #[test]
 fn a_jump_under_the_lease_is_allowed() {
-    assert_eq!(
-        within_the_lease(LEASE - Duration::from_micros(1), LEASE),
-        Ok(())
-    );
+    assert_eq!(within_the_lease(JUST_UNDER_THE_LEASE, LEASE), Ok(()));
 }
 
 #[test]

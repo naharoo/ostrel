@@ -674,19 +674,3 @@ pub(crate) fn not_ready(status: Result<Option<u16>, ostrel_e2e::wait::Stalled>) 
         .filter(|status| *status != Some(200))
         .map(|_not_200| ())
 }
-
-/// Fails unless every Session that holds a registration serving `op` now held one in `before`: a registration
-/// that lapsed in the jump of the clock is bound again by a reconnecting responder under a Session of its own.
-pub(crate) async fn registrations_kept_their_sessions(
-    cluster: &Cluster,
-    op: &str,
-    before: &std::collections::BTreeSet<String>,
-) -> Test {
-    let after = cluster.redis.registered_sessions(op).await?;
-    assert_eq!(
-        ostrel_e2e::registration_credits::new_sessions(before, &after),
-        Vec::<String>::new(),
-        "a registration lapsed in the jump of the clock and its responder registered again"
-    );
-    Ok(())
-}

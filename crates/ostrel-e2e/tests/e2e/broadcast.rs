@@ -38,8 +38,8 @@ use prost::Message as _;
 use crate::support::{
     LONG_CALL, PAST_THE_AVOIDING, Test, accepted_frame, assert_frames_are_the_branches_of,
     broadcast_final_of, cancel_frame, cluster_serving_broadcast_with, cluster_serving_contracts,
-    options, outcome_of, recorded, registrations_kept_their_sessions, retry_policy, retrying,
-    summed, triple, until_attempts_ended, until_groups_serve,
+    options, outcome_of, recorded, retry_policy, retrying, summed, triple, until_attempts_ended,
+    until_groups_serve,
 };
 use crate::waiting::until_in;
 
@@ -791,15 +791,10 @@ async fn a_branch_whose_responder_is_killed_is_redelivered_alone_and_the_other_b
     }
     let mut standby = cluster.broadcast_responder(3, "south", 2)?;
     standby.until_ready(GRACE).await?;
-    let before = cluster
-        .redis
-        .registered_sessions(Notices::REPLICATE)
-        .await?;
     lost.kill().await?;
     cluster
         .advance_clock_past_the_lease(Notices::REPLICATE, 3)
         .await?;
-    registrations_kept_their_sessions(&cluster, Notices::REPLICATE, &before).await?;
     standby
         .event("the redelivered branch starting", &started, GRACE)
         .await?;
