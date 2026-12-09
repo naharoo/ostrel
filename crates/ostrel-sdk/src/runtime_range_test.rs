@@ -12,7 +12,6 @@ fn a_range_admits_the_release_it_names_and_the_later_ones_of_its_compatibility_l
         ("^1.2.3", "1.3.0"),
         ("^1.2.3", "1.99.99"),
         ("^0.0.3", "0.0.3"),
-        ("^0.1.0", "0.1.0-dev"),
         ("^0.1.0", "0.1.0+build.5"),
     ] {
         assert_eq!(
@@ -100,4 +99,53 @@ fn the_runtime_linked_is_in_the_range_every_stub_of_this_release_declares() {
         admission(concat!("^", env!("CARGO_PKG_VERSION")), SDK_VERSION),
         Admitted
     );
+}
+
+#[test]
+fn a_pre_release_is_below_the_release_it_precedes_so_it_is_outside_a_range_that_starts_there() {
+    for (required, runtime) in [
+        ("^0.1.0", "0.1.0-dev"),
+        ("^0.2.0", "0.2.0-alpha.1"),
+        ("^1.2.3", "1.2.3-rc.1"),
+        ("^0.0.3", "0.0.3-rc.1"),
+        ("^0.1.1", "0.1.1-dev+build.5"),
+    ] {
+        assert_eq!(
+            admission(required, runtime),
+            Outside,
+            "{required} {runtime}"
+        );
+    }
+}
+
+#[test]
+fn a_pre_release_above_the_lower_bound_and_below_the_upper_one_is_inside() {
+    for (required, runtime) in [
+        ("^0.1.0", "0.1.1-dev"),
+        ("^0.1.0", "0.2.0-alpha.1"),
+        ("^1.2.3", "2.0.0-rc.1"),
+        ("^0.0.3", "0.0.4-alpha.1"),
+    ] {
+        assert_eq!(
+            admission(required, runtime),
+            Admitted,
+            "{required} {runtime}"
+        );
+    }
+}
+
+#[test]
+fn a_release_at_the_upper_bound_is_outside_even_with_build_metadata() {
+    for (required, runtime) in [
+        ("^0.1.0", "0.2.0"),
+        ("^0.1.0", "0.2.0+build.5"),
+        ("^1.2.3", "2.0.0"),
+        ("^0.0.3", "0.0.4"),
+    ] {
+        assert_eq!(
+            admission(required, runtime),
+            Outside,
+            "{required} {runtime}"
+        );
+    }
 }
