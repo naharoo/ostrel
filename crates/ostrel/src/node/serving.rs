@@ -257,11 +257,20 @@ impl axum::serve::Listener for Counting {
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         let (io, address) = axum::serve::Listener::accept(&mut self.listener).await;
+        warn_if_nagle_stays_on(io.set_nodelay(true), &address);
         (self.connections.track(io), address)
     }
 
     fn local_addr(&self) -> io::Result<Self::Addr> {
         axum::serve::Listener::local_addr(&self.listener)
+    }
+}
+
+/// A connection whose no-delay could not be set carries on with Nagle's algorithm, which adds about 40 ms to a
+/// call that meets a delayed acknowledgement: that is worth a warning, not a debug line.
+fn warn_if_nagle_stays_on(set: io::Result<()>, address: &SocketAddr) {
+    if let Err(error) = set {
+        tracing::warn!(%error, %address, "an accepted connection kept Nagle's algorithm on");
     }
 }
 

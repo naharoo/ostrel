@@ -10,6 +10,7 @@ pub mod credits;
 pub mod detail;
 pub mod heartbeat;
 pub mod invocation_types;
+pub mod queue_watch;
 pub mod registration;
 pub mod responder_contract;
 pub mod result;
@@ -38,6 +39,7 @@ pub use self::credits::{
 };
 pub use self::heartbeat::{AttemptHeartbeat, InvalidProgressReport, ProgressReport};
 pub use self::invocation_types::InvocationTypes;
+pub use self::queue_watch::{QueueWatch, Reopened};
 pub use self::registration::{
     AcceptedRegistration, RegisterRefused, RegistrationRequest, RegistrationRules,
     accept_registration,
@@ -49,10 +51,14 @@ pub use self::session_token::{SessionToken, Unauthenticated};
 pub use self::settings::{Capacity, InstanceLabels, InstanceLabelsError};
 use crate::dispatch::{Dispatcher, GroupDraw};
 use crate::node_clock::NodeClock;
+use crate::subscriptions::Subscriptions;
 /// The Backend types these use cases carry, re-exported for the driving adapter that serves a Session and
 /// may not depend on `ostrel-backend` itself.
 pub use ostrel_backend::BackendError;
 pub use ostrel_backend::types::{AttemptState, Invocation, LeaseState, RevisionNumber, SessionId};
+pub use ostrel_backend::types::{
+    Channel as BackendChannel, Event as BackendEvent, QueueGroup as BackendQueueGroup,
+};
 
 /// One responder instance's Session on this node: the Session's id, the Client its `Hello` authenticated as
 /// and the instance labels every attempt it claims keeps.
@@ -163,6 +169,7 @@ pub struct ResponderSessions<'a> {
     responders: RespondersConfig,
     caps: CapsConfig,
     node_id: NodeId,
+    subscriptions: Subscriptions,
     waking: Option<Waking>,
 }
 
@@ -197,6 +204,7 @@ impl<'a> ResponderSessions<'a> {
             responders: responders.clone(),
             caps: caps.clone(),
             node_id,
+            subscriptions: Subscriptions::of_node(backend.capabilities(), node_id),
             waking: None,
         }
     }
@@ -259,6 +267,14 @@ impl<'a> ResponderSessions<'a> {
         )
         .map_err(RegisterError::Refused)?;
         let lease_expires_at = self.lease_end()?;
+        let queues = QueueWatch::open(
+            self.backend,
+            &self.subscriptions,
+            accepted.reg_id,
+            &accepted.group,
+            &accepted.ops,
+        )
+        .await;
         self.backend
             .register(Registration {
                 reg_id: accepted.reg_id,
@@ -284,6 +300,7 @@ impl<'a> ResponderSessions<'a> {
                 | BackendError::Internal { .. }) => RegisterError::Backend(other),
             })?;
         held.hold(accepted.reg_id, accepted.capacity);
+        held.watch_queues(&accepted.reg_id, queues);
         self.ask_for_a_wake(&accepted.ops);
         Ok(Registered {
             reg_id: accepted.reg_id,
@@ -491,6 +508,12 @@ impl<'a> ResponderSessions<'a> {
                 },
             )
         }))
+    }
+
+    /// Subscribes to the channels of a registration's queues for at most [`QueueWatch::OPEN_BOUND`], which the
+    /// Session's loop does beside its frames, never inside a claim.
+    pub async fn reopen_queue_watch(&self, channels: &[BackendChannel]) -> Reopened {
+        QueueWatch::subscribe(self.backend, channels).await
     }
 
     /// Claims as many invocations as the registration has credits, and nothing at all while it has none. Each

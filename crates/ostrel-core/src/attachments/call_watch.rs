@@ -28,7 +28,10 @@ impl CallWatch {
         )
         .await;
         let events = match subscribed {
-            Ok(Ok(events)) => Some(events),
+            Ok(Ok(events)) => {
+                tracing::debug!(%call_id, "a call watch is open");
+                Some(events)
+            }
             Ok(Err(error)) => {
                 tracing::debug!(%error, %call_id, "no notifications for a call a party waits on; it polls");
                 None

@@ -1,8 +1,9 @@
 //! A cluster, a contract, Clients and clocks shared by the core's unit tests.
 
 use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
@@ -1376,3 +1377,45 @@ pub(crate) fn logging() -> (Logs, tracing::subscriber::DefaultGuard) {
 #[cfg(test)]
 #[path = "test_support_test.rs"]
 mod test_support_test;
+
+/// How long a test may hold its thread before the watchdog ends the process. Reached only by a test that
+/// hangs: a test that finishes never waits on it.
+const HANG_BOUND: Duration = Duration::from_secs(30);
+
+/// Ends a test that never gives its thread back, which no timeout of a paused runtime can: such a timeout only
+/// fires once the runtime idles. The thread it starts waits for the test to drop the guard, and once the bound
+/// of real time has passed says what hung and ends the process, so the test fails instead of hanging.
+pub(crate) struct Watchdog {
+    done: mpsc::Sender<()>,
+}
+
+impl Watchdog {
+    pub(crate) fn watch(what: &'static str) -> Self {
+        Self::reporting_to(what, HANG_BOUND, |report| {
+            drop(writeln!(std::io::stderr(), "{report}"));
+            std::process::abort();
+        })
+    }
+
+    pub(crate) fn reporting_to(
+        what: &'static str,
+        bound: Duration,
+        report: impl FnOnce(String) + Send + 'static,
+    ) -> Self {
+        let (done, finished) = mpsc::channel();
+        std::thread::spawn(move || {
+            if finished.recv_timeout(bound) == Err(mpsc::RecvTimeoutError::Timeout) {
+                report(format!(
+                    "{what} did not give its thread back within {bound:?} of real time"
+                ));
+            }
+        });
+        Self { done }
+    }
+}
+
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        self.done.send(()).unwrap_or(());
+    }
+}

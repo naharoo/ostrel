@@ -1,0 +1,213 @@
+//! What a benchmark runs on: one node over a Backend, a caller of it, and a way to start Responders.
+
+use std::error::Error;
+use std::path::PathBuf;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use ostrel_bench::command_stats::CommandStats;
+use ostrel_e2e::cluster::{Cluster, ClusterOptions};
+use ostrel_e2e::config_options::{ConfigOptions, RetrySpec};
+use ostrel_e2e::dev_node::DevNode;
+use ostrel_e2e::node_config::Extra;
+use ostrel_e2e::redis::Limits;
+use ostrel_e2e::responder_args::ResponderArgs;
+use ostrel_e2e::responder_process::ResponderProcess;
+use ostrel_e2e::wait::GRACE;
+use ostrel_sdk::{Client, ClientId, ClientSecret, Config, Credentials, Endpoint};
+use ostrel_testkit::{billing_contract, example_contract};
+use serde_json::json;
+
+use ostrel_bench::args::Options;
+
+pub(crate) type BenchError = Box<dyn Error + Send + Sync>;
+
+/// The Redis the benchmarks run against: the size of a small managed instance.
+pub(crate) const REDIS_LIMITS: Limits = Limits {
+    cpus: 2,
+    memory_bytes: 3 * 1024 * 1024 * 1024,
+};
+
+const BILLING_PACKAGE: &str = "acme.billing.v1";
+
+/// The Backend a node of a rig keeps its state in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Backend {
+    Redis,
+    Memory,
+}
+
+impl Backend {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Redis => "redis",
+            Self::Memory => "memory",
+        }
+    }
+}
+
+enum Node {
+    Cluster(Box<Cluster>),
+    Dev(Box<DevNode>),
+}
+
+pub(crate) struct Rig {
+    node: Node,
+    pub(crate) client: Client,
+    responder_binary: PathBuf,
+}
+
+impl Rig {
+    /// One node on `backend` with the orders and billing contracts pushed. Ops retry as `retry` says, which only a
+    /// node on Redis can be told.
+    pub(crate) async fn start(
+        backend: Backend,
+        options: &Options,
+        retry: Option<RetrySpec>,
+    ) -> Result<Self, BenchError> {
+        match backend {
+            Backend::Redis => {
+                let mut cluster_options = ClusterOptions::new(
+                    &options.node_binary.to_string_lossy(),
+                    &options.responder_binary.to_string_lossy(),
+                    1,
+                );
+                if let Some(poll) = options.poll_ms {
+                    cluster_options.timing.poll_interval = std::time::Duration::from_millis(poll);
+                }
+                cluster_options.extra = Extra {
+                    options: ConfigOptions {
+                        retry,
+                        ..ConfigOptions::default()
+                    },
+                    ..Extra::default()
+                };
+                let cluster = Cluster::start_limited(cluster_options, Some(REDIS_LIMITS)).await?;
+                for (package, descriptor_set) in contracts() {
+                    let pushed = cluster.push_everywhere(0, package, descriptor_set).await?;
+                    if pushed.status != 200 {
+                        return Err(format!("{package} was refused: {:?}", pushed.body).into());
+                    }
+                }
+                let client = cluster.client(0).await?;
+                Ok(Self {
+                    node: Node::Cluster(Box::new(cluster)),
+                    client,
+                    responder_binary: options.responder_binary.clone(),
+                })
+            }
+            Backend::Memory => {
+                if retry.is_some() {
+                    return Err(
+                        "a node on the memory Backend takes no retry policy of its own".into(),
+                    );
+                }
+                let dev = DevNode::start(&options.node_binary).await?;
+                let http = reqwest::Client::new();
+                for (package, descriptor_set) in contracts() {
+                    let pushed = http
+                        .post(format!("{}/api/v1/contracts:push", dev.control_url()))
+                        .bearer_auth("any-token-at-all")
+                        .json(&json!({
+                            "package": package,
+                            "descriptor_set": BASE64.encode(descriptor_set),
+                            "force": false,
+                        }))
+                        .send()
+                        .await?;
+                    if pushed.status().as_u16() != 200 {
+                        return Err(format!("{package} was refused: {}", pushed.status()).into());
+                    }
+                }
+                let client = dev_client(&dev).await?;
+                Ok(Self {
+                    node: Node::Dev(Box::new(dev)),
+                    client,
+                    responder_binary: options.responder_binary.clone(),
+                })
+            }
+        }
+    }
+
+    /// `count` callers of the node, each on a connection of its own.
+    pub(crate) async fn callers(&self, count: usize) -> Result<Vec<Client>, BenchError> {
+        let mut callers = Vec::with_capacity(count);
+        for _ in 0..count {
+            callers.push(match &self.node {
+                Node::Cluster(cluster) => cluster.client(0).await?,
+                Node::Dev(dev) => dev_client(dev).await?,
+            });
+        }
+        Ok(callers)
+    }
+
+    /// What the Redis container may use by its cgroup, for a rig on Redis.
+    pub(crate) async fn redis_limits(&self) -> Result<Option<String>, BenchError> {
+        match &self.node {
+            Node::Cluster(cluster) => Ok(Some(cluster.redis.cgroup_limits().await?)),
+            Node::Dev(_) => Ok(None),
+        }
+    }
+
+    /// The command counters of the Redis, for a rig on Redis.
+    pub(crate) async fn redis_command_stats(&self) -> Result<Option<CommandStats>, BenchError> {
+        match &self.node {
+            Node::Cluster(cluster) => Ok(Some(CommandStats::parse(
+                &cluster.redis.info("commandstats").await?,
+            )?)),
+            Node::Dev(_) => Ok(None),
+        }
+    }
+
+    /// A Responder of `group` that serves every op the benchmarks call, ready once the node holds its
+    /// registrations.
+    pub(crate) async fn responder(
+        &self,
+        group: &str,
+        capacity: u32,
+    ) -> Result<ResponderProcess, BenchError> {
+        let responder = match &self.node {
+            Node::Cluster(cluster) => cluster.responder(0, group, capacity)?,
+            Node::Dev(dev) => ResponderProcess::start(
+                &self.responder_binary,
+                &ResponderArgs {
+                    endpoint: dev.data_endpoint(),
+                    client_id: "bench".to_owned(),
+                    secret: "bench-secret".to_owned(),
+                    group: group.to_owned(),
+                    capacity,
+                    drain_timeout_ms: 3_000,
+                    shipping: false,
+                    broadcast: false,
+                    notices: false,
+                    token_endpoint: None,
+                    clock_ahead_ms: 0,
+                    second_group: None,
+                },
+            )?,
+        };
+        responder.until_ready(GRACE * 3).await?;
+        Ok(responder)
+    }
+}
+
+async fn dev_client(dev: &DevNode) -> Result<Client, BenchError> {
+    let endpoint: Endpoint = dev.data_endpoint().parse()?;
+    Ok(Client::connect(&Config {
+        token_endpoint: endpoint.serving_tokens(),
+        endpoint,
+        credentials: Credentials::ClientSecret {
+            client_id: "bench".parse::<ClientId>()?,
+            secret: ClientSecret::try_from("bench-secret".to_owned())?,
+        },
+        certificate_authority: None,
+    })
+    .await?)
+}
+
+fn contracts() -> [(&'static str, &'static [u8]); 2] {
+    [
+        (BILLING_PACKAGE, billing_contract::DESCRIPTOR_SET),
+        (example_contract::PACKAGE, example_contract::DESCRIPTOR_SET),
+    ]
+}

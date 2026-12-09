@@ -3,6 +3,12 @@ use super::*;
 const OP: &str = "acme.billing.v1.Invoices/Issue";
 
 #[test]
+fn an_entry_of_the_members_set_names_its_registration_after_its_group() {
+    assert_eq!(registration_id("warehouse\u{1f}reg-7"), Some("reg-7"));
+    assert_eq!(registration_id("warehouse"), None);
+}
+
+#[test]
 fn a_registrations_hash_lies_under_the_prefix_of_the_members_set() {
     assert_eq!(
         registration_key(

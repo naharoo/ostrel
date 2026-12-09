@@ -204,6 +204,33 @@ async fn a_port_on_an_address_another_port_listens_on_fails_at_listen_saying_it_
 }
 
 #[tokio::test]
+async fn a_connection_a_port_accepts_sends_what_it_writes_at_once() {
+    let (listener, address) = on_loopback().await;
+    let mut counting = Counting {
+        listener,
+        connections: Connections::new(),
+    };
+    let _client = bounded_connect(address).await;
+
+    let (accepted, _peer) = axum::serve::Listener::accept(&mut counting).await;
+
+    assert!(
+        accepted
+            .io
+            .nodelay()
+            .expect("the accepted socket answers its options"),
+        "an accepted connection must not hold a small write back for an acknowledgement"
+    );
+}
+
+async fn bounded_connect(address: SocketAddr) -> TcpStream {
+    tokio::time::timeout(PATIENCE, TcpStream::connect(address))
+        .await
+        .expect("the connection opens")
+        .expect("the port accepts")
+}
+
+#[tokio::test]
 async fn connections_that_are_open_are_counted_until_they_are_dropped() {
     let connections = Connections::new();
     let (first, _first_peer) = tokio::io::duplex(64);
@@ -631,4 +658,84 @@ async fn an_http2_client_that_never_answers_the_shutdown_ping_is_ended_by_the_cu
         .await
         .expect("serving returns once its connection is cut")
         .expect("serving does not panic");
+}
+
+mod nagle {
+    use std::io;
+    use std::net::SocketAddr;
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use super::warn_if_nagle_stays_on;
+
+    #[derive(Clone, Default)]
+    struct Logs(Arc<Mutex<Vec<u8>>>);
+
+    impl io::Write for Logs {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl tracing_subscriber::fmt::MakeWriter<'_> for Logs {
+        type Writer = Self;
+
+        fn make_writer(&self) -> Self {
+            self.clone()
+        }
+    }
+
+    impl Logs {
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().unwrap_or_else(PoisonError::into_inner))
+                .into_owned()
+        }
+    }
+
+    fn logging() -> (Logs, tracing::subscriber::DefaultGuard) {
+        let logs = Logs::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(logs.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::TRACE)
+            .finish();
+        (logs, crate::test_support::set_logger(subscriber))
+    }
+
+    fn peer() -> SocketAddr {
+        "192.0.2.7:4433".parse().expect("an address")
+    }
+
+    #[test]
+    fn a_connection_that_kept_nagles_algorithm_on_is_logged_at_warn_with_its_peer() {
+        let (logs, _guard) = logging();
+
+        warn_if_nagle_stays_on(Err(io::Error::other("the socket refused")), &peer());
+
+        let text = logs.text();
+        assert_eq!(text.lines().count(), 1, "{text}");
+        assert!(text.contains("WARN"), "{text}");
+        assert!(
+            text.contains("an accepted connection kept Nagle's algorithm on"),
+            "{text}"
+        );
+        assert!(text.contains("the socket refused"), "{text}");
+        assert!(text.contains("192.0.2.7:4433"), "{text}");
+    }
+
+    #[test]
+    fn a_connection_whose_nagle_algorithm_was_switched_off_logs_nothing() {
+        let (logs, _guard) = logging();
+
+        warn_if_nagle_stays_on(Ok(()), &peer());
+
+        assert_eq!(logs.text(), "");
+    }
 }

@@ -1,10 +1,10 @@
 //! The Redis server of a test cluster, in a container that goes when the value does.
 
 use crate::node_records::{BranchRecord, branch_field, branch_record};
-use crate::registration_credits::{Registration, parse_number, registration_key};
+use crate::registration_credits::{Registration, parse_number, registration_id, registration_key};
 use testcontainers::core::{ExecCommand, IntoContainerPort, WaitFor};
 use testcontainers::runners::AsyncRunner;
-use testcontainers::{ContainerAsync, GenericImage, ImageExt};
+use testcontainers::{ContainerAsync, GenericImage, ImageExt as _};
 
 const PORT: u16 = 6379;
 const READY: &str = "Ready to accept connections";
@@ -41,6 +41,13 @@ impl Server {
     }
 }
 
+/// The CPU and memory a Redis container may use, as a small managed instance has them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    pub cpus: u32,
+    pub memory_bytes: i64,
+}
+
 /// A running Redis the nodes of one cluster share.
 pub struct Redis {
     url: String,
@@ -56,11 +63,26 @@ impl Redis {
 
     /// `server`, started in Docker.
     pub async fn start_of(server: Server) -> Result<Self, RedisUnavailable> {
+        Self::start_limited(server, None).await
+    }
+
+    /// `server`, started in Docker with at most `limits` of the machine, when there are any.
+    pub async fn start_limited(
+        server: Server,
+        limits: Option<Limits>,
+    ) -> Result<Self, RedisUnavailable> {
         let (image, tag) = server.image();
         let container = GenericImage::new(image, tag)
             .with_exposed_port(PORT.tcp())
             .with_wait_for(WaitFor::message_on_stdout(READY))
             .with_container_name(crate::container_name::unique("redis"))
+            .with_host_config_modifier(move |host| {
+                if let Some(Limits { cpus, memory_bytes }) = limits {
+                    host.nano_cpus = Some(i64::from(cpus) * 1_000_000_000);
+                    host.memory = Some(memory_bytes);
+                    host.memory_swap = Some(memory_bytes);
+                }
+            })
             .start()
             .await?;
         let host = container.get_host().await?;
@@ -70,6 +92,33 @@ impl Redis {
             server,
             container,
         })
+    }
+
+    /// What the container's cgroup says it may use: the CPU quota and period, then the memory limit.
+    pub async fn cgroup_limits(&self) -> Result<String, RedisUnavailable> {
+        let mut read = self
+            .container
+            .exec(ExecCommand::new([
+                "cat",
+                "/sys/fs/cgroup/cpu.max",
+                "/sys/fs/cgroup/memory.max",
+            ]))
+            .await?;
+        let stdout = read.stdout_to_vec().await?;
+        Ok(String::from_utf8_lossy(&stdout)
+            .replace('\n', " ")
+            .trim()
+            .to_owned())
+    }
+
+    /// The report of one section of the server's `INFO`, as the server prints it.
+    pub async fn info(&self, section: &str) -> Result<String, RedisUnavailable> {
+        let mut read = self
+            .container
+            .exec(ExecCommand::new([self.server.cli(), "info", section]))
+            .await?;
+        let stdout = read.stdout_to_vec().await?;
+        Ok(String::from_utf8_lossy(&stdout).into_owned())
     }
 
     pub fn url(&self) -> &str {
@@ -152,6 +201,20 @@ impl Redis {
             }
         }
         Ok(registrations)
+    }
+
+    /// The ids of the registrations that serve `op`, which the cluster has not yet seen removed, sorted.
+    pub async fn registered_ids(&self, op: &str) -> Result<Vec<String>, RedisUnavailable> {
+        let mut ids = Vec::new();
+        for members_key in self.keys(&format!("*members:{op}")).await? {
+            for entry in self.zset_entries(&members_key).await? {
+                if let Some(reg_id) = registration_id(&entry) {
+                    ids.push(reg_id.to_owned());
+                }
+            }
+        }
+        ids.sort();
+        Ok(ids)
     }
 
     /// The record of the branch of `group` of the call `call_id`, as the Backend holds it now: nothing for a call

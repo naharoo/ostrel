@@ -3,11 +3,12 @@
 use ostrel_core::call_log::CallLogContext;
 use ostrel_core::responders::{
     AttemptHeartbeat, AttemptState, RegisterError, RegisterRefused, Registered, RegistrationError,
-    RegistrationRequest, ReportedResult, ResultAck, Unauthenticated,
+    RegistrationRequest, Reopened, ReportedResult, ResultAck, Unauthenticated,
 };
 use ostrel_core::stop_notices::StopInbox;
 use ostrel_proto::identifiers::{AttemptRef, RegId};
 use ostrel_proto::ostrel::gateway::v1 as wire;
+use tokio::task::JoinSet;
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
 use tonic::Status;
 use tracing::Instrument as _;
@@ -99,12 +100,16 @@ async fn write(
 enum Woke {
     Drained,
     ClaimDue,
+    Queued(RegId),
+    /// A subscription the Session asked for again came back, or the task that was to bring it did not.
+    Reopened(Option<(RegId, Reopened)>),
     Stopped(AttemptRef),
     Asked(Option<Result<Box<wire::SessionClientFrame>, Status>>),
 }
 
-/// Reads the Session's frames until it closes: a frame the responder sent, the claim its credits are due, or
-/// the drain of the node. Once a responder sent `Drain`, the Session makes no new claim: every claim a step
+/// Reads the Session's frames until it closes: a frame the responder sent, the claim its credits are due, a
+/// call queued for one of its registrations, which claims for that registration at once, or the drain of the
+/// node. Once a responder sent `Drain`, the Session makes no new claim: every claim a step
 /// makes writes its invocations before the next frame is read, and a claim whose answer is unknown is repeated
 /// at each claim tick, whether or not its registration was given up since. One that listed `drain_ack` is then
 /// sent `Drained` after every invocation the Backend claimed; one that did not is sent no `Drained`. A Session whose access token has run out closes
@@ -125,6 +130,7 @@ async fn exchange(
     let mut stops = service.stops.listen();
     let mut draining_responder = false;
     let mut drained_owed = false;
+    let mut reopens: JoinSet<(RegId, Reopened)> = JoinSet::new();
     loop {
         if let Err(unauthenticated) = session.instance.token.check(service.authentication.now()) {
             return close(sink, &unauthenticated).await;
@@ -132,6 +138,8 @@ async fn exchange(
         let woke = tokio::select! {
             () = drain.drained() => Woke::Drained,
             _ = claims.tick() => Woke::ClaimDue,
+            reg_id = session.registrations.next_wake() => Woke::Queued(reg_id),
+            Some(joined) = reopens.join_next() => Woke::Reopened(joined.ok()),
             stopped = next_stop(&mut stops) => Woke::Stopped(stopped),
             frame = next_frame(&mut frames) => Woke::Asked(frame.map(|read| read.map(Box::new))),
         };
@@ -145,7 +153,21 @@ async fn exchange(
                     Step::Over => Step::Over,
                 }
             }
-            Woke::ClaimDue => claim_due(service, session, sink).await,
+            Woke::ClaimDue => {
+                ask_for_reopens(service, &mut session, &mut reopens);
+                claim_due(service, session, sink).await
+            }
+            Woke::Reopened(None) => Step::Go(session),
+            Woke::Reopened(Some((reg_id, outcome))) => {
+                let held = session.registrations.watch_reopened(&reg_id, outcome);
+                if held && !draining_responder {
+                    claim(service, session, reg_id, sink).await
+                } else {
+                    Step::Go(session)
+                }
+            }
+            Woke::Queued(_) if draining_responder => Step::Go(session),
+            Woke::Queued(reg_id) => claim(service, session, reg_id, sink).await,
             Woke::Asked(None) => return,
             Woke::Asked(Some(Err(status))) => {
                 tracing::debug!(%status, "the stream of a responder's session broke");
@@ -182,6 +204,20 @@ async fn exchange(
             Step::Go(next) => session = next,
             Step::Over => return,
         }
+    }
+}
+
+/// Asks the Backend, beside the Session's frames, to subscribe again each registration whose queue watch is
+/// closed. The answer is one more wake of the loop, which then claims for the registration, so a call queued
+/// while the subscription was closed is not left to the next tick.
+fn ask_for_reopens(
+    service: &GatewayService,
+    session: &mut Session,
+    reopens: &mut JoinSet<(RegId, Reopened)>,
+) {
+    for (reg_id, channels) in session.registrations.reopen_requests() {
+        let subscribing = (service.responders.reopen)(channels);
+        reopens.spawn(async move { (reg_id, subscribing.await) });
     }
 }
 

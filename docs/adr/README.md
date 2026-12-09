@@ -199,3 +199,6 @@ File names are `NNNN-kebab-case-title.md`.
 | [0176](0176-the-clock-port-also-waits-so-that-a-test-holds-every-duration-a-node-waits-on.md) | The Clock port also waits, so that a test holds every duration a node waits on | Accepted |
 | [0177](0177-a-cluster-on-a-manual-clock-can-stand-still-between-its-advances.md) | A cluster on a manual clock stands still between its advances | Accepted |
 | [0180](0180-a-node-s-shutdown-ends-within-the-drain-timeout-plus-the-shutdown-grace-and-what-is-still-open-then-is-cut.md) | A node's shutdown ends within `node.drain_timeout` plus `node.shutdown_grace`, and what is still open then is cut | Accepted |
+| [0182](0182-the-benchmark-harness-is-a-binary-that-drives-real-nodes-and-prints-a-table.md) | The benchmark harness is a binary that drives real nodes and prints a table | Accepted |
+| [0185](0185-a-node-sets-no-delay-on-every-connection-a-listener-accepts.md) | A node sets no-delay on every connection a listener accepts | Accepted |
+| [0186](0186-a-registration-is-woken-by-the-notifications-of-its-queues-and-polls-where-it-has-none.md) | A registration is woken by the notifications of its queues and polls where it has none | Accepted |

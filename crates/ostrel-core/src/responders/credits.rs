@@ -2,12 +2,14 @@
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
+use std::ops::Bound;
 
-use ostrel_backend::types::{ClaimId, RegRenewal, SessionId};
+use ostrel_backend::types::{Channel, ClaimId, RegRenewal, SessionId};
 use ostrel_backend::{BackendError, CLAIM_REPLAY_WINDOW};
 use ostrel_proto::identifiers::{AttemptRef, RegId};
 use tokio::time::Instant;
 
+use super::queue_watch::{QueueWatch, Reopened};
 use super::settings::Capacity;
 
 /// The registrations of one Session, each with the credits its responder granted and the attempts the node
@@ -21,6 +23,9 @@ pub struct SessionRegistrations {
     rebound: Vec<AttemptRef>,
     /// Whether the responder said it takes no more invocations: no registration holds a credit from then on.
     credits_stopped: bool,
+    /// The registration `next_wake` woke last, after which the next one is looked for, so that a registration
+    /// that always has a call queued cannot starve the wakes of the others.
+    last_woken: Option<RegId>,
 }
 
 #[derive(Debug)]
@@ -37,6 +42,8 @@ struct HeldRegistration {
     /// Whether the responder gave the registration up. It is kept only for the claim in `unanswered`, until a
     /// repeat of it is answered: it counts as no registration, holds no credit and takes no grant.
     released: bool,
+    /// The notifications of the queues the registration claims from, where the Backend publishes them.
+    queues: Option<QueueWatch>,
 }
 
 /// A claim the Backend did not answer in a way that says what it took.
@@ -108,7 +115,68 @@ impl SessionRegistrations {
                 claims: 0,
                 unanswered: None,
                 released: false,
+                queues: None,
             });
+    }
+
+    /// Keeps the notifications of the queues a registration claims from, for as long as the Session holds it.
+    /// A registration the Session does not hold is not watched. The one registration that is held and released
+    /// at once, which keeps its entry for an unanswered claim, cannot be met here: `hold` takes it back first.
+    pub fn watch_queues(&mut self, reg_id: &RegId, queues: QueueWatch) {
+        if let Some(held) = self.held.get_mut(reg_id) {
+            held.queues = Some(queues);
+        }
+    }
+
+    /// The subscriptions to ask the Backend for: the channels of each registration whose queue watch is closed
+    /// and has none being asked for. Each is asked for once until its answer comes back through
+    /// [`Self::watch_reopened`].
+    pub fn reopen_requests(&mut self) -> Vec<(RegId, Vec<Channel>)> {
+        self.held
+            .iter_mut()
+            .filter_map(|(reg_id, held)| {
+                let channels = held.queues.as_mut()?.reopen_request()?;
+                Some((*reg_id, channels))
+            })
+            .collect()
+    }
+
+    /// Hands a registration's watch the answer to its subscription. Whether the Session still holds the
+    /// registration: where it does not, the answer is dropped, and the stream with it, so the Backend lets go.
+    pub fn watch_reopened(&mut self, reg_id: &RegId, outcome: Reopened) -> bool {
+        match self
+            .held
+            .get_mut(reg_id)
+            .and_then(|held| held.queues.as_mut())
+        {
+            Some(queues) => {
+                queues.reopened(outcome);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The registration a call was queued for, which then claims at once instead of at the poll interval. The
+    /// registrations are looked at in turn, starting after the one woken last. It stays pending while no call was
+    /// queued. Dropping it loses nothing: a call queued meanwhile is read by the next.
+    pub async fn next_wake(&mut self) -> RegId {
+        std::future::poll_fn(|context| {
+            let last = self.last_woken;
+            let after = last.map_or(Bound::Unbounded, Bound::Excluded);
+            let woken = first_woken(self.held.range_mut((after, Bound::Unbounded)), context)
+                .or_else(|| {
+                    last.and_then(|last| first_woken(self.held.range_mut(..=last), context))
+                });
+            match woken {
+                Some(reg_id) => {
+                    self.last_woken = Some(reg_id);
+                    std::task::Poll::Ready(reg_id)
+                }
+                None => std::task::Poll::Pending,
+            }
+        })
+        .await
     }
 
     /// Gives the registration up. The attempts it claimed keep running on the Session, which still holds them
@@ -121,6 +189,7 @@ impl SessionRegistrations {
         if held.unanswered.is_some() {
             held.released = true;
             held.credits = 0;
+            held.queues = None;
         } else {
             self.held.remove(reg_id);
         }
@@ -407,6 +476,21 @@ impl HeldRegistration {
         let in_flight = u32::try_from(self.in_flight.len()).unwrap_or(u32::MAX);
         self.capacity.get().saturating_sub(in_flight)
     }
+}
+
+/// The first of the registrations, in the order given, that has a call queued for it.
+fn first_woken<'a>(
+    registrations: impl Iterator<Item = (&'a RegId, &'a mut HeldRegistration)>,
+    context: &mut std::task::Context<'_>,
+) -> Option<RegId> {
+    for (reg_id, held) in registrations {
+        if let Some(queues) = held.queues.as_mut()
+            && queues.poll_enqueued(context).is_ready()
+        {
+            return Some(*reg_id);
+        }
+    }
+    None
 }
 
 #[cfg(test)]

@@ -62,9 +62,10 @@ coverage:
     cargo llvm-cov report --lcov --output-path lcov.info
     cargo llvm-cov report --summary-only
 
-# Benchmarks
-bench:
-    cargo bench --workspace --all-features --locked --exclude ostrel-e2e
+# Benchmarks: real nodes over the SDK on a Redis limited to 2 vCPU and 3 GiB, and on the memory Backend (needs Docker); asserts no number
+bench *args:
+    cargo build --release --locked --package ostrel-e2e --bins
+    cargo run --release --locked --package ostrel-bench -- {{args}}
 
 # The done-gate: everything a change must pass
 ready: fmt-check lint arch test doc deny
