@@ -5,7 +5,7 @@ use ostrel_e2e::cluster::{Cluster, ClusterOptions, ControlAnswer};
 use ostrel_e2e::config_options::{ConfigOptions, ControlPrincipal, ControlRole};
 use ostrel_e2e::descriptors::Contract;
 use ostrel_e2e::node_config::Extra;
-use ostrel_e2e::wait::{GRACE, until};
+use ostrel_e2e::wait::{GRACE, read_within, until};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::ostrel::gateway::v1::{Deregister, invoke_server_frame, session_client_frame};
 use ostrel_testkit::billing_contract::DESCRIPTOR_SET;
@@ -336,11 +336,18 @@ async fn accepted_revision<Out>(
         ostrel_proto::ostrel::gateway::v1::InvokeServerFrame,
     >,
 ) -> Result<u32, Box<dyn std::error::Error>> {
-    loop {
-        match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
-            Some(invoke_server_frame::Frame::Accepted(accepted)) => return Ok(accepted.revision),
-            Some(invoke_server_frame::Frame::Keepalive(_)) => {}
-            other => return Err(format!("the stream answered {other:?} before Accepted").into()),
+    read_within::<_, Box<dyn std::error::Error>>("the Accepted frame of a call", GRACE, async {
+        loop {
+            match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
+                Some(invoke_server_frame::Frame::Accepted(accepted)) => {
+                    return Ok(accepted.revision);
+                }
+                Some(invoke_server_frame::Frame::Keepalive(_)) => {}
+                other => {
+                    return Err(format!("the stream answered {other:?} before Accepted").into());
+                }
+            }
         }
-    }
+    })
+    .await
 }

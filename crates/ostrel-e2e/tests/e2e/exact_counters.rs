@@ -10,6 +10,7 @@ use std::error::Error;
 use ostrel_backend::types::ExpiryKind;
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::metrics;
+use ostrel_e2e::session_fence::Dead;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_sdk::OutcomeCode;
@@ -21,7 +22,7 @@ use crate::quotas::{
     written_with_every_call_counted,
 };
 use crate::support::{
-    FIRST_BACKOFF, LEASE_TTL, LONGEST_CALL, Test, accepted, create_call, failed,
+    FIRST_BACKOFF, LONGEST_CALL, Test, accepted, create_call, failed,
     past_the_avoiding_of_the_retry, retry_policy, retrying, until_backing_off,
 };
 
@@ -212,17 +213,15 @@ async fn a_workload_with_known_numbers_is_counted_exactly_by_every_counter_over_
     responder
         .event("the first attempt starting", &started, GRACE)
         .await?;
+    let session = cluster.session_serving(Orders::CREATE, GROUP).await?;
     let mut standby = cluster.responder(0, GROUP, 1)?;
-    responder.kill().await?;
-    cluster
-        .advance_clock_renewing(
-            LEASE_TTL.saturating_sub(std::time::Duration::from_secs(1)),
-            Orders::CREATE,
-            1,
-        )
+    standby.until_ready(GRACE).await?;
+    let killed = cluster
+        .kill_responder(&mut responder, None, &session)
         .await?;
+    let call = redelivered.call_id().to_string();
     cluster
-        .advance_clock_renewing(std::time::Duration::from_secs(2), Orders::CREATE, 1)
+        .advance_clock_past_the_lease(Orders::CREATE, 1, &[Dead::new(&killed, &call)])
         .await?;
     standby
         .event("the redelivered attempt starting", &started, GRACE)

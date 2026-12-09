@@ -2,7 +2,7 @@
 
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::raw_client::{RawError, RawStream, hello};
-use ostrel_e2e::wait::GRACE;
+use ostrel_e2e::wait::{GRACE, read_within};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use ostrel_proto::ostrel::gateway::v1::{
     CallHeader, CancelCall, Executed as WireExecuted, Final, InvokeClientFrame,
@@ -25,16 +25,19 @@ use crate::support::{
 async fn status_of<Out, In: std::fmt::Debug>(
     stream: &mut RawStream<Out, In>,
 ) -> Result<(Code, String), Box<dyn std::error::Error>> {
-    loop {
-        match stream.next(GRACE).await {
-            Err(RawError::Status(status)) => {
-                return Ok((status.code(), status.message().to_owned()));
+    read_within::<_, Box<dyn std::error::Error>>("the status of a stream", GRACE, async {
+        loop {
+            match stream.next(GRACE).await {
+                Err(RawError::Status(status)) => {
+                    return Ok((status.code(), status.message().to_owned()));
+                }
+                Ok(Some(_frame)) => {}
+                Ok(None) => return Ok((Code::Ok, "the stream ended without a status".to_owned())),
+                Err(other) => return Err(other.into()),
             }
-            Ok(Some(_frame)) => {}
-            Ok(None) => return Ok((Code::Ok, "the stream ended without a status".to_owned())),
-            Err(other) => return Err(other.into()),
         }
-    }
+    })
+    .await
 }
 
 fn header(frame_of: invoke_client_frame::Frame) -> InvokeClientFrame {

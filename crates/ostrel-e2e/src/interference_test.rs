@@ -3,6 +3,9 @@ use ostrel_proto::identifiers::{CallId, OpId};
 
 use super::*;
 
+const LAUNCH: &str = "launch-7";
+const OTHER_LAUNCH: &str = "launch-8";
+
 /// A directory of this test alone, removed when the test ends.
 struct Dir(PathBuf);
 
@@ -39,13 +42,13 @@ fn enqueued() -> Event {
 #[test]
 fn a_node_whose_arm_file_does_not_exist_delivers_everything_holds_nothing_and_says_nothing() {
     let dir = Dir::new();
-    let node = FileInterference::of_process(dir.0.clone(), 7);
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
 
     assert!(node.delivers(&call_changed()));
     assert!(!node.holds("dispatch"));
     assert_eq!(
         Interventions::in_dir(dir.0.clone())
-            .acknowledged(7)
+            .acknowledged(LAUNCH)
             .expect("nothing was said"),
         Vec::<String>::new()
     );
@@ -55,15 +58,15 @@ fn a_node_whose_arm_file_does_not_exist_delivers_everything_holds_nothing_and_sa
 fn an_armed_kind_is_dropped_and_acknowledged_and_another_kind_is_delivered() {
     let dir = Dir::new();
     let scenario = Interventions::in_dir(dir.0.clone());
-    let node = FileInterference::of_process(dir.0.clone(), 7);
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
     scenario
-        .drop_notifications(7, "CallChanged")
+        .drop_notifications(LAUNCH, "CallChanged")
         .expect("armed");
 
     assert!(!node.delivers(&call_changed()));
     assert!(node.delivers(&enqueued()));
     assert_eq!(
-        scenario.acknowledged(7).expect("said"),
+        scenario.acknowledged(LAUNCH).expect("said"),
         ["dropped CallChanged"]
     );
 }
@@ -72,15 +75,15 @@ fn an_armed_kind_is_dropped_and_acknowledged_and_another_kind_is_delivered() {
 fn every_notification_of_an_armed_kind_is_dropped_and_each_is_acknowledged() {
     let dir = Dir::new();
     let scenario = Interventions::in_dir(dir.0.clone());
-    let node = FileInterference::of_process(dir.0.clone(), 7);
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
     scenario
-        .drop_notifications(7, "CallChanged")
+        .drop_notifications(LAUNCH, "CallChanged")
         .expect("armed");
 
     assert!(!node.delivers(&call_changed()));
     assert!(!node.delivers(&call_changed()));
     assert_eq!(
-        scenario.acknowledged(7).expect("said"),
+        scenario.acknowledged(LAUNCH).expect("said"),
         ["dropped CallChanged", "dropped CallChanged"]
     );
 }
@@ -89,12 +92,15 @@ fn every_notification_of_an_armed_kind_is_dropped_and_each_is_acknowledged() {
 fn a_held_method_is_held_and_acknowledged_and_another_method_is_not() {
     let dir = Dir::new();
     let scenario = Interventions::in_dir(dir.0.clone());
-    let node = FileInterference::of_process(dir.0.clone(), 7);
-    scenario.hold(7, "dispatch").expect("armed");
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    scenario.hold(LAUNCH, "dispatch").expect("armed");
 
     assert!(node.holds("dispatch"));
     assert!(!node.holds("admit"));
-    assert_eq!(scenario.acknowledged(7).expect("said"), ["held dispatch"]);
+    assert_eq!(
+        scenario.acknowledged(LAUNCH).expect("said"),
+        ["held dispatch"]
+    );
 }
 
 #[test]
@@ -103,7 +109,7 @@ fn a_method_the_backend_never_holds_is_refused_loudly_and_arms_nothing() {
     let scenario = Interventions::in_dir(dir.0.clone());
 
     let refused = scenario
-        .hold(7, "admit")
+        .hold(LAUNCH, "admit")
         .expect_err("a hold the node would never apply is refused");
 
     assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
@@ -111,16 +117,18 @@ fn a_method_the_backend_never_holds_is_refused_loudly_and_arms_nothing() {
         refused.to_string(),
         "the node holds no call of the Backend method `admit`; only `dispatch` can be held"
     );
-    assert!(!FileInterference::of_process(dir.0.clone(), 7).holds("admit"));
+    assert!(!FileInterference::of_launch(dir.0.clone(), LAUNCH).holds("admit"));
 }
 
 #[test]
 fn a_hold_does_not_drop_and_a_drop_does_not_hold() {
     let dir = Dir::new();
     let scenario = Interventions::in_dir(dir.0.clone());
-    let node = FileInterference::of_process(dir.0.clone(), 7);
-    scenario.hold(7, "dispatch").expect("armed");
-    scenario.drop_notifications(7, "Enqueued").expect("armed");
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    scenario.hold(LAUNCH, "dispatch").expect("armed");
+    scenario
+        .drop_notifications(LAUNCH, "Enqueued")
+        .expect("armed");
 
     assert!(node.delivers(&call_changed()));
     assert!(!node.holds("Enqueued"));
@@ -129,19 +137,19 @@ fn a_hold_does_not_drop_and_a_drop_does_not_hold() {
 }
 
 #[test]
-fn the_arm_file_of_another_process_does_not_touch_this_node() {
+fn the_arm_file_of_another_launch_does_not_touch_this_node() {
     let dir = Dir::new();
     let scenario = Interventions::in_dir(dir.0.clone());
     scenario
-        .drop_notifications(8, "CallChanged")
+        .drop_notifications(OTHER_LAUNCH, "CallChanged")
         .expect("armed");
-    scenario.hold(8, "dispatch").expect("armed");
-    let node = FileInterference::of_process(dir.0.clone(), 7);
+    scenario.hold(OTHER_LAUNCH, "dispatch").expect("armed");
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
 
     assert!(node.delivers(&call_changed()));
     assert!(!node.holds("dispatch"));
     assert_eq!(
-        scenario.acknowledged(7).expect("said"),
+        scenario.acknowledged(LAUNCH).expect("said"),
         Vec::<String>::new()
     );
 }
@@ -150,14 +158,16 @@ fn the_arm_file_of_another_process_does_not_touch_this_node() {
 fn a_disarmed_node_delivers_again_and_disarming_a_node_never_armed_is_not_an_error() {
     let dir = Dir::new();
     let scenario = Interventions::in_dir(dir.0.clone());
-    let node = FileInterference::of_process(dir.0.clone(), 7);
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
     scenario
-        .drop_notifications(7, "CallChanged")
+        .drop_notifications(LAUNCH, "CallChanged")
         .expect("armed");
     assert!(!node.delivers(&call_changed()));
 
-    scenario.disarm(7).expect("disarmed");
-    scenario.disarm(9).expect("a node never armed is disarmed");
+    scenario.disarm(LAUNCH).expect("disarmed");
+    scenario
+        .disarm(OTHER_LAUNCH)
+        .expect("a node never armed is disarmed");
 
     assert!(node.delivers(&call_changed()));
 }
@@ -166,18 +176,18 @@ fn a_disarmed_node_delivers_again_and_disarming_a_node_never_armed_is_not_an_err
 #[should_panic(expected = "the chaos arm file holds `explode CallChanged`, which is no directive")]
 fn an_arm_file_with_an_unknown_directive_is_refused_loudly() {
     let dir = Dir::new();
-    std::fs::write(arm_file(&dir.0, 7), "explode CallChanged\n").expect("written");
+    std::fs::write(arm_file(&dir.0, LAUNCH), "explode CallChanged\n").expect("written");
 
-    FileInterference::of_process(dir.0.clone(), 7).delivers(&call_changed());
+    FileInterference::of_launch(dir.0.clone(), LAUNCH).delivers(&call_changed());
 }
 
 #[test]
 #[should_panic(expected = "the chaos arm file holds `drop`, which is no directive")]
 fn an_arm_file_with_a_directive_that_names_nothing_is_refused_loudly() {
     let dir = Dir::new();
-    std::fs::write(arm_file(&dir.0, 7), "drop\n").expect("written");
+    std::fs::write(arm_file(&dir.0, LAUNCH), "drop\n").expect("written");
 
-    FileInterference::of_process(dir.0.clone(), 7).delivers(&call_changed());
+    FileInterference::of_launch(dir.0.clone(), LAUNCH).delivers(&call_changed());
 }
 
 #[test]
@@ -208,14 +218,14 @@ fn every_kind_of_event_has_its_own_name() {
 async fn a_scenario_waits_until_the_node_has_said_what_it_did() {
     let dir = Dir::new();
     let scenario = Interventions::in_dir(dir.0.clone());
-    let node = FileInterference::of_process(dir.0.clone(), 7);
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
     scenario
-        .drop_notifications(7, "CallChanged")
+        .drop_notifications(LAUNCH, "CallChanged")
         .expect("armed");
     assert!(!node.delivers(&call_changed()));
 
     scenario
-        .until_acknowledged(7, "dropped CallChanged")
+        .until_acknowledged(LAUNCH, "dropped CallChanged")
         .await
         .expect("the node said it");
 }
@@ -226,7 +236,7 @@ async fn a_scenario_that_the_node_never_answers_is_told_what_it_waited_for() {
     let scenario = Interventions::in_dir(dir.0.clone());
 
     let stalled = scenario
-        .until_acknowledged(7, "dropped CallChanged")
+        .until_acknowledged(LAUNCH, "dropped CallChanged")
         .await
         .expect_err("the node said nothing");
 
@@ -241,12 +251,12 @@ async fn a_scenario_that_the_node_never_answers_is_told_what_it_waited_for() {
 #[test]
 fn a_directive_whose_line_is_not_ended_yet_is_not_armed() {
     let dir = Dir::new();
-    let node = FileInterference::of_process(dir.0.clone(), 7);
-    std::fs::write(arm_file(&dir.0, 7), "hold dispatch").expect("a partial line is written");
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    std::fs::write(arm_file(&dir.0, LAUNCH), "hold dispatch").expect("a partial line is written");
 
     assert!(!node.holds("dispatch"));
 
-    std::fs::write(arm_file(&dir.0, 7), "hold dispatch\n").expect("the line is ended");
+    std::fs::write(arm_file(&dir.0, LAUNCH), "hold dispatch\n").expect("the line is ended");
     assert!(node.holds("dispatch"));
 }
 
@@ -254,13 +264,13 @@ fn a_directive_whose_line_is_not_ended_yet_is_not_armed() {
 fn arming_leaves_every_directive_in_the_arm_file_and_no_other_file() {
     let dir = Dir::new();
     let scenario = Interventions::in_dir(dir.0.clone());
-    scenario.hold(7, "dispatch").expect("armed");
+    scenario.hold(LAUNCH, "dispatch").expect("armed");
     scenario
-        .drop_notifications(7, "CallChanged")
+        .drop_notifications(LAUNCH, "CallChanged")
         .expect("armed");
 
     assert_eq!(
-        std::fs::read_to_string(arm_file(&dir.0, 7)).expect("the arm file"),
+        std::fs::read_to_string(arm_file(&dir.0, LAUNCH)).expect("the arm file"),
         "hold dispatch\ndrop CallChanged\n"
     );
     let mut files: Vec<_> = std::fs::read_dir(&dir.0)
@@ -268,5 +278,17 @@ fn arming_leaves_every_directive_in_the_arm_file_and_no_other_file() {
         .map(|entry| entry.expect("an entry").file_name())
         .collect();
     files.sort();
-    assert_eq!(files, [std::ffi::OsString::from("chaos-7.arm")]);
+    assert_eq!(files, [std::ffi::OsString::from("chaos-launch-7.arm")]);
+}
+
+#[test]
+fn a_node_told_a_directory_and_no_launch_token_is_refused_and_one_told_no_directory_is_not_decorated()
+ {
+    let dir = Dir::new();
+    let directory = Some(dir.0.clone().into_os_string());
+
+    assert!(decorator_of(directory.clone(), None).is_err());
+    assert!(decorator_of(directory.clone(), Some(String::new())).is_err());
+    assert!(decorator_of(directory, Some(LAUNCH.to_owned())).is_ok());
+    assert!(decorator_of(None, None).is_ok());
 }

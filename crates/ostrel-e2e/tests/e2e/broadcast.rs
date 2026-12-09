@@ -21,7 +21,7 @@ use ostrel_e2e::proxy::Proxy;
 use ostrel_e2e::raw_client::{RawClient, RawStream, call_header};
 use ostrel_e2e::responder_process::ResponderProcess;
 use ostrel_e2e::session_fence::Dead;
-use ostrel_e2e::wait::{GRACE, bounded, until};
+use ostrel_e2e::wait::{GRACE, bounded, read_within, until};
 use ostrel_e2e::warehouse::{Behaviour, notice_gate, notice_order, receipt_number};
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
@@ -791,6 +791,7 @@ async fn a_branch_whose_responder_is_killed_is_redelivered_alone_and_the_other_b
             .event("the branch starting", &started, GRACE)
             .await?;
     }
+    let session = cluster.session_serving(Notices::REPLICATE, "south").await?;
     let mut standby = cluster.broadcast_responder(3, "south", 2)?;
     standby.until_ready(GRACE).await?;
     for group in ["east", "north"] {
@@ -800,7 +801,7 @@ async fn a_branch_whose_responder_is_killed_is_redelivered_alone_and_the_other_b
         })
         .await?;
     }
-    let killed = cluster.kill_responder(&mut lost, None).await?;
+    let killed = cluster.kill_responder(&mut lost, None, &session).await?;
     let called = call.call_id.to_string();
     cluster
         .advance_clock_past_the_lease(Notices::REPLICATE, 3, &[Dead::new(&killed, &called)])
@@ -1311,23 +1312,26 @@ async fn a_broadcast_throttled_at_admission_is_waited_out_and_runs_every_branch_
 async fn next_content<Out>(
     stream: &mut RawStream<Out, InvokeServerFrame>,
 ) -> Result<invoke_server_frame::Frame, Box<dyn Error>> {
-    loop {
-        match stream
-            .next(GRACE)
-            .await?
-            .and_then(|frame| frame.frame)
-            .ok_or("the stream ended")?
-        {
-            invoke_server_frame::Frame::Keepalive(_) => {}
-            frame @ (invoke_server_frame::Frame::Accepted(_)
-            | invoke_server_frame::Frame::Item(_)
-            | invoke_server_frame::Frame::Credits(_)
-            | invoke_server_frame::Frame::Progress(_)
-            | invoke_server_frame::Frame::Branch(_)
-            | invoke_server_frame::Frame::Final(_)
-            | invoke_server_frame::Frame::Moved(_)) => return Ok(frame),
+    read_within::<_, Box<dyn Error>>("a frame that is not a keepalive", GRACE, async {
+        loop {
+            match stream
+                .next(GRACE)
+                .await?
+                .and_then(|frame| frame.frame)
+                .ok_or("the stream ended")?
+            {
+                invoke_server_frame::Frame::Keepalive(_) => {}
+                frame @ (invoke_server_frame::Frame::Accepted(_)
+                | invoke_server_frame::Frame::Item(_)
+                | invoke_server_frame::Frame::Credits(_)
+                | invoke_server_frame::Frame::Progress(_)
+                | invoke_server_frame::Frame::Branch(_)
+                | invoke_server_frame::Frame::Final(_)
+                | invoke_server_frame::Frame::Moved(_)) => return Ok(frame),
+            }
         }
-    }
+    })
+    .await
 }
 
 /// The next frame, which must be a `branch`.

@@ -51,6 +51,7 @@ async fn every_call_reaches_a_live_responder(cluster_options: ClusterOptions) ->
         )
         .await?;
     let _alive = cluster.responder(0, "warehouse", 2)?;
+    cluster.until_credits_advertised(Orders::MOVE, 2).await?;
     killed.kill().await?;
 
     let mut completions = Vec::new();

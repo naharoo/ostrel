@@ -88,7 +88,10 @@ async fn an_attempt_that_outlives_its_timeout_is_told_to_stop_and_ends_its_call_
         )
         .await?;
     let waiting = recorded(&cluster, 0, call_id).await?;
-    responder.kill().await?;
+    let session = cluster.session_serving(Orders::CREATE, "warehouse").await?;
+    cluster
+        .kill_responder(&mut responder, None, &session)
+        .await?;
     cluster
         .advance_clock(LEASE_TTL + Duration::from_secs(1))
         .await?;
@@ -285,7 +288,13 @@ async fn a_stopping_attempt_whose_responder_is_killed_ends_only_itself_and_the_c
 -> Test {
     let cluster = cluster_with(timing_out_after_six_minutes(1, retry_policy())).await?;
     let mut first = cluster.responder(0, "warehouse", 1)?;
+    first.until_ready(GRACE).await?;
+    let first_session = cluster.session_serving(Orders::CREATE, "warehouse").await?;
     let mut second = cluster.responder(0, "warehouse", 1)?;
+    second.until_ready(GRACE).await?;
+    let second_session = cluster
+        .session_serving_besides(Orders::CREATE, "warehouse", &[&first_session])
+        .await?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("killed");
@@ -296,10 +305,10 @@ async fn a_stopping_attempt_whose_responder_is_killed_ends_only_itself_and_the_c
         (first.has_reported(&started) || second.has_reported(&started)).then_some(())
     })
     .await?;
-    let (victim, survivor) = if first.has_reported(&started) {
-        (&mut first, &mut second)
+    let (victim, victim_session, survivor) = if first.has_reported(&started) {
+        (&mut first, &first_session, &mut second)
     } else {
-        (&mut second, &mut first)
+        (&mut second, &second_session, &mut first)
     };
     cluster
         .advance_clock_renewing(PAST_THE_ATTEMPT_TIMEOUT, Orders::CREATE, 2)
@@ -311,7 +320,7 @@ async fn a_stopping_attempt_whose_responder_is_killed_ends_only_itself_and_the_c
     .await?;
     let lost_before = attempts_lost(&cluster).await?;
 
-    victim.kill().await?;
+    cluster.kill_responder(victim, None, victim_session).await?;
     cluster
         .advance_clock_renewing(FIRST_BACKOFF, Orders::CREATE, 1)
         .await?;

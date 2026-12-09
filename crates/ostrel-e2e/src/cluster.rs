@@ -1,5 +1,6 @@
 //! A cluster of `ostrel serve` processes on one Redis, with the clients and responders that talk to it.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -30,7 +31,7 @@ use crate::redis::{Limits, Redis, RedisUnavailable, Server};
 use crate::registration_credits::{renewed, served};
 use crate::responder_args::ResponderArgs;
 use crate::responder_process::ResponderProcess;
-use crate::session_fence::{Dead, Ended};
+use crate::session_fence::{Dead, Ended, LiveSession, the_one_live_session};
 use crate::shared_clock::{
     CLOCK_FILE_NAME, CLOCK_FILE_VAR, CLOCK_TOKEN_VAR, ClockFile, ClockFileError,
 };
@@ -87,6 +88,14 @@ pub enum ClusterError {
         call_id: String,
         end: u64,
         reached: u64,
+    },
+    #[error(
+        "the Sessions {live:?} hold registrations of the group {group} serving {op} and none has ended: exactly one was to be told as a responder's"
+    )]
+    SessionNotTold {
+        op: String,
+        group: String,
+        live: Vec<String>,
     },
     #[error(transparent)]
     Issuer(#[from] IssuerError),
@@ -217,7 +226,7 @@ impl Cluster {
         for node in &self.nodes {
             until("a node reading the advanced clock", GRACE, || async move {
                 match node.pid() {
-                    Some(_) => (clock.acknowledged(node.clock_token())? >= reached).then_some(()),
+                    Some(_) => (clock.acknowledged(node.launch_token())? >= reached).then_some(()),
                     None => Some(()),
                 }
             })
@@ -264,15 +273,48 @@ impl Cluster {
         })
     }
 
-    /// Kills `responder` and answers once the node that held its Session has ended it, so that no frame of the
-    /// responder is handled from then on. A responder behind `front` has its connection through the relay cut as
-    /// well: the relay may hold frames of it that it would otherwise still deliver.
+    /// The Session of the one responder of `group` that serves `op` and whose Session no node has ended: read it
+    /// while a single responder of the group serves `op`, before another that serves it starts, and hand it to
+    /// [`Cluster::kill_responder`]. Several live Sessions are an error: the harness never guesses which one is
+    /// a responder's.
+    pub async fn session_serving(
+        &self,
+        op: &str,
+        group: &str,
+    ) -> Result<LiveSession, ClusterError> {
+        self.session_serving_besides(op, group, &[]).await
+    }
+
+    /// As [`Cluster::session_serving`], for a responder started after those whose Sessions are `known`.
+    pub async fn session_serving_besides(
+        &self,
+        op: &str,
+        group: &str,
+        known: &[&LiveSession],
+    ) -> Result<LiveSession, ClusterError> {
+        let registered = self
+            .redis
+            .registered_sessions_of(op, |registered_group| registered_group == group)
+            .await?;
+        let mut ended = self.ended_sessions();
+        ended.extend(known.iter().map(|session| session.as_str().to_owned()));
+        the_one_live_session(&registered, &ended).map_err(|live| ClusterError::SessionNotTold {
+            op: op.to_owned(),
+            group: group.to_owned(),
+            live,
+        })
+    }
+
+    /// Kills `responder`, whose Session is `session`, and answers once a node has logged the end of that
+    /// Session, so that no frame of the responder is handled from then on. A responder behind `front` has its
+    /// connection through the relay cut as well: the relay may hold frames of it that it would otherwise still
+    /// deliver.
     pub async fn kill_responder(
         &self,
         responder: &mut ResponderProcess,
         front: Option<&Proxy>,
+        session: &LiveSession,
     ) -> Result<Ended, ClusterError> {
-        let wanted = self.sessions_ended() + 1;
         responder.kill().await?;
         if let Some(front) = front {
             front.cut_connections();
@@ -280,17 +322,21 @@ impl Cluster {
         until(
             "the node ending the killed responder's Session",
             GRACE,
-            || async { (self.sessions_ended() >= wanted).then_some(()) },
+            || async {
+                self.ended_sessions()
+                    .contains(session.as_str())
+                    .then_some(())
+            },
         )
         .await?;
         Ok(Ended::witnessed())
     }
 
-    fn sessions_ended(&self) -> usize {
+    fn ended_sessions(&self) -> BTreeSet<String> {
         self.nodes
             .iter()
-            .map(|node| crate::session_fence::sessions_ended(&node.logs.lines()))
-            .sum()
+            .flat_map(|node| crate::session_fence::ended_sessions(&node.logs.lines()))
+            .collect()
     }
 
     /// Moves the clock past `lease_ttl`, so that the lease of whatever nobody renews ends, in two jumps of two

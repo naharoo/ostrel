@@ -9,7 +9,7 @@ use ostrel_e2e::metrics;
 use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::raw_client::{RawStream, call_header};
 use ostrel_e2e::responder_process::ResponderProcess;
-use ostrel_e2e::wait::{CALL_TIMEOUT_NO_DELAY_REACHES, GRACE, bounded};
+use ostrel_e2e::wait::{CALL_TIMEOUT_NO_DELAY_REACHES, GRACE, bounded, read_within};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::Jitter;
@@ -395,28 +395,38 @@ pub(crate) fn cancel_frame(reason: &str) -> InvokeClientFrame {
 pub(crate) async fn accepted_call_id<Out>(
     stream: &mut RawStream<Out, InvokeServerFrame>,
 ) -> Result<CallId, Box<dyn Error>> {
-    loop {
-        match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
-            Some(invoke_server_frame::Frame::Accepted(accepted)) => {
-                return Ok(accepted.call_id.parse()?);
+    read_within::<_, Box<dyn Error>>("the Accepted frame of a call", GRACE, async {
+        loop {
+            match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
+                Some(invoke_server_frame::Frame::Accepted(accepted)) => {
+                    return Ok(accepted.call_id.parse()?);
+                }
+                Some(invoke_server_frame::Frame::Keepalive(_)) => {}
+                other => {
+                    return Err(format!("the stream answered {other:?} before Accepted").into());
+                }
             }
-            Some(invoke_server_frame::Frame::Keepalive(_)) => {}
-            other => return Err(format!("the stream answered {other:?} before Accepted").into()),
         }
-    }
+    })
+    .await
 }
 
 /// The `Accepted` frame the node writes next, skipping the keepalives before it.
 pub(crate) async fn accepted_frame<Out>(
     stream: &mut RawStream<Out, InvokeServerFrame>,
 ) -> Result<Accepted, Box<dyn Error>> {
-    loop {
-        match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
-            Some(invoke_server_frame::Frame::Accepted(accepted)) => return Ok(accepted),
-            Some(invoke_server_frame::Frame::Keepalive(_)) => {}
-            other => return Err(format!("the stream answered {other:?} before Accepted").into()),
+    read_within::<_, Box<dyn Error>>("the Accepted frame of a call", GRACE, async {
+        loop {
+            match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
+                Some(invoke_server_frame::Frame::Accepted(accepted)) => return Ok(accepted),
+                Some(invoke_server_frame::Frame::Keepalive(_)) => {}
+                other => {
+                    return Err(format!("the stream answered {other:?} before Accepted").into());
+                }
+            }
         }
-    }
+    })
+    .await
 }
 
 /// The `Final` frame the node writes next, skipping the frames of a call that is not a Broadcast before it.
@@ -424,15 +434,19 @@ pub(crate) async fn accepted_frame<Out>(
 pub(crate) async fn final_of<Out>(
     stream: &mut RawStream<Out, InvokeServerFrame>,
 ) -> Result<Final, Box<dyn Error>> {
-    loop {
-        match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
-            Some(invoke_server_frame::Frame::Final(done)) => return Ok(done),
-            Some(
-                invoke_server_frame::Frame::Keepalive(_) | invoke_server_frame::Frame::Accepted(_),
-            ) => {}
-            other => return Err(format!("the stream answered {other:?} before Final").into()),
+    read_within::<_, Box<dyn Error>>("the Final frame of a call", GRACE, async {
+        loop {
+            match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
+                Some(invoke_server_frame::Frame::Final(done)) => return Ok(done),
+                Some(
+                    invoke_server_frame::Frame::Keepalive(_)
+                    | invoke_server_frame::Frame::Accepted(_),
+                ) => {}
+                other => return Err(format!("the stream answered {other:?} before Final").into()),
+            }
         }
-    }
+    })
+    .await
 }
 
 /// What a Broadcast that is never decided is waited for, in all: the keepalives of the stream do not extend it.
@@ -601,9 +615,7 @@ pub(crate) async fn until_backing_off(
     Ok(())
 }
 
-/// The lifetime of the access tokens of a scenario that moves the clock, longer than any sum of its advances: a
-/// token that expires by the advances of the clock is a scenario about tokens, and says so itself.
-pub(crate) const TOKENS_OUT_OF_REACH_OF_THE_CLOCK: Duration = Duration::from_hours(12);
+pub(crate) use ostrel_e2e::config_options::TOKENS_OUT_OF_REACH_OF_THE_CLOCK;
 
 /// How far the clock goes to end the second a retried invocation keeps the Session that failed away: more than
 /// the second, which only a move of the clock passes.
@@ -644,8 +656,8 @@ pub(crate) async fn until_attempts_ended(
 }
 
 /// The first backoff of the retries of a [`retrying`] cluster: with equal jitter, the first retry waits at
-/// least half of it and at most all of it. The nodes read the manual clock as an offset on their own time, which
-/// flows while a scenario runs, so a backoff is minutes: the seconds a scenario takes cannot cross its bounds.
+/// least half of it and at most all of it. The manual clock stands still between the jumps of a scenario, so a
+/// backoff ends only by a jump that passes it.
 pub(crate) const FIRST_BACKOFF: Duration = Duration::from_mins(10);
 /// How long an attempt lease of a [`retrying`] cluster lasts on its manual clock.
 pub(crate) const LEASE_TTL: Duration = Duration::from_mins(15);

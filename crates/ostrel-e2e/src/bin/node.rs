@@ -35,7 +35,10 @@ fn main() -> std::process::ExitCode {
         );
         follow_advances(path, token, clock);
     }
-    ostrel::entry::start_decorated(decorator_from_environment())
+    match decorator_from_environment() {
+        Ok(decorator) => ostrel::entry::start_decorated(decorator),
+        Err(error) => failed(&error),
+    }
 }
 
 #[expect(

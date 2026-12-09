@@ -13,6 +13,11 @@ pub fn registration_key(members_key: &str, op: &str, entry: &str) -> Option<Stri
     Some(format!("{prefix}reg:{reg_id}"))
 }
 
+/// The group a members set `entry` names.
+pub fn registration_group(entry: &str) -> Option<&str> {
+    entry.split_once(SEPARATOR).map(|(group, _reg_id)| group)
+}
+
 /// The id of the registration a members set `entry` names, which the entry holds after its group.
 pub fn registration_id(entry: &str) -> Option<&str> {
     entry.split_once(SEPARATOR).map(|(_group, reg_id)| reg_id)

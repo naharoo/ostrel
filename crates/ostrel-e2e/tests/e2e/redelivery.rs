@@ -37,9 +37,10 @@ async fn a_killed_responders_at_least_once_call_is_redelivered_at_once_and_ends_
     let started = format!("started {order}");
     lost.event("the first attempt starting", &started, GRACE)
         .await?;
+    let session = cluster.session_serving(Orders::CREATE, "warehouse").await?;
     let mut standby = cluster.responder(0, "warehouse", 1)?;
     standby.until_ready(GRACE).await?;
-    let killed = cluster.kill_responder(&mut lost, None).await?;
+    let killed = cluster.kill_responder(&mut lost, None, &session).await?;
     let call = call_id.to_string();
     cluster
         .advance_clock_past_the_lease(Orders::CREATE, 1, &[Dead::new(&killed, &call)])
@@ -75,11 +76,11 @@ async fn a_killed_responders_at_least_once_call_is_redelivered_at_once_and_ends_
     Ok(())
 }
 
-/// A frame of the killed responder that the node handles after the first jump of the way past the lease must
-/// not keep its attempt alive: the relay holds the responder's frames, the responder is killed, and the frame
-/// is delivered once the node has read the first jump.
+/// Killing a responder behind a relay cuts the relay's connections, so a frame of the attempt the relay held
+/// when the responder was killed is dropped and never reaches the node: the attempt lapses with the lease and
+/// is redelivered to the standby.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_frame_of_the_killed_responder_handled_after_the_first_jump_does_not_keep_its_attempt_alive()
+async fn a_frame_the_relay_held_when_its_responder_was_killed_never_reaches_the_node_and_the_attempt_is_redelivered()
 -> Test {
     let opts = with_tokens_out_of_reach_of_the_clock(on_a_manual_clock(1));
     let cluster = cluster_with(opts).await?;
@@ -92,6 +93,7 @@ async fn a_frame_of_the_killed_responder_handled_after_the_first_jump_does_not_k
     let started = format!("started {order}");
     lost.event("the first attempt starting", &started, GRACE)
         .await?;
+    let session = cluster.session_serving(Orders::CREATE, "warehouse").await?;
     let mut standby = cluster.responder(0, "warehouse", 1)?;
     standby.until_ready(GRACE).await?;
     let call = handle.call_id().to_string().into_bytes();
@@ -102,7 +104,9 @@ async fn a_frame_of_the_killed_responder_handled_after_the_first_jump_does_not_k
         front.until_holding(),
     )
     .await?;
-    let killed = cluster.kill_responder(&mut lost, Some(&front)).await?;
+    let killed = cluster
+        .kill_responder(&mut lost, Some(&front), &session)
+        .await?;
     let step = LEASE_TTL / 3 * 2;
     let running_call = handle.call_id().to_string();
     let dead = [Dead::new(&killed, &running_call)];
@@ -141,7 +145,10 @@ async fn a_call_whose_redeliveries_are_used_up_waits_in_backoff_before_its_next_
         .event("the first attempt starting", &started, GRACE)
         .await?;
 
-    first.kill().await?;
+    let first_session = cluster.session_serving(Orders::CREATE, "warehouse").await?;
+    cluster
+        .kill_responder(&mut first, None, &first_session)
+        .await?;
     cluster
         .advance_clock(LEASE_TTL + Duration::from_secs(1))
         .await?;
@@ -149,7 +156,12 @@ async fn a_call_whose_redeliveries_are_used_up_waits_in_backoff_before_its_next_
     second
         .event("the redelivered attempt starting", &started, GRACE)
         .await?;
-    second.kill().await?;
+    let second_session = cluster
+        .session_serving_besides(Orders::CREATE, "warehouse", &[&first_session])
+        .await?;
+    cluster
+        .kill_responder(&mut second, None, &second_session)
+        .await?;
     cluster
         .advance_clock(LEASE_TTL + Duration::from_secs(1))
         .await?;

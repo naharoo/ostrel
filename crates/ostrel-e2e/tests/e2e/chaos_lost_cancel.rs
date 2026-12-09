@@ -12,7 +12,6 @@
 use ostrel_e2e::chaos::Chaos;
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::interference::Interventions;
-use ostrel_e2e::node::Node;
 use ostrel_e2e::responder_process::ResponderProcess;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::Behaviour;
@@ -77,12 +76,12 @@ fn options() -> ostrel_e2e::cluster::ClusterOptions {
     with_tokens_out_of_reach_of_the_clock(manual)
 }
 
-fn pid_of(cluster: &Cluster, node: usize) -> Result<u32, Box<dyn std::error::Error>> {
+fn launch_of(cluster: &Cluster, node: usize) -> Result<String, Box<dyn std::error::Error>> {
     Ok(cluster
         .nodes
         .get(node)
-        .and_then(Node::pid)
-        .ok_or("the dropping node has no process")?)
+        .map(|node| node.launch_token().to_owned())
+        .ok_or("the dropping node is no node")?)
 }
 
 async fn run(case: usize) -> Test {
@@ -109,12 +108,12 @@ async fn unicast(schedule: Schedule) -> Test {
         .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
 
-    let pid = pid_of(&cluster, schedule.dropping_node)?;
-    interventions.drop_notifications(pid, "CancelAttempt")?;
+    let launch = launch_of(&cluster, schedule.dropping_node)?;
+    interventions.drop_notifications(&launch, "CancelAttempt")?;
     first
         .cancel(CancelReason::try_from(CANCEL_REASON.to_owned())?)
         .await?;
-    interventions.until_acknowledged(pid, DROPPED).await?;
+    interventions.until_acknowledged(&launch, DROPPED).await?;
     responder
         .event(
             "the handler told of the cancel by the heartbeat",
@@ -166,10 +165,10 @@ async fn broadcast(schedule: Schedule) -> Test {
             .await?;
     }
 
-    let pid = pid_of(&cluster, schedule.dropping_node)?;
-    interventions.drop_notifications(pid, "CancelAttempt")?;
+    let launch = launch_of(&cluster, schedule.dropping_node)?;
+    interventions.drop_notifications(&launch, "CancelAttempt")?;
     stream.send(cancel_frame(CANCEL_REASON)).await?;
-    interventions.until_acknowledged(pid, DROPPED).await?;
+    interventions.until_acknowledged(&launch, DROPPED).await?;
     for responder in &responders {
         responder
             .event(

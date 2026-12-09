@@ -196,7 +196,12 @@ async fn the_counters_of_a_known_workload_add_up_to_its_calls_across_the_nodes_a
     responder
         .event("the handler starting", &format!("started {lost}"), GRACE)
         .await?;
-    responder.kill().await?;
+    let session = cluster
+        .session_serving(Invoices::ISSUE, "warehouse")
+        .await?;
+    cluster
+        .kill_responder(&mut responder, None, &session)
+        .await?;
     cluster
         .advance_clock(LEASE_TTL + Duration::from_secs(1))
         .await?;

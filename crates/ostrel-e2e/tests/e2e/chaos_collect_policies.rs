@@ -383,12 +383,16 @@ async fn play(schedule: Schedule, plan: Plan) -> Test {
             .await?;
     }
 
+    let session = cluster
+        .session_serving(plan.op, group_name(schedule.killed))
+        .await?;
     let killed = cluster
         .kill_responder(
             responders
                 .get_mut(schedule.killed)
                 .ok_or("no responder of the killed group")?,
             None,
+            &session,
         )
         .await?;
     let call = call_id.to_string();
@@ -491,6 +495,9 @@ async fn play_redelivery(schedule: Schedule) -> Test {
             .event("the branch starting", &started, GRACE)
             .await?;
     }
+    let session = cluster
+        .session_serving(Notices::REPLICATE, group_name(schedule.killed))
+        .await?;
     let mut standby = cluster.broadcast_responder(
         schedule.standby_node,
         GROUPS.get(schedule.killed).ok_or("no such group")?,
@@ -503,6 +510,7 @@ async fn play_redelivery(schedule: Schedule) -> Test {
                 .get_mut(schedule.killed)
                 .ok_or("no responder of the killed group")?,
             None,
+            &session,
         )
         .await?;
     let call = call_id.to_string();

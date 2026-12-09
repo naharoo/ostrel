@@ -64,8 +64,19 @@ async fn survived_a_killed_responder(
     say(&format!(
         "waiting for the lease of {LEASE:?} to end and the call to be redelivered"
     ));
+    let Timing {
+        lease_ttl,
+        reaper_interval,
+        ..
+    } = cluster.timing();
+    // The lease runs on real time here: the attempt is redelivered once the lease ended and a reaper pass claimed it.
+    let redelivery_bound = lease_ttl + reaper_interval + GRACE;
     standby
-        .event("the redelivered attempt starting", &started, GRACE)
+        .event(
+            "the redelivered attempt starting",
+            &started,
+            redelivery_bound,
+        )
         .await?;
     standby.release("held").await?;
     match bounded("the call ending", GRACE, handle.result()).await? {
@@ -99,11 +110,9 @@ async fn survived_a_killed_responder(
         other => return Err(format!("the same key was answered {other:?}").into()),
     }
     standby.release("held").await?;
-    say(&format!(
-        "the handler started once on each Responder, never a second time on the second: first {:?}, second {:?}",
-        lost.events.lines(),
-        standby.events.lines()
-    ));
+    lost.exactly(&started, 1).await?;
+    standby.exactly(&started, 1).await?;
+    say("the handler started exactly once on each Responder, so never a second time on the second");
     Ok(())
 }
 

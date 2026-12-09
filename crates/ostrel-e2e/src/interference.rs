@@ -1,9 +1,10 @@
 //! The files through which a scenario drops notifications of a node and holds its Backend calls, and through which
 //! the node says that it did.
 //!
-//! The node reads `chaos-<pid>.arm` in the directory its environment names, one directive per line:
+//! The node reads `chaos-<launch>.arm` in the directory its environment names, `<launch>` being the launch token
+//! the harness gave that start of the node, one directive per line:
 //! `drop <Kind>` drops every notification of that kind that reaches the node, and `hold <method>` holds every call
-//! of that Backend method. Each time the node does either it appends a line to `chaos-<pid>.ack`: `dropped <Kind>`
+//! of that Backend method. Each time the node does either it appends a line to `chaos-<launch>.ack`: `dropped <Kind>`
 //! or `held <method>`. A scenario waits on that line, so that "the notification was lost" is a condition it
 //! observed and never a guess. While a directive stands it applies to every notification of the kind, not to the
 //! n-th: which of several notifications arrives first at a node is not an order a scenario can fix.
@@ -22,6 +23,10 @@ use crate::wait::{GRACE, Stalled, until};
 /// and the `ostrel` binary does not.
 pub const CHAOS_DIR_VAR: &str = "OSTREL_E2E_CHAOS_DIR";
 
+/// The environment variable that names the launch of the node: one value for each start of a node, which its
+/// files are named by, because a process id is reused once its process has ended.
+pub const LAUNCH_TOKEN_VAR: &str = "OSTREL_E2E_LAUNCH_TOKEN";
+
 /// The Backend methods the node asks the interference about, which is all a `hold` directive can act on.
 const HOLDABLE_METHODS: [&str; 1] = ["dispatch"];
 
@@ -37,44 +42,61 @@ pub fn kind_of(event: &Event) -> &'static str {
     }
 }
 
-fn arm_file(dir: &Path, pid: u32) -> PathBuf {
-    dir.join(format!("chaos-{pid}.arm"))
+fn arm_file(dir: &Path, launch: &str) -> PathBuf {
+    dir.join(format!("chaos-{launch}.arm"))
 }
 
-fn ack_file(dir: &Path, pid: u32) -> PathBuf {
-    dir.join(format!("chaos-{pid}.ack"))
+fn ack_file(dir: &Path, launch: &str) -> PathBuf {
+    dir.join(format!("chaos-{launch}.ack"))
 }
+
+/// Why the environment of a node cannot say which files it interferes through.
+#[derive(Debug, thiserror::Error)]
+#[error("{CHAOS_DIR_VAR} names a directory and {LAUNCH_TOKEN_VAR} names no launch")]
+pub struct NoLaunchToken;
 
 /// The decoration of the node's Backend by the interference of the files in the directory `CHAOS_DIR_VAR`
 /// names, or none where the environment names no directory.
-pub fn decorator_from_environment() -> DecorateBackend {
-    match std::env::var_os(CHAOS_DIR_VAR) {
-        Some(dir) => {
-            let interference = Arc::new(FileInterference::of_this_process(dir.into()));
-            Box::new(move |opened| Box::new(ChaosBackend::new(opened, interference)))
-        }
-        None => Box::new(|opened| opened),
-    }
+pub fn decorator_from_environment() -> Result<DecorateBackend, NoLaunchToken> {
+    decorator_of(
+        std::env::var_os(CHAOS_DIR_VAR),
+        std::env::var(LAUNCH_TOKEN_VAR).ok(),
+    )
+}
+
+fn decorator_of(
+    dir: Option<std::ffi::OsString>,
+    launch: Option<String>,
+) -> Result<DecorateBackend, NoLaunchToken> {
+    let Some(dir) = dir else {
+        return Ok(Box::new(|opened| opened));
+    };
+    let launch = launch
+        .filter(|launch| !launch.is_empty())
+        .ok_or(NoLaunchToken)?;
+    let interference = Arc::new(FileInterference::of_launch(dir.into(), &launch));
+    Ok(Box::new(move |opened| {
+        Box::new(ChaosBackend::new(opened, interference))
+    }))
 }
 
 /// The interference of one node: what the arm file of its process says.
 #[derive(Debug, Clone)]
 pub struct FileInterference {
     dir: PathBuf,
-    pid: u32,
+    launch: String,
 }
 
 impl FileInterference {
-    pub fn of_this_process(dir: PathBuf) -> Self {
-        Self::of_process(dir, std::process::id())
-    }
-
-    pub fn of_process(dir: PathBuf, pid: u32) -> Self {
-        Self { dir, pid }
+    pub fn of_launch(dir: PathBuf, launch: &str) -> Self {
+        Self {
+            dir,
+            launch: launch.to_owned(),
+        }
     }
 
     fn armed(&self, directive: &str, subject: &str) -> bool {
-        let Ok(armed) = std::fs::read_to_string(arm_file(&self.dir, self.pid)) else {
+        let Ok(armed) = std::fs::read_to_string(arm_file(&self.dir, &self.launch)) else {
             return false;
         };
         armed
@@ -94,7 +116,7 @@ impl FileInterference {
         let written = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(ack_file(&self.dir, self.pid))
+            .open(ack_file(&self.dir, &self.launch))
             .and_then(|mut file| writeln!(file, "{what} {subject}"));
         assert!(
             written.is_ok(),
@@ -133,14 +155,14 @@ impl Interventions {
         Self { dir }
     }
 
-    /// Has the node of process `pid` drop every notification of `kind` (a name of [`kind_of`]) from now on.
-    pub fn drop_notifications(&self, pid: u32, kind: &str) -> std::io::Result<()> {
-        self.arm(pid, &format!("drop {kind}"))
+    /// Has the node of the launch `launch` drop every notification of `kind` (a name of [`kind_of`]) from now on.
+    pub fn drop_notifications(&self, launch: &str, kind: &str) -> std::io::Result<()> {
+        self.arm(launch, &format!("drop {kind}"))
     }
 
-    /// Has the node of process `pid` hold every call of the Backend method `method` from now on. A method the
+    /// Has the node of the launch `launch` hold every call of the Backend method `method` from now on. A method the
     /// node never asks about would be armed and never applied, so it is refused.
-    pub fn hold(&self, pid: u32, method: &str) -> std::io::Result<()> {
+    pub fn hold(&self, launch: &str, method: &str) -> std::io::Result<()> {
         if !HOLDABLE_METHODS.contains(&method) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -149,21 +171,21 @@ impl Interventions {
                 ),
             ));
         }
-        self.arm(pid, &format!("hold {method}"))
+        self.arm(launch, &format!("hold {method}"))
     }
 
-    /// Ends every interference of the node of process `pid`.
-    pub fn disarm(&self, pid: u32) -> std::io::Result<()> {
-        match std::fs::remove_file(arm_file(&self.dir, pid)) {
+    /// Ends every interference of the node of the launch `launch`.
+    pub fn disarm(&self, launch: &str) -> std::io::Result<()> {
+        match std::fs::remove_file(arm_file(&self.dir, launch)) {
             Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => Ok(()),
             other => other,
         }
     }
 
-    /// Adds `directive` to the arm file of `pid` by writing the whole file under another name and renaming it, so
+    /// Adds `directive` to the arm file of `launch` by writing the whole file under another name and renaming it, so
     /// that a node reading the file never sees half a line.
-    fn arm(&self, pid: u32, directive: &str) -> std::io::Result<()> {
-        let armed = arm_file(&self.dir, pid);
+    fn arm(&self, launch: &str, directive: &str) -> std::io::Result<()> {
+        let armed = arm_file(&self.dir, launch);
         let mut directives = match std::fs::read_to_string(&armed) {
             Ok(directives) => directives,
             Err(absent) if absent.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -176,19 +198,19 @@ impl Interventions {
         std::fs::rename(writing, armed)
     }
 
-    /// What the node of process `pid` has said it did, in order, one line each.
-    pub fn acknowledged(&self, pid: u32) -> std::io::Result<Vec<String>> {
-        match std::fs::read_to_string(ack_file(&self.dir, pid)) {
+    /// What the node of the launch `launch` has said it did, in order, one line each.
+    pub fn acknowledged(&self, launch: &str) -> std::io::Result<Vec<String>> {
+        match std::fs::read_to_string(ack_file(&self.dir, launch)) {
             Ok(said) => Ok(said.lines().map(str::to_owned).collect()),
             Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(unreadable) => Err(unreadable),
         }
     }
 
-    /// Waits until the node of process `pid` has said `line` (`dropped CallChanged`, `held dispatch`).
-    pub async fn until_acknowledged(&self, pid: u32, line: &str) -> Result<(), Stalled> {
+    /// Waits until the node of the launch `launch` has said `line` (`dropped CallChanged`, `held dispatch`).
+    pub async fn until_acknowledged(&self, launch: &str, line: &str) -> Result<(), Stalled> {
         until("the node saying what it interfered with", GRACE, || async {
-            self.acknowledged(pid)
+            self.acknowledged(launch)
                 .ok()
                 .filter(|said| said.iter().any(|said| said == line))
                 .map(|_said| ())

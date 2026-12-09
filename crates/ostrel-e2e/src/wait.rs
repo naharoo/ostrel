@@ -160,6 +160,19 @@ pub async fn bounded<T>(
         .map_err(|_elapsed| Stalled { what, within })
 }
 
+/// The answer of a read that loops over the frames of a stream, such as one that skips keepalives: the loop as a
+/// whole is bounded by `within`, so frames that keep coming cannot hold back the one that never does.
+pub async fn read_within<T, E: Into<Box<dyn std::error::Error>>>(
+    what: &'static str,
+    within: Duration,
+    reading: impl Future<Output = Result<T, E>>,
+) -> Result<T, Box<dyn std::error::Error>> {
+    match bounded(what, within, reading).await {
+        Ok(read) => read.map_err(Into::into),
+        Err(stalled) => Err(stalled.into()),
+    }
+}
+
 #[cfg(test)]
 #[path = "wait_test.rs"]
 mod wait_test;

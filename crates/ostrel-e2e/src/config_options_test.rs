@@ -198,6 +198,48 @@ fn short_lived_tokens_are_the_token_ttl_of_the_config() {
     );
 }
 
+fn token_ttl_of(options: ConfigOptions) -> ConfigDuration {
+    rendered(options, Timing::default())
+        .auth
+        .client
+        .expect("client auth")
+        .token_ttl
+}
+
+#[test]
+fn a_cluster_on_a_manual_clock_that_sets_no_token_ttl_has_tokens_out_of_reach_of_the_clock() {
+    let options = ConfigOptions {
+        manual_clock: true,
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(
+        token_ttl_of(options),
+        ConfigDuration::from_secs(TOKENS_OUT_OF_REACH_OF_THE_CLOCK.as_secs())
+    );
+}
+
+#[test]
+fn a_token_ttl_a_scenario_names_on_a_manual_clock_is_kept() {
+    let options = ConfigOptions {
+        manual_clock: true,
+        token_ttl: Some(Duration::from_secs(5)),
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(token_ttl_of(options), ConfigDuration::from_secs(5));
+}
+
+#[test]
+fn a_cluster_on_the_real_clock_that_sets_no_token_ttl_keeps_the_config_s_own() {
+    let own = token_ttl_of(ConfigOptions::default());
+
+    assert_ne!(
+        own,
+        ConfigDuration::from_secs(TOKENS_OUT_OF_REACH_OF_THE_CLOCK.as_secs())
+    );
+}
+
 #[test]
 fn a_token_ttl_of_zero_is_refused() {
     let options = ConfigOptions {

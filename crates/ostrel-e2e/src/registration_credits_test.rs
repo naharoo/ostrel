@@ -9,6 +9,15 @@ fn an_entry_of_the_members_set_names_its_registration_after_its_group() {
 }
 
 #[test]
+fn an_entry_of_the_members_set_names_its_group_before_its_registration() {
+    assert_eq!(
+        registration_group("warehouse\u{1f}reg-7"),
+        Some("warehouse")
+    );
+    assert_eq!(registration_group("warehouse"), None);
+}
+
+#[test]
 fn a_registrations_hash_lies_under_the_prefix_of_the_members_set() {
     assert_eq!(
         registration_key(
