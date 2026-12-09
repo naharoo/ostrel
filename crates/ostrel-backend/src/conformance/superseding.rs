@@ -903,7 +903,7 @@ async fn assert_slot_is_free<B: Backend>(
     Ok(())
 }
 
-async fn keyed_timed_out<B: Backend>(
+pub(super) async fn keyed_timed_out<B: Backend>(
     fixture: &ConformanceFixture<B>,
 ) -> Result<TimedOut, ConformanceError> {
     let mut call = idempotent(conformance_start(), "request-a");

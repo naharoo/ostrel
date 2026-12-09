@@ -18,6 +18,7 @@ mod claim_bound;
 mod completion;
 mod continuations;
 mod contracts;
+mod deadline_pending;
 mod dedup;
 mod dispatch;
 mod dispatch_span_ids;
@@ -334,6 +335,13 @@ pub use claim_bound::{
 pub use continuations::{
     f159_a_continuation_whose_answer_was_lost_and_is_sent_again_takes_effect_once,
     f161_a_continuation_a_transition_does_not_take_is_invalid_or_stale,
+};
+pub use deadline_pending::{
+    f299_at_the_call_deadline_the_pending_end_of_another_attempt_that_is_no_result_becomes_deadline_exceeded,
+    f300_at_the_call_deadline_the_pending_end_of_another_attempt_that_is_a_produced_result_stays,
+    f301_one_microsecond_before_the_call_deadline_the_end_of_the_stopping_attempt_completes_the_call_with_the_end_of_another_attempt,
+    f302_a_cancel_at_or_after_the_call_deadline_leaves_the_pending_end_of_another_attempt_as_the_deadline_decides,
+    f303_a_result_the_stopping_attempt_produces_after_the_call_deadline_wins_over_the_end_of_another_attempt,
 };
 pub use dispatch_span_ids::{
     f264_a_first_dispatch_gives_its_attempt_the_id_it_carried_into_a_group_queue_and_the_unassigned_queue,
@@ -722,6 +730,11 @@ macro_rules! run_conformance {
             f296_claims_of_one_id_in_two_kinds_are_two_claims,
             f297_fifty_parallel_reapers_claiming_by_id_return_every_due_entry_exactly_once,
             f298_an_entry_its_transition_removed_after_the_claim_is_neither_returned_nor_brought_back,
+            f299_at_the_call_deadline_the_pending_end_of_another_attempt_that_is_no_result_becomes_deadline_exceeded,
+            f300_at_the_call_deadline_the_pending_end_of_another_attempt_that_is_a_produced_result_stays,
+            f301_one_microsecond_before_the_call_deadline_the_end_of_the_stopping_attempt_completes_the_call_with_the_end_of_another_attempt,
+            f302_a_cancel_at_or_after_the_call_deadline_leaves_the_pending_end_of_another_attempt_as_the_deadline_decides,
+            f303_a_result_the_stopping_attempt_produces_after_the_call_deadline_wins_over_the_end_of_another_attempt,
             f279_a_report_id_of_one_attempt_is_a_new_report_on_the_next_attempt_of_the_branch,
             f280_the_branches_of_a_broadcast_that_report_with_one_id_make_two_reports,
             f281_a_retry_dispatched_while_the_attempt_it_stopped_still_stops_has_an_id_of_its_own,

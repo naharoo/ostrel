@@ -129,3 +129,8 @@ F295 a claim partly acknowledged returns and releases only what is left; an ackn
 F296 claims of one id in two kinds are two claims: releasing one kind leaves the other held and repeatable
 F297 fifty parallel reapers claiming by distinct ids return every due entry exactly once
 F298 an entry its own transition removed after the claim is neither returned by a repeat nor brought back by a release
+F299 at the call deadline, applied by the reaper or by the end of the stopping attempt before it ran, the pending outcome that is the end of another attempt and no produced result (a handler that failed, a lost lease) becomes `DEADLINE_EXCEEDED`, executed `UNKNOWN`: the party of an earlier and the party of a later own deadline read the same outcome, in both orders
+F300 the same pending outcome that is a result the responder produced (a retryable declared error with no retry left) stays, in both orders
+F301 the end of the stopping attempt one microsecond before the deadline completes the call with the end of the other attempt, whichever kind
+F302 a cancel at the deadline instant or after it, of a call holding the end of another attempt as pending, is recorded and leaves what the deadline decides: `DEADLINE_EXCEEDED`, or the produced result
+F303 a result the stopping attempt produces after the deadline wins over the end of another attempt, with the deadline applied before or after
