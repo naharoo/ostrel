@@ -501,13 +501,20 @@ async fn starting(
 
     taken.handed_to_drain();
     readiness.satisfy(ReadinessCheck::NotDraining);
-    housekeeping
-        .alongside(readiness.until_satisfied(ReadinessCheck::ContractsLoaded))
+    let mut shutdown = checkpoints.into_shutdown();
+    let stopped_before_ready = housekeeping
+        .alongside(async {
+            tokio::select! {
+                () = readiness.until_satisfied(ReadinessCheck::ContractsLoaded) => false,
+                () = shutdown.as_mut() => true,
+            }
+        })
         .await;
-    start.ready();
-    tracing::info!(%node_id, "this node is ready");
-
-    housekeeping.alongside(checkpoints.into_shutdown()).await;
+    if !stopped_before_ready {
+        start.ready();
+        tracing::info!(%node_id, "this node is ready");
+        housekeeping.alongside(shutdown).await;
+    }
     warming.stop().await;
     let drain_timeout = config.node.drain_timeout.as_duration();
     let shutdown_grace = config.node.shutdown_grace.as_duration();
