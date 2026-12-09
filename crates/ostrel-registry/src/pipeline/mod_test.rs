@@ -202,6 +202,92 @@ async fn a_push_that_returned_is_the_latest_revision_of_the_node_that_took_it() 
     );
 }
 
+#[tokio::test]
+async fn a_push_that_returned_is_the_latest_revision_where_no_notification_and_no_subscription_reaches_the_node()
+ {
+    let cluster = Cluster::new();
+    cluster.backend.drop_notifications();
+    cluster.backend.refuse_subscriptions();
+
+    let report = cluster.pushed(V1).await;
+
+    assert_eq!(
+        cluster
+            .revisions
+            .contract(&package())
+            .map(|loaded| loaded.meta().revision),
+        Some(report.revision)
+    );
+}
+
+#[tokio::test]
+async fn a_push_whose_write_the_backend_refuses_fails_and_the_node_believes_no_revision() {
+    let cluster = Cluster::new();
+    cluster.backend.refuse_next_put_revision();
+
+    let result = cluster.push(&admin(), &request(V1)).await;
+
+    assert!(
+        matches!(
+            result,
+            Err(PipelineError::Backend(BackendError::NotExecuted { .. }))
+        ),
+        "{result:?}"
+    );
+    assert_eq!(cluster.backend.stored_revisions(&package()), []);
+    assert_eq!(
+        cluster
+            .revisions
+            .contract(&package())
+            .map(|loaded| loaded.meta().revision),
+        None
+    );
+    assert_eq!(cluster.revisions.snapshot().seq, Seq::from(0));
+}
+
+#[tokio::test]
+async fn a_push_whose_answer_is_lost_fails_and_repeated_it_returns_the_revision_that_was_written() {
+    let cluster = Cluster::new();
+    cluster.backend.lose_the_answer_of_the_next_put_revision();
+
+    let lost = cluster.push(&admin(), &request(V1)).await;
+
+    assert!(
+        matches!(
+            lost,
+            Err(PipelineError::Backend(BackendError::Ambiguous { .. }))
+        ),
+        "{lost:?}"
+    );
+    let written = cluster.backend.stored_revisions(&package());
+    assert_eq!(written.len(), 1, "the write was applied");
+    assert_eq!(
+        cluster
+            .revisions
+            .contract(&package())
+            .map(|loaded| loaded.meta().revision),
+        None,
+        "the node read nothing back from an answer it never got"
+    );
+
+    let repeated = cluster
+        .push(&admin(), &request(V1))
+        .await
+        .expect("the repeat finds the write that was applied");
+
+    assert_eq!(repeated.change, RevisionChange::Unchanged);
+    assert_eq!(repeated.revision, written[0].revision);
+    assert_eq!(cluster.backend.stored_revisions(&package()).len(), 1);
+    assert_eq!(
+        cluster
+            .revisions
+            .contract(&package())
+            .map(|loaded| loaded.meta().revision),
+        Some(written[0].revision),
+        "the node serves the revision that is written"
+    );
+}
+
 #[derive(Clone, Default)]
 struct LogBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
 

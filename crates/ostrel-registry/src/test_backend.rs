@@ -65,6 +65,8 @@ struct FakeState {
     /// Revisions another node writes just before each of the next `put_revision` calls.
     interleaved_writes: Vec<RevisionWrite>,
     put_revision_calls: u32,
+    refuse_next_put_revision: bool,
+    lose_answer_of_next_put_revision: bool,
     calls_queries: Vec<(CallFilter, Page)>,
     contracts_calls: u32,
     revision_reads: u32,
@@ -89,6 +91,17 @@ impl FakeBackend {
     /// Writes `write` from another node just before the next `put_revision`; one write per call, in order.
     pub(crate) fn interleave_before_put(&self, write: RevisionWrite) {
         self.state.lock().unwrap().interleaved_writes.push(write);
+    }
+
+    /// The next `put_revision` fails as `NotExecuted` and writes nothing.
+    pub(crate) fn refuse_next_put_revision(&self) {
+        self.state.lock().unwrap().refuse_next_put_revision = true;
+    }
+
+    /// The next `put_revision` is applied and then answers `Ambiguous`, as a connection lost after the write
+    /// does.
+    pub(crate) fn lose_the_answer_of_the_next_put_revision(&self) {
+        self.state.lock().unwrap().lose_answer_of_next_put_revision = true;
     }
 
     pub(crate) fn delete(&self, package: &ContractPackage) {
@@ -384,6 +397,11 @@ impl Backend for FakeBackend {
     async fn put_revision(&self, w: RevisionWrite, expect_seq: Seq) -> Result<PutRevision> {
         let mut state = self.state.lock().unwrap();
         state.put_revision_calls += 1;
+        if std::mem::take(&mut state.refuse_next_put_revision) {
+            return Err(BackendError::NotExecuted {
+                source: "the fake Backend refuses the write".into(),
+            });
+        }
         if !state.interleaved_writes.is_empty() {
             let interleaved = state.interleaved_writes.remove(0);
             let current = state.seq;
@@ -393,6 +411,11 @@ impl Backend for FakeBackend {
         if matches!(put, PutRevision::Written { .. }) {
             state.unavailable_contracts_reads = state.unavailable_reads_after_a_write;
             state.unavailable_reads_after_a_write = 0;
+        }
+        if std::mem::take(&mut state.lose_answer_of_next_put_revision) {
+            return Err(BackendError::Ambiguous {
+                source: "the fake Backend lost the answer of the write".into(),
+            });
         }
         Ok(put)
     }
