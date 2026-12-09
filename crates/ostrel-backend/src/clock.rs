@@ -106,8 +106,14 @@ impl<S: TimeSources> TrackedClock<S> {
         time
     }
 
+    /// The wall clock as it is, never held up by the floor of the readings and never moving it.
+    #[expect(
+        clippy::expect_used,
+        reason = "a host clock outside 1970 to year 294247 is a broken host, not a recoverable condition"
+    )]
     fn wall(&self) -> Ts {
-        self.read()
+        ts_from_system_time(self.sources.wall())
+            .expect("system time is within the backend time range")
     }
 
     fn sleep_until(&self, until: Ts) -> Sleep<'_> {

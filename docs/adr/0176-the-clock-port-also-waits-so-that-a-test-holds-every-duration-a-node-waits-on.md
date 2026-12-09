@@ -22,7 +22,11 @@ once when it already does.
   wall clock stepped back cannot lengthen the budget of an admission or a wait, which were accounted on a
   monotonic clock before this port existed, so no guarantee weakens; one stepped forward is followed. It sleeps
   once on the runtime's timer for the span from its reading to `until`, so the sleep ends once a reading is at
-  `until` or later. It does not re-read the clock after the timer fires: a runtime whose timer is paused finishes
+  `until` or later. The floor serves waits and whatever orders by the clock; a reading that is compared with the
+  outside world's wall time (a token's expiry, a CEL `now`, the cancel authorisation) is `Clock::wall_now`, which
+  is the wall clock as it is, so a wall clock stepped back is followed at once and never holds those checks
+  ahead for the life of the process (the other clocks read it as `now`). The stored monotonic time never goes
+  back, so two readings sampled out of order do not count the span between them twice. It does not re-read the clock after the timer fires: a runtime whose timer is paused finishes
   the sleep while the clock stands still, and a loop on the clock would spin forever there.
 - `ManualClock` registers the waker of a polled sleeper under `(until, creation number)`. `advance` and `set` move
   the time first and then wake the sleepers whose instant was reached, in the order of their instants (creation
