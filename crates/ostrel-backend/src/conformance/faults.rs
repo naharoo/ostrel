@@ -135,6 +135,12 @@ impl Faults {
         hold
     }
 
+    /// Closes a gate in front of every later `subscribe`, which alone waits there until the returned [`Hold`] is
+    /// released; every other call passes.
+    pub fn hold_subscriptions(&self) -> Arc<Hold> {
+        Arc::new(Hold::closed())
+    }
+
     pub(crate) fn hold(&self) -> Option<Arc<Hold>> {
         self.plan().hold.clone()
     }

@@ -399,3 +399,36 @@ async fn arrived(hold: &Hold, calls: usize) {
             panic!("{calls} calls never reached the gate, {} did", hold.calls())
         });
 }
+
+#[tokio::test]
+async fn a_subscription_held_at_its_gate_reaches_the_backend_only_once_released_and_other_calls_pass() {
+    let backend = Arc::new(faulty());
+    let hold = backend.faults().hold_subscriptions();
+    let subscribing = tokio::spawn({
+        let backend = Arc::clone(&backend);
+        async move { backend.subscribe(&[Channel::Contracts]).await.map(drop) }
+    });
+
+    arrived(&hold, 1).await;
+    claim_expired(&backend).await.unwrap();
+
+    assert_eq!(backend.inner().calls(), vec!["claim_expired"]);
+    hold.release();
+    subscribing.await.unwrap().unwrap();
+    assert_eq!(backend.inner().calls(), vec!["claim_expired", "subscribe"]);
+    assert_eq!(hold.calls(), 1);
+}
+
+#[tokio::test]
+async fn the_subscription_gate_counts_only_subscriptions() {
+    let backend = faulty();
+    let hold = backend.faults().hold_subscriptions();
+    hold.release();
+
+    claim_expired(&backend).await.unwrap();
+    assert_eq!(hold.calls(), 0);
+    backend.subscribe(&[Channel::Contracts]).await.unwrap();
+    backend.subscribe(&[Channel::Contracts]).await.unwrap();
+
+    assert_eq!(hold.calls(), 2);
+}
