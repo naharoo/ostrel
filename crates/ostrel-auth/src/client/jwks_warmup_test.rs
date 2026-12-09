@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::sync::{Arc, Mutex};
 use std::pin::{Pin, pin};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
@@ -114,27 +115,38 @@ async fn an_issuer_that_answers_is_warmed_and_the_first_token_makes_no_fetch() {
 
 #[tokio::test]
 async fn a_failing_issuer_is_asked_again_at_its_wait_and_not_before() {
-    let issuer = HeldIssuer::start().await;
-    let issuers = issuers_of(&[&issuer]);
+    let late = HeldIssuer::start().await;
+    let early = HeldIssuer::start().await;
+    let issuers = issuers_of(&[&late, &early]);
     let time = FakeTime::new();
     let running = JwksWarmup::new(issuers.warmup_targets()).start(time.warmup_clock());
+    let wait = |millis| Duration::from_millis(millis);
 
-    within("the first fetch", issuer.request_arrives()).await;
-    unavailable(&issuer);
-    within("the first wait", time.waits_begun(1)).await;
-    assert_eq!(time.requested(), vec![FIRST_WARMUP_WAIT]);
+    within("the first fetch of the early issuer", early.request_arrives()).await;
+    within("the first fetch of the late issuer", late.request_arrives()).await;
+    unavailable(&early);
+    within("the early issuer's wait", time.parked_until(wait(1000))).await;
+    time.advance(wait(600));
+    unavailable(&late);
+    within("the late issuer's wait", time.parked_until(wait(1600))).await;
 
-    time.advance(Duration::from_millis(999));
-    assert_eq!(issuer.requests(), 1);
-    time.advance(Duration::from_millis(1));
-    within("the retry", issuer.request_arrives()).await;
-    served(&issuer);
-    within("the warm-up to finish", running.finished()).await;
+    time.advance(wait(400));
+    within("the early issuer's retry", early.request_arrives()).await;
+    assert_eq!(time.parked(), vec![wait(1600)]);
+    assert_eq!((early.requests(), late.requests()), (2, 1));
 
-    assert_eq!(issuer.requests(), 2);
-    let verified = issuers.verify(&token_of(&issuer), time.wall_now()).await;
-    assert!(verified.is_ok(), "{verified:?}");
-    assert_eq!(issuer.requests(), 2);
+    time.advance(wait(599));
+    unavailable(&early);
+    within("the early issuer's second wait", time.parked_until(wait(3599))).await;
+    assert_eq!(time.parked(), vec![wait(1600), wait(3599)]);
+    assert_eq!((early.requests(), late.requests()), (2, 1));
+
+    time.advance(wait(1));
+    within("the late issuer's retry", late.request_arrives()).await;
+    served(&late);
+    served(&early);
+    assert_eq!(late.requests(), 2);
+    drop(running);
 }
 
 #[tokio::test]
@@ -227,12 +239,124 @@ async fn stopping_while_a_retry_waits_ends_the_task() {
     let running = JwksWarmup::new(issuers.warmup_targets()).start(time.warmup_clock());
     within("the first fetch", issuer.request_arrives()).await;
     unavailable(&issuer);
-    within("the wait", time.waits_begun(1)).await;
+    within("the wait", time.parked_until(FIRST_WARMUP_WAIT)).await;
 
     within("the task to end", running.stop()).await;
+    within("the wait to be dropped", time.none_parked()).await;
     time.advance(FIRST_WARMUP_WAIT);
 
     assert_eq!(issuer.requests(), 1);
+}
+
+#[tokio::test]
+async fn dropping_a_running_warm_up_ends_its_tasks_wherever_they_wait() {
+    let issuer = HeldIssuer::start().await;
+    let issuers = issuers_of(&[&issuer]);
+    let time = FakeTime::new();
+    let running = JwksWarmup::new(issuers.warmup_targets()).start(time.warmup_clock());
+    within("the first fetch", issuer.request_arrives()).await;
+    unavailable(&issuer);
+    within("the wait", time.parked_until(FIRST_WARMUP_WAIT)).await;
+
+    drop(running);
+    within("the wait to be dropped", time.none_parked()).await;
+    time.advance(FIRST_WARMUP_WAIT);
+
+    assert_eq!(issuer.requests(), 1);
+}
+
+/// The `issuer` of every error a test's code logs.
+#[derive(Clone, Default)]
+struct ErrorsLogged(Arc<Mutex<Vec<String>>>);
+
+struct IssuerOf(Option<String>);
+
+impl tracing::field::Visit for IssuerOf {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "issuer" {
+            self.0 = Some(format!("{value:?}"));
+        }
+    }
+}
+
+impl tracing::Subscriber for ErrorsLogged {
+    fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        if *event.metadata().level() == tracing::Level::ERROR {
+            let mut issuer = IssuerOf(None);
+            event.record(&mut issuer);
+            self.0
+                .lock()
+                .unwrap()
+                .push(issuer.0.unwrap_or_else(|| "no issuer".to_owned()));
+        }
+    }
+
+    fn enter(&self, _span: &tracing::span::Id) {}
+
+    fn exit(&self, _span: &tracing::span::Id) {}
+}
+
+fn panicking_cache() -> Arc<JwksCache> {
+    let fetch: crate::client::FetchKeySet = Arc::new(|| panic!("this fetcher panics"));
+    Arc::new(JwksCache::new(fetch, policy()))
+}
+
+fn answering_cache(fetcher: &FakeFetcher) -> Arc<JwksCache> {
+    Arc::new(JwksCache::new(fetcher.fetch_key_set(), policy()))
+}
+
+#[tokio::test]
+async fn a_panic_in_one_issuers_warm_up_is_logged_once_and_holds_back_neither_the_others_nor_the_end() {
+    let errors = ErrorsLogged::default();
+    let _logging = tracing::subscriber::set_default(errors.clone());
+    let live = FakeFetcher::answering(vec![Ok(keys().key_set("k1"))]);
+    let time = FakeTime::new();
+
+    within(
+        "the warm-up to finish",
+        JwksWarmup::new(vec![
+            ("https://panics.example".to_owned(), panicking_cache()),
+            ("https://live.example".to_owned(), answering_cache(&live)),
+        ])
+        .start(time.warmup_clock())
+        .finished(),
+    )
+    .await;
+
+    assert_eq!(live.fetches(), 1);
+    assert_eq!(*errors.0.lock().unwrap(), vec!["https://panics.example"]);
+}
+
+#[tokio::test]
+async fn stopping_a_warm_up_after_a_panic_returns_and_leaves_no_wait_behind() {
+    let errors = ErrorsLogged::default();
+    let _logging = tracing::subscriber::set_default(errors.clone());
+    let failing = HeldIssuer::start().await;
+    let issuers = issuers_of(&[&failing]);
+    let time = FakeTime::new();
+    let mut targets = issuers.warmup_targets();
+    targets.push(("https://panics.example".to_owned(), panicking_cache()));
+    let running = JwksWarmup::new(targets).start(time.warmup_clock());
+    within("the first fetch", failing.request_arrives()).await;
+    unavailable(&failing);
+    within("the wait", time.parked_until(FIRST_WARMUP_WAIT)).await;
+
+    within("the task to end", running.stop()).await;
+
+    within("the wait to be dropped", time.none_parked()).await;
+    assert_eq!(*errors.0.lock().unwrap(), vec!["https://panics.example"]);
 }
 
 #[tokio::test]
@@ -258,15 +382,20 @@ async fn the_issuers_of_a_federation_are_warmed_like_any_other() {
 }
 
 #[tokio::test]
-async fn a_fake_time_wait_completes_only_once_the_clock_reached_its_instant() {
+async fn the_fake_time_of_these_tests_completes_a_wait_only_once_advanced_to_its_instant_and_reports_it_while_awaited()
+ {
     let time = FakeTime::new();
     let clock = time.warmup_clock();
     let mut waiting = pin!((clock.wait)(Duration::from_secs(5)));
+    assert!(time.parked().is_empty());
 
+    assert!(poll_once(waiting.as_mut()).is_pending());
+    assert_eq!(time.parked(), vec![Duration::from_secs(5)]);
     time.advance(Duration::from_secs(4));
     assert!(poll_once(waiting.as_mut()).is_pending());
     time.advance(Duration::from_secs(1));
     within("the wait", waiting).await;
 
     assert_eq!(time.wall_now(), at(FakeTime::START + 5));
+    assert!(time.parked().is_empty());
 }

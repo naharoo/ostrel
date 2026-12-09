@@ -457,6 +457,31 @@ pub(crate) struct FakeTime {
     offset: Arc<tokio::sync::watch::Sender<Duration>>,
     requested: Arc<Mutex<Vec<Duration>>>,
     started: Arc<tokio::sync::watch::Sender<usize>>,
+    /// The instants, as offsets from `START`, of the waits that are being awaited now.
+    parked: Arc<tokio::sync::watch::Sender<Vec<Duration>>>,
+}
+
+/// A wait that is being awaited, until it completes or is dropped.
+struct Parked {
+    parked: Arc<tokio::sync::watch::Sender<Vec<Duration>>>,
+    until: Duration,
+}
+
+impl Parked {
+    fn new(parked: Arc<tokio::sync::watch::Sender<Vec<Duration>>>, until: Duration) -> Self {
+        parked.send_modify(|waits| waits.push(until));
+        Self { parked, until }
+    }
+}
+
+impl Drop for Parked {
+    fn drop(&mut self) {
+        self.parked.send_modify(|waits| {
+            if let Some(position) = waits.iter().position(|until| *until == self.until) {
+                waits.remove(position);
+            }
+        });
+    }
 }
 
 impl FakeTime {
@@ -467,7 +492,33 @@ impl FakeTime {
             offset: Arc::new(tokio::sync::watch::channel(Duration::ZERO).0),
             requested: Arc::default(),
             started: Arc::new(tokio::sync::watch::channel(0).0),
+            parked: Arc::new(tokio::sync::watch::channel(Vec::new()).0),
         }
+    }
+
+    /// The instants of the waits being awaited now, earliest first, as offsets from `START`.
+    pub(crate) fn parked(&self) -> Vec<Duration> {
+        let mut waits = self.parked.borrow().clone();
+        waits.sort();
+        waits
+    }
+
+    /// Completes once a task awaits a wait for `until`, an offset from `START`.
+    pub(crate) async fn parked_until(&self, until: Duration) {
+        self.parked
+            .subscribe()
+            .wait_for(|waits| waits.contains(&until))
+            .await
+            .unwrap();
+    }
+
+    /// Completes once no wait is awaited: every task that waited has completed or been dropped.
+    pub(crate) async fn none_parked(&self) {
+        self.parked
+            .subscribe()
+            .wait_for(Vec::is_empty)
+            .await
+            .unwrap();
     }
 
     pub(crate) fn wall_now(&self) -> SystemTime {
@@ -502,6 +553,7 @@ impl FakeTime {
                 time.requested.lock().unwrap().push(duration);
                 time.started.send_modify(|begun| *begun += 1);
                 Box::pin(async move {
+                    let _parked = Parked::new(Arc::clone(&time.parked), until);
                     time.offset
                         .subscribe()
                         .wait_for(|offset| *offset >= until)
