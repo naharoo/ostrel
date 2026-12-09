@@ -1,32 +1,40 @@
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Clock;
 use ostrel_backend::types::{
-    Admission, CallState, DedupRecordState, DedupSpec, DispatchSpec, ExpiryId, ExpiryKind,
-    ExpirySubject, GroupInfo, Made, NewCall, Target,
+    Admission, CallRecord, CallState, CollectRule, DedupRecordState, DedupSpec, DispatchSpec,
+    ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Made, NewCall, Target,
 };
 use ostrel_config::CelExpression;
 use ostrel_config::{QuotaConfig, QuotaKind, QuotaMode};
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, NodeId, Ts};
+use ostrel_proto::ostrel::Dispatch;
+use ostrel_proto::ostrel::collect::Policy as CollectPolicy;
 use ostrel_proto::ostrel::gateway::v1::{
     ExchangePattern, Executed, Outcome, OutcomeCode, RejectReason, TraceContext,
+};
+use ostrel_proto::ostrel::internal::v1::{
+    CallRecordInit, PolicySnapshot, policy_snapshot as snapshot,
 };
 use ostrel_registry::latest_revisions::LatestRevisions;
 use prost_reflect::{DynamicMessage, Value};
 
 use super::*;
 use crate::admission::request_hash::request_hash;
+use crate::attachments::Attachment;
 use crate::dispatch::{DispatchableCall, Dispatched, Dispatcher, GroupDraw};
 use crate::metrics::{BuildInfo, Metrics};
 use crate::node_clock::NodeClock;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall, TransitionReply};
 use crate::test_support::{
-    BACKEND_AHEAD, KEYED_CONTRACT, LOCAL_START_MICROS, ORDERS_CONTRACT, access_token,
+    BACKEND_AHEAD, CallSettings, KEYED_CONTRACT, LOCAL_START_MICROS, ORDERS_CONTRACT, access_token,
     authz_defaults, backend_clock, cel_compiler, client_auth, config, create_order_payload,
-    keyed_message, listener, op, orders_revision, synced_revisions, system_time, tenant_expression,
+    keyed_message, listener, new_call, op, orders_revision, synced_revisions, system_time,
+    tenant_expression,
 };
 
 const CREATE: &str = "acme.orders.v1.Orders/Create";
@@ -1840,6 +1848,56 @@ fn original() -> CallId {
     CallId::generate()
 }
 
+/// Makes the Backend hold the call `held` as admitted under `policy`, which `tweak` changes: the dispatch the
+/// op had when the call was admitted, which the op's current policy may no longer have.
+fn hold_call_with(fixture: &Fixture, held: CallId, tweak: impl FnOnce(&mut CallRecordInit)) {
+    let mut call = new_call(CallSettings::default(), start());
+    call.record.call_id = held.to_string();
+    tweak(&mut call.record);
+    fixture.backend.set_record(
+        held,
+        CallRecord {
+            init: call.record,
+            dedup: None,
+            admitted_at: start(),
+            deadline: call.deadline,
+            wait_until: None,
+            state: CallState::Running,
+            cancel: None,
+            collect: None,
+            branches: Vec::new(),
+            decided_outcome: None,
+            progress: None,
+            outcome: None,
+            expires_at: None,
+        },
+    );
+}
+
+fn hold_unicast_call(fixture: &Fixture, held: CallId) {
+    hold_call_with(fixture, held, |_policy| {});
+}
+
+fn hold_broadcast_call(fixture: &Fixture, held: CallId, collect: snapshot::Collect) {
+    hold_call_with_policy(fixture, held, |policy| {
+        policy.dispatch = Dispatch::Broadcast.into();
+        policy.collect = Some(collect);
+    });
+}
+
+fn hold_call_with_policy(fixture: &Fixture, held: CallId, tweak: impl FnOnce(&mut PolicySnapshot)) {
+    hold_call_with(fixture, held, |init| {
+        tweak(init.policy.as_mut().expect("the test call has a policy"));
+    });
+}
+
+fn collected(policy: CollectPolicy, quorum: u32) -> snapshot::Collect {
+    snapshot::Collect {
+        policy: policy.into(),
+        quorum,
+    }
+}
+
 fn script_admission(fixture: &Fixture, admission: Admission) {
     fixture
         .backend
@@ -1867,6 +1925,7 @@ async fn a_duplicate_of_a_call_in_flight_attaches_to_it_with_its_own_deadline_an
     let mut fixture = keyed_fixture("Stamp", stamped()).await;
     header_key(&mut fixture, "stamp-1");
     let first = original();
+    hold_unicast_call(&fixture, first);
     script_admission(
         &fixture,
         Admission::Attached {
@@ -1898,6 +1957,7 @@ async fn a_duplicate_of_a_completed_call_whose_result_was_cached_attaches_to_it(
     let mut fixture = keyed_fixture("Stamp", stamped()).await;
     header_key(&mut fixture, "stamp-1");
     let first = original();
+    hold_unicast_call(&fixture, first);
     script_admission(
         &fixture,
         Admission::Attached {
@@ -1923,6 +1983,7 @@ async fn an_attach_the_backend_answers_again_after_a_lost_reply_is_the_same_atta
     let mut fixture = keyed_fixture("Stamp", stamped()).await;
     header_key(&mut fixture, "stamp-1");
     let first = original();
+    hold_unicast_call(&fixture, first);
     script_admission(
         &fixture,
         Admission::Attached {
@@ -1941,6 +2002,173 @@ async fn an_attach_the_backend_answers_again_after_a_lost_reply_is_the_same_atta
     assert!(attached.attached);
     assert_eq!(attached.call_id, first);
     nothing_else_was_done(&fixture);
+}
+
+async fn joined(fixture: &Fixture, held: CallId, record_state: DedupRecordState) -> AdmittedCall {
+    script_admission(
+        fixture,
+        Admission::Attached {
+            call_id: held,
+            record_state,
+            made: Made::New,
+        },
+    );
+    fixture.backend.take_calls();
+    pipeline(fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_caller_that_joins_a_unicast_call_is_read_as_unicast_though_its_op_broadcasts_now() {
+    for record_state in [
+        DedupRecordState::InFlight,
+        DedupRecordState::Completed { cached: true },
+    ] {
+        let mut fixture = keyed_fixture("Fan", stamped()).await;
+        header_key(&mut fixture, "stamp-1");
+        let first = original();
+        hold_unicast_call(&fixture, first);
+
+        let joined = joined(&fixture, first, record_state).await;
+
+        assert_eq!(joined.plan, DispatchPlan::Unicast, "{record_state:?}");
+        assert!(!Attachment::of_caller(&joined).is_broadcast());
+    }
+}
+
+#[tokio::test]
+async fn a_caller_that_joins_a_broadcast_is_read_as_that_broadcast_though_its_op_is_unicast_now() {
+    for record_state in [
+        DedupRecordState::InFlight,
+        DedupRecordState::Completed { cached: true },
+    ] {
+        let mut fixture = keyed_fixture("Stamp", stamped()).await;
+        header_key(&mut fixture, "stamp-1");
+        let first = original();
+        hold_broadcast_call(&fixture, first, collected(CollectPolicy::Quorum, 2));
+
+        let joined = joined(&fixture, first, record_state).await;
+
+        assert_eq!(
+            joined.plan,
+            DispatchPlan::Broadcast(CollectRule::Quorum(NonZeroU32::new(2).unwrap())),
+            "{record_state:?}"
+        );
+        assert!(Attachment::of_caller(&joined).is_broadcast());
+    }
+}
+
+#[tokio::test]
+async fn a_caller_that_joins_a_broadcast_of_its_own_op_takes_the_collect_rule_of_that_call() {
+    let mut fixture = keyed_fixture("Fan", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+    let first = original();
+    hold_broadcast_call(&fixture, first, collected(CollectPolicy::FirstOk, 0));
+
+    let joined = joined(&fixture, first, DedupRecordState::InFlight).await;
+
+    assert_eq!(
+        joined.plan,
+        DispatchPlan::Broadcast(CollectRule::FirstOk),
+        "the op collects ALL, the joined call FIRST_OK"
+    );
+}
+
+#[tokio::test]
+async fn a_joined_call_the_backend_holds_no_record_of_is_a_backend_contradiction() {
+    let mut fixture = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+    let first = original();
+    script_admission(
+        &fixture,
+        Admission::Attached {
+            call_id: first,
+            record_state: DedupRecordState::InFlight,
+            made: Made::New,
+        },
+    );
+
+    let error = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        AdmissionError::BackendContradicted { call_id: first }
+    );
+}
+
+#[tokio::test]
+async fn a_joined_call_the_backend_cannot_read_is_ambiguous_and_names_it() {
+    let mut fixture = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+    let first = original();
+    hold_unicast_call(&fixture, first);
+    script_admission(
+        &fixture,
+        Admission::Attached {
+            call_id: first,
+            record_state: DedupRecordState::InFlight,
+            made: Made::New,
+        },
+    );
+    fixture.backend.fail(FailingMethod::Call, 1);
+
+    let error = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap_err();
+
+    assert_eq!(error, AdmissionError::BackendAmbiguous { call_id: first });
+}
+
+#[tokio::test]
+async fn a_joined_call_whose_record_names_no_dispatch_the_core_knows_is_a_backend_contradiction() {
+    let records: [(&str, Box<dyn Fn(&mut CallRecordInit)>); 3] = [
+        ("no policy snapshot", Box::new(|init| init.policy = None)),
+        (
+            "an unspecified dispatch",
+            Box::new(|init| {
+                init.policy.as_mut().unwrap().dispatch = Dispatch::Unspecified.into();
+            }),
+        ),
+        (
+            "a Broadcast with no collect rule",
+            Box::new(|init| {
+                let policy = init.policy.as_mut().unwrap();
+                policy.dispatch = Dispatch::Broadcast.into();
+                policy.collect = None;
+            }),
+        ),
+    ];
+    for (what, tweak) in records {
+        let mut fixture = keyed_fixture("Stamp", stamped()).await;
+        header_key(&mut fixture, "stamp-1");
+        let first = original();
+        hold_call_with(&fixture, first, tweak);
+        script_admission(
+            &fixture,
+            Admission::Attached {
+                call_id: first,
+                record_state: DedupRecordState::InFlight,
+                made: Made::New,
+            },
+        );
+
+        let error = pipeline(&fixture)
+            .admit(fixture.request.clone())
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            error,
+            AdmissionError::BackendContradicted { call_id: first },
+            "{what}"
+        );
+    }
 }
 
 #[tokio::test]

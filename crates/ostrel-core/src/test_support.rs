@@ -203,7 +203,7 @@ service Orders {
 
 /// The `acme.orders.v1` ops that claim an idempotency key, one for every way a call can name it. `Shared`
 /// scopes its keys to the whole cluster, `Anonymous` computes no scope at all and `Tight` keeps its record for
-/// a window of a minute and its cached result to 8 bytes.
+/// a window of a minute and its cached result to 8 bytes. `Fan` is a Broadcast and every other op is unicast.
 pub(crate) const KEYED_CONTRACT: &str = r#"
 message Reservation { string reservation_id = 1; string sku = 2; }
 message Stamped { string sku = 1; }
@@ -253,6 +253,9 @@ service Keyed {
   rpc Tiny(Numbered) returns (Order) { option (ostrel.op) = { idempotency: { key_field: "tiny" } }; }
   rpc Fixed(Numbered) returns (Order) { option (ostrel.op) = { idempotency: { key_field: "fixed" } }; }
   rpc Plain(Stamped) returns (Order);
+  rpc Fan(Stamped) returns (Order) {
+    option (ostrel.op) = { dispatch: BROADCAST, idempotency: { key_header: true } };
+  }
   rpc Durable(Stamped) returns (Order) {
     option (ostrel.op) = { delivery: AT_LEAST_ONCE, idempotency: { key_header: true } };
   }
