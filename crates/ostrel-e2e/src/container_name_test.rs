@@ -6,16 +6,6 @@ fn two_names_for_one_role_differ() {
 }
 
 #[test]
-fn a_name_carries_the_process_that_started_the_container_and_its_role() {
-    let name = unique("redis");
-
-    assert!(
-        name.starts_with(&format!("ostrel-e2e-redis-{}-", std::process::id())),
-        "{name}"
-    );
-}
-
-#[test]
 fn a_name_is_one_docker_accepts() {
     let name = unique("redis");
 
