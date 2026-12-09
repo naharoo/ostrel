@@ -93,3 +93,7 @@ F256 a claim sent again with other span ids returns the invocations and the ids 
 F257 each branch attempt of a Broadcast has its own span id, which differs from the call's
 F258 a claim whose span ids are fewer or more than the invocations it may take, or repeat one, is refused as invalid, takes nothing and leaves its claim id unused
 F259 fifty parallel claimers leave every attempt exactly one span id, the one its claim carried, and no id on two attempts
+F260 a progress report is stamped with the time the Backend records it and no other (the time its entry carried is replaced), and a heartbeat that carries no report leaves the report and its time where they were
+F261 two reports of equal content that the node gave two ids are two reports: the second replaces the first and carries the later time
+F262 an entry sent again (the same report id as the report its branch recorded last) keeps the time of its first recording, re-arms no progress entry and still renews the lease; an entry whose report another report replaced since is recorded anew
+F263 an entry delivered twice announces the call and stamps the report once, and a report of an ended attempt changes neither the report nor its time
