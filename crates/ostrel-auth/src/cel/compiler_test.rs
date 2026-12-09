@@ -1062,7 +1062,7 @@ fn a_key_that_computes_to_nothing_for_a_caller_nobody_identified_leaves_the_quot
     for source in [
         "client.id",
         "tenant",
-        "client.id + '/' + tenant",
+        "client.id + tenant",
         "has(user.subject) ? user.subject : client.id",
         "has(client.labels.team) ? client.labels.team : ''",
         "[1, 2].exists(n, tenant == 'a') ? 'x' : tenant",
@@ -1096,6 +1096,7 @@ fn a_key_that_computes_to_something_for_a_caller_nobody_identified_applies_the_q
     for source in [
         "has(user.subject) ? user.subject : 'anonymous'",
         "client.id == '' ? 'anonymous' : client.id",
+        "client.id + '/' + tenant",
     ] {
         assert_eq!(
             key_for_nobody(source),
@@ -1122,9 +1123,9 @@ fn a_key_that_reads_the_request_the_op_or_the_time_as_well_cannot_be_told_static
 }
 
 #[test]
-fn a_key_that_names_the_caller_and_does_not_check_cannot_be_told_statically() {
+fn a_key_that_names_the_caller_and_does_not_compile_cannot_be_told_statically() {
     assert_eq!(
-        key_for_nobody("client.id + 1"),
+        key_for_nobody("client.id + unknown_variable"),
         AnonymousCallerKey::Undetermined
     );
 }

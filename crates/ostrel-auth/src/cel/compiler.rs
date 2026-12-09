@@ -142,6 +142,9 @@ pub(super) fn dialect_runtime() -> Env {
 /// The variables that hold who calls: all of them are empty for a call nobody identified.
 const CALLER_VARIABLES: [&str; 3] = ["client", "user", "tenant"];
 
+/// The variables of a call that differ from call to call whoever calls.
+const CALL_VARIABLES: [&str; 3] = ["request", "op", "now"];
+
 /// How a quota key reads for a caller nobody identified, whose `client`, `user` and `tenant` are empty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnonymousCallerKey {
@@ -167,20 +170,29 @@ impl CelCompiler {
         }
     }
 
-    /// Whether the expression names the caller's identity (`client`, `user` or `tenant`), which a call nobody
-    /// identified leaves empty. An expression that does not parse reads nothing.
-    pub fn reads_caller_identity(&self, source: &str) -> bool {
-        self.runtime.compile(source).is_ok_and(|program| {
-            let references = program.references();
-            CALLER_VARIABLES
+    /// How the quota key `source` reads for a caller nobody identified, evaluated the way a call evaluates its
+    /// key. An expression that does not parse reads nobody.
+    pub fn anonymous_caller_key(&self, source: &str) -> AnonymousCallerKey {
+        let Ok(program) = self.runtime.compile(source) else {
+            return AnonymousCallerKey::ReadsNoCaller;
+        };
+        let references = program.references();
+        let reads = |variables: &[&str]| {
+            variables
                 .iter()
                 .any(|variable| references.has_variable(variable))
-        })
-    }
-
-    /// How the quota key `source` reads for a caller nobody identified; stub.
-    pub fn anonymous_caller_key(&self, _source: &str) -> AnonymousCallerKey {
-        AnonymousCallerKey::ReadsNoCaller
+        };
+        if !reads(&CALLER_VARIABLES) {
+            return AnonymousCallerKey::ReadsNoCaller;
+        }
+        if reads(&CALL_VARIABLES) {
+            return AnonymousCallerKey::Undetermined;
+        }
+        let environment = CelEnvironment::QuotaKey(RequestSchema::Unavailable);
+        match self.compile::<String>(environment, source) {
+            Ok(key) => key.for_nobody(),
+            Err(_unchecked) => AnonymousCallerKey::Undetermined,
+        }
     }
 
     /// Compiles an expression from the cluster config, checking it against its environment.
@@ -406,6 +418,23 @@ impl<T: ExpressionResult> CompiledExpression<T> {
                 message: error.to_string(),
                 source: EvaluationFailure::execution(error),
             }),
+        }
+    }
+
+    /// Evaluates with the empty identities of a caller nobody identified, for a key that reads nothing else.
+    fn for_nobody(&self) -> AnonymousCallerKey
+    where
+        T: AsRef<str>,
+    {
+        let bindings = vec![
+            ("client", client_value(&ClientIdentity::default())),
+            ("user", attributes_value(&Attributes::default())),
+            ("tenant", Value::from("")),
+        ];
+        match self.execute(bindings) {
+            Ok(key) if key.as_ref().is_empty() => AnonymousCallerKey::LeftOut,
+            Ok(_) => AnonymousCallerKey::Applied,
+            Err(_) => AnonymousCallerKey::Rejected,
         }
     }
 

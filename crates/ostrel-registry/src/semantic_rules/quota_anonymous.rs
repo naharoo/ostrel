@@ -1,4 +1,4 @@
-use ostrel_auth::cel::CelCompiler;
+use ostrel_auth::cel::{AnonymousCallerKey, CelCompiler};
 use ostrel_config::ListenerConfig;
 
 use super::{ResolvedOp, SemanticRule, SemanticViolation};
@@ -19,7 +19,7 @@ pub(super) fn violations(
     for quota in quotas
         .value
         .iter()
-        .filter(|quota| cel.reads_caller_identity(&quota.key))
+        .filter(|quota| cel.anonymous_caller_key(&quota.key) != AnonymousCallerKey::ReadsNoCaller)
     {
         for label in &policy.expose.value {
             for listener in listeners

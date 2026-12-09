@@ -9,7 +9,8 @@ use std::path::Path;
 
 use ostrel_auth::authz::{AuthzDefaultRules, AuthzDefaultsError};
 use ostrel_auth::cel::{
-    CelCompiler, CelEnvironment, CelLimits, CelLimitsError, CompileError, RequestSchema,
+    AnonymousCallerKey, CelCompiler, CelEnvironment, CelLimits, CelLimitsError, CompileError,
+    RequestSchema,
 };
 use ostrel_auth::client::{
     Federation, FederationSetupError, HttpJwksFetcher, JwksFetcherBuildError, JwksRefreshPolicy,
@@ -290,7 +291,9 @@ fn cluster_quota_warnings(config: &ClusterConfig, cel: &CelCompiler) -> Vec<Conf
         .quotas
         .iter()
         .enumerate()
-        .filter(|(_, quota)| cel.reads_caller_identity(quota.key.as_str()))
+        .filter(|(_, quota)| {
+            cel.anonymous_caller_key(quota.key.as_str()) != AnonymousCallerKey::ReadsNoCaller
+        })
         .flat_map(|(index, quota)| {
             config
                 .listeners
