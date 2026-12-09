@@ -5,6 +5,7 @@ use std::time::Duration;
 use ostrel_backend::ManualClock;
 use ostrel_backend::types::{AttemptResult, Capabilities, SweepKind};
 use ostrel_config::{ConfigDuration, HousekeepingConfig};
+use ostrel_proto::identifiers::Ts;
 
 use super::*;
 use crate::jitter::IntervalJitter;
@@ -347,6 +348,19 @@ async fn two_sweepers_with_different_jitters_do_not_pass_together() {
         );
         stop.send(()).expect("the sweeper is still running");
     });
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_sweeper_whose_wait_would_end_past_the_largest_time_ends_without_a_pass() {
+    let fixture = swept().await;
+    let nearly_the_last = Ts::try_from(i64::MAX).expect("the largest time is valid");
+    let clock = ManualClock::new(nearly_the_last);
+
+    sweepers(&fixture.backend, &clock, shortest())
+        .run_until(std::future::pending())
+        .await;
+
+    assert_eq!((sweeps(&fixture.backend), clock.sleepers()), (0, 0));
 }
 
 #[tokio::test(start_paused = true)]

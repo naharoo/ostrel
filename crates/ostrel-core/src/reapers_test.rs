@@ -126,9 +126,18 @@ impl Node {
         housekeeping: &HousekeepingConfig,
         jitter: IntervalJitter<'a>,
     ) -> Reapers<'a> {
+        self.reaping_on(&*self.local, housekeeping, jitter)
+    }
+
+    fn reaping_on<'a>(
+        &'a self,
+        clock: &'a dyn Clock,
+        housekeeping: &HousekeepingConfig,
+        jitter: IntervalJitter<'a>,
+    ) -> Reapers<'a> {
         Reapers::new(
             &self.fixture.backend,
-            &*self.local,
+            clock,
             Dispatcher::new(
                 &self.fixture.backend,
                 &self.clock,
@@ -975,6 +984,20 @@ async fn two_reapers_with_different_jitters_do_not_pass_together() {
             stop.send(()).expect("the reaper is still running");
         }
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reaper_whose_wait_would_end_past_the_largest_time_ends_without_a_pass() {
+    let node = Node::admitted(CallSettings::default()).await;
+    let nearly_the_last = Ts::try_from(i64::MAX).expect("the largest time is valid");
+    let clock = ManualClock::new(nearly_the_last);
+    let reapers = node.reaping_on(&clock, &housekeeping(), shortest());
+
+    reapers
+        .run_until(ExpiryKind::CallDeadline, std::future::pending())
+        .await;
+
+    assert_eq!((node.claims(), clock.sleepers()), (0, 0));
 }
 
 #[tokio::test(start_paused = true)]

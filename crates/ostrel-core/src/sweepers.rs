@@ -8,6 +8,7 @@ use ostrel_backend::{Backend, BackendError, Clock};
 use ostrel_config::HousekeepingConfig;
 
 use crate::jitter::{IntervalJitter, jittered};
+use crate::node_clock::instant_after;
 
 /// The record families the core loop's calls leave behind: a terminal call and the result it kept once their
 /// retention has passed, the registrations and nodes whose leases ran out, the Dedup Records and the answers to
@@ -55,6 +56,7 @@ pub fn sweep_interval(capabilities: &Capabilities, housekeeping: &HousekeepingCo
 /// sweeps on its own schedule and two that sweep at once delete each record once.
 pub struct Sweepers<'a> {
     backend: &'a dyn Backend,
+    clock: &'a dyn Clock,
     batch: u32,
     interval: Duration,
     jitter: IntervalJitter<'a>,
@@ -63,26 +65,33 @@ pub struct Sweepers<'a> {
 impl<'a> Sweepers<'a> {
     pub fn new(
         backend: &'a dyn Backend,
-        _clock: &'a dyn Clock,
+        clock: &'a dyn Clock,
         housekeeping: &HousekeepingConfig,
         jitter: IntervalJitter<'a>,
     ) -> Self {
         Self {
             backend,
+            clock,
             batch: housekeeping.sweep_batch,
             interval: sweep_interval(backend.capabilities(), housekeeping),
             jitter,
         }
     }
 
-    /// Sweeps every record family of the core loop until `stop` resolves. The first wait comes before the
+    /// Sweeps every record family of the core loop until `stop` resolves, waiting on the node's local clock; a
+    /// wait that would end past the largest time there is ends the sweeper. The first wait comes before the
     /// first pass, so the nodes of a cluster that started together do not all sweep at once.
     pub async fn run_until(&self, stop: impl Future<Output = ()>) {
         let mut stop = std::pin::pin!(stop);
         loop {
+            let Some(sweep_at) =
+                instant_after(self.clock.now(), jittered(self.interval, &self.jitter))
+            else {
+                return;
+            };
             tokio::select! {
                 () = &mut stop => return,
-                () = tokio::time::sleep(jittered(self.interval, &self.jitter)) => {}
+                () = self.clock.sleep_until(sweep_at) => {}
             }
             let pass = self.pass().await;
             tracing::debug!(?pass, "a sweep deleted what nothing reads any more");
