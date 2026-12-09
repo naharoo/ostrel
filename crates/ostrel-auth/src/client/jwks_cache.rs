@@ -107,16 +107,23 @@ impl JwksCache {
     }
 
     /// The key set to verify a token with `kid` (any key, without one) at `now`. A failed fetch keeps the keys
-    /// fetched before. A lookup that needs a fetch waits for the one in flight instead of making its own.
+    /// fetched before. A lookup whose `kid` the cache holds never waits for another lookup's fetch: it is served
+    /// from what the cache holds. A lookup that needs a fetch waits for the one in flight instead of making its own.
     pub async fn key_set(
         &self,
         kid: Option<&str>,
         now: SystemTime,
     ) -> Result<Arc<KeySet>, JwksCacheError> {
-        if let Lookup::Fresh(keys) = self.lookup(kid, now) {
-            return Ok(keys);
-        }
-        let _fetching = self.fetching.lock().await;
+        let held = match self.lookup(kid, now) {
+            Lookup::Fresh(keys) | Lookup::Stale(keys) => return Ok(keys),
+            Lookup::MayFetch(held) => held,
+            Lookup::Refused(_) => None,
+        };
+        let _fetching = match (self.fetching.try_lock(), held) {
+            (Ok(fetching), _) => fetching,
+            (Err(_), Some(keys)) => return Ok(keys),
+            (Err(_), None) => self.fetching.lock().await,
+        };
         let known = match self.lookup(kid, now) {
             Lookup::Fresh(keys) | Lookup::Stale(keys) => return Ok(keys),
             Lookup::Refused(error) => return Err(error),
