@@ -351,9 +351,7 @@ fn responder_use_cases() -> Fixture<ResponderUseCases> {
                 }))
             })
         }),
-        instance: Arc::new(move |token, labels| {
-            ResponderInstance::new(session_id.clone(), token, labels)
-        }),
+        instance: Arc::new(move |token| ResponderInstance::new(session_id.clone(), token)),
         renew_token: Arc::new(|held, _token| Box::pin(async move { Ok(held) })),
         register: Arc::new(|session, _request| {
             Box::pin(async move { (session, Err(RegisterError::Refused(RegisterRefused::NoOps))) })

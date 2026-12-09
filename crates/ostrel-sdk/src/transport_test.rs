@@ -484,8 +484,7 @@ async fn a_session_carries_the_responder_s_hello_the_token_and_the_capabilities_
     let (received, address) = served(node).await;
     let rpcs = connected(address).await;
 
-    let hello =
-        crate::responder::frames::hello(&crate::responder::labels::InstanceLabels::default(), None);
+    let hello = crate::responder::frames::hello(None);
     let mut session = (rpcs.session)(hello, token())
         .await
         .expect("the node accepts the session");
@@ -507,7 +506,7 @@ async fn a_session_carries_the_responder_s_hello_the_token_and_the_capabilities_
             method: "Session".to_owned(),
             authorization: "Bearer at-1".to_owned(),
             sdk: format!("{SDK_NAME}/{SDK_VERSION}"),
-            capabilities: "drain_ack,progress,registration_labels,resume".to_owned(),
+            capabilities: "drain_ack,progress,resume".to_owned(),
             hello_sdk: SDK_NAME.to_owned(),
             hello_protocol: "ostrel.gateway.v1".to_owned(),
             ..Received::default()

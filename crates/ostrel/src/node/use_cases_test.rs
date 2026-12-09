@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io;
 use std::time::Duration;
 
@@ -303,8 +304,7 @@ async fn the_instance_of_a_session_is_named_after_this_node() {
         expires_at: SystemTime::now() + Duration::from_mins(15),
     });
 
-    let instance =
-        (node.responders.instance)(token, BTreeMap::new()).expect("the instance carries no labels");
+    let instance = (node.responders.instance)(token);
 
     assert!(
         instance.session_id.as_str().starts_with("s_"),
@@ -323,12 +323,10 @@ async fn a_session_that_holds_no_registration_renews_nothing() {
         },
         expires_at: SystemTime::now() + Duration::from_mins(15),
     });
-    let instance =
-        (node.responders.instance)(token, BTreeMap::new()).expect("it carries no labels");
+    let instance = (node.responders.instance)(token);
     let session = Session {
         instance,
         registrations: SessionRegistrations::default(),
-        lists_registration_labels: false,
     };
 
     let (_session, renewed) = (node.responders.renew)(session).await;

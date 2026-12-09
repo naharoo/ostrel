@@ -14,8 +14,6 @@ use crate::client::{SDK_NAME, SDK_VERSION};
 use crate::responder::ctx::Cancelled;
 use crate::responder::frames::SessionViolation;
 use crate::responder::handlers::{DeclaredReply, Handled, Handler};
-use crate::responder::labels::InstanceLabelsError;
-use crate::responder::registration::RegistrationError;
 use crate::responder::serve::{Serve, ServeError};
 use crate::responder::test_support::{
     BILLING_CONTENT_HASH, BILLING_DESCRIPTOR_SET, CALL, CONTENT_HASH, CREATE, DEADLINE,
@@ -24,8 +22,7 @@ use crate::responder::test_support::{
     echoing, go_away, gone_state, handler, handlers, heartbeat_ack, invocation, invocation_frame,
     invocation_through, invocation_with_time_left, issued, issuing_tokens, registered,
     registered_as, result_ack, running, running_state, serving, settled, tokens_that_answer,
-    tokens_that_stop_answering_after, welcome, welcome_listing_drain_ack,
-    welcome_listing_registration_labels, wire_attempt,
+    tokens_that_stop_answering_after, welcome, welcome_listing_drain_ack, wire_attempt,
 };
 use crate::test_support::{NOW, at, within_real_time};
 use crate::token::TokenError;
@@ -62,7 +59,7 @@ fn failure_of(result: &wire::Result) -> &wire::Failure {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_responder_opens_its_session_with_a_hello_that_names_the_sdk_and_its_instance_labels() {
+async fn a_responder_opens_its_session_with_a_hello_that_names_the_sdk_and_carries_no_labels() {
     let node = FakeNode::new();
     let _running =
         running(serving(&node, handlers(vec![echoing(CREATE)])).label("zone", "eu-west-1a"));
@@ -78,10 +75,8 @@ async fn a_responder_opens_its_session_with_a_hello_that_names_the_sdk_and_its_i
             capabilities: vec![
                 "drain_ack".to_owned(),
                 "progress".to_owned(),
-                "registration_labels".to_owned(),
                 "resume".to_owned()
             ],
-            instance_labels: [("zone".to_owned(), "eu-west-1a".to_owned())].into(),
             resume: None,
         }
     );
@@ -1679,10 +1674,8 @@ async fn one_registration_writes_these_frames_in_this_order_from_its_hello_to_it
                 capabilities: vec![
                     "drain_ack".to_owned(),
                     "progress".to_owned(),
-                    "registration_labels".to_owned(),
                     "resume".to_owned()
                 ],
-                instance_labels: HashMap::new(),
                 resume: None,
             }),
             client::Frame::Register(wire::Register {
@@ -1901,12 +1894,15 @@ async fn two_contracts_are_registered_on_one_session_by_one_hello_and_granted_on
     let first = session.register().await;
     let second = session.register().await;
 
-    assert_eq!(
-        hello.instance_labels,
-        [("zone".to_owned(), "eu-west-1a".to_owned())].into()
-    );
+    assert_eq!(hello.protocol, "ostrel.gateway.v1");
     assert_eq!(first, orders_register(""));
-    assert_eq!(second, billing_register(""));
+    assert_eq!(
+        second,
+        wire::Register {
+            labels: [("zone".to_owned(), "eu-west-1a".to_owned())].into(),
+            ..billing_register("")
+        }
+    );
     session.send(registered_as("registration", REG)).await;
     settled().await;
     assert_eq!(
@@ -3217,12 +3213,11 @@ async fn a_node_is_given_each_registration_with_its_own_labels_and_a_hello_that_
     let _running = running(serving_clashing_labels(&node));
     let mut session = node.session().await;
 
-    let hello = session.hello().await;
+    session.hello().await;
     session.send(server::Frame::Welcome(welcome())).await;
     let first = session.register().await;
     let second = session.register().await;
 
-    assert_eq!(hello.instance_labels, HashMap::new());
     assert_eq!(
         first,
         wire::Register {
@@ -3240,27 +3235,6 @@ async fn a_node_is_given_each_registration_with_its_own_labels_and_a_hello_that_
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_node_that_lists_no_registration_labels_ends_a_responder_whose_labels_cannot_be_said_in_one_hello_before_it_registers_anything()
- {
-    let node = FakeNode::new();
-    let running = running(serving_clashing_labels(&node));
-    let mut session = node.session().await;
-
-    session.hello().await;
-    session.send(server::Frame::Welcome(welcome())).await;
-
-    assert_eq!(
-        running.ended().await,
-        Err(ServeError::Registration(RegistrationError::Labels(
-            InstanceLabelsError::DeclaredTwice {
-                name: "color".to_owned()
-            }
-        )))
-    );
-    assert_eq!(session.written(), Vec::new());
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_registration_of_a_single_registration_responder_carries_its_labels_and_the_hello_none() {
     let node = FakeNode::new();
     let _running = running(
@@ -3272,11 +3246,10 @@ async fn a_registration_of_a_single_registration_responder_carries_its_labels_an
     );
     let mut session = node.session().await;
 
-    let hello = session.hello().await;
+    session.hello().await;
     session.send(server::Frame::Welcome(welcome())).await;
     let register = session.register().await;
 
-    assert_eq!(hello.instance_labels, HashMap::new());
     assert_eq!(
         register,
         wire::Register {

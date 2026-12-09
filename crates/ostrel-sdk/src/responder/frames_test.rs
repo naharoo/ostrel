@@ -8,7 +8,6 @@ use ostrel_proto::ostrel::gateway::v1::session_server_frame::Frame;
 use super::*;
 use crate::client::{SDK_NAME, SDK_VERSION};
 use crate::responder::ctx::{ForwardedToken, Identity, Progress};
-use crate::responder::labels::InstanceLabels;
 use crate::responder::reported::Reported;
 use crate::responder::test_support::{
     CALL, DEADLINE, HEARTBEAT_INTERVAL, LEASE_TTL, OTHER_CALL, REG, REG_BILLING, SESSION, attempt,
@@ -40,14 +39,9 @@ fn unreadable(invocation: wire::Invocation) -> UnreadableInvocation {
     }
 }
 
-fn labels() -> InstanceLabels {
-    InstanceLabels::declared(vec![("zone".to_owned(), "eu-west-1a".to_owned())])
-        .expect("labels within the bounds")
-}
-
 #[test]
-fn a_hello_names_the_sdk_the_protocol_the_capabilities_and_the_instance_labels() {
-    let hello = written(hello(&labels(), None));
+fn a_hello_names_the_sdk_the_protocol_and_the_capabilities_and_carries_no_labels() {
+    let hello = written(hello(None));
 
     assert_eq!(
         hello,
@@ -58,10 +52,8 @@ fn a_hello_names_the_sdk_the_protocol_the_capabilities_and_the_instance_labels()
             capabilities: vec![
                 "drain_ack".to_owned(),
                 "progress".to_owned(),
-                "registration_labels".to_owned(),
                 "resume".to_owned()
             ],
-            instance_labels: [("zone".to_owned(), "eu-west-1a".to_owned())].into(),
             resume: None,
         })
     );
@@ -75,7 +67,7 @@ fn a_hello_of_a_resumed_session_carries_what_is_resumed() {
         in_flight: vec![wire_attempt(&attempt(CALL, 1))],
     };
 
-    let hello = written(hello(&labels(), Some(resume.clone())));
+    let hello = written(hello(Some(resume.clone())));
 
     let Written::Hello(hello) = hello else {
         panic!("a hello is a Hello");

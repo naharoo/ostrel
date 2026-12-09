@@ -63,7 +63,7 @@ Rules:
 | **Held cancellation** | A cancellation a Handler returned after the SDK stopped it for the attempt's own deadline while the node had asked nothing: the attempt stays in flight, keeping its lease and its place among the attempts the Responder holds, until the node asks it to stop (the cancel is then acknowledged) or says it is gone (the cancellation is dropped). |
 | **Principal** | An authenticated identity (a client, an end user, or a control-plane user). |
 | **Session** | A responder process's long-lived `Session` stream to one node. |
-| **Responder instance** | One Session; identified by `session_id`; carries instance labels. |
+| **Responder instance** | One Session; identified by `session_id`; its registrations carry the labels. |
 | **Instance label** | A name and value a responder instance declares in its `Hello` (`version`, `zone`, `pod`, …); shown in the UI and kept on every attempt the instance claims. |
 | **Resume** | A reconnecting responder re-binding its registrations and its in-flight attempts to a new Session, keeping each `reg_id`. |
 | **Re-auth** | A responder renewing its Session's access token before it expires; a token not renewed by then closes the Session `UNAUTHENTICATED`. |

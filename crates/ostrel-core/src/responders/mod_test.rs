@@ -74,9 +74,7 @@ fn instance(session: &str, client_id: &str) -> ResponderInstance {
     ResponderInstance::new(
         SessionId::try_from(session).expect("the test session id is not empty"),
         authenticated(client_id),
-        BTreeMap::from([("zone".to_owned(), "eu-west-1a".to_owned())]),
     )
-    .expect("one short instance label is within the bounds")
 }
 
 /// The Client a responder's `Hello` authenticated as.
@@ -154,7 +152,7 @@ fn request(ops: &[&str]) -> RegistrationRequest {
         capacity: 4,
         descriptor_set: revision.descriptor_set.to_vec(),
         descriptor_hash: revision.meta.content_hash.to_string(),
-        labels: None,
+        labels: BTreeMap::new(),
     }
 }
 
@@ -284,12 +282,10 @@ async fn a_node_that_cannot_read_backend_time_tells_no_time_left() {
 
 fn labelled(ops: &[&str], labels: &[(&str, &str)]) -> RegistrationRequest {
     RegistrationRequest {
-        labels: Some(
-            labels
-                .iter()
-                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-                .collect(),
-        ),
+        labels: labels
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect(),
         ..request(ops)
     }
 }
@@ -302,7 +298,7 @@ fn many_labels(count: usize) -> Vec<(String, String)> {
 
 fn labelled_with(ops: &[&str], labels: Vec<(String, String)>) -> RegistrationRequest {
     RegistrationRequest {
-        labels: Some(labels.into_iter().collect()),
+        labels: labels.into_iter().collect(),
         ..request(ops)
     }
 }
@@ -316,13 +312,8 @@ fn stored_labels(fixture: &Fixture, registered: &Registered) -> BTreeMap<String,
         .labels
 }
 
-fn zone(value: &str) -> (String, String) {
-    ("zone".to_owned(), value.to_owned())
-}
-
 #[tokio::test]
-async fn a_registration_that_declares_no_labels_has_none_though_its_session_names_an_instance_with_some()
- {
+async fn a_registration_that_declares_no_labels_has_none() {
     let fixture = fixture().await;
     let mut held = SessionRegistrations::default();
 
@@ -337,7 +328,7 @@ async fn a_registration_that_declares_no_labels_has_none_though_its_session_name
 }
 
 #[tokio::test]
-async fn a_registration_that_declares_labels_has_those_and_not_the_labels_of_the_sessions_hello() {
+async fn a_registration_that_declares_labels_has_those_and_one_that_declares_none_has_none() {
     let fixture = fixture().await;
     let mut held = SessionRegistrations::default();
 
@@ -635,10 +626,7 @@ async fn a_registration_reaches_the_backend_bound_to_the_session_and_its_node() 
     assert_eq!(stored.group, "eu".parse().unwrap());
     assert_eq!(stored.ops, vec![op(CREATE), op(LOOKUP)]);
     assert_eq!(stored.capacity, 4);
-    assert_eq!(
-        stored.labels,
-        BTreeMap::from([("zone".to_owned(), "eu-west-1a".to_owned())])
-    );
+    assert_eq!(stored.labels, BTreeMap::new());
     assert_eq!(stored.lease_ttl, LEASE_TTL);
     assert_eq!(credits, 4, "a new registration advertises its capacity");
     assert_eq!(expires_at, registered.lease_expires_at);
@@ -2339,25 +2327,6 @@ fn order_payload(id: &str) -> Vec<u8> {
     );
     message.set_field_by_name("id", prost_reflect::Value::String(id.to_owned()));
     prost::Message::encode_to_vec(&message)
-}
-
-#[test]
-fn an_instance_whose_labels_break_their_bounds_opens_no_session() {
-    let refused = ResponderInstance::new(
-        SessionId::try_from("session-1").expect("the session id is not empty"),
-        authenticated("orders-app"),
-        BTreeMap::from([("zone".to_owned(), "z".repeat(300))]),
-    )
-    .expect_err("the label is over the size bound");
-
-    assert_eq!(
-        refused,
-        InstanceLabelsError::LabelTooLong {
-            name: "zone".to_owned(),
-            bytes: 304,
-            max: 256,
-        }
-    );
 }
 
 #[tokio::test]

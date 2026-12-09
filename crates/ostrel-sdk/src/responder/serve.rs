@@ -82,6 +82,20 @@ impl Ready {
     }
 }
 
+/// The labels of one registration: those of the whole responder it does not name itself, then its own.
+fn with_responder_labels(
+    responder: &[(String, String)],
+    own: Vec<(String, String)>,
+) -> Vec<(String, String)> {
+    let mut labels: Vec<(String, String)> = responder
+        .iter()
+        .filter(|(name, _)| own.iter().all(|(declared, _)| declared != name))
+        .cloned()
+        .collect();
+    labels.extend(own);
+    labels
+}
+
 /// One registration the program declared: the handlers it serves, and the settings that narrow it.
 struct Declared {
     handlers: Handlers,
@@ -106,6 +120,7 @@ pub struct Serve {
     gateway: Arc<Gateway>,
     first: Declared,
     later: Vec<Declared>,
+    responder_labels: Vec<(String, String)>,
     ready: Option<ReadySender>,
 }
 
@@ -115,6 +130,7 @@ impl Serve {
             gateway,
             first: Declared::of(handlers),
             later: Vec::new(),
+            responder_labels: Vec::new(),
             ready: None,
         }
     }
@@ -160,8 +176,8 @@ impl Serve {
         self
     }
 
-    /// One label the responder instance declares about itself, such as its `zone`. A Session says its labels
-    /// once, so a label is declared once for all the registrations of the responder.
+    /// One label the registration declared last carries, such as its `zone`. It is in the `Register` of that
+    /// registration alone.
     #[must_use]
     pub fn label(mut self, name: &str, value: &str) -> Self {
         self.draft()
@@ -170,9 +186,12 @@ impl Serve {
         self
     }
 
-    /// One label every registration of the responder carries unless it declares the same name itself.
+    /// One label every registration of the responder carries, such as its `zone`: the runtime puts it in each
+    /// `Register`, and a registration that declares the same name itself keeps its own value.
     #[must_use]
-    pub fn responder_label(self, _name: &str, _value: &str) -> Self {
+    pub fn responder_label(mut self, name: &str, value: &str) -> Self {
+        self.responder_labels
+            .push((name.to_owned(), value.to_owned()));
         self
     }
 
@@ -204,9 +223,14 @@ impl Serve {
     ) -> Result<(), ServeError> {
         let gateway = self.gateway;
         let ready = self.ready;
+        let responder_labels = self.responder_labels;
         let declared = std::iter::once(self.first)
             .chain(self.later)
-            .map(|declared| (declared.draft, declared.handlers))
+            .map(|declared| {
+                let mut draft = declared.draft;
+                draft.labels = with_responder_labels(&responder_labels, draft.labels);
+                (draft, declared.handlers)
+            })
             .collect();
         let registrations = match Registrations::of(declared) {
             Ok(registrations) => registrations,

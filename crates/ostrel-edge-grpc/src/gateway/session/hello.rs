@@ -93,16 +93,7 @@ pub fn registration(register: wire::Register) -> RegistrationRequest {
         capacity: register.capacity,
         descriptor_set: register.descriptor_set,
         descriptor_hash: register.descriptor_hash,
-        labels: Some(register.labels.into_iter().collect()),
-    }
-}
-
-/// A registration of a Session whose `Hello` does not list `registration_labels`: the labels its frame carries
-/// are not read, and the registration keeps the `Hello`'s.
-pub fn without_labels(request: RegistrationRequest) -> RegistrationRequest {
-    RegistrationRequest {
-        labels: None,
-        ..request
+        labels: register.labels.into_iter().collect(),
     }
 }
 

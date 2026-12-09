@@ -17,13 +17,10 @@ use crate::gateway::frames::{DRAINING, timestamp, wire_duration};
 
 /// The optional features of the Gateway protocol this release serves on a Session. A responder uses one only
 /// where its own `Hello` listed it too.
-const CAPABILITIES: [&str; 4] = [DRAIN_ACK, "progress", REGISTRATION_LABELS, "resume"];
+const CAPABILITIES: [&str; 3] = [DRAIN_ACK, "progress", "resume"];
 
 /// The capability of a Session whose node answers a `Drain` with `Drained`.
 pub const DRAIN_ACK: &str = "drain_ack";
-
-/// The capability of a Session whose responder declares the labels of each registration in its `Register`.
-pub const REGISTRATION_LABELS: &str = "registration_labels";
 
 /// What a node tells a responder about the Session it just opened, with the attempts of a resume that have
 /// already ended.

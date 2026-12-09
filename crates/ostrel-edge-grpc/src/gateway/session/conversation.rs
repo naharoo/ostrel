@@ -23,7 +23,6 @@ use crate::gateway::session::frames::{
     cancel_invocation, drained, go_away, heartbeat_ack, reauth_ok, register_failed, registered,
     result_ack, welcome,
 };
-use crate::gateway::session::hello::without_labels;
 use crate::gateway::session::invocations::invocation;
 use crate::gateway::session::use_cases::Session;
 use crate::gateway::status::{INTERNAL_DETAIL, ProtocolViolation};
@@ -198,11 +197,6 @@ async fn exchange(
                         .await;
                 }
                 Ok(Asked::Register { reg_ref, request }) => {
-                    let request = if session.lists_registration_labels {
-                        request
-                    } else {
-                        without_labels(request)
-                    };
                     registered_meanwhile = true;
                     register(service, session, reg_ref, request, sink).await
                 }

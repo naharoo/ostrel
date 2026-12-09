@@ -147,6 +147,7 @@ impl Registration {
         self.capacity
     }
 
+    #[cfg(test)]
     pub(crate) fn labels(&self) -> &InstanceLabels {
         &self.labels
     }

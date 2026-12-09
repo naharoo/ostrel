@@ -369,7 +369,7 @@ async fn an_rpc_of_a_federated_client_whose_assertion_is_not_projected_sends_not
 
 /// The `Hello` a responder opens its session with.
 fn opening() -> SessionClientFrame {
-    crate::responder::frames::hello(&crate::responder::labels::InstanceLabels::default(), None)
+    crate::responder::frames::hello(None)
 }
 
 fn session_gateway(node: &Arc<FakeNode>, source: TokenSource) -> Gateway {

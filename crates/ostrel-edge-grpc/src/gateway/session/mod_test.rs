@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 use ostrel_core::admission::rejection::Rejection;
@@ -26,18 +25,6 @@ use crate::gateway::test_support::{
 /// Long enough for the claims of a Session to come due several times over.
 const FOUR_CLAIM_INTERVALS: Duration = Duration::from_secs(4);
 
-/// A `Hello` of a responder that named no SDK and carries the instance labels `labels`.
-fn hello_labelled(labels: BTreeMap<String, String>) -> wire::SessionClientFrame {
-    session_frame(Client::Hello(Hello {
-        sdk: String::new(),
-        sdk_version: String::new(),
-        protocol: "ostrel.gateway.v1".to_owned(),
-        capabilities: Vec::new(),
-        instance_labels: labels.into_iter().collect(),
-        resume: None,
-    }))
-}
-
 #[tokio::test(start_paused = true)]
 async fn a_session_opens_with_the_terms_of_its_leases_and_the_status_of_its_sdk() {
     let node = FakeNode::new();
@@ -52,7 +39,6 @@ async fn a_session_opens_with_the_terms_of_its_leases_and_the_status_of_its_sdk(
         vec![
             "drain_ack".to_owned(),
             "progress".to_owned(),
-            "registration_labels".to_owned(),
             "resume".to_owned()
         ]
     );
@@ -65,19 +51,12 @@ async fn a_session_opens_with_the_terms_of_its_leases_and_the_status_of_its_sdk(
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_instance_labels_of_a_hello_name_the_responder_instance() {
+async fn a_session_names_one_responder_instance_for_its_hello() {
     let node = FakeNode::new();
 
     let _session = open_session(&node, hello(), &[]).await;
 
-    assert_eq!(
-        node.asked().named,
-        vec![
-            [("zone".to_owned(), "eu-west-1a".to_owned())]
-                .into_iter()
-                .collect::<BTreeMap<String, String>>()
-        ]
-    );
+    assert_eq!(node.asked().named, 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -149,26 +128,6 @@ async fn a_session_whose_access_token_does_not_authenticate_is_refused() {
     assert_eq!(
         refused(&refusal),
         (Code::Unauthenticated, "the client access token is missing")
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_hello_whose_instance_labels_are_over_the_bound_is_refused() {
-    let node = FakeNode::new();
-    let labels = (0..17)
-        .map(|label| (format!("label-{label}"), "value".to_owned()))
-        .collect();
-
-    let refusal = open_session(&node, hello_labelled(labels), &[])
-        .await
-        .refusal();
-
-    assert_eq!(
-        refused(&refusal),
-        (
-            Code::InvalidArgument,
-            "a responder instance carries 17 labels, more than the 16 allowed"
-        )
     );
 }
 

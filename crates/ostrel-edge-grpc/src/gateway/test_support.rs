@@ -26,8 +26,8 @@ use ostrel_core::cancellation::{
 };
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_core::responders::{
-    AttemptHeartbeat, AttemptState, BackendError, Capacity, GivenUpClaim, InstanceLabelsError,
-    Invocation, InvocationTypes, LeaseState, PendingClaim, QueueWatch, RegisterError, Registered,
+    AttemptHeartbeat, AttemptState, BackendError, Capacity, GivenUpClaim, Invocation,
+    InvocationTypes, LeaseState, PendingClaim, QueueWatch, RegisterError, Registered,
     RegistrationError, RegistrationRequest, Reopened, ReportedResult, ResponderInstance,
     ResultRefused, ResumeRequest, Resumed, RevisionNumber, SessionId, SessionTerms, SessionToken,
     Unauthenticated,
@@ -257,16 +257,9 @@ pub(crate) fn session_terms() -> SessionTerms {
     }
 }
 
-/// The responder instance of the fixtures' Session, with no instance labels.
+/// The responder instance of the fixtures' Session.
 pub(crate) fn responder_instance() -> ResponderInstance {
-    instance_of(session_token(), BTreeMap::new()).expect("the fixture carries no labels")
-}
-
-fn instance_of(
-    token: SessionToken,
-    labels: BTreeMap<String, String>,
-) -> Result<ResponderInstance, InstanceLabelsError> {
-    ResponderInstance::new(session_id(), token, labels)
+    ResponderInstance::new(session_id(), session_token())
 }
 
 fn session_id() -> SessionId {
@@ -346,9 +339,6 @@ fn hello_of(resume: Option<Resume>) -> SessionClientFrame {
         sdk_version: "1.9.0".to_owned(),
         protocol: "ostrel.gateway.v1".to_owned(),
         capabilities: vec!["resume".to_owned()],
-        instance_labels: [("zone".to_owned(), "eu-west-1a".to_owned())]
-            .into_iter()
-            .collect(),
         resume,
     }))
 }
@@ -482,7 +472,7 @@ pub(crate) struct Asked {
     /// The channels of each reopen of a queue watch the Session asked for, in order.
     pub(crate) reopened: Vec<Vec<ostrel_core::responders::BackendChannel>>,
     pub(crate) authenticated: Vec<String>,
-    pub(crate) named: Vec<BTreeMap<String, String>>,
+    pub(crate) named: usize,
     pub(crate) token_renewals: Vec<String>,
     pub(crate) registered: Vec<RegistrationRequest>,
     pub(crate) resumed: Vec<ResumeRequest>,
@@ -898,9 +888,9 @@ impl FakeNode {
 
     fn naming(&self) -> NameInstance {
         let node = self.clone();
-        Arc::new(move |token, labels| {
-            node.asked().named.push(labels.clone());
-            instance_of(token, labels)
+        Arc::new(move |token| {
+            node.asked().named += 1;
+            ResponderInstance::new(session_id(), token)
         })
     }
 

@@ -2482,7 +2482,7 @@ async fn labels_the_core_was_asked_to_register(
     node: &FakeNode,
     capabilities: &[&str],
     frame: wire::Register,
-) -> Vec<Option<BTreeMap<String, String>>> {
+) -> Vec<BTreeMap<String, String>> {
     node.will_register(Ok(registration()));
     let mut session = open_session(node, hello_listing(capabilities), &[]).await;
     session.welcome().await;
@@ -2503,23 +2503,12 @@ fn the_color_red() -> BTreeMap<String, String> {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_register_of_a_session_that_lists_registration_labels_reaches_the_core_with_its_labels() {
+async fn a_register_with_no_labels_declares_none() {
     let node = FakeNode::new();
 
     assert_eq!(
-        labels_the_core_was_asked_to_register(&node, &["registration_labels"], red()).await,
-        vec![Some(the_color_red())]
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_register_with_no_labels_of_a_session_that_lists_registration_labels_declares_none_of_its_own()
- {
-    let node = FakeNode::new();
-
-    assert_eq!(
-        labels_the_core_was_asked_to_register(&node, &["registration_labels"], register()).await,
-        vec![Some(BTreeMap::new())]
+        labels_the_core_was_asked_to_register(&node, &["resume"], register()).await,
+        vec![BTreeMap::new()]
     );
 }
 
@@ -2529,29 +2518,14 @@ async fn a_register_reaches_the_core_with_its_labels_whatever_its_hello_lists() 
 
     assert_eq!(
         labels_the_core_was_asked_to_register(&node, &["resume"], red()).await,
-        vec![Some(the_color_red())]
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_capability_that_only_resembles_registration_labels_is_not_it() {
-    let node = FakeNode::new();
-
-    assert_eq!(
-        labels_the_core_was_asked_to_register(
-            &node,
-            &["registration_label", "registration_labels_v2", "labels"],
-            red()
-        )
-        .await,
-        vec![None]
+        vec![the_color_red()]
     );
 }
 
 async fn labels_the_core_was_asked_to_resume(
     node: &FakeNode,
     capabilities: &[&str],
-) -> Vec<Option<BTreeMap<String, String>>> {
+) -> Vec<BTreeMap<String, String>> {
     node.will_watch_closed_queues(reg_id());
     node.will_resume(Ok(ostrel_core::responders::Resumed {
         registrations: vec![Ok(registration())],
@@ -2585,22 +2559,11 @@ async fn labels_the_core_was_asked_to_resume(
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_resume_of_a_session_that_lists_registration_labels_re_binds_each_registration_with_its_labels()
- {
-    let node = FakeNode::new();
-
-    assert_eq!(
-        labels_the_core_was_asked_to_resume(&node, &["resume", "registration_labels"]).await,
-        vec![Some(the_color_red())]
-    );
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_resume_re_binds_each_registration_with_its_labels_whatever_its_hello_lists() {
     let node = FakeNode::new();
 
     assert_eq!(
         labels_the_core_was_asked_to_resume(&node, &["resume"]).await,
-        vec![Some(the_color_red())]
+        vec![the_color_red()]
     );
 }

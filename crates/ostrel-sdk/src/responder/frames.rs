@@ -13,7 +13,6 @@ use ostrel_proto::ostrel::gateway::v1::session_server_frame::Frame;
 use crate::client::{RESPONDER_CAPABILITIES, SDK_NAME, SDK_VERSION};
 use crate::responder::credits::CreditsError;
 use crate::responder::ctx::{CallDetails, ForwardedToken, Identity, Progress};
-use crate::responder::labels::InstanceLabels;
 use crate::responder::reported::Reported;
 use crate::token::AccessToken;
 
@@ -24,10 +23,7 @@ fn frame(frame: client::Frame) -> wire::SessionClientFrame {
     wire::SessionClientFrame { frame: Some(frame) }
 }
 
-pub(crate) fn hello(
-    labels: &InstanceLabels,
-    resume: Option<wire::Resume>,
-) -> wire::SessionClientFrame {
+pub(crate) fn hello(resume: Option<wire::Resume>) -> wire::SessionClientFrame {
     frame(client::Frame::Hello(wire::Hello {
         sdk: SDK_NAME.to_owned(),
         sdk_version: SDK_VERSION.to_owned(),
@@ -36,7 +32,6 @@ pub(crate) fn hello(
             .iter()
             .map(|capability| (*capability).to_owned())
             .collect(),
-        instance_labels: labels.to_wire(),
         resume,
     }))
 }

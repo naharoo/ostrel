@@ -5,7 +5,7 @@ use std::fmt;
 
 use ostrel_core::admission::rejection::Rejection;
 use ostrel_core::cancellation::{CancelReason, CancelReasonError};
-use ostrel_core::responders::{InstanceLabelsError, InvalidProgressReport};
+use ostrel_core::responders::InvalidProgressReport;
 use ostrel_core::sdk_support::SdkError;
 use ostrel_proto::identifiers::{AttemptNumberError, CallId, GroupNameError, IdError, OpIdError};
 use ostrel_proto::ostrel::gateway::v1::RejectReason;
@@ -42,7 +42,6 @@ pub enum ProtocolViolation {
         hello: String,
     },
     HelloNamesNoSdk(SdkError),
-    InstanceLabels(InstanceLabelsError),
     NoAttempt,
     NotAnAttempt(AttemptRefError),
     NotARegistration(IdError),
@@ -106,7 +105,6 @@ impl fmt::Display for ProtocolViolation {
             Self::HelloNamesNoSdk(error) => {
                 write!(f, "the hello does not name an sdk: {error}")
             }
-            Self::InstanceLabels(error) => write!(f, "{error}"),
             Self::NoAttempt => f.write_str("the frame names no attempt"),
             Self::NotAnAttempt(error) => write!(f, "the frame names no attempt: {error}"),
             Self::NotARegistration(error) => {

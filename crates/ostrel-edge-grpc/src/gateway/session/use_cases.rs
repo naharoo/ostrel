@@ -1,16 +1,15 @@
 //! The responder use cases the Session drives, and the state one node keeps for a Session.
 
-use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
 use ostrel_core::admission::rejection::Rejection;
 use ostrel_core::responders::{
-    AttemptHeartbeat, AttemptState, BackendChannel, BackendError, InstanceLabelsError, Invocation,
-    InvocationTypes, LeaseState, RegisterError, Registered, RegistrationError, RegistrationRequest,
-    Reopened, ReportedResult, ResponderInstance, ResultRefused, ResumeRequest, Resumed,
-    RevisionNumber, SessionRegistrations, SessionTerms, SessionToken, Unauthenticated,
+    AttemptHeartbeat, AttemptState, BackendChannel, BackendError, Invocation, InvocationTypes,
+    LeaseState, RegisterError, Registered, RegistrationError, RegistrationRequest, Reopened,
+    ReportedResult, ResponderInstance, ResultRefused, ResumeRequest, Resumed, RevisionNumber,
+    SessionRegistrations, SessionTerms, SessionToken, Unauthenticated,
 };
 use ostrel_proto::identifiers::{AttemptRef, OpId, RegId};
 
@@ -22,9 +21,6 @@ use ostrel_proto::identifiers::{AttemptRef, OpId, RegId};
 pub struct Session {
     pub instance: ResponderInstance,
     pub registrations: SessionRegistrations,
-    /// Whether the `Hello` lists `registration_labels`, which is what makes the node read the labels of each
-    /// `Register` and keep them with its registration.
-    pub lists_registration_labels: bool,
 }
 
 /// What a use case answers once it has read the Backend.
@@ -36,13 +32,8 @@ type Answered<T> = Pin<Box<dyn Future<Output = (Session, T)> + Send>>;
 /// Client's, so an RPC that carried none is refused by the rule that says a Client must authenticate.
 pub type AuthenticateSession =
     Arc<dyn Fn(Option<String>) -> Answer<Result<SessionToken, Rejection>> + Send + Sync>;
-/// The responder instance of a Session this node opens: the node names it, and the instance labels the
-/// `Hello` carries are parsed once.
-pub type NameInstance = Arc<
-    dyn Fn(SessionToken, BTreeMap<String, String>) -> Result<ResponderInstance, InstanceLabelsError>
-        + Send
-        + Sync,
->;
+/// The responder instance of a Session this node opens, which the node names.
+pub type NameInstance = Arc<dyn Fn(SessionToken) -> ResponderInstance + Send + Sync>;
 /// The Session's token after a `ReAuth`, which must belong to the Client the Session authenticated as.
 pub type RenewSessionToken = Arc<
     dyn Fn(SessionToken, String) -> Answer<Result<SessionToken, Unauthenticated>> + Send + Sync,

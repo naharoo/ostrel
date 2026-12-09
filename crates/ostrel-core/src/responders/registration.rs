@@ -36,10 +36,8 @@ pub struct RegistrationRequest {
     /// The canonical descriptor set of the contract the ops belong to, as the responder's codegen embedded it.
     pub descriptor_set: Vec<u8>,
     pub descriptor_hash: String,
-    /// The labels the registration declares itself, which a Session whose `Hello` lists `registration_labels`
-    /// carries in each `Register`, and which are then all it has; none for a Session that does not, whose
-    /// registrations keep the `Hello`'s.
-    pub labels: Option<BTreeMap<String, String>>,
+    /// The labels the registration declares, which are all it has.
+    pub labels: BTreeMap<String, String>,
 }
 
 /// A `Register` the node accepted, with every value parsed once.

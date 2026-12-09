@@ -19,7 +19,6 @@ pub mod session_token;
 pub mod settings;
 pub mod time_left;
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -62,27 +61,16 @@ pub use ostrel_backend::types::{
     Channel as BackendChannel, Event as BackendEvent, QueueGroup as BackendQueueGroup,
 };
 
-/// One responder instance's Session on this node: the Session's id, the Client its `Hello` authenticated as
-/// and the instance labels its registrations keep unless they declare their own.
+/// One responder instance's Session on this node: the Session's id and the Client its `Hello` authenticated as.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResponderInstance {
     pub session_id: SessionId,
     pub token: SessionToken,
-    labels: InstanceLabels,
 }
 
 impl ResponderInstance {
-    /// The Session's instance, with its labels parsed once, where its `Hello` carries them.
-    pub fn new(
-        session_id: SessionId,
-        token: SessionToken,
-        labels: BTreeMap<String, String>,
-    ) -> Result<Self, InstanceLabelsError> {
-        Ok(Self {
-            session_id,
-            token,
-            labels: InstanceLabels::new(labels)?,
-        })
+    pub fn new(session_id: SessionId, token: SessionToken) -> Self {
+        Self { session_id, token }
     }
 }
 
@@ -288,7 +276,7 @@ impl<'a> ResponderSessions<'a> {
             crate::node_clock::system_time(self.clock.local_wall_now()),
         )
         .map_err(RegisterError::Refused)?;
-        let labels = InstanceLabels::of_registration(&instance.labels, request.labels.as_ref())
+        let labels = InstanceLabels::new(request.labels.clone())
             .map_err(|error| RegisterError::Refused(RegisterRefused::Labels(error)))?;
         let lease_expires_at = self.lease_end()?;
         let queues = QueueWatch::of_registration(

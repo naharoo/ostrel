@@ -62,7 +62,7 @@ fn request_of(body: &str, ops: &[&str]) -> RegistrationRequest {
         capacity: 4,
         descriptor_set: revision.descriptor_set.to_vec(),
         descriptor_hash: revision.meta.content_hash.to_string(),
-        labels: None,
+        labels: BTreeMap::new(),
     }
 }
 

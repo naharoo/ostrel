@@ -1,7 +1,6 @@
 //! One Session of a responder, from its `Hello` to the moment it ends, and what the responder keeps from one
 //! Session to the next: its registration, its credits and the attempts it is running.
 
-use std::collections::HashMap;
 use std::convert::Infallible;
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
@@ -21,7 +20,6 @@ use crate::responder::ctx::Cancelled;
 use crate::responder::frames::{
     self, AttemptStatus, Invoked, Served, SessionViolation, UnreadableInvocation, Welcomed,
 };
-use crate::responder::registration::RegistrationError;
 use crate::responder::registrations::{ChargeError, Registrations};
 use crate::responder::reported::Failed;
 use crate::responder::serve::{ReadySender, ServeError};
@@ -31,8 +29,6 @@ use crate::token::{AccessToken, TokenError};
 const PROGRESS: &str = "progress";
 /// The capability a node lists when it answers a `Drain` with `Drained`.
 const DRAIN_ACK: &str = "drain_ack";
-/// The capability a node lists when it keeps the labels each `Register` declares with its registration.
-const REGISTRATION_LABELS: &str = "registration_labels";
 /// The capability a node lists when it re-binds a reconnecting responder's registrations.
 const RESUME: &str = "resume";
 
@@ -291,7 +287,7 @@ impl Responder {
         let resume = self.resume();
         Opening {
             resuming: resume.is_some(),
-            hello: frames::hello(self.registrations.labels(), resume),
+            hello: frames::hello(resume),
         }
     }
 
@@ -367,14 +363,6 @@ impl Responder {
             id: welcomed.session_id().to_owned(),
             resumable: welcomed.lists(RESUME),
         });
-        let keeps_labels_per_registration = welcomed.lists(REGISTRATION_LABELS);
-        if !keeps_labels_per_registration
-            && let Some(unsayable) = self.registrations.labels_unsayable_in_a_hello()
-        {
-            return Err(Ended::Failed(ServeError::Registration(
-                RegistrationError::Labels(unsayable.clone()),
-            )));
-        }
         self.registrations.new_session();
         for attempt in welcomed.gone() {
             self.attempts.gone(attempt);
@@ -385,14 +373,6 @@ impl Responder {
             self.registrations.fresh_registers()
         };
         for register in registers {
-            let register = if keeps_labels_per_registration {
-                register
-            } else {
-                wire::Register {
-                    labels: HashMap::new(),
-                    ..register
-                }
-            };
             link.send(frames::register(register))?;
         }
         Ok(())

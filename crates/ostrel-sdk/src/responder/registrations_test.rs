@@ -197,38 +197,6 @@ fn a_registration_that_is_invalid_is_refused_with_its_own_error() {
     );
 }
 
-#[test]
-fn the_labels_of_every_registration_are_one_set_of_instance_labels() {
-    let declared = vec![
-        (
-            Draft {
-                labels: vec![("zone".to_owned(), "eu-west-1a".to_owned())],
-                ..orders_draft()
-            },
-            handlers(vec![echoing(CREATE)]),
-        ),
-        (
-            Draft {
-                labels: vec![("version".to_owned(), "4.2".to_owned())],
-                ..billing_draft()
-            },
-            billing_handlers(vec![echoing(ISSUE)]),
-        ),
-    ];
-
-    let registrations = Registrations::of(declared).expect("two disjoint sets of labels");
-
-    assert_eq!(
-        registrations.labels().as_map(),
-        &[
-            ("version".to_owned(), "4.2".to_owned()),
-            ("zone".to_owned(), "eu-west-1a".to_owned())
-        ]
-        .into_iter()
-        .collect()
-    );
-}
-
 fn two_contracts_labelled(
     orders: &[(&str, &str)],
     billing: &[(&str, &str)],
@@ -283,71 +251,6 @@ fn registrations_that_declare_one_label_key_with_two_values_are_held_and_each_re
             ],
             vec![("color".to_owned(), "blue".to_owned())],
         ]
-    );
-}
-
-#[test]
-fn the_hello_says_the_labels_of_registrations_that_declare_no_label_twice() {
-    let registrations =
-        Registrations::of(two_contracts_labelled(&[("zone", "a")], &[("tier", "hot")]))
-            .expect("two valid registrations");
-
-    assert_eq!(
-        registrations.labels().as_map(),
-        &[
-            ("tier".to_owned(), "hot".to_owned()),
-            ("zone".to_owned(), "a".to_owned())
-        ]
-        .into_iter()
-        .collect()
-    );
-    assert_eq!(registrations.labels_unsayable_in_a_hello(), None);
-}
-
-#[test]
-fn a_label_two_registrations_both_declare_cannot_be_said_in_a_hello_which_says_none() {
-    let registrations =
-        Registrations::of(two_contracts_labelled(&[("zone", "a")], &[("zone", "a")]))
-            .expect("each registration is valid alone");
-
-    assert_eq!(registrations.labels().as_map(), &BTreeMap::new());
-    assert_eq!(
-        registrations.labels_unsayable_in_a_hello(),
-        Some(&InstanceLabelsError::DeclaredTwice {
-            name: "zone".to_owned()
-        })
-    );
-}
-
-#[test]
-fn registrations_whose_labels_together_are_more_than_a_hello_may_carry_cannot_be_said_in_one() {
-    let ten = |prefix: &str| -> Vec<(String, String)> {
-        (0..10)
-            .map(|index| (format!("{prefix}-{index}"), "v".to_owned()))
-            .collect()
-    };
-    let declared = vec![
-        (
-            Draft {
-                labels: ten("a"),
-                ..orders_draft()
-            },
-            handlers(vec![echoing(CREATE)]),
-        ),
-        (
-            Draft {
-                labels: ten("b"),
-                ..billing_draft()
-            },
-            billing_handlers(vec![echoing(ISSUE)]),
-        ),
-    ];
-
-    let registrations = Registrations::of(declared).expect("ten labels each are within the bound");
-
-    assert_eq!(
-        registrations.labels_unsayable_in_a_hello(),
-        Some(&InstanceLabelsError::TooMany { count: 20 })
     );
 }
 

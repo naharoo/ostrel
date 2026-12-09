@@ -3,7 +3,6 @@
 //! The listeners hold neither the Backend nor the node's configuration: each use case is a function this
 //! module builds from the parts of the node, which live as long as the process.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -110,9 +109,7 @@ fn reopening_queue_watches(sessions: &'static ResponderSessions<'static>) -> Reo
 
 /// The instance of a Session, named when its `Hello` is read.
 fn naming_instances() -> NameInstance {
-    Arc::new(|token, labels: BTreeMap<String, String>| {
-        ResponderInstance::new(session_id(), token, labels)
-    })
+    Arc::new(|token| ResponderInstance::new(session_id(), token))
 }
 
 /// Binds every responder use case to the node's Sessions.

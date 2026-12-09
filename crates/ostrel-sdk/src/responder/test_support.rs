@@ -597,18 +597,6 @@ pub(crate) fn welcome_listing_drain_ack() -> wire::Welcome {
     }
 }
 
-/// The `Welcome` of a node that keeps the labels of each registration.
-pub(crate) fn welcome_listing_registration_labels() -> wire::Welcome {
-    wire::Welcome {
-        capabilities: vec![
-            "progress".to_owned(),
-            "registration_labels".to_owned(),
-            "resume".to_owned(),
-        ],
-        ..welcome()
-    }
-}
-
 /// An invocation of `CREATE` that tells its attempt has `left`, with a deadline instant at `deadline`.
 pub(crate) fn invocation_with_time_left(
     deadline: SystemTime,

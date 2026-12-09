@@ -17,9 +17,6 @@ fn hello() -> wire::Hello {
         sdk_version: "1.9.0".to_owned(),
         protocol: "ostrel.gateway.v1".to_owned(),
         capabilities: vec!["resume".to_owned()],
-        instance_labels: [("zone".to_owned(), "eu-west-1a".to_owned())]
-            .into_iter()
-            .collect(),
         resume: None,
     }
 }
@@ -203,7 +200,7 @@ fn a_register_frame_travels_to_the_core_with_every_value_as_the_responder_wrote_
             capacity: 2,
             descriptor_set: b"the contract".to_vec(),
             descriptor_hash: "sha256:abc".to_owned(),
-            labels: Some(BTreeMap::new()),
+            labels: BTreeMap::new(),
         }
     );
 }
@@ -222,10 +219,10 @@ fn the_labels_of_a_register_frame_travel_to_the_core_as_the_responder_wrote_them
 
     assert_eq!(
         registration(labelled).labels,
-        Some(BTreeMap::from([
+        BTreeMap::from([
             ("color".to_owned(), "red".to_owned()),
             (String::new(), "nameless".to_owned()),
-        ]))
+        ])
     );
 }
 
