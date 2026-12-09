@@ -70,8 +70,7 @@ impl Node {
         let script = self
             .script
             .lock()
-            .map(|script| script.clone())
-            .unwrap_or_default();
+            .map_or_default(|script| script.clone());
         let (frames, delivered) = channel(16);
         let node = Arc::clone(self);
         tokio::spawn(async move {
