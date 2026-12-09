@@ -106,6 +106,41 @@ fn a_revision_that_changes_the_dispatch_of_one_op_carries_it_and_every_other_op_
 }
 
 #[test]
+fn a_revision_that_changes_the_options_of_an_op_that_declares_none_gives_it_those_and_no_other_op_changes()
+ {
+    let original = orders();
+    assert_eq!(
+        original
+            .op_options("Orders", "Move")
+            .expect("Orders/Move exists"),
+        OpOptions::default(),
+        "the contract declares no option for Orders/Move"
+    );
+
+    let changed = original
+        .clone()
+        .with_op_options("Orders", "Move", reserve_as_a_broadcast)
+        .expect("Orders/Move exists");
+
+    let moved = changed.op_options("Orders", "Move").expect("read back");
+    assert_eq!(moved.dispatch, i32::from(Dispatch::Broadcast));
+    assert_eq!(
+        moved.collect,
+        Some(Collect {
+            policy: collect::Policy::All.into(),
+            quorum: None,
+        })
+    );
+    for op in ORDER_OPS.into_iter().filter(|op| *op != "Move") {
+        assert_eq!(
+            changed.op_options("Orders", op).expect("read back"),
+            original.op_options("Orders", op).expect("read back"),
+            "Orders/{op} keeps its options"
+        );
+    }
+}
+
+#[test]
 fn a_revision_that_adds_an_rpc_keeps_the_options_of_every_op_and_the_added_rpc_copies_the_first() {
     let original = orders();
 

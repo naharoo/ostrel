@@ -58,9 +58,10 @@ impl Contract {
                 .first()
                 .cloned()
                 .ok_or_else(|| ContractError::NoService(service.to_owned()))?;
-            if let Some(rpc) = added.as_message_mut() {
-                rpc.set_field_by_name("name", Value::String(method.to_owned()));
-            }
+            added
+                .as_message_mut()
+                .ok_or_else(|| ContractError::NoService(service.to_owned()))?
+                .set_field_by_name("name", Value::String(method.to_owned()));
             rpcs.push(added);
             Ok(())
         })
@@ -103,12 +104,13 @@ impl Contract {
             written
                 .transcode_from(&options)
                 .map_err(|source| options_error(service, method, source))?;
-            let rpc_options = rpc
-                .get_field_by_name_mut("options")
-                .and_then(Value::as_message_mut);
-            if let Some(rpc_options) = rpc_options {
-                rpc_options.set_extension(&reflection().op, Value::Message(written));
-            }
+            rpc.get_field_by_name_mut("options")
+                .and_then(Value::as_message_mut)
+                .ok_or_else(|| ContractError::NoRpc {
+                    service: service.to_owned(),
+                    method: method.to_owned(),
+                })?
+                .set_extension(&reflection().op, Value::Message(written));
             Ok(())
         })
     }
