@@ -68,7 +68,7 @@ mod no_call_is_lost {
 
     use std::time::Duration;
 
-    use ostrel_e2e::chaos::{Chaos, REPLAY_VAR, SEEDS, seed_of_case};
+    use ostrel_e2e::chaos::Chaos;
     use ostrel_e2e::cluster::{Cluster, ClusterOptions};
     use ostrel_e2e::interference::Interventions;
     use ostrel_e2e::node::Node;
@@ -83,6 +83,7 @@ mod no_call_is_lost {
     use ostrel_testkit::example_contract::{Orders, pb};
     use prost::Message as _;
 
+    use crate::chaos_support::committed_seed;
     use crate::support::{
         LONGEST_CALL, Test, accepted, cluster_with, create_call, on_a_manual_clock, outcome_of,
         recorded, triple, with_tokens_out_of_reach_of_the_clock,
@@ -94,6 +95,11 @@ mod no_call_is_lost {
     /// dropped notification beside the poll: out of reach, only the poll does.
     const KEEPALIVE_OUT_OF_REACH: Duration = ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES;
     pub(super) const NODES: usize = 3;
+
+    /// The shared seeds, and one seed for each victim of a point where the victim's role differs: the caller's
+    /// node, the responder's node and a bystander of a dispatched call, and of a running attempt killed with
+    /// either fault.
+    const LOST_CALL_SEEDS: [u64; 12] = [1, 2, 3, 4, 5, 6, 7, 23, 25, 40, 14, 22];
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(super) enum Point {
@@ -202,9 +208,7 @@ mod no_call_is_lost {
     }
 
     async fn run(case: usize) -> Test {
-        let replay = std::env::var(REPLAY_VAR).ok();
-        let seed = seed_of_case(case, replay.as_deref())?;
-        let mut chaos = Chaos::seeded(seed);
+        let mut chaos = Chaos::seeded(committed_seed(case, &LOST_CALL_SEEDS)?);
         let schedule = schedule_of(&mut chaos);
         play(schedule)
             .await
@@ -491,7 +495,10 @@ mod no_call_is_lost {
 
     macro_rules! case {
         ($name:ident, $index:expr, $seed:expr) => {
-            const _: () = assert!(SEEDS[$index] == $seed, "the case is named after its seed");
+            const _: () = assert!(
+                LOST_CALL_SEEDS[$index] == $seed,
+                "the case is named after its seed"
+            );
 
             #[tokio::test(flavor = "multi_thread")]
             async fn $name() -> Test {
@@ -508,10 +515,14 @@ mod no_call_is_lost {
     case!(seed_6, 5, 6);
     case!(seed_7, 6, 7);
     case!(seed_23, 7, 23);
+    case!(seed_25, 8, 25);
+    case!(seed_40, 9, 40);
+    case!(seed_14, 10, 14);
+    case!(seed_22, 11, 22);
 
     #[test]
     fn the_committed_seeds_hit_every_point_every_victim_and_both_faults_of_a_running_attempt() {
-        let schedules: Vec<Schedule> = SEEDS
+        let schedules: Vec<Schedule> = LOST_CALL_SEEDS
             .iter()
             .map(|seed| schedule_of(&mut Chaos::seeded(*seed)))
             .collect();
@@ -532,6 +543,53 @@ mod no_call_is_lost {
                     .any(|s| s.point == Point::ClaimedAndRunning && s.fault == fault),
                 "{fault:?} of a running attempt"
             );
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Role {
+        CallersNode,
+        RespondersNode,
+        Bystander,
+    }
+
+    impl Schedule {
+        fn role_of_the_victim(&self) -> Role {
+            if self.victim == self.caller_node() {
+                Role::CallersNode
+            } else if self.victim == self.responder_node() {
+                Role::RespondersNode
+            } else {
+                Role::Bystander
+            }
+        }
+    }
+
+    #[test]
+    fn the_committed_seeds_hit_every_role_of_the_victim_at_the_points_where_it_differs() {
+        let schedules: Vec<Schedule> = LOST_CALL_SEEDS
+            .iter()
+            .map(|seed| schedule_of(&mut Chaos::seeded(*seed)))
+            .collect();
+        for point in [Point::DispatchedNotClaimed, Point::ClaimedAndRunning] {
+            for role in [Role::CallersNode, Role::RespondersNode, Role::Bystander] {
+                assert!(
+                    schedules
+                        .iter()
+                        .any(|s| s.point == point && s.role_of_the_victim() == role),
+                    "{point:?} with the victim {role:?}"
+                );
+            }
+        }
+        for role in [Role::CallersNode, Role::RespondersNode, Role::Bystander] {
+            for fault in [Fault::NodeKill, Fault::ResponderKill] {
+                assert!(
+                    schedules.iter().any(|s| s.point == Point::ClaimedAndRunning
+                        && s.role_of_the_victim() == role
+                        && s.fault == fault),
+                    "a running attempt with {fault:?} and the victim {role:?}"
+                );
+            }
         }
     }
 }
