@@ -1,5 +1,5 @@
-//! Two groups serve one op that any group may take, and a Responder of one of them was killed while its
-//! registration is still inside its lease: a call reaches a live Responder.
+//! A group serves an op with a Responder that was killed while its registration is still inside its lease,
+//! beside one that lives: a call of the op reaches the live Responder.
 
 use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::config_options::ConfigOptions;
@@ -33,15 +33,25 @@ fn unquoted() -> ClusterOptions {
     }
 }
 
+/// One group serves the op, with a Responder that was killed and one that lives. The killed one spent its
+/// only credit on a call it was still holding when it died, so it cannot claim whatever the node has yet
+/// noticed of its Session, and every call of the op has no group but the one that holds its registration.
 async fn every_call_reaches_a_live_responder(cluster_options: ClusterOptions) -> Test {
     let cluster = cluster_with(cluster_options).await?;
     let mut killed = cluster.responder(0, "warehouse", 1)?;
-    let _alive = cluster.responder(0, "warehouse", 1)?;
     until_groups_serve(&cluster, Orders::MOVE, &["warehouse"]).await?;
-    killed.kill().await?;
-    let _mover = cluster.responder(0, "mover", 1)?;
-    until_groups_serve(&cluster, Orders::MOVE, &["mover", "warehouse"]).await?;
     let caller = cluster.client(0).await?;
+    let gate = Behaviour::Gate("never-released".to_owned());
+    let _held = accepted(&caller, move_call(&gate, "dead-holder", LONGEST_CALL)?).await?;
+    killed
+        .event(
+            "the handler starting",
+            &format!("started {}", gate.order_id("dead-holder")),
+            GRACE,
+        )
+        .await?;
+    let _alive = cluster.responder(0, "warehouse", 2)?;
+    killed.kill().await?;
 
     let mut completions = Vec::new();
     for index in 0..CALLS {
@@ -59,7 +69,7 @@ async fn every_call_reaches_a_live_responder(cluster_options: ClusterOptions) ->
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_call_of_an_op_two_groups_serve_reaches_a_live_responder_while_the_registration_of_a_killed_one_is_in_its_lease()
+async fn a_call_reaches_the_live_responder_of_a_group_whose_other_registration_is_of_a_killed_one_in_its_lease()
 -> Test {
     every_call_reaches_a_live_responder(unquoted()).await
 }
