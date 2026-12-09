@@ -1,6 +1,9 @@
+use std::num::NonZeroU64;
 use std::time::Duration;
 
-use ostrel_backend::types::{CallState, Channel, Event, ExpiryKind, ExpirySubject, NewCall};
+use ostrel_backend::types::{
+    CallState, Channel, Event, ExpiryKind, ExpirySubject, NewCall, ReportId, ReportedProgress,
+};
 use ostrel_proto::identifiers::{AttemptRef, CallId, NodeId};
 use ostrel_proto::ostrel::gateway::v1::Progress;
 
@@ -20,14 +23,33 @@ fn heartbeat(attempt_ref: AttemptRef, lease_ttl: Duration) -> AttemptProgress {
 }
 
 fn report(heartbeat: AttemptProgress) -> AttemptProgress {
+    numbered(heartbeat, 1)
+}
+
+fn numbered(heartbeat: AttemptProgress, id: u64) -> AttemptProgress {
     AttemptProgress {
-        progress: Some(Progress {
-            percent: Some(50),
-            message: "half".to_owned(),
-            at: None,
+        progress: Some(ReportedProgress {
+            id: ReportId::from_nonzero(NonZeroU64::new(id).unwrap()),
+            progress: Progress {
+                percent: Some(50),
+                message: "half".to_owned(),
+                at: None,
+            },
         }),
         ..heartbeat
     }
+}
+
+fn stamped_at(micros: i64) -> Option<Progress> {
+    Some(Progress {
+        percent: Some(50),
+        message: "half".to_owned(),
+        at: Some(ts(micros).into()),
+    })
+}
+
+fn recorded(state: &State, call_id: CallId) -> Option<Progress> {
+    state.calls.record(&call_id, BEFORE_EXPIRY).unwrap().progress
 }
 
 /// A call whose progress interval is 1 ms, a thousand microseconds of test time.
@@ -161,4 +183,74 @@ fn a_report_moves_the_progress_entry_and_is_published() {
             state: CallState::Running,
         }]
     );
+}
+
+#[test]
+fn a_report_is_stamped_with_the_time_it_is_recorded_whatever_time_it_carries() {
+    let mut state = State::default();
+    let call = reporting_call();
+    run(&mut state, &call);
+    let mut entry = report(heartbeat(
+        attempt(call.call_id, 1),
+        Duration::from_micros(5_000),
+    ));
+    entry.progress.as_mut().unwrap().progress.at = Some(ts(3).into());
+
+    state.progress(&[entry], ts(60)).unwrap();
+
+    assert_eq!(recorded(&state, call.call_id), stamped_at(60));
+}
+
+#[test]
+fn a_report_of_equal_content_and_another_id_is_stamped_again() {
+    let mut state = State::default();
+    let call = reporting_call();
+    run(&mut state, &call);
+    let beat = heartbeat(attempt(call.call_id, 1), Duration::from_micros(5_000));
+
+    state.progress(&[numbered(beat.clone(), 1)], ts(60)).unwrap();
+    state.progress(&[numbered(beat, 2)], ts(70)).unwrap();
+
+    assert_eq!(recorded(&state, call.call_id), stamped_at(70));
+}
+
+#[test]
+fn an_entry_sent_again_keeps_its_first_time_renews_the_lease_and_rearms_nothing() {
+    let mut state = State::default();
+    let call = reporting_call();
+    run(&mut state, &call);
+    let mut events = state
+        .notifications
+        .subscribe(&[Channel::Call(call.call_id)])
+        .unwrap();
+    let entry = report(heartbeat(
+        attempt(call.call_id, 1),
+        Duration::from_micros(5_000),
+    ));
+    state.progress(std::slice::from_ref(&entry), ts(60)).unwrap();
+    drain(&mut events);
+
+    state.progress(std::slice::from_ref(&entry), ts(70)).unwrap();
+
+    assert_eq!(recorded(&state, call.call_id), stamped_at(60));
+    assert_eq!(due(&mut state, ExpiryKind::Progress, ts(1_059)), Vec::new());
+    assert_eq!(
+        due(&mut state, ExpiryKind::Progress, ts(1_060)),
+        vec![ExpirySubject::Attempt(attempt(call.call_id, 1))]
+    );
+    assert_eq!(drain(&mut events), Vec::new());
+}
+
+#[test]
+fn an_entry_whose_report_another_replaced_is_recorded_as_a_new_report() {
+    let mut state = State::default();
+    let call = reporting_call();
+    run(&mut state, &call);
+    let beat = heartbeat(attempt(call.call_id, 1), Duration::from_micros(5_000));
+
+    state.progress(&[numbered(beat.clone(), 1)], ts(60)).unwrap();
+    state.progress(&[numbered(beat.clone(), 2)], ts(70)).unwrap();
+    state.progress(&[numbered(beat, 1)], ts(80)).unwrap();
+
+    assert_eq!(recorded(&state, call.call_id), stamped_at(80));
 }

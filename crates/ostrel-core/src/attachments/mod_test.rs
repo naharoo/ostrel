@@ -13,6 +13,7 @@ use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode};
 
 use super::*;
+use crate::test_support::reported;
 use ostrel_auth::authz::AuthzDefaultRules;
 use ostrel_auth::cel::CelCompiler;
 
@@ -1694,7 +1695,7 @@ impl Node {
                 session_id: self.fixture.session.clone(),
                 node_id: self.fixture.node_id,
                 lease_ttl: Duration::from_secs(60),
-                progress: Some(half_done()),
+                progress: Some(reported(half_done())),
             }])
             .await
             .expect("the responder's heartbeat is accepted");

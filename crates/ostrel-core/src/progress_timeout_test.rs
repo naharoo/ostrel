@@ -12,6 +12,7 @@ use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, Progress
 use ostrel_proto::ostrel::internal::v1::PolicySnapshot;
 
 use super::*;
+use crate::test_support::reported;
 use crate::responders::completion::complete_attempt;
 use crate::responders::result::ReportedResult;
 use crate::test_backend::{FailingMethod, FakeCall, TransitionReply};
@@ -87,7 +88,7 @@ fn heartbeat(fixture: &CallFixture, progress: Option<Progress>) -> AttemptProgre
         session_id: fixture.session.clone(),
         node_id: fixture.node_id,
         lease_ttl: Duration::from_secs(30),
-        progress,
+        progress: progress.map(reported),
     }
 }
 

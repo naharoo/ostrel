@@ -16,7 +16,8 @@ use sha2::{Digest as _, Sha256};
 use super::conformance_start;
 use crate::types::{
     ClaimId, ClaimRequest, Cursor, DispatchSpec, Expired, ExpiryKind, ExpirySubject, NewCall,
-    NodeInfo, Page, Registration, RevisionNumber, RevisionWrite, Seq, SessionId, SpanId, Target,
+    NodeInfo, Page, Registration, ReportId, ReportedProgress, RevisionNumber, RevisionWrite, Seq,
+    SessionId, SpanId, Target,
 };
 
 /// The lease every sample registration asks for.
@@ -236,6 +237,22 @@ pub(crate) fn claim_span_array<const N: usize>(claim_id: &str) -> [SpanId; N] {
     clippy::expect_used,
     reason = "eight bytes of a digest are all zero for no seed a conformance test uses"
 )]
+/// The report id whose number is `number`, which is not zero.
+pub(crate) fn report_id(number: u64) -> ReportId {
+    ReportId::from_nonzero(
+        std::num::NonZeroU64::new(number).expect("a sample report id number is not zero"),
+    )
+}
+
+/// The report as the call's record holds it once the Backend recorded it at `at`: its own time, whatever
+/// time the entry carried.
+pub(crate) fn stamped(report: &ReportedProgress, at: Ts) -> ostrel_proto::ostrel::gateway::v1::Progress {
+    ostrel_proto::ostrel::gateway::v1::Progress {
+        at: Some(at.into()),
+        ..report.progress.clone()
+    }
+}
+
 pub(crate) fn span_id(seed: &str) -> SpanId {
     let digest = Sha256::digest(seed.as_bytes());
     let bytes: [u8; 8] = digest

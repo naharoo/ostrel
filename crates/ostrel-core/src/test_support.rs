@@ -293,6 +293,19 @@ package acme.orders.v1;
 import "ostrel/options.proto";
 "#;
 
+/// A report as a heartbeat carries it, with an id that tells it from another report by its content.
+pub(crate) fn reported(
+    progress: ostrel_proto::ostrel::gateway::v1::Progress,
+) -> ostrel_backend::types::ReportedProgress {
+    let number = u64::from(progress.percent.unwrap_or(0)) * 1_000 + progress.message.len() as u64 + 1;
+    ostrel_backend::types::ReportedProgress {
+        id: ostrel_backend::types::ReportId::from_nonzero(
+            std::num::NonZeroU64::new(number).expect("the number is above zero"),
+        ),
+        progress,
+    }
+}
+
 pub(crate) fn config() -> ClusterConfig {
     ClusterConfig::from_yaml(CLUSTER_YAML).expect("test config parses")
 }

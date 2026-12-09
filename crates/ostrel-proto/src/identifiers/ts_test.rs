@@ -62,3 +62,23 @@ proptest! {
         prop_assert_eq!(Ts::try_from(unix_micros), Err(TsError::BeforeUnixEpoch { unix_micros }));
     }
 }
+
+#[test]
+fn ts_becomes_the_wire_timestamp_of_the_same_microsecond() {
+    let ts = Ts::try_from(1_733_241_600_123_456).unwrap();
+
+    assert_eq!(
+        prost_types::Timestamp::from(ts),
+        prost_types::Timestamp {
+            seconds: 1_733_241_600,
+            nanos: 123_456_000,
+        }
+    );
+    assert_eq!(
+        prost_types::Timestamp::from(Ts::UNIX_EPOCH),
+        prost_types::Timestamp {
+            seconds: 0,
+            nanos: 0,
+        }
+    );
+}

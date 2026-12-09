@@ -1901,20 +1901,23 @@ async fn a_progress_report_of_any_text_is_read_back_as_reported() {
             session_id: SessionId::try_from("s1").unwrap(),
             node_id: NodeId::generate(),
             lease_ttl: Duration::from_secs(30),
-            progress: Some(report.clone()),
+            progress: Some(ostrel_backend::types::ReportedProgress {
+                id: ostrel_backend::types::ReportId::from_nonzero(std::num::NonZeroU64::MIN),
+                progress: report.clone(),
+            }),
         }])
         .await
         .unwrap();
 
     assert_eq!(states, [AttemptState::Running]);
-    assert_eq!(
-        backend
-            .call(&call.call_id)
-            .await
-            .unwrap()
-            .and_then(|record| record.progress),
-        Some(report)
-    );
+    let stored = backend
+        .call(&call.call_id)
+        .await
+        .unwrap()
+        .and_then(|record| record.progress)
+        .unwrap();
+    assert!(stored.at.is_some(), "the Backend stamps the report");
+    assert_eq!(ostrel_proto::ostrel::gateway::v1::Progress { at: None, ..stored }, report);
 }
 
 #[cfg(feature = "test-clock")]

@@ -54,3 +54,18 @@ fn many_draws_give_the_ids_in_the_order_they_were_drawn() {
     assert_eq!(draw.draw_many(0), Vec::new());
     assert_eq!(draw.draw(), id(14));
 }
+
+#[test]
+fn a_report_id_is_drawn_like_a_span_id_and_is_never_zero() {
+    for (answer, drawn) in [(0, 1), (41, 42), (u64::MAX - 1, u64::MAX), (u64::MAX, 1)] {
+        let draw = SpanIdDraw {
+            below: &|_bound| answer,
+        };
+
+        assert_eq!(
+            draw.draw_report_id(),
+            ostrel_backend::types::ReportId::from_nonzero(std::num::NonZeroU64::new(drawn).unwrap()),
+            "{answer}"
+        );
+    }
+}

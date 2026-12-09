@@ -14,6 +14,7 @@ use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, Outcome
 use ostrel_registry::latest_revisions::LatestRevisions;
 
 use super::*;
+use crate::test_support::reported;
 use crate::attachments::{Attached, Finished, Waiting, gave_up};
 use crate::call_authz::CallAuthz;
 use crate::node_clock::NodeClock;
@@ -794,7 +795,7 @@ async fn report_of_unicast(fixture: &CallFixture, progress: Option<Progress>) {
             session_id: fixture.session.clone(),
             node_id: fixture.node_id,
             lease_ttl: Duration::from_secs(60),
-            progress,
+            progress: progress.map(reported),
         }])
         .await
         .expect("the responder's heartbeat is accepted");
@@ -808,7 +809,7 @@ async fn report_of_branch(fleet: &BroadcastFixture, group: &str, progress: Optio
             session_id: BroadcastFixture::session(group),
             node_id: ostrel_proto::identifiers::NodeId::generate(),
             lease_ttl: Duration::from_secs(60),
-            progress,
+            progress: progress.map(reported),
         }])
         .await
         .expect("the responder's heartbeat is accepted");

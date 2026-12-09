@@ -539,7 +539,10 @@ fn reads_the_cancel_mark_and_progress_report_of_a_call() {
             text("caller gave up"),
             text("client-a"),
         ]),
-        Value::Array(vec![Value::BulkString(report.encode_to_vec())]),
+        Value::Array(vec![
+            Value::BulkString(report.encode_to_vec()),
+            Value::Int(5_000),
+        ]),
     ))
     .unwrap();
 
@@ -551,7 +554,10 @@ fn reads_the_cancel_mark_and_progress_report_of_a_call() {
                 reason: "caller gave up".to_owned(),
                 by: "client-a".to_owned(),
             }),
-            progress: Some(report),
+            progress: Some(Progress {
+                at: Some(ts(5_000).into()),
+                ..report
+            }),
             ..record_of(
                 &record,
                 CallState::Running,
@@ -1067,4 +1073,52 @@ fn a_span_id_that_is_not_one_is_unexpected_on_a_call_and_on_an_attempt() {
     ))
     .unwrap_err();
     assert_unexpected(&error, "a span id", found);
+}
+
+#[test]
+fn a_report_stored_before_reports_were_stamped_reads_no_time() {
+    let record = sample_call().record;
+    let report = Progress {
+        percent: Some(40),
+        message: "40% done".to_owned(),
+        at: Some(ts(9_000).into()),
+    };
+
+    let stored = stored_call(call_reply_with(
+        &record,
+        "RUNNING",
+        no_outcome(),
+        branch_row("RUNNING", no_outcome(), Vec::new()),
+        no_outcome(),
+        Value::Array(vec![Value::BulkString(report.encode_to_vec())]),
+    ))
+    .unwrap();
+
+    assert_eq!(
+        stored.and_then(|call| call.progress),
+        Some(Progress { at: None, ..report })
+    );
+}
+
+#[test]
+fn a_report_that_has_a_time_but_no_text_is_a_report_with_that_time() {
+    let record = sample_call().record;
+
+    let stored = stored_call(call_reply_with(
+        &record,
+        "RUNNING",
+        no_outcome(),
+        branch_row("RUNNING", no_outcome(), Vec::new()),
+        no_outcome(),
+        Value::Array(vec![text(""), Value::Int(7)]),
+    ))
+    .unwrap();
+
+    assert_eq!(
+        stored.and_then(|call| call.progress),
+        Some(Progress {
+            at: Some(ts(7).into()),
+            ..Progress::default()
+        })
+    );
 }

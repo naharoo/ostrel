@@ -38,6 +38,7 @@ mod moves;
 mod nodes;
 mod notifications;
 mod progress;
+mod progress_time;
 mod quotas;
 #[cfg(test)]
 mod recording_backend;
@@ -264,6 +265,12 @@ pub use progress::{
     f220_a_client_that_registers_the_lapsed_reg_id_of_another_does_not_hold_the_attempts_claimed_through_it,
     f221_a_client_that_registers_the_deregistered_reg_id_of_another_does_not_hold_the_attempts_claimed_through_it,
     f222_the_client_that_owns_a_lapsed_reg_id_registers_it_again_and_holds_its_attempts,
+};
+pub use progress_time::{
+    f260_a_progress_report_is_stamped_with_the_time_the_backend_records_it_and_no_other,
+    f261_two_reports_of_equal_content_are_two_reports_and_the_later_has_the_later_time,
+    f262_a_progress_entry_sent_again_keeps_the_time_of_its_first_recording,
+    f263_an_entry_delivered_twice_announces_and_stamps_once_and_a_report_of_an_ended_attempt_changes_nothing,
 };
 pub use quotas::{
     f18_a_rate_quota_admits_exactly_its_burst_under_50_parallel_admits,
@@ -643,6 +650,10 @@ macro_rules! run_conformance {
             f257_each_branch_attempt_of_a_broadcast_has_its_own_span_id,
             f258_a_claim_whose_span_ids_do_not_match_what_it_may_take_is_refused_and_writes_nothing,
             f259_fifty_parallel_claimers_leave_every_attempt_one_span_id_and_no_id_on_two_attempts,
+            f260_a_progress_report_is_stamped_with_the_time_the_backend_records_it_and_no_other,
+            f261_two_reports_of_equal_content_are_two_reports_and_the_later_has_the_later_time,
+            f262_a_progress_entry_sent_again_keeps_the_time_of_its_first_recording,
+            f263_an_entry_delivered_twice_announces_and_stamps_once_and_a_report_of_an_ended_attempt_changes_nothing,
         );
     };
     ($factory:expr; $($test:ident),+ $(,)?) => {

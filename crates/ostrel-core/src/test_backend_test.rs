@@ -26,6 +26,7 @@ use ostrel_proto::ostrel::gateway::v1::{
 };
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 
+use crate::test_support::reported;
 use super::{
     AdmitGate, AdmitReply, CompleteReply, FailingMethod, FakeBackend, FakeCall, TransitionReply,
 };
@@ -2573,7 +2574,7 @@ fn heartbeat_of(attempt: &AttemptRef, progress: Option<Progress>) -> AttemptProg
         session_id: session_id(),
         node_id: NodeId::generate(),
         lease_ttl: LEASE_TTL,
-        progress,
+        progress: progress.map(reported),
     }
 }
 
@@ -4608,7 +4609,7 @@ impl ClaimedBroadcast {
                 session_id: SessionId::try_from(format!("session-{group}")).unwrap(),
                 node_id,
                 lease_ttl: Duration::from_secs(60),
-                progress,
+                progress: progress.map(reported),
             }])
             .await
             .unwrap();
@@ -5766,7 +5767,7 @@ async fn the_fake_keeps_the_latest_report_of_a_live_attempt_on_the_call_record_a
         session_id: fixture.session.clone(),
         node_id: fixture.node_id,
         lease_ttl: LEASE_TTL,
-        progress,
+        progress: progress.map(reported),
     };
     let first = Progress {
         percent: Some(10),
@@ -5778,6 +5779,11 @@ async fn the_fake_keeps_the_latest_report_of_a_live_attempt_on_the_call_record_a
         message: String::new(),
         at: None,
     };
+    let now = fixture.clock.now();
+    let stamped = |report: &Progress| Progress {
+        at: Some(now.into()),
+        ..report.clone()
+    };
     let recorded = || async { fixture.record().await.progress };
 
     assert_eq!(recorded().await, None, "nothing was reported yet");
@@ -5786,19 +5792,58 @@ async fn the_fake_keeps_the_latest_report_of_a_live_attempt_on_the_call_record_a
         .progress(&[heartbeat(Some(first.clone()))])
         .await
         .expect("the heartbeat is accepted");
-    assert_eq!(recorded().await, Some(first.clone()));
+    assert_eq!(recorded().await, Some(stamped(&first)));
     fixture
         .backend
         .progress(&[heartbeat(None)])
         .await
         .expect("the heartbeat is accepted");
-    assert_eq!(recorded().await, Some(first), "a heartbeat reports nothing");
+    assert_eq!(
+        recorded().await,
+        Some(stamped(&first)),
+        "a heartbeat reports nothing"
+    );
     fixture
         .backend
         .progress(&[heartbeat(Some(second.clone()))])
         .await
         .expect("the heartbeat is accepted");
-    assert_eq!(recorded().await, Some(second), "the latest report wins");
+    assert_eq!(
+        recorded().await,
+        Some(stamped(&second)),
+        "the latest report wins"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_stamps_a_report_with_its_own_time_and_keeps_the_first_stamp_of_an_entry_sent_again() {
+    use crate::test_support::{CallFixture, CallSettings};
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let entry = AttemptProgress {
+        attempt_ref: fixture.attempt.clone(),
+        session_id: fixture.session.clone(),
+        node_id: fixture.node_id,
+        lease_ttl: LEASE_TTL,
+        progress: Some(reported(Progress {
+            percent: Some(10),
+            message: "carried".to_owned(),
+            at: Some(Ts::UNIX_EPOCH.into()),
+        })),
+    };
+    let first_at = fixture.clock.now();
+
+    fixture.backend.progress(std::slice::from_ref(&entry)).await.expect("accepted");
+    fixture.clock.advance(Duration::from_secs(5)).expect("the clock advances");
+    fixture.backend.progress(std::slice::from_ref(&entry)).await.expect("accepted");
+
+    assert_eq!(
+        fixture.record().await.progress,
+        Some(Progress {
+            percent: Some(10),
+            message: "carried".to_owned(),
+            at: Some(first_at.into()),
+        })
+    );
 }
 
 #[tokio::test]
