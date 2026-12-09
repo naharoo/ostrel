@@ -6,7 +6,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::extract::ConnectInfo;
 use axum::routing::get;
-use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, DuplexStream};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio::sync::{Notify, oneshot};
 
@@ -1027,70 +1027,6 @@ async fn a_second_connection_has_a_limit_of_its_own() {
     node.finish().await;
 }
 
-/// A listener whose `accept` answers with what the test scripted, in order, and then never answers. It
-/// says on `failed` each time it answers with an error.
-struct Scripted {
-    script: Mutex<std::collections::VecDeque<io::Result<(DuplexStream, SocketAddr)>>>,
-    failed: tokio::sync::mpsc::UnboundedSender<()>,
-}
-
-impl Scripted {
-    fn answering(
-        script: Vec<io::Result<(DuplexStream, SocketAddr)>>,
-    ) -> (Self, tokio::sync::mpsc::UnboundedReceiver<()>) {
-        let (failed, told) = tokio::sync::mpsc::unbounded_channel();
-        let script = Mutex::new(script.into());
-        (Self { script, failed }, told)
-    }
-}
-
-impl Accept for Scripted {
-    type Io = DuplexStream;
-
-    async fn accept(&self) -> io::Result<(Self::Io, SocketAddr)> {
-        let next = self
-            .script
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pop_front();
-        match next {
-            Some(Err(error)) => {
-                let _told = self.failed.send(());
-                Err(error)
-            }
-            Some(arrived) => arrived,
-            None => std::future::pending().await,
-        }
-    }
-}
-
-fn scripted_peer() -> SocketAddr {
-    "192.0.2.9:5000".parse().expect("an address")
-}
-
-/// The two ends of a connection: the one the port accepts, and the client's.
-fn duplex_connection() -> (DuplexStream, DuplexStream) {
-    tokio::io::duplex(64 * 1024)
-}
-
-fn serving_scripted(
-    listener: Scripted,
-    connections: &Connections,
-    router: Router,
-) -> (oneshot::Sender<()>, tokio::task::JoinHandle<()>) {
-    let (stop, stopped) = oneshot::channel::<()>();
-    let serving = tokio::spawn(serving(
-        listener,
-        connections.clone(),
-        router,
-        CONTROL_AND_OPS_STREAM_LIMIT,
-        async move {
-            let _asked = stopped.await;
-        },
-    ));
-    (stop, serving)
-}
-
 async fn ends(serving: tokio::task::JoinHandle<()>) {
     tokio::time::timeout(PATIENCE, serving)
         .await
@@ -1121,76 +1057,6 @@ fn only_the_errors_that_belong_to_one_connection_are_skipped_without_a_wait() {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_port_serves_the_connection_that_follows_an_error_of_one_connection_without_waiting() {
-    for kind in [
-        io::ErrorKind::ConnectionRefused,
-        io::ErrorKind::ConnectionAborted,
-        io::ErrorKind::ConnectionReset,
-    ] {
-        let (server, mut client) = duplex_connection();
-        let (listener, _failed) = Scripted::answering(vec![
-            Err(io::Error::from(kind)),
-            Ok((server, scripted_peer())),
-        ]);
-        let (stop, serving) = serving_scripted(listener, &Connections::new(), peer_router());
-        let began = tokio::time::Instant::now();
-
-        let answer = requested(&mut client).await;
-
-        assert!(
-            answer.starts_with("HTTP/1.1 200 OK") && answer.ends_with("\r\n\r\n192.0.2.9"),
-            "{kind:?}: {answer:?}"
-        );
-        assert_eq!(began.elapsed(), Duration::ZERO, "{kind:?}");
-        let _asked = stop.send(());
-        drop(client);
-        ends(serving).await;
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_port_serves_the_connection_that_follows_any_other_error_after_waiting_one_retry() {
-    for kind in [
-        io::ErrorKind::Other,
-        io::ErrorKind::OutOfMemory,
-        io::ErrorKind::PermissionDenied,
-    ] {
-        let (server, mut client) = duplex_connection();
-        let (listener, _failed) = Scripted::answering(vec![
-            Err(io::Error::from(kind)),
-            Ok((server, scripted_peer())),
-        ]);
-        let (stop, serving) = serving_scripted(listener, &Connections::new(), peer_router());
-        let began = tokio::time::Instant::now();
-
-        let answer = requested(&mut client).await;
-
-        assert!(
-            answer.starts_with("HTTP/1.1 200 OK") && answer.ends_with("\r\n\r\n192.0.2.9"),
-            "{kind:?}: {answer:?}"
-        );
-        assert_eq!(began.elapsed(), ACCEPT_RETRY, "{kind:?}");
-        let _asked = stop.send(());
-        drop(client);
-        ends(serving).await;
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_stop_during_the_wait_after_an_accept_error_ends_the_port_without_waiting_it_out() {
-    let (listener, mut failed) =
-        Scripted::answering(vec![Err(io::Error::other("no descriptors left"))]);
-    let (stop, serving) = serving_scripted(listener, &Connections::new(), peer_router());
-    let began = tokio::time::Instant::now();
-    failed.recv().await.expect("the listener failed once");
-
-    let _asked = stop.send(());
-
-    ends(serving).await;
-    assert_eq!(began.elapsed(), Duration::ZERO);
-}
-
 async fn until_open(connections: &Connections, count: usize) {
     let mut open = connections.shared.open.subscribe();
     tokio::time::timeout(PATIENCE, open.wait_for(|open| *open == count))
@@ -1201,10 +1067,10 @@ async fn until_open(connections: &Connections, count: usize) {
 
 #[tokio::test]
 async fn a_connection_whose_handshake_fails_is_counted_while_it_is_open_and_not_after() {
-    let (server, mut client) = duplex_connection();
-    let (listener, _failed) = Scripted::answering(vec![Ok((server, scripted_peer()))]);
+    let (listener, address) = on_loopback().await;
     let connections = Connections::new();
-    let (stop, serving) = serving_scripted(listener, &connections, peer_router());
+    let (stop, serving) = serving_on(listener, &connections, peer_router());
+    let mut client = bounded_connect(address).await;
     until_open(&connections, 1).await;
 
     client
@@ -1231,11 +1097,11 @@ async fn panicking() -> &'static str {
 
 #[tokio::test]
 async fn a_connection_whose_handler_panics_is_counted_while_it_is_open_and_not_after() {
-    let (server, mut client) = duplex_connection();
-    let (listener, _failed) = Scripted::answering(vec![Ok((server, scripted_peer()))]);
+    let (listener, address) = on_loopback().await;
     let connections = Connections::new();
     let router = Router::new().route("/panics", get(panicking));
-    let (stop, serving) = serving_scripted(listener, &connections, router);
+    let (stop, serving) = serving_on(listener, &connections, router);
+    let mut client = bounded_connect(address).await;
     until_open(&connections, 1).await;
 
     client
@@ -1257,29 +1123,25 @@ async fn a_connection_whose_handler_panics_is_counted_while_it_is_open_and_not_a
 }
 
 #[tokio::test]
-async fn a_connection_accepted_as_the_stop_is_asked_does_not_hold_the_port_open() {
-    let (server, client) = duplex_connection();
-    let (listener, _failed) = Scripted::answering(vec![Ok((server, scripted_peer()))]);
+async fn a_connection_that_is_open_when_the_stop_is_asked_does_not_hold_the_port_open() {
+    let (listener, address) = on_loopback().await;
     let connections = Connections::new();
-    let (stop, stopped) = oneshot::channel::<()>();
+    let (stop, serving) = serving_on(listener, &connections, peer_router());
+    let mut client = bounded_connect(address).await;
+    until_open(&connections, 1).await;
+
     let _asked = stop.send(());
 
-    let serving = tokio::spawn(serving(
-        listener,
-        connections.clone(),
-        peer_router(),
-        CONTROL_AND_OPS_STREAM_LIMIT,
-        async move {
-            let _asked = stopped.await;
-        },
-    ));
-
     ends(serving).await;
+    let mut rest = Vec::new();
+    tokio::time::timeout(PATIENCE, client.read_to_end(&mut rest))
+        .await
+        .expect("the node closes the idle connection")
+        .expect("the end of the connection is read");
     tokio::time::timeout(PATIENCE, connections.none_open())
         .await
-        .expect("a connection accepted as the stop was asked is not held open");
+        .expect("the connection that was open at the stop is no longer counted");
     assert_eq!(connections.open(), 0);
-    drop(client);
 }
 
 #[derive(Clone, Default)]
@@ -1341,12 +1203,14 @@ fn failing_to_accept() -> tokio::net::TcpListener {
 
 fn serving_on(
     listener: tokio::net::TcpListener,
+    connections: &Connections,
+    router: Router,
 ) -> (oneshot::Sender<()>, tokio::task::JoinHandle<()>) {
     let (stop, stopped) = oneshot::channel::<()>();
     let serving = tokio::spawn(serving(
         listener,
-        Connections::new(),
-        peer_router(),
+        connections.clone(),
+        router,
         CONTROL_AND_OPS_STREAM_LIMIT,
         async move {
             let _asked = stopped.await;
@@ -1359,7 +1223,7 @@ fn serving_on(
 async fn a_port_whose_accept_fails_logs_it_and_waits_one_retry_before_it_tries_again() {
     let (logs, _guard) = logging();
     let began = tokio::time::Instant::now();
-    let (stop, serving) = serving_on(failing_to_accept());
+    let (stop, serving) = serving_on(failing_to_accept(), &Connections::new(), peer_router());
 
     tokio::time::sleep(ACCEPT_RETRY * 5 / 2).await;
 

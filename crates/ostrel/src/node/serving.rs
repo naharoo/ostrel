@@ -252,36 +252,22 @@ impl<Io: AsyncWrite + Unpin> AsyncWrite for Tracked<Io> {
     }
 }
 
-/// Where a port takes its connections from.
-pub(super) trait Accept {
-    type Io: AsyncRead + AsyncWrite + Unpin + Send + 'static;
-
-    fn accept(&self) -> impl Future<Output = io::Result<(Self::Io, SocketAddr)>> + Send;
-}
-
-impl Accept for tokio::net::TcpListener {
-    type Io = tokio::net::TcpStream;
-
-    async fn accept(&self) -> io::Result<(Self::Io, SocketAddr)> {
-        let (io, address) = tokio::net::TcpListener::accept(self).await?;
-        warn_if_nagle_stays_on(io.set_nodelay(true), &address);
-        Ok((io, address))
-    }
-}
-
 /// A listener whose accepted connections are tracked.
-struct Counting<L> {
-    listener: L,
+struct Counting {
+    listener: tokio::net::TcpListener,
     connections: Connections,
 }
 
-impl<L: Accept> Counting<L> {
+impl Counting {
     /// Waits for the next connection. An error that belongs to one connection is skipped; any other (such as
     /// running out of file descriptors) is logged and waited out, because it ends with whatever caused it.
-    async fn accept(&mut self) -> (Tracked<L::Io>, SocketAddr) {
+    async fn accept(&mut self) -> (Tracked<tokio::net::TcpStream>, SocketAddr) {
         loop {
             match self.listener.accept().await {
-                Ok((io, address)) => return (self.connections.track(io), address),
+                Ok((io, address)) => {
+                    warn_if_nagle_stays_on(io.set_nodelay(true), &address);
+                    return (self.connections.track(io), address);
+                }
                 Err(error) if is_of_one_connection(&error) => {}
                 Err(error) => {
                     tracing::warn!(%error, "a port of this node could not accept a connection");
@@ -347,8 +333,8 @@ pub(super) fn serve_port(
 /// Every request carries the peer address of its connection as a `ConnectInfo<SocketAddr>`, because the Admin
 /// API's audit records and the token endpoint's rate limits both read it. `max_concurrent_streams` is the
 /// number of HTTP/2 streams a connection may have open at once.
-pub(super) async fn serving<L: Accept>(
-    listener: L,
+pub(super) async fn serving(
+    listener: tokio::net::TcpListener,
     connections: Connections,
     router: Router,
     max_concurrent_streams: u32,
