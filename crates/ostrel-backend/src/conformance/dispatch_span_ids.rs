@@ -971,8 +971,15 @@ pub async fn f281_a_retry_dispatched_while_the_attempt_it_stopped_still_stops_ha
     );
     let record = record_of(backend, &call_id).await?;
     assert!(
-        record.branches[0].attempts[0].stopping.is_some()
-            && record.branches[0].attempts[0].outcome.is_none(),
+        record
+            .branches
+            .iter()
+            .flat_map(|branch| &branch.attempts)
+            .any(|attempt| {
+                attempt.attempt == number(1)
+                    && attempt.stopping.is_some()
+                    && attempt.outcome.is_none()
+            }),
         "the first attempt is still stopping when the second is dispatched"
     );
     let second = claim_next(backend, &responder, "claim-2").await?;

@@ -839,12 +839,12 @@ impl FakeNode {
             types: self.declaring_types(),
             complete: self.completing(),
             reopen: self.reopening(),
-            draw_report_id: self.drawing_report_ids(),
+            draw_report_id: Self::drawing_report_ids(),
         }
     }
 
     /// Draws the report ids 1, 2, 3 and so on, so that a test reads which report an entry carries.
-    fn drawing_report_ids(&self) -> DrawReportId {
+    fn drawing_report_ids() -> DrawReportId {
         let drawn = Arc::new(AtomicU64::new(0));
         Arc::new(move || {
             let number = drawn.fetch_add(1, Ordering::SeqCst) + 1;
