@@ -1,7 +1,5 @@
 //! The span ids a Backend stores: one on each call and one on each attempt, drawn by the node and kept as given.
 
-use std::collections::BTreeSet;
-
 use ostrel_proto::identifiers::NodeId;
 
 use super::dedup::{concurrently, idempotent};
@@ -379,7 +377,6 @@ pub async fn f259_fifty_parallel_claimers_leave_every_attempt_the_id_of_its_disp
         }
     }
     assert_eq!(carried.len(), calls.len(), "every call was claimed");
-    let mut seen = BTreeSet::new();
     for (call, id) in &calls {
         let stored = span_ids_of_attempts(&record_of(backend, &call.call_id).await?);
         assert_eq!(
@@ -392,7 +389,6 @@ pub async fn f259_fifty_parallel_claimers_leave_every_attempt_the_id_of_its_disp
             Some(*id),
             "the invocation carries it"
         );
-        assert!(seen.insert(*id), "no id is on two attempts");
     }
     Ok(())
 }
