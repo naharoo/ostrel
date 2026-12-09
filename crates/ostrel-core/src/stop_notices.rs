@@ -103,7 +103,13 @@ pub async fn follow_stops(
         }
         match instant_after(clock.now(), retry_after) {
             Some(retry_at) => clock.sleep_until(retry_at).await,
-            None => return,
+            None => {
+                tracing::error!(
+                    ?retry_after,
+                    "this node stopped following the cancels of its attempts: the wait before subscribing again would end past the largest time there is; the heartbeat answers them from now on"
+                );
+                return;
+            }
         }
     }
 }

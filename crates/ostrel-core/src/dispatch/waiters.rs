@@ -283,6 +283,12 @@ impl<'a> Dispatcher<'a> {
                 biased;
                 () = pass_due(local, next_pass), if pass.is_none() => {
                     next_pass = instant_after(local.now(), self.recheck_interval);
+                    if next_pass.is_none() {
+                        tracing::error!(
+                            recheck_interval = ?self.recheck_interval,
+                            "the waiters stopped their passes: the next one would fall past the largest time there is; notifications are still served, but a lost one and the renewal of the waiters' leases are left to the reapers"
+                        );
+                    }
                     if notified && events.as_mut().is_none_or(has_ended) {
                         events = self.subscribe_to_membership().await;
                     }
