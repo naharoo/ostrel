@@ -16,7 +16,7 @@ pub const GRACE: Duration = Duration::from_secs(10);
 pub const CALL_TIMEOUT_NO_DELAY_REACHES: Duration = Duration::from_mins(10);
 
 /// What did not happen, and how long it was given.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Stalled {
     pub what: &'static str,
     pub within: Duration,
@@ -27,20 +27,51 @@ impl Stalled {
     /// names the entry or call a stalled scenario waited for.
     pub fn describe(&self, alarms: &Alarms) -> String {
         let message = format!("{} did not happen within {:?}", self.what, self.within);
-        let lines = alarms.lines();
-        if lines.is_empty() {
-            return message;
-        }
-        let left_out = lines.len().saturating_sub(SHOWN_ALARMS);
-        let mut shown = Vec::new();
-        if left_out > 0 {
-            shown.push(format!("({left_out} earlier lines left out)"));
-        }
-        shown.extend(lines.into_iter().skip(left_out));
-        format!(
-            "{message}; the nodes warned or failed while the scenario ran:\n  {}",
-            shown.join("\n  ")
-        )
+        format!("{message}{}", alarm_report(alarms))
+    }
+
+    /// The `Debug` form of the stall, followed by the same report. A scenario returns its failure as a
+    /// `Box<dyn Error>`, which the test harness prints with `Debug`.
+    pub fn debug_with(&self, alarms: &Alarms) -> String {
+        let shown = format!("{:?}", FieldsOf(self));
+        format!("{shown}{}", alarm_report(alarms))
+    }
+}
+
+/// The derived `Debug` of [`Stalled`], so that the report is added to it and not to a second spelling of it.
+struct FieldsOf<'a>(&'a Stalled);
+
+impl std::fmt::Debug for FieldsOf<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Stalled")
+            .field("what", &self.0.what)
+            .field("within", &self.0.within)
+            .finish()
+    }
+}
+
+/// What follows a stall: nothing where no node warned, else the latest [`SHOWN_ALARMS`] lines, oldest first.
+fn alarm_report(alarms: &Alarms) -> String {
+    let lines = alarms.lines();
+    if lines.is_empty() {
+        return String::new();
+    }
+    let left_out = lines.len().saturating_sub(SHOWN_ALARMS);
+    let mut shown = Vec::new();
+    if left_out > 0 {
+        shown.push(format!("({left_out} earlier lines left out)"));
+    }
+    shown.extend(lines.into_iter().skip(left_out));
+    format!(
+        "; the nodes warned or failed while the scenario ran:\n  {}",
+        shown.join("\n  ")
+    )
+}
+
+impl std::fmt::Debug for Stalled {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.debug_with(Alarms::global()))
     }
 }
 
