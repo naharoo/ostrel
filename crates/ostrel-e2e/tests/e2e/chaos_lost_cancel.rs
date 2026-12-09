@@ -13,22 +13,41 @@ use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::interference::Interventions;
 use ostrel_e2e::node::Node;
 use ostrel_e2e::responder_process::ResponderProcess;
-use ostrel_e2e::wait::{GRACE, bounded};
+use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::Behaviour;
-use ostrel_proto::ostrel::gateway::v1::{Executed as WireExecuted, OutcomeCode as WireCode};
+use ostrel_proto::identifiers::CallId;
+use ostrel_proto::ostrel::gateway::v1::{
+    CallState as WireState, Executed as WireExecuted, OutcomeCode as WireCode,
+};
 use ostrel_sdk::{CancelReason, Completion, OutcomeCode};
 use ostrel_testkit::broadcast_contract::Notices;
 
 use crate::broadcast::notice_header;
 use crate::support::{
     LONGEST_CALL, Test, accepted, accepted_frame, broadcast_final_of, cancel_frame,
-    cluster_serving_broadcast_with, cluster_with, create_call, on_a_manual_clock, triple,
+    cluster_serving_broadcast_with, cluster_with, create_call, on_a_manual_clock, recorded, triple,
     until_groups_serve, with_tokens_out_of_reach_of_the_clock,
 };
 
 const NODES: usize = 4;
 const GROUPS: [&str; 3] = ["east", "north", "south"];
 const DROPPED: &str = "dropped CancelAttempt";
+const CANCEL_REASON: &str = "no longer wanted";
+
+/// What the responder reports of an attempt that was stopped by the cancel with `CANCEL_REASON`: the line says
+/// why, so a node that answered the heartbeat with `GONE` instead of `CANCEL_REQUESTED` shows in it.
+fn stopped_line(order: &str) -> String {
+    format!("stopped {order}: the call was cancelled: {CANCEL_REASON}")
+}
+
+async fn until_completed(cluster: &Cluster, node: usize, call_id: CallId) -> Test {
+    until("the call completed in the Backend", GRACE, || async {
+        let status = recorded(cluster, node, call_id).await.ok()?;
+        (status.state() == WireState::Completed).then_some(())
+    })
+    .await?;
+    Ok(())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Point {
@@ -90,6 +109,7 @@ async fn unicast(schedule: Schedule) -> Test {
     cluster.until_serving(&caller).await?;
     let order = Behaviour::AfterCancelled("held".to_owned()).order_id("lost-cancel");
     let first = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
+    let call_id = first.call_id();
     responder
         .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
@@ -97,13 +117,20 @@ async fn unicast(schedule: Schedule) -> Test {
     let pid = pid_of(&cluster, schedule.dropping_node)?;
     interventions.drop_notifications(pid, "CancelAttempt")?;
     first
-        .cancel(CancelReason::try_from("no longer wanted".to_owned())?)
+        .cancel(CancelReason::try_from(CANCEL_REASON.to_owned())?)
         .await?;
     interventions.until_acknowledged(pid, DROPPED).await?;
     responder
         .event(
             "the handler told of the cancel by the heartbeat",
             &format!("cancelled {order}"),
+            GRACE,
+        )
+        .await?;
+    responder
+        .event(
+            "the handler told why it was stopped",
+            &stopped_line(&order),
             GRACE,
         )
         .await?;
@@ -114,6 +141,7 @@ async fn unicast(schedule: Schedule) -> Test {
         return Err(format!("the cancelled call was expected to fail: {ended:?}").into());
     };
     assert_eq!(failure.code(), OutcomeCode::Cancelled);
+    until_completed(&cluster, schedule.caller_node, call_id).await?;
     responder.exactly(&format!("started {order}"), 1).await?;
     Ok(())
 }
@@ -136,7 +164,7 @@ async fn broadcast(schedule: Schedule) -> Test {
     stream
         .send(notice_header(Notices::ANNOUNCE, &notice, LONGEST_CALL)?)
         .await?;
-    accepted_frame(&mut stream).await?;
+    let accepted = accepted_frame(&mut stream).await?;
     for responder in &responders {
         responder
             .event("the branch starting", &format!("started {notice}"), GRACE)
@@ -145,7 +173,7 @@ async fn broadcast(schedule: Schedule) -> Test {
 
     let pid = pid_of(&cluster, schedule.dropping_node)?;
     interventions.drop_notifications(pid, "CancelAttempt")?;
-    stream.send(cancel_frame("no longer wanted")).await?;
+    stream.send(cancel_frame(CANCEL_REASON)).await?;
     interventions.until_acknowledged(pid, DROPPED).await?;
     for responder in &responders {
         responder
@@ -156,6 +184,15 @@ async fn broadcast(schedule: Schedule) -> Test {
             )
             .await?;
     }
+    responders
+        .first()
+        .ok_or("no responder on the dropping node")?
+        .event(
+            "the branch on the dropping node told why it was stopped",
+            &stopped_line(&notice),
+            GRACE,
+        )
+        .await?;
     for responder in &mut responders {
         responder.release("held").await?;
     }
@@ -167,6 +204,7 @@ async fn broadcast(schedule: Schedule) -> Test {
         (WireCode::Cancelled, WireExecuted::Unknown, ""),
         "{outcome:?}"
     );
+    until_completed(&cluster, schedule.caller_node, accepted.call_id.parse()?).await?;
     for responder in &responders {
         responder.exactly(&format!("started {notice}"), 1).await?;
     }
