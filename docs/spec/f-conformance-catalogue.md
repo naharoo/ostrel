@@ -101,14 +101,20 @@ F267 an attempt that ends unclaimed (queue expiry of a group queue, of the unass
 F268 a dispatch sent again with another span id, a unicast one or a Broadcast, is stale and changes nothing, the span id included
 F269 a redelivery sent again with another span id, from a resolve or from a completion, is stale, makes no attempt and changes nothing, the span id included
 F270 a claim that passes over fewer than or exactly the bound of entries (256 [SD]) of a queue ahead of an invocation it may take takes it in one claim and does not say it stopped
-F271 a claim that would pass over one entry more than the bound stops with nothing taken and says it stopped, and the next claim goes on from its cursor and takes the invocation
-F272 behind 600 entries passed over the invocation is reached by the third claim, the first two stopping at the bound
-F273 an invocation behind the cursor that becomes takeable (its group emptied) is reached once the sweep has ended and begun again from the head, each invocation of a limited group claimed once
+F271 a claim that would pass over one entry more than the bound stops with nothing taken and answers a continuation, and the claim that carries it goes on from there and takes the invocation
+F272 behind 600 entries passed over the invocation is reached by the third claim of a chain, the first two stopping at the bound
+F273 every invocation that waited behind the limit of its group (300 of them) is claimed once, oldest first, by claims that start at the head, each as its place is freed
 F274 the bound is of each queue, so an op whose queue is full of entries passed over does not keep another op of the registration from its turn
-F275 a claim sent again returns the same answer, stopped as it was, and moves the cursor once
+F275 a claim sent again returns the same answer, continuation included, whether the claim carried a continuation or not, and takes nothing more
 F276 fifty parallel claimers behind more entries than the bound claim every invocation they may take once, none lost, within a bounded number of rounds
-F277 a registration that deregisters and registers again has lost its cursor: its next claim passes the bound again from the head, and loses nothing
-F278 a claim that began at a cursor and filled its max leaves the sweep where it ended, so the next claim does not pass the same entries again
+F277 retired: it pinned the cursor a registration kept, which the Backend no longer stores
+F278 a claim that filled its max keeps nothing: the next claim without a continuation starts at the head and passes the bound again, and the claim that carries its continuation takes the rest in order
 F279 the same report id on the next attempt of the branch is a new report, recorded with the later time
 F280 the branches of a Broadcast that report with one id make two reports
 F281 a retry dispatched while the attempt it stopped (StopAndRetryAt) still stops has the span id of its own dispatch, and the stopping attempt keeps its own
+F282 an invocation behind 0, 255, 256, 257 and 600 passed over entries is reached by a chain of exactly 1, 1, 1, 2 and 3 claims
+F283 a claim without a continuation after a chain that passed 301 entries takes the head that a freed place admits, in one claim
+F284 a backlog that grows between claims never lets a newer invocation pass an older one that a freed place admits: each fresh claim takes the oldest that waits
+F285 a claim id sent again with another continuation, or with none, or one made without a continuation sent with one, is a conflict of the claim id
+F286 a continuation handed out for another registration, and a garbled one, are Invalid and write nothing: the claim id stays free and a continuation of the registration is accepted
+F287 a continuation whose entry left the queue is placed by its order (its score and then its member) and the claim that carries it takes the invocation after it

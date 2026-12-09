@@ -103,15 +103,19 @@ pub trait Backend: Send + Sync + 'static {
         // `queue_expires_at` beyond MAX_BACKEND_TIME_MICROS (2^53 µs) → Invalid, nothing written (as a deadline and a wait's end)
         // Transition::Applied(Moved) | Stale — a dispatch sent again finds the call queued already: Stale
     async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed>;
-        // ClaimRequest{claim_id, reg_id, session_id, node_id, max: u32, lease_ttl}; the attempts the claim starts take the span ids
-        // their invocations were dispatched with. Claimed{invocations, stopped_at_bound}: a claim passes over (skips, or
-        // deletes as stale) at most CLAIM_PASS_BOUND = 256 [SD] entries of each queue it reads, an entry it takes is
-        // never counted, and it says when it stopped at the bound, so that more may be claimable. The registration's
-        // cursor of each queue is where its next claim goes on: a claim reads a queue forward from its cursor and
-        // reaching the queue's end ends the sweep (the next claim begins at the head); a claim that stopped at the
-        // bound, or began at a cursor and filled its max, leaves the last entry it passed over or took. The cursor is
-        // Backend state of the registration and ends with it (deregistration, lease sweep); a lost cursor costs a
-        // rescan. A replay returns the same answer, `stopped_at_bound` too, and moves no cursor.
+        // ClaimRequest{claim_id, reg_id, session_id, node_id, max: u32, lease_ttl, continuation: Option<ClaimContinuation>}; the attempts the claim
+        // starts take the span ids their invocations were dispatched with. Claimed{invocations, continuation}: a claim passes over
+        // (skips, or deletes as stale) at most CLAIM_PASS_BOUND = 256 [SD] entries of each queue it reads, an entry it takes is
+        // never counted, and it says when it stopped at the bound, with a continuation, so that more may be claimable [SD]. One
+        // script is bounded by the queues of the registration times 256 entries passed over [SD]. The Backend keeps no position
+        // of a claim [SD]: a claim reads each queue from its head, or from where the continuation of its request left it, and a
+        // continuation is the opaque text of the adapter naming the registration and the position of each queue read (an entry
+        // that left the queue still places it, by its order) [SD]. The node passes the continuation of an answer in the next claim
+        // of the same loop and in no other, so every wake, every claim after credits return and every poll starts at the head
+        // [SD]. A chain ends when a claim answers no continuation, fills the credits or fails; within one chain no entry is read
+        // twice. The continuation is part of the request's identity: a replay returns the same answer, continuation included, and
+        // the same claim_id with another continuation, or none, is a conflict of the claim id; a continuation that is garbled, or
+        // was handed out for another registration, is Invalid and nothing is written [SD].
         // pops eligible queued invocations of the registration's (op, group) queues and the ops' unassigned
         // queues (respecting an invocation's allowed_groups). An invocation is claimable only if its
         // call/branch is non-terminal, not cancelled, its attempt == the branch's current_attempt, and its
