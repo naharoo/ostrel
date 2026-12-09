@@ -36,6 +36,7 @@ mod options;
 mod payload_limits;
 mod progress;
 mod protocol;
+mod queue_wakes;
 mod quotas;
 mod raw;
 mod reattach;
