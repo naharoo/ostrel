@@ -1035,9 +1035,86 @@ async fn a_handler_whose_deadline_instant_the_wall_clock_reads_as_an_hour_away_i
     assert_eq!(told, vec![false, true]);
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_handler_whose_time_left_is_zero_is_stopped_at_once() {
-    let told = stopped_after_each(at(DEADLINE), Some(Duration::ZERO), &[Duration::ZERO]).await;
+/// Starts an attempt that told it has `left` (and whose deadline instant reads as `deadline`), whose handler
+/// answers `1` if it was already stopped when it ran its first poll, and `0` if not.
+async fn answering_whether_stopped_on_its_first_poll(
+    deadline: SystemTime,
+    left: Option<Duration>,
+) -> (Attempts, AttemptRef) {
+    let mut attempts = Attempts::new();
+    let mut invoked = invoked(CALL, 1);
+    invoked.details.deadline = deadline;
+    invoked.time_left = left;
+    attempts
+        .start(
+            invoked,
+            handler(CREATE, |ctx, _payload| async move {
+                Handled::Response(vec![u8::from(ctx.is_cancelled())])
+            }),
+            now(),
+        )
+        .expect("a new attempt");
+    let finished = within_real_time("the handler to finish", attempts.finish_next()).await;
+    (attempts, finished.expect("the handler finished"))
+}
 
-    assert_eq!(told, vec![true]);
+#[tokio::test(start_paused = true)]
+async fn a_handler_whose_time_left_is_zero_is_stopped_before_its_first_poll() {
+    let (mut attempts, finished) =
+        answering_whether_stopped_on_its_first_poll(at(DEADLINE), Some(Duration::ZERO)).await;
+
+    assert_eq!(
+        (finished, due(&mut attempts)),
+        (
+            attempt(CALL, 1),
+            vec![(attempt(CALL, 1), Reported::Response(vec![1]))]
+        )
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_handler_given_a_time_left_is_not_stopped_before_its_first_poll() {
+    let (mut attempts, _finished) =
+        answering_whether_stopped_on_its_first_poll(at(DEADLINE), Some(Duration::from_secs(5)))
+            .await;
+
+    assert_eq!(
+        due(&mut attempts),
+        vec![(attempt(CALL, 1), Reported::Response(vec![0]))]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_handler_given_no_time_left_is_never_stopped_by_the_responder_whatever_its_wall_clock_says()
+ {
+    let mut attempts = Attempts::new();
+    let release = Arc::new(Notify::new());
+    let mut invoked = invoked(CALL, 1);
+    invoked.details.deadline = at(NOW - 3_600);
+    invoked.time_left = None;
+    let held = Arc::clone(&release);
+    attempts
+        .start(
+            invoked,
+            handler(CREATE, move |ctx, _payload| {
+                let held = Arc::clone(&held);
+                async move {
+                    held.notified().await;
+                    Handled::Response(vec![u8::from(ctx.is_cancelled())])
+                }
+            }),
+            now(),
+        )
+        .expect("a new attempt");
+    tokio::task::yield_now().await;
+
+    advance(Duration::from_secs(86_400)).await;
+    tokio::task::yield_now().await;
+    release.notify_one();
+    within_real_time("the handler to finish", attempts.finish_next()).await;
+
+    assert_eq!(
+        due(&mut attempts),
+        vec![(attempt(CALL, 1), Reported::Response(vec![0]))]
+    );
 }

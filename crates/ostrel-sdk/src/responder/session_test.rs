@@ -79,8 +79,7 @@ async fn a_responder_opens_its_session_with_a_hello_that_names_the_sdk_and_its_i
                 "drain_ack".to_owned(),
                 "progress".to_owned(),
                 "registration_labels".to_owned(),
-                "resume".to_owned(),
-                "time_left".to_owned()
+                "resume".to_owned()
             ],
             instance_labels: [("zone".to_owned(), "eu-west-1a".to_owned())].into(),
             resume: None,
@@ -1681,8 +1680,7 @@ async fn one_registration_writes_these_frames_in_this_order_from_its_hello_to_it
                     "drain_ack".to_owned(),
                     "progress".to_owned(),
                     "registration_labels".to_owned(),
-                    "resume".to_owned(),
-                    "time_left".to_owned()
+                    "resume".to_owned()
                 ],
                 instance_labels: HashMap::new(),
                 resume: None,
@@ -3135,7 +3133,7 @@ async fn stopped_after(
 async fn a_handler_is_stopped_when_the_time_its_node_gave_has_passed() {
     assert_eq!(
         stopped_after(
-            welcome_listing_time_left(),
+            welcome(),
             at(DEADLINE),
             Some(Duration::from_secs(5))
         )
@@ -3148,7 +3146,7 @@ async fn a_handler_is_stopped_when_the_time_its_node_gave_has_passed() {
 async fn a_responder_whose_wall_clock_is_an_hour_ahead_serves_the_attempt_to_the_end_of_its_time() {
     assert_eq!(
         stopped_after(
-            welcome_listing_time_left(),
+            welcome(),
             at(NOW - 3_600),
             Some(Duration::from_secs(20))
         )
@@ -3161,7 +3159,7 @@ async fn a_responder_whose_wall_clock_is_an_hour_ahead_serves_the_attempt_to_the
 async fn a_responder_whose_wall_clock_is_an_hour_behind_stops_the_handler_at_the_end_of_its_time() {
     assert_eq!(
         stopped_after(
-            welcome_listing_time_left(),
+            welcome(),
             at(NOW + 3_600),
             Some(Duration::from_secs(5))
         )
@@ -3174,7 +3172,7 @@ async fn a_responder_whose_wall_clock_is_an_hour_behind_stops_the_handler_at_the
 async fn an_attempt_with_no_time_left_is_told_its_deadline_passed_at_once() {
     assert_eq!(
         stopped_after(
-            welcome_listing_time_left(),
+            welcome(),
             at(DEADLINE),
             Some(Duration::ZERO)
         )
@@ -3198,10 +3196,25 @@ async fn the_time_left_of_a_node_that_does_not_list_time_left_is_not_read() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_node_that_lists_time_left_and_sends_none_leaves_the_deadline_instant_to_decide() {
+async fn an_invocation_with_no_time_left_runs_until_the_node_asks_it_to_stop() {
+    let node = FakeNode::new();
+    let _running = running(serving(
+        &node,
+        handlers(vec![answering_why_it_was_stopped()]),
+    ));
+    let mut session = node.session().await;
+    session.established().await;
+    session
+        .send(invocation_with_time_left(at(NOW - 3_600), None))
+        .await;
+
+    tokio::time::advance(Duration::from_secs(86_400)).await;
+    session.send(cancel(CALL, 1, "the customer gave up")).await;
+    let result = session.result_acking_heartbeats().await;
+
     assert_eq!(
-        stopped_after(welcome_listing_time_left(), at(DEADLINE), None).await,
-        Duration::from_secs(30)
+        payload_of(&result),
+        b"the call was cancelled: the customer gave up"
     );
 }
 

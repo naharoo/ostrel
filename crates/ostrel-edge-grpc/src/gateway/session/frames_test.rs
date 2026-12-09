@@ -33,8 +33,7 @@ fn a_welcome_carries_the_session_the_node_and_the_terms_of_its_leases() {
                 "drain_ack".to_owned(),
                 "progress".to_owned(),
                 "registration_labels".to_owned(),
-                "resume".to_owned(),
-                "time_left".to_owned()
+                "resume".to_owned()
             ],
             lease_ttl: Some(prost_types::Duration {
                 seconds: 30,

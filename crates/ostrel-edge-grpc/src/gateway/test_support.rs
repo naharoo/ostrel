@@ -423,6 +423,7 @@ struct Programmed {
     /// The instant this node reads when it tells what an attempt has left; thirty seconds before the deadline
     /// of the invocations below until a test sets it.
     now: Option<Ts>,
+    time_unreadable: bool,
     admits: VecDeque<Result<AdmittedCall, AdmissionError>>,
     attaches: VecDeque<Result<Attached, CallRefused>>,
     polls: VecDeque<Result<Waiting, CallRefused>>,
@@ -775,6 +776,12 @@ impl FakeNode {
         self
     }
 
+    /// From now on this node cannot read Backend time when it tells what an attempt has left.
+    pub(crate) fn will_not_read_the_time(&self) -> &Self {
+        self.programmed().time_unreadable = true;
+        self
+    }
+
     pub(crate) fn will_claim(&self, answer: Result<Vec<Invocation>, RegistrationError>) -> &Self {
         self.programmed().claims.push_back(answer);
         self
@@ -1116,8 +1123,11 @@ impl FakeNode {
     fn telling_time_left(&self) -> TimeLeftOfInvocation {
         let node = self.clone();
         Arc::new(move |claimed| {
-            let now = node
-                .programmed()
+            let programmed = node.programmed();
+            if programmed.time_unreadable {
+                return None;
+            }
+            let now = programmed
                 .now
                 .unwrap_or_else(thirty_seconds_before_the_deadline);
             Some(time_left(claimed.deadline, claimed.attempt_deadline, now))

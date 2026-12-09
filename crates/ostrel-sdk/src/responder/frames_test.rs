@@ -59,8 +59,7 @@ fn a_hello_names_the_sdk_the_protocol_the_capabilities_and_the_instance_labels()
                 "drain_ack".to_owned(),
                 "progress".to_owned(),
                 "registration_labels".to_owned(),
-                "resume".to_owned(),
-                "time_left".to_owned()
+                "resume".to_owned()
             ],
             instance_labels: [("zone".to_owned(), "eu-west-1a".to_owned())].into(),
             resume: None,

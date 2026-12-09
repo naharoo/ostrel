@@ -2326,8 +2326,22 @@ async fn a_session_that_lists_time_left_is_told_what_the_attempt_has_left() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_session_that_does_not_list_time_left_is_sent_the_invocation_as_before() {
+async fn a_session_is_told_what_the_attempt_has_left_whatever_its_hello_lists() {
     let node = FakeNode::new();
+    node.will_claim(Ok(vec![claimed(attempt_of(CallId::generate()))]));
+    let mut session = session_listing(&node, &["resume"]).await;
+
+    session.send(grant(1)).await;
+
+    let invocation = next_invocation(&mut session).await;
+    assert_eq!(invocation.time_left, Some(seconds(30)));
+    assert!(invocation.deadline.is_some(), "the deadline instant stays");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invocation_is_sent_with_no_time_left_where_the_node_cannot_read_backend_time() {
+    let node = FakeNode::new();
+    node.will_not_read_the_time();
     node.will_claim(Ok(vec![claimed(attempt_of(CallId::generate()))]));
     let mut session = session_listing(&node, &["resume"]).await;
 
@@ -2336,17 +2350,6 @@ async fn a_session_that_does_not_list_time_left_is_sent_the_invocation_as_before
     let invocation = next_invocation(&mut session).await;
     assert_eq!(invocation.time_left, None);
     assert!(invocation.deadline.is_some(), "the deadline instant stays");
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_capability_that_only_resembles_time_left_is_not_it() {
-    let node = FakeNode::new();
-    node.will_claim(Ok(vec![claimed(attempt_of(CallId::generate()))]));
-    let mut session = session_listing(&node, &["time_left_v2", "time"]).await;
-
-    session.send(grant(1)).await;
-
-    assert_eq!(next_invocation(&mut session).await.time_left, None);
 }
 
 #[tokio::test(start_paused = true)]
