@@ -76,11 +76,11 @@ async fn a_killed_responders_at_least_once_call_is_redelivered_at_once_and_ends_
     Ok(())
 }
 
-/// A frame of the killed responder that the node handles after the first jump of the way past the lease must
-/// not keep its attempt alive: the relay holds the responder's frames, the responder is killed, and the frame
-/// is delivered once the node has read the first jump.
+/// Killing a responder behind a relay cuts the relay's connections, so a frame of the attempt the relay held
+/// when the responder was killed is dropped and never reaches the node: the attempt lapses with the lease and
+/// is redelivered to the standby.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_frame_of_the_killed_responder_handled_after_the_first_jump_does_not_keep_its_attempt_alive()
+async fn a_frame_the_relay_held_when_its_responder_was_killed_never_reaches_the_node_and_the_attempt_is_redelivered()
 -> Test {
     let opts = with_tokens_out_of_reach_of_the_clock(on_a_manual_clock(1));
     let cluster = cluster_with(opts).await?;
