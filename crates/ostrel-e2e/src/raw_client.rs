@@ -27,12 +27,12 @@ use tonic::metadata::{Ascii, MetadataValue};
 use tonic::transport::Channel;
 use tonic::{Request, Status, Streaming};
 
-use crate::wait::{Stalled, bounded};
+use crate::wait::{GRACE, Stalled, bounded};
 
 /// How many frames a stream holds that the connection has not carried yet.
 const FRAMES: usize = 64;
-/// How long a request to the token endpoint may take.
-const TOKEN_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a request to the token endpoint may take: the failure bound of every wait of the harness.
+const TOKEN_REQUEST_TIMEOUT: Duration = GRACE;
 /// The deadline of a call the helper writes a header for.
 const CALL_TIMEOUT: Duration = crate::wait::CALL_TIMEOUT_NO_DELAY_REACHES;
 /// What the node is told the client speaks.

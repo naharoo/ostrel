@@ -953,7 +953,7 @@ impl Cluster {
                 "descriptor_set": BASE64.encode(descriptor_set),
                 "force": force,
             }))
-            .timeout(Duration::from_secs(10));
+            .timeout(GRACE);
         if let Some(token) = token {
             request = request.bearer_auth(token);
         }
