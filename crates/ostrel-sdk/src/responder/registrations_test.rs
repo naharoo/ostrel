@@ -178,25 +178,6 @@ fn one_contract_registered_in_two_groups_serving_different_ops_is_allowed() {
     assert_eq!(registrations.len(), 2);
 }
 
-#[test]
-fn a_registration_that_is_invalid_is_refused_with_its_own_error() {
-    let declared = vec![
-        (orders_draft(), handlers(vec![echoing(CREATE)])),
-        (
-            Draft {
-                group: None,
-                ..billing_draft()
-            },
-            billing_handlers(vec![echoing(ISSUE)]),
-        ),
-    ];
-
-    assert_eq!(
-        Registrations::of(declared).expect_err("the second names no group"),
-        RegistrationError::GroupMissing
-    );
-}
-
 fn in_registration(
     position: usize,
     group: Option<&str>,

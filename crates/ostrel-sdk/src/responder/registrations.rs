@@ -79,11 +79,24 @@ fn reg_ref_of(index: usize) -> String {
 
 impl Registrations {
     /// The registrations the program declared, each with the handlers it serves, which are refused unless
-    /// they are one registration per contract and group. Each declares its own labels.
+    /// they are one registration per contract and group. Each declares its own labels. Of several registrations,
+    /// the first at fault is refused, named by its position.
     pub(crate) fn of(declared: Vec<(Draft, Handlers)>) -> Result<Self, RegistrationError> {
         let mut held: Vec<Held> = Vec::new();
-        for (draft, handlers) in declared {
-            let registration = Registration::of(draft, &handlers)?;
+        let several = declared.len() > 1;
+        for (index, (draft, handlers)) in declared.into_iter().enumerate() {
+            let group = draft.group.clone();
+            let registration = Registration::of(draft, &handlers).map_err(|source| {
+                if several {
+                    RegistrationError::InRegistration {
+                        position: index + 1,
+                        group,
+                        source: Box::new(source),
+                    }
+                } else {
+                    source
+                }
+            })?;
             let served: BTreeMap<OpId, Handler> = registration
                 .ops()
                 .iter()

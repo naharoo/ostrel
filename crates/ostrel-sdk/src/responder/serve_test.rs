@@ -777,7 +777,13 @@ async fn a_registration_declared_after_the_first_needs_a_group_and_a_capacity_of
 
     assert_eq!(
         ended,
-        Err(ServeError::Registration(RegistrationError::GroupMissing))
+        Err(ServeError::Registration(
+            RegistrationError::InRegistration {
+                position: 2,
+                group: None,
+                source: Box::new(RegistrationError::GroupMissing),
+            }
+        ))
     );
     assert_eq!(node.tokens(), Vec::<String>::new());
 }
