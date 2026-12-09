@@ -21,7 +21,9 @@ use std::sync::Arc;
 
 use axum::Router;
 use ostrel_auth::cel::CelCompiler;
-use ostrel_auth::client::{AuthorizationServerMetadata, TrustedProxies};
+use ostrel_auth::client::{AuthorizationServerMetadata, JwksWarmup, TrustedProxies};
+use ostrel_auth::control::ControlAuth;
+use ostrel_auth::token_issuers::TokenIssuers;
 use ostrel_backend::types::NodeInfo;
 use ostrel_backend::{Backend, BackendError, LayoutCheckError, check_layout};
 use ostrel_config::{BackendKind, ClientAuthConfig, ClusterConfig, ListenerConfig, SecretSource};
@@ -61,7 +63,7 @@ use self::serving::{BindFailed, Connections, ListenFailed, serve_port};
 use self::start::Start;
 pub use self::startup::StartStep;
 use self::startup::{Checkpoints, Started, Taken, ended};
-use self::wall_clock::wall_clock;
+use self::wall_clock::{wall_clock, warmup_clock};
 use crate::backend::BackendOpenError;
 use crate::cli::Cli;
 use crate::config_check::ConfigProblems;
@@ -212,6 +214,20 @@ async fn starting(
 
     let checked = start.config(secrets)?;
     readiness.satisfy(ReadinessCheck::ConfigValid);
+    let warmup = JwksWarmup::new(
+        checked
+            .federation
+            .warmup_targets()
+            .into_iter()
+            .chain(
+                checked
+                    .user_tokens
+                    .iter()
+                    .flat_map(TokenIssuers::warmup_targets),
+            )
+            .chain(checked.control.iter().flat_map(ControlAuth::warmup_targets))
+            .collect(),
+    );
     let config = checked.config;
     let served_listeners: Vec<ListenerConfig> = servable(&config.listeners)
         .map_err(|unsupported| StartupAbort::Listeners(Listeners(unsupported)))?
@@ -285,6 +301,8 @@ async fn starting(
             authz_defaults.clone(),
         )
     });
+
+    let warming = warmup.start(warmup_clock(clock));
 
     let switch = Switch::new();
     let loops = housekeeping_loops(Loops {
@@ -494,6 +512,7 @@ async fn starting(
     tracing::info!(%node_id, "this node is ready");
 
     housekeeping.alongside(checkpoints.into_shutdown()).await;
+    warming.stop().await;
     let drain_timeout = config.node.drain_timeout.as_duration();
     let shutdown_grace = config.node.shutdown_grace.as_duration();
     let ends_by = tokio::time::Instant::now() + drain_timeout + shutdown_grace;

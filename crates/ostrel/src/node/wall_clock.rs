@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use ostrel_auth::client::WarmupClock;
-use ostrel_core::node_clock::{NodeClock, system_time};
+use ostrel_core::node_clock::{NodeClock, instant_after, system_time};
 
 /// Reads the node's local clock as a system time, which is what every access token is checked against: a
 /// token's lifetime passes by the clock the node was given, so a clock a test moves moves it. A host's wall
@@ -16,10 +16,18 @@ pub(super) fn wall_clock(clock: &'static NodeClock) -> Arc<dyn Fn() -> SystemTim
 
 /// The time a background warm-up of key sets reads and waits on: the node's clock, so that a clock a test moves
 /// moves its retries.
-pub(super) fn warmup_clock(_clock: &'static NodeClock) -> WarmupClock {
+pub(super) fn warmup_clock(clock: &'static NodeClock) -> WarmupClock {
     WarmupClock {
-        wall_now: Arc::new(SystemTime::now),
-        wait: Arc::new(|_wait| Box::pin(async {})),
+        wall_now: wall_clock(clock),
+        wait: Arc::new(move |wait| {
+            let until = instant_after(clock.local_now(), wait);
+            Box::pin(async move {
+                match until {
+                    Some(until) => clock.local().sleep_until(until).await,
+                    None => std::future::pending().await,
+                }
+            })
+        }),
     }
 }
 

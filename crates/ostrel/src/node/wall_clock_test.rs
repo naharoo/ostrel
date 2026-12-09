@@ -77,7 +77,7 @@ async fn a_warm_up_wait_ends_when_the_nodes_clock_reaches_its_instant_and_not_be
 
     local.advance(Duration::from_secs(4)).unwrap();
     assert!(
-        std::future::Future::poll(
+        Future::poll(
             waiting.as_mut(),
             &mut std::task::Context::from_waker(std::task::Waker::noop())
         )
