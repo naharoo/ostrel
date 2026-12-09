@@ -15,6 +15,7 @@ pub mod frame_relay;
 pub mod gates;
 pub mod interference;
 pub mod issuer;
+pub mod lease_jump;
 pub mod metrics;
 pub mod node;
 pub mod node_config;
