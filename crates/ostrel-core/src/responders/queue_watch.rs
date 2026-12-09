@@ -148,9 +148,9 @@ impl QueueWatch {
         }
     }
 
-    /// Ready once a call was queued for the registration, having read every notification that waits, so that a
-    /// burst of calls wakes it once and one claim takes them all, up to [`Self::READ_PER_POLL`] of them; pending
-    /// while nothing was and once the subscription has ended.
+    /// Ready once a call was queued for the registration, having read the notifications that wait, so that a
+    /// burst of calls wakes it once and one claim takes them all, up to [`Self::READ_PER_POLL`] notifications: a
+    /// larger burst makes more wakes. Pending while nothing was and once the subscription has ended.
     pub fn poll_enqueued(&mut self, context: &mut Context<'_>) -> Poll<()> {
         let mut queued = false;
         for _ in 0..Self::READ_PER_POLL {

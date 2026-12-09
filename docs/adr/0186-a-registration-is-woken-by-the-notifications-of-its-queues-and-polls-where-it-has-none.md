@@ -10,8 +10,8 @@ A call queued for a Responder that is idle with credits waited for the next clai
 ## Decision
 
 - A registration holds a watch of the Backend's notifications of its group's queue and of the unassigned queue of each of its ops. The watch is opened before the registration reaches the Backend, so a call queued right after cannot be missed.
-- Opening waits at most 250 ms. A registration whose subscription is refused, not made in time or later ended is served without it: it claims at its poll interval, and the node says so once per outage in a warning. Each claim of such a registration subscribes it again (again bounded by 250 ms) until it is open, and says in an info line that it is woken again. A Backend that publishes nothing is never subscribed to.
-- One poll of the watch reads at most 64 notifications and asks to be polled again, so a subscription that never runs dry gives the rest of the Session's work a turn. Every notification that waits is read before the claim, so a burst of calls makes one claim.
+- Opening waits at most 250 ms. A registration whose subscription is refused, not made in time or later ended is served without it: it claims at its poll interval, and the node says so once per outage in a warning. At each claim tick of its Session the node asks the Backend to subscribe it again (again bounded by 250 ms) until it is open, and says in an info line that it is woken again. The request runs beside the Session's frames and never inside a claim, and the claim for the registration follows the moment the subscription is open, so a call queued while it was closed waits for neither the next tick nor a stalled Backend connection. A Session that has been told to drain asks for none. A Backend that publishes nothing is never subscribed to.
+- One poll of the watch reads at most 64 notifications and asks to be polled again, so a subscription that never runs dry gives the rest of the Session's work a turn; a burst larger than 64 makes more than one wake and so more than one claim. Every notification that waits is read before the claim, so a burst of calls makes one claim.
 - A wake claims for the one registration it names; the registrations of a Session are woken in turn, starting after the one woken last, so a registration with a call always queued cannot starve the others.
 - A Session whose responder sent `Drain` makes no claim on a wake.
 - Every registration of a group with credits claims on each notification for its queues. They race for the call and the claim script settles it; the registrations that lose spend a claim that takes nothing.
@@ -22,7 +22,8 @@ Both Backends publish `Enqueued` on the `(op, group)` channel for every invocati
 
 - A call queued for an idle Responder reaches it in about one Backend round trip, not a poll interval ([`benchmarks/m2.md`](../benchmarks/m2.md)).
 - With many idle registrations of one group, each enqueue makes each of them claim: a thousand registrations are up to a thousand claim scripts per enqueue. This is not measured under that population; the row in `docs/milestones/M2.md` keeps it.
-- A refused subscription costs up to 250 ms at each claim of its registration until the Backend subscribes it, and the Backend that refuses is likely failing the claim too.
+- A refused or stalled subscription costs its registration a request of up to 250 ms at each claim tick until the Backend subscribes it; it holds no heartbeat, result, cancel or `Drain` of the Session, which the loop serves meanwhile. The Backend that refuses is likely failing the claim too.
+- On Redis a subscription that is "open" is not necessarily acknowledged by the server: when the pub/sub connection is not current the adapter restores the subscription later, so a notification published in between is not delivered and the registration's poll covers it.
 
 ## Alternatives considered
 

@@ -1,4 +1,4 @@
-# 0185. A node sets no-delay on every connection a data listener accepts
+# 0185. A node sets no-delay on every connection a listener accepts
 
 - Status: Accepted
 - Date: 2026-12-09
@@ -11,7 +11,7 @@ The sockets on the call's path, by what the locked crates do: the SDK's channels
 
 ## Decision
 
-- The node sets `TCP_NODELAY` on every connection a listener it serves accepts (`serving.rs`), data and control. A failure to set it is logged at debug and the connection is served.
+- The node sets `TCP_NODELAY` on every connection a listener it serves accepts (`serving.rs`): the data, control and ops listeners alike, which are all served through the same function. A failure to set it is logged at warn and the connection is served.
 - There is no configuration key: the spec names none, and nothing a deployment could want is served by Nagle's algorithm on an RPC gateway of small frames.
 - The Redis connections are left as they are: setting `nodelay` on them was measured alone and changed nothing beyond noise ([`benchmarks/m2.md`](../benchmarks/m2.md)).
 
