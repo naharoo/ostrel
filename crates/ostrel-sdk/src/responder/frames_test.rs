@@ -7,6 +7,7 @@ use ostrel_proto::ostrel::gateway::v1::session_server_frame::Frame;
 
 use super::*;
 use crate::client::{SDK_NAME, SDK_VERSION};
+use crate::responder::attributes::AttributeValue;
 use crate::responder::ctx::{ForwardedToken, Identity, Progress};
 use crate::responder::reported::Reported;
 use crate::responder::test_support::{
@@ -328,6 +329,38 @@ fn a_register_failed_tells_the_reason_and_the_violations() {
             violations: vec!["acme.orders.v1.Orders/Create#FIELD_DELETED".to_owned()],
         })
     );
+}
+
+#[test]
+fn the_attributes_of_an_identity_on_the_wire_reach_the_handler_by_name() {
+    let attributes = prost_types::Struct {
+        fields: [(
+            "team".to_owned(),
+            prost_types::Value {
+                kind: Some(prost_types::value::Kind::StringValue("billing".to_owned())),
+            },
+        )]
+        .into(),
+    };
+    let invocation = wire::Invocation {
+        user: Some(wire::Identity {
+            id: "alice".to_owned(),
+            labels: Default::default(),
+            attributes: Some(attributes),
+        }),
+        ..invocation_frame(CALL, 2, "acme.orders.v1.Orders/Create", b"the request")
+    };
+
+    let details = invoked(invocation).details;
+
+    let team = details
+        .user
+        .as_ref()
+        .and_then(Identity::attributes)
+        .and_then(|attributes| attributes.get("team"))
+        .and_then(AttributeValue::as_str);
+    assert_eq!(team, Some("billing"));
+    assert_eq!(details.client.attributes(), None);
 }
 
 #[test]

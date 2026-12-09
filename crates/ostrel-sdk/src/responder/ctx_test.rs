@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::*;
+use crate::responder::attributes::AttributeValue;
 use crate::responder::test_support::{CALL, DEADLINE, attempt, built, captured, details, identity};
 use crate::test_support::at;
 
@@ -72,7 +73,19 @@ fn an_identity_tells_its_id_its_labels_and_its_attributes() {
         identity.labels(),
         &BTreeMap::from([("env".to_owned(), "prod".to_owned())])
     );
-    assert_eq!(identity.attributes(), Some(&attributes));
+    let team = identity
+        .attributes()
+        .and_then(|attributes| attributes.get("team"))
+        .and_then(AttributeValue::as_str);
+    assert_eq!(team, Some("billing"));
+    assert_eq!(identity.attributes().map(Attributes::len), Some(1));
+}
+
+#[test]
+fn an_identity_the_node_sent_no_attributes_for_has_none() {
+    let identity = Identity::new("billing-worker".to_owned(), BTreeMap::new(), None);
+
+    assert_eq!(identity.attributes(), None);
 }
 
 #[test]

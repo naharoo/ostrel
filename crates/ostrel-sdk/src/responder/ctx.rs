@@ -9,6 +9,7 @@ use std::time::SystemTime;
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, CallId};
 use tokio::sync::{Notify, watch};
 
+use crate::responder::attributes::Attributes;
 use crate::responder::handler_error::HandlerError;
 
 /// The longest progress message, in characters.
@@ -35,7 +36,7 @@ pub(crate) struct CallDetails {
 pub struct Identity {
     id: String,
     labels: BTreeMap<String, String>,
-    attributes: Option<prost_types::Struct>,
+    attributes: Option<Attributes>,
 }
 
 impl Identity {
@@ -47,7 +48,7 @@ impl Identity {
         Self {
             id,
             labels,
-            attributes,
+            attributes: attributes.map(Attributes::of),
         }
     }
 
@@ -59,7 +60,7 @@ impl Identity {
         &self.labels
     }
 
-    pub fn attributes(&self) -> Option<&prost_types::Struct> {
+    pub fn attributes(&self) -> Option<&Attributes> {
         self.attributes.as_ref()
     }
 }

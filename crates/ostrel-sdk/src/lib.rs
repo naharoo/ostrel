@@ -70,6 +70,7 @@ pub use crate::outcome::{
     CallError, Completion, Declared, DeclaredError, Executed, Failure, Interruption, OutcomeCode,
     ProtocolViolation, RejectReason, ServerFrameKind, StreamBroken,
 };
+pub use crate::responder::attributes::{AttributeValue, Attributes};
 pub use crate::responder::ctx::{Cancelled, Ctx, ForwardedToken, Identity, ProgressError};
 pub use crate::responder::frames::SessionViolation;
 pub use crate::responder::handler_error::HandlerError;
