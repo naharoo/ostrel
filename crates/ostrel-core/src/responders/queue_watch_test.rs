@@ -146,9 +146,18 @@ fn a_call_queued_for_no_group_yet_among_the_ops_of_the_registration_wakes_it() {
 #[test]
 fn a_call_queued_for_another_op_or_another_group_wakes_nothing_each_alone() {
     let others = [
-        ("another op, its own group", enqueued(LOOKUP, QueueGroup::Group(group("eu")))),
-        ("the op, another group", enqueued(CREATE, QueueGroup::Group(group("us")))),
-        ("another op, no group yet", enqueued(LOOKUP, QueueGroup::Unassigned)),
+        (
+            "another op, its own group",
+            enqueued(LOOKUP, QueueGroup::Group(group("eu"))),
+        ),
+        (
+            "the op, another group",
+            enqueued(CREATE, QueueGroup::Group(group("us"))),
+        ),
+        (
+            "another op, no group yet",
+            enqueued(LOOKUP, QueueGroup::Unassigned),
+        ),
     ];
     for (what, event) in others {
         let (stream, read) = scripted(vec![Some(event), None]);
@@ -162,7 +171,10 @@ fn a_call_queued_for_another_op_or_another_group_wakes_nothing_each_alone() {
 
 #[test]
 fn an_event_that_is_no_queue_notification_wakes_nothing() {
-    let (stream, read) = scripted(vec![Some(Event::MembershipChanged { op: op(CREATE) }), None]);
+    let (stream, read) = scripted(vec![
+        Some(Event::MembershipChanged { op: op(CREATE) }),
+        None,
+    ]);
     let mut watch = watch_of(stream);
 
     let woke = poll(&mut watch);
@@ -178,7 +190,10 @@ fn a_subscription_that_ended_wakes_nothing_more_and_is_not_polled_again() {
     let first = poll(&mut watch);
     let second = poll(&mut watch);
 
-    assert_eq!((first, second, read.polled()), (Poll::Pending, Poll::Pending, 1));
+    assert_eq!(
+        (first, second, read.polled()),
+        (Poll::Pending, Poll::Pending, 1)
+    );
 }
 
 #[test]
@@ -203,7 +218,10 @@ fn a_poll_over_notifications_that_all_queue_a_call_wakes_after_the_bound() {
 
     let polled = poll(&mut watch);
 
-    assert_eq!((polled, read.given()), (Poll::Ready(()), QueueWatch::READ_PER_POLL));
+    assert_eq!(
+        (polled, read.given()),
+        (Poll::Ready(()), QueueWatch::READ_PER_POLL)
+    );
 }
 
 #[test]

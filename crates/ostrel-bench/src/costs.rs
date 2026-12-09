@@ -14,9 +14,7 @@ use ostrel_backend::types::{
     SessionId, Target,
 };
 use ostrel_backend_redis::{KeyPrefix, RedisBackend, RedisSettings, RedisTarget};
-use ostrel_proto::identifiers::{
-    AttemptNumber, CallId, GroupName, NodeId, OpId, Ts,
-};
+use ostrel_proto::identifiers::{AttemptNumber, CallId, GroupName, NodeId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 use ostrel_proto::ostrel::{Delivery, Dispatch};
@@ -54,7 +52,9 @@ pub(crate) async fn backend_on(url: &str, name: &str) -> Result<Arc<RedisBackend
 }
 
 fn micros(at: Ts, by: Duration) -> Result<Ts, BenchError> {
-    Ok(Ts::try_from(at.unix_micros() + i64::try_from(by.as_micros())?)?)
+    Ok(Ts::try_from(
+        at.unix_micros() + i64::try_from(by.as_micros())?,
+    )?)
 }
 
 fn call_of(op: &OpId, admitted_at: Ts, dispatch: Dispatch) -> Result<NewCall, BenchError> {
@@ -117,11 +117,7 @@ fn claim_of(registration: &Registration, claim: &str) -> Result<ClaimRequest, Be
     })
 }
 
-async fn queue_for(
-    backend: &dyn Backend,
-    op: &OpId,
-    target: Target,
-) -> Result<CallId, BenchError> {
+async fn queue_for(backend: &dyn Backend, op: &OpId, target: Target) -> Result<CallId, BenchError> {
     let call = call_of(op, backend.now().await?, Dispatch::Unicast)?;
     backend.admit(call.clone()).await?;
     backend
@@ -264,7 +260,9 @@ pub(crate) async fn branch_reads(url: &str) -> Result<Vec<Row>, BenchError> {
                 .complete(
                     &invocation.attempt_ref,
                     AttemptResult::Ok {
-                        result: Bytes::from_static(b"a response of some size, as a handler answers"),
+                        result: Bytes::from_static(
+                            b"a response of some size, as a handler answers",
+                        ),
                     },
                     Next::Final,
                 )
@@ -276,7 +274,10 @@ pub(crate) async fn branch_reads(url: &str) -> Result<Vec<Row>, BenchError> {
                 backend.as_ref(),
                 call.call_id,
                 &ended,
-                &format!("branch read, {branches} branches, {} ended and known", branches - 1),
+                &format!(
+                    "branch read, {branches} branches, {} ended and known",
+                    branches - 1
+                ),
             )
             .await?,
         );
@@ -285,7 +286,10 @@ pub(crate) async fn branch_reads(url: &str) -> Result<Vec<Row>, BenchError> {
                 backend.as_ref(),
                 call.call_id,
                 &nothing_ended,
-                &format!("branch read, {branches} branches, {} ended and unknown", branches - 1),
+                &format!(
+                    "branch read, {branches} branches, {} ended and unknown",
+                    branches - 1
+                ),
             )
             .await?,
         );

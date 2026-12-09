@@ -3488,7 +3488,8 @@ mod queue_wakes {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_subscription_refused_again_at_a_claim_leaves_the_claim_made_and_the_next_claim_tries_again() {
+    async fn a_subscription_refused_again_at_a_claim_leaves_the_claim_made_and_the_next_claim_tries_again()
+     {
         let fixture = notifying_fixture().await;
         fixture.backend.fail(FailingMethod::Subscribe, 2);
         let mut held = SessionRegistrations::default();
@@ -3511,7 +3512,12 @@ mod queue_wakes {
             .filter(|call| matches!(call, FakeCall::Subscribe(_)))
             .count();
         assert_eq!(
-            (after_the_refused_claim, claims, subscribed, fixture.backend.open_subscriptions()),
+            (
+                after_the_refused_claim,
+                claims,
+                subscribed,
+                fixture.backend.open_subscriptions()
+            ),
             (0, 2, 2, 1)
         );
     }

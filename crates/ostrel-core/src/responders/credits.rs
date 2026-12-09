@@ -1,8 +1,8 @@
 //! The registrations one Session holds, with the credits each has and the attempts its responder is running.
 
 use std::collections::BTreeMap;
-use std::ops::Bound;
 use std::num::NonZeroU32;
+use std::ops::Bound;
 
 use ostrel_backend::types::{ClaimId, RegRenewal, SessionId};
 use ostrel_backend::{BackendError, CLAIM_REPLAY_WINDOW};
