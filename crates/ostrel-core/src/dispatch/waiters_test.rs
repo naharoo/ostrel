@@ -612,7 +612,8 @@ async fn until_sleeping(fixture: &Fixture, sleepers: usize) {
     panic!("the waiters never had {sleepers} sleepers on the node's clock");
 }
 
-/// Moves the node's clock and Backend time on together.
+/// Moves the node's clock and Backend time on together. The clock ends the sleepers it reaches in the move
+/// itself, so a sleeper counted right after a move was not reached by it.
 fn move_on(fixture: &Fixture, backend_time: &ManualClock, by: Duration) {
     fixture
         .local
@@ -708,13 +709,12 @@ async fn a_node_that_is_not_notified_polls_its_waiters_at_each_recheck_interval_
             &backend_time,
             interval().saturating_sub(ONE_MILLISECOND),
         );
-        tokio::task::yield_now().await;
-        let waiting_before_the_interval = fixture.backend.state_of(&fixture.admitted.call_id)
-            == Some(CallState::Waiting)
-            && fixture.local.sleepers() == 1;
+        let still_sleeping_before_the_interval = fixture.local.sleepers() == 1;
         move_on(&fixture, &backend_time, ONE_MILLISECOND);
         let queued_by_the_second_pass = until_state(&fixture, CallState::Queued).await;
-        waiting_after_the_first_pass && waiting_before_the_interval && queued_by_the_second_pass
+        waiting_after_the_first_pass
+            && still_sleeping_before_the_interval
+            && queued_by_the_second_pass
     })
     .await;
 
@@ -1269,4 +1269,31 @@ async fn passes_that_would_fall_past_the_largest_time_end_after_the_first_and_sa
     let said = logs.lines_with("the waiters stopped their passes");
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].contains("ERROR"), "{}", said[0]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_next_pass_is_due_an_interval_after_the_start_of_a_pass_and_not_after_its_end() {
+    let (fixture, backend_time) = patient().await;
+    let waiters = Waiters::new(ROOM);
+    hold(&fixture, &waiters).await;
+    let renewal_in_flight = fixture.backend.hold_next_wait();
+    fixture.backend.take_calls();
+
+    let passed_again = serving(&fixture, &waiters, false, async {
+        let entered = tokio::time::timeout(Duration::from_secs(60), renewal_in_flight.entered());
+        if entered.await.is_err() {
+            return false;
+        }
+        move_on(&fixture, &backend_time, interval());
+        renewal_in_flight.release();
+        let mut seen = Vec::new();
+        let renewal: fn(&FakeCall) -> bool = |call| matches!(call, FakeCall::Wait { .. });
+        until_asked(&fixture, &mut seen, renewal, 2).await
+    })
+    .await;
+
+    assert!(
+        passed_again,
+        "a pass that took a whole interval on the clock was followed at once by the pass that was due an interval after it started"
+    );
 }
