@@ -798,8 +798,20 @@ async fn a_subscription_the_backend_refused_is_made_again_at_the_next_pass() {
     );
 }
 
+/// Waits, for a bounded number of turns, until the serving loop let go of the streams that were ended: it saw
+/// their end.
+async fn until_ended_streams_are_let_go(fixture: &Fixture) -> bool {
+    for _ in 0..YIELDS_BEFORE_GIVING_UP {
+        if fixture.backend.ended_streams_held() == 0 {
+            return true;
+        }
+        tokio::task::yield_now().await;
+    }
+    false
+}
+
 #[tokio::test(start_paused = true)]
-async fn a_subscription_that_ended_is_made_again_at_the_next_pass() {
+async fn a_subscription_whose_end_was_seen_is_made_again_at_the_next_pass() {
     let (fixture, backend_time) = patient().await;
     let waiters = Waiters::new(ROOM);
     hold(&fixture, &waiters).await;
@@ -811,11 +823,11 @@ async fn a_subscription_that_ended_is_made_again_at_the_next_pass() {
         if !until_asked(&fixture, &mut seen, subscription, 1).await {
             return false;
         }
-        fixture.backend.end_subscriptions();
-        // One turn of the runtime polls `serve`, whose only ready arm is the end of the stream, before the
-        // clock moves: the end is seen before the tick that remakes the subscription.
-        tokio::task::yield_now().await;
         until_sleeping(&fixture, 1).await;
+        fixture.backend.end_subscriptions();
+        if !until_ended_streams_are_let_go(&fixture).await {
+            return false;
+        }
         move_on(&fixture, &backend_time, interval());
         until_asked(&fixture, &mut seen, subscription, 2).await
     })
@@ -823,7 +835,33 @@ async fn a_subscription_that_ended_is_made_again_at_the_next_pass() {
 
     assert!(
         made_again,
-        "a second subscription was made after the first ended"
+        "a second subscription was made after the first ended and its end was seen"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_subscription_that_ended_unseen_when_the_pass_is_due_is_made_again_by_that_pass() {
+    let (fixture, backend_time) = patient().await;
+    let waiters = Waiters::new(ROOM);
+    hold(&fixture, &waiters).await;
+    fixture.backend.take_calls();
+
+    let made_again = serving(&fixture, &waiters, true, async {
+        let mut seen = Vec::new();
+        let subscription: fn(&FakeCall) -> bool = |call| matches!(call, FakeCall::Subscribe(_));
+        if !until_asked(&fixture, &mut seen, subscription, 1).await {
+            return false;
+        }
+        until_sleeping(&fixture, 1).await;
+        fixture.backend.end_subscriptions_unannounced();
+        move_on(&fixture, &backend_time, interval());
+        until_asked(&fixture, &mut seen, subscription, 2).await
+    })
+    .await;
+
+    assert!(
+        made_again,
+        "the pass that came with the end of the stream made the subscription again"
     );
 }
 
