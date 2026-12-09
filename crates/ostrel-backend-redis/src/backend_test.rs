@@ -2191,8 +2191,8 @@ mod test_clock {
             .unwrap()
     }
 
-    fn at(micros: i64) -> Option<ostrel_proto::identifiers::Ts> {
-        Some(Ts::try_from(micros).unwrap())
+    fn at(micros: i64) -> ostrel_proto::identifiers::Ts {
+        Ts::try_from(micros).unwrap()
     }
 
     #[tokio::test]
@@ -2207,7 +2207,7 @@ mod test_clock {
         assert_eq!(
             read_progress(&backend, &call).await,
             ostrel_proto::ostrel::gateway::v1::Progress {
-                at: at(1_000_000).map(Into::into),
+                at: Some(at(1_000_000).into()),
                 ..first
             }
         );
@@ -2223,7 +2223,7 @@ mod test_clock {
         assert_eq!(
             read_progress(&backend, &call).await,
             ostrel_proto::ostrel::gateway::v1::Progress {
-                at: at(6_000_000).map(Into::into),
+                at: Some(at(6_000_000).into()),
                 ..third
             },
             "a node of this layout reporting again gives its report its own time"
@@ -2240,7 +2240,7 @@ mod test_clock {
         let (old, new, later_old) = (report("old"), report("new"), report("later old"));
         let stamped = |report: &ostrel_proto::ostrel::gateway::v1::Progress, micros| {
             ostrel_proto::ostrel::gateway::v1::Progress {
-                at: at(micros).map(Into::into),
+                at: Some(at(micros).into()),
                 ..report.clone()
             }
         };

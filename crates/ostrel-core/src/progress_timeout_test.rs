@@ -87,7 +87,7 @@ fn heartbeat(fixture: &CallFixture, progress: Option<Progress>) -> AttemptProgre
         session_id: fixture.session.clone(),
         node_id: fixture.node_id,
         lease_ttl: Duration::from_secs(30),
-        progress: progress,
+        progress,
     }
 }
 

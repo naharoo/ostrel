@@ -436,7 +436,7 @@ impl StoredCall {
         self.dispatched
             .iter()
             .filter(|(kept, _)| kept == branch)
-            .map(|(_, dispatched)| dispatched.clone())
+            .map(|(_, dispatched)| *dispatched)
             .collect()
     }
 
