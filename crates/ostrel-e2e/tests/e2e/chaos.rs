@@ -1157,11 +1157,11 @@ mod exact_quotas {
     use ostrel_e2e::warehouse::Behaviour;
     use ostrel_proto::identifiers::CallId;
     use ostrel_proto::ostrel::gateway::v1::CallState as WireState;
-    use ostrel_sdk::{Attachment, Call, Client, Completion, Executed, OutcomeCode};
+    use ostrel_sdk::{Client, Executed, OutcomeCode};
     use tokio::task::JoinSet;
 
     use super::no_call_is_lost::{DISPATCH_GRACE, NODES, survivor_of};
-    use crate::chaos_support::{committed_seed, held_call, kill_node};
+    use crate::chaos_support::{Answer, Refusal, committed_seed, held_call, kill_node, storm};
     use crate::quotas::{
         CALL_TIMEOUT, CREATE, MOVE, PAST_THE_NODE_LEASE, SLOW_RATE, WHOLE, ended_as, quota_options,
         rate_quota, slots_quota,
@@ -1237,52 +1237,21 @@ mod exact_quotas {
         Ok(callers)
     }
 
-    /// What a call that was not admitted ended with.
-    type Refusal = (OutcomeCode, Executed, Option<Duration>);
-
-    enum Answer {
-        Admitted,
-        Refused(Refusal),
-    }
-
-    /// Sends every call at once, each through the caller at its position modulo the callers, and answers once
-    /// every one of them has an answer: admitted (accepted and running) or refused.
-    async fn storm(
-        callers: &[Client],
-        calls: Vec<Call>,
-    ) -> Result<Vec<Answer>, Box<dyn std::error::Error>> {
-        let mut sent = JoinSet::new();
-        for (position, call) in calls.into_iter().enumerate() {
-            let caller = callers
-                .get(position % callers.len())
-                .ok_or("no caller")?
-                .clone();
-            sent.spawn(async move {
-                match caller.start(call).await {
-                    Ok(Attachment::Running(_)) => Answer::Admitted,
-                    Ok(Attachment::Ended(Completion::Failed(failure))) | Err(failure) => {
-                        Answer::Refused((failure.code(), failure.executed(), failure.retry_after()))
-                    }
-                    Ok(Attachment::Ended(_)) => {
-                        Answer::Refused((OutcomeCode::Ok, Executed::Yes, None))
-                    }
-                }
-            });
-        }
-        let mut answers = Vec::new();
-        while let Some(answered) =
-            bounded("a call of the storm answering", GRACE * 3, sent.join_next()).await?
-        {
-            answers.push(answered?);
-        }
-        Ok(answers)
-    }
-
     async fn concurrency(case: usize) -> Test {
         let (schedule, chaos) = seeded(case)?;
         play_concurrency(schedule)
             .await
             .map_err(|failed| format!("{failed}; {} => {schedule:?}", chaos.schedule()).into())
+    }
+
+    /// The refusal of a call that finds every slot held: `THROTTLED`, never executed, to be retried at once.
+    fn throttled_at_once() -> Refusal {
+        (
+            OutcomeCode::Throttled,
+            Executed::No,
+            String::new(),
+            Some(Duration::ZERO),
+        )
     }
 
     /// What each node has admitted so far: the count of its admission timer.
@@ -1461,7 +1430,7 @@ mod exact_quotas {
         )
         .await?;
         assert!(
-            matches!(freed.as_slice(), [Answer::Admitted]),
+            matches!(freed.as_slice(), [(_, Answer::Admitted(_))]),
             "the slot of an ended call is free"
         );
         Ok(())
@@ -1499,18 +1468,12 @@ mod exact_quotas {
         let refused = storm(&callers, calls).await?;
         let refused: Vec<_> = refused
             .into_iter()
-            .map(|answer| match answer {
-                Answer::Admitted => None,
+            .map(|(_, answer)| match answer {
                 Answer::Refused(refusal) => Some(refusal),
+                Answer::Admitted(_) | Answer::Unexpected(_) => None,
             })
             .collect();
-        assert_eq!(
-            refused,
-            vec![
-                Some((OutcomeCode::Throttled, Executed::No, Some(Duration::ZERO)));
-                STORM - BUDGET
-            ]
-        );
+        assert_eq!(refused, vec![Some(throttled_at_once()); STORM - BUDGET]);
         let admitted: Vec<String> = recorded_calls(&cluster)
             .await?
             .into_iter()
@@ -1531,7 +1494,7 @@ mod exact_quotas {
         )
         .await?;
         assert!(
-            more.iter().all(|answer| matches!(answer, Answer::Refused(refusal) if *refusal == (OutcomeCode::Throttled, Executed::No, Some(Duration::ZERO)))),
+            more.iter().all(|answer| matches!(answer, (_, Answer::Refused(refusal)) if *refusal == throttled_at_once())),
             "a call is admitted although every slot is held, even those admitted through the lost node"
         );
 
