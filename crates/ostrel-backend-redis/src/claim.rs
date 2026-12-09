@@ -63,7 +63,7 @@ impl<'r> Claiming<'r> {
             .text(ostrel_backend::CLAIM_REPLAY_WINDOW.as_micros());
         r.attempt_span_ids
             .iter()
-            .fold(args, |args, span_id| args.text(span_id))
+            .fold(args, ScriptArgs::text)
     }
 
     /// The claimed invocations in the order claimed, each built from the record its call was admitted with.

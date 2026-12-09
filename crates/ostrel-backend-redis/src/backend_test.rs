@@ -3546,7 +3546,7 @@ async fn a_call_and_an_attempt_stored_without_span_ids_read_none_and_a_replayed_
 
     let before_span_ids = backend.call(&call.call_id).await.unwrap().unwrap();
     let replay = backend
-        .claim_invocations(ostrel_backend::types::ClaimRequest {
+        .claim_invocations(ClaimRequest {
             attempt_span_ids: vec![ostrel_backend::types::SpanId::try_from([9; 8]).unwrap()],
             ..claim
         })

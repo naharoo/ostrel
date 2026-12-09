@@ -101,6 +101,7 @@ fn record(call_id: CallId, op: &str, client_id: &str, scope: &str) -> CallRecord
         progress: None,
         outcome: None,
         expires_at: None,
+        span_id: None,
     }
 }
 

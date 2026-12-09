@@ -40,6 +40,7 @@ use ostrel_core::reapers::Reapers;
 use ostrel_core::responders::{ResponderSessions, wake_channel};
 use ostrel_core::retry_decision::BackoffDraw;
 use ostrel_core::sdk_support::SupportWindow;
+use ostrel_core::span_id_draw::SpanIdDraw;
 use ostrel_core::stop_notices::{StopNotices, follow_stops};
 use ostrel_core::sweepers::Sweepers;
 use ostrel_edge_grpc::gateway::authentication::CallerAuthentication;
@@ -380,6 +381,7 @@ async fn starting(
             )
             .measured_by(Arc::clone(&metrics))
             .backing_off_by(BackoffDraw::UNIFORM)
+            .drawing_span_ids_by(SpanIdDraw::RANDOM)
             .holding_waiters(waiters),
         ));
         let waiting = Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM)
@@ -416,6 +418,7 @@ async fn starting(
                 node_id,
             )
             .backing_off_by(BackoffDraw::UNIFORM)
+            .drawing_span_ids_by(SpanIdDraw::RANDOM)
             .waking_waiting_calls(&config.housekeeping, wake_requests),
         ));
         let waking = ports.signal();

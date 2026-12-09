@@ -287,6 +287,7 @@ fn admitted_call() -> NewCall {
         dispatch_grace: Duration::from_secs(5),
         dedup: None,
         quotas: Vec::new(),
+        span_id: ostrel_backend::types::SpanId::try_from([1; 8]).unwrap(),
     }
 }
 
@@ -1764,6 +1765,11 @@ fn claim(reg_id: RegId, session: &SessionId, claim: &str, max: u32) -> ClaimRequ
         node_id: NodeId::generate(),
         max,
         lease_ttl: LEASE_TTL,
+        attempt_span_ids: (1..=max)
+            .map(|n| {
+                ostrel_backend::types::SpanId::try_from([u8::try_from(n).unwrap(); 8]).unwrap()
+            })
+            .collect(),
     }
 }
 
@@ -2118,6 +2124,7 @@ async fn the_fake_claims_a_queued_invocation_of_the_registrations_group() {
             declared_errors: Vec::new(),
             progress_interval: None,
             attempt_deadline: None,
+            attempt_span_id: Some(ostrel_backend::types::SpanId::try_from([1; 8]).unwrap()),
         }]
     );
     assert_eq!(backend.state_of(&call.call_id), Some(CallState::Running));
@@ -5813,4 +5820,96 @@ async fn the_fake_answers_the_waits_a_test_scripts_and_then_waits_as_it_does_uns
     );
     assert!(matches!(applied, Transition::Applied(_)), "{applied:?}");
     assert_eq!(backend.state_of(&call.call_id), Some(CallState::Waiting));
+}
+
+fn span(byte: u8) -> ostrel_backend::types::SpanId {
+    ostrel_backend::types::SpanId::try_from([byte; 8]).unwrap()
+}
+
+#[tokio::test]
+async fn the_fake_stores_the_span_id_of_a_call_and_one_for_each_attempt_it_starts_in_order() {
+    let backend = FakeBackend::new(backend_clock());
+    let (call, registration) = queued(&backend, "eu").await;
+
+    backend
+        .claim_invocations(claim(
+            registration.reg_id,
+            &registration.session_id,
+            "c-1",
+            3,
+        ))
+        .await
+        .unwrap();
+
+    let record = backend.call(&call.call_id).await.unwrap().unwrap();
+    assert_eq!(record.span_id, Some(call.span_id));
+    assert_eq!(
+        record.branches[0]
+            .attempts
+            .iter()
+            .map(|attempt| attempt.span_id)
+            .collect::<Vec<_>>(),
+        vec![Some(span(1))],
+        "one attempt started, so it took the first id and the others were dropped"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_replays_an_admission_and_a_claim_whatever_span_ids_the_repeat_carries() {
+    let backend = FakeBackend::new(backend_clock());
+    let (call, registration) = queued(&backend, "eu").await;
+    let again = NewCall {
+        span_id: span(9),
+        ..call.clone()
+    };
+
+    let replayed = backend.admit(again).await.unwrap();
+    let first = backend
+        .claim_invocations(claim(
+            registration.reg_id,
+            &registration.session_id,
+            "c-1",
+            2,
+        ))
+        .await
+        .unwrap();
+    let repeat = backend
+        .claim_invocations(ClaimRequest {
+            attempt_span_ids: vec![span(8), span(9)],
+            ..claim(registration.reg_id, &registration.session_id, "c-1", 2)
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(
+        replayed,
+        Admission::Admitted {
+            call_id: call.call_id,
+            made: Made::Replay
+        }
+    );
+    assert_eq!(
+        backend.call(&call.call_id).await.unwrap().unwrap().span_id,
+        Some(call.span_id)
+    );
+    assert_eq!(repeat, first);
+    assert_eq!(first[0].attempt_span_id, Some(span(1)));
+}
+
+#[tokio::test]
+async fn the_fake_refuses_a_claim_whose_span_ids_do_not_fit_its_max() {
+    let backend = FakeBackend::new(backend_clock());
+    let (_call, registration) = queued(&backend, "eu").await;
+
+    let refused = backend
+        .claim_invocations(ClaimRequest {
+            attempt_span_ids: vec![span(1)],
+            ..claim(registration.reg_id, &registration.session_id, "c-1", 2)
+        })
+        .await;
+
+    assert!(
+        matches!(&refused, Err(BackendError::Invalid { detail }) if detail == "a claim of up to 2 invocations carries 1 span ids, one for each"),
+        "{refused:?}"
+    );
 }

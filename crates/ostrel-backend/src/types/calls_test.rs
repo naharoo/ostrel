@@ -1,3 +1,6 @@
+use std::time::Duration;
+
+use ostrel_proto::identifiers::{NodeId, RegId};
 use ostrel_proto::ostrel::gateway::v1::{AppError, Outcome, OutcomeCode};
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
 
@@ -285,11 +288,11 @@ fn span(last_byte: u8) -> SpanId {
 fn claiming(max: u32, attempt_span_ids: Vec<SpanId>) -> ClaimRequest {
     ClaimRequest {
         claim_id: ClaimId::try_from("claim-1").unwrap(),
-        reg_id: ostrel_proto::identifiers::RegId::generate(),
+        reg_id: RegId::generate(),
         session_id: SessionId::try_from("session-1").unwrap(),
-        node_id: ostrel_proto::identifiers::NodeId::generate(),
+        node_id: NodeId::generate(),
         max,
-        lease_ttl: std::time::Duration::from_secs(30),
+        lease_ttl: Duration::from_secs(30),
         attempt_span_ids,
     }
 }
@@ -346,7 +349,7 @@ fn a_claim_that_differs_in_any_other_field_is_another_claim() {
             ..sent.clone()
         },
         ClaimRequest {
-            reg_id: ostrel_proto::identifiers::RegId::generate(),
+            reg_id: RegId::generate(),
             ..sent.clone()
         },
         ClaimRequest {
@@ -354,7 +357,7 @@ fn a_claim_that_differs_in_any_other_field_is_another_claim() {
             ..sent.clone()
         },
         ClaimRequest {
-            node_id: ostrel_proto::identifiers::NodeId::generate(),
+            node_id: NodeId::generate(),
             ..sent.clone()
         },
         ClaimRequest {
@@ -362,7 +365,7 @@ fn a_claim_that_differs_in_any_other_field_is_another_claim() {
             ..sent.clone()
         },
         ClaimRequest {
-            lease_ttl: std::time::Duration::from_secs(31),
+            lease_ttl: Duration::from_secs(31),
             ..sent.clone()
         },
     ];
@@ -392,7 +395,7 @@ fn admitted(call_id: CallId) -> NewCall {
             ..CallRecordInit::default()
         },
         deadline: later(),
-        dispatch_grace: std::time::Duration::from_secs(5),
+        dispatch_grace: Duration::from_secs(5),
         dedup: None,
         quotas: Vec::new(),
         span_id: span(1),
@@ -431,7 +434,7 @@ fn an_admission_that_differs_in_any_other_field_is_another_call() {
             ..sent.clone()
         },
         NewCall {
-            dispatch_grace: std::time::Duration::from_secs(6),
+            dispatch_grace: Duration::from_secs(6),
             ..sent.clone()
         },
         NewCall {

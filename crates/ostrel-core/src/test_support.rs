@@ -743,6 +743,12 @@ impl CallFixture {
                 node_id: self.node_id,
                 max: 1,
                 lease_ttl: Duration::from_secs(30),
+                attempt_span_ids: (1..=1_u32)
+                    .map(|n| {
+                        ostrel_backend::types::SpanId::try_from([u8::try_from(n).unwrap(); 8])
+                            .unwrap()
+                    })
+                    .collect(),
             })
             .await
             .expect("the test claim is answered");
@@ -801,6 +807,12 @@ impl CallFixture {
                 node_id,
                 max: 1,
                 lease_ttl: Duration::from_secs(30),
+                attempt_span_ids: (1..=1_u32)
+                    .map(|n| {
+                        ostrel_backend::types::SpanId::try_from([u8::try_from(n).unwrap(); 8])
+                            .unwrap()
+                    })
+                    .collect(),
             })
             .await
             .expect("the test claim is answered");
@@ -833,6 +845,12 @@ impl CallFixture {
                 node_id: self.node_id,
                 max: 1,
                 lease_ttl: Duration::from_secs(30),
+                attempt_span_ids: (1..=1_u32)
+                    .map(|n| {
+                        ostrel_backend::types::SpanId::try_from([u8::try_from(n).unwrap(); 8])
+                            .unwrap()
+                    })
+                    .collect(),
             })
             .await
             .expect("the test claim is answered");
@@ -1026,6 +1044,12 @@ impl BroadcastFixture {
                     node_id: NodeId::generate(),
                     max: 1,
                     lease_ttl: Duration::from_secs(30),
+                    attempt_span_ids: (1..=1_u32)
+                        .map(|n| {
+                            ostrel_backend::types::SpanId::try_from([u8::try_from(n).unwrap(); 8])
+                                .unwrap()
+                        })
+                        .collect(),
                 })
                 .await
                 .expect("the test claim is answered");
@@ -1217,6 +1241,7 @@ pub(crate) fn new_call(settings: CallSettings, admitted_at: Ts) -> NewCall {
         dispatch_grace: Duration::from_secs(5),
         dedup: None,
         quotas: Vec::new(),
+        span_id: ostrel_backend::types::SpanId::try_from([1; 8]).unwrap(),
     }
 }
 

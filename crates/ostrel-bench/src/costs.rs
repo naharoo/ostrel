@@ -11,7 +11,7 @@ use bytes::Bytes;
 use ostrel_backend::Backend;
 use ostrel_backend::types::{
     AttemptResult, ClaimId, ClaimRequest, CollectRule, DispatchSpec, NewCall, Next, Registration,
-    SessionId, Target,
+    SessionId, SpanId, Target,
 };
 use ostrel_backend_redis::{KeyPrefix, RedisBackend, RedisSettings, RedisTarget};
 use ostrel_proto::identifiers::{AttemptNumber, CallId, GroupName, NodeId, OpId, Ts};
@@ -93,6 +93,7 @@ pub(crate) fn call_of(
         dispatch_grace: Duration::from_secs(5),
         dedup: None,
         quotas: Vec::new(),
+        span_id: SpanId::try_from([1; 8])?,
     })
 }
 
@@ -121,6 +122,7 @@ pub(crate) fn claim_of(
         node_id: registration.node_id,
         max: 1,
         lease_ttl: LEASE_TTL,
+        attempt_span_ids: vec![SpanId::try_from([1; 8])?],
     })
 }
 

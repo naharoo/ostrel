@@ -39,9 +39,9 @@ use ostrel_backend::types::{
     EventStream, Expired, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState,
     LedTo, Made, Moved, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RecordEffect, RegFilter,
     RegRenewal, Registration, RegistrationInfo, Resolve, ResolveReason, ResolveTarget, Revision,
-    RevisionMeta, RevisionNumber, RevisionWrite, Seq, SessionId, StoppingMark, StoredResult,
-    StreamItem, StreamRef, StreamState, SweepKind, Target, Transition, WrappedDek, dedup_hash,
-    expires_at,
+    RevisionMeta, RevisionNumber, RevisionWrite, Seq, SessionId, SpanId, StoppingMark,
+    StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Target, Transition, WrappedDek,
+    dedup_hash, expires_at,
 };
 use ostrel_backend::{Backend, BackendError, Clock, ManualClock, Result};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -1019,7 +1019,7 @@ impl FakeBackend {
         let admitted_at = self.clock.now();
         let mut state = self.state();
         if let Some(stored) = state.admitted.get(&call.call_id) {
-            return if stored.call == call {
+            return if stored.call.is_the_same_call_as(&call) {
                 Ok(Admission::Admitted {
                     call_id: call.call_id,
                     made: Made::Replay,
@@ -1321,6 +1321,7 @@ impl FakeBackend {
                 detail: "a claim needs a max of at least one invocation".to_owned(),
             });
         }
+        request.check_span_ids()?;
         let answer_lost = failing(&mut state, FailingMethod::ClaimAnswerLost);
         if let Some(replayed) = state.claim_replays.get(&request.claim_id) {
             if answer_lost {
@@ -1338,18 +1339,21 @@ impl FakeBackend {
         let invocations = match held {
             Some(registration) => {
                 let claimable = claimable_calls(&state, &registration, now, request.max);
+                let mut started = 0;
                 claimable
                     .into_iter()
                     .filter_map(|(call_id, branch)| {
-                        start_attempt(
+                        let span_id = request.attempt_span_ids.get(started).copied();
+                        let invocation = start_attempt(
                             &mut state,
                             call_id,
                             &branch,
                             &registration,
                             request,
-                            now,
-                            lease_expires_at,
-                        )
+                            (now, lease_expires_at, span_id),
+                        );
+                        started += usize::from(invocation.is_some());
+                        invocation
                     })
                     .collect()
             }
@@ -1887,6 +1891,7 @@ impl FakeBackend {
             admitted_at: stored.admitted_at,
             deadline: stored.call.deadline,
             wait_until: stored.wait_until,
+            span_id: Some(stored.call.span_id),
             state: stored.state,
             cancel: stored.cancel.clone(),
             collect: stored.collect,
@@ -3033,8 +3038,7 @@ fn start_attempt(
     branch: &Branch,
     registration: &Registration,
     request: &ClaimRequest,
-    claimed_at: Ts,
-    lease_expires_at: Ts,
+    (claimed_at, lease_expires_at, span_id): (Ts, Ts, Option<SpanId>),
 ) -> Option<Invocation> {
     let stored = state.admitted.get_mut(&call_id)?;
     let (group, number) = match branch {
@@ -3080,6 +3084,7 @@ fn start_attempt(
             .map_or_default(|policy| policy.errors.clone()),
         progress_interval: progress_interval(record),
         attempt_deadline: attempt_timeout.and_then(|timeout| expires_at(claimed_at, timeout).ok()),
+        attempt_span_id: span_id,
     };
     let made = StoredAttempt {
         record: AttemptRecord {
@@ -3095,6 +3100,7 @@ fn start_attempt(
             stopping: None,
             outcome: None,
             ended_at: None,
+            span_id,
         },
         accepted: None,
         reported_at: None,

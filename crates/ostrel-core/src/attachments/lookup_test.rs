@@ -59,6 +59,7 @@ fn record(call_id: CallId, state: CallState) -> CallRecord {
         progress: None,
         outcome: None,
         expires_at: None,
+        span_id: None,
     }
 }
 

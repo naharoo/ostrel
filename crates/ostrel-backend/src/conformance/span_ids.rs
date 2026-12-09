@@ -8,8 +8,8 @@ use super::broadcast::{broadcast_call, broadcast_to};
 use super::dedup::{concurrently, idempotent};
 use super::retrying::{SHORT_LEASE, attempt_of, branch_of, dispatch_attempt, lost};
 use super::samples::{
-    claim_request, claim_span_ids, group, later, new_call, op, registration, session, span_id,
-    unicast_attempt,
+    claim_request, claim_span_array, claim_span_id, group, later, new_call, op, registration,
+    session, span_id, unicast_attempt,
 };
 use super::scenarios::{GROUP, ok_result, queue, queued_call, record_of, run};
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
@@ -173,7 +173,7 @@ pub async fn f254_each_attempt_of_a_call_has_the_span_id_of_its_own_claim_across
     backend.register(responder.clone()).await?;
     queue(backend, &call).await?;
     let first = claim_one_with(backend, &responder, "claim-of-the-first-attempt").await?;
-    let first_id = claim_span_ids("claim-of-the-first-attempt", 1)[0];
+    let first_id = claim_span_id("claim-of-the-first-attempt", 0);
     assert_eq!(first.attempt_span_id, Some(first_id));
     assert_ne!(Some(call.span_id), Some(first_id));
 
@@ -191,7 +191,7 @@ pub async fn f254_each_attempt_of_a_call_has_the_span_id_of_its_own_claim_across
         "{redelivered:?}"
     );
     let second = claim_one_with(backend, &responder, "claim-of-the-redelivery").await?;
-    let second_id = claim_span_ids("claim-of-the-redelivery", 1)[0];
+    let second_id = claim_span_id("claim-of-the-redelivery", 0);
     assert_eq!(second.attempt_span_id, Some(second_id));
 
     fixture.clock().advance(SHORT_LEASE)?;
@@ -209,7 +209,7 @@ pub async fn f254_each_attempt_of_a_call_has_the_span_id_of_its_own_claim_across
         "{dispatched:?}"
     );
     let third = claim_one_with(backend, &responder, "claim-of-the-retry").await?;
-    let third_id = claim_span_ids("claim-of-the-retry", 1)[0];
+    let third_id = claim_span_id("claim-of-the-retry", 0);
     assert_eq!(third.attempt_span_id, Some(third_id));
 
     let record = record_of(backend, &call_id).await?;
@@ -277,13 +277,13 @@ pub async fn f255_a_claim_of_several_invocations_gives_each_the_next_span_id_and
     let claimed = backend
         .claim_invocations(claim_request(&responder, "claim-1", 3))
         .await?;
-    let ids = claim_span_ids("claim-1", 3);
+    let ids = claim_span_array::<3>("claim-1");
     assert_eq!(
         claimed
             .iter()
             .map(|invocation| invocation.attempt_span_id)
             .collect::<Vec<_>>(),
-        vec![Some(ids[0]), Some(ids[1]), Some(ids[2])],
+        ids.iter().copied().map(Some).collect::<Vec<_>>(),
         "the invocations take the ids in the order of the claim"
     );
     assert_eq!(
@@ -306,15 +306,21 @@ pub async fn f255_a_claim_of_several_invocations_gives_each_the_next_span_id_and
     let partial = backend
         .claim_invocations(claim_request(&responder, "claim-2", 5))
         .await?;
-    let partial_ids = claim_span_ids("claim-2", 5);
+    let [
+        partial_first,
+        partial_second,
+        dropped_third,
+        dropped_fourth,
+        dropped_fifth,
+    ] = claim_span_array::<5>("claim-2");
     assert_eq!(
         partial
             .iter()
             .map(|invocation| (invocation.attempt_ref.call_id, invocation.attempt_span_id))
             .collect::<Vec<_>>(),
         vec![
-            (fourth.call_id, Some(partial_ids[0])),
-            (fifth.call_id, Some(partial_ids[1]))
+            (fourth.call_id, Some(partial_first)),
+            (fifth.call_id, Some(partial_second))
         ],
         "a claim that takes fewer invocations than it may uses the first ids and drops the rest"
     );
@@ -327,10 +333,10 @@ pub async fn f255_a_claim_of_several_invocations_gives_each_the_next_span_id_and
         next.iter()
             .map(|invocation| (invocation.attempt_ref.call_id, invocation.attempt_span_id))
             .collect::<Vec<_>>(),
-        vec![(sixth.call_id, Some(claim_span_ids("claim-3", 1)[0]))],
+        vec![(sixth.call_id, Some(claim_span_id("claim-3", 0)))],
         "a dropped id is not carried over to a later claim"
     );
-    let dropped = &partial_ids[2..];
+    let dropped = [dropped_third, dropped_fourth, dropped_fifth];
     for call in [&first, &second, &third, &fourth, &fifth, &sixth] {
         let stored = span_ids_of_attempts(&record_of(backend, &call.call_id).await?);
         assert!(
@@ -369,13 +375,13 @@ pub async fn f256_a_claim_sent_again_returns_the_attempts_and_span_ids_of_its_fi
     let first = backend.claim_invocations(sent).await?;
     let replay = backend.claim_invocations(again).await?;
 
-    let ids = claim_span_ids("claim-1", 2);
+    let ids = claim_span_array::<2>("claim-1");
     assert_eq!(
         first
             .iter()
             .map(|invocation| invocation.attempt_span_id)
             .collect::<Vec<_>>(),
-        vec![Some(ids[0]), Some(ids[1])]
+        ids.iter().copied().map(Some).collect::<Vec<_>>()
     );
     assert_eq!(replay, first, "the repeat returns what the first send took");
     for (call, id) in [&one, &two].into_iter().zip(&ids) {
@@ -403,10 +409,7 @@ pub async fn f256_a_claim_sent_again_returns_the_attempts_and_span_ids_of_its_fi
             .iter()
             .map(|invocation| (invocation.attempt_ref.call_id, invocation.attempt_span_id))
             .collect::<Vec<_>>(),
-        vec![(
-            lost_answer_call.call_id,
-            Some(claim_span_ids("claim-2", 1)[0])
-        )],
+        vec![(lost_answer_call.call_id, Some(claim_span_id("claim-2", 0)))],
         "a claim whose answer was lost returns the id the first send gave"
     );
 
@@ -461,7 +464,7 @@ pub async fn f257_each_branch_attempt_of_a_broadcast_has_its_own_span_id<F: Back
         );
         assert_eq!(
             given.last().copied().flatten(),
-            Some(claim_span_ids(&claim_id, 1)[0]),
+            Some(claim_span_id(&claim_id, 0)),
             "the invocation of the {name} branch carries the id of its claim"
         );
     }
@@ -508,14 +511,14 @@ pub async fn f258_a_claim_whose_span_ids_do_not_match_what_it_may_take_is_refuse
     backend.register(responder.clone()).await?;
     let call = new_call(&create(), conformance_start());
     queue(backend, &call).await?;
-    let ids = claim_span_ids("claim-1", 2);
+    let [first_id, second_id] = claim_span_array::<2>("claim-1");
     let refused = [
         ClaimRequest {
-            attempt_span_ids: vec![ids[0]],
+            attempt_span_ids: vec![first_id],
             ..claim_request(&responder, "claim-1", 2)
         },
         ClaimRequest {
-            attempt_span_ids: vec![ids[0], ids[1]],
+            attempt_span_ids: vec![first_id, second_id],
             ..claim_request(&responder, "claim-1", 1)
         },
         ClaimRequest {
@@ -523,7 +526,7 @@ pub async fn f258_a_claim_whose_span_ids_do_not_match_what_it_may_take_is_refuse
             ..claim_request(&responder, "claim-1", 1)
         },
         ClaimRequest {
-            attempt_span_ids: vec![ids[0], ids[0]],
+            attempt_span_ids: vec![first_id, first_id],
             ..claim_request(&responder, "claim-1", 2)
         },
     ];
@@ -550,7 +553,7 @@ pub async fn f258_a_claim_whose_span_ids_do_not_match_what_it_may_take_is_refuse
             .collect::<Vec<_>>(),
         vec![(
             unicast_attempt(call.call_id, 1),
-            Some(claim_span_ids("claim-1", 1)[0])
+            Some(claim_span_id("claim-1", 0))
         )],
         "the claim id of a refused claim was not used up"
     );
@@ -594,11 +597,11 @@ pub async fn f259_fifty_parallel_claimers_leave_every_attempt_one_span_id_and_no
 
     let mut carried_by_claim = std::collections::BTreeMap::new();
     for (index, answer) in answers.into_iter().enumerate() {
-        for (position, invocation) in answer?.into_iter().enumerate() {
+        for (invocation, position) in answer?.into_iter().zip(0_u32..) {
             let id = invocation.attempt_span_id;
             assert_eq!(
                 id,
-                Some(claim_span_ids(&format!("claim-{index}"), 2)[position]),
+                Some(claim_span_id(&format!("claim-{index}"), position)),
                 "an invocation carries an id of the claim that took it"
             );
             carried_by_claim.insert(invocation.attempt_ref.call_id, id);
@@ -613,14 +616,19 @@ pub async fn f259_fifty_parallel_claimers_leave_every_attempt_one_span_id_and_no
     for call in &calls {
         let record = record_of(backend, &call.call_id).await?;
         let stored = span_ids_of_attempts(&record);
-        assert_eq!(stored.len(), 1, "one attempt for {}", call.call_id);
+        let [stored] = stored.as_slice() else {
+            return Err(ConformanceError::Setup {
+                what: "the call has exactly one attempt",
+            });
+        };
+        let stored = *stored;
         assert_eq!(
-            stored[0],
+            stored,
             carried_by_claim.get(&call.call_id).copied().flatten(),
             "the attempt holds the one id its claim gave it"
         );
         assert!(
-            stored[0].is_some_and(|id| seen.insert(id)),
+            stored.is_some_and(|id| seen.insert(id)),
             "no id is on two attempts"
         );
     }

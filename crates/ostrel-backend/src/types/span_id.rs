@@ -19,6 +19,11 @@ pub enum SpanIdError {
 }
 
 impl SpanId {
+    /// The id whose big-endian bytes are `number`, which is not zero.
+    pub fn from_nonzero(number: std::num::NonZeroU64) -> Self {
+        Self(number.get().to_be_bytes())
+    }
+
     pub fn as_bytes(&self) -> &[u8; 8] {
         &self.0
     }
@@ -55,10 +60,8 @@ impl FromStr for SpanId {
             return Err(SpanIdError::NotHex);
         }
         let mut bytes = [0_u8; 8];
-        for (byte, pair) in bytes.iter_mut().zip(digits.chunks_exact(2)) {
-            let [high, low] = pair else {
-                return Err(SpanIdError::NotHex);
-            };
+        let (pairs, _) = digits.as_chunks::<2>();
+        for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
             *byte = (nibble(*high)? << 4) | nibble(*low)?;
         }
         Self::try_from(bytes)

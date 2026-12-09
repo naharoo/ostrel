@@ -88,6 +88,7 @@ fn record(call_id: CallId, policy: Option<PolicySnapshot>) -> CallRecord {
         progress: None,
         outcome: None,
         expires_at: None,
+        span_id: None,
     }
 }
 
@@ -393,6 +394,7 @@ fn claimed_by(attempt: u32, session: &str) -> AttemptRecord {
         stopping: None,
         outcome: None,
         ended_at: None,
+        span_id: None,
     }
 }
 

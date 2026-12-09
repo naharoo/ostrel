@@ -74,6 +74,7 @@ fn new_call(max_attempts: u32, max_response_bytes: u64) -> NewCall {
         dispatch_grace: Duration::from_secs(5),
         dedup: None,
         quotas: Vec::new(),
+        span_id: ostrel_backend::types::SpanId::try_from([1; 8]).unwrap(),
     }
 }
 
@@ -132,6 +133,11 @@ async fn fixture_of(call: NewCall) -> Fixture {
             node_id: NodeId::generate(),
             max: 4,
             lease_ttl: LEASE_TTL,
+            attempt_span_ids: (1..=4_u32)
+                .map(|n| {
+                    ostrel_backend::types::SpanId::try_from([u8::try_from(n).unwrap(); 8]).unwrap()
+                })
+                .collect(),
         })
         .await
         .expect("the test claim is answered");

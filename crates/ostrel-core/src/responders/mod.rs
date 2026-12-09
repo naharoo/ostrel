@@ -52,6 +52,7 @@ pub use self::settings::{Capacity, InstanceLabels, InstanceLabelsError};
 use crate::dispatch::{Dispatcher, GroupDraw};
 use crate::node_clock::NodeClock;
 use crate::retry_decision::BackoffDraw;
+use crate::span_id_draw::SpanIdDraw;
 use crate::subscriptions::Subscriptions;
 /// The Backend types these use cases carry, re-exported for the driving adapter that serves a Session and
 /// may not depend on `ostrel-backend` itself.
@@ -173,6 +174,7 @@ pub struct ResponderSessions<'a> {
     subscriptions: Subscriptions,
     waking: Option<Waking>,
     backoff: BackoffDraw<'a>,
+    span_ids: SpanIdDraw<'a>,
 }
 
 struct Waking {
@@ -209,6 +211,7 @@ impl<'a> ResponderSessions<'a> {
             subscriptions: Subscriptions::of_node(backend.capabilities(), node_id),
             waking: None,
             backoff: BackoffDraw::UNIFORM,
+            span_ids: SpanIdDraw::RANDOM,
         }
     }
 
@@ -217,6 +220,12 @@ impl<'a> ResponderSessions<'a> {
     #[must_use]
     pub fn backing_off_by(self, backoff: BackoffDraw<'a>) -> Self {
         Self { backoff, ..self }
+    }
+
+    /// The span ids of the attempts a claim may create are drawn with `span_ids`.
+    #[must_use]
+    pub fn drawing_span_ids_by(self, span_ids: SpanIdDraw<'a>) -> Self {
+        Self { span_ids, ..self }
     }
 
     /// A registration this node accepts dispatches the calls waiting for the responders of its ops at once,
@@ -559,6 +568,7 @@ impl<'a> ResponderSessions<'a> {
                 node_id: self.node_id,
                 max: pending.max.get(),
                 lease_ttl: self.lease_ttl(),
+                attempt_span_ids: self.span_ids.draw_many(pending.max.get()),
             })
             .await;
         let invocations = match claimed {

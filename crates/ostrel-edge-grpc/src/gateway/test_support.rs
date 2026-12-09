@@ -398,6 +398,7 @@ pub(crate) fn invocation(attempt: AttemptRef) -> Invocation {
         declared_errors: Vec::new(),
         progress_interval: None,
         attempt_deadline: None,
+        attempt_span_id: None,
     }
 }
 

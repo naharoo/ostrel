@@ -22,6 +22,7 @@ use crate::admission::request_hash::request_hash;
 use crate::dispatch::{DispatchableCall, Dispatched, Dispatcher, GroupDraw};
 use crate::metrics::{BuildInfo, Metrics};
 use crate::node_clock::NodeClock;
+use crate::span_id_draw::SpanIdDraw;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall, TransitionReply};
 use crate::test_support::{
     BACKEND_AHEAD, KEYED_CONTRACT, LOCAL_START_MICROS, ORDERS_CONTRACT, access_token,
@@ -3638,7 +3639,7 @@ async fn an_admission_no_quota_refused_counts_no_throttle() {
 async fn each_admission_gives_its_call_the_next_span_id_the_nodes_draw_answers() {
     let fixture = fixture().await;
     let next = std::sync::atomic::AtomicU64::new(40);
-    let draw = crate::span_id_draw::SpanIdDraw {
+    let draw = SpanIdDraw {
         below: &|_bound| next.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
     };
     let admitting = pipeline(&fixture).drawing_span_ids_by(draw);
