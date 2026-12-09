@@ -9,6 +9,7 @@ use ostrel_backend::types::{
 };
 use ostrel_proto::identifiers::{GroupName, OpId, RegId, Ts};
 
+use super::queues::ClaimCursors;
 use super::sweep::batch_size;
 use super::time::{TtlError, expires_at};
 
@@ -24,6 +25,9 @@ struct RegistrationLease {
     registration: Registration,
     advertised_credits: u32,
     expires_at: Ts,
+    /// Where the registration's claims go on in the queues they read to the bound. It ends with the lease entry
+    /// (deregistration, sweep, registering again), and a lost one costs only a rescan.
+    claim_cursors: ClaimCursors,
 }
 
 impl RegistrationLease {
@@ -125,6 +129,7 @@ impl MembershipState {
                 registration: r,
                 advertised_credits,
                 expires_at,
+                claim_cursors: ClaimCursors::default(),
             },
         );
         Ok(())
@@ -156,6 +161,20 @@ impl MembershipState {
             leases.push(state);
         }
         Ok(leases)
+    }
+
+    /// Where the registration's claims go on in each queue; none for a registration that is not here.
+    pub(crate) fn claim_cursors(&self, reg_id: &RegId) -> ClaimCursors {
+        self.registrations
+            .get(reg_id)
+            .map(|lease| lease.claim_cursors.clone())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn store_claim_cursors(&mut self, reg_id: &RegId, cursors: ClaimCursors) {
+        if let Some(lease) = self.registrations.get_mut(reg_id) {
+            lease.claim_cursors = cursors;
+        }
     }
 
     /// The registration, if it is live and bound to `session`.

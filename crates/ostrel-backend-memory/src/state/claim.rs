@@ -3,14 +3,14 @@ use std::time::Duration;
 
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{
-    AttemptRecord, CallState, ClaimRequest, ExpiryKind, Invocation, Registration,
+    AttemptRecord, CallState, ClaimRequest, Claimed, ExpiryKind, Invocation, Registration,
 };
 use ostrel_proto::identifiers::{AttemptRef, Ts};
 
 use super::State;
 use super::claim_replays::ClaimReplayError;
 use super::expiry::attempt_entry;
-use super::queues::{QueuedInvocation, Taker};
+use super::queues::{QueuedInvocation, Sweep, Taker};
 use super::time::{TtlError, due_after, expires_at};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -45,11 +45,7 @@ struct Claimer<'a> {
 impl State {
     /// Claims up to `max` queued invocations for the claimer's registration, if its Session holds it, and starts
     /// their attempts. A replay by claim id returns the same invocations.
-    pub(crate) fn claim(
-        &mut self,
-        request: ClaimRequest,
-        now: Ts,
-    ) -> Result<Vec<Invocation>, ClaimError> {
+    pub(crate) fn claim(&mut self, request: ClaimRequest, now: Ts) -> Result<Claimed, ClaimError> {
         let max = NonZeroU32::new(request.max).ok_or(ClaimError::NoInvocations)?;
         let lease_expires_at = expires_at(now, request.lease_ttl)?;
         if let Some(invocations) = self.claim_replays.replay(&request, now)? {
@@ -59,7 +55,7 @@ impl State {
             .membership
             .held(&request.reg_id, &request.session_id, now)
             .cloned();
-        let invocations = match held {
+        let claimed = match held {
             Some(registration) => {
                 let claimer = Claimer {
                     registration: &registration,
@@ -69,17 +65,16 @@ impl State {
                 };
                 self.claim_for(&claimer, max)
             }
-            None => Vec::new(),
+            None => Claimed::default(),
         };
-        self.claim_replays
-            .remember(request, invocations.clone(), now);
-        Ok(invocations)
+        self.claim_replays.remember(request, claimed.clone(), now);
+        Ok(claimed)
     }
 
     /// Starts the attempts of up to `max` invocations the registration's group may take, in rounds of one
     /// invocation per op: each attempt that starts enters its op's place set of the group before the next round
     /// asks whether the group has room, so a limit is never passed by what one claim takes.
-    fn claim_for(&mut self, claimer: &Claimer<'_>, max: NonZeroU32) -> Vec<Invocation> {
+    fn claim_for(&mut self, claimer: &Claimer<'_>, max: NonZeroU32) -> Claimed {
         let registration = claimer.registration;
         let group = &registration.group;
         let now = claimer.now;
@@ -95,20 +90,21 @@ impl State {
             session: &claimer.request.session_id,
             now,
         };
+        let mut sweep = Sweep::begin(self.membership.claim_cursors(&registration.reg_id));
         let mut started = Vec::new();
         while started.len() < room {
             let calls = &self.calls;
             let places = &self.places;
-            let round = self
-                .queues
-                .take_round(&taker, room - started.len(), |op, attempt| {
-                    let Some(limit) = calls.group_limit(&attempt.call_id, group) else {
-                        return true;
-                    };
-                    let running =
-                        places.running(op, group, |held| calls.holds_group_place(held, now));
-                    u32::try_from(running).is_ok_and(|running| running < limit.get())
-                });
+            let round =
+                self.queues
+                    .take_round(&mut sweep, &taker, room - started.len(), |op, attempt| {
+                        let Some(limit) = calls.group_limit(&attempt.call_id, group) else {
+                            return true;
+                        };
+                        let running =
+                            places.running(op, group, |held| calls.holds_group_place(held, now));
+                        u32::try_from(running).is_ok_and(|running| running < limit.get())
+                    });
             if round.is_empty() {
                 break;
             }
@@ -116,7 +112,13 @@ impl State {
                 started.push(self.start_attempt(claimer, queued));
             }
         }
-        started
+        let (cursors, stopped_at_bound) = sweep.finish();
+        self.membership
+            .store_claim_cursors(&registration.reg_id, cursors);
+        Claimed {
+            invocations: started,
+            stopped_at_bound,
+        }
     }
 
     #[expect(

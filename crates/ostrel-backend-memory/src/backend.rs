@@ -219,7 +219,7 @@ impl Backend for MemoryBackend {
 
     async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed> {
         let (mut state, now) = self.lock_at_now()?;
-        Ok(Claimed::complete(state.claim(c, now)?))
+        Ok(state.claim(c, now)?)
     }
 
     async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion> {

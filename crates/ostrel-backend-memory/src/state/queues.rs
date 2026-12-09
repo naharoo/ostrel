@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
+use ostrel_backend::CLAIM_PASS_BOUND;
 use ostrel_backend::types::{QueueGroup, SessionId};
 use ostrel_proto::identifiers::{AttemptRef, GroupName, OpId, Ts};
 
@@ -110,24 +111,32 @@ impl QueuesState {
     /// the registration may claim and `admits` accepts, oldest first, up to `room` of them, so a busy op cannot
     /// starve another. An op's candidates are its queue of the group and its unassigned queue. An invocation
     /// whose queue expiry has come stays queued for its `Queue` reaper, one that avoids the Session stays for the
-    /// others, and so does one `admits` refuses.
+    /// others, and so does one `admits` refuses. Each queue is read through `sweep`, which passes over at most
+    /// `CLAIM_PASS_BOUND` entries of it.
     pub(crate) fn take_round(
         &mut self,
+        sweep: &mut Sweep,
         taker: &Taker<'_>,
         room: usize,
         admits: impl Fn(&OpId, &AttemptRef) -> bool,
     ) -> Vec<QueuedInvocation> {
-        let mut heads = self.claimable_heads(taker, &admits);
+        let mut heads = self.claimable_heads(sweep, taker, &admits);
         heads.sort_by_key(|head| head.order);
         heads
             .into_iter()
             .take(room)
-            .filter_map(|head| self.take_at(head))
+            .filter_map(|head| {
+                let key = (head.op.clone(), head.place.clone());
+                let taken = self.take_at(head)?;
+                sweep.consumed(&key, taken.order);
+                Some(taken.invocation)
+            })
             .collect()
     }
 
     fn claimable_heads(
         &self,
+        sweep: &mut Sweep,
         taker: &Taker<'_>,
         admits: &impl Fn(&OpId, &AttemptRef) -> bool,
     ) -> Vec<Head> {
@@ -139,40 +148,201 @@ impl QueuesState {
                 places
                     .iter()
                     .filter_map(|place| {
-                        let queue = self.queues.get(&(op.clone(), place.clone()))?;
-                        let (index, queued) = queue.iter().enumerate().find(|(_, queued)| {
-                            queued.is_claimable_by(taker.session, taker.group, taker.now)
-                                && admits(op, &queued.attempt_ref)
-                        })?;
-                        Some(Head {
-                            op: op.clone(),
-                            place: place.clone(),
-                            index,
-                            order: queued.order,
-                        })
+                        let key = (op.clone(), place.clone());
+                        self.peek(sweep, &key, taker, admits)
                     })
                     .min_by_key(|head| head.order)
             })
             .collect()
     }
 
-    fn take_at(&mut self, head: Head) -> Option<QueuedInvocation> {
+    /// The next claimable entry of one queue that the sweep has not passed or taken, reading forward and
+    /// passing over what the claimer may not take, until the queue ends or the bound is reached.
+    fn peek(
+        &self,
+        sweep: &mut Sweep,
+        key: &QueueKey,
+        taker: &Taker<'_>,
+        admits: &impl Fn(&OpId, &AttemptRef) -> bool,
+    ) -> Option<Head> {
+        let queue = self.queues.get(key);
+        let scan = sweep.scan(key);
+        if let Some(head) = scan.head.take() {
+            let still_admitted = queue
+                .and_then(|queue| queue.iter().find(|queued| queued.order == head.order))
+                .is_some_and(|queued| admits(&key.0, &queued.attempt_ref));
+            if still_admitted {
+                scan.head = Some(head.clone());
+                return Some(head);
+            }
+            scan.pass(head.order)?;
+        }
+        if scan.reading != Reading::Open {
+            return None;
+        }
+        loop {
+            let Some(queued) = queue.and_then(|queue| scan.next_after(queue)) else {
+                scan.reading = Reading::Ended;
+                return None;
+            };
+            if queued.is_claimable_by(taker.session, taker.group, taker.now)
+                && admits(&key.0, &queued.attempt_ref)
+            {
+                let head = Head {
+                    op: key.0.clone(),
+                    place: key.1.clone(),
+                    order: queued.order,
+                };
+                scan.after = Some(queued.order);
+                scan.head = Some(head.clone());
+                return Some(head);
+            }
+            scan.pass(queued.order)?;
+        }
+    }
+
+    fn take_at(&mut self, head: Head) -> Option<Taken> {
         let key = (head.op, head.place);
         let queue = self.queues.get_mut(&key)?;
-        let queued = queue.remove(head.index)?;
+        let index = queue.iter().position(|queued| queued.order == head.order)?;
+        let queued = queue.remove(index)?;
         if queue.is_empty() {
             self.queues.remove(&key);
         }
         let (op, place) = key;
-        Some(QueuedInvocation {
-            op,
-            group: match place {
-                Place::Group(group) => QueueGroup::Group(group),
-                Place::Unassigned => QueueGroup::Unassigned,
+        Some(Taken {
+            order: queued.order,
+            invocation: QueuedInvocation {
+                op,
+                group: match place {
+                    Place::Group(group) => QueueGroup::Group(group),
+                    Place::Unassigned => QueueGroup::Unassigned,
+                },
+                attempt_ref: queued.attempt_ref,
             },
-            attempt_ref: queued.attempt_ref,
         })
     }
+}
+
+type QueueKey = (OpId, Place);
+
+/// Where one registration's next claim goes on in each queue it has read to the bound: the enqueue order of the
+/// last entry its claim passed over or took. A queue without one is read from its head.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ClaimCursors(BTreeMap<QueueKey, u64>);
+
+/// One claim's reading of the queues of its registration: each queue is read once, forward from its cursor,
+/// passing over at most `CLAIM_PASS_BOUND` entries of it.
+#[derive(Debug)]
+pub(crate) struct Sweep {
+    cursors: ClaimCursors,
+    scans: BTreeMap<QueueKey, QueueScan>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Reading {
+    Open,
+    Ended,
+    StoppedAtBound,
+}
+
+#[derive(Debug)]
+struct QueueScan {
+    began_at_cursor: bool,
+    after: Option<u64>,
+    last_examined: Option<u64>,
+    passed: u32,
+    head: Option<Head>,
+    reading: Reading,
+}
+
+impl QueueScan {
+    fn begin(cursor: Option<u64>) -> Self {
+        Self {
+            began_at_cursor: cursor.is_some(),
+            after: cursor,
+            last_examined: None,
+            passed: 0,
+            head: None,
+            reading: Reading::Open,
+        }
+    }
+
+    fn next_after<'q>(&self, queue: &'q VecDeque<Queued>) -> Option<&'q Queued> {
+        let first = match self.after {
+            Some(after) => queue.partition_point(|queued| queued.order <= after),
+            None => 0,
+        };
+        queue.get(first)
+    }
+
+    /// Passes over the entry of enqueue order `order`; `None`, leaving the entry for the next claim, once the
+    /// bound is reached.
+    fn pass(&mut self, order: u64) -> Option<()> {
+        if self.passed >= CLAIM_PASS_BOUND {
+            self.reading = Reading::StoppedAtBound;
+            return None;
+        }
+        self.passed += 1;
+        self.after = Some(order);
+        self.last_examined = Some(order);
+        Some(())
+    }
+}
+
+impl Sweep {
+    pub(crate) fn begin(cursors: ClaimCursors) -> Self {
+        Self {
+            cursors,
+            scans: BTreeMap::new(),
+        }
+    }
+
+    fn scan(&mut self, key: &QueueKey) -> &mut QueueScan {
+        let cursor = self.cursors.0.get(key).copied();
+        self.scans
+            .entry(key.clone())
+            .or_insert_with(|| QueueScan::begin(cursor))
+    }
+
+    fn consumed(&mut self, key: &QueueKey, order: u64) {
+        let scan = self.scan(key);
+        scan.head = None;
+        scan.last_examined = Some(order);
+    }
+
+    /// The cursors to keep and whether some queue was left at the bound. A queue read to its end starts from
+    /// its head next time; one left at the bound, or one a claim that began at its cursor left unfinished, goes
+    /// on from where this claim ended; a queue this claim did not read keeps its cursor.
+    pub(crate) fn finish(self) -> (ClaimCursors, bool) {
+        let mut cursors = self.cursors;
+        let mut stopped = false;
+        for (key, scan) in self.scans {
+            let keep = match scan.reading {
+                Reading::Ended => false,
+                Reading::StoppedAtBound => {
+                    stopped = true;
+                    true
+                }
+                Reading::Open => scan.began_at_cursor,
+            };
+            match (keep, scan.last_examined) {
+                (true, Some(at)) => {
+                    cursors.0.insert(key, at);
+                }
+                (true, None) => {}
+                (false, _) => {
+                    cursors.0.remove(&key);
+                }
+            }
+        }
+        (cursors, stopped)
+    }
+}
+
+struct Taken {
+    order: u64,
+    invocation: QueuedInvocation,
 }
 
 /// Who takes from the queues: the registration's ops and group, the Session it claims for and the time.
@@ -183,11 +353,11 @@ pub(crate) struct Taker<'a> {
     pub(crate) now: Ts,
 }
 
-/// The oldest claimable invocation of one op, by its queue and its position in that queue.
+/// The oldest claimable invocation of one op, by its queue and its enqueue order.
+#[derive(Debug, Clone)]
 struct Head {
     op: OpId,
     place: Place,
-    index: usize,
     order: u64,
 }
 

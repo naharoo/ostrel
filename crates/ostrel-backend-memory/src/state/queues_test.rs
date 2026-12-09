@@ -278,7 +278,12 @@ fn round(
         session: &session,
         now: ts(0),
     };
-    queues.take_round(&taker, room, admits)
+    queues.take_round(
+        &mut Sweep::begin(ClaimCursors::default()),
+        &taker,
+        room,
+        admits,
+    )
 }
 
 #[test]

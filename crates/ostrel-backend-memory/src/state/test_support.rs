@@ -21,7 +21,7 @@ use prost::Message as _;
 
 use super::State;
 use super::outcomes::ReportedResult;
-use super::queues::{QueuedInvocation, QueuesState, Taker};
+use super::queues::{ClaimCursors, QueuedInvocation, QueuesState, Sweep, Taker};
 
 pub(crate) const DISPATCH_GRACE: Duration = Duration::from_micros(50);
 pub(crate) const LEASE_TTL: Duration = Duration::from_micros(100);
@@ -294,7 +294,12 @@ impl QueuesState {
         let room = usize::try_from(max.get()).unwrap_or(usize::MAX);
         let mut claimed = Vec::new();
         while claimed.len() < room {
-            let round = self.take_round(&taker, room - claimed.len(), |_, _| true);
+            let round = self.take_round(
+                &mut Sweep::begin(ClaimCursors::default()),
+                &taker,
+                room - claimed.len(),
+                |_, _| true,
+            );
             if round.is_empty() {
                 break;
             }
