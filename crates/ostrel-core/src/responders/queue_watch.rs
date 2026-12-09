@@ -33,6 +33,10 @@ impl QueueWatch {
     /// worth a stalled registration.
     pub const OPEN_BOUND: Duration = Duration::from_millis(250);
 
+    /// The most notifications one poll reads: a subscription that never runs dry gives the rest of the
+    /// Session's work a turn, and the poll asks to be polled again.
+    pub const READ_PER_POLL: usize = 64;
+
     /// Subscribes to the queues of `ops` for `group`, for at most [`Self::OPEN_BOUND`]. `None` where the
     /// Backend publishes nothing or does not subscribe the registration in time. Open it before the
     /// registration reaches the Backend, so a call queued right after cannot be missed.
@@ -76,11 +80,11 @@ impl QueueWatch {
     }
 
     /// Ready once a call was queued for the registration, having read every notification that waits, so that a
-    /// burst of calls wakes it once and one claim takes them all; pending while nothing was and once the
-    /// subscription has ended.
+    /// burst of calls wakes it once and one claim takes them all, up to [`Self::READ_PER_POLL`] of them; pending
+    /// while nothing was and once the subscription has ended.
     pub fn poll_enqueued(&mut self, context: &mut Context<'_>) -> Poll<()> {
         let mut queued = false;
-        loop {
+        for _ in 0..Self::READ_PER_POLL {
             let Some(events) = self.events.as_mut() else {
                 return Self::readiness(queued);
             };
@@ -90,6 +94,8 @@ impl QueueWatch {
                 Poll::Pending => return Self::readiness(queued),
             }
         }
+        context.waker().wake_by_ref();
+        Self::readiness(queued)
     }
 
     fn readiness(queued: bool) -> Poll<()> {
