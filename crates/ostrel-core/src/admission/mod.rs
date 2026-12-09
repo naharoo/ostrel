@@ -184,8 +184,7 @@ impl<'a> AdmissionPipeline<'a> {
 
     /// The time on the node's local clock since `started`.
     fn since(&self, started: Ts) -> Duration {
-        let spent = self.clock.local_now().unix_micros() - started.unix_micros();
-        Duration::from_micros(u64::try_from(spent).unwrap_or(0))
+        admit_retry::spent_between(started, self.clock.local_now())
     }
 
     /// Admits the call, or ends it with the outcome of the step that refused it.

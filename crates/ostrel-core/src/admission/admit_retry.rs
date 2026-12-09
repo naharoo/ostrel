@@ -327,7 +327,7 @@ fn unavailable_wake(
 }
 
 /// The time from `started` to `at`, which is none for an `at` before `started`.
-fn spent_between(started: Ts, at: Ts) -> Duration {
+pub(super) fn spent_between(started: Ts, at: Ts) -> Duration {
     let spent = at.unix_micros().saturating_sub(started.unix_micros());
     Duration::from_micros(u64::try_from(spent).unwrap_or(0))
 }
