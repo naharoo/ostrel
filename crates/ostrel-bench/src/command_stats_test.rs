@@ -75,8 +75,10 @@ fn since_subtracts_the_earlier_report_command_by_command() {
 #[test]
 fn since_refuses_counters_that_went_back() {
     let earlier = CommandStats::parse(REPORT).expect("the report is well formed");
-    let later = CommandStats::parse("cmdstat_evalsha:calls=10,usec=800\r\n")
-        .expect("the report is well formed");
+    let later = CommandStats::parse(
+        "cmdstat_evalsha:calls=10,usec=800\r\ncmdstat_publish:calls=30,usec=300\r\n",
+    )
+    .expect("the report is well formed");
     assert_eq!(
         later.since(&earlier),
         Err(CommandStatsError::WentBack("evalsha".to_owned()))
