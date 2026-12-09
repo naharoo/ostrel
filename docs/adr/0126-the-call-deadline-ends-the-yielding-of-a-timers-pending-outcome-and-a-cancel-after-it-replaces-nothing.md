@@ -1,6 +1,6 @@
 # 0126. The call deadline ends the yielding of a timer's pending outcome, and a cancel at or after it replaces nothing
 
-- Status: Accepted. Amends [0122](0122-a-party-is-answered-the-pending-outcome-of-a-stopping-call-once-and-a-winning-result-of-the-stopping-attempt-is-the-outcome-of-the-call.md)
+- Status: Accepted. Amends [0122](0122-a-party-is-answered-the-pending-outcome-of-a-stopping-call-once-and-a-winning-result-of-the-stopping-attempt-is-the-outcome-of-the-call.md). Amended by [0198](0198-at-the-call-deadline-the-pending-end-of-another-attempt-that-no-responder-produced-becomes-deadline-exceeded-and-a-produced-result-stays.md)
 - Date: 2026-12-06
 
 ## Context
