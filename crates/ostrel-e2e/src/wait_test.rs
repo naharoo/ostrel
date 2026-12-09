@@ -171,3 +171,52 @@ fn a_stall_printed_for_debugging_names_the_alarms_too_because_a_failed_scenario_
         )
     );
 }
+
+const KEEPALIVE: Duration = Duration::from_secs(1);
+
+async fn keepalives_then_the_frame(keepalives: u32) -> Result<&'static str, std::io::Error> {
+    for _keepalive in 0..keepalives {
+        tokio::time::sleep(KEEPALIVE).await;
+    }
+    Ok("the frame")
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_read_that_only_gets_keepalives_fails_at_the_bound_naming_what_it_waited_for() {
+    let failed = read_within(
+        "a progress frame",
+        Duration::from_secs(5),
+        keepalives_then_the_frame(1000),
+    )
+    .await
+    .expect_err("the frame comes after the bound");
+
+    assert_eq!(
+        failed.to_string(),
+        "a progress frame did not happen within 5s"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_read_whose_frame_comes_after_some_keepalives_inside_the_bound_answers_it() {
+    let frame = read_within(
+        "a progress frame",
+        Duration::from_secs(5),
+        keepalives_then_the_frame(3),
+    )
+    .await
+    .expect("the frame comes inside the bound");
+
+    assert_eq!(frame, "the frame");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_read_that_fails_inside_the_bound_fails_with_its_own_error() {
+    let failed = read_within("a progress frame", Duration::from_secs(5), async {
+        Err::<(), _>(std::io::Error::other("the stream ended"))
+    })
+    .await
+    .expect_err("the read failed");
+
+    assert_eq!(failed.to_string(), "the stream ended");
+}
