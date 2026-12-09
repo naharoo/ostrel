@@ -28,7 +28,7 @@ use ostrel_proto::ostrel::gateway::v1::{CancelRequest, GetCallRequest, cancel_re
 use crate::support::{
     FIRST_BACKOFF, LEASE_TTL, LONGEST_CALL, Test, accepted, accepted_call_id, cluster_with,
     create_call, create_header_frame, final_of, outcome_of, recorded, retry_policy, retrying,
-    triple,
+    triple, with_tokens_out_of_reach_of_the_clock,
 };
 
 /// How long an attempt of these clusters may run.
@@ -42,7 +42,7 @@ const PAST_THE_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(361);
 const REST_OF_THE_LEASE: Duration = Duration::from_secs(301);
 
 fn timing_out_after_six_minutes(nodes: usize, retry: RetrySpec) -> ClusterOptions {
-    let mut options = retrying(nodes, retry);
+    let mut options = with_tokens_out_of_reach_of_the_clock(retrying(nodes, retry));
     options.extra.options.attempt_timeout = Some(ATTEMPT_TIMEOUT);
     options
 }

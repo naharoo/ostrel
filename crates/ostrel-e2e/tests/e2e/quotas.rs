@@ -774,13 +774,13 @@ async fn the_housekeeping_sweep_deletes_a_spent_rate_key_and_leaves_one_that_can
 }
 
 pub(crate) fn op_quota_options(nodes: usize) -> ClusterOptions {
-    ClusterOptions {
+    crate::support::with_tokens_out_of_reach_of_the_clock(ClusterOptions {
         extra: Extra {
             sections: Vec::new(),
             ..quota_options(nodes, "", ConfigOptions::default()).extra
         },
         ..quota_options(nodes, "", ConfigOptions::default())
-    }
+    })
 }
 
 type CallOf = fn(&str, Duration) -> Result<Call, Box<dyn std::error::Error>>;

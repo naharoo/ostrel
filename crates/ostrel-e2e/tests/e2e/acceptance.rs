@@ -91,7 +91,10 @@ async fn a_responder_whose_node_was_killed_resumes_on_another_node_and_delivers_
 #[tokio::test(flavor = "multi_thread")]
 async fn a_killed_responder_process_ends_its_call_responder_lost_within_a_lease_and_a_reaper_interval()
 -> Test {
-    let cluster = cluster_with(on_a_manual_clock(3)).await?;
+    let cluster = cluster_with(crate::support::with_tokens_out_of_reach_of_the_clock(
+        on_a_manual_clock(3),
+    ))
+    .await?;
     let mut responder = cluster.responder(1, "warehouse", 4)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;

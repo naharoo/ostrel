@@ -554,6 +554,7 @@ fn on_a_manual_clock(nodes: usize) -> ClusterOptions {
             options: ConfigOptions {
                 manual_clock: true,
                 op_timeout: Some(LONGEST_CALL),
+                token_ttl: Some(crate::support::TOKENS_OUT_OF_REACH_OF_THE_CLOCK),
                 ..ConfigOptions::default()
             },
             ..Extra::default()
@@ -791,6 +792,13 @@ async fn a_branch_whose_responder_is_killed_is_redelivered_alone_and_the_other_b
     }
     let mut standby = cluster.broadcast_responder(3, "south", 2)?;
     standby.until_ready(GRACE).await?;
+    for group in ["east", "north"] {
+        until("a surviving branch ended", GRACE, || async {
+            let record = branch_record(&cluster, call.call_id, group).await.ok()??;
+            (record.state == "COMPLETED").then_some(())
+        })
+        .await?;
+    }
     lost.kill().await?;
     cluster
         .advance_clock_past_the_lease(Notices::REPLICATE, 3)
