@@ -5,32 +5,40 @@
 use std::time::Duration;
 
 use ostrel_bench::connections::{
-    Held, Standing, StreamLook, classify, open_files_of_limits, resident_bytes_of_status,
-    responder_capacities, standing_of, steps, tally,
+    Held, StreamRead, Verdict, classify, open_files_of_limits, resident_bytes_of_status,
+    responder_capacities, steps, tally, verdict_of,
 };
 use ostrel_bench::refusal::{Refused, refusal_of};
 use ostrel_e2e::raw_client::{RawClient, RawError, RawStream, call_header};
 use ostrel_e2e::wait::GRACE;
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::ostrel::gateway::v1::{
-    CallState, GetCallRequest, InvokeClientFrame, InvokeServerFrame, OutcomeCode,
-    invoke_client_frame, invoke_server_frame,
+    InvokeClientFrame, InvokeServerFrame, OutcomeCode, invoke_client_frame, invoke_server_frame,
 };
 use ostrel_testkit::billing_contract::{Invoices, pb as billing};
 use prost::Message as _;
+use tokio::task::JoinSet;
+use tokio::time::Instant;
 
 use crate::rig::{BenchError, Rig};
+
+/// The gate every held call waits at: the Responders release it after the memory of the node was read.
+const HELD_GATE: &str = "held";
+
+/// How long the results of the released calls are waited for, all together, before the streams that have said
+/// nothing are told as unconfirmed. It is a failure bound: a node completing twenty thousand calls takes well
+/// under it.
+const RESULT_WAIT: Duration = Duration::from_mins(10);
 
 struct Holder {
     client: RawClient,
     call: RawStream<InvokeClientFrame, InvokeServerFrame>,
-    call_id: String,
 }
 
 /// Connections to the node of `rig` up to `asked`, one held call on each, and what the node's process then holds.
-/// The Responders that serve the calls together give a credit to every one, so that no call ends for want of one;
-/// before the memory is read every call is asked of the node and its stream is looked at, and the calls that are no
-/// longer open are told, not counted.
+/// The Responders that serve the calls together give a credit to every one, so that no call ends for want of one.
+/// The memory of the node is read with every call held at the gate; then the gate is released, and a call counts as
+/// held exactly when its own stream delivers the `OK` result on the connection it was opened on.
 pub(crate) async fn connections(rig: &Rig, asked: usize) -> Result<Held, BenchError> {
     let pid = rig.node_pid()?;
     let mut responders = Vec::new();
@@ -51,67 +59,68 @@ pub(crate) async fn connections(rig: &Rig, asked: usize) -> Result<Held, BenchEr
             }
         }
     }
-    let mut standings = Vec::with_capacity(holders.len());
-    for holder in &mut holders {
-        standings.push(standing(holder).await);
-    }
-    let (held, lost) = tally(&standings);
     let status = std::fs::read_to_string(format!("/proc/{pid}/status"))?;
+    let opened = holders.len();
+    for responder in &mut responders {
+        responder.release(HELD_GATE).await?;
+    }
+    let verdicts = results(holders).await?;
     drop(responders);
+    let told = tally(&verdicts);
     Ok(Held {
         asked,
-        opened: holders.len(),
-        held,
-        lost,
+        opened,
+        held: told.held,
+        lost: told.lost,
+        unconfirmed: told.unconfirmed,
         resident_bytes: resident_bytes_of_status(&status)?,
         bound,
     })
 }
 
-async fn standing(holder: &mut Holder) -> Standing {
-    let status = holder
-        .client
-        .get_call(GetCallRequest {
-            call_id: holder.call_id.clone(),
-            ..GetCallRequest::default()
-        })
-        .await;
-    let status = match status {
-        Ok(status) => status,
-        Err(error) => return Standing::Ended(format!("the node was asked of the call: {error}")),
-    };
-    let state = CallState::try_from(status.state).unwrap_or(CallState::Unspecified);
-    let outcome = status
-        .outcome
-        .and_then(|outcome| OutcomeCode::try_from(outcome.code).ok())
-        .unwrap_or(OutcomeCode::Unspecified);
-    standing_of(state, outcome, &look(&mut holder.call).await)
+/// What each held call's own stream delivers, all read together within one bound.
+async fn results(holders: Vec<Holder>) -> Result<Vec<Verdict>, BenchError> {
+    let deadline = Instant::now() + RESULT_WAIT;
+    let mut reading = JoinSet::new();
+    for mut holder in holders {
+        reading.spawn(async move {
+            let read = tokio::time::timeout_at(deadline, read_result(&mut holder.call))
+                .await
+                .unwrap_or(StreamRead::Silent);
+            drop(holder.client);
+            verdict_of(&read)
+        });
+    }
+    let mut verdicts = Vec::new();
+    while let Some(done) = reading.join_next().await {
+        verdicts.push(done?);
+    }
+    Ok(verdicts)
 }
 
-/// What the stream already holds, read without waiting: a frame that ends the call, the end of the stream, or
-/// nothing more than keepalives.
-async fn look(call: &mut RawStream<InvokeClientFrame, InvokeServerFrame>) -> StreamLook {
+/// The result a held call's stream delivers, skipping the frames that are not one.
+async fn read_result(call: &mut RawStream<InvokeClientFrame, InvokeServerFrame>) -> StreamRead {
     loop {
-        match call.next(Duration::ZERO).await {
-            Err(RawError::Stalled(_)) => return StreamLook::Open,
-            Ok(None) => return StreamLook::Closed,
+        match call.next(RESULT_WAIT).await {
             Ok(Some(frame)) => {
                 if let Some(invoke_server_frame::Frame::Final(done)) = frame.frame {
                     let code = done
                         .outcome
                         .and_then(|outcome| OutcomeCode::try_from(outcome.code).ok())
                         .unwrap_or(OutcomeCode::Unspecified);
-                    return StreamLook::Final(code.as_str_name().to_owned());
+                    return StreamRead::Final(code);
                 }
             }
-            Err(error) => return StreamLook::Failed(error.to_string()),
+            Ok(None) => return StreamRead::Closed,
+            Err(RawError::Stalled(_)) => return StreamRead::Silent,
+            Err(error) => return StreamRead::Failed(error.to_string()),
         }
     }
 }
 
 async fn open_one(endpoint: &str, token: &str, index: usize) -> Result<Holder, Refused> {
     let client = RawClient::with_token(endpoint, token).map_err(|error| refusal_of(&error))?;
-    let order = Behaviour::Gate("held".to_owned()).order_id(&format!("held-{index}"));
+    let order = Behaviour::Gate(HELD_GATE.to_owned()).order_id(&format!("held-{index}"));
     let mut call = client.invoke();
     call.send(InvokeClientFrame {
         frame: Some(invoke_client_frame::Frame::Header(call_header(
@@ -124,12 +133,8 @@ async fn open_one(endpoint: &str, token: &str, index: usize) -> Result<Holder, R
     loop {
         match call.next(GRACE).await.map_err(|error| refusal_of(&error))? {
             Some(frame) => match frame.frame {
-                Some(invoke_server_frame::Frame::Accepted(accepted)) => {
-                    return Ok(Holder {
-                        client,
-                        call,
-                        call_id: accepted.call_id,
-                    });
+                Some(invoke_server_frame::Frame::Accepted(_)) => {
+                    return Ok(Holder { client, call });
                 }
                 Some(invoke_server_frame::Frame::Keepalive(_)) => {}
                 other => {

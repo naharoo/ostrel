@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use ostrel_config::CapsConfig;
-use ostrel_proto::ostrel::gateway::v1::{CallState, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
 
 use crate::refusal::Refused;
 
@@ -39,56 +39,62 @@ pub enum Bound {
     Node(String),
 }
 
-/// Calls that ended before the memory was read, with the same reason.
+/// Calls that ended before they were released, with the same reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lost {
     pub reason: String,
     pub count: usize,
 }
 
-/// Whether a call was still open when memory was read.
+/// What reading the stream of a held call, after its call was released, showed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Standing {
-    Open,
-    Ended(String),
-}
-
-/// What reading, without waiting, the stream of a held call showed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StreamLook {
-    Open,
-    Final(String),
+pub enum StreamRead {
+    Final(OutcomeCode),
     Closed,
     Failed(String),
+    /// Nothing came within the bound of the wait.
+    Silent,
 }
 
-/// The call the node still has open, or why it does not: what the node says of the call decides first, and a stream
-/// that shows its end is believed when the node still lists the call as running.
-pub fn standing_of(state: CallState, outcome: OutcomeCode, stream: &StreamLook) -> Standing {
-    match state {
-        CallState::Unspecified => Standing::Ended("the node reported no state".to_owned()),
-        CallState::Completed => Standing::Ended(outcome.as_str_name().to_owned()),
-        CallState::Admitted
-        | CallState::Waiting
-        | CallState::Queued
-        | CallState::Running
-        | CallState::Backoff => match stream {
-            StreamLook::Open => Standing::Open,
-            StreamLook::Final(outcome) => Standing::Ended(outcome.clone()),
-            StreamLook::Closed => Standing::Ended("stream closed".to_owned()),
-            StreamLook::Failed(text) => Standing::Ended(format!("stream failed: {text}")),
-        },
+/// What the stream of a held call proves about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    Held,
+    Lost(String),
+    Unconfirmed,
+}
+
+/// A call was held when its own stream delivered the `OK` result after the release; any other result or the end
+/// of the stream is a call lost, with its reason, and a stream that said nothing is neither.
+pub fn verdict_of(read: &StreamRead) -> Verdict {
+    match read {
+        StreamRead::Final(OutcomeCode::Ok) => Verdict::Held,
+        StreamRead::Final(outcome) => Verdict::Lost(outcome.as_str_name().to_owned()),
+        StreamRead::Closed => Verdict::Lost("stream closed before its result".to_owned()),
+        StreamRead::Failed(text) => Verdict::Lost(format!("stream failed: {text}")),
+        StreamRead::Silent => Verdict::Unconfirmed,
     }
 }
 
-/// How many calls are still open, and how many ended for each reason, in the order of the reasons.
-pub fn tally(standings: &[Standing]) -> (usize, Vec<Lost>) {
-    let mut open = 0;
+/// How the held calls of a run ended up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tally {
+    pub held: usize,
+    pub lost: Vec<Lost>,
+    pub unconfirmed: usize,
+}
+
+/// How many calls were held, how many were lost for each reason, in the order of the reasons, and how many are
+/// unconfirmed.
+pub fn tally(verdicts: &[Verdict]) -> Tally {
+    let mut held = 0;
+    let mut unconfirmed = 0;
     let mut ended: BTreeMap<&str, usize> = BTreeMap::new();
-    for standing in standings {
-        match standing {
-            Standing::Open => open += 1,
-            Standing::Ended(reason) => *ended.entry(reason).or_default() += 1,
+    for verdict in verdicts {
+        match verdict {
+            Verdict::Held => held += 1,
+            Verdict::Unconfirmed => unconfirmed += 1,
+            Verdict::Lost(reason) => *ended.entry(reason).or_default() += 1,
         }
     }
     let lost = ended
@@ -98,7 +104,11 @@ pub fn tally(standings: &[Standing]) -> (usize, Vec<Lost>) {
             count,
         })
         .collect();
-    (open, lost)
+    Tally {
+        held,
+        lost,
+        unconfirmed,
+    }
 }
 
 /// The capacities of the Responders that together give a credit to each of `asked` calls: a session holds at most
@@ -123,9 +133,11 @@ pub struct Held {
     pub asked: usize,
     /// The calls the node accepted.
     pub opened: usize,
-    /// The calls still open when the memory was read.
+    /// The calls whose own stream delivered the `OK` result after the release that followed the memory read.
     pub held: usize,
     pub lost: Vec<Lost>,
+    /// The calls whose stream said nothing within the bound.
+    pub unconfirmed: usize,
     pub resident_bytes: u64,
     pub bound: Option<Bound>,
 }
@@ -145,9 +157,8 @@ pub fn capacity_line(held: &Held) -> String {
         },
         ToString::to_string,
     );
-    let lost = if held.lost.is_empty() {
-        String::new()
-    } else {
+    let mut told = Vec::new();
+    if !held.lost.is_empty() {
         let total: usize = held.lost.iter().map(|lost| lost.count).sum();
         let reasons = held
             .lost
@@ -155,7 +166,15 @@ pub fn capacity_line(held: &Held) -> String {
             .map(|lost| format!("{} {}", lost.reason, lost.count))
             .collect::<Vec<_>>()
             .join(", ");
-        format!(" of {} opened ({total} lost: {reasons})", held.opened)
+        told.push(format!("{total} lost: {reasons}"));
+    }
+    if held.unconfirmed > 0 {
+        told.push(format!("{} unconfirmed", held.unconfirmed));
+    }
+    let lost = if told.is_empty() {
+        String::new()
+    } else {
+        format!(" of {} opened ({})", held.opened, told.join("; "))
     };
     format!(
         "connections: asked {}, held {}{lost}, node resident {:.1} MiB at that count; measured once, as a capacity and not a latency, so it has no spread; stopped by: {stopped}",
