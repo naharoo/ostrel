@@ -10,16 +10,22 @@ use ostrel_proto::identifiers::{GroupName, OpId};
 
 use crate::subscriptions::Subscriptions;
 
+/// The answer to a subscription the Session asked for again: the stream, or why the Backend gave none.
+pub type Reopened = Result<EventStream, String>;
+
 /// The notifications of the queues one registration claims from: its group's queue and the unassigned queue of
 /// each of its ops. A hint only: a Backend that publishes none, a subscription it refuses or ends, and a
 /// notification that is lost leave the registration to the poll, which is what makes it converge. A
-/// registration whose subscription is closed is subscribed again at its next claim, until it is open.
+/// registration whose subscription is closed is subscribed again at the Session's next claim tick, beside the
+/// frames of its responder, until it is open.
 pub struct QueueWatch {
     group: GroupName,
     ops: Vec<OpId>,
     /// What to subscribe to again; empty where the Backend publishes nothing, which is never retried.
     channels: Vec<Channel>,
     events: Option<EventStream>,
+    /// Whether a subscription was asked for and its answer has not come back.
+    reopening: bool,
     /// Whether the registration was said to poll, so that one outage is one warning.
     said_it_polls: bool,
 }
@@ -44,7 +50,8 @@ impl QueueWatch {
 
     /// The watch of the queues of `ops` for `group`, subscribed for at most [`Self::OPEN_BOUND`]. Where the
     /// Backend publishes nothing it never has a subscription; where it does not subscribe the registration in
-    /// time, or refuses, the registration polls, says so once, and is subscribed again by [`Self::reopen`].
+    /// time, or refuses, the registration polls, says so once, and is subscribed again as
+    /// [`Self::reopen_request`] and [`Self::reopened`] say.
     /// Open it before the registration reaches the Backend, so a call queued right after cannot be missed.
     pub async fn open(
         backend: &dyn Backend,
@@ -56,33 +63,59 @@ impl QueueWatch {
             .iter()
             .flat_map(|op| subscriptions.of_registration(op, group))
             .collect();
-        let mut watch = Self {
-            group: group.clone(),
-            ops: ops.to_vec(),
-            channels,
-            events: None,
-            said_it_polls: false,
-        };
-        watch.reopen(backend).await;
+        let mut watch = Self::closed(group.clone(), ops.to_vec(), channels);
+        if !watch.channels.is_empty() {
+            let outcome = Self::subscribe(backend, &watch.channels).await;
+            watch.reopened(outcome);
+        }
         watch
     }
 
-    /// Subscribes again if the subscription is closed, for at most [`Self::OPEN_BOUND`], and does nothing if it
-    /// is open or the Backend publishes nothing.
-    pub async fn reopen(&mut self, backend: &dyn Backend) {
-        if self.events.is_some() || self.channels.is_empty() {
-            return;
+    /// A watch of `channels` that holds no subscription yet, which [`Self::reopen_request`] asks for.
+    #[must_use]
+    pub fn closed(group: GroupName, ops: Vec<OpId>, channels: Vec<Channel>) -> Self {
+        Self {
+            group,
+            ops,
+            channels,
+            events: None,
+            reopening: false,
+            said_it_polls: false,
         }
-        match tokio::time::timeout(Self::OPEN_BOUND, backend.subscribe(&self.channels)).await {
-            Ok(Ok(events)) => {
+    }
+
+    /// Subscribes to `channels` for at most [`Self::OPEN_BOUND`].
+    pub async fn subscribe(backend: &dyn Backend, channels: &[Channel]) -> Reopened {
+        match tokio::time::timeout(Self::OPEN_BOUND, backend.subscribe(channels)).await {
+            Ok(Ok(events)) => Ok(events),
+            Ok(Err(error)) => Err(error.to_string()),
+            Err(_elapsed) => Err("the Backend did not subscribe it in time".to_owned()),
+        }
+    }
+
+    /// The channels to subscribe to again, once, when the subscription is closed and none is being asked for;
+    /// none where it is open, where the Backend publishes nothing, and while an answer is awaited.
+    pub fn reopen_request(&mut self) -> Option<Vec<Channel>> {
+        if self.events.is_some() || self.channels.is_empty() || self.reopening {
+            return None;
+        }
+        self.reopening = true;
+        Some(self.channels.clone())
+    }
+
+    /// Takes what a subscription asked for came back with: the stream, which the watch reads from now on, or
+    /// the reason it did not come, after which the registration polls.
+    pub fn reopened(&mut self, outcome: Reopened) {
+        self.reopening = false;
+        match outcome {
+            Ok(events) => {
                 self.events = Some(events);
                 tracing::debug!(group = %self.group, "a registration's queue watch is open");
                 if std::mem::take(&mut self.said_it_polls) {
                     tracing::info!(group = %self.group, "a registration's queue watch is open again; its calls wake it");
                 }
             }
-            Ok(Err(error)) => self.polls(&error.to_string()),
-            Err(_elapsed) => self.polls("the Backend did not subscribe it in time"),
+            Err(why) => self.polls(&why),
         }
     }
 
@@ -100,6 +133,7 @@ impl QueueWatch {
             ops,
             channels: Vec::new(),
             events: Some(events),
+            reopening: false,
             said_it_polls: false,
         }
     }

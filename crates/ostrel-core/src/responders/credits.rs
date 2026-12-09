@@ -4,12 +4,12 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::ops::Bound;
 
-use ostrel_backend::types::{ClaimId, RegRenewal, SessionId};
+use ostrel_backend::types::{Channel, ClaimId, RegRenewal, SessionId};
 use ostrel_backend::{BackendError, CLAIM_REPLAY_WINDOW};
 use ostrel_proto::identifiers::{AttemptRef, RegId};
 use tokio::time::Instant;
 
-use super::queue_watch::QueueWatch;
+use super::queue_watch::{QueueWatch, Reopened};
 use super::settings::Capacity;
 
 /// The registrations of one Session, each with the credits its responder granted and the attempts the node
@@ -127,11 +127,33 @@ impl SessionRegistrations {
         }
     }
 
-    /// The queue watch of a registration the Session holds, which a claim subscribes again if it is closed.
-    pub fn queue_watch_mut(&mut self, reg_id: &RegId) -> Option<&mut QueueWatch> {
+    /// The subscriptions to ask the Backend for: the channels of each registration whose queue watch is closed
+    /// and has none being asked for. Each is asked for once until its answer comes back through
+    /// [`Self::watch_reopened`].
+    pub fn reopen_requests(&mut self) -> Vec<(RegId, Vec<Channel>)> {
         self.held
+            .iter_mut()
+            .filter_map(|(reg_id, held)| {
+                let channels = held.queues.as_mut()?.reopen_request()?;
+                Some((*reg_id, channels))
+            })
+            .collect()
+    }
+
+    /// Hands a registration's watch the answer to its subscription. Whether the Session still holds the
+    /// registration: where it does not, the answer is dropped, and the stream with it, so the Backend lets go.
+    pub fn watch_reopened(&mut self, reg_id: &RegId, outcome: Reopened) -> bool {
+        match self
+            .held
             .get_mut(reg_id)
             .and_then(|held| held.queues.as_mut())
+        {
+            Some(queues) => {
+                queues.reopened(outcome);
+                true
+            }
+            None => false,
+        }
     }
 
     /// The registration a call was queued for, which then claims at once instead of at the poll interval. The

@@ -39,7 +39,7 @@ pub use self::credits::{
 };
 pub use self::heartbeat::{AttemptHeartbeat, InvalidProgressReport, ProgressReport};
 pub use self::invocation_types::InvocationTypes;
-pub use self::queue_watch::QueueWatch;
+pub use self::queue_watch::{QueueWatch, Reopened};
 pub use self::registration::{
     AcceptedRegistration, RegisterRefused, RegistrationRequest, RegistrationRules,
     accept_registration,
@@ -56,7 +56,9 @@ use crate::subscriptions::Subscriptions;
 /// may not depend on `ostrel-backend` itself.
 pub use ostrel_backend::BackendError;
 pub use ostrel_backend::types::{AttemptState, Invocation, LeaseState, RevisionNumber, SessionId};
-pub use ostrel_backend::types::{Event as BackendEvent, QueueGroup as BackendQueueGroup};
+pub use ostrel_backend::types::{
+    Channel as BackendChannel, Event as BackendEvent, QueueGroup as BackendQueueGroup,
+};
 
 /// One responder instance's Session on this node: the Session's id, the Client its `Hello` authenticated as
 /// and the instance labels every attempt it claims keeps.
@@ -507,6 +509,12 @@ impl<'a> ResponderSessions<'a> {
         }))
     }
 
+    /// Subscribes to the channels of a registration's queues for at most [`QueueWatch::OPEN_BOUND`], which the
+    /// Session's loop does beside its frames, never inside a claim.
+    pub async fn reopen_queue_watch(&self, channels: &[BackendChannel]) -> Reopened {
+        QueueWatch::subscribe(self.backend, channels).await
+    }
+
     /// Claims as many invocations as the registration has credits, and nothing at all while it has none. Each
     /// invocation claimed spends a credit and counts as in flight until its attempt ends. A claim whose answer
     /// the Backend lost is repeated as it was made, with no credit needed, while the Backend can still replay it,
@@ -525,9 +533,6 @@ impl<'a> ResponderSessions<'a> {
                 reg_id = %given_up.reg_id,
                 "a claim whose answer stayed unknown past its replay window was given up; the attempts it may have taken end with their leases"
             );
-        }
-        if let Some(queues) = held.queue_watch_mut(reg_id) {
-            queues.reopen(self.backend).await;
         }
         let Some(pending) = held
             .pending_claim(&instance.session_id, reg_id)

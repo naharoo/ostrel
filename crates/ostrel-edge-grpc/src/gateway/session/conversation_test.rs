@@ -25,6 +25,9 @@ use crate::gateway::test_support::{
 /// Long enough for the claims of a Session to come due several times over.
 const FOUR_CLAIM_INTERVALS: Duration = Duration::from_secs(4);
 
+/// Three claim ticks and no fourth, so that no tick falls on the end of the wait.
+const THREE_AND_A_HALF_CLAIM_INTERVALS: Duration = Duration::from_millis(3_500);
+
 /// A Session that has read its `Welcome` and holds one registration with room for two invocations.
 async fn registered_session(node: &FakeNode) -> ResponderSession {
     node.will_register(Ok(registration()));
@@ -2133,7 +2136,7 @@ async fn a_registration_whose_subscription_was_reopened_claims_at_once_for_the_c
     reopening.entered().await;
     let claims_before = node.asked().claimed.len();
     node.will_claim(Ok(vec![claimed(queued_meanwhile.clone())]));
-    let released_at = tokio::time::Instant::now();
+    let released_at = Instant::now();
 
     reopening.open_one();
 
@@ -2141,7 +2144,7 @@ async fn a_registration_whose_subscription_was_reopened_claims_at_once_for_the_c
         panic!("the claim that follows the reopen carries the invocation");
     };
     assert_eq!(invocation.r#ref, Some(wire_attempt(&queued_meanwhile)));
-    assert_eq!(tokio::time::Instant::now() - released_at, Duration::ZERO);
+    assert_eq!(Instant::now() - released_at, Duration::ZERO);
     assert_eq!(node.asked().claimed.len(), claims_before + 1);
 }
 
@@ -2167,9 +2170,9 @@ async fn a_session_that_does_not_drain_reopens_the_subscription_at_its_claim_tic
     let node = FakeNode::new();
     let mut session = session_with_a_closed_queue_watch(&node).await;
 
-    tokio::time::sleep(FOUR_CLAIM_INTERVALS).await;
+    tokio::time::sleep(THREE_AND_A_HALF_CLAIM_INTERVALS).await;
     session.hang_up();
 
     assert!(session.ended().await);
-    assert_eq!(node.asked().reopened.len(), 4);
+    assert_eq!(node.asked().reopened.len(), 3);
 }
