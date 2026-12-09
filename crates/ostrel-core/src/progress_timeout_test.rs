@@ -15,7 +15,6 @@ use super::*;
 use crate::responders::completion::complete_attempt;
 use crate::responders::result::ReportedResult;
 use crate::test_backend::{FailingMethod, FakeCall, TransitionReply};
-use crate::test_support::reported;
 use crate::test_support::{
     A_QUARTER_SECOND, BroadcastFixture, CallFixture, CallSettings, UNTOUCHED_BRANCH,
     a_quarter_second_after, at_least_once, jittered_fully, retrying,
@@ -88,7 +87,7 @@ fn heartbeat(fixture: &CallFixture, progress: Option<Progress>) -> AttemptProgre
         session_id: fixture.session.clone(),
         node_id: fixture.node_id,
         lease_ttl: Duration::from_secs(30),
-        progress: progress.map(reported),
+        progress: progress,
     }
 }
 

@@ -1,7 +1,6 @@
-use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use ostrel_backend::types::{ReportId, SpanId};
+use ostrel_backend::types::SpanId;
 
 use super::*;
 
@@ -56,19 +55,4 @@ fn successive_draws_give_the_ids_in_the_order_they_were_drawn() {
         vec![id(11), id(12), id(13)]
     );
     assert_eq!(draw.draw(), id(14));
-}
-
-#[test]
-fn a_report_id_is_drawn_like_a_span_id_and_is_never_zero() {
-    for (answer, drawn) in [(0, 1), (41, 42), (u64::MAX - 1, u64::MAX), (u64::MAX, 1)] {
-        let draw = SpanIdDraw {
-            below: &|_bound| answer,
-        };
-
-        assert_eq!(
-            draw.draw_report_id(),
-            ReportId::from_nonzero(NonZeroU64::new(drawn).unwrap()),
-            "{answer}"
-        );
-    }
 }

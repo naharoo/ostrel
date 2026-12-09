@@ -41,13 +41,9 @@ impl<'e> Renewing<'e> {
                 let report = entry.progress.as_ref().map(|reported| {
                     prost::Message::encode_to_vec(&Progress {
                         at: None,
-                        ..reported.progress.clone()
+                        ..reported.clone()
                     })
                 });
-                let report_id = entry
-                    .progress
-                    .as_ref()
-                    .map_or(0, |reported| reported.id.get());
                 args.text(attempt.call_id)
                     .text(&attempt.branch)
                     .text(attempt.attempt)
@@ -56,7 +52,6 @@ impl<'e> Renewing<'e> {
                     .text(lease_ttl.micros())
                     .text(if report.is_some() { "1" } else { "0" })
                     .bytes(&report.unwrap_or_default())
-                    .text(report_id)
             })
     }
 

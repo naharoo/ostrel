@@ -4,12 +4,12 @@ use std::time::Duration;
 
 use ostrel_proto::identifiers::Ts;
 
-use super::progress::{attempt_records, claimed_on, heartbeat, report_numbered};
+use super::progress::{attempt_records, claimed_on, heartbeat, report};
 use super::samples::{ATTEMPT_LEASE_TTL, later, new_call, op, stamped};
 use super::scenarios::{call_with_timers, entries_due_for, ok_result, record_of, run};
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::Backend;
-use crate::types::{AttemptState, CallState, Channel, Event, ExpiryKind, ExpirySubject, Next};
+use crate::types::{AttemptState, ExpiryKind, ExpirySubject, Next};
 
 const PROGRESS_INTERVAL_MS: u64 = 10_000;
 
@@ -34,9 +34,9 @@ pub async fn f260_a_progress_report_is_stamped_with_the_time_the_backend_records
     );
 
     let recorded_at = fixture.clock().advance(Duration::from_secs(7))?;
-    let mut sent = report_numbered(claimed_on(&attempt, node), 40, 1);
+    let mut sent = report(claimed_on(&attempt, node), 40);
     if let Some(report) = &mut sent.progress {
-        report.progress.at = Some(Ts::UNIX_EPOCH.into());
+        report.at = Some(Ts::UNIX_EPOCH.into());
     }
     assert_eq!(
         backend.progress(std::slice::from_ref(&sent)).await?,
@@ -72,8 +72,8 @@ pub async fn f261_two_reports_of_equal_content_are_two_reports_and_the_later_has
     let running = run(&fixture, new_call(&create(), conformance_start())).await?;
     let attempt = running.attempt();
     let node = running.responder.node_id;
-    let first = report_numbered(claimed_on(&attempt, node), 40, 1);
-    let second = report_numbered(claimed_on(&attempt, node), 40, 2);
+    let first = report(claimed_on(&attempt, node), 40);
+    let second = report(claimed_on(&attempt, node), 40);
 
     let first_at = fixture.clock().advance(Duration::from_secs(2))?;
     backend.progress(std::slice::from_ref(&first)).await?;
@@ -115,7 +115,7 @@ pub async fn f262_a_progress_entry_delivered_twice_is_recorded_twice_the_second_
     .await?;
     let attempt = running.attempt();
     let node = running.responder.node_id;
-    let entry = report_numbered(claimed_on(&attempt, node), 40, 7);
+    let entry = report(claimed_on(&attempt, node), 40);
     let report_at = |at| entry.progress.as_ref().map(|sent| stamped(sent, at));
 
     let first_at = fixture.clock().advance(Duration::from_secs(2))?;
@@ -160,9 +160,7 @@ pub async fn f262_a_progress_entry_delivered_twice_is_recorded_twice_the_second_
     Ok(())
 }
 
-pub async fn f263_an_entry_delivered_twice_announces_and_stamps_once_and_a_report_of_an_ended_attempt_changes_nothing<
-    F: BackendFactory,
->(
+pub async fn f263_a_report_of_an_ended_attempt_changes_nothing<F: BackendFactory>(
     factory: &F,
 ) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
@@ -170,29 +168,10 @@ pub async fn f263_an_entry_delivered_twice_announces_and_stamps_once_and_a_repor
     let running = run(&fixture, new_call(&create(), conformance_start())).await?;
     let attempt = running.attempt();
     let node = running.responder.node_id;
-    let mut call_events = backend
-        .subscribe(&[Channel::Call(running.call_id())])
-        .await?;
-    let entry = report_numbered(claimed_on(&attempt, node), 40, 1);
+    let entry = report(claimed_on(&attempt, node), 40);
 
     let reported_at = fixture.clock().advance(Duration::from_secs(4))?;
-    fixture.faults().duplicate(1);
     backend.progress(std::slice::from_ref(&entry)).await?;
-    assert_eq!(
-        super::events::next_event(&mut call_events).await?,
-        Event::CallChanged {
-            call_id: running.call_id(),
-            state: CallState::Running,
-        },
-        "the report is announced"
-    );
-    super::event_stream::assert_silent(
-        backend,
-        Channel::Call(running.call_id()),
-        &mut call_events,
-        "and once, though the entry was delivered twice",
-    )
-    .await?;
     let recorded = entry
         .progress
         .as_ref()
@@ -200,7 +179,7 @@ pub async fn f263_an_entry_delivered_twice_announces_and_stamps_once_and_a_repor
     assert_eq!(
         record_of(backend, &running.call_id()).await?.progress,
         recorded,
-        "the entry delivered twice is one report"
+        "the report is recorded with its time"
     );
 
     backend
@@ -210,7 +189,7 @@ pub async fn f263_an_entry_delivered_twice_announces_and_stamps_once_and_a_repor
     assert_eq!(
         backend
             .progress(&[
-                report_numbered(claimed_on(&attempt, node), 90, 2),
+                report(claimed_on(&attempt, node), 90),
                 heartbeat(&attempt, "stranger-session", node),
             ])
             .await?,

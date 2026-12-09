@@ -29,7 +29,6 @@ use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 use super::{
     AdmitGate, AdmitReply, CompleteReply, FailingMethod, FakeBackend, FakeCall, TransitionReply,
 };
-use crate::test_support::reported;
 use crate::test_support::{
     BACKEND_AHEAD, LOCAL_START_MICROS, ORDERS_CONTRACT, backend_clock, event_now, next_event,
     orders_revision,
@@ -2570,7 +2569,7 @@ fn heartbeat_of(attempt: &AttemptRef, progress: Option<Progress>) -> AttemptProg
         session_id: session_id(),
         node_id: NodeId::generate(),
         lease_ttl: LEASE_TTL,
-        progress: progress.map(reported),
+        progress,
     }
 }
 
@@ -4622,7 +4621,7 @@ impl ClaimedBroadcast {
                 session_id: SessionId::try_from(format!("session-{group}")).unwrap(),
                 node_id,
                 lease_ttl: Duration::from_secs(60),
-                progress: progress.map(reported),
+                progress,
             }])
             .await
             .unwrap();
@@ -5783,7 +5782,7 @@ async fn the_fake_keeps_the_latest_report_of_a_live_attempt_on_the_call_record_a
         session_id: fixture.session.clone(),
         node_id: fixture.node_id,
         lease_ttl: LEASE_TTL,
-        progress: progress.map(reported),
+        progress,
     };
     let first = Progress {
         percent: Some(10),
@@ -5832,7 +5831,7 @@ async fn the_fake_keeps_the_latest_report_of_a_live_attempt_on_the_call_record_a
 }
 
 #[tokio::test]
-async fn the_fake_stamps_a_report_with_its_own_time_and_keeps_the_first_stamp_of_an_entry_sent_again()
+async fn the_fake_stamps_a_report_with_its_own_time_and_stamps_an_entry_delivered_again_with_the_later_time()
  {
     use crate::test_support::{CallFixture, CallSettings};
     let fixture = CallFixture::running(CallSettings::default()).await;
@@ -5841,37 +5840,39 @@ async fn the_fake_stamps_a_report_with_its_own_time_and_keeps_the_first_stamp_of
         session_id: fixture.session.clone(),
         node_id: fixture.node_id,
         lease_ttl: LEASE_TTL,
-        progress: Some(reported(Progress {
+        progress: Some(Progress {
             percent: Some(10),
             message: "carried".to_owned(),
             at: Some(Ts::UNIX_EPOCH.into()),
-        })),
+        }),
     };
-    let first_at = fixture.clock.now();
+    let stamped = |at: Ts| {
+        Some(Progress {
+            percent: Some(10),
+            message: "carried".to_owned(),
+            at: Some(at.into()),
+        })
+    };
 
+    let first_at = fixture.clock.now();
     fixture
         .backend
         .progress(std::slice::from_ref(&entry))
         .await
         .expect("accepted");
+    assert_eq!(fixture.record().await.progress, stamped(first_at));
     fixture
         .clock
         .advance(Duration::from_secs(5))
         .expect("the clock advances");
+    let second_at = fixture.clock.now();
     fixture
         .backend
         .progress(std::slice::from_ref(&entry))
         .await
         .expect("accepted");
 
-    assert_eq!(
-        fixture.record().await.progress,
-        Some(Progress {
-            percent: Some(10),
-            message: "carried".to_owned(),
-            at: Some(first_at.into()),
-        })
-    );
+    assert_eq!(fixture.record().await.progress, stamped(second_at));
 }
 
 #[tokio::test]

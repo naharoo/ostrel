@@ -1,8 +1,7 @@
-use std::num::NonZeroU64;
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    CallState, Channel, Event, ExpiryKind, ExpirySubject, NewCall, ReportId, ReportedProgress,
+    CallState, Channel, Event, ExpiryKind, ExpirySubject, NewCall,
 };
 use ostrel_proto::identifiers::{AttemptRef, CallId, NodeId};
 use ostrel_proto::ostrel::gateway::v1::Progress;
@@ -23,18 +22,11 @@ fn heartbeat(attempt_ref: AttemptRef, lease_ttl: Duration) -> AttemptProgress {
 }
 
 fn report(heartbeat: AttemptProgress) -> AttemptProgress {
-    numbered(heartbeat, 1)
-}
-
-fn numbered(heartbeat: AttemptProgress, id: u64) -> AttemptProgress {
     AttemptProgress {
-        progress: Some(ReportedProgress {
-            id: ReportId::from_nonzero(NonZeroU64::new(id).unwrap()),
-            progress: Progress {
-                percent: Some(50),
-                message: "half".to_owned(),
-                at: None,
-            },
+        progress: Some(Progress {
+            percent: Some(50),
+            message: "half".to_owned(),
+            at: None,
         }),
         ..heartbeat
     }
@@ -197,7 +189,7 @@ fn a_report_is_stamped_with_the_time_it_is_recorded_whatever_time_it_carries() {
         attempt(call.call_id, 1),
         Duration::from_micros(5_000),
     ));
-    entry.progress.as_mut().unwrap().progress.at = Some(ts(3).into());
+    entry.progress.as_mut().unwrap().at = Some(ts(3).into());
 
     state.progress(&[entry], ts(60)).unwrap();
 
@@ -205,22 +197,28 @@ fn a_report_is_stamped_with_the_time_it_is_recorded_whatever_time_it_carries() {
 }
 
 #[test]
-fn a_report_of_equal_content_and_another_id_is_stamped_again() {
+fn a_report_of_equal_content_delivered_again_is_stamped_again() {
     let mut state = State::default();
     let call = reporting_call();
     run(&mut state, &call);
-    let beat = heartbeat(attempt(call.call_id, 1), Duration::from_micros(5_000));
+    let entry = report(heartbeat(
+        attempt(call.call_id, 1),
+        Duration::from_micros(5_000),
+    ));
 
     state
-        .progress(&[numbered(beat.clone(), 1)], ts(60))
+        .progress(std::slice::from_ref(&entry), ts(60))
         .unwrap();
-    state.progress(&[numbered(beat, 2)], ts(70)).unwrap();
+    assert_eq!(recorded(&state, call.call_id), Some(stamped_at(60)));
+    state
+        .progress(std::slice::from_ref(&entry), ts(70))
+        .unwrap();
 
     assert_eq!(recorded(&state, call.call_id), Some(stamped_at(70)));
 }
 
 #[test]
-fn an_entry_sent_again_keeps_its_first_time_renews_the_lease_and_rearms_nothing() {
+fn an_entry_delivered_again_renews_the_lease_rearms_the_progress_entry_and_announces_again() {
     let mut state = State::default();
     let call = reporting_call();
     run(&mut state, &call);
@@ -241,29 +239,24 @@ fn an_entry_sent_again_keeps_its_first_time_renews_the_lease_and_rearms_nothing(
         .progress(std::slice::from_ref(&entry), ts(70))
         .unwrap();
 
-    assert_eq!(recorded(&state, call.call_id), Some(stamped_at(60)));
-    assert_eq!(due(&mut state, ExpiryKind::Progress, ts(1_059)), Vec::new());
+    assert_eq!(due(&mut state, ExpiryKind::Progress, ts(1_069)), Vec::new());
     assert_eq!(
-        due(&mut state, ExpiryKind::Progress, ts(1_060)),
+        due(&mut state, ExpiryKind::Progress, ts(1_070)),
         vec![ExpirySubject::Attempt(attempt(call.call_id, 1))]
     );
-    assert_eq!(drain(&mut events), Vec::new());
-}
-
-#[test]
-fn an_entry_whose_report_another_replaced_is_recorded_as_a_new_report() {
-    let mut state = State::default();
-    let call = reporting_call();
-    run(&mut state, &call);
-    let beat = heartbeat(attempt(call.call_id, 1), Duration::from_micros(5_000));
-
-    state
-        .progress(&[numbered(beat.clone(), 1)], ts(60))
-        .unwrap();
-    state
-        .progress(&[numbered(beat.clone(), 2)], ts(70))
-        .unwrap();
-    state.progress(&[numbered(beat, 1)], ts(80)).unwrap();
-
-    assert_eq!(recorded(&state, call.call_id), Some(stamped_at(80)));
+    assert_eq!(
+        due(&mut state, ExpiryKind::AttemptLease, ts(5_069)),
+        Vec::new()
+    );
+    assert_eq!(
+        due(&mut state, ExpiryKind::AttemptLease, ts(5_070)),
+        vec![ExpirySubject::Attempt(attempt(call.call_id, 1))]
+    );
+    assert_eq!(
+        drain(&mut events),
+        vec![Event::CallChanged {
+            call_id: call.call_id,
+            state: CallState::Running,
+        }]
+    );
 }

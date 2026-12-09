@@ -2,8 +2,7 @@ use bytes::Bytes;
 use ostrel_backend::types::{
     AttemptMove, AttemptPhase, AttemptRecord, AttemptResult, AttemptState, BranchRecord, CallMove,
     CallRecord, CallState, CallSummary, CancelMark, CancelResult, Completion, DedupRef,
-    DispatchedAttempt, LedTo, Made, Moved, NewCall, Next, QueueGroup, RecordEffect, ReportId,
-    ReportedProgress, SessionId, SpanId, StoppingMark, StoredResult,
+    DispatchedAttempt, LedTo, Made, Moved, NewCall, Next, QueueGroup, RecordEffect, SessionId, SpanId, StoppingMark, StoredResult,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, GroupName, NodeId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, Progress};
@@ -37,7 +36,6 @@ pub(crate) struct StoredCall {
     /// The call's record without its state, outcome and branches, which `branch` holds.
     record: CallRecord,
     /// The id of the report the record holds, which tells an entry sent again from a new report.
-    progress_id: Option<ReportId>,
     /// The branch's record without its attempts.
     branch: BranchRecord,
     attempts: Vec<StoredAttempt>,
@@ -225,7 +223,7 @@ pub(crate) struct Renewal {
     pub(crate) session_id: SessionId,
     pub(crate) node_id: NodeId,
     pub(crate) lease_expires_at: Ts,
-    pub(crate) report: Option<ReportedProgress>,
+    pub(crate) report: Option<Progress>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -276,7 +274,6 @@ impl StoredCall {
             admitted,
             snapshot,
             record,
-            progress_id: None,
             branch,
             attempts: Vec::new(),
             pending_yields_to_cancel: false,
@@ -1247,11 +1244,6 @@ impl StoredCall {
         now: Ts,
     ) -> Renewed {
         let progress_interval = self.snapshot.progress_interval;
-        let recorded_id = self.progress_id;
-        let fresh = renewal
-            .report
-            .as_ref()
-            .filter(|sent| recorded_id != Some(sent.id));
         let Some(attempt) = self
             .live_attempt_mut(attempt_ref)
             .filter(|attempt| attempt.record.lease_expires_at > now && holds(&attempt.record))
@@ -1266,19 +1258,18 @@ impl StoredCall {
             .stopping
             .as_ref()
             .map(|stopping| stopping.reason.clone());
-        let reported = fresh.is_some();
+        let reported = renewal.report.is_some();
         if reported {
             attempt.progress_from = now;
         }
         let progress_due = progress_interval
             .filter(|_| reported && stop_reason.is_none())
             .and_then(|interval| due_after(now, interval));
-        if let Some(report) = fresh {
+        if let Some(report) = &renewal.report {
             self.record.progress = Some(Progress {
                 at: Some(now.into()),
-                ..report.progress.clone()
+                ..report.clone()
             });
-            self.progress_id = Some(report.id);
         }
         let state = stop_reason.map_or(AttemptState::Running, |reason| {
             AttemptState::CancelRequested { reason }

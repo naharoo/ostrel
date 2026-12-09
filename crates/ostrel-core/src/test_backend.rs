@@ -38,7 +38,7 @@ use ostrel_backend::types::{
     Cursor, DecidedOutcome, DedupRecord, DedupRecordState, DedupTerms, DispatchSpec, Event,
     EventStream, Expired, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState,
     LedTo, Made, Moved, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RecordEffect, RegFilter,
-    RegRenewal, Registration, RegistrationInfo, ReportId, Resolve, ResolveReason, ResolveTarget,
+    RegRenewal, Registration, RegistrationInfo, Resolve, ResolveReason, ResolveTarget,
     Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq, SessionId, StoppingMark,
     StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Target, Transition, WrappedDek,
     dedup_hash, expires_at,
@@ -309,7 +309,6 @@ struct StoredCall {
     /// The latest progress report of any attempt of the call.
     progress: Option<Progress>,
     /// The id of the report `progress` holds.
-    progress_id: Option<ReportId>,
     /// The branches of a Broadcast, one per group of its membership snapshot; empty for a unicast call.
     branches: Branches,
 }
@@ -1069,7 +1068,6 @@ impl FakeBackend {
                 collect: None,
                 decided: None,
                 progress: None,
-                progress_id: None,
                 branches: Branches::default(),
             },
         );
@@ -3186,14 +3184,7 @@ fn renew_attempt(
         .admitted
         .get(&attempt_ref.call_id)
         .and_then(|stored| progress_interval(&stored.call.record));
-    let recorded_id = state
-        .admitted
-        .get(&attempt_ref.call_id)
-        .and_then(|stored| stored.progress_id);
-    let fresh = entry
-        .progress
-        .as_ref()
-        .filter(|report| recorded_id != Some(report.id));
+    let fresh = entry.progress.as_ref();
     let live = state
         .admitted
         .get_mut(&attempt_ref.call_id)
@@ -3230,9 +3221,8 @@ fn renew_attempt(
     {
         stored.progress = Some(Progress {
             at: Some(now.into()),
-            ..report.progress.clone()
+            ..report.clone()
         });
-        stored.progress_id = Some(report.id);
     }
     schedule_attempt_entry(
         &mut state.expiry,

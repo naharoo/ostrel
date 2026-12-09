@@ -3,7 +3,7 @@
 
 use std::num::NonZeroU64;
 
-use ostrel_backend::types::{ReportId, SpanId};
+use ostrel_backend::types::SpanId;
 
 /// Which span ids a node gives: a draw answering a number below the bound it is given. A number at or above the
 /// bound wraps, so no draw leaves the ids, and an id is the number plus one, so none is zero.
@@ -24,11 +24,6 @@ fn random(bound: NonZeroU64) -> u64 {
 impl SpanIdDraw<'_> {
     pub fn draw(&self) -> SpanId {
         SpanId::from_nonzero(self.number())
-    }
-
-    /// An id for a progress report, drawn as a span id is.
-    pub fn draw_report_id(&self) -> ReportId {
-        ReportId::from_nonzero(self.number())
     }
 
     fn number(&self) -> NonZeroU64 {

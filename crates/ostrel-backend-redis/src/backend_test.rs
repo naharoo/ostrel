@@ -1892,10 +1892,7 @@ async fn a_progress_report_of_any_text_is_read_back_as_reported() {
             session_id: SessionId::try_from("s1").unwrap(),
             node_id: NodeId::generate(),
             lease_ttl: Duration::from_secs(30),
-            progress: Some(ostrel_backend::types::ReportedProgress {
-                id: ostrel_backend::types::ReportId::from_nonzero(std::num::NonZeroU64::MIN),
-                progress: report.clone(),
-            }),
+            progress: Some(report.clone()),
         }])
         .await
         .unwrap();

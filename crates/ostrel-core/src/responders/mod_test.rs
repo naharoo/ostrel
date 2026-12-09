@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use ostrel_backend::types::{
     AttemptProgress, CallFilter, CallState, ExpiryKind, ExpirySubject, GroupInfo, LeaseState,
-    RegRenewal, ReportId, StateFilter,
+    RegRenewal, StateFilter,
 };
 use ostrel_backend::{Backend, Clock, ManualClock};
 use ostrel_config::{CapsConfig, RespondersConfig};
@@ -15,7 +15,6 @@ use super::*;
 use crate::responders::credits::{Granted, UnknownRegistration};
 use crate::responders::registration::RegistrationRequest;
 use crate::responders::result::ReportedResult;
-use crate::span_id_draw::SpanIdDraw;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
 use crate::test_support::{
     CallSettings, LOCAL_START_MICROS, SERVED_CONTRACT, access_token, authz_defaults,
@@ -1726,64 +1725,12 @@ async fn a_heartbeat_hands_the_report_of_an_attempt_to_the_backend_with_the_atte
     assert_eq!(entries[0].lease_ttl, LEASE_TTL);
     assert_eq!(
         entries[0]
-            .progress
-            .as_ref()
-            .map(|reported| reported.progress.clone()),
+            .progress.clone(),
         Some(Progress {
             percent: Some(40),
             message: "four tenths".to_owned(),
             at: None
         })
-    );
-}
-
-#[tokio::test]
-async fn a_heartbeat_gives_each_report_the_next_id_its_draw_answers_and_an_entry_without_a_report_none()
- {
-    let mut running = running().await;
-    running.fixture.backend.take_calls();
-    let other = AttemptRef {
-        attempt: AttemptNumber::try_from(2).expect("two is an attempt number"),
-        ..running.attempt.clone()
-    };
-    let entries = [
-        AttemptHeartbeat {
-            attempt: other.clone(),
-            progress: Some(report_of(7, "")),
-        },
-        AttemptHeartbeat {
-            attempt: running.attempt.clone(),
-            progress: None,
-        },
-        AttemptHeartbeat {
-            attempt: running.attempt.clone(),
-            progress: Some(report_of(7, "")),
-        },
-    ];
-    let next = std::sync::atomic::AtomicU64::new(500);
-    let draw = SpanIdDraw {
-        below: &|_bound| next.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
-    };
-    let cel = cel_compiler();
-    let defaults = authz_defaults();
-    let sessions = sessions(&running.fixture, &cel, &defaults).drawing_span_ids_by(draw);
-
-    sessions
-        .heartbeat_attempts(&running.fixture.instance, &mut running.held, &entries)
-        .await
-        .expect("the heartbeat is answered");
-
-    assert_eq!(
-        progress_entries(&running.fixture)
-            .iter()
-            .map(|entry| entry.progress.as_ref().map(|reported| reported.id))
-            .collect::<Vec<_>>(),
-        vec![
-            Some(ReportId::from_nonzero(NonZeroU64::new(501).unwrap())),
-            None,
-            Some(ReportId::from_nonzero(NonZeroU64::new(502).unwrap())),
-        ],
-        "one id per report, in the order of the entries, and none for an entry without a report"
     );
 }
 
@@ -1820,9 +1767,7 @@ async fn a_heartbeat_entry_without_a_report_carries_none_beside_one_that_has_it(
                 (
                     entry.attempt_ref.clone(),
                     entry
-                        .progress
-                        .as_ref()
-                        .map(|reported| reported.progress.clone()),
+                        .progress.clone(),
                 )
             })
             .collect::<Vec<_>>(),

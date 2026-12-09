@@ -150,7 +150,7 @@ pub trait Backend: Send + Sync + 'static {
         // Transition::Applied(Moved)
     async fn progress(&self, p: &[AttemptProgress]) -> Result<Vec<AttemptState>>;
         // renews attempt leases, records progress, re-homes session/node; returns RUNNING|CANCEL_REQUESTED{reason}|GONE
-        // a report carries an id the node drew for it; the backend records it with its own time in `at`, whatever time the entry carries, and an entry whose id is that of the report its branch recorded last is the same report sent again: it keeps its first time and re-arms nothing [SD]
+        // the backend records a report with its own time in `at`, whatever time the entry carries; a `progress` entry delivered twice is recorded twice, the second with the later time, and its effect on the lease is idempotent [SD]
         // a Session renews or re-homes only an attempt it holds: its own, or one claimed through a live registration it holds that belongs to the client the attempt was claimed for; to any other Session the attempt is GONE and nothing changes [SD]
     async fn cancel(&self, s: CallSelector, c: CancelRequest) -> Result<CancelResult>;
         // CancelRequest{reason, by}. No live attempt → queued invocations deleted, COMPLETED(CANCELLED,

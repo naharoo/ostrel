@@ -7,13 +7,13 @@ use super::FaultyBackend;
 use super::event_stream::assert_silent;
 use super::events::next_event;
 use super::samples::{
-    ATTEMPT_LEASE_TTL, earlier, later, new_call, op, report_id, session, stamped, unicast_attempt,
+    ATTEMPT_LEASE_TTL, earlier, later, new_call, op, session, stamped, unicast_attempt,
 };
 use super::scenarios::{call_with_timers, entries_due_for, ok_result, record_of, run};
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::types::{
     AttemptProgress, AttemptResult, AttemptState, CallSelector, CallState, CancelRequest, Channel,
-    Event, ExpiryKind, ExpirySubject, Next, Registration, ReportedProgress, Resolve, ResolveReason,
+    Event, ExpiryKind, ExpirySubject, Next, Registration, Resolve, ResolveReason,
     ResolveTarget, SessionId, Transition,
 };
 use crate::{Backend, BackendError};
@@ -39,24 +39,12 @@ pub(super) fn claimed_on(attempt: &AttemptRef, node_id: NodeId) -> AttemptProgre
     heartbeat(attempt, "responder-session", node_id)
 }
 
-fn report(heartbeat: AttemptProgress, percent: u32) -> AttemptProgress {
-    report_numbered(heartbeat, percent, u64::from(percent) + 1)
-}
-
-/// A report of `percent` that the node drew `number` for.
-pub(super) fn report_numbered(
-    heartbeat: AttemptProgress,
-    percent: u32,
-    number: u64,
-) -> AttemptProgress {
+pub(super) fn report(heartbeat: AttemptProgress, percent: u32) -> AttemptProgress {
     AttemptProgress {
-        progress: Some(ReportedProgress {
-            id: report_id(number),
-            progress: Progress {
-                percent: Some(percent),
-                message: format!("{percent}% done"),
-                at: None,
-            },
+        progress: Some(Progress {
+            percent: Some(percent),
+            message: format!("{percent}% done"),
+            at: None,
         }),
         ..heartbeat
     }

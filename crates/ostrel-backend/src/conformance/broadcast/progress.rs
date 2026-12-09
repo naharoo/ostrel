@@ -10,22 +10,19 @@ use super::{
     retry_branch, start,
 };
 use crate::Backend;
-use crate::conformance::samples::{ATTEMPT_LEASE_TTL, report_id, stamped};
+use crate::conformance::samples::{ATTEMPT_LEASE_TTL, stamped};
 use crate::conformance::scenarios::ok_result;
 use crate::conformance::{BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend};
 use crate::types::{
-    AttemptProgress, AttemptState, CallState, Channel, CollectRule, Event, Next, ReportedProgress,
+    AttemptProgress, AttemptState, CallState, Channel, CollectRule, Event, Next,
     StreamDirection, StreamRef,
 };
 
-fn report_of(percent: u32) -> ReportedProgress {
-    ReportedProgress {
-        id: report_id(u64::from(percent) + 1),
-        progress: Progress {
-            percent: Some(percent),
-            message: format!("{percent}% done"),
-            at: None,
-        },
+fn report_of(percent: u32) -> Progress {
+    Progress {
+        percent: Some(percent),
+        message: format!("{percent}% done"),
+        at: None,
     }
 }
 
@@ -38,7 +35,7 @@ async fn heartbeat_of<B: Backend>(
     backend: &FaultyBackend<B>,
     fleet: &Fleet,
     group: &str,
-    progress: Option<ReportedProgress>,
+    progress: Option<Progress>,
 ) -> Result<(), ConformanceError> {
     heartbeat_of_attempt(backend, fleet, group, 1, progress)
         .await
@@ -51,7 +48,7 @@ async fn heartbeat_of_attempt<B: Backend>(
     fleet: &Fleet,
     group: &str,
     attempt: u32,
-    progress: Option<ReportedProgress>,
+    progress: Option<Progress>,
 ) -> Result<AttemptState, ConformanceError> {
     let responder = fleet.responder(group)?;
     let mut states = backend
@@ -238,7 +235,7 @@ pub async fn f241_a_stopping_attempt_and_a_branch_the_decision_stopped_still_rep
 fn entry_of(
     fleet: &Fleet,
     group: &str,
-    progress: Option<ReportedProgress>,
+    progress: Option<Progress>,
 ) -> Result<AttemptProgress, ConformanceError> {
     let responder = fleet.responder(group)?;
     Ok(AttemptProgress {

@@ -16,7 +16,7 @@ use sha2::{Digest as _, Sha256};
 use super::conformance_start;
 use crate::types::{
     BranchTarget, ClaimId, ClaimRequest, Cursor, DispatchSpec, Expired, ExpiryKind, ExpirySubject,
-    NewCall, Next, NodeInfo, Page, Registration, ReportId, ReportedProgress, RevisionNumber,
+    NewCall, Next, NodeInfo, Page, Registration, RevisionNumber,
     RevisionWrite, Seq, SessionId, SpanId, Target,
 };
 
@@ -215,26 +215,15 @@ pub(crate) fn claim_request(registration: &Registration, claim_id: &str, max: u3
     }
 }
 
-/// The report id whose number is `number`, which is not zero.
-#[expect(
-    clippy::expect_used,
-    reason = "a sample report id number is a non-zero literal"
-)]
-pub(crate) fn report_id(number: u64) -> ReportId {
-    ReportId::from_nonzero(
-        std::num::NonZeroU64::new(number).expect("a sample report id number is not zero"),
-    )
-}
-
 /// The report as the call's record holds it once the Backend recorded it at `at`: its own time, whatever
 /// time the entry carried.
 pub(crate) fn stamped(
-    report: &ReportedProgress,
+    report: &ostrel_proto::ostrel::gateway::v1::Progress,
     at: Ts,
 ) -> ostrel_proto::ostrel::gateway::v1::Progress {
     ostrel_proto::ostrel::gateway::v1::Progress {
         at: Some(at.into()),
-        ..report.progress.clone()
+        ..report.clone()
     }
 }
 
