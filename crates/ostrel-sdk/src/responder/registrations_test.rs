@@ -227,31 +227,144 @@ fn the_labels_of_every_registration_are_one_set_of_instance_labels() {
     );
 }
 
-#[test]
-fn a_label_two_registrations_both_declare_is_refused_because_the_session_says_it_once() {
-    let zone = vec![("zone".to_owned(), "eu-west-1a".to_owned())];
-    let declared = vec![
+fn two_contracts_labelled(
+    orders: &[(&str, &str)],
+    billing: &[(&str, &str)],
+) -> Vec<(Draft, Handlers)> {
+    let labels = |pairs: &[(&str, &str)]| {
+        pairs
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect()
+    };
+    vec![
         (
             Draft {
-                labels: zone.clone(),
+                labels: labels(orders),
                 ..orders_draft()
             },
             handlers(vec![echoing(CREATE)]),
         ),
         (
             Draft {
-                labels: zone,
+                labels: labels(billing),
+                ..billing_draft()
+            },
+            billing_handlers(vec![echoing(ISSUE)]),
+        ),
+    ]
+}
+
+fn labels_of(register: &wire::Register) -> Vec<(String, String)> {
+    let mut labels: Vec<_> = register.labels.clone().into_iter().collect();
+    labels.sort();
+    labels
+}
+
+#[test]
+fn registrations_that_declare_one_label_key_with_two_values_are_held_and_each_registers_with_its_own()
+ {
+    let mut registrations = Registrations::of(two_contracts_labelled(
+        &[("color", "red"), ("zone", "a")],
+        &[("color", "blue")],
+    ))
+    .expect("a label is declared by the registration that names it");
+
+    let registers = registrations.fresh_registers();
+
+    assert_eq!(
+        registers.iter().map(labels_of).collect::<Vec<_>>(),
+        vec![
+            vec![
+                ("color".to_owned(), "red".to_owned()),
+                ("zone".to_owned(), "a".to_owned())
+            ],
+            vec![("color".to_owned(), "blue".to_owned())],
+        ]
+    );
+}
+
+#[test]
+fn the_hello_says_the_labels_of_registrations_that_declare_no_label_twice() {
+    let registrations =
+        Registrations::of(two_contracts_labelled(&[("zone", "a")], &[("tier", "hot")]))
+            .expect("two valid registrations");
+
+    assert_eq!(
+        registrations.labels().as_map(),
+        &[
+            ("tier".to_owned(), "hot".to_owned()),
+            ("zone".to_owned(), "a".to_owned())
+        ]
+        .into_iter()
+        .collect()
+    );
+    assert_eq!(registrations.labels_unsayable_in_a_hello(), None);
+}
+
+#[test]
+fn a_label_two_registrations_both_declare_cannot_be_said_in_a_hello_which_says_none() {
+    let registrations =
+        Registrations::of(two_contracts_labelled(&[("zone", "a")], &[("zone", "a")]))
+            .expect("each registration is valid alone");
+
+    assert_eq!(registrations.labels().as_map(), &BTreeMap::new());
+    assert_eq!(
+        registrations.labels_unsayable_in_a_hello(),
+        Some(&InstanceLabelsError::DeclaredTwice {
+            name: "zone".to_owned()
+        })
+    );
+}
+
+#[test]
+fn registrations_whose_labels_together_are_more_than_a_hello_may_carry_cannot_be_said_in_one() {
+    let ten = |prefix: &str| -> Vec<(String, String)> {
+        (0..10)
+            .map(|index| (format!("{prefix}-{index}"), "v".to_owned()))
+            .collect()
+    };
+    let declared = vec![
+        (
+            Draft {
+                labels: ten("a"),
+                ..orders_draft()
+            },
+            handlers(vec![echoing(CREATE)]),
+        ),
+        (
+            Draft {
+                labels: ten("b"),
                 ..billing_draft()
             },
             billing_handlers(vec![echoing(ISSUE)]),
         ),
     ];
 
+    let registrations = Registrations::of(declared).expect("ten labels each are within the bound");
+
     assert_eq!(
-        Registrations::of(declared).expect_err("a label is declared once"),
-        RegistrationError::Labels(InstanceLabelsError::DeclaredTwice {
-            name: "zone".to_owned()
-        })
+        registrations.labels_unsayable_in_a_hello(),
+        Some(&InstanceLabelsError::TooMany { count: 20 })
+    );
+}
+
+#[test]
+fn a_registration_that_declares_more_labels_than_an_instance_may_is_refused_when_it_is_declared() {
+    let seventeen: Vec<(String, String)> = (0..17)
+        .map(|index| (format!("label-{index:02}"), "v".to_owned()))
+        .collect();
+    let declared = vec![(
+        Draft {
+            labels: seventeen,
+            ..orders_draft()
+        },
+        handlers(vec![echoing(CREATE)]),
+    )];
+
+    assert_eq!(
+        Registrations::of(declared).expect_err("seventeen labels"),
+        RegistrationError::Labels(InstanceLabelsError::TooMany { count: 17 })
     );
 }
 

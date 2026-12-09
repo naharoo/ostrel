@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -13,6 +14,8 @@ use crate::client::{SDK_NAME, SDK_VERSION};
 use crate::responder::ctx::Cancelled;
 use crate::responder::frames::SessionViolation;
 use crate::responder::handlers::{DeclaredReply, Handled, Handler};
+use crate::responder::labels::InstanceLabelsError;
+use crate::responder::registration::RegistrationError;
 use crate::responder::serve::{Serve, ServeError};
 use crate::responder::test_support::{
     BILLING_CONTENT_HASH, BILLING_DESCRIPTOR_SET, CALL, CONTENT_HASH, CREATE, DEADLINE,
@@ -22,7 +25,7 @@ use crate::responder::test_support::{
     invocation_through, invocation_with_time_left, issued, issuing_tokens, registered,
     registered_as, result_ack, running, running_state, serving, settled, tokens_that_answer,
     tokens_that_stop_answering_after, welcome, welcome_listing_drain_ack,
-    welcome_listing_time_left, wire_attempt,
+    welcome_listing_registration_labels, welcome_listing_time_left, wire_attempt,
 };
 use crate::test_support::{NOW, at, within_real_time};
 use crate::token::TokenError;
@@ -75,6 +78,7 @@ async fn a_responder_opens_its_session_with_a_hello_that_names_the_sdk_and_its_i
             capabilities: vec![
                 "drain_ack".to_owned(),
                 "progress".to_owned(),
+                "registration_labels".to_owned(),
                 "resume".to_owned(),
                 "time_left".to_owned()
             ],
@@ -1675,6 +1679,7 @@ async fn one_registration_writes_these_frames_in_this_order_from_its_hello_to_it
                 capabilities: vec![
                     "drain_ack".to_owned(),
                     "progress".to_owned(),
+                    "registration_labels".to_owned(),
                     "resume".to_owned(),
                     "time_left".to_owned()
                 ],
@@ -1743,6 +1748,7 @@ fn orders_register(reg_id: &str) -> wire::Register {
         capacity: 2,
         descriptor_set: DESCRIPTOR_SET.to_vec(),
         descriptor_hash: CONTENT_HASH.to_owned(),
+        labels: HashMap::new(),
     }
 }
 
@@ -1755,6 +1761,7 @@ fn billing_register(reg_id: &str) -> wire::Register {
         capacity: 1,
         descriptor_set: BILLING_DESCRIPTOR_SET.to_vec(),
         descriptor_hash: BILLING_CONTENT_HASH.to_owned(),
+        labels: HashMap::new(),
     }
 }
 
@@ -3194,4 +3201,92 @@ async fn a_node_that_lists_time_left_and_sends_none_leaves_the_deadline_instant_
         stopped_after(welcome_listing_time_left(), at(DEADLINE), None).await,
         Duration::from_secs(30)
     );
+}
+
+fn serving_clashing_labels(node: &Arc<FakeNode>) -> Serve {
+    client_of(node, issuing_tokens())
+        .serve(handlers(vec![echoing(CREATE)]))
+        .group("orders-group")
+        .capacity(2)
+        .label("color", "red")
+        .and_serve(billing_handlers(vec![echoing(ISSUE)]))
+        .group("billing-group")
+        .capacity(1)
+        .label("color", "blue")
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_node_that_lists_registration_labels_is_given_each_registration_with_its_own_labels_and_a_hello_that_says_none()
+ {
+    let node = FakeNode::new();
+    let _running = running(serving_clashing_labels(&node));
+    let mut session = node.session().await;
+
+    let hello = session.hello().await;
+    session
+        .send(server::Frame::Welcome(welcome_listing_registration_labels()))
+        .await;
+    let first = session.register().await;
+    let second = session.register().await;
+
+    assert_eq!(hello.instance_labels, HashMap::new());
+    assert_eq!(
+        first,
+        wire::Register {
+            labels: [("color".to_owned(), "red".to_owned())].into(),
+            ..orders_register("")
+        }
+    );
+    assert_eq!(
+        second,
+        wire::Register {
+            labels: [("color".to_owned(), "blue".to_owned())].into(),
+            ..billing_register("")
+        }
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_node_that_lists_no_registration_labels_ends_a_responder_whose_labels_cannot_be_said_in_one_hello_before_it_registers_anything()
+ {
+    let node = FakeNode::new();
+    let running = running(serving_clashing_labels(&node));
+    let mut session = node.session().await;
+
+    session.hello().await;
+    session.send(server::Frame::Welcome(welcome())).await;
+
+    assert_eq!(
+        running.ended().await,
+        Err(ServeError::Registration(RegistrationError::Labels(
+            InstanceLabelsError::DeclaredTwice {
+                name: "color".to_owned()
+            }
+        )))
+    );
+    assert_eq!(session.written(), Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_node_that_lists_no_registration_labels_is_sent_the_registers_as_before_and_the_labels_in_the_hello()
+ {
+    let node = FakeNode::new();
+    let _running = running(
+        client_of(&node, issuing_tokens())
+            .serve(handlers(vec![echoing(CREATE)]))
+            .group("orders-group")
+            .capacity(2)
+            .label("zone", "eu-west-1a"),
+    );
+    let mut session = node.session().await;
+
+    let hello = session.hello().await;
+    session.send(server::Frame::Welcome(welcome())).await;
+    let register = session.register().await;
+
+    assert_eq!(
+        hello.instance_labels,
+        [("zone".to_owned(), "eu-west-1a".to_owned())].into()
+    );
+    assert_eq!(register, orders_register(""));
 }
