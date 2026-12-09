@@ -79,7 +79,6 @@ Each is behaviour that works today, in a crate that should not own it. Moving on
 
 | Rule | Where it is | Where it belongs |
 |---|---|---|
-| A client-auth listener needs an `auth.client` section | A startup abort in `ostrel` | `ostrel-config`'s validation, so `config check` catches it in CI instead of at rollout |
 | Turning an access token into a session token | Re-sequenced in `ostrel`, beside the same two mappings that identify a caller | `ostrel-core`, in the responders |
 | The `payload` key document of `keygen`: its shape, key length, encoding and naming | `ostrel` | `ostrel-crypto`, which is empty until M7, which moves it |
 | Reading the `(ostrel.op)` option, and deprecated-on-the-rpc-or-its-service | Written twice: private to `ostrel-registry`, and again in `ostrel-codegen` | `ostrel-proto` |
@@ -91,7 +90,6 @@ Each is behaviour that works today, in a crate that should not own it. Moving on
 |---|---|
 | Largest message | 32 MiB is a crate constant because `listeners[]` has no field for it. M5 adds the key. |
 | Token endpoint rate limits | They have no config key, so an operator cannot tune them. |
-| `control.ui.enabled` | It defaults to `true`, which makes `control.public_url` required, in a release that serves no UI. Every fixture has to turn it off. M6 settles the default. |
 | `ContentHash` in the SDK | `ostrel-sdk` does not re-export it, so a generated stub leaves `CallHeader.descriptor_hash` unset rather than make every user depend on `ostrel-proto` for one log field. M8 re-exports it. |
 | A runtime version check | A stub declares the runtime range it needs, and `ostrel-sdk` has nothing that checks it. M3 builds the check. |
 | Instance labels per registration | [§18.3](spec/18-responders.md) makes labels part of a registration, and the wire carries them only in the `Hello`, so the labels of a responder's registrations are merged into one set and a label two of them declare is refused. [ADR 0087](adr/0087-one-session-for-every-contract-a-responder-serves.md). |

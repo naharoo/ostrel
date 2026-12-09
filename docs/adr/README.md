@@ -72,7 +72,7 @@ File names are `NNNN-kebab-case-title.md`.
 | [0044](0044-cel-library-and-compile-time-checking.md) | CEL library and compile-time checking | Accepted; amended by 0056 |
 | [0045](0045-descriptor-canonicalisation.md) | Descriptor canonicalisation | Accepted |
 | [0046](0046-backend-port-types.md) | Backend port types | Accepted; amended by 0052, 0055, 0066 |
-| [0047](0047-config-structural-validation.md) | Config structural validation | Accepted; amended by 0054 |
+| [0047](0047-config-structural-validation.md) | Config structural validation | Accepted; amended by 0054, 0201 |
 | [0048](0048-op-policy-model-layer-merge-and-caps.md) | Op Policy model, layer merge and caps | Accepted; amended by 0054, 0056 and 0057 |
 | [0049](0049-ostrel-duration-grammar.md) | Ostrel duration grammar | Accepted; amended by 0056 |
 | [0050](0050-conformance-harness-and-fault-injection.md) | Conformance harness and fault injection | Accepted; amended by 0052 |
@@ -209,3 +209,5 @@ File names are `NNNN-kebab-case-title.md`.
 | [0185](0185-a-node-sets-no-delay-on-every-connection-a-listener-accepts.md) | A node sets no-delay on every connection a listener accepts | Accepted |
 | [0186](0186-a-registration-is-woken-by-the-notifications-of-its-queues-and-polls-where-it-has-none.md) | A registration is woken by the notifications of its queues and polls where it has none | Accepted |
 | [0187](0187-the-backoff-draw-of-a-node-is-injected-into-everything-that-ends-an-attempt.md) | The backoff draw of a node is injected into everything that ends an attempt | Accepted |
+| [0200](0200-the-control-ui-is-off-until-a-release-serves-one.md) | The control UI is off until a release serves one | Accepted |
+| [0201](0201-a-client-auth-listener-without-an-auth-client-section-is-a-structural-violation.md) | A client-auth listener without an `auth.client` section is a structural violation | Accepted; amends 0047 |
