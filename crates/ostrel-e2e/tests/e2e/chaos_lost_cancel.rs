@@ -72,7 +72,9 @@ fn schedule_of(chaos: &mut Chaos) -> Schedule {
 }
 
 fn options() -> ostrel_e2e::cluster::ClusterOptions {
-    with_tokens_out_of_reach_of_the_clock(on_a_manual_clock(NODES))
+    let mut manual = on_a_manual_clock(NODES);
+    manual.extra.interference = true;
+    with_tokens_out_of_reach_of_the_clock(manual)
 }
 
 fn pid_of(cluster: &Cluster, node: usize) -> Result<u32, Box<dyn std::error::Error>> {

@@ -40,7 +40,7 @@ pub struct Launch {
 
 /// The directory whose arm files the node honours, or none where the scenario arms nothing.
 pub(crate) fn chaos_dir_of(launch: &Launch) -> Option<&Path> {
-    Some(&launch.dir)
+    launch.extra.interference.then_some(launch.dir.as_path())
 }
 
 /// Why a node did not start.

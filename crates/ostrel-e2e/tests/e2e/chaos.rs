@@ -166,7 +166,8 @@ mod no_call_is_lost {
     }
 
     pub(super) fn options() -> ClusterOptions {
-        let manual = on_a_manual_clock(NODES);
+        let mut manual = on_a_manual_clock(NODES);
+        manual.extra.interference = true;
         with_tokens_out_of_reach_of_the_clock(ClusterOptions {
             timing: Timing {
                 dispatch_grace: DISPATCH_GRACE,
@@ -1504,6 +1505,7 @@ mod exact_quotas {
             ConfigOptions::default(),
         );
         options.timing.dispatch_grace = DISPATCH_GRACE;
+        options.extra.interference = true;
         let mut cluster = cluster_with(options).await?;
         let mut responder = cluster.responder(survivor_of(schedule.victim), "warehouse", 16)?;
         let mut everyone = Vec::new();
@@ -1585,7 +1587,7 @@ mod exact_quotas {
     }
 
     async fn play_rate(schedule: Schedule) -> Test {
-        let mut cluster = cluster_with(quota_options(
+        let mut options = quota_options(
             NODES,
             &rate_quota(
                 "create-rate",
@@ -1595,8 +1597,9 @@ mod exact_quotas {
                 "exact",
             ),
             ConfigOptions::default(),
-        ))
-        .await?;
+        );
+        options.extra.interference = true;
+        let mut cluster = cluster_with(options).await?;
         let _responder = cluster.responder(survivor_of(schedule.victim), "warehouse", 16)?;
         let callers = live_callers(&cluster, schedule).await?;
         let probe = callers.first().ok_or("no caller")?.clone();
