@@ -25,6 +25,7 @@ const RENEWED_TOKEN_HELD: Duration = Duration::from_secs(60);
 
 /// Why a responder stopped serving.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum ServeError {
     #[error(transparent)]
     Registration(#[from] RegistrationError),

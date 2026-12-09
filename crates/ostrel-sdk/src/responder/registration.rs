@@ -43,6 +43,7 @@ impl Default for Draft {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum RegistrationError {
     /// A fault of one registration of a responder that declares several.
     #[error("registration {position}{}: {source}", in_group(group.as_deref()))]

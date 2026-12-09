@@ -13,6 +13,7 @@ pub const MAX_INSTANCE_LABEL_BYTES: usize = 256;
 pub struct InstanceLabels(BTreeMap<String, String>);
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum InstanceLabelsError {
     #[error(
         "a responder instance declares {count} labels, more than the {MAX_INSTANCE_LABELS} allowed"

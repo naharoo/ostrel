@@ -104,6 +104,7 @@ impl SessionStream {
 
 /// Why an rpc on the gateway answered no result.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum RpcFailed {
     #[error("the gateway answered {code:?}: {message}")]
     Refused { code: RpcCode, message: String },

@@ -328,6 +328,7 @@ impl std::error::Error for Failure {
 /// What the sdk stood in for: the `Final` frame the gateway never sent, or the call or result it could not
 /// pass on. Each message says its own level; the cause of an interruption is its source.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum Interruption {
     #[error(
         "the call's stream broke before Ostrel accepted the call, which may have admitted it already"
@@ -373,6 +374,7 @@ pub enum Interruption {
 
 /// Why a call's stream carries no more frames, with no outcome of the call on it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum StreamBroken {
     #[error("the gateway ended the call's stream {code:?}: {message}")]
     Rpc { code: RpcCode, message: String },
@@ -389,6 +391,7 @@ pub enum StreamBroken {
 
 /// How the gateway's frames fail to form a request-response call a caller can follow.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum ProtocolViolation {
     #[error("a server frame of the call's stream carries no frame")]
     EmptyFrame,
@@ -440,6 +443,7 @@ pub enum ProtocolViolation {
 
 /// The kinds of server frame a call stream carries, so a frame out of place can be named.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ServerFrameKind {
     Accepted,
     Item,

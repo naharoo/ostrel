@@ -44,6 +44,7 @@ const CAPABILITIES_OF_SDK: &str = "ostrel-capabilities";
 
 /// Why a client cannot be connected to its gateway.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ConnectError {
     #[error("`{endpoint}` is no address this sdk can connect to")]
     EndpointUnusable { endpoint: Endpoint },

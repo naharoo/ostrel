@@ -59,6 +59,7 @@ pub struct Client {
 
 /// Why a client cannot be built.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ClientError {
     #[error(transparent)]
     Config(#[from] ConfigError),
@@ -132,6 +133,7 @@ impl Joined {
 
 /// Whether a status read asks for the result a finished call kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StatusRead {
     StateOnly,
     WithResult,

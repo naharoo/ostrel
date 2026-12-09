@@ -1,7 +1,7 @@
 //! What a caller sees of the sdk's public enums from outside the crate: an enum the sdk may add a variant to
 //! is matched with a wildcard arm that the compiler accepts only because the enum is non-exhaustive, and an
 //! enum every caller must match in full is matched without one.
-#![warn(unreachable_patterns)]
+#![deny(unreachable_patterns)]
 use ostrel_sdk as sdk;
 
 #[test]

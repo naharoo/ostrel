@@ -85,6 +85,7 @@ impl fmt::Debug for ForwardedToken {
 
 /// Why an attempt is being stopped, which a handler that stops cooperates with.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Cancelled {
     /// The call was cancelled, or the node stopped the attempt for another reason it names.
     Requested {
@@ -122,6 +123,7 @@ pub(crate) struct Progress {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum ProgressError {
     #[error("a progress of {percent} percent is more than {MAX_PERCENT}")]
     PercentOver100 { percent: u8 },

@@ -233,6 +233,7 @@ pub(crate) enum InvocationFault {
 
 /// How the node's frames fail to form a session a responder can serve.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum SessionViolation {
     #[error("a server frame of the session carries no frame")]
     EmptyFrame,
