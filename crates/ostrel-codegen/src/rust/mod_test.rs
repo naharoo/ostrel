@@ -1565,3 +1565,21 @@ service OrdersCreateBranch {
         }
     );
 }
+
+#[test]
+fn the_builders_of_a_call_take_plain_values() {
+    let stub = orders_stub(ONE_OP);
+
+    assert_declares(
+        &stub,
+        "    pub fn on_behalf_of(mut self, user: &str) -> Self {",
+    );
+    assert_declares(
+        &stub,
+        "    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {",
+    );
+    assert_declares(
+        &stub,
+        "    pub fn metadata(mut self, name: &str, value: &str) -> Self {",
+    );
+}

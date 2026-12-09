@@ -40,19 +40,26 @@ impl CallOptions {
         if let Some(key) = self.idempotency_key {
             call = call.idempotency_key(key);
         }
-        if let Some(user) = self.on_behalf_of.and_then(|user| user.parse::<UserToken>().ok()) {
+        if let Some(user) = self.on_behalf_of {
+            let user = user.parse::<UserToken>().map_err(|error| Interruption::InvalidRequest {
+                detail: format!("the user token of the call is not valid: {error}"),
+            })?;
             call = call.on_behalf_of(user);
         }
-        if let Some(timeout) = self.timeout.and_then(|timeout| CallTimeout::try_from(timeout).ok()) {
+        if let Some(timeout) = self.timeout {
+            let timeout = CallTimeout::try_from(timeout).map_err(|error| Interruption::InvalidRequest {
+                detail: format!("the timeout of the call is not valid: {error}"),
+            })?;
             call = call.timeout(timeout);
         }
         if let Some(group) = self.target_group {
             call = call.target_group(group);
         }
         for (name, value) in self.metadata {
-            if let Ok(name) = name.parse::<MetadataName>() {
-                call = call.metadata(name, value);
-            }
+            let name = name.parse::<MetadataName>().map_err(|error| Interruption::InvalidRequest {
+                detail: format!("the metadata name of the call is not valid: {error}"),
+            })?;
+            call = call.metadata(name, value);
         }
         Ok(call)
     }

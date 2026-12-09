@@ -160,6 +160,14 @@ async fn connected() -> Result<(Client, Arc<Node>), Box<dyn Error>> {
     Ok((Client::connect(&config).await?, node))
 }
 
+fn read(node: &Node) -> Result<Vec<CallHeader>, Box<dyn Error>> {
+    Ok(node
+        .headers
+        .lock()
+        .map_err(|_poisoned| "the headers are poisoned")?
+        .clone())
+}
+
 fn request() -> pb::CancelOrderRequest {
     pb::CancelOrderRequest {
         order_id: "o-1".to_owned(),
@@ -188,9 +196,9 @@ async fn assert_refused_before_sending(
         OrdersClient::new(&client).r#move(request()).into_future(),
     )
     .await??;
-    let headers = node.headers.lock().expect("the test's own headers");
+    let headers = read(&node)?;
     assert_eq!(headers.len(), 1);
-    assert_eq!(headers[0].timeout, None);
+    assert_eq!(headers.first().map(|header| header.timeout), Some(None));
     Ok(())
 }
 
@@ -291,11 +299,13 @@ async fn valid_plain_values_reach_the_node_in_the_header_of_the_call() -> Result
     )
     .await??;
 
-    let headers = node.headers.lock().expect("the test's own headers");
-    assert_eq!(headers.len(), 1);
-    assert_eq!(headers[0].on_behalf_of, "user.jwt");
+    let headers = read(&node)?;
+    let [header] = headers.as_slice() else {
+        return Err(format!("the node read {} headers", headers.len()).into());
+    };
+    assert_eq!(header.on_behalf_of, "user.jwt");
     assert_eq!(
-        headers[0].timeout,
+        header.timeout,
         Some(prost_types::Duration {
             seconds: 10,
             nanos: 0
