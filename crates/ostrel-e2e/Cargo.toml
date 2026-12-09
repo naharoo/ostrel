@@ -31,6 +31,8 @@ tokio = { workspace = true, features = ["io-std", "io-util", "macros", "net", "p
 uuid = { workspace = true }
 
 [dev-dependencies]
+futures-util = { workspace = true }
+ostrel-backend-memory = { path = "../ostrel-backend-memory" }
 ostrel-config = { path = "../ostrel-config" }
 tokio = { workspace = true, features = ["test-util"] }
 

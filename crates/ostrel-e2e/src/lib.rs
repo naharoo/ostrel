@@ -5,6 +5,7 @@
 //! scenario kills it.
 
 pub mod chaos;
+pub mod chaos_backend;
 pub mod cluster;
 pub mod config_options;
 pub mod container_name;
