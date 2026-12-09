@@ -1862,6 +1862,8 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "clap",
+ "hyper",
+ "hyper-util",
  "ostrel-auth",
  "ostrel-backend",
  "ostrel-backend-memory",

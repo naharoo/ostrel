@@ -108,6 +108,7 @@ async fn a_router_is_served_with_the_peer_address_attached() {
         listener,
         Connections::new(),
         peer_router(),
+        None,
         async move {
             let _asked = stopped.await;
         },
@@ -145,9 +146,15 @@ async fn a_request_in_flight_when_serving_is_asked_to_stop_is_still_answered() {
         }),
     );
     let (stop, stopped) = oneshot::channel::<()>();
-    let serving = tokio::spawn(serving(listener, Connections::new(), router, async move {
-        let _asked = stopped.await;
-    }));
+    let serving = tokio::spawn(serving(
+        listener,
+        Connections::new(),
+        router,
+        None,
+        async move {
+            let _asked = stopped.await;
+        },
+    ));
     let mut connection = TcpStream::connect(address).await.expect("the node accepts");
     connection
         .write_all(b"GET /slow HTTP/1.1\r\nHost: node\r\nConnection: close\r\n\r\n")
@@ -185,6 +192,7 @@ async fn a_connection_a_port_serves_is_counted_while_it_is_open_and_not_after_th
         listener,
         connections.clone(),
         peer_router(),
+        None,
         async move {
             let _asked = stopped.await;
         },
@@ -214,6 +222,7 @@ async fn a_port_that_has_stopped_serving_refuses_new_connections() {
         listener,
         Connections::new(),
         peer_router(),
+        None,
         async move {
             let _asked = stopped.await;
         },
@@ -268,7 +277,7 @@ async fn a_connection_a_port_accepts_sends_what_it_writes_at_once() {
     };
     let _client = bounded_connect(address).await;
 
-    let (accepted, _peer) = axum::serve::Listener::accept(&mut counting).await;
+    let (accepted, _peer) = counting.accept().await;
 
     assert!(
         accepted
@@ -403,9 +412,15 @@ async fn a_request_that_never_answers_ends_with_the_cut_and_serving_returns() {
         }),
     );
     let (stop, stopped) = oneshot::channel::<()>();
-    let serving = tokio::spawn(serving(listener, connections.clone(), router, async move {
-        let _asked = stopped.await;
-    }));
+    let serving = tokio::spawn(serving(
+        listener,
+        connections.clone(),
+        router,
+        None,
+        async move {
+            let _asked = stopped.await;
+        },
+    ));
     let mut connection = TcpStream::connect(address).await.expect("the node accepts");
     connection
         .write_all(b"GET /never HTTP/1.1\r\nHost: node\r\n\r\n")
@@ -673,9 +688,15 @@ async fn an_http2_client_that_never_answers_the_shutdown_ping_is_ended_by_the_cu
         }),
     );
     let (stop, stopped) = oneshot::channel::<()>();
-    let serving = tokio::spawn(serving(listener, connections.clone(), router, async move {
-        let _asked = stopped.await;
-    }));
+    let serving = tokio::spawn(serving(
+        listener,
+        connections.clone(),
+        router,
+        None,
+        async move {
+            let _asked = stopped.await;
+        },
+    ));
     let mut client = TcpStream::connect(address).await.expect("the node accepts");
     let headers = [&[0x83_u8, 0x86, 0x84, 0x01, 0x04][..], b"node"].concat();
     for bytes in [
