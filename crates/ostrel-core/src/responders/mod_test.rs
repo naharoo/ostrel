@@ -4171,6 +4171,140 @@ async fn claims_made_behind(junk: usize) -> (usize, usize) {
     (claims, claimed.len())
 }
 
+/// A registration with `credits`, and ahead of the one invocation it may take `junk` queued invocations whose queue
+/// expiry has come.
+async fn registered_behind(junk: usize, credits: u32) -> (Fixture, SessionRegistrations, RegId) {
+    let clock = backend_clock();
+    let fixture = fixture_on(Arc::clone(&clock)).await;
+    let mut held = SessionRegistrations::default();
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+    held.grant_more(&registered.reg_id, credits)
+        .expect("the Session holds it");
+    let soon = Ts::try_from(clock.now().unix_micros() + 1_000_000).expect("the expiry is valid");
+    for _ in 0..junk {
+        queued_call_expiring_at(&fixture, |_policy| {}, soon).await;
+    }
+    queued_call(&fixture).await;
+    clock
+        .advance(Duration::from_secs(2))
+        .expect("test time stays in range");
+    fixture.backend.take_calls();
+    (fixture, held, registered.reg_id)
+}
+
+fn claim_requests(fixture: &Fixture) -> Vec<ostrel_backend::types::ClaimRequest> {
+    fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            FakeCall::ClaimInvocations(request) => Some(request),
+            _ => None,
+        })
+        .collect()
+}
+
+async fn one_turn(
+    fixture: &Fixture,
+    held: &mut SessionRegistrations,
+    reg_id: &RegId,
+) -> Vec<Invocation> {
+    with_sessions!(fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, held, reg_id)
+            .await
+            .expect("the claim is answered")
+    })
+}
+
+#[tokio::test]
+async fn a_chain_is_at_most_four_claims_a_turn_and_the_next_turn_goes_on_from_its_continuation() {
+    let (fixture, mut held, reg_id) = registered_behind(4 * 256 + 1, 2).await;
+
+    let first = one_turn(&fixture, &mut held, &reg_id).await;
+    let first_requests = claim_requests(&fixture);
+    assert_eq!(
+        (first.len(), first_requests.len()),
+        (0, 4),
+        "four claims pass over 1024 entries, and the turn returns"
+    );
+    assert_eq!(first_requests[0].continuation, None);
+    assert_eq!(
+        held.continuing_claims(),
+        vec![reg_id],
+        "the registration's next claim goes on from where the fourth stopped, with no wake or tick"
+    );
+
+    with_sessions!(&fixture, |sessions| {
+        sessions
+            .renew(&fixture.instance, &mut held)
+            .await
+            .expect("the frame between the turns is handled")
+    });
+    assert!(
+        fixture
+            .backend
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, FakeCall::Renew { .. })),
+        "the Session handled a frame between the two turns"
+    );
+    let second = one_turn(&fixture, &mut held, &reg_id).await;
+    let second_requests = claim_requests(&fixture);
+    assert_eq!(
+        (second.len(), second_requests.len()),
+        (1, 1),
+        "the fifth claim takes the invocation"
+    );
+    assert!(
+        second_requests[0].continuation.is_some(),
+        "and starts after the entries the first turn passed over, not at the head"
+    );
+    assert_eq!(held.continuing_claims(), Vec::<RegId>::new());
+}
+
+#[tokio::test]
+async fn a_drain_read_between_the_turns_of_a_chain_stops_it() {
+    let (fixture, mut held, reg_id) = registered_behind(4 * 256 + 1, 2).await;
+    one_turn(&fixture, &mut held, &reg_id).await;
+    assert_eq!(claim_requests(&fixture).len(), 4);
+
+    held.stop_credits();
+    let after = one_turn(&fixture, &mut held, &reg_id).await;
+
+    assert_eq!(after.len(), 0);
+    assert_eq!(claim_requests(&fixture).len(), 0, "no claim is made after the Drain");
+    assert_eq!(held.continuing_claims(), Vec::<RegId>::new());
+}
+
+#[tokio::test]
+async fn a_chains_lost_claim_is_repeated_once_with_its_continuation_after_a_drain_and_nothing_is_owed_after() {
+    let (fixture, mut held, reg_id) = registered_behind(600, 2).await;
+    fixture
+        .backend
+        .fail_after(FailingMethod::ClaimAnswerLost, 1, 1);
+    one_turn(&fixture, &mut held, &reg_id).await;
+    let made = claim_requests(&fixture);
+    assert_eq!(made.len(), 2, "the second claim of the chain lost its answer");
+    assert_eq!(held.unanswered_claims(), vec![reg_id]);
+
+    held.stop_credits();
+    one_turn(&fixture, &mut held, &reg_id).await;
+    let repeated = claim_requests(&fixture);
+
+    assert_eq!(
+        repeated,
+        vec![made[1].clone()],
+        "exactly one request: the repeat, with its id and its continuation"
+    );
+    assert_eq!(held.unanswered_claims(), Vec::<RegId>::new());
+}
+
 #[tokio::test]
 async fn a_claim_that_stopped_at_the_bound_is_made_again_at_once_until_the_invocation_is_reached() {
     let mut made = Vec::new();

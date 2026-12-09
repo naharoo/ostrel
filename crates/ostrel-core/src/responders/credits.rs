@@ -336,6 +336,11 @@ impl SessionRegistrations {
         given_up
     }
 
+    /// The registrations whose next claim goes on from where an earlier claim of the same turn stopped.
+    pub fn continuing_claims(&self) -> Vec<RegId> {
+        Vec::new()
+    }
+
     /// The registrations whose last claim has no answer, which a repeat of it settles: also one the responder
     /// gave up since.
     pub fn unanswered_claims(&self) -> Vec<RegId> {
