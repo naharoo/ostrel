@@ -558,6 +558,53 @@ async fn a_request_never_written_is_submitted_again_with_the_time_the_call_has_l
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_time_left_for_the_second_sending_is_counted_on_the_monotonic_clock()
+-> Result<(), RpcFailed> {
+    let fake = FakeGateway::answering(vec![
+        Answer::Delayed(Duration::from_secs(10), Box::new(Answer::NeverWritten)),
+        Answer::Closing(vec![responded(b"the response")]),
+    ]);
+    let started = tokio::time::Instant::now();
+    let an_hour = Duration::from_secs(3600);
+    let gateway = Gateway::new(
+        fake.rpcs(),
+        ClientTokens::new(credentials(), issuing_tokens(&Arc::new(Mutex::new(0)))),
+        ReconnectBackoff::drawn_by(Arc::new(|_window| Duration::ZERO)),
+        Arc::new(move || {
+            let elapsed = started.elapsed();
+            if elapsed < Duration::from_secs(10) {
+                at(NOW) + elapsed
+            } else {
+                at(NOW) + elapsed - an_hour
+            }
+        }),
+    );
+
+    gateway
+        .invoke(header_with_timeout(30), Following::Result)
+        .await?;
+
+    assert_eq!(
+        fake.headers()
+            .iter()
+            .map(|header| header.timeout)
+            .collect::<Vec<_>>(),
+        vec![
+            Some(prost_types::Duration {
+                seconds: 30,
+                nanos: 0
+            }),
+            Some(prost_types::Duration {
+                seconds: 20,
+                nanos: 0
+            })
+        ],
+        "the wall clock stepped back an hour during the first sending, and the time left is still what the caller's timeout leaves"
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_first_submission_is_written_on_the_shared_connection_and_one_made_again_on_a_fresh_one()
 -> Result<(), RpcFailed> {
     let fake = FakeGateway::answering(vec![
