@@ -19,6 +19,7 @@ mod cluster_deaths;
 mod contract_cli;
 mod contract_revisions;
 mod control_port;
+mod dead_group_member;
 mod deadlines;
 mod dedup;
 mod deregistered_stop;
