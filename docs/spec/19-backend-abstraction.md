@@ -4,7 +4,7 @@
 
 1. **Semantic, atomic operations.** Each trait method performs one atomic state transition of Ostrel's state machines (call, attempt, registration, stream, dedup, quota). Backends implement them natively (Redis Lua scripts; a future Postgres adapter would use SQL transactions). There are no generic get/set/CAS primitives in the trait.
 2. **The core owns policy; the backend owns state.** Backends never evaluate CEL, never decide retries, never compute timeouts or backoff. When a transition depends on policy, the core computes the decision and passes it in (e.g. `Next::RetryAt(ts)`), and the backend applies it only if its preconditions still hold (optimistic concurrency on attempt identity).
-3. **Idempotent where retried.** Methods that nodes may retry after a timeout MUST be idempotent: repeating the same request yields the same result and no extra effect. This covers `admit` (by `call_id`: a replay returns the original `Admitted`/`Attached`/`Conflict`; a `Throttled` result changed nothing and is simply re-evaluated), `register` (by `reg_id`), `complete` (an exact replay — same attempt ref and result hash — returns the original `Completion`), `resolve` (stale-checked), `dispatch` (precondition-checked), `claim_invocations` (by `claim_id`: a replay within 60 s [SD] returns the same invocations), `append` (by seq + payload hash), `grant` (monotonic), `cancel`, `progress`, `put_revision`, `ack_expired`.
+3. **Idempotent where retried.** Methods that nodes may retry after a timeout MUST be idempotent: repeating the same request yields the same result and no extra effect. This covers `admit` (by `call_id`: a replay returns the original `Admitted`/`Attached`/`Conflict`, whatever span id it carries; the one stored first stands; a `Throttled` result changed nothing and is simply re-evaluated), `register` (by `reg_id`), `complete` (an exact replay — same attempt ref and result hash — returns the original `Completion`), `resolve` (stale-checked), `dispatch` (precondition-checked), `claim_invocations` (by `claim_id`: a replay within 60 s [SD] returns the same invocations, with the span ids of its first send whatever it carries), `append` (by seq + payload hash), `grant` (monotonic), `cancel`, `progress`, `put_revision`, `ack_expired`.
 4. **Backend time.** Every comparison against `expires_at`, deadlines, leases or quota windows happens inside the backend using its own clock. `now()` exposes that clock to nodes.
 5. **Lazy expiry for correctness.** Every read treats records whose `expires_at ≤ now` as absent. Deletion (sweeping, native TTL) is only an optimization.
 6. **Active expiry via claimable expiry index.** Anything that must *cause an action* when it expires is placed in an expiry index and handled by reapers through `claim_expired` ([§19.4](19-backend-abstraction.md)).
@@ -100,7 +100,9 @@ pub trait Backend: Send + Sync + 'static {
         // `queue_expires_at` beyond MAX_BACKEND_TIME_MICROS (2^53 µs) → Invalid, nothing written (as a deadline and a wait's end)
         // Transition::Applied(Moved) | Stale — a dispatch sent again finds the call queued already: Stale
     async fn claim_invocations(&self, c: ClaimRequest) -> Result<Vec<Invocation>>;
-        // ClaimRequest{claim_id, reg_id, session_id, node_id, max: u32, lease_ttl}
+        // ClaimRequest{claim_id, reg_id, session_id, node_id, max: u32, lease_ttl, attempt_span_ids: Vec<SpanId>}
+        // `attempt_span_ids` holds exactly `max` ids, all different, drawn by the node: the attempts the claim starts take
+        // them in order and the ones left are dropped; a count that is not `max`, or a repeated id → Invalid, nothing written
         // pops eligible queued invocations of the registration's (op, group) queues and the ops' unassigned
         // queues (respecting an invocation's allowed_groups). An invocation is claimable only if its
         // call/branch is non-terminal, not cancelled, its attempt == the branch's current_attempt, and its
@@ -205,7 +207,10 @@ pub struct NewCall {
     pub call_id: CallId, pub op: OpId, pub record: CallRecordInit,   // everything in §11.7 known at admission
     pub deadline: Ts, pub dispatch_grace: Duration,                  // Dispatch watchdog at admitted_at + dispatch_grace
     pub dedup: Option<DedupSpec>, pub quotas: Vec<QuotaCheck>,
+    pub span_id: SpanId,                                             // the call's span, drawn by the node; stored, never derived
 }
+// SpanId: 8 bytes, never all zero (W3C trace context). CallRecord.span_id and AttemptRecord.span_id are Option<SpanId>:
+// a record stored before span ids has none, and a reader is told so, never given an invented id.
 pub struct DedupSpec { pub scope_hash: [u8;32], pub key_hash: [u8;32], pub request_hash: [u8;32] }
 pub enum QuotaCheck {
     Rate { name: String, key_hash: [u8;32], rate_per_second: f64, burst: u32 },
@@ -238,6 +243,7 @@ pub struct Invocation {
     pub lease_expires_at: Ts,
     pub tenant: String, pub declared_errors: Vec<String>,
     pub progress_interval: Option<Duration>, pub attempt_deadline: Option<Ts> /* its own claim + attempt_timeout */,
+    pub attempt_span_id: Option<SpanId> /* the attempt's span, the id its claim carried */,
 }
 pub enum ExpiryKind {
     NodeLease, Dispatch, AttemptLease, AttemptTimeout, Progress, StopGrace,
