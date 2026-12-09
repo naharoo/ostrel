@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use futures_util::task::noop_waker_ref;
@@ -26,6 +28,26 @@ fn enqueued(operation: &str, queue: QueueGroup) -> Event {
 
 fn events(events: Vec<Event>) -> EventStream {
     Box::pin(futures_util::stream::iter(events))
+}
+
+/// Events with gaps between them: `None` is a moment when the stream has nothing more yet, and the stream
+/// ends once the script does.
+struct Scripted(VecDeque<Option<Event>>);
+
+impl futures_core::Stream for Scripted {
+    type Item = Event;
+
+    fn poll_next(mut self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<Option<Event>> {
+        match self.0.pop_front() {
+            Some(Some(event)) => Poll::Ready(Some(event)),
+            Some(None) => Poll::Pending,
+            None => Poll::Ready(None),
+        }
+    }
+}
+
+fn scripted(items: Vec<Option<Event>>) -> EventStream {
+    Box::pin(Scripted(items.into()))
 }
 
 fn poll(watch: &mut QueueWatch) -> Poll<()> {
@@ -75,4 +97,30 @@ fn a_subscription_that_ended_wakes_nothing_more_and_is_not_polled_again() {
     let second = poll(&mut watch);
 
     assert_eq!((first, second), (Poll::Pending, Poll::Pending));
+}
+
+#[test]
+fn a_burst_of_calls_queued_between_two_reads_wakes_the_registration_once() {
+    let mut watch = QueueWatch::from_events(
+        group("eu"),
+        vec![op(CREATE)],
+        scripted(vec![
+            Some(enqueued(LOOKUP, QueueGroup::Group(group("eu")))),
+            Some(enqueued(CREATE, QueueGroup::Group(group("us")))),
+            None,
+            Some(enqueued(CREATE, QueueGroup::Group(group("eu")))),
+            Some(enqueued(CREATE, QueueGroup::Unassigned)),
+            Some(enqueued(CREATE, QueueGroup::Group(group("eu")))),
+            None,
+        ]),
+    );
+
+    let before_any_matches = poll(&mut watch);
+    let burst = poll(&mut watch);
+    let after_the_burst = poll(&mut watch);
+
+    assert_eq!(
+        (before_any_matches, burst, after_the_burst),
+        (Poll::Pending, Poll::Ready(()), Poll::Pending)
+    );
 }
