@@ -14,8 +14,6 @@ mod rig;
 use rig::{Backend, BenchError, Rig};
 
 const WATCH_PARTIES: [usize; 3] = [1, 100, 1_000];
-/// The connections the parties of a watch share: well under the streams a node accepts on one connection.
-const WATCH_CONNECTIONS: usize = 20;
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -108,7 +106,7 @@ async fn measure(backend: Backend, name: &str, options: &Options) -> Result<Vec<
         "unary" => benches::unary(&rig.client, options.calls).await,
         "watch" => {
             let mut rows = Vec::new();
-            let callers = rig.callers(WATCH_CONNECTIONS).await?;
+            let callers = rig.callers(options.watch_connections).await?;
             let measured = benches::watches(
                 &rig.client,
                 &callers,

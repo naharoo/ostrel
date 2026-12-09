@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 const NODE_BINARY: &str = "ostrel-e2e-node";
 const RESPONDER_BINARY: &str = "ostrel-e2e-responder";
 const DEFAULT_CALLS: usize = 2_000;
+/// The connections the parties of a watch share: well under the streams a node accepts on one connection.
+const DEFAULT_WATCH_CONNECTIONS: usize = 20;
 
 /// Why a command line is not one the harness runs on.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -19,6 +21,8 @@ pub enum ArgsError {
     NoCalls,
     #[error("`--poll-ms` is zero: a poll interval must be positive")]
     NoPoll,
+    #[error("`--watch-connections` is zero: the parties of a watch need a connection")]
+    NoConnections,
     #[error("`{0}` is not a Backend the harness runs on: redis, memory or both")]
     UnknownBackend(String),
 }
@@ -43,6 +47,8 @@ pub struct Options {
     pub calls: usize,
     /// The claim poll interval of the nodes on Redis, in milliseconds; unset leaves the harness's own.
     pub poll_ms: Option<u64>,
+    /// How many client connections the parties of the watch benchmark share.
+    pub watch_connections: usize,
 }
 
 impl Options {
@@ -58,6 +64,7 @@ impl Options {
             only: Vec::new(),
             calls: DEFAULT_CALLS,
             poll_ms: None,
+            watch_connections: DEFAULT_WATCH_CONNECTIONS,
         };
         let mut args = args.into_iter();
         while let Some(flag) = args.next() {
@@ -71,6 +78,7 @@ impl Options {
                 "--only" => options.only.push(value),
                 "--calls" => options.calls = calls(&value)?,
                 "--poll-ms" => options.poll_ms = Some(poll_ms(&value)?),
+                "--watch-connections" => options.watch_connections = connections(&value)?,
                 _unknown => return Err(ArgsError::Unknown(flag)),
             }
         }
@@ -104,6 +112,17 @@ fn poll_ms(value: &str) -> Result<u64, ArgsError> {
         Ok(poll) => Ok(poll),
         Err(_not_a_number) => Err(ArgsError::NotANumber {
             flag: "--poll-ms",
+            value: value.to_owned(),
+        }),
+    }
+}
+
+fn connections(value: &str) -> Result<usize, ArgsError> {
+    match value.parse::<usize>() {
+        Ok(0) => Err(ArgsError::NoConnections),
+        Ok(connections) => Ok(connections),
+        Err(_not_a_number) => Err(ArgsError::NotANumber {
+            flag: "--watch-connections",
             value: value.to_owned(),
         }),
     }
