@@ -9,6 +9,7 @@ use ostrel_backend::{BackendError, CLAIM_REPLAY_WINDOW};
 use ostrel_proto::identifiers::{AttemptRef, RegId};
 use tokio::time::Instant;
 
+use super::heartbeat::{AttemptHeartbeat, ProgressReport};
 use super::queue_watch::{QueueWatch, Reopened};
 use super::settings::Capacity;
 
@@ -21,6 +22,9 @@ pub struct SessionRegistrations {
     /// The attempts the Backend re-homed to this Session by a resume or a heartbeat, which no claim of its own
     /// booked.
     rebound: Vec<AttemptRef>,
+    /// The progress reports of the last heartbeat pass the Backend did not answer, which may have applied them:
+    /// the next pass sends them again with their ids unless the attempt reports newer progress or ends.
+    unanswered_reports: Vec<(AttemptRef, ProgressReport)>,
     /// Whether the responder said it takes no more invocations: no registration holds a credit from then on.
     credits_stopped: bool,
     /// The registration `next_wake` woke last, after which the next one is looked for, so that a registration
@@ -400,9 +404,40 @@ impl SessionRegistrations {
         }
     }
 
+    /// The entries of one heartbeat pass: an attempt's own report when it has one, which replaces the report a
+    /// failed pass left unanswered, and otherwise that report again. A report of an attempt the pass does not
+    /// name is dropped.
+    pub fn entries_of_pass(&mut self, reported: &[AttemptHeartbeat]) -> Vec<AttemptHeartbeat> {
+        let mut unanswered = std::mem::take(&mut self.unanswered_reports);
+        reported
+            .iter()
+            .map(|entry| {
+                let left = unanswered
+                    .iter()
+                    .position(|(attempt, _report)| *attempt == entry.attempt)
+                    .map(|index| unanswered.swap_remove(index).1);
+                AttemptHeartbeat {
+                    attempt: entry.attempt.clone(),
+                    progress: entry.progress.clone().or(left),
+                }
+            })
+            .collect()
+    }
+
+    /// Keeps the reports of a pass the Backend did not answer, which may have applied them, to be sent again
+    /// with the same ids at the next pass.
+    pub fn keep_unanswered_reports(&mut self, sent: &[AttemptHeartbeat]) {
+        self.unanswered_reports = sent
+            .iter()
+            .filter_map(|entry| Some((entry.attempt.clone(), entry.progress.clone()?)))
+            .collect();
+    }
+
     /// Frees the capacity an ended attempt held, without returning its credit: a responder grants again as
     /// its handlers finish. Whether the Session was holding the attempt.
     pub fn ended(&mut self, attempt: &AttemptRef) -> bool {
+        self.unanswered_reports
+            .retain(|(unanswered, _report)| unanswered != attempt);
         if let Some(index) = self.rebound.iter().position(|running| running == attempt) {
             self.rebound.remove(index);
             return true;

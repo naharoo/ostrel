@@ -23,16 +23,20 @@ content, and that cannot be done by comparing content.
 - **A report carries an id, and a repeat of the same entry is the same report.** The id is drawn once for each
   report the node receives from a responder, where the Session frame is turned into a heartbeat entry
   (`ReportId`, drawn from the `SpanIdDraw` of the node's `ResponderSessions`). It stays with that entry for every
-  send of it to the Backend, so a heartbeat pass that sends the entry again, or any retry added around the Backend
-  call, sends the same id. Two reports from a responder have two ids, whatever their content.
+  send of it to the Backend. A `progress` call that failed in a way that may have applied the entry (a lost answer, a
+  timeout) or that was not executed leaves the report with the Session, which sends it again with the same id at
+  its next heartbeat pass, until a pass is answered, the attempt ends, a newer report of the attempt replaces it
+  (the newer one is sent and the older dropped, so a node never sends report A after report B) or the Session ends.
+  A pure lease heartbeat is unaffected. Two reports from a responder have two ids, whatever their content.
 - The Backend compares the id of an entry that carries a report with the one it recorded last **for that branch**,
   together with the attempt number: the same id on the next attempt of a branch is a new report, and so is the same
   id on another branch of a Broadcast. An entry with the same id and attempt is that report sent again: it keeps
   the first stamp, announces nothing and re-arms nothing, and its effect on the lease is the renewal any heartbeat
   has. Any other entry that carries a report is recorded with the time of its recording, renews the lease,
   re-arms the progress entry and announces the call.
-- **Only the last id of a branch is remembered**, so a report A, then B, then A again is A recorded anew. That is
-  the cost of remembering one id: a node that sends A again after B has been recorded sends a duplicate, which
+- **Only the last id of a branch is remembered**, so a report A, then B, then A again is A recorded anew. That narrows
+  nothing any node does: a Session never sends A after B, since a newer report of an attempt replaces its unanswered
+  older one. A node that did would send a duplicate, which
   ADR 0145 already sends a stream at most once a second.
 - A report of equal content with a later `at` is a new report for a stream: ADR 0145 already calls a report new
   when its percent, message or time differs, so a stream that is past its window sends it again. Nothing in

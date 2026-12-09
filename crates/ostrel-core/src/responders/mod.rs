@@ -462,8 +462,9 @@ impl<'a> ResponderSessions<'a> {
         if reported.is_empty() {
             return Ok(Vec::new());
         }
-        let attempts: Vec<&AttemptRef> = reported.iter().map(|entry| &entry.attempt).collect();
-        let entries: Vec<AttemptProgress> = reported
+        let sent = held.entries_of_pass(reported);
+        let attempts: Vec<&AttemptRef> = sent.iter().map(|entry| &entry.attempt).collect();
+        let entries: Vec<AttemptProgress> = sent
             .iter()
             .map(|entry| AttemptProgress {
                 attempt_ref: entry.attempt.clone(),
@@ -473,10 +474,14 @@ impl<'a> ResponderSessions<'a> {
                 progress: entry.progress.as_ref().map(ProgressReport::reported),
             })
             .collect();
-        let states: Vec<(AttemptRef, AttemptState)> = self
-            .backend
-            .progress(&entries)
-            .await?
+        let answered = match self.backend.progress(&entries).await {
+            Ok(answered) => answered,
+            Err(error) => {
+                held.keep_unanswered_reports(&sent);
+                return Err(error);
+            }
+        };
+        let states: Vec<(AttemptRef, AttemptState)> = answered
             .into_iter()
             .zip(attempts)
             .map(|(state, attempt)| (attempt.clone(), state))

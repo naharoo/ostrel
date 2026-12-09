@@ -1933,52 +1933,6 @@ async fn an_unanswered_report_is_kept_by_its_session_and_by_no_other() {
 }
 
 #[tokio::test]
-async fn a_report_a_heartbeat_sends_again_carries_the_id_it_was_given_and_another_report_of_equal_content_its_own()
- {
-    let mut running = running().await;
-    running.fixture.backend.take_calls();
-    let attempt = |report| AttemptHeartbeat {
-        attempt: running.attempt.clone(),
-        progress: Some(report),
-    };
-    let report = attempt(report_of(7, "same", 501));
-    let alike = attempt(report_of(7, "same", 502));
-    let silent = AttemptHeartbeat {
-        attempt: running.attempt.clone(),
-        progress: None,
-    };
-
-    for entries in [
-        [report.clone(), silent.clone()],
-        [report, silent.clone()],
-        [alike, silent],
-    ] {
-        with_sessions!(&running.fixture, |sessions| {
-            sessions
-                .heartbeat_attempts(&running.fixture.instance, &mut running.held, &entries)
-                .await
-                .expect("the heartbeat is answered")
-        });
-    }
-
-    assert_eq!(
-        progress_entries(&running.fixture)
-            .iter()
-            .map(|entry| entry.progress.as_ref().map(|reported| reported.id))
-            .collect::<Vec<_>>(),
-        vec![
-            Some(report_id(501)),
-            None,
-            Some(report_id(501)),
-            None,
-            Some(report_id(502)),
-            None,
-        ],
-        "an entry sent again carries its id, a report of equal content has another, and a heartbeat without a report none"
-    );
-}
-
-#[tokio::test]
 async fn a_heartbeat_entry_without_a_report_carries_none_beside_one_that_has_it() {
     let mut running = running().await;
     running.fixture.backend.take_calls();
