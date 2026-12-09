@@ -1003,6 +1003,8 @@ enum Treatment {
     Answer(tonic::Code, &'static str),
     /// Closes the connection once the request's headers were read.
     Cut,
+    /// Sends `GOAWAY` with `reason` once the request's headers were read; its last stream id is the request's.
+    GoAway(h2::Reason),
 }
 
 /// An HTTP/2 peer on a port of its own that treats each request as the test scripted, and records on which
@@ -1071,6 +1073,7 @@ impl ScriptedPeer {
                         .expect("the stream is open");
                 }
                 Treatment::Cut => return,
+                Treatment::GoAway(reason) => served.abrupt_shutdown(reason),
             }
         }
     }
@@ -1164,4 +1167,104 @@ async fn a_connection_the_peer_cut_after_the_request_arrived_is_not_submitted_ag
     assert_eq!(failure.code(), OutcomeCode::Unavailable);
     assert_eq!(failure.executed(), Executed::Unknown);
     assert_eq!(peer.seen(), vec![0]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_goaway_refusing_streams_after_the_request_arrived_is_not_submitted_again() {
+    let peer = ScriptedPeer::serving(vec![
+        Treatment::GoAway(h2::Reason::REFUSED_STREAM),
+        answered_not_found(),
+    ]);
+    let client = client_of(peer.address).await;
+
+    let failure = started(&client, unkeyed_call()).await;
+
+    assert_eq!(failure.code(), OutcomeCode::Unavailable);
+    assert_eq!(failure.executed(), Executed::Unknown);
+    assert_eq!(
+        peer.seen(),
+        vec![0],
+        "a GOAWAY reaches streams the node processed, so it proves nothing about this request"
+    );
+}
+
+const FRAME_HEADER_LEN: usize = 9;
+const HTTP2_PREFACE_LEN: usize = 24;
+const HEADERS_FRAME: u8 = 1;
+const SETTINGS_FRAME: u8 = 4;
+const GOAWAY_FRAME: u8 = 7;
+
+/// A peer that speaks just enough HTTP/2 to answer the first `HEADERS` frame of each connection with a
+/// `GOAWAY(REFUSED_STREAM)` that names no stream as processed, which the client reports on the stream itself.
+struct GoAwayPeer {
+    address: SocketAddr,
+    requests: Arc<AtomicUsize>,
+}
+
+impl GoAwayPeer {
+    fn serving() -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the test's own port");
+        listener
+            .set_nonblocking(true)
+            .expect("the test's own listener");
+        let address = listener.local_addr().expect("the test's own address");
+        let requests = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&requests);
+        tokio::spawn(async move {
+            let listener = TcpListener::from_std(listener).expect("the test's own listener");
+            while let Ok((stream, _client)) = listener.accept().await {
+                tokio::spawn(Self::refuse_first_request(stream, Arc::clone(&counted)));
+            }
+        });
+        Self { address, requests }
+    }
+
+    async fn refuse_first_request(mut stream: tokio::net::TcpStream, requests: Arc<AtomicUsize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let mut preface = [0_u8; HTTP2_PREFACE_LEN];
+        let mut settings = vec![0, 0, 0, SETTINGS_FRAME, 0, 0, 0, 0, 0];
+        if stream.read_exact(&mut preface).await.is_err()
+            || stream.write_all(&settings).await.is_err()
+        {
+            return;
+        }
+        loop {
+            let mut header = [0_u8; FRAME_HEADER_LEN];
+            if stream.read_exact(&mut header).await.is_err() {
+                return;
+            }
+            let length =
+                usize::from(header[0]) << 16 | usize::from(header[1]) << 8 | usize::from(header[2]);
+            let mut payload = vec![0_u8; length];
+            if stream.read_exact(&mut payload).await.is_err() {
+                return;
+            }
+            if header[3] == HEADERS_FRAME {
+                requests.fetch_add(1, Ordering::SeqCst);
+                settings.clear();
+                settings.extend([0, 0, 8, GOAWAY_FRAME, 0, 0, 0, 0, 0]);
+                settings.extend(0_u32.to_be_bytes());
+                settings.extend(u32::from(h2::Reason::REFUSED_STREAM).to_be_bytes());
+                let _ = stream.write_all(&settings).await;
+                return;
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_goaway_that_says_the_stream_was_refused_is_not_submitted_again() {
+    let peer = GoAwayPeer::serving();
+    let client = client_of(peer.address).await;
+
+    let failure = started(&client, unkeyed_call()).await;
+
+    assert_eq!(failure.code(), OutcomeCode::Unavailable);
+    assert_eq!(failure.executed(), Executed::Unknown);
+    assert_eq!(
+        peer.requests.load(Ordering::SeqCst),
+        1,
+        "only a reset of the stream proves it was not processed, a GOAWAY proves nothing"
+    );
 }
