@@ -1,8 +1,10 @@
 //! The benchmarks: each drives a rig with real calls over the SDK and answers rows of the table.
 
+use std::io::Write as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ostrel_bench::command_stats::CommandStats;
 use ostrel_e2e::config_options::RetrySpec;
 use ostrel_e2e::wait::GRACE;
 use ostrel_e2e::warehouse::Behaviour;
@@ -14,7 +16,7 @@ use prost::Message as _;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
-use crate::rig::BenchError;
+use crate::rig::{BenchError, Rig};
 use ostrel_bench::samples::{Row, summarize};
 
 const CALL_TIMEOUT: Duration = Duration::from_mins(5);
@@ -75,7 +77,8 @@ async fn timed(client: &Client, call: Call) -> Result<Duration, BenchError> {
 
 /// Unary calls to a Responder that answers at once: one at a time for the latency a call adds, and with
 /// [`CALLS_IN_FLIGHT`] in flight for the rate a node sustains.
-pub(crate) async fn unary(client: &Client, calls: usize) -> Result<Vec<Row>, BenchError> {
+pub(crate) async fn unary(rig: &Rig, calls: usize) -> Result<Vec<Row>, BenchError> {
+    let client = &rig.client;
     for call in 0..WARM_UP_CALLS {
         timed(
             client,
@@ -93,6 +96,7 @@ pub(crate) async fn unary(client: &Client, calls: usize) -> Result<Vec<Row>, Ben
 
     let in_flight = Arc::new(Semaphore::new(CALLS_IN_FLIGHT));
     let mut tasks = JoinSet::new();
+    let counters_before = rig.redis_command_stats().await?;
     let began = Instant::now();
     for call in 0..calls {
         let permit = Arc::clone(&in_flight).acquire_owned().await?;
@@ -108,6 +112,9 @@ pub(crate) async fn unary(client: &Client, calls: usize) -> Result<Vec<Row>, Ben
         stormed.push(done??);
     }
     let storm_took = began.elapsed();
+    if let (Some(before), Some(after)) = (counters_before, rig.redis_command_stats().await?) {
+        report_commands(&before, &after, storm_took)?;
+    }
 
     Ok(vec![
         summarize("unary call, 1 in flight", &one_at_a_time, Some(serial_took))?,
@@ -234,4 +241,32 @@ pub(crate) async fn retry(client: &Client) -> Result<Vec<Row>, BenchError> {
             None,
         )?,
     ])
+}
+
+/// What Redis ran while the calls were in flight, printed beside the table: the scripts it ran per second and the
+/// time they took in all, as a share of the run.
+fn report_commands(
+    before: &CommandStats,
+    after: &CommandStats,
+    took: Duration,
+) -> Result<(), BenchError> {
+    let between = after.since(before)?;
+    let mut out = std::io::stdout();
+    for command in ["evalsha", "eval", "publish"] {
+        let stat = between.get(command);
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "counts far below 2^52 are exact as floats"
+        )]
+        let (per_second, busy) = (
+            stat.calls as f64 / took.as_secs_f64(),
+            stat.usec as f64 / 1e6 / took.as_secs_f64() * 100.0,
+        );
+        writeln!(
+            out,
+            "redis during 64 in flight: {command} {} calls, {per_second:.0}/s, {} us in all ({busy:.1}% of the run)",
+            stat.calls, stat.usec
+        )?;
+    }
+    Ok(())
 }

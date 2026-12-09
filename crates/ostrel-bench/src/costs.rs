@@ -23,18 +23,18 @@ use tokio::task::JoinSet;
 use crate::rig::BenchError;
 use ostrel_bench::samples::{Row, summarize};
 
-const CALL_LIFETIME: Duration = Duration::from_hours(2);
+pub(crate) const CALL_LIFETIME: Duration = Duration::from_hours(2);
 const LEASE_TTL: Duration = Duration::from_hours(2);
 const CONTENT_HASH: &str =
     "sha256:0000000000000000000000000000000000000000000000000000000000000001";
-const SETUP_CONCURRENCY: usize = 16;
+pub(crate) const SETUP_CONCURRENCY: usize = 16;
 const CLAIMS_PER_DEPTH: usize = 30;
 const READS_PER_STAGE: usize = 300;
 
 pub(crate) const SKIPPED_INVOCATIONS: [usize; 4] = [0, 100, 1_000, 10_000];
 pub(crate) const BRANCHES: [usize; 3] = [2, 8, 32];
 
-fn parsed<T: std::str::FromStr>(text: &str) -> Result<T, BenchError>
+pub(crate) fn parsed<T: std::str::FromStr>(text: &str) -> Result<T, BenchError>
 where
     T::Err: std::error::Error + Send + Sync + 'static,
 {
@@ -51,13 +51,17 @@ pub(crate) async fn backend_on(url: &str, name: &str) -> Result<Arc<RedisBackend
     Ok(Arc::new(RedisBackend::connect(settings).await?))
 }
 
-fn micros(at: Ts, by: Duration) -> Result<Ts, BenchError> {
+pub(crate) fn micros(at: Ts, by: Duration) -> Result<Ts, BenchError> {
     Ok(Ts::try_from(
         at.unix_micros() + i64::try_from(by.as_micros())?,
     )?)
 }
 
-fn call_of(op: &OpId, admitted_at: Ts, dispatch: Dispatch) -> Result<NewCall, BenchError> {
+pub(crate) fn call_of(
+    op: &OpId,
+    admitted_at: Ts,
+    dispatch: Dispatch,
+) -> Result<NewCall, BenchError> {
     let call_id = CallId::generate();
     Ok(NewCall {
         call_id,
@@ -92,7 +96,7 @@ fn call_of(op: &OpId, admitted_at: Ts, dispatch: Dispatch) -> Result<NewCall, Be
     })
 }
 
-fn registration_of(group: &GroupName, op: &OpId, session: &SessionId) -> Registration {
+pub(crate) fn registration_of(group: &GroupName, op: &OpId, session: &SessionId) -> Registration {
     Registration {
         reg_id: ostrel_proto::identifiers::RegId::generate(),
         client_id: "client-a".to_owned(),
@@ -106,7 +110,10 @@ fn registration_of(group: &GroupName, op: &OpId, session: &SessionId) -> Registr
     }
 }
 
-fn claim_of(registration: &Registration, claim: &str) -> Result<ClaimRequest, BenchError> {
+pub(crate) fn claim_of(
+    registration: &Registration,
+    claim: &str,
+) -> Result<ClaimRequest, BenchError> {
     Ok(ClaimRequest {
         claim_id: ClaimId::try_from(claim)?,
         reg_id: registration.reg_id,
@@ -117,7 +124,11 @@ fn claim_of(registration: &Registration, claim: &str) -> Result<ClaimRequest, Be
     })
 }
 
-async fn queue_for(backend: &dyn Backend, op: &OpId, target: Target) -> Result<CallId, BenchError> {
+pub(crate) async fn queue_for(
+    backend: &dyn Backend,
+    op: &OpId,
+    target: Target,
+) -> Result<CallId, BenchError> {
     let call = call_of(op, backend.now().await?, Dispatch::Unicast)?;
     backend.admit(call.clone()).await?;
     backend
@@ -195,7 +206,9 @@ pub(crate) async fn claim_under_a_queue(url: &str) -> Result<Vec<Row>, BenchErro
     Ok(rows)
 }
 
-async fn finish_one(queuing: &mut JoinSet<Result<CallId, String>>) -> Result<(), BenchError> {
+pub(crate) async fn finish_one<T: Send + 'static>(
+    queuing: &mut JoinSet<Result<T, String>>,
+) -> Result<(), BenchError> {
     match queuing.join_next().await {
         Some(joined) => {
             let _queued = joined?.map_err(BenchError::from)?;

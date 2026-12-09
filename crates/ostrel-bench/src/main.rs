@@ -9,7 +9,9 @@ use ostrel_bench::table::render;
 
 mod benches;
 mod costs;
+mod herd;
 mod rig;
+mod waiter_pass;
 
 use rig::{Backend, BenchError, Rig};
 
@@ -40,7 +42,9 @@ async fn run() -> Result<(), BenchError> {
     let mut out = std::io::stdout();
     let mut rows: Vec<Row> = Vec::new();
     for &backend in backends {
-        for name in ["unary", "watch", "retry", "claim", "branches"] {
+        for name in [
+            "unary", "watch", "retry", "claim", "branches", "waiters", "herd",
+        ] {
             if !options.only.is_empty() && !options.only.iter().any(|only| only == name) {
                 continue;
             }
@@ -51,7 +55,9 @@ async fn run() -> Result<(), BenchError> {
                 )?;
                 continue;
             }
-            if matches!(name, "claim" | "branches") && backend == Backend::Memory {
+            if matches!(name, "claim" | "branches" | "waiters" | "herd")
+                && backend == Backend::Memory
+            {
                 writeln!(
                     out,
                     "[memory] {name}: skipped, it is measured on Redis, where a claim and a read cost round trips"
@@ -81,16 +87,24 @@ async fn run() -> Result<(), BenchError> {
 }
 
 async fn measure(backend: Backend, name: &str, options: &Options) -> Result<Vec<Row>, BenchError> {
-    if matches!(name, "claim" | "branches") {
+    if matches!(name, "claim" | "branches" | "waiters" | "herd") {
         let redis = ostrel_e2e::redis::Redis::start_limited(
             ostrel_e2e::redis::Server::Redis,
             Some(rig::REDIS_LIMITS),
         )
         .await?;
-        return if name == "claim" {
-            costs::claim_under_a_queue(redis.url()).await
-        } else {
-            costs::branch_reads(redis.url()).await
+        return match name {
+            "claim" => costs::claim_under_a_queue(redis.url()).await,
+            "branches" => costs::branch_reads(redis.url()).await,
+            "waiters" => {
+                writeln!(
+                    std::io::stdout(),
+                    "lease a waiter pass renews: {:?}",
+                    waiter_pass::lease()
+                )?;
+                waiter_pass::waiter_passes(redis.url()).await
+            }
+            _herd => herd::queue_wake_herd(redis.url()).await,
         };
     }
     let retry = (name == "retry").then(benches::retry_policy);
@@ -103,7 +117,7 @@ async fn measure(backend: Backend, name: &str, options: &Options) -> Result<Vec<
     }
     let mut responder = rig.responder("bench", benches::RESPONDER_CAPACITY).await?;
     match name {
-        "unary" => benches::unary(&rig.client, options.calls).await,
+        "unary" => benches::unary(&rig, options.calls).await,
         "watch" => {
             let mut rows = Vec::new();
             let callers = rig.callers(options.watch_connections).await?;

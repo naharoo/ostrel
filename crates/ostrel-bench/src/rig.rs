@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use ostrel_bench::command_stats::CommandStats;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::{ConfigOptions, RetrySpec};
 use ostrel_e2e::dev_node::DevNode;
@@ -144,6 +145,16 @@ impl Rig {
     pub(crate) async fn redis_limits(&self) -> Result<Option<String>, BenchError> {
         match &self.node {
             Node::Cluster(cluster) => Ok(Some(cluster.redis.cgroup_limits().await?)),
+            Node::Dev(_) => Ok(None),
+        }
+    }
+
+    /// The command counters of the Redis, for a rig on Redis.
+    pub(crate) async fn redis_command_stats(&self) -> Result<Option<CommandStats>, BenchError> {
+        match &self.node {
+            Node::Cluster(cluster) => Ok(Some(CommandStats::parse(
+                &cluster.redis.info("commandstats").await?,
+            )?)),
             Node::Dev(_) => Ok(None),
         }
     }

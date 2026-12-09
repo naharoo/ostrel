@@ -110,6 +110,16 @@ impl Redis {
             .to_owned())
     }
 
+    /// The report of one section of the server's `INFO`, as the server prints it.
+    pub async fn info(&self, section: &str) -> Result<String, RedisUnavailable> {
+        let mut read = self
+            .container
+            .exec(ExecCommand::new([self.server.cli(), "info", section]))
+            .await?;
+        let stdout = read.stdout_to_vec().await?;
+        Ok(String::from_utf8_lossy(&stdout).into_owned())
+    }
+
     pub fn url(&self) -> &str {
         &self.url
     }

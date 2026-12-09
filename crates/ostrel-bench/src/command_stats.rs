@@ -10,7 +10,9 @@ const LINE_PREFIX: &str = "cmdstat_";
 pub enum CommandStatsError {
     #[error("`{0}` is not a command line of a commandstats report")]
     Malformed(String),
-    #[error("the counters of `{0}` are lower than in the earlier report: the server restarted or was reset")]
+    #[error(
+        "the counters of `{0}` are lower than in the earlier report: the server restarted or was reset"
+    )]
     WentBack(String),
 }
 
