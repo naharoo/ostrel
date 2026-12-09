@@ -4100,3 +4100,56 @@ async fn a_claim_that_fails_after_an_earlier_one_of_the_same_call_still_delivers
         "the first claim took one and stopped at the bound; the second failed and the one taken is still delivered"
     );
 }
+
+#[tokio::test]
+async fn a_replayed_claim_of_a_released_registration_that_stopped_at_the_bound_still_delivers_what_it_took()
+ {
+    let clock = backend_clock();
+    let fixture = fixture_on(Arc::clone(&clock)).await;
+    let mut held = SessionRegistrations::default();
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+    held.grant_more(&registered.reg_id, 2)
+        .expect("the Session holds it");
+    let taken = queued_call(&fixture).await;
+    let soon = Ts::try_from(clock.now().unix_micros() + 1_000_000).expect("the expiry is valid");
+    for _ in 0..257 {
+        queued_call_expiring_at(&fixture, |_policy| {}, soon).await;
+    }
+    clock
+        .advance(Duration::from_secs(2))
+        .expect("test time stays in range");
+    fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
+    with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &registered.reg_id)
+            .await
+            .expect_err("the answer of the claim was lost");
+    });
+    fixture.backend.fail(FailingMethod::Deregister, 1);
+
+    let (deregistered, delivered) = with_sessions!(&fixture, |sessions| {
+        (
+            sessions.deregister(&mut held, &registered.reg_id).await,
+            sessions
+                .claim(&fixture.instance, &mut held, &registered.reg_id)
+                .await
+                .expect("the repeat is answered and what it took is delivered"),
+        )
+    });
+
+    assert!(
+        matches!(deregistered, Err(RegistrationError::Backend(_))),
+        "{deregistered:?}"
+    );
+    let calls: Vec<CallId> = delivered
+        .iter()
+        .map(|invocation| invocation.attempt_ref.call_id)
+        .collect();
+    assert_eq!(calls, vec![taken]);
+    assert!(held.holds_attempt(&delivered[0].attempt_ref));
+}
