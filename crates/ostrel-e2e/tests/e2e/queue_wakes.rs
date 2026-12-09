@@ -3,10 +3,10 @@
 
 use std::time::Duration;
 
-use ostrel_e2e::cluster::ClusterOptions;
-use ostrel_e2e::node_config::Timing;
-use ostrel_e2e::wait::{GRACE, bounded};
-use ostrel_e2e::warehouse::invoice_number;
+use ostrel_e2e::cluster::{Cluster, ClusterOptions};
+use ostrel_e2e::node_config::{Extra, Timing};
+use ostrel_e2e::wait::{GRACE, bounded, until};
+use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use ostrel_testkit::billing_contract::Invoices;
 
 use crate::support::{LONG_CALL, Test, accepted, cluster_with, invoice_of, issue_call, options};
@@ -22,17 +22,69 @@ async fn a_call_queued_for_an_idle_responder_on_another_node_reaches_it_without_
             poll_interval: POLL_FAR_AWAY,
             ..Timing::default()
         },
+        extra: Extra {
+            log_level: Some("debug".to_owned()),
+            ..Extra::default()
+        },
         ..options(3)
     })
     .await?;
-    let responder = cluster.responder(1, "warehouse", 2)?;
+    let mut responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
     cluster.until_credits_advertised(Invoices::ISSUE, 1).await?;
+    until_logged(
+        &cluster,
+        1,
+        "the queue watch of the responder's registration being open on its node (else it polls, ten minutes away)",
+        "a registration's queue watch is open",
+        "group",
+        "warehouse",
+    )
+    .await?;
+    let order = Behaviour::Gate("held".to_owned()).order_id("o-queued");
 
-    let handle = accepted(&caller, issue_call("o-queued", LONG_CALL)?).await?;
-    let completion = bounded("the call ending", GRACE, handle.result()).await?;
+    let handle = accepted(&caller, issue_call(&order, LONG_CALL)?).await?;
+    let call_id = handle.call_id().to_string();
+    let waiting = bounded("the call ending", GRACE, handle.result());
+    let started_then_released = async {
+        responder
+            .event("the handler starting", &format!("started {order}"), GRACE)
+            .await?;
+        until_logged(
+            &cluster,
+            0,
+            "the call watch of the caller being open on its node (else it polls, ten minutes away)",
+            "a call watch is open",
+            "call_id",
+            &call_id,
+        )
+        .await?;
+        responder.release("held").await?;
+        Ok::<(), Box<dyn std::error::Error>>(())
+    };
+    let (completion, released) = tokio::join!(waiting, started_then_released);
+    released?;
 
-    assert_eq!(invoice_of(completion)?, invoice_number("o-queued"));
-    responder.exactly("started o-queued", 1).await?;
+    assert_eq!(invoice_of(completion?)?, invoice_number(&order));
+    responder.exactly(&format!("started {order}"), 1).await?;
+    Ok(())
+}
+
+async fn until_logged(
+    cluster: &Cluster,
+    node: usize,
+    what: &'static str,
+    message: &str,
+    field: &str,
+    value: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    until(what, GRACE, || async {
+        cluster
+            .node(node)
+            .logs
+            .says(message, field, value)
+            .then_some(())
+    })
+    .await?;
     Ok(())
 }
