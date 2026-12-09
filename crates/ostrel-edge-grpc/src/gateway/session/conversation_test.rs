@@ -2284,8 +2284,8 @@ fn before_the_deadline(micros: i64) -> Ts {
     Ts::try_from(deadline().unix_micros() - micros).expect("the test instant is valid")
 }
 
-fn seconds(seconds: i64) -> Option<prost_types::Duration> {
-    Some(prost_types::Duration { seconds, nanos: 0 })
+fn seconds(seconds: i64) -> prost_types::Duration {
+    prost_types::Duration { seconds, nanos: 0 }
 }
 
 /// A Session that lists `capabilities`, has read its `Welcome` and holds one registration.
@@ -2318,7 +2318,10 @@ async fn a_session_that_lists_time_left_is_told_what_the_attempt_has_left() {
 
     session.send(grant(1)).await;
 
-    assert_eq!(next_invocation(&mut session).await.time_left, seconds(30));
+    assert_eq!(
+        next_invocation(&mut session).await.time_left,
+        Some(seconds(30))
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -2356,7 +2359,10 @@ async fn an_attempt_with_a_deadline_of_its_own_is_told_what_is_left_of_the_earli
 
     session.send(grant(1)).await;
 
-    assert_eq!(next_invocation(&mut session).await.time_left, seconds(5));
+    assert_eq!(
+        next_invocation(&mut session).await.time_left,
+        Some(seconds(5))
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -2368,7 +2374,10 @@ async fn an_attempt_past_its_deadline_is_told_zero_never_a_negative_time() {
 
     session.send(grant(1)).await;
 
-    assert_eq!(next_invocation(&mut session).await.time_left, seconds(0));
+    assert_eq!(
+        next_invocation(&mut session).await.time_left,
+        Some(seconds(0))
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -2378,13 +2387,19 @@ async fn a_redelivered_attempt_is_told_what_it_has_left_when_the_node_sends_it_a
     node.will_claim(Ok(vec![claimed(attempt.clone())]));
     let mut session = session_listing(&node, &["time_left"]).await;
     session.send(grant(1)).await;
-    assert_eq!(next_invocation(&mut session).await.time_left, seconds(30));
+    assert_eq!(
+        next_invocation(&mut session).await.time_left,
+        Some(seconds(30))
+    );
 
     node.will_read_the_time(before_the_deadline(10_000_000));
     node.will_claim(Ok(vec![claimed(attempt)]));
     session.send(grant(1)).await;
 
-    assert_eq!(next_invocation(&mut session).await.time_left, seconds(10));
+    assert_eq!(
+        next_invocation(&mut session).await.time_left,
+        Some(seconds(10))
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -2411,5 +2426,8 @@ async fn each_attempt_of_a_call_is_told_its_own_time_left() {
     session.send(grant(1)).await;
     let two = next_invocation(&mut session).await;
 
-    assert_eq!((one.time_left, two.time_left), (seconds(10), seconds(28)));
+    assert_eq!(
+        (one.time_left, two.time_left),
+        (Some(seconds(10)), Some(seconds(28)))
+    );
 }

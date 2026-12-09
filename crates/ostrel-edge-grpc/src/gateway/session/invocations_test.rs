@@ -172,7 +172,7 @@ fn an_invocation_delivers_the_declared_errors_of_its_op_in_order() {
 #[test]
 fn an_invocation_delivers_the_progress_interval_its_attempt_must_report_within() {
     let claimed = Invocation {
-        progress_interval: Some(std::time::Duration::from_millis(1_500)),
+        progress_interval: Some(Duration::from_millis(1_500)),
         ..claimed(attempt_of(CallId::generate()))
     };
 
