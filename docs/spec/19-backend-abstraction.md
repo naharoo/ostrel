@@ -87,7 +87,10 @@ pub trait Backend: Send + Sync + 'static {
         // the number of groups, `collect` with any other target, a branch retried in another group, a branch
         // the call does not have, a unicast or unassigned target for a Broadcast call, a Broadcast or branch
         // target for a unicast call. A Broadcast dispatches once (a second is `Stale`); ADR 0108.
-        // Target::Group{branch, group} | Unassigned{allowed_groups} | Broadcast{groups}
+        // Target::Group{branch, group, span_id} | Unassigned{allowed_groups, span_id} | Broadcast{branches: Vec<BranchTarget{group, span_id}>}
+        // `span_id` is the id of the span of the attempt the dispatch creates, drawn by the node (one for each group of a Broadcast):
+        // the invocation carries it, the claim copies it into the attempt's record, and `BranchRecord.dispatched` lists it for every
+        // attempt, claimed or not; a dispatch sent again is Stale and leaves the id of the first (ADR 0190)
         // from BACKOFF the spec's attempt MUST equal the branch's current_attempt (already advanced by
         // RetryAt/StopAndRetryAt), else the dispatch is Stale; otherwise sets current_attempt = attempt.
         // A dispatch is also Stale at or after the call's deadline by Backend time, which only the deadline handling
@@ -100,9 +103,8 @@ pub trait Backend: Send + Sync + 'static {
         // `queue_expires_at` beyond MAX_BACKEND_TIME_MICROS (2^53 µs) → Invalid, nothing written (as a deadline and a wait's end)
         // Transition::Applied(Moved) | Stale — a dispatch sent again finds the call queued already: Stale
     async fn claim_invocations(&self, c: ClaimRequest) -> Result<Vec<Invocation>>;
-        // ClaimRequest{claim_id, reg_id, session_id, node_id, max: u32, lease_ttl, attempt_span_ids: Vec<SpanId>}
-        // `attempt_span_ids` holds exactly `max` ids, all different, drawn by the node: the attempts the claim starts take
-        // them in order and the ones left are dropped; a count that is not `max`, or a repeated id → Invalid, nothing written
+        // ClaimRequest{claim_id, reg_id, session_id, node_id, max: u32, lease_ttl}; the attempts the claim starts take the span ids
+        // their invocations were dispatched with
         // pops eligible queued invocations of the registration's (op, group) queues and the ops' unassigned
         // queues (respecting an invocation's allowed_groups). An invocation is claimable only if its
         // call/branch is non-terminal, not cancelled, its attempt == the branch's current_attempt, and its
@@ -117,7 +119,7 @@ pub trait Backend: Send + Sync + 'static {
     async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion>;
         // responder-produced result; rules of §13.5 (first-wins, attempt currency, stopping).
         // `next` = core-computed continuation if this result is a non-final current-attempt outcome:
-        // Next::Final | RetryAt(Ts) | Redeliver{queue_expires_at}; Stop and StopAndRetryAt keep the attempt live and
+        // Next::Final | RetryAt(Ts) | Redeliver{queue_expires_at, span_id}; Stop and StopAndRetryAt keep the attempt live and
         // are Invalid. A winning result is final whatever `next` is; a non-current attempt's result ends only that
         // attempt. Completion::Accepted{is_final: bool, moved: Moved} | AlreadyCompleted | Gone
         // an exact replay returns the original completion with moved.made = Replay
@@ -229,7 +231,7 @@ pub enum Next {
     Final,                                   // final for the branch — unless another attempt is still live, in
                                              // which case it becomes the pending outcome (§11.10 step 4a)
     RetryAt(Ts),                             // attempt ended; current_attempt += 1; retries += 1; BACKOFF; RetryDue
-    Redeliver { queue_expires_at: Ts },      // attempt ended (lease lost); current_attempt += 1 and enqueued now,
+    Redeliver { queue_expires_at: Ts, span_id: SpanId }, // attempt ended (lease lost); current_attempt += 1 and enqueued now,
                                              // same group; redeliveries += 1 (retries unchanged)
     Stop { pending_outcome: Outcome },       // attempt stays live but stopping; branch gets pending outcome
     StopAndRetryAt(Ts),                      // attempt stays live but stopping (non-current); current_attempt += 1;
@@ -244,7 +246,7 @@ pub struct Invocation {
     pub lease_expires_at: Ts,
     pub tenant: String, pub declared_errors: Vec<String>,
     pub progress_interval: Option<Duration>, pub attempt_deadline: Option<Ts> /* its own claim + attempt_timeout */,
-    pub attempt_span_id: Option<SpanId> /* the attempt's span, the id its claim carried */,
+    pub attempt_span_id: Option<SpanId> /* the attempt's span, the id its dispatch carried */,
 }
 pub enum ExpiryKind {
     NodeLease, Dispatch, AttemptLease, AttemptTimeout, Progress, StopGrace,

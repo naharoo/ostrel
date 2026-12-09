@@ -87,12 +87,9 @@ F250 a move says what the end of an attempt led to: a retry with the outcome of 
 F251 the move of a Broadcast branch names a retry or a redelivery in its own group while its call stays `RUNNING`, a sibling branch that ends names nothing, a lost attempt of a branch names a retry or a redelivery the same way, and a result sent again names the same
 F252 a call keeps the span id its admission was given, read back in every state it passes through (admitted, running, completed), and two calls keep their own
 F253 an admission that replays a call (the same call id with another span id, or delivered twice) or joins one (a dedup attach or conflict) leaves the span id stored first, and the joining call has no record
-F254 each attempt of a call has the span id of the claim that created it, so the first attempt, a redelivery and a retry have three different ids, the earlier ones do not change, and the invocation carries the id its attempt holds
-F255 a claim of several invocations gives each the next span id in the order of the claim and drops the ids it did not use, so a later claim never takes one
-F256 a claim sent again with other span ids returns the invocations and the ids of its first send, also after the answer to the first send was lost, and a claim id used for another claim is still refused
-F257 each branch attempt of a Broadcast has its own span id, which differs from the call's
-F258 a claim whose span ids are fewer or more than the invocations it may take, or repeat one, is refused as invalid, takes nothing and leaves its claim id unused
-F259 fifty parallel claimers leave every attempt exactly one span id, the one its claim carried, and no id on two attempts
+F255 a claim of several invocations gives each the span id of its own dispatch, whatever the claim's max, and stores it on its attempt
+F256 a claim sent again returns the invocations and the span ids of its first send, also after the answer to the first send was lost, and a claim id used for another claim is still refused
+F259 fifty parallel claimers leave every attempt exactly one span id, the one its dispatch carried, and no id on two attempts
 F260 a progress report is stamped with the time the Backend records it and no other (the time its entry carried is replaced), and a heartbeat that carries no report leaves the report and its time where they were
 F261 two reports of equal content that the node gave two ids are two reports: the second replaces the first and carries the later time
 F262 an entry sent again (the same report id as the report its branch recorded last) keeps the time of its first recording, re-arms no progress entry and still renews the lease; an entry whose report another report replaced since is recorded anew

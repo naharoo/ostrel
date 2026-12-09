@@ -15,7 +15,7 @@ The rule of the port ([§19.3](../spec/19-backend-abstraction.md) and [Appendix 
 
 ## Consequences
 
-- A rollout needs no `ostrel migrate` for this change, and a call admitted by a node of the previous release can be claimed by a node of this one: its attempt gets an id and the call has none.
+- A rollout needs no `ostrel migrate` for this change, and a call admitted by a node of the previous release can be claimed by a node of this one: the call has no id and nor has its attempt, because its invocation was queued without one and a claim invents none.
 - A node that emits spans (a later milestone) must handle a call or attempt without an id: during a rollout or for a call that outlived one.
 - A reader of the call's span id after a rollout sees `None` for a call admitted before it; the row in [DEFERRED.md](../DEFERRED.md) says so.
 
