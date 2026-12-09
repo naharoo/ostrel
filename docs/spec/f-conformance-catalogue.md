@@ -97,7 +97,7 @@ F263 an entry delivered twice announces the call and stamps the report once, and
 F264 the first dispatch of a unicast call gives its attempt the span id the dispatch carried, into a group queue and into the unassigned queue, and the claim copies it into the attempt's record and the invocation
 F265 a retry's dispatch and every redelivery of a unicast call (after a lost attempt and after a completion) give their attempts the span id their own dispatch carried, and the earlier attempts keep theirs
 F266 each branch of a Broadcast has the span id its dispatch carried (one for each group), and so has each retry and each redelivery of a branch
-F267 an attempt that ends unclaimed (queue expiry, a cancel while queued, the deadline while queued, also of a redelivery) is read from the call with the span id its dispatch carried
+F267 an attempt that ends unclaimed (queue expiry of a group queue, of the unassigned queue and of a branch of a Broadcast, a cancel while queued, the deadline while queued, also of a redelivery) is read from the call with the span id its dispatch carried
 F268 a dispatch sent again with another span id, a unicast one or a Broadcast, is stale and changes nothing, the span id included
 F269 a redelivery sent again with another span id, from a resolve or from a completion, is stale, makes no attempt and changes nothing, the span id included
 F270 a claim that passes over fewer than or exactly the bound of entries (256 [SD]) of a queue ahead of an invocation it may take takes it in one claim and does not say it stopped

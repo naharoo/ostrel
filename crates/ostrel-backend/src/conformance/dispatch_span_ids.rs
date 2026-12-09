@@ -470,6 +470,8 @@ pub async fn f267_an_attempt_that_ends_unclaimed_is_read_with_the_id_of_its_disp
     backend.register(responder.clone()).await?;
 
     a_queue_expiry_ends_an_unclaimed_attempt(&fixture).await?;
+    a_queue_expiry_ends_an_unclaimed_attempt_of_the_unassigned_queue(&fixture).await?;
+    a_queue_expiry_ends_an_unclaimed_branch_of_a_broadcast(&fixture).await?;
     a_cancel_while_queued_ends_an_unclaimed_attempt(&fixture).await?;
     the_deadline_while_queued_ends_an_unclaimed_attempt(&fixture).await?;
     the_deadline_ends_a_redelivery_nobody_claimed(&fixture, &responder).await
@@ -505,6 +507,99 @@ async fn a_queue_expiry_ends_an_unclaimed_attempt<B: Backend>(
         "its queue expiry",
     )
     .await?;
+    Ok(())
+}
+
+async fn a_queue_expiry_ends_an_unclaimed_attempt_of_the_unassigned_queue<B: Backend>(
+    fixture: &ConformanceFixture<B>,
+) -> Result<(), ConformanceError> {
+    let backend = fixture.backend();
+    let expiring = new_call(&create(), backend.now().await?);
+    let expiry = later(backend.now().await?, QUEUE_FOR);
+    backend.admit(expiring.clone()).await?;
+    backend
+        .dispatch(
+            &expiring.call_id,
+            DispatchSpec {
+                target: Target::Unassigned {
+                    allowed_groups: None,
+                    span_id: given("the expiring unassigned call"),
+                },
+                queue_expires_at: expiry,
+                ..dispatch_to(&group(GROUP), expiring.deadline)
+            },
+        )
+        .await?;
+    fixture.clock().set(expiry)?;
+    let expired = backend
+        .resolve(queue_expired(
+            &unicast_attempt(expiring.call_id, 1),
+            OutcomeCode::NoResponders,
+            Next::Final,
+        ))
+        .await?;
+    assert!(matches!(expired, Transition::Applied(_)), "{expired:?}");
+    assert_unclaimed_and_read(
+        backend,
+        &expiring.call_id,
+        1,
+        "the expiring unassigned call",
+        "the queue expiry of the unassigned queue",
+    )
+    .await
+}
+
+async fn a_queue_expiry_ends_an_unclaimed_branch_of_a_broadcast<B: Backend>(
+    fixture: &ConformanceFixture<B>,
+) -> Result<(), ConformanceError> {
+    let backend = fixture.backend();
+    let call = broadcast_call(backend.now().await?);
+    let call_id = call.call_id;
+    let expiry = later(backend.now().await?, QUEUE_FOR);
+    backend.admit(call.clone()).await?;
+    let names = ["eu", "us"];
+    for name in names {
+        backend
+            .register(responder_in(name, LONG_LEASE, &call.op))
+            .await?;
+    }
+    backend
+        .dispatch(
+            &call_id,
+            DispatchSpec {
+                target: Target::Broadcast {
+                    branches: names
+                        .iter()
+                        .map(|name| BranchTarget {
+                            group: group(name),
+                            span_id: given(&format!("the unclaimed branch {name}")),
+                        })
+                        .collect(),
+                },
+                queue_expires_at: expiry,
+                ..broadcast_to(&names, Some(CollectRule::All), call.deadline)
+            },
+        )
+        .await?;
+    fixture.clock().set(expiry)?;
+    let expired = backend
+        .resolve(queue_expired(
+            &branch_attempt(call_id, "eu", 1)?,
+            OutcomeCode::NoResponders,
+            Next::Final,
+        ))
+        .await?;
+    assert!(matches!(expired, Transition::Applied(_)), "{expired:?}");
+    for name in names {
+        assert_branch_unclaimed_and_read(
+            backend,
+            &call_id,
+            &Branch::Group(group(name)),
+            &format!("the unclaimed branch {name}"),
+            "the queue expiry of a branch",
+        )
+        .await?;
+    }
     Ok(())
 }
 
@@ -621,15 +716,39 @@ async fn assert_unclaimed_and_read<B: Backend>(
         CallState::Completed,
         "{ended_by} ended the call"
     );
-    let (dispatched, stored) = read_ids(backend, call_id, &Branch::Unicast, attempt).await?;
+    assert_attempt_unclaimed_and_read(backend, call_id, &Branch::Unicast, attempt, what, ended_by)
+        .await
+}
+
+/// A branch of a Broadcast whose first attempt nobody claimed: the one that ended in its queue and the one
+/// that still waits there are each read with the id of their dispatch.
+async fn assert_branch_unclaimed_and_read<B: Backend>(
+    backend: &FaultyBackend<B>,
+    call_id: &CallId,
+    branch: &Branch,
+    what: &str,
+    ended_by: &str,
+) -> Result<(), ConformanceError> {
+    assert_attempt_unclaimed_and_read(backend, call_id, branch, 1, what, ended_by).await
+}
+
+async fn assert_attempt_unclaimed_and_read<B: Backend>(
+    backend: &FaultyBackend<B>,
+    call_id: &CallId,
+    branch: &Branch,
+    attempt: u32,
+    what: &str,
+    ended_by: &str,
+) -> Result<(), ConformanceError> {
+    let (dispatched, stored) = read_ids(backend, call_id, branch, attempt).await?;
     assert_eq!(
         stored, None,
-        "the attempt ended in the queue, so no claim made its record"
+        "the attempt never claimed has no record made by a claim"
     );
     assert_eq!(
         dispatched,
         Some(given(what)),
-        "an attempt ended by {ended_by} is read with the id of its dispatch"
+        "an attempt left unclaimed ({ended_by}) is read with the id of its dispatch"
     );
     Ok(())
 }
