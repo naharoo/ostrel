@@ -69,7 +69,9 @@ impl QueueWatch {
         Self::closed(reg_id, group.clone(), ops.to_vec(), channels)
     }
 
-    /// A watch of `channels` that holds no subscription yet, which [`Self::reopen_request`] asks for.
+    /// A watch of `channels` that holds no subscription yet, which [`Self::reopen_request`] asks for. Public only
+    /// so that the tests of the edge crate can build one.
+    #[doc(hidden)]
     #[must_use]
     pub fn closed(reg_id: RegId, group: GroupName, ops: Vec<OpId>, channels: Vec<Channel>) -> Self {
         Self {
@@ -131,7 +133,8 @@ impl QueueWatch {
     }
 
     /// A watch fed by `events`, of which it reads the ones that queue a call for `group` or for no group yet
-    /// among `ops`.
+    /// among `ops`. Public only so that the tests of the edge crate can build one.
+    #[doc(hidden)]
     pub fn from_events(
         reg_id: RegId,
         group: GroupName,

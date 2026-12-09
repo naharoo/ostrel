@@ -85,7 +85,7 @@ impl Switch {
     /// Flips the switch and waits for the group's tasks for at most `grace`, and never past `ends_by`. If they
     /// are still running then, every connection of `connections` is cut and the node says how many, and the
     /// tasks are abandoned.
-    pub async fn stopped_within(
+    pub(super) async fn stopped_within(
         mut self,
         grace: Duration,
         ends_by: Instant,
@@ -261,7 +261,7 @@ pub struct DrainOf<'a, 'b, L> {
     /// once the connections they still hold are closed.
     pub listeners: Switch,
     /// The connections the Listeners and the control port hold, which are cut when the drain timeout runs out.
-    pub connections: &'a Connections,
+    pub(super) connections: &'a Connections,
     /// The reapers, sweepers, lease heartbeat and polling loops, which run until the connections are gone.
     pub housekeeping: &'a mut Housekeeping<'b, L>,
     pub lease: &'a NodeLease<'a>,

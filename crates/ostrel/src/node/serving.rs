@@ -110,7 +110,7 @@ fn bind_socket(address: SocketAddr) -> io::Result<(tokio::net::TcpSocket, Socket
 
 /// The connections a group of ports holds open, which a node cuts when its bound for closing them runs out.
 #[derive(Clone)]
-pub struct Connections {
+pub(super) struct Connections {
     shared: Arc<Shared>,
 }
 
@@ -120,7 +120,7 @@ struct Shared {
 }
 
 impl Connections {
-    pub fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             shared: Arc::new(Shared {
                 open: watch::Sender::new(0),
@@ -130,18 +130,18 @@ impl Connections {
     }
 
     /// How many of the tracked connections have not been dropped.
-    pub fn open(&self) -> usize {
+    pub(super) fn open(&self) -> usize {
         *self.shared.open.borrow()
     }
 
     /// Resolves once no tracked connection is open, which is when the tasks that served them have ended.
-    pub async fn none_open(&self) {
+    pub(super) async fn none_open(&self) {
         let mut open = self.shared.open.subscribe();
         drop(open.wait_for(|open| *open == 0).await);
     }
 
     /// Counts `io` as open until it is dropped, and lets [`Connections::cut`] end it.
-    pub fn track<Io>(&self, io: Io) -> Tracked<Io> {
+    pub(super) fn track<Io>(&self, io: Io) -> Tracked<Io> {
         self.shared.open.send_modify(|open| *open += 1);
         let mut cut = self.shared.cut.subscribe();
         Tracked {
@@ -157,7 +157,7 @@ impl Connections {
 
     /// Ends every connection that is open, and every one that is tracked later: their reads end and their
     /// writes fail, so the tasks that serve them finish and the sockets close. Answers how many were open.
-    pub fn cut(&self) -> usize {
+    pub(super) fn cut(&self) -> usize {
         let open = self.open();
         let _was = self.shared.cut.send_replace(true);
         open
@@ -171,7 +171,7 @@ impl Default for Connections {
 }
 
 /// A connection that [`Connections`] counts and can cut.
-pub struct Tracked<Io> {
+pub(super) struct Tracked<Io> {
     io: Io,
     shared: Arc<Shared>,
     cut_seen: bool,
@@ -296,7 +296,7 @@ async fn as_socket_addr(
 
 /// Says in the log, from the node's own task, that `listener` starts to be served, and serves `router` on it as
 /// part of `switch`, its connections being counted in `connections`.
-pub fn serve_port(
+pub(super) fn serve_port(
     switch: &mut Switch,
     name: &'static str,
     listener: tokio::net::TcpListener,
@@ -314,7 +314,7 @@ pub fn serve_port(
 ///
 /// Every router is served with the peer address attached, because the Admin API's audit records and the
 /// token endpoint's rate limits both read it.
-pub async fn serving(
+pub(super) async fn serving(
     listener: tokio::net::TcpListener,
     connections: Connections,
     router: Router,
