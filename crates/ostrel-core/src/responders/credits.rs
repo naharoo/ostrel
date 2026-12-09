@@ -161,31 +161,21 @@ impl SessionRegistrations {
     /// queued. Dropping it loses nothing: a call queued meanwhile is read by the next.
     pub async fn next_wake(&mut self) -> RegId {
         std::future::poll_fn(|context| {
-            for reg_id in self.wake_order() {
-                if let Some(queues) = self
-                    .held
-                    .get_mut(&reg_id)
-                    .and_then(|held| held.queues.as_mut())
-                    && queues.poll_enqueued(context).is_ready()
-                {
+            let last = self.last_woken;
+            let after = last.map_or(Bound::Unbounded, Bound::Excluded);
+            let woken = first_woken(self.held.range_mut((after, Bound::Unbounded)), context)
+                .or_else(|| {
+                    last.and_then(|last| first_woken(self.held.range_mut(..=last), context))
+                });
+            match woken {
+                Some(reg_id) => {
                     self.last_woken = Some(reg_id);
-                    return std::task::Poll::Ready(reg_id);
+                    std::task::Poll::Ready(reg_id)
                 }
+                None => std::task::Poll::Pending,
             }
-            std::task::Poll::Pending
         })
         .await
-    }
-
-    fn wake_order(&self) -> Vec<RegId> {
-        let Some(last) = self.last_woken else {
-            return self.held.keys().copied().collect();
-        };
-        self.held
-            .range((Bound::Excluded(last), Bound::Unbounded))
-            .chain(self.held.range(..=last))
-            .map(|(reg_id, _held)| *reg_id)
-            .collect()
     }
 
     /// Gives the registration up. The attempts it claimed keep running on the Session, which still holds them
@@ -485,6 +475,21 @@ impl HeldRegistration {
         let in_flight = u32::try_from(self.in_flight.len()).unwrap_or(u32::MAX);
         self.capacity.get().saturating_sub(in_flight)
     }
+}
+
+/// The first of the registrations, in the order given, that has a call queued for it.
+fn first_woken<'a>(
+    registrations: impl Iterator<Item = (&'a RegId, &'a mut HeldRegistration)>,
+    context: &mut std::task::Context<'_>,
+) -> Option<RegId> {
+    for (reg_id, held) in registrations {
+        if let Some(queues) = held.queues.as_mut()
+            && queues.poll_enqueued(context).is_ready()
+        {
+            return Some(*reg_id);
+        }
+    }
+    None
 }
 
 #[cfg(test)]

@@ -914,6 +914,24 @@ fn registrations_that_always_have_a_call_queued_are_woken_in_turn_and_round_agai
 }
 
 #[test]
+fn a_registration_that_alone_always_has_a_call_queued_is_woken_again_and_again() {
+    use futures_util::FutureExt as _;
+
+    let (mut held, reg_id) = holding(1);
+    held.watch_queues(&reg_id, always_woken(reg_id, OP));
+
+    let woken: Vec<RegId> = (0..3)
+        .map(|_| {
+            held.next_wake()
+                .now_or_never()
+                .expect("a call is always queued")
+        })
+        .collect();
+
+    assert_eq!(woken, vec![reg_id, reg_id, reg_id]);
+}
+
+#[test]
 fn a_registration_given_up_with_a_claim_unanswered_is_woken_by_no_queue() {
     use futures_util::FutureExt as _;
 
