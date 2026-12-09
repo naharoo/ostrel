@@ -2,8 +2,8 @@
 //! the first refusal.
 
 use std::error::Error;
+use std::time::Duration;
 
-use futures_util::future::join_all;
 use ostrel_bench::connections::{
     Held, classify, open_files_of_limits, resident_bytes_of_status, steps,
 };
@@ -13,8 +13,10 @@ use ostrel_sdk::{Attachment, Client};
 use crate::benches::held_call;
 use crate::rig::{BenchError, Rig};
 
-/// The connections opened together: more would measure the harness's own burst of connects.
-const OPENING_TOGETHER: usize = 50;
+/// The time between two connections: each connection fetches a token, and the token endpoint answers 429 above
+/// 20 requests a second for one client and one source address. A limit of the node's, which the harness stays
+/// under so that it is not the bound of the count.
+const TOKEN_ENDPOINT_PACE: Duration = Duration::from_millis(55);
 
 struct Refused {
     os_error: Option<i32>,
@@ -26,21 +28,17 @@ pub(crate) async fn connections(rig: &Rig, asked: usize) -> Result<Held, BenchEr
     let pid = rig.node_pid()?;
     let mut holders: Vec<(Client, Attachment)> = Vec::with_capacity(asked);
     let mut bound = None;
+    let mut pace = tokio::time::interval(TOKEN_ENDPOINT_PACE);
+    pace.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     'steps: for target in steps(asked) {
         while holders.len() < target {
-            let chunk = (target - holders.len()).min(OPENING_TOGETHER);
-            let first = holders.len();
-            let opened = join_all((0..chunk).map(|offset| open_one(rig, first + offset))).await;
-            let mut refusal = None;
-            for result in opened {
-                match result {
-                    Ok(holder) => holders.push(holder),
-                    Err(refused) => refusal = refusal.or(Some(refused)),
+            pace.tick().await;
+            match open_one(rig, holders.len()).await {
+                Ok(holder) => holders.push(holder),
+                Err(refused) => {
+                    bound = Some(bound_of(pid, &refused)?);
+                    break 'steps;
                 }
-            }
-            if let Some(refused) = refusal {
-                bound = Some(bound_of(pid, &refused)?);
-                break 'steps;
             }
         }
     }
