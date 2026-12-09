@@ -144,7 +144,7 @@ impl DedupState {
         else {
             return Ok(None);
         };
-        if stored.call != *call {
+        if !stored.call.is_the_same_call_as(call) {
             return Err(AdmitCallError::Reused {
                 call_id: call.call_id,
             });
