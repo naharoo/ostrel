@@ -38,11 +38,11 @@ const SECOND: Duration = Duration::from_secs(1);
 /// The attempt timeout and the progress interval of the calls that time out.
 const TIMER: Duration = Duration::from_secs(10);
 
-fn place() -> OpId {
+pub(super) fn place() -> OpId {
     op("acme.orders.v1.Orders/Place")
 }
 
-fn amend() -> OpId {
+pub(super) fn amend() -> OpId {
     op("acme.orders.v1.Orders/Amend")
 }
 
@@ -70,11 +70,11 @@ fn with_limits(mut call: NewCall, limits: GroupLimits) -> NewCall {
 }
 
 /// A new call of `op` admitted at `at` whose groups each run at most `limit` of its attempts.
-fn limited(op: &OpId, at: Ts, limit: u32) -> NewCall {
+pub(super) fn limited(op: &OpId, at: Ts, limit: u32) -> NewCall {
     with_limits(new_call(op, at), limits(Some(limit), &[]))
 }
 
-async fn limited_now<B: Backend>(
+pub(super) async fn limited_now<B: Backend>(
     backend: &FaultyBackend<B>,
     op: &OpId,
     limit: u32,
@@ -83,7 +83,7 @@ async fn limited_now<B: Backend>(
 }
 
 /// Admits `call` and queues it for `group_name` until its deadline.
-async fn queued_in<B: Backend>(
+pub(super) async fn queued_in<B: Backend>(
     backend: &FaultyBackend<B>,
     call: &NewCall,
     group_name: &str,
@@ -103,7 +103,7 @@ async fn queued_in<B: Backend>(
 }
 
 /// Admits `call` and queues it in its op's unassigned queue until its deadline.
-async fn queued_unassigned<B: Backend>(
+pub(super) async fn queued_unassigned<B: Backend>(
     backend: &FaultyBackend<B>,
     call: &NewCall,
     allowed_groups: Option<Vec<GroupName>>,
@@ -129,7 +129,7 @@ async fn queued_unassigned<B: Backend>(
 }
 
 /// A responder of `ops` in `group_name`, in a Session of its own.
-async fn responder<B: Backend>(
+pub(super) async fn responder<B: Backend>(
     backend: &FaultyBackend<B>,
     session_name: &str,
     group_name: &str,
@@ -145,7 +145,7 @@ async fn responder<B: Backend>(
     Ok(responder)
 }
 
-async fn claim<B: Backend>(
+pub(super) async fn claim<B: Backend>(
     backend: &FaultyBackend<B>,
     responder: &Registration,
     claim_id: &str,
@@ -157,14 +157,14 @@ async fn claim<B: Backend>(
         .invocations)
 }
 
-fn refs(invocations: &[Invocation]) -> Vec<AttemptRef> {
+pub(super) fn refs(invocations: &[Invocation]) -> Vec<AttemptRef> {
     invocations
         .iter()
         .map(|invocation| invocation.attempt_ref.clone())
         .collect()
 }
 
-fn distinct(attempts: &[AttemptRef]) -> usize {
+pub(super) fn distinct(attempts: &[AttemptRef]) -> usize {
     attempts.iter().collect::<HashSet<_>>().len()
 }
 
@@ -172,7 +172,7 @@ fn first_of(call: &NewCall) -> AttemptRef {
     unicast_attempt(call.call_id, 1)
 }
 
-async fn finish<B: Backend>(
+pub(super) async fn finish<B: Backend>(
     backend: &FaultyBackend<B>,
     attempt: &AttemptRef,
 ) -> Result<(), ConformanceError> {

@@ -14,6 +14,7 @@ mod call_listing;
 mod cancel_by_key;
 mod cancellation;
 mod claim;
+mod claim_bound;
 mod completion;
 mod continuations;
 mod contracts;
@@ -310,6 +311,17 @@ pub use admission_codes::{
     f42_a_result_over_the_cache_limit_is_not_cached_but_the_call_keeps_it_for_its_retention,
     f93_a_dedup_attach_takes_no_concurrency_slot_and_the_slot_of_a_terminal_call_is_pruned,
     f98_a_replayed_admit_consumes_no_rate_and_a_throttled_admit_is_not_cached,
+};
+pub use claim_bound::{
+    f270_a_claim_that_passes_over_the_bound_or_fewer_ahead_of_an_invocation_takes_it_and_does_not_stop,
+    f271_a_claim_stops_at_the_bound_and_the_next_one_goes_on_from_there,
+    f272_a_claim_behind_many_times_the_bound_reaches_the_invocation_after_one_claim_per_bound,
+    f273_an_invocation_behind_the_cursor_that_becomes_takeable_is_reached_by_a_later_sweep,
+    f274_the_bound_of_one_op_leaves_another_op_of_the_registration_its_turn,
+    f275_a_claim_sent_again_returns_the_same_answer_and_moves_the_cursor_once,
+    f276_fifty_parallel_claimers_behind_more_than_the_bound_claim_every_invocation_once,
+    f277_a_registration_that_deregisters_loses_its_cursor_and_only_rescans,
+    f278_a_claim_that_began_at_a_cursor_and_filled_its_max_leaves_the_sweep_where_it_ended,
 };
 pub use continuations::{
     f159_a_continuation_whose_answer_was_lost_and_is_sent_again_takes_effect_once,
@@ -663,6 +675,15 @@ macro_rules! run_conformance {
             f267_an_attempt_that_ends_unclaimed_is_read_with_the_id_of_its_dispatch,
             f268_a_dispatch_sent_again_with_another_id_leaves_the_id_of_the_first,
             f269_a_redelivery_sent_again_with_another_id_leaves_the_id_of_the_first,
+            f270_a_claim_that_passes_over_the_bound_or_fewer_ahead_of_an_invocation_takes_it_and_does_not_stop,
+            f271_a_claim_stops_at_the_bound_and_the_next_one_goes_on_from_there,
+            f272_a_claim_behind_many_times_the_bound_reaches_the_invocation_after_one_claim_per_bound,
+            f273_an_invocation_behind_the_cursor_that_becomes_takeable_is_reached_by_a_later_sweep,
+            f274_the_bound_of_one_op_leaves_another_op_of_the_registration_its_turn,
+            f275_a_claim_sent_again_returns_the_same_answer_and_moves_the_cursor_once,
+            f276_fifty_parallel_claimers_behind_more_than_the_bound_claim_every_invocation_once,
+            f277_a_registration_that_deregisters_loses_its_cursor_and_only_rescans,
+            f278_a_claim_that_began_at_a_cursor_and_filled_its_max_leaves_the_sweep_where_it_ended,
         );
     };
     ($factory:expr; $($test:ident),+ $(,)?) => {
