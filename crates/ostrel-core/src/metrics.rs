@@ -109,6 +109,29 @@ impl EncodeLabelSet for AttemptLabels {
     }
 }
 
+/// The labels of a redelivery, whose `group` is left out where the config turns it off, as an attempt's is.
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct RedeliveryLabels {
+    op: String,
+    group: Option<String>,
+}
+
+impl EncodeLabelSet for RedeliveryLabels {
+    fn encode(&self, encoder: &mut LabelSetEncoder<'_>) -> Result<(), fmt::Error> {
+        ("op", self.op.as_str()).encode(encoder.encode_label())?;
+        if let Some(group) = &self.group {
+            ("group", group.as_str()).encode(encoder.encode_label())?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct RetryLabels {
+    op: String,
+    outcome: &'static str,
+}
+
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct KindLabels {
     kind: &'static str,
@@ -176,6 +199,8 @@ pub struct Metrics {
     throttled: Family<ThrottleLabels, Counter>,
     call_duration: HistogramFamily<CallOutcomeLabels>,
     attempts: Family<AttemptLabels, Counter>,
+    redeliveries: Family<RedeliveryLabels, Counter>,
+    retries: Family<RetryLabels, Counter>,
     reaper_claims: Family<KindLabels, Counter>,
     reaper_passes: Family<KindLabels, Counter>,
     sweeper_passes: Family<KindLabels, Counter>,
@@ -207,6 +232,16 @@ impl Metrics {
         let admission_duration =
             Family::new_with_constructor(request_duration_histogram as fn() -> Histogram);
         let attempts = Family::default();
+        let redeliveries = counters(
+            &mut registry,
+            "ostrel_redeliveries",
+            "Attempts queued again after the attempt that held them ended without an answer",
+        );
+        let retries = counters(
+            &mut registry,
+            "ostrel_retries",
+            "Attempts scheduled after the attempt retried ended or was stopped",
+        );
         let deprecated_calls = counters(
             &mut registry,
             "ostrel_deprecated_calls",
@@ -282,6 +317,8 @@ impl Metrics {
             throttled,
             call_duration,
             attempts,
+            redeliveries,
+            retries,
             reaper_claims,
             reaper_passes,
             sweeper_passes,
@@ -350,11 +387,21 @@ impl Metrics {
     }
 
     pub fn retried(&self, retried: &Retried) {
-        let _ = retried;
+        self.retries
+            .get_or_create(&RetryLabels {
+                op: retried.op.to_string(),
+                outcome: retried.outcome.as_str_name(),
+            })
+            .inc();
     }
 
     pub fn redelivered(&self, redelivered: &Redelivered) {
-        let _ = redelivered;
+        self.redeliveries
+            .get_or_create(&RedeliveryLabels {
+                op: redelivered.op.to_string(),
+                group: self.group_label.then(|| redelivered.group.to_string()),
+            })
+            .inc();
     }
 
     pub fn attempt_ended(&self, ended: &AttemptEnded) {
