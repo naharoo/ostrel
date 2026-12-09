@@ -9,8 +9,8 @@ use super::samples::{
 };
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::types::{
-    CallState, Channel, Claimed, CollectRule, DispatchSpec, Event, ExpiryKind, ExpirySubject,
-    QueueGroup, Target, Transition,
+    CallState, Channel, ClaimId, Claimed, CollectRule, DispatchSpec, Event, ExpiryKind,
+    ExpirySubject, QueueGroup, Target, Transition,
 };
 use crate::{Backend, BackendError};
 
@@ -87,7 +87,7 @@ pub async fn f25_dispatch_queues_the_call_and_publishes_enqueued<F: BackendFacto
     assert_eq!(
         subjects(
             &backend
-                .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+                .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
                 .await?
         ),
         Vec::new(),
@@ -116,7 +116,7 @@ pub async fn f31_an_unclaimed_invocation_expires_into_a_claimable_queue_entry<F:
     assert_eq!(
         subjects(
             &backend
-                .claim_expired(ExpiryKind::Queue, 10, CLAIM_TTL)
+                .claim_expired(ClaimId::generate(), ExpiryKind::Queue, 10, CLAIM_TTL)
                 .await?
         ),
         Vec::new(),
@@ -127,7 +127,7 @@ pub async fn f31_an_unclaimed_invocation_expires_into_a_claimable_queue_entry<F:
     assert_eq!(
         subjects(
             &backend
-                .claim_expired(ExpiryKind::Queue, 10, CLAIM_TTL)
+                .claim_expired(ClaimId::generate(), ExpiryKind::Queue, 10, CLAIM_TTL)
                 .await?
         ),
         vec![(

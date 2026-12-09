@@ -1377,7 +1377,7 @@ async fn the_fake_claims_the_due_entries_of_one_kind_earliest_first() {
     clock.advance(Duration::from_secs(5)).unwrap();
 
     let claimed = backend
-        .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
         .await
         .unwrap();
 
@@ -1406,17 +1406,17 @@ async fn the_fake_hides_a_claimed_entry_for_the_claim_ttl() {
     backend.admit(call.clone()).await.unwrap();
     clock.advance(Duration::from_secs(5)).unwrap();
     let claimed = backend
-        .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
         .await
         .unwrap();
 
     let while_hidden = backend
-        .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
         .await
         .unwrap();
     clock.advance(CLAIM_TTL).unwrap();
     let after_the_claim_ttl = backend
-        .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
         .await
         .unwrap();
 
@@ -1437,7 +1437,7 @@ async fn the_fake_claims_at_most_a_batch_of_entries() {
     clock.advance(Duration::from_secs(5)).unwrap();
 
     let claimed = backend
-        .claim_expired(ExpiryKind::Dispatch, 1, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 1, CLAIM_TTL)
         .await
         .unwrap();
 
@@ -1451,12 +1451,12 @@ async fn the_fake_claims_no_entry_that_is_not_due_and_none_of_another_kind() {
     backend.admit(dispatchable_call()).await.unwrap();
 
     let dispatch = backend
-        .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
         .await
         .unwrap();
     clock.advance(Duration::from_secs(5)).unwrap();
     let queue = backend
-        .claim_expired(ExpiryKind::Queue, 10, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::Queue, 10, CLAIM_TTL)
         .await
         .unwrap();
 
@@ -1469,10 +1469,10 @@ async fn the_fake_refuses_a_claim_of_no_entry_and_one_that_cannot_be_hidden() {
     let backend = FakeBackend::new(backend_clock());
 
     let batchless = backend
-        .claim_expired(ExpiryKind::Dispatch, 0, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 0, CLAIM_TTL)
         .await;
     let endless = backend
-        .claim_expired(ExpiryKind::Dispatch, 1, Duration::MAX)
+        .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 1, Duration::MAX)
         .await;
 
     assert!(
@@ -1491,7 +1491,7 @@ async fn the_fake_fails_the_claims_of_expired_entries_a_test_makes_fail() {
     backend.fail(FailingMethod::ClaimExpired, 1);
 
     let failed = backend
-        .claim_expired(ExpiryKind::Dispatch, 1, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 1, CLAIM_TTL)
         .await;
 
     assert!(
@@ -1500,7 +1500,7 @@ async fn the_fake_fails_the_claims_of_expired_entries_a_test_makes_fail() {
     );
     assert!(
         backend
-            .claim_expired(ExpiryKind::Dispatch, 1, CLAIM_TTL)
+            .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 1, CLAIM_TTL)
             .await
             .is_ok()
     );
@@ -5353,7 +5353,12 @@ async fn the_fake_does_not_dispatch_a_retry_before_its_time_even_while_a_claim_h
         .unwrap();
     clock.set(retry_at).unwrap();
     backend
-        .claim_expired(ExpiryKind::RetryDue, 10, Duration::from_secs(30))
+        .claim_expired(
+            ClaimId::generate(),
+            ExpiryKind::RetryDue,
+            10,
+            Duration::from_secs(30),
+        )
         .await
         .unwrap();
     let claimed = backend.dispatch(&call.call_id, second).await.unwrap();
@@ -5374,7 +5379,12 @@ async fn the_fake_leaves_an_entry_moved_after_its_claim_when_it_is_acknowledged(
         .expect("an admitted call has a watchdog");
     clock.set(due_at).unwrap();
     backend
-        .claim_expired(ExpiryKind::Dispatch, 10, Duration::from_secs(30))
+        .claim_expired(
+            ClaimId::generate(),
+            ExpiryKind::Dispatch,
+            10,
+            Duration::from_secs(30),
+        )
         .await
         .unwrap();
     backend.set_expiry_due(
@@ -6507,23 +6517,23 @@ async fn the_fake_returns_the_same_entries_to_a_claim_sent_again_and_leaves_the_
     let (clock, backend, call_id) = fake_with_a_due_dispatch().await;
     let id = reaper_claim_id("reaper-a");
     let first = backend
-        .claim_expired_repeatable(id.clone(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .claim_expired(id.clone(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
         .await
         .unwrap();
     clock.advance(Duration::from_secs(10)).unwrap();
 
     let again = backend
-        .claim_expired_repeatable(id, ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .claim_expired(id, ExpiryKind::Dispatch, 10, CLAIM_TTL)
         .await
         .unwrap();
     clock.advance(Duration::from_secs(19)).unwrap();
     let before_the_hold_ends = backend
-        .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
         .await
         .unwrap();
     clock.advance(Duration::from_secs(1)).unwrap();
     let at_the_hold_end = backend
-        .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
         .await
         .unwrap();
 
@@ -6542,12 +6552,12 @@ async fn the_fake_refuses_a_claim_id_sent_again_with_another_batch() {
     let (_clock, backend, _call_id) = fake_with_a_due_dispatch().await;
     let id = reaper_claim_id("reaper-a");
     backend
-        .claim_expired_repeatable(id.clone(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .claim_expired(id.clone(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
         .await
         .unwrap();
 
     let reused = backend
-        .claim_expired_repeatable(id, ExpiryKind::Dispatch, 5, CLAIM_TTL)
+        .claim_expired(id, ExpiryKind::Dispatch, 5, CLAIM_TTL)
         .await;
 
     assert!(
@@ -6561,7 +6571,7 @@ async fn the_fake_makes_the_entries_of_a_released_claim_due_at_once_and_forgets_
     let (_clock, backend, _call_id) = fake_with_a_due_dispatch().await;
     let id = reaper_claim_id("reaper-a");
     let claimed = backend
-        .claim_expired_repeatable(id.clone(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .claim_expired(id.clone(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
         .await
         .unwrap();
 
@@ -6574,11 +6584,11 @@ async fn the_fake_makes_the_entries_of_a_released_claim_due_at_once_and_forgets_
         .await
         .unwrap();
     let other = backend
-        .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
         .await
         .unwrap();
     let released_again = backend
-        .claim_expired_repeatable(id, ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .claim_expired(id, ExpiryKind::Dispatch, 10, CLAIM_TTL)
         .await
         .unwrap();
 
@@ -6595,17 +6605,17 @@ async fn the_fake_does_not_return_what_another_claim_took_after_the_hold_lapsed(
     let (clock, backend, _call_id) = fake_with_a_due_dispatch().await;
     let id = reaper_claim_id("reaper-a");
     backend
-        .claim_expired_repeatable(id.clone(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .claim_expired(id.clone(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
         .await
         .unwrap();
     clock.advance(CLAIM_TTL).unwrap();
     let taken = backend
-        .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
         .await
         .unwrap();
 
     let repeated = backend
-        .claim_expired_repeatable(id, ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .claim_expired(id, ExpiryKind::Dispatch, 10, CLAIM_TTL)
         .await
         .unwrap();
 
@@ -6620,10 +6630,10 @@ async fn the_fake_applies_a_claim_by_id_whose_answer_the_test_loses() {
     backend.fail(FailingMethod::ClaimExpiredAnswerLost, 1);
 
     let lost = backend
-        .claim_expired_repeatable(id.clone(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .claim_expired(id.clone(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
         .await;
     let repeated = backend
-        .claim_expired_repeatable(id, ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .claim_expired(id, ExpiryKind::Dispatch, 10, CLAIM_TTL)
         .await
         .unwrap();
 

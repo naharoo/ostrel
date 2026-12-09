@@ -392,22 +392,12 @@ impl Backend for RedisBackend {
 
     async fn claim_expired(
         &self,
-        kind: ExpiryKind,
-        batch: u32,
-        claim_ttl: Duration,
-    ) -> Result<Vec<Expired>> {
-        let claim = ExpiryClaim::new(kind, batch, claim_ttl, None)?;
-        claim.claimed(self.run(ScriptName::ClaimExpired, &claim.args()).await?)
-    }
-
-    async fn claim_expired_repeatable(
-        &self,
         claim_id: ClaimId,
         kind: ExpiryKind,
         batch: u32,
         claim_ttl: Duration,
     ) -> Result<Vec<Expired>> {
-        let claim = ExpiryClaim::new(kind, batch, claim_ttl, Some(&claim_id))?;
+        let claim = ExpiryClaim::new(kind, batch, claim_ttl, &claim_id)?;
         claim.claimed(self.run(ScriptName::ClaimExpired, &claim.args()).await?)
     }
 

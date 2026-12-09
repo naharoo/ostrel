@@ -132,21 +132,14 @@ pub trait Backend: Send + Sync + 'static {
     /// May trim items before `from_seq`.
     async fn read(&self, s: &StreamRef, from_seq: u64, max: u32) -> Result<Vec<StreamItem>>;
 
-    /// Returns up to `batch` due entries of `kind`, hiding each for `claim_ttl` while a reaper handles it.
-    async fn claim_expired(
-        &self,
-        kind: ExpiryKind,
-        batch: u32,
-        claim_ttl: Duration,
-    ) -> Result<Vec<Expired>>;
-    /// [`claim_expired`](Self::claim_expired) that a reaper can repeat and give up. Idempotent by `claim_id` within
-    /// `kind`: while the claim is live a replay returns the entries the claim still holds, earliest due first,
+    /// Returns up to `batch` due entries of `kind`, hiding each for `claim_ttl` while a reaper handles it. Idempotent
+    /// by `claim_id` within `kind`, so that a reaper can repeat the claim after a lost answer and give it up: while the claim is live a replay returns the entries the claim still holds, earliest due first,
     /// and changes nothing: the hold stays where the first claim put it, so a node whose answers keep getting
     /// lost cannot hide entries for longer than one hold. An entry that was acknowledged, or was claimed by
     /// another claim after this one's hold lapsed, or was moved since, is not the claim's any more and is not
     /// returned. A claim whose hold has lapsed is no claim: its entries are due and the id claims afresh. A
     /// replay whose `batch` or `claim_ttl` differs is `Invalid` and nothing is written.
-    async fn claim_expired_repeatable(
+    async fn claim_expired(
         &self,
         claim_id: ClaimId,
         kind: ExpiryKind,

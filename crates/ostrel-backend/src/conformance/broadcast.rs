@@ -53,7 +53,7 @@ use super::{
 };
 use crate::types::{
     Admission, AttemptMove, AttemptPhase, AttemptResult, BranchRecord, CallMove, CallRecord,
-    CallState, CancelResult, Channel, Claimed, CollectRule, Completion, DecidedOutcome,
+    CallState, CancelResult, Channel, ClaimId, Claimed, CollectRule, Completion, DecidedOutcome,
     DedupRecordState, DispatchSpec, Event, EventStream, ExpiryKind, ExpirySubject, Invocation,
     Made, Moved, NewCall, Next, Registration, ResolveReason, Target, Transition,
 };
@@ -2407,7 +2407,12 @@ pub async fn f231_a_waiting_broadcast_failed_incomplete_ends_at_once_where_any_o
         fixture.clock().set(wait_until)?;
         assert_eq!(
             backend
-                .claim_expired(ExpiryKind::Wait, 10, Duration::from_secs(30))
+                .claim_expired(
+                    ClaimId::generate(),
+                    ExpiryKind::Wait,
+                    10,
+                    Duration::from_secs(30)
+                )
                 .await?,
             Vec::new(),
             "the ended call has no Wait entry left"

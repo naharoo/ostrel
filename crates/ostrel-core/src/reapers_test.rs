@@ -195,7 +195,12 @@ impl Node {
     async fn claim(&self, kind: ExpiryKind) -> Vec<Expired> {
         self.fixture
             .backend
-            .claim_expired(kind, housekeeping().reaper_batch, CLAIM_TTL)
+            .claim_expired(
+                ClaimId::generate(),
+                kind,
+                housekeeping().reaper_batch,
+                CLAIM_TTL,
+            )
             .await
             .expect("the fake Backend answers the claim")
     }
@@ -865,7 +870,7 @@ fn two_reapers_racing_over_one_entry_make_one_transition() {
     let claimed = runtime.block_on(async {
         let first = fixture
             .backend
-            .claim_expired(ExpiryKind::CallDeadline, 1, CLAIM_TTL)
+            .claim_expired(ClaimId::generate(), ExpiryKind::CallDeadline, 1, CLAIM_TTL)
             .await
             .expect("the first node claims the due deadline");
         fixture
@@ -874,7 +879,7 @@ fn two_reapers_racing_over_one_entry_make_one_transition() {
             .expect("the test clock stays in range");
         let second = fixture
             .backend
-            .claim_expired(ExpiryKind::CallDeadline, 1, CLAIM_TTL)
+            .claim_expired(ClaimId::generate(), ExpiryKind::CallDeadline, 1, CLAIM_TTL)
             .await
             .expect("the second node claims it after the claim ttl");
         assert_eq!(first, second, "both nodes hold the same entry");
@@ -1467,7 +1472,7 @@ async fn a_pass_that_left_claimed_entries_unhandled_for_want_of_time_says_so_nam
     assert!(said[0].contains(&left.to_string()), "{}", said[0]);
 }
 
-fn claim_ids_of(calls: &[FakeCall]) -> Vec<Option<ClaimId>> {
+fn claim_ids_of(calls: &[FakeCall]) -> Vec<ClaimId> {
     calls
         .iter()
         .filter_map(|call| {
@@ -1529,7 +1534,6 @@ async fn a_claim_whose_answer_was_lost_is_repeated_with_its_id_and_its_entries_a
     assert_eq!(node.state(), Some(CallState::Completed));
     let ids = claim_ids_of(&node.fixture.backend.take_calls());
     assert_eq!(ids.len(), 2);
-    assert!(ids[0].is_some(), "a reaper's claim carries an id");
     assert_eq!(ids[0], ids[1], "the repeat is the same claim");
 }
 
@@ -1553,7 +1557,6 @@ async fn a_claim_the_backend_never_received_is_not_repeated_but_claimed_under_a_
     );
     let ids = claim_ids_of(&node.fixture.backend.take_calls());
     assert_eq!(ids.len(), 2);
-    assert!(ids.iter().all(Option::is_some));
     assert_ne!(ids[0], ids[1]);
 }
 
@@ -1611,7 +1614,7 @@ async fn a_reaper_that_stops_with_a_claim_it_could_not_read_releases_it() {
     let calls = node.fixture.backend.take_calls();
     let ids = claim_ids_of(&calls);
     assert_eq!(ids.len(), 1, "one pass ran before the stop");
-    let claim_id = ids[0].clone().expect("a reaper's claim carries an id");
+    let claim_id = ids[0].clone();
     assert_eq!(
         released_by(&calls),
         vec![(ExpiryKind::CallDeadline, claim_id)]
@@ -1704,7 +1707,7 @@ async fn a_claim_whose_repeat_is_lost_again_is_released_by_its_id_and_the_next_p
     assert_eq!(ids.len(), 3);
     assert_eq!(ids[0], ids[1], "the first repeat is the same claim");
     assert_ne!(ids[1], ids[2], "the claim is not repeated a second time");
-    let first = ids[0].clone().expect("a reaper's claim carries an id");
+    let first = ids[0].clone();
     assert_eq!(
         released_by(&calls),
         vec![(ExpiryKind::CallDeadline, first)],
@@ -1834,7 +1837,7 @@ async fn a_repeat_answered_after_the_handling_window_of_its_first_claim_is_relea
     assert_eq!(ids.len(), 3);
     assert_eq!(ids[0], ids[1]);
     assert_ne!(ids[1], ids[2]);
-    let first = ids[0].clone().expect("a reaper's claim carries an id");
+    let first = ids[0].clone();
     assert_eq!(
         released_by(&calls),
         vec![(ExpiryKind::CallDeadline, first)],
@@ -1868,9 +1871,7 @@ async fn a_repeat_whose_entry_is_not_handled_is_released_by_its_id_when_the_reap
 
     assert_eq!((repeated.claimed, repeated.failed), (1, 1));
     let calls = node.fixture.backend.take_calls();
-    let first = claim_ids_of(&calls)[0]
-        .clone()
-        .expect("a reaper's claim carries an id");
+    let first = claim_ids_of(&calls)[0].clone();
     assert_eq!(
         released_by(&calls),
         vec![(ExpiryKind::CallDeadline, first)],

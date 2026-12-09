@@ -235,7 +235,7 @@ async fn the_first_claim_of_an_id_that_returns_entries_is_applied_and_its_answer
     );
 
     let held = backend
-        .claim_expired_repeatable(claim_id(), ExpiryKind::NodeLease, 8, CLAIM_HOLD)
+        .claim_expired(claim_id(), ExpiryKind::NodeLease, 8, CLAIM_HOLD)
         .await;
 
     assert!(
@@ -252,7 +252,7 @@ async fn the_first_claim_of_an_id_that_returns_entries_is_applied_and_its_answer
     );
     let repeated_with_another_batch = backend
         .inner
-        .claim_expired_repeatable(claim_id(), ExpiryKind::NodeLease, 9, CLAIM_HOLD)
+        .claim_expired(claim_id(), ExpiryKind::NodeLease, 9, CLAIM_HOLD)
         .await;
     assert!(
         matches!(
@@ -272,12 +272,12 @@ async fn the_repeat_of_a_claim_whose_answer_was_lost_never_reaches_the_backend_w
         Arc::clone(&scripted) as Arc<dyn Interference>,
     );
     backend
-        .claim_expired_repeatable(claim_id(), ExpiryKind::NodeLease, 8, CLAIM_HOLD)
+        .claim_expired(claim_id(), ExpiryKind::NodeLease, 8, CLAIM_HOLD)
         .await
         .unwrap_err();
 
     let repeated_with_another_batch = backend
-        .claim_expired_repeatable(claim_id(), ExpiryKind::NodeLease, 9, CLAIM_HOLD)
+        .claim_expired(claim_id(), ExpiryKind::NodeLease, 9, CLAIM_HOLD)
         .await;
 
     assert!(
@@ -303,13 +303,13 @@ async fn the_repeat_of_a_claim_whose_answer_was_lost_is_answered_by_the_backend_
         Arc::clone(&scripted) as Arc<dyn Interference>,
     );
     backend
-        .claim_expired_repeatable(claim_id(), ExpiryKind::NodeLease, 8, CLAIM_HOLD)
+        .claim_expired(claim_id(), ExpiryKind::NodeLease, 8, CLAIM_HOLD)
         .await
         .unwrap_err();
     *scripted.gated_claims.lock().expect("not poisoned") = None;
 
     let repeated = backend
-        .claim_expired_repeatable(claim_id(), ExpiryKind::NodeLease, 8, CLAIM_HOLD)
+        .claim_expired(claim_id(), ExpiryKind::NodeLease, 8, CLAIM_HOLD)
         .await
         .expect("the gate is open");
 
@@ -325,7 +325,7 @@ async fn a_claim_that_returns_nothing_or_is_of_another_kind_is_answered_as_the_b
     );
 
     let other_kind = backend
-        .claim_expired_repeatable(claim_id(), ExpiryKind::AttemptLease, 8, CLAIM_HOLD)
+        .claim_expired(claim_id(), ExpiryKind::AttemptLease, 8, CLAIM_HOLD)
         .await
         .expect("another kind is not gated");
 
@@ -343,7 +343,7 @@ async fn a_claim_that_returns_nothing_or_is_of_another_kind_is_answered_as_the_b
         Arc::new(Scripted::default()),
     );
     let answered = ungated
-        .claim_expired_repeatable(claim_id(), ExpiryKind::NodeLease, 8, CLAIM_HOLD)
+        .claim_expired(claim_id(), ExpiryKind::NodeLease, 8, CLAIM_HOLD)
         .await
         .expect("no gate stands");
     assert_eq!(answered.len(), 1);

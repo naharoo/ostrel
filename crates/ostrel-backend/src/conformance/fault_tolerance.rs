@@ -11,9 +11,9 @@ use super::samples::{
 use super::scenarios::{CLAIM_TTL, GROUP, call_outcome, decided, ok_result, record_of};
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::types::{
-    Admission, CallSelector, CallState, CancelRequest, CancelResult, Claimed, Completion, Expired,
-    ExpiryId, ExpiryKind, ExpirySubject, Made, NewCall, Next, Registration, Resolve, ResolveReason,
-    ResolveTarget, StoredResult, SweepKind, Transition,
+    Admission, CallSelector, CallState, CancelRequest, CancelResult, ClaimId, Claimed, Completion,
+    Expired, ExpiryId, ExpiryKind, ExpirySubject, Made, NewCall, Next, Registration, Resolve,
+    ResolveReason, ResolveTarget, StoredResult, SweepKind, Transition,
 };
 use crate::{Backend, BackendError};
 
@@ -107,14 +107,14 @@ pub async fn f66_methods_retried_after_the_backend_was_unavailable_take_effect_o
     fixture.clock().set(queue_expires_at)?;
     fixture.faults().make_unavailable(1);
     let unavailable_claim = backend
-        .claim_expired(ExpiryKind::Queue, 10, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::Queue, 10, CLAIM_TTL)
         .await;
     assert!(
         is_injected_unavailability(&unavailable_claim),
         "a claim of expired entries fails while the Backend is unavailable: {unavailable_claim:?}"
     );
     let claimed = backend
-        .claim_expired(ExpiryKind::Queue, 10, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::Queue, 10, CLAIM_TTL)
         .await?;
     assert_eq!(
         subjects(&claimed),
@@ -220,14 +220,14 @@ pub async fn f67_a_claim_whose_node_died_before_sending_it_ends_by_the_attempt_l
     fixture.faults().drop_claims(1);
     assert_eq!(
         backend
-            .claim_expired(ExpiryKind::AttemptLease, 10, CLAIM_TTL)
+            .claim_expired(ClaimId::generate(), ExpiryKind::AttemptLease, 10, CLAIM_TTL)
             .await?,
         Vec::new(),
         "a reaper dies right after claiming the lease expiry"
     );
     fixture.clock().set(later(lease_ends, CLAIM_TTL))?;
     let claimed = backend
-        .claim_expired(ExpiryKind::AttemptLease, 10, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::AttemptLease, 10, CLAIM_TTL)
         .await?;
     assert_eq!(
         subjects(&claimed),
@@ -363,7 +363,7 @@ pub async fn f68_duplicated_method_invocations_have_no_double_effect<F: BackendF
         .await?;
     fixture.clock().set(later(conformance_start(), QUEUE_TTL))?;
     let claimed_entries = backend
-        .claim_expired(ExpiryKind::Queue, 10, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::Queue, 10, CLAIM_TTL)
         .await?;
     faults.duplicate(1);
     assert_eq!(

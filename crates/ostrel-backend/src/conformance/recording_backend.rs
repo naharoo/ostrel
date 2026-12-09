@@ -286,6 +286,7 @@ impl Backend for RecordingBackend {
 
     async fn claim_expired(
         &self,
+        _claim_id: ClaimId,
         _kind: ExpiryKind,
         _batch: u32,
         _claim_ttl: Duration,
@@ -297,17 +298,6 @@ impl Backend for RecordingBackend {
             .filter(|method| **method == "claim_expired")
             .count();
         Ok(vec![Self::claimed_expiry(claim)])
-    }
-
-    async fn claim_expired_repeatable(
-        &self,
-        _claim_id: ClaimId,
-        _kind: ExpiryKind,
-        _batch: u32,
-        _claim_ttl: Duration,
-    ) -> Result<Vec<Expired>> {
-        self.record("claim_expired_repeatable");
-        Ok(Vec::new())
     }
 
     async fn release_expired(&self, _kind: ExpiryKind, _claim_id: &ClaimId) -> Result<()> {

@@ -267,7 +267,7 @@ async fn every_method_is_forwarded_and_timed_under_its_own_name() {
 
     let called = call_every_method(&world.metered).await;
 
-    assert_eq!(called.len(), 45, "the port has 45 async methods");
+    assert_eq!(called.len(), 44, "the port has 44 async methods");
     for call in &called {
         assert_eq!(
             world.total(
@@ -610,7 +610,12 @@ async fn the_entries_a_reaper_claimed_are_counted_by_their_kind() {
 
     let claimed = world
         .metered
-        .claim_expired(ExpiryKind::Dispatch, 10, Duration::from_secs(30))
+        .claim_expired(
+            ClaimId::generate(),
+            ExpiryKind::Dispatch,
+            10,
+            Duration::from_secs(30),
+        )
         .await
         .expect("the entries are claimed");
 
@@ -628,11 +633,21 @@ async fn a_claim_the_backend_answered_or_refused_counts_no_reaper_pass() {
 
     let failed = world
         .metered
-        .claim_expired(ExpiryKind::Dispatch, 10, Duration::from_secs(30))
+        .claim_expired(
+            ClaimId::generate(),
+            ExpiryKind::Dispatch,
+            10,
+            Duration::from_secs(30),
+        )
         .await;
     world
         .metered
-        .claim_expired(ExpiryKind::Dispatch, 10, Duration::from_secs(30))
+        .claim_expired(
+            ClaimId::generate(),
+            ExpiryKind::Dispatch,
+            10,
+            Duration::from_secs(30),
+        )
         .await
         .expect("the entries are claimed");
 
@@ -690,7 +705,12 @@ async fn a_pass_that_found_nothing_due_counts_nothing() {
 
     let claimed = world
         .metered
-        .claim_expired(ExpiryKind::Dispatch, 10, Duration::from_secs(30))
+        .claim_expired(
+            ClaimId::generate(),
+            ExpiryKind::Dispatch,
+            10,
+            Duration::from_secs(30),
+        )
         .await
         .expect("the entries are claimed");
 

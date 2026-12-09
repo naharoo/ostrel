@@ -189,7 +189,7 @@ impl<'a> Reapers<'a> {
         };
         let due = match self
             .backend
-            .claim_expired_repeatable(claim_id.clone(), kind, self.batch, CLAIM_TTL)
+            .claim_expired(claim_id.clone(), kind, self.batch, CLAIM_TTL)
             .await
         {
             Ok(due) => due,

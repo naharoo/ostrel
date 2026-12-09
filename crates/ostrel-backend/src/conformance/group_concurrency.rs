@@ -29,8 +29,9 @@ use super::{
 };
 use crate::types::{
     Admission, AttemptPhase, AttemptProgress, AttemptResult, CallState, CancelResult, Channel,
-    Completion, DispatchSpec, Event, ExpiryKind, Invocation, MAX_BACKEND_TIME_MICROS, NewCall,
-    Next, QueueGroup, Registration, Resolve, ResolveReason, ResolveTarget, Target, Transition,
+    ClaimId, Completion, DispatchSpec, Event, ExpiryKind, Invocation, MAX_BACKEND_TIME_MICROS,
+    NewCall, Next, QueueGroup, Registration, Resolve, ResolveReason, ResolveTarget, Target,
+    Transition,
 };
 use crate::{Backend, BackendError};
 
@@ -815,7 +816,12 @@ async fn f165_expiry<F: BackendFactory>(factory: &F) -> Result<(), ConformanceEr
         "an invocation whose queue expiry has come is not claimable"
     );
     let due = backend
-        .claim_expired(ExpiryKind::Queue, 10, Duration::from_secs(30))
+        .claim_expired(
+            ClaimId::generate(),
+            ExpiryKind::Queue,
+            10,
+            Duration::from_secs(30),
+        )
         .await?;
     assert_eq!(
         due.iter()

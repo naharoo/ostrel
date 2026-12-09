@@ -15,20 +15,11 @@ local function claim_due()
   for _, id in ipairs(due) do
     redis.call('ZADD', index, hidden_until, id)
     redis.call('ZADD', held, hidden_until, id)
-    if claim_id == '' then
-      redis.call('HDEL', holders, id)
-    else
-      redis.call('HSET', holders, id, claim_id)
-    end
+    redis.call('HSET', holders, id, claim_id)
   end
   return due
 end
--- An empty claim id is a claim nobody repeats; the clock an injected-time backend appends comes after it.
-if claim_id == '' then
-  return {'claimed', claim_due()}
-end
-
--- A claim a reaper may repeat is remembered while its hold lasts; a lapsed one is forgotten, as the entries
+-- A claim is remembered while its hold lasts, so that its node may repeat or release it; a lapsed one is forgotten, as the entries
 -- it held are due again.
 local claims = keys.expiry_claims(kind)
 for _, lapsed in ipairs(redis.call('ZRANGEBYSCORE', claims, '-inf', digits(now))) do

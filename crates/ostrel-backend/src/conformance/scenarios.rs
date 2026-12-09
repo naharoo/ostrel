@@ -12,8 +12,8 @@ use super::samples::{
 use super::{ConformanceError, ConformanceFixture, FaultyBackend};
 use crate::Backend;
 use crate::types::{
-    AppErrorBlob, AttemptRecord, AttemptResult, BranchRecord, CallRecord, CallState, ExpiryKind,
-    ExpirySubject, Invocation, NewCall, Registration, StoppingMark,
+    AppErrorBlob, AttemptRecord, AttemptResult, BranchRecord, CallRecord, CallState, ClaimId,
+    ExpiryKind, ExpirySubject, Invocation, NewCall, Registration, StoppingMark,
 };
 
 /// The group every scenario queues its calls for.
@@ -297,7 +297,7 @@ pub(crate) async fn entries_due_for<B: Backend>(
     for kind in ExpiryKind::ALL {
         for expired in fixture
             .backend()
-            .claim_expired(kind, 100, CLAIM_TTL)
+            .claim_expired(ClaimId::generate(), kind, 100, CLAIM_TTL)
             .await?
         {
             if subject_call(expired.subject()) == Some(call_id) {

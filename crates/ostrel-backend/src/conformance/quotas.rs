@@ -11,8 +11,8 @@ use super::samples::{RESULT_RETENTION, later, new_call, op};
 use super::scenarios::{ok_result, run};
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::types::{
-    Admission, AttemptResult, CallSelector, ExpiryKind, ExpirySubject, NewCall, Next, QuotaCheck,
-    Resolve, ResolveReason, ResolveTarget, SweepKind,
+    Admission, AttemptResult, CallSelector, ClaimId, ExpiryKind, ExpirySubject, NewCall, Next,
+    QuotaCheck, Resolve, ResolveReason, ResolveTarget, SweepKind,
 };
 use crate::{Backend, BackendError};
 
@@ -400,7 +400,12 @@ pub async fn f21_a_throttled_admit_writes_nothing_and_a_later_refusal_leaves_the
     );
     fixture.clock().set(keyed.deadline)?;
     let due = backend
-        .claim_expired(ExpiryKind::CallDeadline, 100, Duration::from_secs(30))
+        .claim_expired(
+            ClaimId::generate(),
+            ExpiryKind::CallDeadline,
+            100,
+            Duration::from_secs(30),
+        )
         .await?;
     assert!(
         due.iter()

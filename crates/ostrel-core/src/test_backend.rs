@@ -143,8 +143,8 @@ pub(crate) enum FakeCall {
         excluded: BTreeSet<String>,
     },
     ClaimExpired {
-        /// The id of a claim a reaper may repeat or release; none for an anonymous claim.
-        claim_id: Option<ClaimId>,
+        /// The id of the claim, which its node may repeat or release.
+        claim_id: ClaimId,
         kind: ExpiryKind,
         batch: u32,
         claim_ttl: Duration,
@@ -1220,10 +1220,10 @@ impl FakeBackend {
     /// `claim_expired` as the port specifies it: up to `batch` entries of `kind` that are due by Backend time,
     /// earliest first, each re-scheduled to `claim_ttl` from now so that no other reaper sees it while this one
     /// handles it, and so that it comes due again if the reaper never finishes.
-    /// `claim_expired_repeatable` as the port specifies it: while the claim is live a replay returns the entries
+    /// `claim_expired` as the port specifies it: while the claim is live a replay returns the entries
     /// it still holds and changes nothing, so the hold stays where the first claim put it; a lapsed claim is
     /// forgotten and the id claims afresh.
-    fn apply_claim_expired_repeatable(
+    fn apply_claim_expired(
         &self,
         claim_id: ClaimId,
         kind: ExpiryKind,
@@ -1300,50 +1300,6 @@ impl FakeBackend {
         Ok(entries
             .into_iter()
             .map(|(id, subject)| {
-                Expired::new(id, kind, subject)
-                    .expect("the index pairs a kind with its own subject")
-            })
-            .collect())
-    }
-
-    fn apply_claim_expired(
-        &self,
-        kind: ExpiryKind,
-        batch: u32,
-        claim_ttl: Duration,
-    ) -> Result<Vec<Expired>> {
-        let now = self.clock.now();
-        let mut state = self.state();
-        if failing(&mut state, FailingMethod::ClaimExpired) {
-            return scripted(|source| BackendError::NotExecuted { source });
-        }
-        if batch == 0 {
-            return Err(BackendError::Invalid {
-                detail: "a claim of expired entries needs a batch of at least one entry".to_owned(),
-            });
-        }
-        let hidden_until = expires_at(now, claim_ttl).map_err(|error| BackendError::Invalid {
-            detail: error.to_string(),
-        })?;
-        let mut due: Vec<(Ts, ExpiryId, ExpirySubject)> = state
-            .expiry
-            .iter()
-            .filter(|((entry_kind, _), (_, due_at))| *entry_kind == kind && *due_at <= now)
-            .map(|((_, subject), (id, due_at))| (*due_at, id.clone(), subject.clone()))
-            .collect();
-        due.sort_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)));
-        due.truncate(usize::try_from(batch).unwrap_or(usize::MAX));
-        for (due_at, id, subject) in &due {
-            state
-                .expiry
-                .insert((kind, subject.clone()), (id.clone(), hidden_until));
-            state
-                .holds
-                .insert((kind, subject.clone()), (*due_at, hidden_until));
-        }
-        Ok(due
-            .into_iter()
-            .map(|(_, id, subject)| {
                 Expired::new(id, kind, subject)
                     .expect("the index pairs a kind with its own subject")
             })
@@ -4306,33 +4262,18 @@ impl Backend for FakeBackend {
 
     async fn claim_expired(
         &self,
-        kind: ExpiryKind,
-        batch: u32,
-        claim_ttl: Duration,
-    ) -> Result<Vec<Expired>> {
-        self.record(FakeCall::ClaimExpired {
-            claim_id: None,
-            kind,
-            batch,
-            claim_ttl,
-        });
-        self.apply_claim_expired(kind, batch, claim_ttl)
-    }
-
-    async fn claim_expired_repeatable(
-        &self,
         claim_id: ClaimId,
         kind: ExpiryKind,
         batch: u32,
         claim_ttl: Duration,
     ) -> Result<Vec<Expired>> {
         self.record(FakeCall::ClaimExpired {
-            claim_id: Some(claim_id.clone()),
+            claim_id: claim_id.clone(),
             kind,
             batch,
             claim_ttl,
         });
-        self.apply_claim_expired_repeatable(claim_id, kind, batch, claim_ttl)
+        self.apply_claim_expired(claim_id, kind, batch, claim_ttl)
     }
 
     async fn release_expired(&self, kind: ExpiryKind, claim_id: &ClaimId) -> Result<()> {

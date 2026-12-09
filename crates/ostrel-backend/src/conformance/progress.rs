@@ -13,8 +13,8 @@ use super::scenarios::{call_with_timers, entries_due_for, ok_result, record_of, 
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::types::{
     AttemptProgress, AttemptResult, AttemptState, CallSelector, CallState, CancelRequest, Channel,
-    Event, ExpiryKind, ExpirySubject, Next, Registration, ReportedProgress, Resolve, ResolveReason,
-    ResolveTarget, SessionId, Transition,
+    ClaimId, Event, ExpiryKind, ExpirySubject, Next, Registration, ReportedProgress, Resolve,
+    ResolveReason, ResolveTarget, SessionId, Transition,
 };
 use crate::{Backend, BackendError};
 
@@ -806,7 +806,12 @@ pub async fn f209_an_acknowledgement_leaves_a_progress_entry_a_report_re_armed_a
 
     fixture.clock().set(later(conformance_start(), interval))?;
     let claimed = backend
-        .claim_expired(ExpiryKind::Progress, 10, super::scenarios::CLAIM_TTL)
+        .claim_expired(
+            ClaimId::generate(),
+            ExpiryKind::Progress,
+            10,
+            super::scenarios::CLAIM_TTL,
+        )
         .await?;
     assert_eq!(claimed.len(), 1, "the silent attempt's entry is claimed");
 

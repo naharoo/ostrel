@@ -78,3 +78,12 @@ fn opaque_id_debug_names_its_type() {
         "ClaimId(\"claim-7\")"
     );
 }
+
+#[test]
+fn generated_claim_ids_are_not_empty_and_never_equal() {
+    let first = ClaimId::generate();
+    let second = ClaimId::generate();
+
+    assert!(!first.as_str().is_empty());
+    assert_ne!(first, second);
+}

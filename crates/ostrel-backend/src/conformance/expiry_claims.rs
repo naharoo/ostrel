@@ -72,12 +72,14 @@ fn claimed_calls(claimed: &[Expired]) -> Vec<String> {
     named
 }
 
-async fn anonymous_claim<B: Backend>(
+async fn unrepeated_claim<B: Backend>(
     backend: &FaultyBackend<B>,
     kind: ExpiryKind,
 ) -> Result<Vec<String>, ConformanceError> {
     Ok(claimed_calls(
-        &backend.claim_expired(kind, 100, CLAIM_TTL).await?,
+        &backend
+            .claim_expired(ClaimId::generate(), kind, 100, CLAIM_TTL)
+            .await?,
     ))
 }
 
@@ -87,7 +89,7 @@ async fn repeatable<B: Backend>(
     kind: ExpiryKind,
 ) -> Result<Vec<Expired>, ConformanceError> {
     Ok(backend
-        .claim_expired_repeatable(claim_id(id), kind, 100, CLAIM_TTL)
+        .claim_expired(claim_id(id), kind, 100, CLAIM_TTL)
         .await?)
 }
 
@@ -115,7 +117,7 @@ pub async fn f288_a_reaper_claim_whose_answer_was_lost_and_is_sent_again_returns
         "the claim sent again returns the entries the lost answer carried"
     );
     assert_eq!(
-        anonymous_claim(backend, KIND).await?,
+        unrepeated_claim(backend, KIND).await?,
         Vec::<String>::new(),
         "another reaper still finds them hidden"
     );
@@ -146,13 +148,13 @@ pub async fn f289_a_repeated_claim_returns_its_entries_and_leaves_the_hold_where
         .clock()
         .set(later(claim_time(), Duration::from_secs(29)))?;
     assert_eq!(
-        anonymous_claim(backend, KIND).await?,
+        unrepeated_claim(backend, KIND).await?,
         Vec::<String>::new(),
         "the entries are still hidden before the hold of the first claim ends"
     );
     fixture.clock().set(later(claim_time(), CLAIM_TTL))?;
     assert_eq!(
-        anonymous_claim(backend, KIND).await?,
+        unrepeated_claim(backend, KIND).await?,
         named(&calls),
         "the hold ended a claim ttl after the first claim: the repeat did not extend it"
     );
@@ -179,13 +181,13 @@ pub async fn f307_a_claim_repeated_one_microsecond_before_its_hold_ends_leaves_t
         "the repeat, one microsecond before the hold ends, returns the entries"
     );
     assert_eq!(
-        anonymous_claim(backend, KIND).await?,
+        unrepeated_claim(backend, KIND).await?,
         Vec::<String>::new(),
         "they are still hidden from another claim at that instant"
     );
     fixture.clock().set(hold_ends)?;
     assert_eq!(
-        anonymous_claim(backend, KIND).await?,
+        unrepeated_claim(backend, KIND).await?,
         named(&calls),
         "one microsecond later the hold the first claim set has ended, whatever the repeat did"
     );
@@ -227,7 +229,7 @@ pub async fn f291_a_claim_sent_again_does_not_return_entries_another_claim_took_
     let taken_at = later(claim_time(), CLAIM_TTL);
     fixture.clock().set(taken_at)?;
     assert_eq!(
-        anonymous_claim(backend, KIND).await?,
+        unrepeated_claim(backend, KIND).await?,
         named(&calls),
         "another reaper takes what the lapsed hold released"
     );
@@ -241,7 +243,7 @@ pub async fn f291_a_claim_sent_again_does_not_return_entries_another_claim_took_
     );
     fixture.clock().set(later(taken_at, CLAIM_TTL))?;
     assert_eq!(
-        anonymous_claim(backend, KIND).await?,
+        unrepeated_claim(backend, KIND).await?,
         named(&calls),
         "the repeat did not extend the other claim's hold: it ended a claim ttl after that claim"
     );
@@ -263,14 +265,14 @@ pub async fn f292_a_claim_id_sent_again_with_another_batch_or_ttl_is_invalid_and
         .clock()
         .set(later(claim_time(), Duration::from_secs(10)))?;
     let other_batch = backend
-        .claim_expired_repeatable(claim_id("reaper-a"), KIND, 1, CLAIM_TTL)
+        .claim_expired(claim_id("reaper-a"), KIND, 1, CLAIM_TTL)
         .await;
     assert!(
         matches!(other_batch, Err(BackendError::Invalid { .. })),
         "a repeat with another batch is a reused id, got {other_batch:?}"
     );
     let other_ttl = backend
-        .claim_expired_repeatable(
+        .claim_expired(
             claim_id("reaper-a"),
             KIND,
             100,
@@ -284,7 +286,7 @@ pub async fn f292_a_claim_id_sent_again_with_another_batch_or_ttl_is_invalid_and
 
     fixture.clock().set(later(claim_time(), CLAIM_TTL))?;
     assert_eq!(
-        anonymous_claim(backend, KIND).await?,
+        unrepeated_claim(backend, KIND).await?,
         named(&calls),
         "the refused repeats renewed nothing: the hold ended a claim ttl after the first claim"
     );
@@ -306,7 +308,7 @@ pub async fn f293_a_released_claim_makes_its_entries_due_for_another_reaper_at_o
     fixture.clock().set(claim_time())?;
     repeatable(backend, "reaper-a", KIND).await?;
     assert_eq!(
-        anonymous_claim(backend, KIND).await?,
+        unrepeated_claim(backend, KIND).await?,
         Vec::<String>::new(),
         "the claim hides its entries before it is released"
     );
@@ -335,7 +337,7 @@ pub async fn f294_releasing_a_claim_that_is_unknown_released_or_replayed_changes
         .release_expired(KIND, &claim_id("reaper-unknown"))
         .await?;
     assert_eq!(
-        anonymous_claim(backend, KIND).await?,
+        unrepeated_claim(backend, KIND).await?,
         Vec::<String>::new(),
         "releasing an unknown claim leaves the entries of another claim hidden"
     );
@@ -350,7 +352,7 @@ pub async fn f294_releasing_a_claim_that_is_unknown_released_or_replayed_changes
     fixture.faults().duplicate(1);
     backend.release_expired(KIND, &claim_id("reaper-b")).await?;
     assert_eq!(
-        anonymous_claim(backend, KIND).await?,
+        unrepeated_claim(backend, KIND).await?,
         Vec::<String>::new(),
         "a release of a claim already released, sent twice, leaves the next claim's entries hidden"
     );
@@ -398,7 +400,7 @@ pub async fn f295_a_claim_partly_acknowledged_returns_and_releases_only_what_is_
     );
     backend.release_expired(KIND, &claim_id("reaper-a")).await?;
     assert_eq!(
-        anonymous_claim(backend, KIND).await?,
+        unrepeated_claim(backend, KIND).await?,
         named(&left),
         "the release made due what was left, and the acknowledged entry stays gone"
     );
@@ -429,7 +431,7 @@ pub async fn f296_claims_of_one_id_in_two_kinds_are_two_claims<F: BackendFactory
         .release_expired(ExpiryKind::Dispatch, &claim_id("reaper-a"))
         .await?;
     assert_eq!(
-        anonymous_claim(backend, ExpiryKind::CallDeadline).await?,
+        unrepeated_claim(backend, ExpiryKind::CallDeadline).await?,
         Vec::<String>::new(),
         "releasing the claim of one kind leaves the claim of the other kind hidden"
     );
@@ -441,7 +443,7 @@ pub async fn f296_claims_of_one_id_in_two_kinds_are_two_claims<F: BackendFactory
         "and the other kind's claim still repeats"
     );
     assert_eq!(
-        anonymous_claim(backend, ExpiryKind::Dispatch).await?,
+        unrepeated_claim(backend, ExpiryKind::Dispatch).await?,
         vec![call.call_id.to_string()],
         "the released kind's entry is due"
     );
@@ -465,12 +467,7 @@ pub async fn f297_fifty_parallel_reapers_claiming_by_id_return_every_due_entry_e
         (0..REAPERS)
             .map(|number| async move {
                 backend
-                    .claim_expired_repeatable(
-                        claim_id(&format!("reaper-{number}")),
-                        KIND,
-                        1,
-                        CLAIM_TTL,
-                    )
+                    .claim_expired(claim_id(&format!("reaper-{number}")), KIND, 1, CLAIM_TTL)
                     .await
             })
             .collect(),
@@ -518,7 +515,7 @@ pub async fn f298_an_entry_its_transition_removed_after_the_claim_is_neither_ret
     );
     backend.release_expired(KIND, &claim_id("reaper-a")).await?;
     assert_eq!(
-        anonymous_claim(backend, KIND).await?,
+        unrepeated_claim(backend, KIND).await?,
         named(&left),
         "a release brings back no entry its transition removed"
     );
@@ -539,12 +536,12 @@ pub async fn f304_an_entry_moved_back_to_due_and_claimed_by_another_claim_in_the
     let subject = vec![(kind, ExpirySubject::Node(leaving.node_id))];
 
     let first = backend
-        .claim_expired_repeatable(claim_id("reaper-a"), kind, 100, CLAIM_TTL)
+        .claim_expired(claim_id("reaper-a"), kind, 100, CLAIM_TTL)
         .await?;
     assert_eq!(subjects(&first), subject, "the first claim takes the lease");
     backend.node_leave(&leaving.node_id).await?;
     let second = backend
-        .claim_expired_repeatable(claim_id("reaper-b"), kind, 100, CLAIM_TTL)
+        .claim_expired(claim_id("reaper-b"), kind, 100, CLAIM_TTL)
         .await?;
     assert_eq!(
         subjects(&second),
@@ -554,21 +551,25 @@ pub async fn f304_an_entry_moved_back_to_due_and_claimed_by_another_claim_in_the
 
     assert_eq!(
         backend
-            .claim_expired_repeatable(claim_id("reaper-a"), kind, 100, CLAIM_TTL)
+            .claim_expired(claim_id("reaper-a"), kind, 100, CLAIM_TTL)
             .await?,
         Vec::new(),
         "a repeat of the first claim does not return an entry another claim holds"
     );
     backend.release_expired(kind, &claim_id("reaper-a")).await?;
     assert_eq!(
-        subjects(&backend.claim_expired(kind, 100, CLAIM_TTL).await?),
+        subjects(
+            &backend
+                .claim_expired(ClaimId::generate(), kind, 100, CLAIM_TTL)
+                .await?
+        ),
         Vec::new(),
         "a release of the first claim does not make due an entry the second claim holds"
     );
     assert_eq!(
         subjects(
             &backend
-                .claim_expired_repeatable(claim_id("reaper-b"), kind, 100, CLAIM_TTL)
+                .claim_expired(claim_id("reaper-b"), kind, 100, CLAIM_TTL)
                 .await?
         ),
         subject,
@@ -600,7 +601,7 @@ pub async fn f305_a_claim_whose_hold_lapsed_neither_releases_nor_repeats_the_ent
         .set(later(taken_at, Duration::from_secs(1)))?;
     backend.release_expired(KIND, &claim_id("reaper-a")).await?;
     assert_eq!(
-        anonymous_claim(backend, KIND).await?,
+        unrepeated_claim(backend, KIND).await?,
         Vec::<String>::new(),
         "the release of the lapsed claim makes nothing due"
     );
@@ -611,7 +612,7 @@ pub async fn f305_a_claim_whose_hold_lapsed_neither_releases_nor_repeats_the_ent
     );
     fixture.clock().set(later(taken_at, CLAIM_TTL))?;
     assert_eq!(
-        anonymous_claim(backend, KIND).await?,
+        unrepeated_claim(backend, KIND).await?,
         named(&calls),
         "neither the release nor the repeat of the lapsed claim touched the second claim's hold"
     );
@@ -632,7 +633,7 @@ pub async fn f306_an_entry_moved_after_the_claim_is_neither_returned_by_a_repeat
     let kind = ExpiryKind::NodeLease;
     let subject = vec![(kind, ExpirySubject::Node(renewing.node_id))];
     let first = backend
-        .claim_expired_repeatable(claim_id("reaper-a"), kind, 100, CLAIM_TTL)
+        .claim_expired(claim_id("reaper-a"), kind, 100, CLAIM_TTL)
         .await?;
     assert_eq!(subjects(&first), subject, "the claim takes the lease");
 
@@ -641,20 +642,28 @@ pub async fn f306_an_entry_moved_after_the_claim_is_neither_returned_by_a_repeat
     backend.node_heartbeat(&renewing, NODE_TTL).await?;
     assert_eq!(
         backend
-            .claim_expired_repeatable(claim_id("reaper-a"), kind, 100, CLAIM_TTL)
+            .claim_expired(claim_id("reaper-a"), kind, 100, CLAIM_TTL)
             .await?,
         Vec::new(),
         "the heartbeat moved the lease: a repeat does not return it"
     );
     backend.release_expired(kind, &claim_id("reaper-a")).await?;
     assert_eq!(
-        subjects(&backend.claim_expired(kind, 100, CLAIM_TTL).await?),
+        subjects(
+            &backend
+                .claim_expired(ClaimId::generate(), kind, 100, CLAIM_TTL)
+                .await?
+        ),
         Vec::new(),
         "a release does not pull the moved lease to now"
     );
     fixture.clock().set(later(renewed_at, NODE_TTL))?;
     assert_eq!(
-        subjects(&backend.claim_expired(kind, 100, CLAIM_TTL).await?),
+        subjects(
+            &backend
+                .claim_expired(ClaimId::generate(), kind, 100, CLAIM_TTL)
+                .await?
+        ),
         subject,
         "the lease is due where the heartbeat put it"
     );

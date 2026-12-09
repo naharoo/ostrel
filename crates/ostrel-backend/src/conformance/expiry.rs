@@ -16,9 +16,9 @@ use super::{
     BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend, conformance_start,
 };
 use crate::types::{
-    AttemptProgress, CallSelector, CallState, CancelRequest, CancelResult, Channel, Completion,
-    Event, Expired, ExpiryId, ExpiryKind, ExpirySubject, NewCall, Next, Registration, Resolve,
-    ResolveReason, ResolveTarget, SweepKind, Transition,
+    AttemptProgress, CallSelector, CallState, CancelRequest, CancelResult, Channel, ClaimId,
+    Completion, Event, Expired, ExpiryId, ExpiryKind, ExpirySubject, NewCall, Next, Registration,
+    Resolve, ResolveReason, ResolveTarget, SweepKind, Transition,
 };
 use crate::{Backend, BackendError};
 
@@ -85,7 +85,7 @@ pub async fn f59_a_claimed_expiry_entry_is_hidden_for_its_claim_ttl_and_reappear
 
     fixture.clock().set(later(first_due, ONE_MICROSECOND))?;
     let claimed_first = backend
-        .claim_expired(ExpiryKind::Dispatch, 1, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 1, CLAIM_TTL)
         .await?;
     assert_eq!(
         subjects(&claimed_first),
@@ -94,7 +94,7 @@ pub async fn f59_a_claimed_expiry_entry_is_hidden_for_its_claim_ttl_and_reappear
     );
     let second_claimed_at = fixture.clock().advance(Duration::from_secs(1))?;
     let claimed_second = backend
-        .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
         .await?;
     assert_eq!(
         subjects(&claimed_second),
@@ -109,7 +109,7 @@ pub async fn f59_a_claimed_expiry_entry_is_hidden_for_its_claim_ttl_and_reappear
     assert_eq!(
         subjects(
             &backend
-                .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+                .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
                 .await?
         ),
         Vec::new(),
@@ -117,7 +117,7 @@ pub async fn f59_a_claimed_expiry_entry_is_hidden_for_its_claim_ttl_and_reappear
     );
     fixture.clock().set(first_reappears)?;
     let reclaimed_first = backend
-        .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
         .await?;
     assert_eq!(
         subjects(&reclaimed_first),
@@ -134,7 +134,7 @@ pub async fn f59_a_claimed_expiry_entry_is_hidden_for_its_claim_ttl_and_reappear
     assert_eq!(
         subjects(
             &backend
-                .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+                .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
                 .await?
         ),
         vec![dispatch_of(&second)],
@@ -162,8 +162,8 @@ pub async fn f60_parallel_reapers_never_both_transition_an_expired_entry<F: Back
         .set(later(running.invocation.lease_expires_at, ONE_MICROSECOND))?;
 
     let (first_reaper, second_reaper) = tokio::join!(
-        backend.claim_expired(ExpiryKind::AttemptLease, 10, CLAIM_TTL),
-        backend.claim_expired(ExpiryKind::AttemptLease, 10, CLAIM_TTL),
+        backend.claim_expired(ClaimId::generate(), ExpiryKind::AttemptLease, 10, CLAIM_TTL),
+        backend.claim_expired(ClaimId::generate(), ExpiryKind::AttemptLease, 10, CLAIM_TTL),
     );
     let mut claimed = first_reaper?;
     claimed.extend(second_reaper?);
@@ -252,10 +252,10 @@ pub async fn f61_ack_expired_removes_entries_without_acting_on_their_subjects<F:
     let admitted = record_of(backend, &call.call_id).await?;
     fixture.clock().set(later(conformance_start(), NODE_TTL))?;
     let node_leases = backend
-        .claim_expired(ExpiryKind::NodeLease, 10, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::NodeLease, 10, CLAIM_TTL)
         .await?;
     let deadlines = backend
-        .claim_expired(ExpiryKind::CallDeadline, 10, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::CallDeadline, 10, CLAIM_TTL)
         .await?;
     assert_eq!(
         (subjects(&node_leases), subjects(&deadlines)),
@@ -288,7 +288,7 @@ pub async fn f61_ack_expired_removes_entries_without_acting_on_their_subjects<F:
     assert_eq!(
         subjects(
             &backend
-                .claim_expired(ExpiryKind::NodeLease, 10, CLAIM_TTL)
+                .claim_expired(ClaimId::generate(), ExpiryKind::NodeLease, 10, CLAIM_TTL)
                 .await?
         ),
         Vec::new(),
@@ -297,7 +297,7 @@ pub async fn f61_ack_expired_removes_entries_without_acting_on_their_subjects<F:
     assert_eq!(
         subjects(
             &backend
-                .claim_expired(ExpiryKind::CallDeadline, 10, CLAIM_TTL)
+                .claim_expired(ClaimId::generate(), ExpiryKind::CallDeadline, 10, CLAIM_TTL)
                 .await?
         ),
         vec![(ExpiryKind::CallDeadline, ExpirySubject::Call(call.call_id))],
@@ -309,7 +309,7 @@ pub async fn f61_ack_expired_removes_entries_without_acting_on_their_subjects<F:
     assert_eq!(
         subjects(
             &backend
-                .claim_expired(ExpiryKind::NodeLease, 10, CLAIM_TTL)
+                .claim_expired(ClaimId::generate(), ExpiryKind::NodeLease, 10, CLAIM_TTL)
                 .await?
         ),
         vec![(ExpiryKind::NodeLease, ExpirySubject::Node(gone.node_id))],
@@ -540,7 +540,7 @@ pub async fn f73_the_dispatch_watchdog_dispatches_a_call_its_admitting_node_left
     assert_eq!(
         subjects(
             &backend
-                .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+                .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
                 .await?
         ),
         Vec::new(),
@@ -551,7 +551,7 @@ pub async fn f73_the_dispatch_watchdog_dispatches_a_call_its_admitting_node_left
     fixture.faults().drop_claims(1);
     assert_eq!(
         backend
-            .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+            .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
             .await?,
         Vec::new(),
         "the first reaper dies right after claiming the watchdog"
@@ -559,7 +559,7 @@ pub async fn f73_the_dispatch_watchdog_dispatches_a_call_its_admitting_node_left
     let reclaimed_at = later(watchdog_due, CLAIM_TTL);
     fixture.clock().set(reclaimed_at)?;
     let claimed = backend
-        .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
         .await?;
     assert_eq!(
         subjects(&claimed),
@@ -603,7 +603,7 @@ pub async fn f73_the_dispatch_watchdog_dispatches_a_call_its_admitting_node_left
     assert_eq!(
         subjects(
             &backend
-                .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+                .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
                 .await?
         ),
         Vec::new(),
@@ -621,7 +621,7 @@ async fn assert_queue_expiry_defers_to_the_deadline<B: Backend>(
 ) -> Result<(), ConformanceError> {
     let backend = fixture.backend();
     let claimed = backend
-        .claim_expired(ExpiryKind::Queue, 10, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::Queue, 10, CLAIM_TTL)
         .await?;
     assert_eq!(
         subjects(&claimed),

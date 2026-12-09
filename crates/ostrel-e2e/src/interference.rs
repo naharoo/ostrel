@@ -31,7 +31,7 @@ pub const LAUNCH_TOKEN_VAR: &str = "OSTREL_E2E_LAUNCH_TOKEN";
 const HOLDABLE_METHODS: [&str; 1] = ["dispatch"];
 
 fn claim_subject(kind: ExpiryKind) -> String {
-    format!("claim_expired_repeatable:{kind}")
+    format!("claim_expired:{kind}")
 }
 
 /// The name of a kind of notification, as a directive writes it.
@@ -189,7 +189,7 @@ impl Interventions {
 
     /// Has the node of the launch `launch` lose the answer of the first claim of every id of reaper claims of
     /// `kind` that returns entries, once the Backend applied it, and hold back the repeats of that id, which
-    /// answer `NotExecuted`, until [`Self::disarm`]. The node says `held claim_expired_repeatable:<kind> <n>`
+    /// answer `NotExecuted`, until [`Self::disarm`]. The node says `held claim_expired:<kind> <n>`
     /// for each claim it lost, `n` being the entries it returned.
     pub fn hold_claims(&self, launch: &str, kind: ExpiryKind) -> std::io::Result<()> {
         self.arm(launch, &format!("hold {}", claim_subject(kind)))

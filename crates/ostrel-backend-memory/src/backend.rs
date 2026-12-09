@@ -289,18 +289,6 @@ impl Backend for MemoryBackend {
 
     async fn claim_expired(
         &self,
-        kind: ExpiryKind,
-        batch: u32,
-        claim_ttl: Duration,
-    ) -> Result<Vec<Expired>> {
-        let batch = positive_batch(batch, "a claim of expired entries")?;
-        let (mut state, now) = self.lock_at_now()?;
-        let hidden_until = expires_at(now, claim_ttl)?;
-        Ok(state.expiry.claim(kind, now, batch, hidden_until))
-    }
-
-    async fn claim_expired_repeatable(
-        &self,
         claim_id: ClaimId,
         kind: ExpiryKind,
         batch: u32,
@@ -311,7 +299,7 @@ impl Backend for MemoryBackend {
         let hidden_until = expires_at(now, claim_ttl)?;
         state
             .expiry
-            .claim_repeatable(claim_id, kind, now, batch, claim_ttl, hidden_until)
+            .claim(claim_id, kind, now, batch, claim_ttl, hidden_until)
             .map_err(|ClaimIdReused| BackendError::Invalid {
                 detail: "a claim id was sent again with another batch or claim ttl".to_owned(),
             })

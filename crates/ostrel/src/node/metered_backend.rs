@@ -126,22 +126,6 @@ impl MeteredBackend {
         }
         Ok(cancelled)
     }
-
-    async fn claim_expired_measured(
-        &self,
-        kind: ExpiryKind,
-        batch: u32,
-        claim_ttl: Duration,
-    ) -> Result<Vec<Expired>> {
-        let claimed = self
-            .measured(
-                "claim_expired",
-                self.inner.claim_expired(kind, batch, claim_ttl),
-            )
-            .await?;
-        self.metrics.reaper_claimed(kind, claimed.len());
-        Ok(claimed)
-    }
 }
 
 #[async_trait::async_trait]
@@ -318,15 +302,6 @@ impl Backend for MeteredBackend {
 
     async fn claim_expired(
         &self,
-        kind: ExpiryKind,
-        batch: u32,
-        claim_ttl: Duration,
-    ) -> Result<Vec<Expired>> {
-        self.claim_expired_measured(kind, batch, claim_ttl).await
-    }
-
-    async fn claim_expired_repeatable(
-        &self,
         claim_id: ClaimId,
         kind: ExpiryKind,
         batch: u32,
@@ -334,9 +309,8 @@ impl Backend for MeteredBackend {
     ) -> Result<Vec<Expired>> {
         let claimed = self
             .measured(
-                "claim_expired_repeatable",
-                self.inner
-                    .claim_expired_repeatable(claim_id, kind, batch, claim_ttl),
+                "claim_expired",
+                self.inner.claim_expired(claim_id, kind, batch, claim_ttl),
             )
             .await?;
         self.metrics.reaper_claimed(kind, claimed.len());

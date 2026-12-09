@@ -182,7 +182,15 @@ pub(crate) fn drain(events: &mut EventStream) -> Vec<Event> {
 pub(crate) fn due(state: &mut State, kind: ExpiryKind, at: Ts) -> Vec<ExpirySubject> {
     state
         .expiry
-        .claim(kind, at, NonZeroU32::MAX, ts(at.unix_micros() + 1))
+        .claim(
+            ClaimId::generate(),
+            kind,
+            at,
+            NonZeroU32::MAX,
+            Duration::from_micros(1),
+            ts(at.unix_micros() + 1),
+        )
+        .expect("a new id is never reused")
         .iter()
         .map(|entry| entry.subject().clone())
         .collect()

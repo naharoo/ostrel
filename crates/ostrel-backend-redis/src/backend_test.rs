@@ -363,7 +363,7 @@ async fn every_method_not_implemented_yet_fails_as_an_internal_error_naming_it()
         "branch_results",
         "dedup_record",
         "claim_expired",
-        "claim_expired_repeatable",
+        "claim_expired",
         "release_expired",
         "ack_expired",
         "sweep",
@@ -770,7 +770,12 @@ async fn a_claimed_entry_whose_id_names_no_subject_is_an_internal_error() {
         .unwrap();
 
     let error = backend
-        .claim_expired(ExpiryKind::NodeLease, 10, Duration::from_secs(30))
+        .claim_expired(
+            ClaimId::generate(),
+            ExpiryKind::NodeLease,
+            10,
+            Duration::from_secs(30),
+        )
         .await
         .unwrap_err();
 
@@ -789,7 +794,12 @@ async fn argument_errors_are_detailed() {
     let backend = connect(&redis).await;
 
     let no_batch = backend
-        .claim_expired(ExpiryKind::NodeLease, 0, Duration::from_secs(30))
+        .claim_expired(
+            ClaimId::generate(),
+            ExpiryKind::NodeLease,
+            0,
+            Duration::from_secs(30),
+        )
         .await
         .unwrap_err();
     let foreign_cursor = backend
@@ -2075,7 +2085,12 @@ mod test_clock {
         let (backend, _clock) = connect_at(&redis, now).await;
 
         let error = backend
-            .claim_expired(ExpiryKind::NodeLease, 1, Duration::from_secs(2))
+            .claim_expired(
+                ClaimId::generate(),
+                ExpiryKind::NodeLease,
+                1,
+                Duration::from_secs(2),
+            )
             .await
             .unwrap_err();
 
@@ -2670,7 +2685,12 @@ mod test_clock {
 
     async fn claimed_wait_entry_of(backend: &RedisBackend, call: &NewCall) {
         let claimed = backend
-            .claim_expired(ExpiryKind::Wait, 10, Duration::from_secs(30))
+            .claim_expired(
+                ClaimId::generate(),
+                ExpiryKind::Wait,
+                10,
+                Duration::from_secs(30),
+            )
             .await
             .unwrap();
         assert_eq!(

@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use ostrel_backend::types::{
-    AttemptProgress, AttemptResult, CallState, Channel, Event, ExpiryId, ExpiryKind, ExpirySubject,
-    Next, Resolve, ResolveReason, ResolveTarget,
+    AttemptProgress, AttemptResult, CallState, Channel, ClaimId, Event, ExpiryId, ExpiryKind,
+    ExpirySubject, Next, Resolve, ResolveReason, ResolveTarget,
 };
 use ostrel_backend::{BackendError, Clock as _};
 use ostrel_proto::identifiers::{Branch, Ts};
@@ -350,7 +350,12 @@ async fn a_report_that_re_armed_the_entry_after_its_claim_leaves_the_entry_to_co
     past_the_interval(&fixture);
     let claimed = fixture
         .backend
-        .claim_expired(ExpiryKind::Progress, 10, Duration::from_secs(30))
+        .claim_expired(
+            ClaimId::generate(),
+            ExpiryKind::Progress,
+            10,
+            Duration::from_secs(30),
+        )
         .await
         .expect("the entry is claimed");
     let entry = claimed[0].id().clone();

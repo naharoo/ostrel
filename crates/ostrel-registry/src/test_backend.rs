@@ -599,21 +599,12 @@ impl Backend for FakeBackend {
 
     async fn claim_expired(
         &self,
-        _kind: ExpiryKind,
-        _batch: u32,
-        _claim_ttl: Duration,
-    ) -> Result<Vec<Expired>> {
-        refused("claim_expired")
-    }
-
-    async fn claim_expired_repeatable(
-        &self,
         _claim_id: ClaimId,
         _kind: ExpiryKind,
         _batch: u32,
         _claim_ttl: Duration,
     ) -> Result<Vec<Expired>> {
-        refused("claim_expired_repeatable")
+        refused("claim_expired")
     }
 
     async fn release_expired(&self, _kind: ExpiryKind, _claim_id: &ClaimId) -> Result<()> {

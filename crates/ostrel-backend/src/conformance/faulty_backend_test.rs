@@ -27,7 +27,12 @@ async fn next_event(events: &mut EventStream) -> Option<Event> {
 
 async fn claim_expired(backend: &FaultyBackend<RecordingBackend>) -> Result<Vec<Expired>> {
     backend
-        .claim_expired(ExpiryKind::CallDeadline, 1, Duration::from_secs(30))
+        .claim_expired(
+            ClaimId::generate(),
+            ExpiryKind::CallDeadline,
+            1,
+            Duration::from_secs(30),
+        )
         .await
 }
 

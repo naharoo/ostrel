@@ -241,15 +241,6 @@ impl Backend for ChaosBackend {
 
     async fn claim_expired(
         &self,
-        kind: ExpiryKind,
-        batch: u32,
-        claim_ttl: Duration,
-    ) -> Result<Vec<Expired>> {
-        self.inner.claim_expired(kind, batch, claim_ttl).await
-    }
-
-    async fn claim_expired_repeatable(
-        &self,
         claim_id: ClaimId,
         kind: ExpiryKind,
         batch: u32,
@@ -263,7 +254,7 @@ impl Backend for ChaosBackend {
         }
         let claimed = self
             .inner
-            .claim_expired_repeatable(claim_id.clone(), kind, batch, claim_ttl)
+            .claim_expired(claim_id.clone(), kind, batch, claim_ttl)
             .await;
         if !lost_before
             && let Ok(entries) = &claimed

@@ -105,14 +105,14 @@ async fn three_nodes_reaping_one_lost_responder_make_one_transition_between_them
     let passes_when_ended = per_node(
         &cluster,
         "ostrel_backend_requests_seconds_count",
-        &[("method", "claim_expired_repeatable")],
+        &[("method", "claim_expired")],
     )
     .await?;
     until("every node reaping twice more", GRACE, || async {
         let passes = per_node(
             &cluster,
             "ostrel_backend_requests_seconds_count",
-            &[("method", "claim_expired_repeatable")],
+            &[("method", "claim_expired")],
         )
         .await
         .ok()?;
@@ -167,7 +167,7 @@ async fn three_nodes_reaping_one_lost_responder_make_one_transition_between_them
     Ok(())
 }
 
-const LEASE_CLAIM_LOST: &str = "held claim_expired_repeatable:AttemptLease 1";
+const LEASE_CLAIM_LOST: &str = "held claim_expired:AttemptLease 1";
 
 /// Every node of the cluster loses the answer of the first claim of an id that returns attempt lease entries, and
 /// holds back the repeats of that id as never received, until the scenario opens the gate: the claim that takes

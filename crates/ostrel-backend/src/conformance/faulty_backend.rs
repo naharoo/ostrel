@@ -263,16 +263,6 @@ impl<B: Backend> Backend for FaultyBackend<B> {
 
     async fn claim_expired(
         &self,
-        kind: ExpiryKind,
-        batch: u32,
-        claim_ttl: Duration,
-    ) -> Result<Vec<Expired>> {
-        self.deliver_claim(|| self.inner.claim_expired(kind, batch, claim_ttl))
-            .await
-    }
-
-    async fn claim_expired_repeatable(
-        &self,
         claim_id: ClaimId,
         kind: ExpiryKind,
         batch: u32,
@@ -280,7 +270,7 @@ impl<B: Backend> Backend for FaultyBackend<B> {
     ) -> Result<Vec<Expired>> {
         self.deliver_claim(|| {
             self.inner
-                .claim_expired_repeatable(claim_id.clone(), kind, batch, claim_ttl)
+                .claim_expired(claim_id.clone(), kind, batch, claim_ttl)
         })
         .await
     }

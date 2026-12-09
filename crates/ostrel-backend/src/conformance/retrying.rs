@@ -23,7 +23,7 @@ use super::{
 use crate::Backend;
 use crate::types::{
     AttemptMove, AttemptPhase, AttemptRecord, BranchRecord, CallMove, CallSelector, CallState,
-    CancelRequest, CancelResult, Channel, Completion, DispatchSpec, Event, ExpiryKind,
+    CancelRequest, CancelResult, Channel, ClaimId, Completion, DispatchSpec, Event, ExpiryKind,
     ExpirySubject, Invocation, LedTo, Made, Moved, NewCall, Next, QueueGroup, Registration,
     Resolve, ResolveReason, ResolveTarget, Transition,
 };
@@ -292,7 +292,9 @@ pub(super) async fn claimed_of<B: Backend>(
     kind: ExpiryKind,
 ) -> Result<Vec<(ExpiryKind, ExpirySubject)>, ConformanceError> {
     Ok(subjects(
-        &backend.claim_expired(kind, 100, CLAIM_TTL).await?,
+        &backend
+            .claim_expired(ClaimId::generate(), kind, 100, CLAIM_TTL)
+            .await?,
     ))
 }
 
@@ -527,8 +529,8 @@ async fn f37_dispatch_at_the_retry_time<B: Backend>(
     );
     fixture.clock().set(retry_at)?;
     let (first_reaper, second_reaper) = tokio::join!(
-        backend.claim_expired(ExpiryKind::RetryDue, 10, CLAIM_TTL),
-        backend.claim_expired(ExpiryKind::RetryDue, 10, CLAIM_TTL)
+        backend.claim_expired(ClaimId::generate(), ExpiryKind::RetryDue, 10, CLAIM_TTL),
+        backend.claim_expired(ClaimId::generate(), ExpiryKind::RetryDue, 10, CLAIM_TTL)
     );
     let claimed = [first_reaper?, second_reaper?].concat();
     assert_eq!(
@@ -1280,7 +1282,7 @@ pub async fn f210_an_acknowledgement_leaves_a_retry_entry_a_later_backoff_create
         .await?;
     fixture.clock().set(first_retry)?;
     let claimed = backend
-        .claim_expired(ExpiryKind::RetryDue, 10, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::RetryDue, 10, CLAIM_TTL)
         .await?;
     assert_eq!(claimed.len(), 1, "the first retry is due and claimed");
 

@@ -13,8 +13,9 @@ use super::samples::{
 use super::scenarios::queued_call;
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::types::{
-    AttemptRecord, CallState, Channel, ClaimRequest, Claimed, Event, ExpiryKind, ExpirySubject,
-    Invocation, NewCall, Next, Registration, Resolve, ResolveReason, ResolveTarget, SpanId,
+    AttemptRecord, CallState, Channel, ClaimId, ClaimRequest, Claimed, Event, ExpiryKind,
+    ExpirySubject, Invocation, NewCall, Next, Registration, Resolve, ResolveReason, ResolveTarget,
+    SpanId,
 };
 use crate::{Backend, BackendError};
 
@@ -259,7 +260,11 @@ pub async fn f33_claim_creates_the_attempt_lease_attempt_timeout_and_progress_en
     );
     let due = async |kind: ExpiryKind, at: Ts| -> Result<_, ConformanceError> {
         fixture.clock().set(at)?;
-        Ok(subjects(&backend.claim_expired(kind, 10, CLAIM_TTL).await?))
+        Ok(subjects(
+            &backend
+                .claim_expired(ClaimId::generate(), kind, 10, CLAIM_TTL)
+                .await?,
+        ))
     };
     let progress_at = later(claimed_at, Duration::from_secs(10));
     let timeout_at = later(claimed_at, Duration::from_secs(20));

@@ -142,28 +142,11 @@ impl ExpiryState {
         }
     }
 
-    /// Up to `batch` entries of `kind` due at `now`, earliest first, each hidden until `hidden_until`.
-    pub(crate) fn claim(
-        &mut self,
-        kind: ExpiryKind,
-        now: Ts,
-        batch: NonZeroU32,
-        hidden_until: Ts,
-    ) -> Vec<Expired> {
-        let Some(index) = self.indexes.get_mut(&kind) else {
-            return Vec::new();
-        };
-        let due = index.due_at_most(now, batch);
-        for entry in &due {
-            index.hide_until(entry.clone(), hidden_until, None);
-        }
-        due
-    }
-
-    /// [`claim`](Self::claim) that remembers itself under `claim_id` while its hold lasts. Sent again while
+    /// Up to `batch` entries of `kind` due at `now`, earliest first, each hidden until `hidden_until` by the claim
+    /// `claim_id`, which is remembered while its hold lasts. Sent again while
     /// the hold lasts, it returns the entries it still holds and changes nothing, so the hold stays where the
     /// first claim put it; once the hold has lapsed it is a claim like any other.
-    pub(crate) fn claim_repeatable(
+    pub(crate) fn claim(
         &mut self,
         claim_id: ClaimId,
         kind: ExpiryKind,

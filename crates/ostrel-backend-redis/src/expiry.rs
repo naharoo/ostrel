@@ -85,7 +85,7 @@ pub(crate) struct ExpiryClaim<'a> {
     batch: u32,
     claim_ttl: Ttl,
     /// The id the claim is remembered under, for a reaper that may repeat or release it.
-    claim_id: Option<&'a ClaimId>,
+    claim_id: &'a ClaimId,
 }
 
 impl<'a> ExpiryClaim<'a> {
@@ -93,7 +93,7 @@ impl<'a> ExpiryClaim<'a> {
         kind: ExpiryKind,
         batch: u32,
         claim_ttl: Duration,
-        claim_id: Option<&'a ClaimId>,
+        claim_id: &'a ClaimId,
     ) -> Result<Self> {
         if batch == 0 {
             return Err(BackendError::Invalid {
@@ -113,7 +113,7 @@ impl<'a> ExpiryClaim<'a> {
             .text(self.kind.name())
             .text(self.batch)
             .text(self.claim_ttl.micros())
-            .text(self.claim_id.map_or("", ClaimId::as_str))
+            .text(self.claim_id.as_str())
     }
 
     /// The claimed entries, earliest due first.

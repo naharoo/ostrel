@@ -64,6 +64,14 @@ opaque_id!(
     ClaimId
 );
 
+impl ClaimId {
+    /// A new id that no other claim has, for a claim nobody repeats or releases.
+    #[must_use]
+    pub fn generate() -> Self {
+        Self(ostrel_proto::identifiers::NodeId::generate().to_string())
+    }
+}
+
 opaque_id!(
     /// Identifies an expiry entry within its `ExpiryKind`. The adapter chooses the text.
     ExpiryId

@@ -122,7 +122,7 @@ fn the_claims_of_one_kind_are_held_and_acknowledged_with_their_entries_by_the_no
     node.lost_claim(ExpiryKind::AttemptLease, 3);
     assert_eq!(
         scenario.acknowledged(LAUNCH).expect("said"),
-        ["held claim_expired_repeatable:AttemptLease 3"]
+        ["held claim_expired:AttemptLease 3"]
     );
 }
 
