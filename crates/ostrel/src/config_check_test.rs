@@ -56,7 +56,8 @@ fn a_config_that_holds_builds_what_the_node_derives_from_it() {
 }
 
 #[test]
-fn a_listener_that_requires_client_auth_without_the_auth_client_section_is_a_problem_with_its_path() {
+fn a_listener_that_requires_client_auth_without_the_auth_client_section_is_a_problem_with_its_path()
+{
     let without_section = MINIMAL.replace("    require_client_auth: false\n", "");
     assert_eq!(
         problems(&without_section),

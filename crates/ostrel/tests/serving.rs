@@ -428,7 +428,8 @@ listeners:
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_node_refuses_to_start_on_a_config_whose_client_auth_listener_has_no_auth_client_section() -> Ok {
+async fn a_node_refuses_to_start_on_a_config_whose_client_auth_listener_has_no_auth_client_section()
+-> Ok {
     let without_client_auth = "\
 cluster:
   name: test-cluster
