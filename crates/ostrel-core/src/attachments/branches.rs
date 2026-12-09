@@ -47,7 +47,8 @@ impl Attachments<'_> {
     /// The branches are read before the call, so a branch list that comes back was read while the call had
     /// decided nothing, and a decision that lands between the two reads makes the one read of the call answer
     /// with the decided branches, from which the earlier list is dropped. A call that is not a Broadcast costs
-    /// the one read of the call; a Broadcast costs the read of its branches besides.
+    /// the one read of the call, but for the first poll of a caller that joined the call, which reads it once more
+    /// for its kind and keeps the answer; a Broadcast costs the read of its branches besides.
     pub async fn poll_with_branches(
         &self,
         attachment: &Attachment,
@@ -97,7 +98,9 @@ impl Attachments<'_> {
             .await
             .map_err(CallRefused::Backend)?
             .ok_or(CallRefused::NotFound { call_id })?;
-        Ok(lookup::is_broadcast(&record))
+        let broadcast = lookup::is_broadcast(&record);
+        attachment.learn_broadcast(broadcast);
+        Ok(broadcast)
     }
 }
 

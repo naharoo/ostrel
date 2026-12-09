@@ -1,5 +1,6 @@
 //! A party waiting on a call, with a deadline of its own.
 
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use ostrel_backend::types::{TtlError, expires_at};
@@ -10,12 +11,14 @@ use crate::admission::AdmittedCall;
 use crate::dispatch::DispatchPlan;
 
 /// What an attachment knows of the call it waits on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Kind {
     Unicast,
     Broadcast,
-    /// A caller that joined the call by its idempotency key: nothing it was told says what the call is.
-    Unread,
+    /// A caller that joined the call by its idempotency key: nothing it was told says what the call is until a
+    /// read of the call does. The answer is shared by every copy of the attachment, so the copies that
+    /// the party's later polls are made with do not read it again.
+    Unread(Arc<OnceLock<bool>>),
 }
 
 /// One party waiting on a call, with its own deadline. An attachment is node-local and the Backend holds no
@@ -53,7 +56,7 @@ impl Attachment {
         Self {
             call_id,
             deadline,
-            kind: Kind::Unread,
+            kind: Kind::Unread(Arc::default()),
         }
     }
 
@@ -71,13 +74,20 @@ impl Attachment {
         }
     }
 
-    /// Whether the call is a Broadcast where the party's admission or attach already read it; `None` for a
-    /// caller that joined the call.
+    /// Whether the call is a Broadcast where the party's admission or attach already read it, or an earlier poll
+    /// of a caller that joined the call; `None` for a caller that joined it and has not read it yet.
     pub fn broadcast_known(&self) -> Option<bool> {
-        match self.kind {
+        match &self.kind {
             Kind::Unicast => Some(false),
             Kind::Broadcast => Some(true),
-            Kind::Unread => None,
+            Kind::Unread(learned) => learned.get().copied(),
+        }
+    }
+
+    /// Keeps what a read of the call said of its kind, for a caller that joined it; the first read stays.
+    pub fn learn_broadcast(&self, broadcast: bool) {
+        if let Kind::Unread(learned) = &self.kind {
+            learned.get_or_init(|| broadcast);
         }
     }
 
