@@ -126,6 +126,15 @@ service Orders {
     );
 }
 
+/// The source of the content hash a call says it was compiled from, as the stub writes it.
+fn compiled_from(source: &str) -> String {
+    let contract = orders_contract(source);
+    format!(
+        ".compiled_from(ostrel_sdk::content_hash!({:?}))",
+        contract.descriptor_set().content_hash().as_str()
+    )
+}
+
 #[test]
 fn a_call_awaits_the_response_or_the_declared_error_of_its_op() {
     let stub = orders_stub(ONE_OP);
@@ -137,8 +146,12 @@ fn a_call_awaits_the_response_or_the_declared_error_of_its_op() {
     );
     assert_declares(
         &stub,
-        "            let call = Call::of(self.op, self.request.encode_to_vec())\n                \
-         .request_type(\"acme.orders.v1.CreateOrderRequest\".to_owned());",
+        &format!(
+            "            let call = Call::of(self.op, self.request.encode_to_vec())\n                \
+             .request_type(\"acme.orders.v1.CreateOrderRequest\".to_owned())\n                \
+             {};",
+            compiled_from(ONE_OP)
+        ),
     );
 }
 
@@ -607,6 +620,31 @@ fn the_stub_declares_the_runtime_it_is_generated_for() {
         &orders_stub(ONE_OP),
         &format!(
             "pub const REQUIRED_RUNTIME: &str = \"^{}\";",
+            env!("CARGO_PKG_VERSION")
+        ),
+    );
+}
+
+#[test]
+fn the_call_of_a_broadcast_op_says_which_descriptor_set_it_was_compiled_from() {
+    assert_declares(
+        &orders_stub(BROADCAST_OP),
+        &format!(
+            "        let call = Call::of(self.op, self.request.encode_to_vec())\n            \
+             .request_type(\"acme.orders.v1.CreateOrderRequest\".to_owned())\n            \
+             {};",
+            compiled_from(BROADCAST_OP)
+        ),
+    );
+}
+
+#[test]
+fn the_stub_fails_to_build_against_a_runtime_outside_the_range_it_declares() {
+    assert_declares(
+        &orders_stub(ONE_OP),
+        &format!(
+            "pub const REQUIRED_RUNTIME: &str = \"^{}\";\n\n\
+             const _: () = ostrel_sdk::require_runtime(REQUIRED_RUNTIME);",
             env!("CARGO_PKG_VERSION")
         ),
     );
@@ -1488,11 +1526,15 @@ fn awaiting_a_call_hands_its_progress_to_the_sdk() {
 
     assert_declares(
         &stub,
-        "            let mut progress = self.progress;\n            let call = Call::of(self.op, self.request.encode_to_vec())\n                \
-         .request_type(\"acme.orders.v1.CreateOrderRequest\".to_owned());\n            \
-         let call = self.options.apply(call);\n            completed(\n                \
-         self.ostrel.call_reporting(call, progress.observer()).await,\n                \
-         orders_create_error,\n            )",
+        &format!(
+            "            let mut progress = self.progress;\n            let call = Call::of(self.op, self.request.encode_to_vec())\n                \
+             .request_type(\"acme.orders.v1.CreateOrderRequest\".to_owned())\n                \
+             {};\n            \
+             let call = self.options.apply(call);\n            completed(\n                \
+             self.ostrel.call_reporting(call, progress.observer()).await,\n                \
+             orders_create_error,\n            )",
+            compiled_from(ONE_OP)
+        ),
     );
 }
 
