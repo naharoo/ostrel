@@ -994,3 +994,37 @@ async fn each_data_listener_advertises_its_own_limit_of_concurrent_streams_and_t
     assert_eq!(probed?, (Some(3), Some(1000)));
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_control_and_ops_ports_advertise_one_hundred_concurrent_streams_whatever_a_data_listener_is_given()
+-> Ok {
+    let yaml = config().replacen(
+        "    kind: grpc\n    bind: 127.0.0.1:0\n",
+        "    kind: grpc\n    bind: 127.0.0.1:0\n    max_concurrent_streams_per_connection: 7\n",
+        1,
+    );
+    let path = config_file("serving-fixed-stream-limits", &yaml)?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let logs = Captured::default();
+
+    let serving = serve(&cli, &secrets, async move {
+        let _asked = stopped.await;
+    })
+    .with_subscriber(logger_of(&logs));
+    let probing = async {
+        let ports = Ports::of_the_ready_node(&logs).await?;
+        let on = |port: u16| format!("127.0.0.1:{port}");
+        let data = advertised_streams(&on(ports.data)).await;
+        let control = advertised_streams(&on(ports.control)).await;
+        let ops = advertised_streams(&on(ports.ops)).await;
+        let _asked = stop.send(());
+        Ok::<_, Box<dyn Error>>((data?, control?, ops?))
+    };
+    let (served, probed) = tokio::join!(Box::pin(serving), probing);
+    served?;
+
+    assert_eq!(probed?, (Some(7), Some(100), Some(100)));
+    Ok(())
+}
