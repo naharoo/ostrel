@@ -43,7 +43,7 @@ pub(crate) struct StoredCall {
     branch: BranchRecord,
     attempts: Vec<StoredAttempt>,
     /// The pending outcome came from an attempt or progress timeout, so an explicit cancel replaces it.
-    pending_yields_to_cancel: bool,
+    pending_kind: PendingKind,
     deadline_applied: bool,
     /// Where the call's invocation waits while it is queued.
     queued_in: Option<QueuePlace>,
@@ -186,12 +186,30 @@ impl StoredAttempt {
     }
 }
 
-/// Whether an explicit cancel replaces a pending outcome: only one of an attempt or progress timeout, which no
-/// party has been told yet.
+/// What replaces a pending outcome: a cancel replaces only one of an attempt or progress timeout, which no party
+/// has been told yet; the call deadline replaces that one and the end of another attempt that no responder
+/// produced, so that every party is told the outcome of the call deadline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PendingKind {
     Firm,
     YieldsToCancel,
+    EndOfAnotherAttempt,
+}
+
+impl PendingKind {
+    /// How the end of an attempt other than the one a stop is waiting for stands as a pending outcome: a declared
+    /// error is a result the responder produced and is never replaced.
+    fn of_end(source: &Outcome) -> Self {
+        if source.code() == OutcomeCode::AppError {
+            Self::Firm
+        } else {
+            Self::EndOfAnotherAttempt
+        }
+    }
+
+    fn yields_at_deadline(self) -> bool {
+        self != Self::Firm
+    }
 }
 
 /// A way a live attempt ends other than by its responder's result.
@@ -280,7 +298,7 @@ impl StoredCall {
             progress_id: None,
             branch,
             attempts: Vec::new(),
-            pending_yields_to_cancel: false,
+            pending_kind: PendingKind::Firm,
             deadline_applied: false,
             queued_in: None,
             waiting: None,
@@ -680,7 +698,7 @@ impl StoredCall {
     /// attempts stop.
     fn end_call_by(&mut self, source: &Outcome, now: Ts) -> CallEffects {
         if self.has_live_attempt() {
-            self.offer_pending(source, PendingKind::Firm);
+            self.offer_pending(source, PendingKind::of_end(source));
             self.stop_live_attempts(source.code().as_str_name(), now)
         } else {
             self.complete_unclaimed(source, now).1
@@ -952,7 +970,7 @@ impl StoredCall {
             }
             Next::Final | Next::Stop { .. } | Next::StopAndRetryAt(_) => {
                 if self.has_live_attempt() {
-                    self.offer_pending(source, PendingKind::Firm);
+                    self.offer_pending(source, PendingKind::of_end(source));
                     let stop = self.stop_live_attempts(source.code().as_str_name(), now);
                     effects.absorb(stop);
                 } else {
@@ -963,10 +981,11 @@ impl StoredCall {
         effects
     }
 
-    /// A pending outcome a timer set stops yielding to a cancel at the call deadline, and becomes the
-    /// `DEADLINE_EXCEEDED` the call deadline decides, whether or not the deadline was applied yet.
+    /// A pending outcome a timer set, or the end of another attempt that is no produced result, becomes at the
+    /// call deadline the `DEADLINE_EXCEEDED` the call deadline decides, whether or not the deadline was applied
+    /// yet.
     fn end_yielding_at_deadline(&mut self, now: Ts) {
-        if self.pending_yields_to_cancel && now >= self.admitted.deadline {
+        if self.pending_kind.yields_at_deadline() && now >= self.admitted.deadline {
             self.branch.pending_outcome = None;
             self.offer_pending(&of_code(OutcomeCode::DeadlineExceeded), PendingKind::Firm);
         }
@@ -1076,7 +1095,7 @@ impl StoredCall {
             return None;
         }
         self.deadline_applied = true;
-        if self.pending_yields_to_cancel {
+        if self.pending_kind.yields_at_deadline() {
             self.branch.pending_outcome = None;
         }
         self.offer_pending(&of_code(OutcomeCode::DeadlineExceeded), PendingKind::Firm);
@@ -1147,17 +1166,11 @@ impl StoredCall {
             }
             let reason = mark.reason.clone();
             self.record.cancel = Some(mark);
-            let stopper = if self.pending_yields_to_cancel {
+            self.end_yielding_at_deadline(now);
+            if self.pending_kind == PendingKind::YieldsToCancel {
                 self.branch.pending_outcome = None;
-                if now >= self.admitted.deadline {
-                    OutcomeCode::DeadlineExceeded
-                } else {
-                    OutcomeCode::Cancelled
-                }
-            } else {
-                OutcomeCode::Cancelled
-            };
-            self.offer_pending(&of_code(stopper), PendingKind::Firm);
+            }
+            self.offer_pending(&of_code(OutcomeCode::Cancelled), PendingKind::Firm);
             let effects = self.stop_live_attempts(&reason, now);
             let moved = self.moved_since(&before);
             return (CancelResult::Stopping { call_id, moved }, effects);
@@ -1179,7 +1192,7 @@ impl StoredCall {
     fn offer_pending(&mut self, source: &Outcome, kind: PendingKind) {
         if self.branch.pending_outcome.is_none() {
             self.branch.pending_outcome = Some(self.call_outcome(source, false));
-            self.pending_yields_to_cancel = kind == PendingKind::YieldsToCancel;
+            self.pending_kind = kind;
         }
     }
 
