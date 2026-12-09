@@ -1,6 +1,7 @@
 //! The registrations one Session holds, with the credits each has and the attempts its responder is running.
 
 use std::collections::BTreeMap;
+use std::ops::Bound;
 use std::num::NonZeroU32;
 
 use ostrel_backend::types::{ClaimId, RegRenewal, SessionId};
@@ -22,6 +23,9 @@ pub struct SessionRegistrations {
     rebound: Vec<AttemptRef>,
     /// Whether the responder said it takes no more invocations: no registration holds a credit from then on.
     credits_stopped: bool,
+    /// The registration `next_wake` woke last, after which the next one is looked for, so that a registration
+    /// that always has a call queued cannot starve the wakes of the others.
+    last_woken: Option<RegId>,
 }
 
 #[derive(Debug)]
@@ -118,25 +122,41 @@ impl SessionRegistrations {
     /// Keeps the notifications of the queues a registration claims from, for as long as the Session holds it.
     /// A registration the Session does not hold is not watched.
     pub fn watch_queues(&mut self, reg_id: &RegId, queues: QueueWatch) {
-        if let Some(held) = self.held.get_mut(reg_id).filter(|held| !held.released) {
+        if let Some(held) = self.held.get_mut(reg_id) {
             held.queues = Some(queues);
         }
     }
 
-    /// The registration a call was queued for, which then claims at once instead of at the poll interval. It
-    /// stays pending while none was. Dropping it loses nothing: a call queued meanwhile is read by the next.
+    /// The registration a call was queued for, which then claims at once instead of at the poll interval. The
+    /// registrations are looked at in turn, starting after the one woken last. It stays pending while no call was
+    /// queued. Dropping it loses nothing: a call queued meanwhile is read by the next.
     pub async fn next_wake(&mut self) -> RegId {
         std::future::poll_fn(|context| {
-            for (reg_id, held) in &mut self.held {
-                if let Some(queues) = held.queues.as_mut()
+            for reg_id in self.wake_order() {
+                if let Some(queues) = self
+                    .held
+                    .get_mut(&reg_id)
+                    .and_then(|held| held.queues.as_mut())
                     && queues.poll_enqueued(context).is_ready()
                 {
-                    return std::task::Poll::Ready(*reg_id);
+                    self.last_woken = Some(reg_id);
+                    return std::task::Poll::Ready(reg_id);
                 }
             }
             std::task::Poll::Pending
         })
         .await
+    }
+
+    fn wake_order(&self) -> Vec<RegId> {
+        let Some(last) = self.last_woken else {
+            return self.held.keys().copied().collect();
+        };
+        self.held
+            .range((Bound::Excluded(last), Bound::Unbounded))
+            .chain(self.held.range(..=last))
+            .map(|(reg_id, _held)| *reg_id)
+            .collect()
     }
 
     /// Gives the registration up. The attempts it claimed keep running on the Session, which still holds them
