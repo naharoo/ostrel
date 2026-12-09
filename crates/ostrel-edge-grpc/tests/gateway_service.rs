@@ -375,6 +375,7 @@ fn responder_use_cases() -> Fixture<ResponderUseCases> {
         stopped: Arc::new(|session, _attempt| Box::pin(async move { (session, Ok(None)) })),
         claim: Arc::new(|session, _reg_id| Box::pin(async move { (session, Ok(Vec::new())) })),
         types: Arc::new(|_op, _revision| Box::pin(async { InvocationTypes::default() })),
+        time_left: Arc::new(|_invocation| None),
         complete: Arc::new(|session, _attempt, _reported| {
             Box::pin(async move { (session, Ok(())) })
         }),

@@ -199,6 +199,7 @@ pub fn responder_use_cases(
             })
         }),
         types: declaring_types(sessions),
+        time_left: Arc::new(|_invocation| None),
         reopen: reopening_queue_watches(sessions),
         complete: Arc::new(move |mut session: Session, attempt, reported| {
             Box::pin(async move {

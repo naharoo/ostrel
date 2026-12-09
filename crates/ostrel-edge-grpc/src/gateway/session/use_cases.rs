@@ -80,6 +80,9 @@ pub type ClaimInvocations = Arc<
 /// node cannot read them.
 pub type DeclareInvocationTypes =
     Arc<dyn Fn(OpId, RevisionNumber) -> Answer<InvocationTypes> + Send + Sync>;
+/// What an attempt has left at the instant the node reads this, or nothing where the node cannot tell.
+pub type TimeLeftOfInvocation =
+    Arc<dyn Fn(&Invocation) -> Option<std::time::Duration> + Send + Sync>;
 /// Subscribes to the channels of a registration's queues again, for at most the bound a subscription is given.
 /// The Session's loop runs it beside its frames, never inside a claim.
 pub type ReopenQueueWatch = Arc<dyn Fn(Vec<BackendChannel>) -> Answer<Reopened> + Send + Sync>;
@@ -107,6 +110,7 @@ pub struct ResponderUseCases {
     pub stopped: StoppedAttempt,
     pub claim: ClaimInvocations,
     pub types: DeclareInvocationTypes,
+    pub time_left: TimeLeftOfInvocation,
     pub complete: CompleteAttempt,
     pub reopen: ReopenQueueWatch,
 }

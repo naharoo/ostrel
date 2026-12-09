@@ -416,7 +416,7 @@ async fn claim(
     let mut delivered = Vec::with_capacity(claimed.len());
     for claimed in &claimed {
         let types = (service.responders.types)(claimed.op.clone(), claimed.revision).await;
-        match invocation(claimed, reg_id, &types) {
+        match invocation(claimed, reg_id, &types, None) {
             Ok(frame) => delivered.push(frame),
             Err(unreadable) => {
                 tracing::warn!(

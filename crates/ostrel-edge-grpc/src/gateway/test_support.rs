@@ -59,12 +59,13 @@ use crate::gateway::session::use_cases::{
     AuthenticateSession, ClaimInvocations, CompleteAttempt, DeclareInvocationTypes,
     Deregister as DeregisterUseCase, NameInstance, RebindAttempts, Register as RegisterUseCase,
     RenewRegistrations, RenewSessionToken, ReopenQueueWatch, ResponderUseCases,
-    Resume as ResumeUseCase, Session, StoppedAttempt,
+    Resume as ResumeUseCase, Session, StoppedAttempt, TimeLeftOfInvocation,
 };
 use crate::gateway::use_cases::{
     CallUseCases, LookUpAfterCancel, PollAttachmentWithProgress, RequestCancelOnListener, WatchCall,
 };
 use crate::oauth::test_support::{NOW, at, client_auth};
+use ostrel_core::responders::time_left::time_left;
 
 /// The Client every fixture authenticates as.
 pub(crate) const CLIENT: &str = "legacy-batch";
@@ -197,6 +198,10 @@ pub(crate) fn calling_client() -> Caller {
 }
 
 /// An instant 30 seconds into the fixtures' Backend time.
+fn thirty_seconds_before_the_deadline() -> Ts {
+    Ts::try_from(deadline().unix_micros() - 30_000_000).expect("the instant is valid")
+}
+
 pub(crate) fn deadline() -> Ts {
     Ts::try_from(1_800_000_030_000_000).expect("an instant")
 }
@@ -414,6 +419,9 @@ pub(crate) fn ok_outcome() -> Outcome {
 /// What the fake use cases answer, in the order they are asked.
 #[derive(Default)]
 struct Programmed {
+    /// The instant this node reads when it tells what an attempt has left; thirty seconds before the deadline
+    /// of the invocations below until a test sets it.
+    now: Option<Ts>,
     admits: VecDeque<Result<AdmittedCall, AdmissionError>>,
     attaches: VecDeque<Result<Attached, CallRefused>>,
     polls: VecDeque<Result<Waiting, CallRefused>>,
@@ -760,6 +768,12 @@ impl FakeNode {
         &self.stops
     }
 
+    /// From now on this node reads `now` when it tells what an attempt has left.
+    pub(crate) fn will_read_the_time(&self, now: Ts) -> &Self {
+        self.programmed().now = Some(now);
+        self
+    }
+
     pub(crate) fn will_claim(&self, answer: Result<Vec<Invocation>, RegistrationError>) -> &Self {
         self.programmed().claims.push_back(answer);
         self
@@ -834,6 +848,7 @@ impl FakeNode {
             stopped: self.stopping(),
             claim: self.claiming(),
             types: self.declaring_types(),
+            time_left: self.telling_time_left(),
             complete: self.completing(),
             reopen: self.reopening(),
         }
@@ -1093,6 +1108,18 @@ impl FakeNode {
                     .pop_front()
                     .unwrap_or_else(|| Err("the fake refuses the subscription".to_owned()))
             })
+        })
+    }
+
+    /// What an attempt has left on this node: the rule of the core, read at the instant the test set.
+    fn telling_time_left(&self) -> TimeLeftOfInvocation {
+        let node = self.clone();
+        Arc::new(move |claimed| {
+            let now = node
+                .programmed()
+                .now
+                .unwrap_or_else(thirty_seconds_before_the_deadline);
+            Some(time_left(claimed.deadline, claimed.attempt_deadline, now))
         })
     }
 

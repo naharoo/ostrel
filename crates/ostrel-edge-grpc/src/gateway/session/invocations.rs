@@ -30,7 +30,9 @@ pub fn invocation(
     claimed: &Invocation,
     reg_id: RegId,
     types: &InvocationTypes,
+    time_left: Option<std::time::Duration>,
 ) -> Result<wire::SessionServerFrame, UnreadableInvocation> {
+    let _ = time_left;
     let metadata = CallMetadata::decode(claimed.metadata.clone())
         .map_err(|_undecodable| UnreadableInvocation::Metadata)?;
     let forward = ForwardBlob::decode(claimed.forward.clone())
