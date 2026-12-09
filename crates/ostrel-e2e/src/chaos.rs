@@ -13,7 +13,7 @@ pub const REPLAY_VAR: &str = "OSTREL_CHAOS_SEED";
 
 /// The seeds every chaos scenario runs, one nextest case each. A scenario's own test asserts that these
 /// choose every point and every victim it draws.
-pub const SEEDS: [u64; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
+pub const SEEDS: [u64; 8] = [1, 2, 3, 4, 5, 6, 7, 23];
 
 /// Why a case has no seed to run with.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
