@@ -4,6 +4,9 @@
 #![deny(unreachable_patterns)]
 use ostrel_sdk as sdk;
 
+#[path = "surface/scan.rs"]
+mod scan;
+
 #[test]
 fn interruption_is_matched_with_a_wildcard_arm() {
     type E = sdk::Interruption;
@@ -616,4 +619,132 @@ fn the_modules_that_speak_the_transport_are_crate_private() -> std::io::Result<(
         );
     }
     Ok(())
+}
+
+#[test]
+fn no_public_item_of_the_sdk_names_a_foreign_type() -> std::io::Result<()> {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+
+    let leaks = scan::leaks_under(&src)?;
+
+    assert_eq!(leaks, Vec::<scan::Leak>::new());
+    Ok(())
+}
+
+#[test]
+fn the_types_that_were_foreign_are_the_sdks_own_in_every_signature_that_names_them() {
+    let _: fn(&sdk::Identity) -> Option<&sdk::Attributes> = sdk::Identity::attributes;
+    let _: for<'a> fn(&'a sdk::Attributes, &str) -> Option<&'a sdk::AttributeValue> =
+        sdk::Attributes::get;
+    let _: fn(&sdk::AttributeValue) -> Option<&str> = sdk::AttributeValue::as_str;
+    let _: fn(&sdk::AttributeValue) -> Option<f64> = sdk::AttributeValue::as_number;
+    let _: fn(&sdk::AttributeValue) -> Option<bool> = sdk::AttributeValue::as_bool;
+    let _: fn(&sdk::AttributeValue) -> Option<&[sdk::AttributeValue]> =
+        sdk::AttributeValue::as_list;
+    let _: fn(&sdk::AttributeValue) -> Option<&sdk::Attributes> = sdk::AttributeValue::as_map;
+    let _: fn(&sdk::Failure) -> sdk::OutcomeCode = sdk::Failure::code;
+    let _: fn(&sdk::Failure) -> sdk::Executed = sdk::Failure::executed;
+    let _: fn(&sdk::Failure) -> sdk::RejectReason = sdk::Failure::reject_reason;
+    let _: fn(&sdk::DeclaredError) -> sdk::Executed = sdk::DeclaredError::executed;
+    let _: fn(&sdk::Declared<()>) -> sdk::Executed = sdk::Declared::<()>::executed;
+    let _: fn(&sdk::CallSnapshot) -> sdk::CallState = sdk::CallSnapshot::state;
+    let _: fn(sdk::OutcomeCode) -> &'static str = sdk::OutcomeCode::as_str_name;
+    let _: fn(sdk::Executed) -> &'static str = sdk::Executed::as_str_name;
+    let _: fn(sdk::RejectReason) -> &'static str = sdk::RejectReason::as_str_name;
+    let _: fn(sdk::CallState) -> &'static str = sdk::CallState::as_str_name;
+}
+
+#[test]
+fn outcome_code_is_matched_with_a_wildcard_arm() {
+    type E = sdk::OutcomeCode;
+    fn read(value: Option<&E>) -> u8 {
+        match value {
+            None => 0,
+            Some(
+                E::Ok
+                | E::AppError
+                | E::Rejected
+                | E::Throttled
+                | E::Overloaded
+                | E::NoResponders
+                | E::Unavailable
+                | E::ResponderLost
+                | E::ResponderFailed
+                | E::DeadlineExceeded
+                | E::Cancelled
+                | E::StreamInterrupted
+                | E::Incomplete
+                | E::IdempotencyConflict
+                | E::ResultExpired
+                | E::Internal,
+            ) => 1,
+            Some(_) => 2,
+        }
+    }
+    assert_eq!(read(None), 0);
+}
+
+#[test]
+fn reject_reason_is_matched_with_a_wildcard_arm() {
+    type E = sdk::RejectReason;
+    fn read(value: Option<&E>) -> u8 {
+        match value {
+            None => 0,
+            Some(
+                E::Unspecified
+                | E::Unauthenticated
+                | E::PermissionDenied
+                | E::InvalidArgument
+                | E::NotFound
+                | E::PayloadTooLarge
+                | E::Unsupported
+                | E::PolicyInvalid
+                | E::IncompatibleContract
+                | E::SdkUnsupported,
+            ) => 1,
+            Some(_) => 2,
+        }
+    }
+    assert_eq!(read(None), 0);
+}
+
+#[test]
+fn call_state_is_matched_with_a_wildcard_arm() {
+    type E = sdk::CallState;
+    fn read(value: Option<&E>) -> u8 {
+        match value {
+            None => 0,
+            Some(E::Admitted | E::Waiting | E::Queued | E::Running | E::Backoff | E::Completed) => {
+                1
+            }
+            Some(_) => 2,
+        }
+    }
+    assert_eq!(read(None), 0);
+}
+
+#[test]
+fn executed_is_matched_in_full_without_a_wildcard_arm() {
+    type E = sdk::Executed;
+    fn read(value: Option<&E>) -> u8 {
+        match value {
+            None => 0,
+            Some(E::Unspecified | E::No | E::Yes | E::Unknown) => 1,
+        }
+    }
+    assert_eq!(read(None), 0);
+}
+
+#[test]
+fn attribute_value_is_matched_in_full_without_a_wildcard_arm() {
+    type E = sdk::AttributeValue;
+    fn read(value: Option<&E>) -> u8 {
+        match value {
+            None => 0,
+            Some(
+                E::Null | E::Bool(..) | E::Number(..) | E::String(..) | E::List(..) | E::Map(..),
+            ) => 1,
+        }
+    }
+    assert_eq!(read(None), 0);
 }
