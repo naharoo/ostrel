@@ -574,7 +574,10 @@ impl ConfigOptions {
 
     /// The lifetime the nodes issue tokens for: the scenario's, or on a manual clock the one no jump reaches.
     fn effective_token_ttl(&self) -> Option<Duration> {
-        self.token_ttl
+        self.token_ttl.or_else(|| {
+            self.manual_clock
+                .then_some(TOKENS_OUT_OF_REACH_OF_THE_CLOCK)
+        })
     }
 
     /// The lines of `auth.client` after its `issuer`, indented as they sit in the file.

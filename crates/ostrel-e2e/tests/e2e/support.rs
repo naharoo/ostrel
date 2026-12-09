@@ -601,9 +601,7 @@ pub(crate) async fn until_backing_off(
     Ok(())
 }
 
-/// The lifetime of the access tokens of a scenario that moves the clock, longer than any sum of its advances: a
-/// token that expires by the advances of the clock is a scenario about tokens, and says so itself.
-pub(crate) const TOKENS_OUT_OF_REACH_OF_THE_CLOCK: Duration = Duration::from_hours(12);
+pub(crate) use ostrel_e2e::config_options::TOKENS_OUT_OF_REACH_OF_THE_CLOCK;
 
 /// How far the clock goes to end the second a retried invocation keeps the Session that failed away: more than
 /// the second, which only a move of the clock passes.
