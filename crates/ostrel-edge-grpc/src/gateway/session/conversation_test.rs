@@ -2149,6 +2149,45 @@ async fn a_registration_whose_subscription_was_reopened_claims_at_once_for_the_c
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_registration_whose_watch_is_closed_is_subscribed_as_soon_as_it_is_answered() {
+    let node = FakeNode::new();
+    let reopening = node.will_hold_the_reopens();
+    let started = Instant::now();
+
+    let _session = session_with_a_closed_queue_watch(&node).await;
+    reopening.entered().await;
+
+    assert_eq!(Instant::now() - started, Duration::ZERO);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resumed_registration_whose_watch_is_closed_is_subscribed_as_soon_as_it_is_answered() {
+    let node = FakeNode::new();
+    node.will_watch_closed_queues(reg_id());
+    node.will_resume(Ok(ostrel_core::responders::Resumed {
+        registrations: vec![Ok(registration())],
+        attempts: Vec::new(),
+    }));
+    let reopening = node.will_hold_the_reopens();
+    let started = Instant::now();
+
+    let mut session = open_session(
+        &node,
+        hello_resuming(wire::Resume {
+            previous_session_id: "s_before".to_owned(),
+            registrations: vec![register()],
+            in_flight: Vec::new(),
+        }),
+        &[],
+    )
+    .await;
+    session.welcome().await;
+    reopening.entered().await;
+
+    assert_eq!(Instant::now() - started, Duration::ZERO);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_subscription_the_backend_refuses_again_leaves_a_registration_one_claim_per_tick() {
     let node = FakeNode::new();
     let mut session = session_with_a_closed_queue_watch(&node).await;

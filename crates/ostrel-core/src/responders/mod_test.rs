@@ -3232,6 +3232,7 @@ mod queue_wakes {
 
     const FIRST: &str = "r_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e01";
     const SECOND: &str = "r_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e02";
+    const THIRD: &str = "r_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e03";
 
     /// The bound after which a registration that never answers fails its test with what it saw, on paused
     /// time: nothing waits on it, so it is only ever reached by a registration that hangs.
@@ -3475,6 +3476,50 @@ mod queue_wakes {
             .filter(|call| matches!(call, FakeCall::ClaimInvocations(_)))
             .count();
         assert_eq!(claims, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_registration_is_answered_without_asking_the_backend_for_a_subscription() {
+        use futures_util::FutureExt as _;
+
+        let fixture = notifying_fixture().await;
+        let _held_subscription = fixture.backend.hold_next_subscribe();
+        let mut held = SessionRegistrations::default();
+
+        let answered = with_sessions!(&fixture, |sessions| {
+            sessions
+                .register(&fixture.instance, &mut held, named(FIRST, "eu", &[CREATE]))
+                .now_or_never()
+        });
+
+        assert!(matches!(answered, Some(Ok(_))), "{answered:?}");
+        assert_eq!(subscribes(&fixture), 0);
+        assert_eq!(held.reopen_requests().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_resume_of_several_registrations_waits_for_no_subscription() {
+        use futures_util::FutureExt as _;
+
+        let fixture = notifying_fixture().await;
+        let _held_subscription = fixture.backend.hold_next_subscribe();
+        let mut held = SessionRegistrations::default();
+        let request = ResumeRequest {
+            registrations: [FIRST, SECOND, THIRD]
+                .map(|reg_id| named(reg_id, "eu", &[CREATE]))
+                .to_vec(),
+            in_flight: Vec::new(),
+        };
+
+        let answered = with_sessions!(&fixture, |sessions| {
+            sessions
+                .resume(&fixture.instance, &mut held, request)
+                .now_or_never()
+        });
+
+        assert!(matches!(answered, Some(Ok(_))), "{answered:?}");
+        assert_eq!(subscribes(&fixture), 0);
+        assert_eq!(held.reopen_requests().len(), 3);
     }
 
     #[tokio::test(start_paused = true)]

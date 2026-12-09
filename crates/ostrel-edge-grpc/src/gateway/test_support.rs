@@ -903,7 +903,19 @@ impl FakeNode {
                     .resumes
                     .pop_front()
                     .expect("the test programmed a resume");
-                (resumed(session, &answer), answer)
+                let mut session = resumed(session, &answer);
+                if let Ok(rebound) = &answer {
+                    for registration in rebound.registrations.iter().flatten() {
+                        if let Some(queues) =
+                            node.programmed().queue_wakes.remove(&registration.reg_id)
+                        {
+                            session
+                                .registrations
+                                .watch_queues(&registration.reg_id, queues);
+                        }
+                    }
+                }
+                (session, answer)
             })
         })
     }
