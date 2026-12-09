@@ -226,7 +226,7 @@ impl Cluster {
         for node in &self.nodes {
             until("a node reading the advanced clock", GRACE, || async move {
                 match node.pid() {
-                    Some(_) => (clock.acknowledged(node.clock_token())? >= reached).then_some(()),
+                    Some(_) => (clock.acknowledged(node.launch_token())? >= reached).then_some(()),
                     None => Some(()),
                 }
             })

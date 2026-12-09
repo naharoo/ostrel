@@ -262,13 +262,13 @@ mod no_call_is_lost {
             format!("started {order}")
         }
 
-        fn victim_pid(&self) -> Result<u32, Box<dyn std::error::Error>> {
+        fn victim_launch(&self) -> Result<String, Box<dyn std::error::Error>> {
             Ok(self
                 .cluster
                 .nodes
                 .get(self.schedule.victim)
-                .and_then(Node::pid)
-                .ok_or("the victim has no process")?)
+                .map(|node| node.launch_token().to_owned())
+                .ok_or("the victim is no node")?)
         }
 
         /// Kills the victim, points both proxies that front it at a survivor, and replaces the caller, if its
@@ -340,8 +340,8 @@ mod no_call_is_lost {
                     GRACE,
                 )
                 .await?;
-            let pid = self.victim_pid()?;
-            self.interventions.hold(pid, "dispatch")?;
+            let launch = self.victim_launch()?;
+            self.interventions.hold(&launch, "dispatch")?;
             let call = create_call(&self.order_a, LONGEST_CALL)?;
             let caller = self.caller.clone();
             let (repointed, node_replaced) = tokio::sync::oneshot::channel::<Client>();
@@ -364,7 +364,7 @@ mod no_call_is_lost {
                 Ok((call_id, handle.result().await))
             });
             self.interventions
-                .until_acknowledged(pid, "held dispatch")
+                .until_acknowledged(&launch, "held dispatch")
                 .await?;
             self.kill_victim().await?;
             repointed
@@ -479,11 +479,12 @@ mod no_call_is_lost {
         /// results at their next poll.
         async fn result_written_and_its_notification_dropped(&mut self) -> Test {
             let (a, b) = self.both_running().await?;
-            let pid = self.victim_pid()?;
-            self.interventions.drop_notifications(pid, "CallChanged")?;
+            let launch = self.victim_launch()?;
+            self.interventions
+                .drop_notifications(&launch, "CallChanged")?;
             self.responder.release("held").await?;
             self.interventions
-                .until_acknowledged(pid, "dropped CallChanged")
+                .until_acknowledged(&launch, "dropped CallChanged")
                 .await?;
             self.both_end_ok(Some(a), b).await?;
             self.responder
@@ -771,13 +772,13 @@ mod no_second_execution {
             create_call(&self.order, LONGEST_CALL)
         }
 
-        fn admitting_pid(&self) -> Result<u32, Box<dyn std::error::Error>> {
+        fn admitting_launch(&self) -> Result<String, Box<dyn std::error::Error>> {
             Ok(self
                 .cluster
                 .nodes
                 .get(self.schedule.first_node)
-                .and_then(Node::pid)
-                .ok_or("the admitting node has no process")?)
+                .map(|node| node.launch_token().to_owned())
+                .ok_or("the admitting node is no node")?)
         }
 
         /// Kills the admitting node, points the proxies that front it at a survivor, and replaces every client
@@ -811,8 +812,8 @@ mod no_second_execution {
         /// The first call is admitted and its dispatch held by its node, the duplicate attaches, the node dies and
         /// a survivor's watchdog dispatches the call once the dispatch grace has passed on the manual clock.
         async fn admitted_not_dispatched(&mut self) -> Test {
-            let pid = self.admitting_pid()?;
-            self.interventions.hold(pid, "dispatch")?;
+            let launch = self.admitting_launch()?;
+            self.interventions.hold(&launch, "dispatch")?;
             let first_call = self.call()?;
             let first_caller = self.caller.clone();
             let (repointed, node_replaced) = tokio::sync::oneshot::channel::<Client>();
@@ -836,7 +837,7 @@ mod no_second_execution {
                 Ok::<_, String>((handle.call_id(), handle.result().await))
             });
             self.interventions
-                .until_acknowledged(pid, "held dispatch")
+                .until_acknowledged(&launch, "held dispatch")
                 .await?;
             let duplicate = accepted(&self.duplicator, self.call()?).await?;
             self.kill_admitting_node().await?;
@@ -881,11 +882,12 @@ mod no_second_execution {
             self.responder
                 .event("the first call starting", &self.started, GRACE)
                 .await?;
-            let pid = self.admitting_pid()?;
-            self.interventions.drop_notifications(pid, "CallChanged")?;
+            let launch = self.admitting_launch()?;
+            self.interventions
+                .drop_notifications(&launch, "CallChanged")?;
             self.responder.release("held").await?;
             self.interventions
-                .until_acknowledged(pid, "dropped CallChanged")
+                .until_acknowledged(&launch, "dropped CallChanged")
                 .await?;
             let reader = survivor_of(self.schedule.first_node);
             until("the call completed in the Backend", GRACE, || async {
@@ -1356,22 +1358,26 @@ mod exact_quotas {
         Ok(ids)
     }
 
-    /// The pid of the victim and the interventions on it.
+    /// The launch token of the victim and the interventions on it.
     fn victim_of(
         cluster: &Cluster,
         schedule: Schedule,
-    ) -> Result<(Interventions, u32), Box<dyn std::error::Error>> {
-        let pid = cluster
+    ) -> Result<(Interventions, String), Box<dyn std::error::Error>> {
+        let launch = cluster
             .nodes
             .get(schedule.victim)
-            .and_then(Node::pid)
-            .ok_or("the victim has no process")?;
-        Ok((Interventions::in_dir(cluster.dir().to_path_buf()), pid))
+            .map(|node| node.launch_token().to_owned())
+            .ok_or("the victim is no node")?;
+        Ok((Interventions::in_dir(cluster.dir().to_path_buf()), launch))
     }
 
-    async fn until_held_dispatches(interventions: &Interventions, pid: u32, wanted: usize) -> Test {
+    async fn until_held_dispatches(
+        interventions: &Interventions,
+        launch: &str,
+        wanted: usize,
+    ) -> Test {
         until("the victim holding a dispatch", GRACE, || async {
-            let said = interventions.acknowledged(pid).ok()?;
+            let said = interventions.acknowledged(launch).ok()?;
             (said.iter().filter(|line| *line == "held dispatch").count() == wanted).then_some(())
         })
         .await?;
@@ -1404,12 +1410,12 @@ mod exact_quotas {
         everyone: &[Client],
         responder: &ResponderProcess,
     ) -> Result<(Vec<String>, JoinSet<Unanswered>, Vec<String>), Box<dyn std::error::Error>> {
-        let (interventions, pid) = victim_of(cluster, schedule)?;
+        let (interventions, launch) = victim_of(cluster, schedule)?;
         let known = recorded_calls(cluster).await?;
 
         let before = admitted_by_each_node(cluster).await?;
         if schedule.when == When::During {
-            interventions.hold(pid, "dispatch")?;
+            interventions.hold(&launch, "dispatch")?;
         }
         let mut held_by_the_victim = JoinSet::new();
         let mut held_tags = Vec::new();
@@ -1427,7 +1433,7 @@ mod exact_quotas {
                         .map(|failure| (failure.code(), failure.executed()))
                 });
                 held_tags.push(tag);
-                until_held_dispatches(&interventions, pid, held_tags.len()).await?;
+                until_held_dispatches(&interventions, &launch, held_tags.len()).await?;
             } else {
                 accepted(caller, held_call(&tag)?).await?;
                 responder
@@ -1617,12 +1623,13 @@ mod exact_quotas {
             kill_node(&mut cluster, schedule.victim).await?;
         }
         let known = recorded_calls(&cluster).await?;
-        let (interventions, pid) = victim_of(&cluster, schedule).ok().unzip();
+        let (interventions, launch) = victim_of(&cluster, schedule).ok().unzip();
         let mut held_by_the_victim = JoinSet::new();
         let held = usize::from(schedule.when == When::During);
         if held == 1 {
-            let (interventions, pid) = interventions.zip(pid).ok_or("the victim has no process")?;
-            interventions.hold(pid, "dispatch")?;
+            let (interventions, launch) =
+                interventions.zip(launch).ok_or("the victim is no node")?;
+            interventions.hold(&launch, "dispatch")?;
             let victim = cluster.client(schedule.victim).await?;
             let call = crate::support::create_call(
                 &Behaviour::Answer.order_id("rate-held"),
@@ -1635,7 +1642,7 @@ mod exact_quotas {
                     .err()
                     .map(|failure| (failure.code(), failure.executed()))
             });
-            until_held_dispatches(&interventions, pid, 1).await?;
+            until_held_dispatches(&interventions, &launch, 1).await?;
         }
         let mut sent = JoinSet::new();
         for number in 0..STORM - held {

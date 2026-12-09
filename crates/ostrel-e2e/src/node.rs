@@ -9,7 +9,7 @@ use tokio::io::{AsyncBufReadExt as _, AsyncRead, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::watch;
 
-use crate::interference::CHAOS_DIR_VAR;
+use crate::interference::{CHAOS_DIR_VAR, LAUNCH_TOKEN_VAR};
 use crate::node_config::{Extra, NodeConfig, REDIS_URL_VAR, SIGNING_KEYS_VAR, Timing};
 use crate::ports::Ports;
 use crate::proxy::Proxy;
@@ -191,7 +191,7 @@ pub struct Node {
     config_path: PathBuf,
     http: reqwest::Client,
     redis_relay: Option<Proxy>,
-    clock_token: String,
+    launch_token: String,
 }
 
 impl Node {
@@ -228,7 +228,7 @@ impl Node {
             .dir
             .join(format!("node-{}.yaml", uuid::Uuid::now_v7()));
         std::fs::write(&config_path, config.render()).map_err(StartError::Config)?;
-        let clock_token = uuid::Uuid::now_v7().to_string();
+        let launch_token = uuid::Uuid::now_v7().to_string();
         let mut command = Command::new(&launch.binary);
         if let Some(level) = &launch.extra.log_level {
             command.arg("--log-level").arg(level);
@@ -244,12 +244,14 @@ impl Node {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         if let Some(dir) = chaos_dir_of(launch) {
-            command.env(CHAOS_DIR_VAR, dir);
+            command
+                .env(CHAOS_DIR_VAR, dir)
+                .env(LAUNCH_TOKEN_VAR, &launch_token);
         }
         if launch.extra.options.manual_clock {
             command
                 .env(CLOCK_FILE_VAR, launch.dir.join(CLOCK_FILE_NAME))
-                .env(CLOCK_TOKEN_VAR, &clock_token);
+                .env(CLOCK_TOKEN_VAR, &launch_token);
         }
         let mut child = command.spawn().map_err(StartError::Spawn)?;
         let logs = Logs::default();
@@ -266,7 +268,7 @@ impl Node {
             config_path,
             http: reqwest::Client::new(),
             redis_relay,
-            clock_token,
+            launch_token,
         };
         node.until_ready().await?;
         Ok(node)
@@ -424,9 +426,10 @@ impl Node {
         Ok(self.logs.completed_after_exit(status, GRACE).await?)
     }
 
-    /// The name under which this launch of the node acknowledges the moves of the manual clock.
-    pub fn clock_token(&self) -> &str {
-        &self.clock_token
+    /// The name of this launch of the node: the manual clock's moves are acknowledged under it and the files of
+    /// the chaos interference are named by it, where a process id is reused once its process has ended.
+    pub fn launch_token(&self) -> &str {
+        &self.launch_token
     }
 
     /// The process id of the node, until it has exited: a process that exited and was not yet waited for has

@@ -218,7 +218,7 @@ fn node_around(ops: u16, child: Child) -> Node {
         config_path: PathBuf::new(),
         http: reqwest::Client::new(),
         redis_relay: None,
-        clock_token: uuid::Uuid::now_v7().to_string(),
+        launch_token: uuid::Uuid::now_v7().to_string(),
     }
 }
 
