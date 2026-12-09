@@ -60,8 +60,8 @@ tests and an end-to-end run (nothing about them is decided: they were not reache
   no reaper pass of any of the ten kinds on any of the three nodes claimed an entry in the twenty seconds after the
   advance (every pass said `claimed: 0`, about 590 of them), every reaper loop kept passing, and no node logged a warn
   or an error other than the unencrypted-Redis notice, so the stall is not an entry claimed and left unhandled, and no
-  pass was stuck. The call-deadline entry was simply never claimed, where the tree without the move claimed it in the
-  first pass after the advance. The responder's Session ended in both trees at the advance ("the Session's access
+  pass was stuck. The call-deadline entry was simply never claimed, where the tree without the move claimed it less than
+  a millisecond after that Session's end was logged. The responder's Session ended in both trees at the advance ("the Session's access
   token has expired"), so that is not what differs. Without the move the node leases lapse at the advance and are
   claimed a third of a second later; with it they never lapse, so the stop is not delivered by a lapsed node lease
   (the tree without the move delivered it before the lease claim). Ruled out by those logs: a pass that claimed and
