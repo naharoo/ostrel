@@ -577,12 +577,15 @@ mod no_second_execution {
         AdmittingNodeKilled,
         ResultWrittenAndItsNotificationDropped,
         /// The first call is cancelled and its handler ignores the cancel, with no stop grace set: the key stays
-        /// taken however far the clock goes.
+        /// taken while the attempt lease holds.
         CancelledAndIgnored,
     }
 
-    /// Far past any stop grace a cluster could set, and short of the window in which a key is remembered.
+    /// Far past any stop grace a cluster could set, and short of the attempt lease: the clock moves without the
+    /// node renewing the lease of the handler that ignores the cancel, so a jump that reaches it makes the
+    /// responder lost, and the pending cancel final and the key free, as it must.
     const FAR_PAST_ANY_GRACE: Duration = Duration::from_mins(10);
+    const _: () = assert!(FAR_PAST_ANY_GRACE.as_secs() < crate::support::LEASE_TTL.as_secs());
 
     /// One seed for each point, each with the duplicate sent through another node than the one that admitted the
     /// first call, and together every admitting node and every node of the duplicate.
