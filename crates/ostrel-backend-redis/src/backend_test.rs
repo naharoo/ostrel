@@ -3305,6 +3305,49 @@ async fn an_invocation_queued_before_the_retry_continuations_is_claimed_by_any_s
     assert_eq!(claimed.len(), 1);
 }
 
+#[tokio::test]
+async fn stale_entries_count_against_the_bound_and_are_deleted_where_the_claim_passes_them() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let r = registration("default");
+    backend.register(r.clone()).await.unwrap();
+    let mut admin = redis.admin().await;
+    for ghost in 1..=300 {
+        let _: () = admin
+            .zadd(QUEUE, format!("ghost-{ghost:03}"), ghost)
+            .await
+            .unwrap();
+    }
+    let real = limited_call(1);
+    queue_for_default(&redis, &backend, &real).await;
+
+    let first = backend
+        .claim_invocations(claim_of(&r, "claim-1", 1))
+        .await
+        .unwrap();
+    let left_after_first = scored(&redis, QUEUE).await.len();
+    let second = backend
+        .claim_invocations(claim_of(&r, "claim-2", 1))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        (
+            first.invocations.len(),
+            first.stopped_at_bound,
+            left_after_first
+        ),
+        (0, true, 45),
+        "256 stale entries are deleted and the claim stops; 44 and the real invocation are left"
+    );
+    assert_eq!(
+        (second.invocations.len(), second.stopped_at_bound),
+        (1, false),
+        "the next claim deletes the 44 left and takes the invocation"
+    );
+    assert_eq!(scored(&redis, QUEUE).await.len(), 0);
+}
+
 const GINFLIGHT: &str = "test:ginflight:acme.orders.v1.Orders/Create:default";
 
 fn limited_call(limit: u32) -> NewCall {
