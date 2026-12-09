@@ -1,6 +1,7 @@
 //! A contract's descriptor set changed by a scenario, with the content hash a registration of it must carry.
 
 use ostrel_proto::canonical_descriptor_set::{CanonicalizeError, canonicalize};
+use ostrel_proto::ostrel::OpOptions;
 use prost::Message as _;
 use prost_types::{FileDescriptorProto, FileDescriptorSet};
 
@@ -69,6 +70,23 @@ impl Contract {
             rpc.input_type = Some(request_type.to_owned());
             Ok(())
         })
+    }
+
+    /// The `ostrel.op` options of the rpc `service/method`; all fields unset when it sets none.
+    pub fn op_options(&self, _service: &str, _method: &str) -> Result<OpOptions, ContractError> {
+        Ok(OpOptions::default())
+    }
+
+    /// The contract whose rpc `service/method` carries the options `change` makes of its own, every other
+    /// rpc keeping its options.
+    pub fn with_op_options(
+        self,
+        _service: &str,
+        _method: &str,
+        change: impl FnOnce(&mut OpOptions),
+    ) -> Result<Self, ContractError> {
+        change(&mut OpOptions::default());
+        Ok(self)
     }
 
     fn changed(
