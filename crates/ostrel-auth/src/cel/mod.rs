@@ -20,7 +20,7 @@ pub(crate) mod test_support;
 mod value;
 mod variables;
 
-pub use compiler::{CelCompiler, CompiledExpression, ExpressionResult};
+pub use compiler::{AnonymousCallerKey, CelCompiler, CompiledExpression, ExpressionResult};
 pub use defaults::DEFAULT_SCOPE_EXPRESSION;
 pub use environment::{
     CelEnvironment, EvaluationFailureEffect, RequestSchema, ResultType, Variable, VariableSet,

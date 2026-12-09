@@ -142,6 +142,21 @@ pub(super) fn dialect_runtime() -> Env {
 /// The variables that hold who calls: all of them are empty for a call nobody identified.
 const CALLER_VARIABLES: [&str; 3] = ["client", "user", "tenant"];
 
+/// How a quota key reads for a caller nobody identified, whose `client`, `user` and `tenant` are empty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnonymousCallerKey {
+    /// The key names none of `client`, `user` and `tenant`, so who calls does not change it.
+    ReadsNoCaller,
+    /// The key computes to the empty string, and a quota with an empty key is left out of the call.
+    LeftOut,
+    /// The key cannot be computed, and a call whose quota key cannot be computed is rejected.
+    Rejected,
+    /// The key computes to something, so the quota applies to all such callers together.
+    Applied,
+    /// The key also reads the request, the op or the time, so what it computes is known only per call.
+    Undetermined,
+}
+
 impl CelCompiler {
     pub fn new(limits: CelLimits) -> Self {
         let runtime = Arc::new(dialect_runtime());
@@ -161,6 +176,11 @@ impl CelCompiler {
                 .iter()
                 .any(|variable| references.has_variable(variable))
         })
+    }
+
+    /// How the quota key `source` reads for a caller nobody identified; stub.
+    pub fn anonymous_caller_key(&self, _source: &str) -> AnonymousCallerKey {
+        AnonymousCallerKey::ReadsNoCaller
     }
 
     /// Compiles an expression from the cluster config, checking it against its environment.
