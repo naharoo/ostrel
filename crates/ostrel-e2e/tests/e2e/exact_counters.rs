@@ -215,7 +215,7 @@ async fn a_workload_with_known_numbers_is_counted_exactly_by_every_counter_over_
     responder.kill().await?;
     cluster
         .advance_clock_renewing(
-            LEASE_TTL - std::time::Duration::from_secs(1),
+            LEASE_TTL.saturating_sub(std::time::Duration::from_secs(1)),
             Orders::CREATE,
             1,
         )

@@ -128,7 +128,7 @@ pub(super) fn call_moved(
     call_of_moved(create(), conformance_start(), left, entered, outcome)
 }
 
-/// `call` with the led_to its transition led to.
+/// `call` with what its transition led to.
 pub(super) fn leading_to(call: CallMove, led_to: LedTo) -> CallMove {
     CallMove { led_to, ..call }
 }
@@ -140,7 +140,7 @@ pub(super) fn retrying_after(code: OutcomeCode) -> LedTo {
     }
 }
 
-/// `moved` with the led_to its transition led to.
+/// `moved` with what its transition led to.
 pub(super) fn led_to_by(moved: Moved, led_to: LedTo) -> Moved {
     Moved {
         call: leading_to(moved.call, led_to),
