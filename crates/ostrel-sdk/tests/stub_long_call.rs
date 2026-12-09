@@ -67,10 +67,7 @@ impl futures_core::Stream for Delivered {
 
 impl Node {
     fn answer(self: &Arc<Self>) -> Frames<InvokeServerFrame> {
-        let script = self
-            .script
-            .lock()
-            .map_or_default(|script| script.clone());
+        let script = self.script.lock().map_or_default(|script| script.clone());
         let (frames, delivered) = channel(16);
         let node = Arc::clone(self);
         tokio::spawn(async move {
