@@ -42,7 +42,7 @@ fn what_is_left_is_counted_to_the_microsecond() {
     );
     assert_eq!(
         time_left(ts(NOW + 1_500_001), None, ts(NOW)),
-        Duration::new(1, 1_000)
+        Duration::new(1, 500_001_000)
     );
 }
 
