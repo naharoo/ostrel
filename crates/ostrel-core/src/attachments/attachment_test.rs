@@ -233,7 +233,8 @@ fn the_attachment_of_a_caller_knows_from_the_admission_that_its_call_is_a_broadc
 }
 
 #[test]
-fn the_attachment_of_a_caller_that_joined_a_call_leaves_the_kind_of_the_call_to_its_own_first_read() {
+fn the_attachment_of_a_caller_that_joined_a_call_leaves_the_kind_of_the_call_to_its_own_first_read()
+{
     let mut joined = admitted_with(DispatchPlan::Unicast);
     joined.attached = true;
     let mut joined_broadcast = admitted_with(DispatchPlan::Broadcast(

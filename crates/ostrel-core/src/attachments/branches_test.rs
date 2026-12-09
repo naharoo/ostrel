@@ -652,7 +652,8 @@ async fn a_joined_caller_is_sent_the_branches_of_a_broadcast_it_learns_from_its_
 }
 
 #[tokio::test]
-async fn a_wake_of_a_joined_caller_reads_the_call_to_learn_its_kind_before_the_branches_and_the_call() {
+async fn a_wake_of_a_joined_caller_reads_the_call_to_learn_its_kind_before_the_branches_and_the_call()
+ {
     let fleet = BroadcastFixture::running(CallSettings::default(), |_policy| {}).await;
 
     let polled = wake(

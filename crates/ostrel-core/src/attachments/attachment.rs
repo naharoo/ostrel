@@ -9,13 +9,22 @@ use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 use crate::admission::AdmittedCall;
 use crate::dispatch::DispatchPlan;
 
+/// What an attachment knows of the call it waits on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Unicast,
+    Broadcast,
+    /// A caller that joined the call by its idempotency key: nothing it was told says what the call is.
+    Unread,
+}
+
 /// One party waiting on a call, with its own deadline. An attachment is node-local and the Backend holds no
 /// record of it, so letting one go — a Detach, a closed stream, a node that died — leaves the call untouched.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attachment {
     call_id: CallId,
     deadline: Ts,
-    broadcast: bool,
+    kind: Kind,
 }
 
 impl Attachment {
@@ -24,7 +33,7 @@ impl Attachment {
         Self {
             call_id,
             deadline,
-            broadcast: false,
+            kind: Kind::Unicast,
         }
     }
 
@@ -33,12 +42,27 @@ impl Attachment {
         Self {
             call_id,
             deadline,
-            broadcast: true,
+            kind: Kind::Broadcast,
         }
     }
 
-    /// The attachment of the caller the call was admitted for, which waits exactly as long as the call.
+    /// The attachment of a caller that joined a call by its idempotency key, with the deadline of its own. The
+    /// call was admitted under the policy of its own revision, so the attachment learns whether it is a
+    /// Broadcast from the first read of the call that needs to know.
+    pub fn joined(call_id: CallId, deadline: Ts) -> Self {
+        Self {
+            call_id,
+            deadline,
+            kind: Kind::Unread,
+        }
+    }
+
+    /// The attachment of the caller the call was admitted for, which waits exactly as long as the call; of a
+    /// caller that joined a call, the one of [`Self::joined`].
     pub fn of_caller(admitted: &AdmittedCall) -> Self {
+        if admitted.attached {
+            return Self::joined(admitted.call_id, admitted.deadline);
+        }
         match admitted.plan {
             DispatchPlan::Unicast => Self::new(admitted.call_id, admitted.deadline),
             DispatchPlan::Branch(_) | DispatchPlan::Broadcast(_) => {
@@ -47,9 +71,14 @@ impl Attachment {
         }
     }
 
-    /// Whether the call is a Broadcast, known from what the party's admission or attach already read.
-    pub fn is_broadcast(&self) -> bool {
-        self.broadcast
+    /// Whether the call is a Broadcast where the party's admission or attach already read it; `None` for a
+    /// caller that joined the call.
+    pub fn broadcast_known(&self) -> Option<bool> {
+        match self.kind {
+            Kind::Unicast => Some(false),
+            Kind::Broadcast => Some(true),
+            Kind::Unread => None,
+        }
     }
 
     pub fn call_id(&self) -> CallId {
