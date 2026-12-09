@@ -43,6 +43,7 @@ fn register_of(reg_id: &str) -> wire::Register {
         capacity: 2,
         descriptor_set: DESCRIPTOR_SET.to_vec(),
         descriptor_hash: CONTENT_HASH.to_owned(),
+        labels: std::collections::HashMap::new(),
     }
 }
 

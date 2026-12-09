@@ -122,6 +122,7 @@ async fn a_welcomed_session_registers_the_ops_the_responder_serves() {
             capacity: 2,
             descriptor_set: DESCRIPTOR_SET.to_vec(),
             descriptor_hash: CONTENT_HASH.to_owned(),
+            labels: std::collections::HashMap::new(),
         }
     );
 }
@@ -1694,6 +1695,7 @@ async fn one_registration_writes_these_frames_in_this_order_from_its_hello_to_it
                 capacity: 2,
                 descriptor_set: DESCRIPTOR_SET.to_vec(),
                 descriptor_hash: CONTENT_HASH.to_owned(),
+                labels: std::collections::HashMap::new(),
             }),
             client::Frame::Grant(wire::GrantInvocations {
                 reg_id: REG.to_owned(),

@@ -165,6 +165,7 @@ impl Registration {
             capacity: self.capacity.get(),
             descriptor_set: self.descriptor_set.to_vec(),
             descriptor_hash: self.content_hash.to_string(),
+            labels: self.labels.to_wire(),
         }
     }
 }

@@ -86,6 +86,7 @@ fn registrations_of_two_contracts_register_each_with_its_own_reference_group_ops
                 capacity: 4,
                 descriptor_set: DESCRIPTOR_SET.to_vec(),
                 descriptor_hash: CONTENT_HASH.to_owned(),
+                labels: std::collections::HashMap::new(),
             },
             wire::Register {
                 reg_ref: "registration-1".to_owned(),
@@ -95,6 +96,7 @@ fn registrations_of_two_contracts_register_each_with_its_own_reference_group_ops
                 capacity: 2,
                 descriptor_set: BILLING_DESCRIPTOR_SET.to_vec(),
                 descriptor_hash: BILLING_CONTENT_HASH.to_owned(),
+                labels: std::collections::HashMap::new(),
             },
         ]
     );

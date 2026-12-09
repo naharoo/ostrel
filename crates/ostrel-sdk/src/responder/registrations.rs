@@ -11,7 +11,7 @@ use tokio::time::Instant;
 
 use crate::responder::credits::{Credits, CreditsError};
 use crate::responder::handlers::{Handler, Handlers};
-use crate::responder::labels::InstanceLabels;
+use crate::responder::labels::{InstanceLabels, InstanceLabelsError};
 use crate::responder::registration::{Draft, REG_REF, Registration, RegistrationError};
 
 /// Why an invocation cannot be charged to a registration.
@@ -66,6 +66,7 @@ impl Held {
 pub(crate) struct Registrations {
     held: Vec<Held>,
     labels: InstanceLabels,
+    unsayable_labels: Option<InstanceLabelsError>,
     owners: HashMap<AttemptRef, usize>,
 }
 
@@ -81,8 +82,8 @@ fn reg_ref_of(index: usize) -> String {
 
 impl Registrations {
     /// The registrations the program declared, each with the handlers it serves, which are refused unless
-    /// they are one registration per contract and group and declare the instance labels of the Session
-    /// without repeating one.
+    /// they are one registration per contract and group. Each declares its own labels; a `Hello` says them as
+    /// one only where no registration repeats a label of another and they fit one instance.
     pub(crate) fn of(declared: Vec<(Draft, Handlers)>) -> Result<Self, RegistrationError> {
         let mut labels = Vec::new();
         let mut held: Vec<Held> = Vec::new();
@@ -120,9 +121,14 @@ impl Registrations {
                 binding: Binding::Unbound,
             });
         }
+        let (labels, unsayable_labels) = match InstanceLabels::declared(labels) {
+            Ok(labels) => (labels, None),
+            Err(unsayable) => (InstanceLabels::default(), Some(unsayable)),
+        };
         Ok(Self {
             held,
-            labels: InstanceLabels::declared(labels)?,
+            labels,
+            unsayable_labels,
             owners: HashMap::new(),
         })
     }
@@ -131,9 +137,16 @@ impl Registrations {
         self.held.len()
     }
 
-    /// What the responder says about itself in its `Hello`: the labels of every registration, as one.
+    /// What the responder says about itself in its `Hello`: the labels of every registration, as one, or none
+    /// where they cannot be said as one.
     pub(crate) fn labels(&self) -> &InstanceLabels {
         &self.labels
+    }
+
+    /// Why the labels of the registrations cannot be said in a `Hello`, which only a node that keeps the labels
+    /// of each registration can do without.
+    pub(crate) fn labels_unsayable_in_a_hello(&self) -> Option<&InstanceLabelsError> {
+        self.unsayable_labels.as_ref()
     }
 
     /// The `Register` frames of a node that holds none of them: every registration forgets the id a node
