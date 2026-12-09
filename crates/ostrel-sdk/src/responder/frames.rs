@@ -202,6 +202,8 @@ pub(crate) struct Invoked {
     pub(crate) op: OpId,
     pub(crate) payload: Vec<u8>,
     pub(crate) details: CallDetails,
+    /// What the attempt has left as the node told it, when the node tells it.
+    pub(crate) time_left: Option<Duration>,
 }
 
 /// An invocation the runtime cannot run, and the attempt it can still report as failed when it can tell which
@@ -228,6 +230,8 @@ pub(crate) enum InvocationFault {
     NoDeadline,
     #[error("the deadline of the invocation is no point in time")]
     DeadlineNotATime,
+    #[error("the time the invocation says its attempt has left is negative")]
+    TimeLeftNegative,
     #[error("the invocation names no client identity")]
     NoClient,
 }
@@ -498,6 +502,7 @@ fn invoked(invocation: wire::Invocation) -> Served {
         reg_id,
         op,
         payload: invocation.payload.unwrap_or_default(),
+        time_left: None,
         details: CallDetails {
             attempt,
             deadline,

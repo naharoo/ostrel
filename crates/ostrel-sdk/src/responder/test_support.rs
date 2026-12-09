@@ -7,7 +7,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use futures_core::Stream;
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch};
@@ -597,6 +597,31 @@ pub(crate) fn welcome_listing_drain_ack() -> wire::Welcome {
     }
 }
 
+/// The `Welcome` of a node that sends the time an attempt has left.
+pub(crate) fn welcome_listing_time_left() -> wire::Welcome {
+    wire::Welcome {
+        capabilities: vec![
+            "drain_ack".to_owned(),
+            "progress".to_owned(),
+            "resume".to_owned(),
+            "time_left".to_owned(),
+        ],
+        ..welcome()
+    }
+}
+
+/// An invocation of `CREATE` that tells its attempt has `left`, with a deadline instant at `deadline`.
+pub(crate) fn invocation_with_time_left(
+    deadline: SystemTime,
+    left: Option<Duration>,
+) -> server::Frame {
+    server::Frame::Invocation(wire::Invocation {
+        deadline: Some(deadline.into()),
+        time_left: left.map(|left| left.try_into().expect("a time the wire holds")),
+        ..invocation_frame(CALL, 1, CREATE, b"")
+    })
+}
+
 pub(crate) fn drained() -> server::Frame {
     server::Frame::Drained(wire::Drained {})
 }
@@ -732,6 +757,7 @@ pub(crate) fn invoked(call: &str, number: u32) -> Invoked {
             attempt: attempt(call, number),
             ..details()
         },
+        time_left: None,
     }
 }
 

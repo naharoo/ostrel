@@ -952,3 +952,88 @@ async fn a_held_cancellation_whose_drain_timeout_passes_is_reported_failed_like_
         vec![(attempt(CALL, 1), Reported::Failed(Failed::DrainTimeout))]
     );
 }
+
+/// Starts an attempt whose deadline instant reads as `deadline` against the wall clock and whose node said it
+/// has `left`, and returns whether its handler was told to stop after each of the given monotonic spans.
+async fn stopped_after_each(
+    deadline: SystemTime,
+    left: Option<Duration>,
+    spans: &[Duration],
+) -> Vec<bool> {
+    let mut attempts = Attempts::new();
+    let stopped = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&stopped);
+    let mut invoked = invoked(CALL, 1);
+    invoked.details.deadline = deadline;
+    invoked.time_left = left;
+    attempts
+        .start(
+            invoked,
+            handler(CREATE, move |ctx, _payload| {
+                let seen = Arc::clone(&seen);
+                async move {
+                    ctx.cancelled().await;
+                    seen.store(true, Ordering::SeqCst);
+                    Handled::Response(Vec::new())
+                }
+            }),
+            now(),
+        )
+        .expect("a new attempt");
+    let mut told = Vec::new();
+    for span in spans {
+        advance(*span).await;
+        tokio::task::yield_now().await;
+        told.push(stopped.load(Ordering::SeqCst));
+    }
+    told
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_handler_is_stopped_at_exactly_the_time_left_the_node_gave_and_not_before() {
+    let told = stopped_after_each(
+        at(DEADLINE),
+        Some(Duration::from_secs(5)),
+        &[Duration::from_millis(4_999), Duration::from_millis(1)],
+    )
+    .await;
+
+    assert_eq!(told, vec![false, true]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_handler_whose_deadline_instant_the_wall_clock_reads_as_past_runs_to_the_end_of_its_time_left()
+ {
+    let told = stopped_after_each(
+        at(NOW - 3_600),
+        Some(Duration::from_secs(20)),
+        &[
+            Duration::ZERO,
+            Duration::from_millis(19_999),
+            Duration::from_millis(1),
+        ],
+    )
+    .await;
+
+    assert_eq!(told, vec![false, false, true]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_handler_whose_deadline_instant_the_wall_clock_reads_as_an_hour_away_is_stopped_at_its_time_left()
+ {
+    let told = stopped_after_each(
+        at(NOW + 3_600),
+        Some(Duration::from_secs(5)),
+        &[Duration::from_millis(4_999), Duration::from_millis(1)],
+    )
+    .await;
+
+    assert_eq!(told, vec![false, true]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_handler_whose_time_left_is_zero_is_stopped_at_once() {
+    let told = stopped_after_each(at(DEADLINE), Some(Duration::ZERO), &[Duration::ZERO]).await;
+
+    assert_eq!(told, vec![true]);
+}

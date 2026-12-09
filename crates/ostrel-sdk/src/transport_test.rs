@@ -507,7 +507,7 @@ async fn a_session_carries_the_responder_s_hello_the_token_and_the_capabilities_
             method: "Session".to_owned(),
             authorization: "Bearer at-1".to_owned(),
             sdk: format!("{SDK_NAME}/{SDK_VERSION}"),
-            capabilities: "drain_ack,progress,resume".to_owned(),
+            capabilities: "drain_ack,progress,resume,time_left".to_owned(),
             hello_sdk: SDK_NAME.to_owned(),
             hello_protocol: "ostrel.gateway.v1".to_owned(),
             ..Received::default()

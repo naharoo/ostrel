@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use ostrel_proto::ostrel::gateway::v1 as wire;
 use ostrel_proto::ostrel::gateway::v1::result::Result as Answer;
@@ -21,9 +21,10 @@ use crate::responder::test_support::{
     go_away, gone_state, handler, handlers, heartbeat_ack, invocation, invocation_frame,
     invocation_through, issued, issuing_tokens, registered, registered_as, result_ack, running,
     running_state, serving, settled, tokens_that_answer, tokens_that_stop_answering_after, welcome,
-    welcome_listing_drain_ack, wire_attempt,
+    welcome_listing_drain_ack, welcome_listing_time_left, wire_attempt, invocation_with_time_left,
+    DEADLINE,
 };
-use crate::test_support::within_real_time;
+use crate::test_support::{NOW, at, within_real_time};
 use crate::token::TokenError;
 
 fn gated(gate: &Arc<Semaphore>) -> Handler {
@@ -74,7 +75,8 @@ async fn a_responder_opens_its_session_with_a_hello_that_names_the_sdk_and_its_i
             capabilities: vec![
                 "drain_ack".to_owned(),
                 "progress".to_owned(),
-                "resume".to_owned()
+                "resume".to_owned(),
+                "time_left".to_owned()
             ],
             instance_labels: [("zone".to_owned(), "eu-west-1a".to_owned())].into(),
             resume: None,
@@ -1673,7 +1675,8 @@ async fn one_registration_writes_these_frames_in_this_order_from_its_hello_to_it
                 capabilities: vec![
                     "drain_ack".to_owned(),
                     "progress".to_owned(),
-                    "resume".to_owned()
+                    "resume".to_owned(),
+                    "time_left".to_owned()
                 ],
                 instance_labels: std::collections::HashMap::new(),
                 resume: None,
@@ -3092,4 +3095,103 @@ async fn an_invocation_that_names_no_readable_registration_of_a_responder_of_sev
     );
     assert_eq!(payload_of(&served), b"served");
     assert!(running.is_serving());
+}
+
+/// How long after it is sent an invocation that tells it has `left` reaches its handler as stopped, on a
+/// node that lists `time_left` or not, where the wall clock reads the deadline instant at `deadline`.
+async fn stopped_after(
+    welcome: wire::Welcome,
+    deadline: SystemTime,
+    left: Option<Duration>,
+) -> Duration {
+    let node = FakeNode::new();
+    let _running = running(serving(
+        &node,
+        handlers(vec![answering_why_it_was_stopped()]),
+    ));
+    let mut session = node.session().await;
+    session.established_with(welcome).await;
+    let invoked = Instant::now();
+    session
+        .send(invocation_with_time_left(deadline, left))
+        .await;
+
+    let result = session.result_acking_heartbeats().await;
+
+    assert_eq!(payload_of(&result), b"the attempt's deadline passed");
+    invoked.elapsed()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_handler_is_stopped_when_the_time_its_node_gave_has_passed() {
+    assert_eq!(
+        stopped_after(
+            welcome_listing_time_left(),
+            at(DEADLINE),
+            Some(Duration::from_secs(5))
+        )
+        .await,
+        Duration::from_secs(5)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_responder_whose_wall_clock_is_an_hour_ahead_serves_the_attempt_to_the_end_of_its_time() {
+    assert_eq!(
+        stopped_after(
+            welcome_listing_time_left(),
+            at(NOW - 3_600),
+            Some(Duration::from_secs(20))
+        )
+        .await,
+        Duration::from_secs(20)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_responder_whose_wall_clock_is_an_hour_behind_stops_the_handler_at_the_end_of_its_time() {
+    assert_eq!(
+        stopped_after(
+            welcome_listing_time_left(),
+            at(NOW + 3_600),
+            Some(Duration::from_secs(5))
+        )
+        .await,
+        Duration::from_secs(5)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_attempt_with_no_time_left_is_told_its_deadline_passed_at_once() {
+    assert_eq!(
+        stopped_after(
+            welcome_listing_time_left(),
+            at(DEADLINE),
+            Some(Duration::ZERO)
+        )
+        .await,
+        Duration::ZERO
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_time_left_of_a_node_that_does_not_list_time_left_is_not_read() {
+    assert_eq!(
+        stopped_after(
+            welcome_listing_drain_ack(),
+            at(DEADLINE),
+            Some(Duration::from_secs(5))
+        )
+        .await,
+        Duration::from_secs(30),
+        "the deadline instant decides, as it did before the field"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_node_that_lists_time_left_and_sends_none_leaves_the_deadline_instant_to_decide() {
+    assert_eq!(
+        stopped_after(welcome_listing_time_left(), at(DEADLINE), None).await,
+        Duration::from_secs(30)
+    );
 }

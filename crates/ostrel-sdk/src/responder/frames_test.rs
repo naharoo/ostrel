@@ -58,7 +58,8 @@ fn a_hello_names_the_sdk_the_protocol_the_capabilities_and_the_instance_labels()
             capabilities: vec![
                 "drain_ack".to_owned(),
                 "progress".to_owned(),
-                "resume".to_owned()
+                "resume".to_owned(),
+                "time_left".to_owned()
             ],
             instance_labels: [("zone".to_owned(), "eu-west-1a".to_owned())].into(),
             resume: None,
@@ -870,6 +871,53 @@ fn an_invocation_whose_attempt_deadline_is_no_time_is_unreadable_but_answerable(
 
     assert_eq!(unreadable.attempt, Some(attempt(CALL, 1)));
     assert_eq!(unreadable.fault, InvocationFault::DeadlineNotATime);
+}
+
+#[test]
+fn an_invocation_carries_the_time_its_attempt_has_left_as_the_node_told_it() {
+    let invoked = invoked(wire::Invocation {
+        time_left: Some(prost_types::Duration {
+            seconds: 7,
+            nanos: 250_000_000,
+        }),
+        ..invocation_frame(CALL, 1, "acme.orders.v1.Orders/Create", b"")
+    });
+
+    assert_eq!(invoked.time_left, Some(Duration::from_millis(7_250)));
+}
+
+#[test]
+fn an_invocation_with_no_time_left_carries_none() {
+    let invoked = invoked(invocation_frame(CALL, 1, "acme.orders.v1.Orders/Create", b""));
+
+    assert_eq!(invoked.time_left, None);
+}
+
+#[test]
+fn an_invocation_that_says_its_attempt_has_no_time_left_carries_zero_not_none() {
+    let invoked = invoked(wire::Invocation {
+        time_left: Some(prost_types::Duration {
+            seconds: 0,
+            nanos: 0,
+        }),
+        ..invocation_frame(CALL, 1, "acme.orders.v1.Orders/Create", b"")
+    });
+
+    assert_eq!(invoked.time_left, Some(Duration::ZERO));
+}
+
+#[test]
+fn an_invocation_whose_time_left_is_negative_is_unreadable_but_answerable() {
+    let unreadable = unreadable(wire::Invocation {
+        time_left: Some(prost_types::Duration {
+            seconds: -1,
+            nanos: 0,
+        }),
+        ..invocation_frame(CALL, 1, "acme.orders.v1.Orders/Create", b"")
+    });
+
+    assert_eq!(unreadable.attempt, Some(attempt(CALL, 1)));
+    assert_eq!(unreadable.fault, InvocationFault::TimeLeftNegative);
 }
 
 #[test]
