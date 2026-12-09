@@ -63,7 +63,7 @@ async fn caller(
         joined.detach().await; // leaves the call running
     }
 
-    // broadcast: the branches as they end, or the decided call with every branch
+    // broadcast: the decided call with every branch; branches() hands them over as they end instead
     let notices = NoticesClient::new(&ostrel);
     match notices.announce(pb::Total::default()).collect().await {
         Ok(all) => tracing::info!("{} branches", all.branches().len()),

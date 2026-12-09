@@ -35,45 +35,65 @@ Fetch a token at startup; refresh at 2/3 of its lifetime (federation: re-read th
 
 ## 30.5 Caller API (normative shape; idiomatic per language)
 
-Rust:
+Rust (the text of `crates/ostrel-sdk/examples/caller_api.rs`, which the build compiles):
 ```rust
-let ostrel = ostrel_sdk::Client::from_env().await?;
-let orders = OrdersClient::new(&ostrel);                 // infallible: the op ids and content hash are checked when the generated code is compiled
+let ostrel = Client::from_env().await?;
+let orders = OrdersClient::new(&ostrel); // infallible: the op ids and content hash are checked when the generated code is compiled, and the runtime range it declares when it is built
 
 // request-response
-let res: Result<CreateOrderResponse, CallError<CreateError>> = orders
-    .create(req)
-    .on_behalf_of(user_jwt)
-    .timeout(Duration::from_secs(10))          // tighten only
-    .metadata("x-ostrel-meta-region", "eu")
+let res: Result<pb::CreateOrderResponse, CallError<OrdersCreateError>> = orders
+    .create(request)
+    .on_behalf_of(user_jwt.parse()?)
+    .timeout(Duration::from_secs(10).try_into()?) // tighten only
+    .metadata("x-ostrel-meta-region".parse()?, "eu".to_owned())
     .await;
 match res {
-    Ok(r) => …,
-    Err(CallError::App(declared)) => match declared.error() {      // declared, typed
-        CreateError::InsufficientStock(e) => …,                    // declared.message(), .is_retryable(), .executed() carry the rest
-        …
+    Ok(response) => tracing::info!("created {}", response.order_id),
+    Err(CallError::App(declared)) => match declared.error() {
+        // declared, typed: declared.message(), .is_retryable() and .executed() carry the rest
+        OrdersCreateError::InsufficientStock(stock) => tracing::info!("short of {}", stock.sku),
+        OrdersCreateError::OrderAlreadyExists(_) => tracing::info!("{}", declared.message()),
     },
-    Err(CallError::Ostrel(o)) => match o.code { OutcomeCode::DeadlineExceeded => …, _ => … },
+    Err(CallError::Ostrel(failure)) => {
+        if failure.code() == OutcomeCode::DeadlineExceeded {
+            tracing::info!("too late: {:?}", failure.executed());
+        } else {
+            tracing::info!("ended {:?}", failure.code());
+        }
+    }
 }
 
-// long call with handle
-let h = orders.export(req).start().await?;        // returns after Accepted
-println!("{}", h.call_id());
-let r = h.result().await;                          // or h.cancel("user aborted").await, h.detach()
-let h2 = ostrel.attach::<ExportResponse>(call_id).await?;
+// long call with a handle
+let op = Orders::MOVE.parse()?;
+if let Attachment::Running(handle) = ostrel
+    .start(Call::of(op, move_request.encode_to_vec()))
+    .await?
+{
+    tracing::info!("{}", handle.call_id()); // start returns after Accepted
+    handle.cancel("user aborted".to_owned().try_into()?).await?;
+    let ended = handle.result().await; // how the call ended: Response, Declared or Failed
+    tracing::info!("{ended:?}");
+}
+if let Attachment::Running(joined) = ostrel.attach(call_id, None).await? {
+    joined.detach().await; // leaves the call running
+}
 
-// broadcast
-let mut branches = quotes.quote_all(req).branches().await?;   // Stream<Item = BranchResult<QuoteResponse, QuoteError>>
-let all = quotes.quote_all(req).collect().await?;             // Collected { outcome, branches: Vec<…> }
+// broadcast: the decided call with every branch; branches() hands them over as they end instead
+let notices = NoticesClient::new(&ostrel);
+match notices.announce(pb::Total::default()).collect().await {
+    Ok(all) => tracing::info!("{} branches", all.branches().len()),
+    Err(failed) => tracing::info!("{} branches before it failed", failed.branches().len()),
+}
 
 // progress of any call
-let r = orders.export(req).on_progress(|report| println!("{:?}", report.percent())).await;
-
-// request-stream
-let mut s = orders.watch(req).await?;              // impl Stream<Item = Result<OrderEvent, _>>; credits granted as consumed
-// stream-request / channel
-let (tx, rx) = orders.sync().open().await?;        // tx: Sink<Item>; rx: Stream / final response future
+let res = orders
+    .create(pb::CreateOrderRequest::default())
+    .on_progress(|report| tracing::info!("{:?}", report.percent()))
+    .await;
+tracing::info!("{}", res.is_ok());
 ```
+
+Streaming ops (request-stream, stream-request and channel) have no Rust call yet: streaming calls arrive with the streaming milestone.
 
 Java 21+: blocking API on virtual threads plus `CompletableFuture` variants (`createAsync`); streams as `Iterator`/`Stream` with blocking pulls; typed errors as sealed interfaces with records; `CallException` carrying the `Outcome`. No reactive framework dependency.
 
@@ -94,38 +114,62 @@ Generated clients build their op ids and content hashes with `ostrel_proto::op_i
 
 ## 30.7 Responder API
 
-Rust:
+Rust (the text of `crates/ostrel-sdk/examples/responder_api.rs`, which the build compiles):
 ```rust
-struct MyOrders { db: Db }
+struct MyQuotes {
+    stock: Prices,
+}
 
-impl OrdersHandler for MyOrders {
-    async fn create(&self, ctx: Ctx, req: CreateOrderRequest) -> Result<CreateOrderResponse, HandlerError<CreateError>> {
+impl QuotesHandler for MyQuotes {
+    async fn create(
+        &self,
+        ctx: Ctx,
+        request: pb::Quote,
+    ) -> Result<pb::QuoteResponse, HandlerError<QuotesCreateError>> {
         // ctx.call_id(), ctx.attempt(), ctx.idempotency_key(), ctx.deadline(),
         // ctx.client(), ctx.user(), ctx.tenant(), ctx.metadata(), ctx.forwarded_token(),
         // ctx.attempt_deadline(), ctx.declared_errors()
-        if self.db.exists(&req.order_id).await? { return Err(CreateError::OrderAlreadyExists(..).into()); }
-        …
-    }
-    async fn export(&self, ctx: Ctx, req: ExportRequest) -> Result<ExportResponse, HandlerError<ExportError>> {
-        for (i, chunk) in work.enumerate() {
-            if ctx.is_cancelled() { return Err(ctx.cancelled_error()); }   // reports CANCELLED when the node asked for the cancel
-            ctx.progress(Some(pct(i)), "exporting");                       // counts for progress_interval
-            …
+        tracing::info!("attempt {:?} of {}", ctx.attempt(), ctx.call_id());
+        let available = self.stock.available().await;
+        if request.line.is_some_and(|line| line.quantity > available) {
+            return Err(
+                QuotesCreateError::InsufficientStock(pb::InsufficientStock::default()).into(),
+            );
         }
+        Ok(pb::QuoteResponse::default())
     }
-    async fn watch(&self, ctx: Ctx, req: WatchRequest, out: Sender<OrderEvent>) -> Result<(), HandlerError<WatchError>> {
-        while let Some(ev) = feed.next().await { out.send(ev).await?; }    // send awaits credits
-        Ok(())
+
+    async fn price(
+        &self,
+        ctx: Ctx,
+        _line: pb::quote::Line,
+    ) -> Result<pb::QuoteResponse, HandlerError<QuotesPriceError>> {
+        for step in 0..10u8 {
+            if ctx.is_cancelled() {
+                return Err(ctx.cancelled_error()); // reports CANCELLED when the node asked for the cancel
+            }
+            ctx.progress(Some(step * 10), "pricing")
+                .map_err(HandlerError::undeclared)?; // counts for progress_interval
+            self.stock.available().await;
+        }
+        Ok(pb::QuoteResponse::default())
     }
 }
 
-ostrel.serve(MyOrders { db })
+ostrel
+    .serve(
+        MyQuotes {
+            stock: Prices { stock: 8 },
+        }
+        .handlers()?,
+    )
     .group("billing")
-    .only(&[Orders::CREATE, Orders::EXPORT])     // optional subset
+    .only(&[Quotes::CREATE, Quotes::PRICE]) // optional subset
     .capacity(8)
     .drain_timeout(Duration::from_secs(60))
     .label("zone", "eu-west-1a")
-    .run().await?;
+    .run()
+    .await?;
 ```
 
 - Errors: returning a declared error → `APP_ERROR`; `.retryable()` on the error value marks it retryable and `.with_message(..)` carries a message the caller reads; panics/exceptions/undeclared errors → `RESPONDER_FAILED` (stack trace logged locally, sanitized detail sent).
