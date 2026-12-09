@@ -1242,7 +1242,7 @@ mod on_the_injected_clock {
     }
 
     #[tokio::test]
-    async fn a_throttle_answered_after_the_clock_passed_its_retry_after_is_tried_again_without_another_move()
+    async fn a_throttle_answered_after_the_clock_passed_its_retry_after_is_still_waited_out_from_its_answer()
      {
         let backend = FakeBackend::new(backend_clock());
         let gate = Arc::new(AdmitGate::default());
@@ -1265,8 +1265,12 @@ mod on_the_injected_clock {
         clock.advance(Duration::from_secs(3)).unwrap();
         gate.release();
 
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        assert_eq!(backend.take_calls(), admits(&call, 1));
+        clock.advance(Duration::from_secs(2)).unwrap();
+
         assert_eq!(poll_once(&mut admitting), Poll::Ready(Ok(AdmitAnswer::New)));
-        assert_eq!(backend.take_calls(), admits(&call, 2));
+        assert_eq!(backend.take_calls(), admits(&call, 1));
     }
 
     #[tokio::test]

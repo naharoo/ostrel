@@ -156,7 +156,8 @@ pub enum AdmitFailure {
 /// Admits the call, retrying with the same `call_id` while the budget allows. A throttled admission, and an
 /// unavailable Backend, are retried as the call's retry rule retries them: only while it lists them, the
 /// attempts the call may make are not used up and a retry can finish before the deadline, after the op's
-/// backoff and at least the quota's `retry_after`, and never sooner than the backoff floor. Where the rule
+/// backoff and at least the quota's `retry_after` (every wait counted from when the try was answered, as the
+/// Backend counts its `retry_after` from when its script ran), and never sooner than the backoff floor. Where the rule
 /// does not retry an unavailable Backend, the call still gets the tries of the budget, each after the node's own
 /// backoff, and stops before a wait would leave a try less than [`ADMIT_TRY_FLOOR`] before the deadline.
 pub async fn admit_with_retries(
@@ -226,9 +227,11 @@ where
                     retry_after: prost_types::Duration::try_from(retry_after).ok(),
                     ..Outcome::default()
                 };
+                let answered_at = clock.now();
+                let spent = spent_between(started, answered_at);
                 let Some((wait, wake_at)) = budget
-                    .wait(&ended, tries - 1, &call.call_id, (elapsed, until_deadline))
-                    .and_then(|wait| Some((wait, instant_after(tried_at, wait)?)))
+                    .wait(&ended, tries - 1, &call.call_id, (spent, until_deadline))
+                    .and_then(|wait| Some((wait, instant_after(answered_at, wait)?)))
                 else {
                     return Err(AdmitFailure::Throttled { quota, retry_after });
                 };
@@ -261,16 +264,18 @@ where
                     code: OutcomeCode::Unavailable.into(),
                     ..Outcome::default()
                 };
+                let answered_at = clock.now();
+                let spent = spent_between(started, answered_at);
                 let by_the_rule = budget
-                    .wait(&ended, tries - 1, &call.call_id, (elapsed, until_deadline))
-                    .and_then(|wait| instant_after(tried_at, wait));
+                    .wait(&ended, tries - 1, &call.call_id, (spent, until_deadline))
+                    .and_then(|wait| instant_after(answered_at, wait));
                 match by_the_rule {
                     Some(wake_at) => wake_at,
                     None if failed_tries >= budget.tries.get() => break,
                     None => {
                         let wait = backoff(&call.call_id, tries);
-                        let left = until_deadline.saturating_sub(elapsed);
-                        match instant_after(tried_at, wait) {
+                        let left = until_deadline.saturating_sub(spent);
+                        match instant_after(answered_at, wait) {
                             Some(wake_at) if leaves_time_for_a_try(wait, left) => wake_at,
                             _ => break,
                         }
