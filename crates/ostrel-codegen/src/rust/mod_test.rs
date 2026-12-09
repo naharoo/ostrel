@@ -147,8 +147,8 @@ fn a_call_awaits_the_response_or_the_declared_error_of_its_op() {
     assert_declares(
         &stub,
         &format!(
-            "            let call = Call::of(self.op, self.request.encode_to_vec())\n                \
-             .request_type(\"acme.orders.v1.CreateOrderRequest\".to_owned())\n                \
+            "        let call = Call::of(self.op, self.request.encode_to_vec())\n            \
+             .request_type(\"acme.orders.v1.CreateOrderRequest\".to_owned())\n            \
              {};",
             compiled_from(ONE_OP)
         ),
@@ -272,8 +272,9 @@ fn awaiting_a_call_reads_the_result_or_stands_in_for_it_with_an_interruption() {
     );
     assert_declares(
         &stub,
-        "            completed(\n                \
-         self.ostrel.call_reporting(call, progress.observer()).await,\n                \
+        "            let (ostrel, call, mut progress) = self.prepared()?;\n            \
+         completed(\n                \
+         ostrel.call_reporting(call, progress.observer()).await,\n                \
          orders_create_error,\n            )",
     );
 }
@@ -298,9 +299,10 @@ service Orders {
     );
     assert_declares(
         &stub,
-        "        Box::pin(async move {\n            if self.request.order_id.is_empty() {\n                \
-         return Err(missing_idempotency_key(Orders::CREATE, \"order_id\"));\n            }\n            \
-         let mut progress = self.progress;\n            let call = Call::of(",
+        "    fn prepared(self) -> Result<(Client, Call, ProgressObserver), CallError<OrdersCreateError>> {\n        \
+         if self.request.order_id.is_empty() {\n            \
+         return Err(missing_idempotency_key(Orders::CREATE, \"order_id\"));\n        }\n        \
+         let call = Call::of(",
     );
     assert_declares(
         &stub,
@@ -356,9 +358,9 @@ service Orders {
 }
 "#,
         ),
-        "            if self.request\n                .quote\n                .as_ref()\n                \
-         .and_then(|quote| quote.line.as_ref())\n                \
-         .is_none_or(|line| line.sku.is_empty())\n            {",
+        "        if self.request\n            .quote\n            .as_ref()\n            \
+         .and_then(|quote| quote.line.as_ref())\n            \
+         .is_none_or(|line| line.sku.is_empty())\n        {",
     );
 }
 
@@ -376,7 +378,7 @@ service Orders {
 }
 "#,
         ),
-        "            if self.request.r#type.is_empty() {",
+        "        if self.request.r#type.is_empty() {",
     );
 }
 
@@ -395,7 +397,7 @@ service Orders {
 }
 "#,
         ),
-        "            if self.request.r#move.as_ref().is_none_or(|r#move| r#move.r#type.is_empty()) {",
+        "        if self.request.r#move.as_ref().is_none_or(|r#move| r#move.r#type.is_empty()) {",
     );
 }
 
@@ -437,7 +439,7 @@ service Orders {
     );
 
     assert_does_not_declare(&stub, "sequence == 0");
-    assert_declares(&stub, "            if self.request.order_id.is_empty() {");
+    assert_declares(&stub, "        if self.request.order_id.is_empty() {");
     assert_declares(
         &stub,
         "fn missing_idempotency_key<E>(op: &str, field: &str) -> CallError<E> {",
@@ -459,7 +461,7 @@ service Orders {
 "#,
     );
 
-    assert_declares(&stub, "            if self.request.header.is_none() {");
+    assert_declares(&stub, "        if self.request.header.is_none() {");
     assert_does_not_declare(&stub, "sequence == 0");
 }
 
@@ -537,7 +539,7 @@ service Orders {
 }
 "#,
         ),
-        "            if self.request.order_id.as_deref().unwrap_or_default().is_empty() {",
+        "        if self.request.order_id.as_deref().unwrap_or_default().is_empty() {",
     );
 }
 
@@ -834,7 +836,7 @@ service Orders {
 }
 "#,
         ),
-        "            if self.request.sequence.is_none() {",
+        "        if self.request.sequence.is_none() {",
     );
 }
 
@@ -929,7 +931,9 @@ fn the_handler_trait_adds_no_error_union_of_its_own() {
     let stub = orders_stub(TWO_OPS_ONE_ERROR);
 
     assert_eq!(
-        stub.matches("pub enum ").count(),
+        stub.lines()
+            .filter(|line| line.starts_with("pub enum ") && !line.contains("Attachment"))
+            .count(),
         2,
         "one union per op, which a caller and a handler share"
     );
@@ -1084,9 +1088,10 @@ fn the_stub_imports_what_its_handler_trait_is_made_of() {
     assert_declares(&stub, "use std::sync::Arc;");
     assert_declares(
         &stub,
-        "use ostrel_sdk::{\n    Call, CallError, CallTimeout, Client, Completion, Ctx, DeclaredError, DeclaredReply, Failure,\n    \
-         Handled, Handler, HandlerError, Handlers, HandlersError, Interruption, MetadataName,\n    \
-         ProgressObserver, ProgressReport, UserToken,\n};",
+        "use ostrel_sdk::{\n    Attachment, Call, CallError, CallHandle, CallSnapshot, CallTimeout, CancelError, Client,\n    \
+         Completion, Ctx, DeclaredError, DeclaredReply, Failure, Handled, Handler, HandlerError,\n    \
+         Handlers, HandlersError, Interruption, MetadataName, ProgressObserver, ProgressReport,\n    \
+         ProtocolViolation, UserToken,\n};",
     );
 }
 
@@ -1527,12 +1532,12 @@ fn awaiting_a_call_hands_its_progress_to_the_sdk() {
     assert_declares(
         &stub,
         &format!(
-            "            let mut progress = self.progress;\n            let call = Call::of(self.op, self.request.encode_to_vec())\n                \
-             .request_type(\"acme.orders.v1.CreateOrderRequest\".to_owned())\n                \
-             {};\n            \
-             let call = match self.options.apply(call) {{\n                Ok(call) => call,\n                Err(interruption) => return Err(interrupted(interruption)),\n            }};\n            completed(\n                \
-             self.ostrel.call_reporting(call, progress.observer()).await,\n                \
-             orders_create_error,\n            )",
+            "    fn prepared(self) -> Result<(Client, Call, ProgressObserver), CallError<OrdersCreateError>> {{\n        \
+             let call = Call::of(self.op, self.request.encode_to_vec())\n            \
+             .request_type(\"acme.orders.v1.CreateOrderRequest\".to_owned())\n            \
+             {};\n        \
+             let call = match self.options.apply(call) {{\n            Ok(call) => call,\n            Err(interruption) => return Err(interrupted(interruption)),\n        }};\n        \
+             Ok((self.ostrel, call, self.progress))\n    }}",
             compiled_from(ONE_OP)
         ),
     );
@@ -1582,4 +1587,126 @@ fn the_builders_of_a_call_take_plain_values() {
         &stub,
         "    pub fn metadata(mut self, name: &str, value: &str) -> Self {",
     );
+}
+
+#[test]
+fn a_call_that_is_not_a_broadcast_starts_into_the_handle_of_the_accepted_call() {
+    let stub = orders_stub(ONE_OP);
+
+    assert_declares(
+        &stub,
+        "    pub async fn start(self) -> Result<OrdersCreateHandle, CallError<OrdersCreateError>> {\n        \
+         let (ostrel, call, progress) = self.prepared()?;\n        \
+         match ostrel.start(call).await {\n            \
+         Ok(Attachment::Running(inner)) => Ok(OrdersCreateHandle { inner, progress }),\n            \
+         Ok(Attachment::Ended(_ended)) => Err(interrupted(Interruption::Protocol(\n                \
+         ProtocolViolation::CompletedBeforeAccepted,\n            ))),\n            \
+         Err(failure) => Err(CallError::Ostrel(failure)),\n        }\n    }",
+    );
+}
+
+#[test]
+fn the_handle_of_a_started_call_reads_its_end_through_the_decoder_of_its_op() {
+    let stub = orders_stub(ONE_OP);
+
+    assert_declares(
+        &stub,
+        "    pub async fn result(mut self) -> Result<crate::pb::CreateOrderResponse, CallError<OrdersCreateError>> {\n        \
+         completed(\n            \
+         self.inner.result_reporting(self.progress.observer()).await,\n            \
+         orders_create_error,\n        )\n    }",
+    );
+}
+
+#[test]
+fn the_handle_of_a_started_call_cancels_with_a_reason_given_as_text() {
+    assert_declares(
+        &orders_stub(ONE_OP),
+        "    pub async fn cancel(&self, reason: &str) -> Result<CallSnapshot, CancelError> {\n        \
+         self.inner.cancel_because(reason).await\n    }",
+    );
+}
+
+#[test]
+fn the_handle_of_a_started_call_detaches_and_names_the_call() {
+    let stub = orders_stub(ONE_OP);
+
+    assert_declares(
+        &stub,
+        "    pub async fn detach(self) {\n        self.inner.detach().await;\n    }",
+    );
+    assert_declares(
+        &stub,
+        "    pub fn call_id(&self) -> ostrel_sdk::identifiers::CallId {\n        self.inner.call_id()\n    }",
+    );
+}
+
+#[test]
+fn the_client_attaches_to_a_running_call_of_each_op_that_is_not_a_broadcast() {
+    let stub = orders_stub(ONE_OP);
+
+    assert_declares(
+        &stub,
+        "    pub async fn attach_create(\n        &self,\n        call_id: ostrel_sdk::identifiers::CallId,\n    ) -> \
+         Result<OrdersCreateAttachment, CallError<OrdersCreateError>> {",
+    );
+    assert_declares(
+        &stub,
+        "            Ok(Attachment::Ended(completion)) => Ok(OrdersCreateAttachment::Ended(\n                \
+         completed(completion, orders_create_error),\n            )),\n            \
+         Err(failure) => Err(CallError::Ostrel(failure)),",
+    );
+    assert_declares(
+        &stub,
+        "pub enum OrdersCreateAttachment {\n    Running(OrdersCreateHandle),\n    \
+         Ended(Result<crate::pb::CreateOrderResponse, CallError<OrdersCreateError>>),\n}",
+    );
+}
+
+#[test]
+fn a_broadcast_op_has_no_handle_and_no_attachment_and_its_stub_imports_none_of_them() {
+    let stub = orders_stub(BROADCAST_OP);
+
+    assert_does_not_declare(&stub, "pub async fn start(");
+    assert_does_not_declare(&stub, "OrdersCreateHandle");
+    assert_does_not_declare(&stub, "attach_create");
+    assert_does_not_declare(&stub, "CallHandle");
+    assert_does_not_declare(&stub, "CancelError");
+}
+
+#[test]
+fn an_op_named_like_the_attach_method_of_another_is_refused() {
+    let contract = orders_contract(
+        r"
+message M {}
+service Orders {
+  rpc Create(M) returns (M);
+  rpc AttachCreate(M) returns (M);
+}
+",
+    );
+
+    assert_eq!(
+        generate(&contract, &rust_parameters()).expect_err("the clash is refused"),
+        RustStubError::ClashingItems {
+            name: "attach_create".to_owned(),
+            first: "acme.orders.v1.Orders/Create".to_owned(),
+            second: "acme.orders.v1.Orders/AttachCreate".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn an_op_named_like_the_attach_method_of_a_broadcast_op_is_not_refused() {
+    let contract = orders_contract(
+        r"
+message M {}
+service Orders {
+  rpc Create(M) returns (M) { option (ostrel.op) = { dispatch: BROADCAST }; }
+  rpc AttachCreate(M) returns (M);
+}
+",
+    );
+
+    assert!(generate(&contract, &rust_parameters()).is_ok());
 }

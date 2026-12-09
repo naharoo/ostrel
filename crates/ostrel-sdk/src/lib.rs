@@ -63,7 +63,8 @@ pub use crate::config::{
 pub use crate::conversation::{AcceptedCall, ProgressReport};
 pub use crate::gateway::{RpcFailed, WallClock};
 pub use crate::handle::{
-    BranchResult, BranchStream, BroadcastHandle, CallHandle, Collected, ProgressObserver,
+    BranchResult, BranchStream, BroadcastHandle, CallHandle, CancelError, Collected,
+    ProgressObserver,
 };
 pub use crate::outcome::{
     CallError, Completion, Declared, DeclaredError, Executed, Failure, Interruption, OutcomeCode,

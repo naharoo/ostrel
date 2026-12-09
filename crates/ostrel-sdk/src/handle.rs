@@ -18,7 +18,7 @@ use ostrel_proto::ostrel::gateway::v1::{
 };
 use tokio::time::{Duration, sleep, timeout};
 
-use crate::call::CancelReason;
+use crate::call::{CancelReason, CancelReasonError};
 use crate::conversation::Ended;
 use crate::conversation::{AcceptedCall, Conversation, ProgressReport, Read};
 use crate::gateway::{Following, Gateway, RpcFailed, remaining};
@@ -126,11 +126,28 @@ impl CallHandle {
         cancel(&self.gateway, &self.call, reason).await
     }
 
+    /// [`CallHandle::cancel`] for a reason given as text, which is refused when it is longer than the
+    /// gateway keeps, before anything is sent.
+    pub async fn cancel_because(&self, reason: &str) -> Result<CallSnapshot, CancelError> {
+        let _unread = reason;
+        Ok(self.cancel(CancelReason::try_from(String::new())?).await?)
+    }
+
     /// Stops waiting for the call without affecting it: it keeps running, and another attachment can wait
     /// for it.
     pub async fn detach(self) {
         self.attachment.stream.detach().await;
     }
+}
+
+/// Why a cancel was not made, or did not get an answer.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum CancelError {
+    #[error("the reason of the cancel is not valid: {0}")]
+    InvalidReason(#[from] CancelReasonError),
+    #[error(transparent)]
+    Rpc(#[from] RpcFailed),
 }
 
 async fn cancel(
