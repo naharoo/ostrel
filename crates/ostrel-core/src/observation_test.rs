@@ -536,7 +536,10 @@ fn a_retry_whose_outcome_no_code_names_is_refused_without_losing_the_attempt_tha
     assert_eq!(measured.retried, None);
     assert_eq!(
         reasons(&measured),
-        vec!["the attempt retried has outcome code 999, which no outcome carries".to_owned()]
+        vec![
+            "the retry of the attempt is not counted: its outcome has the code 999, which no outcome code names"
+                .to_owned()
+        ]
     );
     assert_eq!(measured.attempts.len(), 1);
 }
