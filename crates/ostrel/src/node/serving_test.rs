@@ -204,6 +204,33 @@ async fn a_port_on_an_address_another_port_listens_on_fails_at_listen_saying_it_
 }
 
 #[tokio::test]
+async fn a_connection_a_port_accepts_sends_what_it_writes_at_once() {
+    let (listener, address) = on_loopback().await;
+    let mut counting = Counting {
+        listener,
+        connections: Connections::new(),
+    };
+    let _client = bounded_connect(address).await;
+
+    let (accepted, _peer) = axum::serve::Listener::accept(&mut counting).await;
+
+    assert!(
+        accepted
+            .io
+            .nodelay()
+            .expect("the accepted socket answers its options"),
+        "an accepted connection must not hold a small write back for an acknowledgement"
+    );
+}
+
+async fn bounded_connect(address: SocketAddr) -> TcpStream {
+    tokio::time::timeout(PATIENCE, TcpStream::connect(address))
+        .await
+        .expect("the connection opens")
+        .expect("the port accepts")
+}
+
+#[tokio::test]
 async fn connections_that_are_open_are_counted_until_they_are_dropped() {
     let connections = Connections::new();
     let (first, _first_peer) = tokio::io::duplex(64);
