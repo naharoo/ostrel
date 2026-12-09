@@ -310,6 +310,7 @@ message GoAway { string reason = 1; google.protobuf.Duration reconnect_after = 2
 7. Keepalive: HTTP/2 PING both ways ([§6.6](06-deployment-runtime.md)). Session heartbeats are independent of PINGs.
 8. Max message size: listener default 32 MiB [SD] (≥ caps + framing).
 9. Connections: a node sets `TCP_NODELAY` on every connection a listener accepts (data, control and ops), so that a small frame is sent at once and not held back for the acknowledgement of the one before it; there is no configuration key for it [SD].
+10. Concurrent streams: a data listener advertises its `max_concurrent_streams_per_connection` in the HTTP/2 SETTINGS of every connection it accepts, and refuses a stream past it with the HTTP/2 reset `REFUSED_STREAM` before any frame of that stream is read, so a request so refused was never written and may be sent again; the streams of one connection do not count against another. The control and ops ports have no such key and advertise no limit [SD].
 
 ## 23.4 Session invocation mapping
 

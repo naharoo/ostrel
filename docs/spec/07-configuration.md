@@ -73,7 +73,7 @@ listeners:                           # REQUIRED, ≥1 data listener
     accept_user_auth: bool           # [SD] true
     serve_oauth: bool                # serve /oauth2/token + /.well-known/* on this port; [SD] true for grpc kind
     max_connections: int             # [SD] 10000
-    max_concurrent_streams_per_connection: int   # [SD] 1000 (grpc)
+    max_concurrent_streams_per_connection: int   # [SD] 1000 (grpc); streams one connection may have open, a stream past it is refused (§23.3)
     keepalive: { interval: duration, timeout: duration }
     trusted_proxies: [cidr]          # proxies whose X-Forwarded-For names the client: audit/logs, token endpoint per-IP limit (§25.2.1)
     http:                            # kind: http only
