@@ -23,7 +23,9 @@ Conformance F250 (unicast) and F251 (a branch of a Broadcast) pin it on the memo
 
 ## Consequences
 
-A node counts retries and redeliveries from the answer alone. The Redis reply of every move gains a field; scripts and adapter of one build agree, and a reply of a script of another build is an unexpected reply naming the field, as for any change of a reply's shape.
+A node counts retries and redeliveries from the answer alone. The Redis reply of every move gains a field; the scripts and the adapter that decodes them are one build, and a node runs only the scripts of its own build, so nodes of consecutive builds on one Backend each read their own replies. The layout version does not change: what the build writes beside the earlier state is additive, and the earlier build reads none of it.
+
+State written by an earlier build is never refused. A result accepted by it carries no continuation, and its replay names `Nothing`: a node counts nothing from it, an under-count of one retry or redelivery at most, never an error. A call or attempt it wrote and this build moves has its continuation worked out by the transition, which reads only fields the earlier build wrote.
 
 ## Alternatives considered
 

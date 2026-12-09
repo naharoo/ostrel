@@ -5,12 +5,12 @@ use bytes::Bytes;
 use ostrel_backend::conformance::call_every_method;
 use ostrel_backend::types::{
     Admission, AppErrorBlob, AttemptProgress, AttemptState, CallFilter, CallSelector, CallState,
-    CallSummary, CancelRequest, CancelResult, Capabilities, Made, NewCall, Page, Paged,
-    ResolveReason, ResolveTarget, StateFilter, Transition,
+    CallSummary, CancelRequest, CancelResult, Capabilities, Continuation, Made, NewCall, Page,
+    Paged, ResolveReason, ResolveTarget, StateFilter, Transition,
 };
 use ostrel_backend::{BackendError, LAYOUT_VERSION, LayoutCheckError, check_layout};
 use ostrel_proto::identifiers::{AttemptNumber, CallId, GroupName, NodeId};
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, Outcome, OutcomeCode};
 use redis::AsyncCommands;
 
 use super::*;
@@ -2745,13 +2745,19 @@ async fn a_redelivery_queues_the_next_attempt_and_the_dispatch_that_follows_a_re
     );
 }
 
-/// The attempt record of `call` as the scripts before the retry continuations wrote it: no `accepted_final`.
+/// The attempt record of `call` as the scripts before the retry continuations wrote it: no `accepted_final` and no
+/// `accepted_continuation`.
 async fn age_attempt_record(redis: &TestRedis, call: &NewCall, attempt: u32) {
     let key = format!("test:call:{}", call.call_id);
     let field = format!("att::{attempt}");
     let json = hash_field(redis, &key, &field).await.unwrap();
     let mut record: serde_json::Value = serde_json::from_str(&json).unwrap();
-    record.as_object_mut().unwrap().remove("accepted_final");
+    for kept_since in ["accepted_final", "accepted_continuation"] {
+        assert!(
+            record.as_object_mut().unwrap().remove(kept_since).is_some(),
+            "a result accepted by this build keeps {kept_since}"
+        );
+    }
     let _: () = redis
         .admin()
         .await
@@ -2857,6 +2863,59 @@ async fn a_result_accepted_before_the_retry_continuations_replays_as_final() {
         "a result accepted by the old scripts made its call final"
     );
     assert_eq!(moved.made, Made::Replay);
+    assert_eq!(
+        moved.call.continuation,
+        Continuation::Nothing,
+        "an answer kept without its continuation counts nothing, and is never refused"
+    );
+}
+
+#[tokio::test]
+async fn a_retry_and_a_redelivery_of_a_call_written_by_an_earlier_build_name_what_they_led_to() {
+    for redeliver in [false, true] {
+        let redis = TestRedis::start().await;
+        let backend = connect(&redis).await;
+        let call = sample_call();
+        let attempt = run_call(&redis, &backend, &call).await;
+        let key = format!("test:call:{}", call.call_id);
+        for field in ["pattern", "br::begun", "br::retries", "br::redeliveries"] {
+            let removed: i64 = redis.admin().await.hdel(&key, field).await.unwrap();
+            assert_eq!(removed, 1, "this build writes {field}");
+        }
+        let at = Ts::try_from(redis_time_micros(&redis).await + 2_000_000).unwrap();
+        let next = if redeliver {
+            Next::Redeliver {
+                queue_expires_at: at,
+            }
+        } else {
+            Next::RetryAt(at)
+        };
+
+        let completion = backend
+            .complete(&attempt, retryable_failure(), next)
+            .await
+            .unwrap();
+
+        let Completion::Accepted { moved, .. } = completion else {
+            panic!("expected the result to be accepted, got {completion:?}");
+        };
+        let expected = if redeliver {
+            Continuation::Redelivery {
+                group: "default".parse().unwrap(),
+            }
+        } else {
+            Continuation::Retry {
+                outcome: Outcome {
+                    code: OutcomeCode::ResponderFailed.into(),
+                    executed: Executed::Unknown.into(),
+                    detail: "boom".to_owned(),
+                    detail_code: "BOOM".to_owned(),
+                    ..Outcome::default()
+                },
+            }
+        };
+        assert_eq!(moved.call.continuation, expected);
+    }
 }
 
 #[tokio::test]
