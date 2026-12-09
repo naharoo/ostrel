@@ -607,3 +607,34 @@ async fn a_request_never_written_is_submitted_again_with_the_time_the_call_has_l
     );
     Ok(())
 }
+
+#[tokio::test(start_paused = true)]
+async fn the_first_submission_is_written_on_the_shared_connection_and_one_made_again_on_a_fresh_one()
+-> Result<(), RpcFailed> {
+    let fake = FakeGateway::answering(vec![
+        Answer::NeverWritten,
+        Answer::Closing(vec![responded(b"the response")]),
+    ]);
+    let gateway = gateway(fake.rpcs(), issuing_tokens(&Arc::new(Mutex::new(0))));
+
+    gateway
+        .invoke(CallHeader::default(), Following::Result)
+        .await?;
+
+    assert_eq!(fake.links(), vec![Link::Shared, Link::Fresh]);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_the_gateway_answered_is_written_on_the_shared_connection_only()
+-> Result<(), RpcFailed> {
+    let fake = FakeGateway::answering(vec![Answer::Closing(vec![responded(b"the response")])]);
+    let gateway = gateway(fake.rpcs(), issuing_tokens(&Arc::new(Mutex::new(0))));
+
+    gateway
+        .invoke(CallHeader::default(), Following::Result)
+        .await?;
+
+    assert_eq!(fake.links(), vec![Link::Shared]);
+    Ok(())
+}
