@@ -127,6 +127,13 @@ impl SessionRegistrations {
         }
     }
 
+    /// The queue watch of a registration the Session holds, which a claim subscribes again if it is closed.
+    pub fn queue_watch_mut(&mut self, reg_id: &RegId) -> Option<&mut QueueWatch> {
+        self.held
+            .get_mut(reg_id)
+            .and_then(|held| held.queues.as_mut())
+    }
+
     /// The registration a call was queued for, which then claims at once instead of at the poll interval. The
     /// registrations are looked at in turn, starting after the one woken last. It stays pending while no call was
     /// queued. Dropping it loses nothing: a call queued meanwhile is read by the next.

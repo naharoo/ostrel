@@ -296,9 +296,7 @@ impl<'a> ResponderSessions<'a> {
                 | BackendError::Internal { .. }) => RegisterError::Backend(other),
             })?;
         held.hold(accepted.reg_id, accepted.capacity);
-        if let Some(queues) = queues {
-            held.watch_queues(&accepted.reg_id, queues);
-        }
+        held.watch_queues(&accepted.reg_id, queues);
         self.ask_for_a_wake(&accepted.ops);
         Ok(Registered {
             reg_id: accepted.reg_id,
@@ -526,6 +524,9 @@ impl<'a> ResponderSessions<'a> {
                 reg_id = %given_up.reg_id,
                 "a claim whose answer stayed unknown past its replay window was given up; the attempts it may have taken end with their leases"
             );
+        }
+        if let Some(queues) = held.queue_watch_mut(reg_id) {
+            queues.reopen(self.backend).await;
         }
         let Some(pending) = held
             .pending_claim(&instance.session_id, reg_id)
