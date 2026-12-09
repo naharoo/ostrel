@@ -116,8 +116,9 @@ pub trait Backend: Send + Sync + 'static {
         // claim answers no continuation or fills the credits; a claim that fails drops the continuation, and a claim whose answer is
         // unknown is repeated with its own continuation and goes on from the one it then answers; a turn makes at most
         // `CLAIM_CHAIN_BOUND` claims [SD]. Within one chain no entry is read twice. The continuation is part of the request's identity: a replay returns the same answer, continuation included, and
-        // the same claim_id with another continuation, or none, is a conflict of the claim id; a continuation that is garbled, or
-        // was handed out for another registration, is Invalid and nothing is written [SD].
+        // the same claim_id with another continuation, or none, is a conflict of the claim id; a continuation that is garbled, was
+        // handed out for another registration, or names a queue the registration does not serve (an op it does not serve, or
+        // the queue of another group), is Invalid and nothing is written [SD].
         // pops eligible queued invocations of the registration's (op, group) queues and the ops' unassigned
         // queues (respecting an invocation's allowed_groups). An invocation is claimable only if its
         // call/branch is non-terminal, not cancelled, its attempt == the branch's current_attempt, and its

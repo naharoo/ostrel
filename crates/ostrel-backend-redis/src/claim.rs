@@ -75,6 +75,18 @@ impl<'r> Claiming<'r> {
             )
     }
 
+    fn continuation_not_served(&self) -> BackendError {
+        ClaimError::NotThisRegistrations {
+            text: self
+                .request
+                .continuation
+                .as_ref()
+                .map_or_else(String::new, ClaimContinuation::to_string),
+            reg_id: self.request.reg_id,
+        }
+        .into()
+    }
+
     /// The claimed invocations in the order claimed, each built from the record its call was admitted with.
     pub(crate) fn claimed(&self, reply: Value) -> Result<Claimed> {
         let mut reply = Fields::new(ScriptName::Claim, reply)?;
@@ -96,6 +108,7 @@ impl<'r> Claiming<'r> {
                     continuation,
                 })
             }
+            "not_served" => Err(self.continuation_not_served()),
             "reused" => Err(ClaimError::Reused {
                 claim_id: self.request.claim_id.clone(),
             }

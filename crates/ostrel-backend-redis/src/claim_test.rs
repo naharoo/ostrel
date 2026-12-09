@@ -383,6 +383,26 @@ fn a_continuation_that_is_not_the_text_the_script_hands_out_for_the_registration
 }
 
 #[test]
+fn a_continuation_naming_a_queue_the_registration_does_not_serve_is_invalid() {
+    let handed_out = format!(r#"{{"r":"{REG}","q":{{"queue":"e"}}}}"#);
+    let request = ClaimRequest {
+        continuation: Some(ClaimContinuation::try_from(handed_out.clone()).unwrap()),
+        ..request()
+    };
+
+    let error = Claiming::new(&request)
+        .unwrap()
+        .claimed(Value::Array(vec![text("not_served")]))
+        .unwrap_err();
+
+    assert!(matches!(error, BackendError::Invalid { .. }), "{error:?}");
+    assert_eq!(
+        detail(error),
+        format!("{handed_out:?} is not a continuation handed out by a claim of registration {REG}")
+    );
+}
+
+#[test]
 fn a_claim_id_reused_for_another_claim_is_a_conflict() {
     let error = invocations(Value::Array(vec![text("reused")])).unwrap_err();
 

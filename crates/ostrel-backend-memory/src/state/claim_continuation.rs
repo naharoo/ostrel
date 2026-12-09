@@ -17,6 +17,15 @@ pub(crate) struct ContinuationError {
     reg_id: RegId,
 }
 
+impl ContinuationError {
+    pub(crate) fn refused(continuation: &ClaimContinuation, reg_id: &RegId) -> Self {
+        Self {
+            text: continuation.to_string(),
+            reg_id: *reg_id,
+        }
+    }
+}
+
 /// The continuation that says where the claim of `reg_id` left the queues in `positions`.
 #[expect(
     clippy::expect_used,
@@ -45,10 +54,7 @@ pub(crate) fn decode(
     continuation: &ClaimContinuation,
     reg_id: &RegId,
 ) -> Result<Positions, ContinuationError> {
-    let refused = || ContinuationError {
-        text: continuation.to_string(),
-        reg_id: *reg_id,
-    };
+    let refused = || ContinuationError::refused(continuation, reg_id);
     let mut parts = continuation.as_str().split(';');
     if parts.next() != Some(reg_id.to_string().as_str()) {
         return Err(refused());

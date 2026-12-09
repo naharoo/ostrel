@@ -568,3 +568,32 @@ fn a_claim_that_stops_keeps_the_position_it_was_given_for_a_queue_it_did_not_rea
     let kept = positions.map(|positions| positions.0.get(&unread).copied());
     assert_eq!(kept, Some(Some(Position::After(9))));
 }
+
+#[test]
+fn positions_are_served_by_a_registration_only_for_queues_of_its_ops_in_its_group_or_unassigned() {
+    let registration = crate::state::test_support::registration("s1", "blue", &[ship()]);
+    let amend = op("acme.orders.v1.Orders/Amend");
+    let positions = |queues: &[(&OpId, Place)]| {
+        Positions(
+            queues
+                .iter()
+                .map(|(op, place)| (((*op).clone(), place.clone()), Position::Ended))
+                .collect(),
+        )
+    };
+    let blue = || Place::Group(group("blue"));
+
+    let served = positions(&[(&ship(), blue()), (&ship(), Place::Unassigned)]);
+    let other_group = positions(&[(&ship(), blue()), (&ship(), Place::Group(group("green")))]);
+    let other_op = positions(&[(&ship(), Place::Unassigned), (&amend, Place::Unassigned)]);
+
+    assert_eq!(
+        (
+            served.are_served_by(&registration),
+            Positions::default().are_served_by(&registration),
+            other_group.are_served_by(&registration),
+            other_op.are_served_by(&registration),
+        ),
+        (true, true, false, false)
+    );
+}

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
 use ostrel_backend::CLAIM_PASS_BOUND;
-use ostrel_backend::types::{QueueGroup, SessionId};
+use ostrel_backend::types::{QueueGroup, Registration, SessionId};
 use ostrel_proto::identifiers::{AttemptRef, GroupName, OpId, Ts};
 
 use super::time::due_after;
@@ -237,6 +237,20 @@ pub(crate) enum Position {
 /// Where each queue a claim stopped at the bound was left: what the continuation of the claim says.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Positions(pub(crate) BTreeMap<QueueKey, Position>);
+
+impl Positions {
+    /// Whether every queue the positions name is one the registration reads: a queue of one of its ops, in its
+    /// own group or the unassigned one.
+    pub(crate) fn are_served_by(&self, registration: &Registration) -> bool {
+        self.0.keys().all(|(op, place)| {
+            registration.ops.contains(op)
+                && match place {
+                    Place::Group(group) => *group == registration.group,
+                    Place::Unassigned => true,
+                }
+        })
+    }
+}
 
 /// One claim's reading of the queues of its registration: each queue is read once, forward from the position
 /// its continuation gives it or from its head, passing over at most `CLAIM_PASS_BOUND` entries of it.

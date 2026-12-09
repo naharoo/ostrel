@@ -2164,6 +2164,39 @@ async fn the_fake_replays_a_claim_by_its_claim_id() {
 }
 
 #[tokio::test]
+async fn the_fake_refuses_a_continuation_with_text_after_its_position_and_writes_nothing() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let (_, registration) = junk_ahead_of_one_claimable(&backend, &clock, 257).await;
+    let first = backend
+        .claim_invocations(claim(
+            registration.reg_id,
+            &registration.session_id,
+            "c-1",
+            2,
+        ))
+        .await
+        .unwrap();
+    let handed_out = first.continuation.expect("the first claim stopped");
+    let extended = ClaimContinuation::try_from(format!("{handed_out}!")).unwrap();
+    let sent = |continuation| ClaimRequest {
+        continuation: Some(continuation),
+        ..claim(registration.reg_id, &registration.session_id, "c-2", 2)
+    };
+
+    let refused = backend.claim_invocations(sent(extended)).await;
+
+    assert!(
+        matches!(refused, Err(BackendError::Invalid { .. })),
+        "{refused:?}"
+    );
+    assert!(
+        backend.claim_invocations(sent(handed_out)).await.is_ok(),
+        "the refused claim id is free"
+    );
+}
+
+#[tokio::test]
 async fn the_fake_answers_conflict_to_a_claim_id_sent_again_as_another_claim() {
     let clock = backend_clock();
     let backend = FakeBackend::new(Arc::clone(&clock));

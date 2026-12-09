@@ -284,6 +284,16 @@ end
 -- op cannot starve another.
 if registration[1] == session and tonumber(registration[2]) > now then
   local group, ops, labels = registration[3], cjson.decode(registration[4]), cjson.decode(registration[5])
+  local served = {}
+  for _, op in ipairs(ops) do
+    served[keys.queue(op, group)] = true
+    served[keys.queue(op, '*')] = true
+  end
+  for queue in pairs(positions) do
+    if not served[queue] then
+      return {'not_served'}
+    end
+  end
   while #rows < max do
     local heads = {}
     for _, op in ipairs(ops) do

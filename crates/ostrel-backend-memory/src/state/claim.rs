@@ -66,6 +66,11 @@ impl State {
             .cloned();
         let claimed = match held {
             Some(registration) => {
+                if let Some(continuation) = &request.continuation
+                    && !start.are_served_by(&registration)
+                {
+                    return Err(ContinuationError::refused(continuation, &request.reg_id).into());
+                }
                 let claimer = Claimer {
                     registration: &registration,
                     request: &request,
