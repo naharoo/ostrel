@@ -3,8 +3,7 @@
 //! not progress.
 //!
 //! The handler is a Session written by hand, so a scenario decides every frame it sends; the manual clock moves
-//! the cluster across the interval and the backoff. The nodes read the manual clock as an offset on their own
-//! time, which keeps flowing, so the interval is minutes. A heartbeat that carries a progress report re-arms the
+//! the cluster across the interval and the backoff. A heartbeat that carries a progress report re-arms the
 //! interval; one that carries none renews the lease only.
 
 use std::error::Error;
@@ -38,9 +37,10 @@ use crate::session::{
     heartbeat_reporting_progress, next_frame, open_with_welcome, register, result_frame,
 };
 use crate::support::{
-    FIRST_BACKOFF, HEARTBEAT_THAT_RENEWS, LEASE_TTL, LONGEST_CALL, Test, accepted,
-    accepted_call_id, attach_header_frame, cluster_with, create_call, issue_call, options,
-    outcome_of, recorded, retry_policy, retrying, triple,
+    FIRST_BACKOFF, HEARTBEAT_THAT_RENEWS, LEASE_TTL, LONGEST_CALL,
+    TOKENS_OUT_OF_REACH_OF_THE_CLOCK, Test, accepted, accepted_call_id, attach_header_frame,
+    cluster_with, create_call, issue_call, options, outcome_of, recorded, retry_policy, retrying,
+    triple,
 };
 
 const PROGRESS_INTERVAL: Duration = Duration::from_mins(10);
@@ -50,6 +50,9 @@ const UNDER_THE_INTERVAL: Duration = Duration::from_mins(8);
 const PAST_THE_INTERVAL: Duration = Duration::from_mins(11);
 const NINE_MINUTES: Duration = Duration::from_mins(9);
 const TWO_MINUTES: Duration = Duration::from_mins(2);
+/// How far the clock goes to open the window in which a stream holds back its next progress frame after one it
+/// sent, which only a move of the clock passes.
+const PAST_THE_PROGRESS_WINDOW: Duration = Duration::from_secs(2);
 const BROADCAST_CALL: Duration = ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES;
 
 fn asking_for_progress() -> ClusterOptions {
@@ -63,6 +66,7 @@ fn asking_for_progress_on(nodes: usize) -> ClusterOptions {
                 manual_clock: true,
                 op_timeout: Some(LONGEST_CALL),
                 progress_interval: Some(PROGRESS_INTERVAL),
+                token_ttl: Some(TOKENS_OUT_OF_REACH_OF_THE_CLOCK),
                 ..ConfigOptions::default()
             },
             ..Extra::default()
@@ -553,16 +557,27 @@ async fn reported_call(
     Ok((session, attempt, caller, call_id))
 }
 
-/// The next progress frame of a call stream, which only keepalives may precede.
+/// The next progress frame of a call stream, which only keepalives may precede. The wait for it as a whole is
+/// bounded, so keepalives that keep coming cannot hold a missing progress frame back past the bound, and the
+/// failure says how many of them came.
 async fn next_progress<Out>(
     stream: &mut RawStream<Out, InvokeServerFrame>,
 ) -> Result<WireProgress, Box<dyn Error>> {
-    loop {
-        match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
-            Some(invoke_server_frame::Frame::Progress(progress)) => return Ok(progress),
-            Some(invoke_server_frame::Frame::Keepalive(_)) => {}
-            other => return Err(format!("a progress frame was due, got {other:?}").into()),
+    let mut keepalives = 0_u32;
+    let waiting = async {
+        loop {
+            match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
+                Some(invoke_server_frame::Frame::Progress(progress)) => return Ok(progress),
+                Some(invoke_server_frame::Frame::Keepalive(_)) => keepalives += 1,
+                other => {
+                    return Err(format!("a progress frame was due, got {other:?}").into());
+                }
+            }
         }
+    };
+    match bounded("a progress frame", GRACE, waiting).await {
+        Ok(next) => next,
+        Err(stalled) => Err(format!("{stalled}, after {keepalives} keepalives").into()),
     }
 }
 
@@ -722,6 +737,7 @@ async fn a_caller_that_lists_progress_is_sent_the_reports_of_two_groups_of_a_bro
     responders[0].release("east-report").await?;
     let first = next_progress(&mut caller).await?;
     responders[1].release("north-report").await?;
+    cluster.advance_clock(PAST_THE_PROGRESS_WINDOW).await?;
     let second = next_progress(&mut caller).await?;
     responders[0].release("east-finish").await?;
     responders[1].release("north-finish").await?;

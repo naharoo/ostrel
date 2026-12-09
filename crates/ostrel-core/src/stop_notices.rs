@@ -3,10 +3,12 @@
 use std::time::Duration;
 
 use ostrel_backend::types::{Channel, Event};
-use ostrel_backend::{Backend, BackendError};
+use ostrel_backend::{Backend, BackendError, Clock};
 use ostrel_proto::identifiers::{AttemptRef, NodeId};
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
+
+use crate::node_clock::instant_after;
 
 /// How many notices an inbox holds before it drops the oldest. A Session that fell behind still has the
 /// answer of its next heartbeat, so a notice is only ever a hint.
@@ -74,10 +76,11 @@ impl StopInbox {
 }
 
 /// Publishes the cancels the Backend sends to this node, for as long as the future runs. A subscription the
-/// Backend refuses or ends is made again after `retry_after`, so a missed cancel costs only the time until
-/// the heartbeat answers it.
+/// Backend refuses or ends is made again after `retry_after` on `clock`, so a missed cancel costs only the time
+/// until the heartbeat answers it. When the wait would end past the largest time there is, the follower ends.
 pub async fn follow_stops(
     backend: &dyn Backend,
+    clock: &dyn Clock,
     node_id: NodeId,
     notices: &StopNotices,
     retry_after: Duration,
@@ -98,7 +101,14 @@ pub async fn follow_stops(
             }
             Err(error) => log_refused(&error),
         }
-        tokio::time::sleep(retry_after).await;
+        let Some(retry_at) = instant_after(clock.now(), retry_after) else {
+            tracing::error!(
+                ?retry_after,
+                "this node stopped following the cancels of its attempts: the wait before subscribing again would end past the largest time there is; the heartbeat answers them from now on"
+            );
+            return;
+        };
+        clock.sleep_until(retry_at).await;
     }
 }
 

@@ -530,6 +530,30 @@ pub(crate) async fn until_backing_off(
     Ok(())
 }
 
+/// The lifetime of the access tokens of a scenario that moves the clock, longer than any sum of its advances: a
+/// token that expires by the advances of the clock is a scenario about tokens, and says so itself.
+pub(crate) const TOKENS_OUT_OF_REACH_OF_THE_CLOCK: Duration = Duration::from_hours(12);
+
+/// How far the clock goes to end the second a retried invocation keeps the Session that failed away: more than
+/// the second, which only a move of the clock passes.
+pub(crate) const PAST_THE_AVOIDING: Duration = Duration::from_secs(2);
+
+/// Waits until the retry of the call is queued, which it is only once its backoff has passed and the Session
+/// that failed is the only one to serve it, and then moves the clock past the second the Backend keeps that
+/// Session from it.
+pub(crate) async fn past_the_avoiding_of_the_retry(
+    cluster: &Cluster,
+    call_id: CallId,
+) -> Result<(), Box<dyn Error>> {
+    ostrel_e2e::wait::until("the retry queued", GRACE, || async {
+        let status = recorded(cluster, 0, call_id).await.ok()?;
+        (status.state() == ostrel_proto::ostrel::gateway::v1::CallState::Queued).then_some(())
+    })
+    .await?;
+    cluster.advance_clock(PAST_THE_AVOIDING).await?;
+    Ok(())
+}
+
 /// Waits until the nodes together have recorded the end of `at_least` attempts with `outcome`, which a node
 /// counts once the Backend holds the end: for a call with several branches, where the state of the call says
 /// nothing of one branch.

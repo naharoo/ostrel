@@ -21,7 +21,7 @@ use crate::node_lease::{LEASE_TTL, NodeLease};
 use crate::subscriptions::Subscriptions;
 use crate::test_backend::{FailingMethod, FakeCall, TransitionReply};
 use crate::test_support::{
-    CallFixture, CallSettings, authz_defaults, cel_compiler, config, local_clock, new_call,
+    CallFixture, CallSettings, authz_defaults, cel_compiler, config, local_clock, logging, new_call,
 };
 
 /// The dispatch grace of the fixture's call, after which its watchdog is due.
@@ -990,57 +990,6 @@ async fn every_expiry_fires_and_a_waiting_party_converges_without_any_notificati
     );
 }
 
-/// What a test's logger wrote.
-#[derive(Clone, Default)]
-struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
-
-impl std::io::Write for Logs {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl tracing_subscriber::fmt::MakeWriter<'_> for Logs {
-    type Writer = Self;
-
-    fn make_writer(&self) -> Self {
-        self.clone()
-    }
-}
-
-impl Logs {
-    fn line_with(&self, message: &str) -> Option<String> {
-        let bytes = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        String::from_utf8_lossy(&bytes)
-            .lines()
-            .find(|line| line.contains(message))
-            .map(str::to_owned)
-    }
-}
-
-/// A logger for the thread that holds the guard, which is the one thread a `current_thread` test runs on.
-fn logging() -> (Logs, tracing::subscriber::DefaultGuard) {
-    let logs = Logs::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(logs.clone())
-        .with_ansi(false)
-        .with_max_level(tracing::Level::TRACE)
-        .finish();
-    (logs, crate::test_support::set_logger(subscriber))
-}
-
 #[tokio::test]
 async fn a_due_entry_a_handler_could_not_handle_is_logged_in_the_context_of_its_call() {
     let (logs, _logger) = logging();
@@ -1278,4 +1227,48 @@ async fn a_pass_that_deferred_an_entry_is_not_counted_and_the_pass_that_handles_
     );
     assert_eq!((handling.claimed, handling.deferred), (1, 0));
     assert_eq!(passes_over(&metrics, "dispatch"), Some(1.0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pass_that_left_claimed_entries_unhandled_for_want_of_time_says_so_naming_them() {
+    let (logs, _logger) = logging();
+    let node = Node::admitted(OUTLIVES_THE_LEASE).await;
+    let other = new_call(
+        OUTLIVES_THE_LEASE,
+        Ts::try_from(node.fixture.backend.now_micros()).expect("the test instant is valid"),
+    );
+    let other_id = other.call_id;
+    node.fixture
+        .backend
+        .admit(other)
+        .await
+        .expect("the second call is admitted");
+    node.advance(DISPATCH_GRACE);
+    let gate = node.fixture.backend.hold_next_call_read();
+
+    let reapers = node.reapers();
+    let (pass, ()) = tokio::join!(
+        async {
+            reapers
+                .pass(ExpiryKind::Dispatch)
+                .await
+                .expect("the reaper claims the due watchdogs")
+        },
+        async {
+            gate.entered().await;
+            tokio::time::advance(HANDLING_WINDOW).await;
+            gate.release();
+        }
+    );
+
+    assert_eq!((pass.claimed, pass.deferred), (2, 1));
+    let left = [node.fixture.call_id, other_id]
+        .into_iter()
+        .find(|id| node.fixture.backend.state_of(id) == Some(CallState::Admitted))
+        .expect("one call is left admitted");
+    let said = logs.lines_with("a pass left claimed entries unhandled");
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("WARN"), "{}", said[0]);
+    assert!(said[0].contains("kind=Dispatch"), "{}", said[0]);
+    assert!(said[0].contains(&left.to_string()), "{}", said[0]);
 }

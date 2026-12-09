@@ -26,8 +26,7 @@ use crate::test_backend::{FailingMethod, FakeBackend, FakeCall, TransitionReply}
 use crate::test_support::{
     BACKEND_AHEAD, KEYED_CONTRACT, LOCAL_START_MICROS, ORDERS_CONTRACT, access_token,
     authz_defaults, backend_clock, cel_compiler, client_auth, config, create_order_payload,
-    keyed_message, listener, local_clock, op, orders_revision, synced_revisions, system_time,
-    tenant_expression,
+    keyed_message, listener, op, orders_revision, synced_revisions, system_time, tenant_expression,
 };
 
 const CREATE: &str = "acme.orders.v1.Orders/Create";
@@ -40,9 +39,14 @@ type RejectionCase = (
     Vec<FakeCall>,
 );
 
+fn spent_since(fixture: &Fixture, started: Ts) -> Duration {
+    let spent = fixture.local.now().unix_micros() - started.unix_micros();
+    Duration::from_micros(u64::try_from(spent).unwrap())
+}
+
 struct Fixture {
     backend: FakeBackend,
-    local: Arc<ostrel_backend::ManualClock>,
+    local: Arc<crate::test_support::AutoClock>,
     latest: Arc<LatestRevisions>,
     clock: NodeClock,
     cel: CelCompiler,
@@ -53,7 +57,7 @@ async fn fixture() -> Fixture {
     let backend = FakeBackend::new(backend_clock());
     backend.store_revision(orders_revision(ORDERS_CONTRACT, 1));
     let latest = synced_revisions(&backend).await;
-    let local = local_clock();
+    let local = crate::test_support::auto_local_clock();
     let clock = NodeClock::sync(Arc::clone(&local) as Arc<dyn Clock>, &backend)
         .await
         .unwrap();
@@ -646,7 +650,7 @@ async fn a_throttled_admission_of_an_op_that_retries_it_is_admitted_after_the_re
         throttle(Duration::from_secs(3)),
         throttle(Duration::from_secs(2)),
     ]);
-    let started = Instant::now();
+    let started = fixture.local.now();
 
     let admitted = pipeline(&fixture)
         .admit(fixture.request.clone())
@@ -656,7 +660,7 @@ async fn a_throttled_admission_of_an_op_that_retries_it_is_admitted_after_the_re
     assert_eq!(fixture.backend.admitted().len(), 1);
     assert_eq!(fixture.backend.admitted()[0].0.call_id, admitted.call_id);
     assert_eq!(
-        started.elapsed(),
+        spent_since(&fixture, started),
         Duration::from_secs(5),
         "each wait is the retry_after, the backoff being the shorter"
     );
@@ -695,6 +699,10 @@ impl Clock for SteppingClock {
             .fetch_add(step, std::sync::atomic::Ordering::SeqCst);
         Ts::try_from(read).unwrap()
     }
+
+    fn sleep_until(&self, _until: Ts) -> ostrel_backend::Sleep<'_> {
+        Box::pin(std::future::ready(()))
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -712,7 +720,6 @@ async fn the_time_an_admission_spent_before_its_first_try_is_not_given_back_to_i
     fixture
         .backend
         .script_admits(vec![crate::test_backend::AdmitReply::NotExecuted; 1000]);
-    let started = Instant::now();
 
     let refused = pipeline(&fixture).admit(fixture.request.clone()).await;
 
@@ -720,10 +727,10 @@ async fn the_time_an_admission_spent_before_its_first_try_is_not_given_back_to_i
         matches!(refused, Err(AdmissionError::Unavailable)),
         "{refused:?}"
     );
-    assert!(
-        started.elapsed() <= Duration::from_secs(10),
-        "the call's deadline is 30 s after the first read of the clock and two reads were spent: {:?}",
-        started.elapsed()
+    assert_eq!(
+        admit_calls(&fixture),
+        1,
+        "the call's deadline is 30 s after the first read of the clock and each read spends 10 s of it, so the wait before a second try would leave no time for it"
     );
 }
 
@@ -1023,8 +1030,6 @@ async fn an_admission_is_timed_from_its_start_to_the_admitted_call() {
         .unwrap();
 
     let backoff = admit_retry::backoff(&admitted.call_id, 1);
-    let waited_before_the_retry =
-        Duration::from_millis(u64::try_from(backoff.as_micros().div_ceil(1000)).unwrap());
     let exposition = metrics.render();
     assert_eq!(
         series_of_op(
@@ -1036,8 +1041,8 @@ async fn an_admission_is_timed_from_its_start_to_the_admitted_call() {
     );
     assert_eq!(
         series_of_op(&exposition, "ostrel_admission_duration_seconds_sum", CREATE),
-        Some(waited_before_the_retry.as_secs_f64()),
-        "the only time the admission took is the wait before its retry, which the timer rounds up to a whole millisecond"
+        Some(backoff.as_secs_f64()),
+        "the only time the admission took is the wait before its retry, read on the node's clock"
     );
 }
 
@@ -1597,7 +1602,7 @@ async fn keyed_fixture(name: &str, payload: Vec<u8>) -> Fixture {
     let backend = FakeBackend::new(backend_clock());
     backend.store_revision(orders_revision(KEYED_CONTRACT, 1));
     let latest = synced_revisions(&backend).await;
-    let local = local_clock();
+    let local = crate::test_support::auto_local_clock();
     let clock = NodeClock::sync(Arc::clone(&local) as Arc<dyn Clock>, &backend)
         .await
         .unwrap();
@@ -2673,18 +2678,12 @@ async fn a_local_throttle_of_an_op_that_retries_it_is_waited_out_for_exactly_its
     let pipeline = pipeline_with(&fixture, &[quota]);
     pipeline.admit(fixture.request.clone()).await.unwrap();
     fixture.backend.take_calls();
-    let local = Arc::clone(&fixture.local);
-    let started = Instant::now();
+    let started = fixture.local.now();
 
-    let admitting = pipeline.admit(fixture.request.clone());
-    let advancing = async {
-        tokio::time::sleep(Duration::from_millis(600)).await;
-        local.advance(Duration::from_secs(1)).unwrap();
-    };
-    let (admitted, ()) = tokio::join!(admitting, advancing);
+    let admitted = pipeline.admit(fixture.request.clone()).await;
 
     admitted.unwrap();
-    assert_eq!(started.elapsed(), Duration::from_secs(1));
+    assert_eq!(spent_since(&fixture, started), Duration::from_secs(1));
     assert_eq!(
         admit_calls(&fixture),
         1,
@@ -2940,13 +2939,17 @@ async fn admission_that_ends(
         nanos: i32::try_from(timeout.subsec_nanos()).unwrap(),
     });
     fixture.backend.script_admits(replies);
-    let started = Instant::now();
+    let started = fixture.local.now();
     let outcome = pipeline(&fixture)
         .admit(fixture.request.clone())
         .await
         .map_err(|error| error.outcome())
         .unwrap_err();
-    (outcome, admit_calls(&fixture), started.elapsed())
+    (
+        outcome,
+        admit_calls(&fixture),
+        spent_since(&fixture, started),
+    )
 }
 
 #[tokio::test(start_paused = true)]

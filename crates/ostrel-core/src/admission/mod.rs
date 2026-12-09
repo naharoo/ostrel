@@ -31,7 +31,6 @@ use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::op_policy::EffectiveOpPolicy;
 use prost::Message as _;
 use prost_reflect::DynamicMessage;
-use tokio::time::Instant;
 
 use crate::admission::admit_retry::{
     ADMIT_TRIES, AdmissionRetry, AdmitAnswer, AdmitFailure, AdmitRetryBudget, admit_through,
@@ -166,12 +165,18 @@ impl<'a> AdmissionPipeline<'a> {
         self
     }
 
+    /// The time on the node's local clock since `started`.
+    fn since(&self, started: Ts) -> Duration {
+        let spent = self.clock.local_now().unix_micros() - started.unix_micros();
+        Duration::from_micros(u64::try_from(spent).unwrap_or(0))
+    }
+
     /// Admits the call, or ends it with the outcome of the step that refused it.
     pub async fn admit(&self, request: AdmissionRequest) -> Result<AdmittedCall, AdmissionError> {
-        let started = Instant::now();
+        let started = self.clock.local_now();
         let mut resolved = None;
         let answered = Box::pin(self.admit_call(&request, &mut resolved)).await;
-        let took = started.elapsed();
+        let took = self.since(started);
         let admitted = match answered {
             Ok(admitted) => admitted,
             Err(refusal) => {
@@ -344,6 +349,7 @@ impl<'a> AdmissionPipeline<'a> {
             AdmitRetryBudget::new(ADMIT_TRIES).following(AdmissionRetry::of_snapshot(&snapshot));
         let answer = match admit_through(
             |call| self.admission_try(&op.id, &quotas, call),
+            self.clock.local(),
             &new_call,
             budget,
             until_deadline,

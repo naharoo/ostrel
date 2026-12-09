@@ -2,21 +2,42 @@
 //! they find it without a build step of their own.
 //!
 //! Unlike the `ostrel` binary, it reads a clock a scenario moves when its environment names the file of one: the
-//! Backend takes its time from that clock instead of Redis, so a scenario advances the time of the whole cluster, and the
-//! node's own clock moves before the time its scripts hand the Backend does, so that its own timestamps are never behind.
+//! Backend takes its time from that clock instead of Redis, so a scenario advances the time of the whole cluster.
+//! The node's own time is that clock too and stands still between the moves of the scenario.
 
 use std::sync::Arc;
 
 use ostrel_backend::Clock;
 
-use ostrel_e2e::shared_clock::{CLOCK_FILE_VAR, FileClock, follow_advances};
+use ostrel_e2e::shared_clock::{CLOCK_FILE_VAR, CLOCK_TOKEN_VAR, FileClock, follow_advances};
 
 fn main() -> std::process::ExitCode {
     if let Some(path) = std::env::var_os(CLOCK_FILE_VAR) {
         let path = std::path::PathBuf::from(path);
-        let clock = Arc::new(FileClock::new(path.clone()));
+        let Some(token) = std::env::var(CLOCK_TOKEN_VAR)
+            .ok()
+            .filter(|t| !t.is_empty())
+        else {
+            return failed(&format_args!("{CLOCK_TOKEN_VAR} names no launch"));
+        };
+        let clock = match FileClock::new(path.clone()) {
+            Ok(clock) => Arc::new(clock),
+            Err(error) => return failed(&error),
+        };
         ostrel_backend_redis::install_process_clock(Arc::clone(&clock) as Arc<dyn Clock>);
-        follow_advances(path, clock);
+        ostrel_core::node_clock::forced_refresh::install_local_clock(
+            Arc::clone(&clock) as Arc<dyn Clock>
+        );
+        follow_advances(path, token, clock);
     }
     ostrel::entry::start()
+}
+
+#[expect(
+    clippy::print_stderr,
+    reason = "the process says why it ended on the one stream a test collects for that"
+)]
+fn failed(why: &dyn std::fmt::Display) -> std::process::ExitCode {
+    eprintln!("the clock of the cluster cannot be used: {why}");
+    std::process::ExitCode::FAILURE
 }

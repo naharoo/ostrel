@@ -29,8 +29,9 @@ use crate::redis::{Redis, RedisUnavailable, Server};
 use crate::registration_credits::{renewed, served};
 use crate::responder_args::ResponderArgs;
 use crate::responder_process::ResponderProcess;
-use crate::retry_wait::Stopwatch;
-use crate::shared_clock::{CLOCK_FILE_NAME, CLOCK_FILE_VAR, ClockFile, ClockFileError};
+use crate::shared_clock::{
+    CLOCK_FILE_NAME, CLOCK_FILE_VAR, CLOCK_TOKEN_VAR, ClockFile, ClockFileError,
+};
 use crate::wait::{GRACE, Stalled, until};
 
 /// The environment variable the CLI reads its control token from.
@@ -117,8 +118,6 @@ pub struct Cluster {
     /// The issuer of the client assertions, when the options name a federation.
     pub federated_issuer: Option<Issuer>,
     clock: Option<ClockFile>,
-    /// Started when the nodes are ready, before any scenario call writes state a `retry_after` is read against.
-    pub since_ready: Stopwatch,
     pub nodes: Vec<Node>,
     launch: Launch,
     responder_binary: PathBuf,
@@ -164,7 +163,6 @@ impl Cluster {
             issuer,
             federated_issuer,
             clock,
-            since_ready: Stopwatch::start(),
             nodes,
             launch,
             responder_binary: options.responder_binary,
@@ -195,7 +193,7 @@ impl Cluster {
         for node in &self.nodes {
             until("a node reading the advanced clock", GRACE, || async move {
                 match node.pid() {
-                    Some(pid) => (clock.acknowledged(pid)? >= reached).then_some(()),
+                    Some(_) => (clock.acknowledged(node.clock_token())? >= reached).then_some(()),
                     None => Some(()),
                 }
             })
@@ -241,16 +239,21 @@ impl Cluster {
         })
     }
 
-    /// The Backend's time in microseconds: the system clock moved by the manual clock's offset, which is what the
-    /// nodes hand the Backend.
+    /// The Backend's time in microseconds: the clock's start (the system clock where it flows) moved by the manual
+    /// clock's offset, which is what the nodes hand the Backend.
     fn backend_micros(&self) -> Result<u64, ClusterError> {
         let offset = match &self.clock {
             Some(clock) => clock.offset()?,
             None => Duration::ZERO,
         };
-        let since_epoch = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(io_error)?;
+        let since_epoch = match self.clock.as_ref().and_then(ClockFile::started_at) {
+            Some(start) => {
+                Duration::from_micros(u64::try_from(start.unix_micros()).map_err(io_error)?)
+            }
+            None => std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(io_error)?,
+        };
         u64::try_from((since_epoch + offset).as_micros()).map_err(io_error)
     }
 
@@ -551,7 +554,7 @@ impl Cluster {
         self.responder_at(&self.node(node).data_endpoint(), group, capacity)
     }
 
-    /// Starts a responder process whose clock runs `ahead` of the system clock the nodes' clocks flow with, so
+    /// Starts a responder process whose clock runs `ahead` of the clock the nodes read, so
     /// that it reads the deadline of every attempt it is given `ahead` earlier than the nodes do.
     pub fn responder_clock_ahead(
         &self,
@@ -895,7 +898,9 @@ async fn migrate(launch: &Launch) -> Result<(), ClusterError> {
         .env(REDIS_URL_VAR, &launch.redis_url)
         .env(SIGNING_KEYS_VAR, launch.extra.options.signing_keys_json());
     if launch.extra.options.manual_clock {
-        migrating.env(CLOCK_FILE_VAR, launch.dir.join(CLOCK_FILE_NAME));
+        migrating
+            .env(CLOCK_FILE_VAR, launch.dir.join(CLOCK_FILE_NAME))
+            .env(CLOCK_TOKEN_VAR, uuid::Uuid::now_v7().to_string());
     }
     let ran = migrating.stdin(Stdio::null()).output().await?;
     if ran.status.success() {

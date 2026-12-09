@@ -581,6 +581,8 @@ struct FakeState {
     published: Vec<(Channel, Event)>,
     /// The open subscriptions: the channels each holds, and where its events go.
     subscriptions: Vec<Subscription>,
+    /// The subscriptions `end_subscriptions` ended, to tell when their subscribers let go of the stream.
+    ended_subscriptions: Vec<Subscription>,
 }
 
 struct Subscription {
@@ -682,19 +684,38 @@ impl FakeBackend {
     }
 
     /// Ends every open subscription, as only a Backend that shuts down does: each stream yields `None` once it
-    /// has delivered what it holds. No adapter's stream ends while it runs, so a test that calls this is about
-    /// a subscriber's defence, not about the adapters' behaviour.
+    /// has delivered what it holds, and its subscriber is woken. No adapter's stream ends while it runs, so a
+    /// test that calls this is about a subscriber's defence, not about the adapters' behaviour.
     pub(crate) fn end_subscriptions(&self) {
-        let ended = std::mem::take(&mut self.state().subscriptions);
+        self.end_every_subscription(true);
+    }
+
+    /// Ends every open subscription as `end_subscriptions` does, without waking its subscriber: the end is there
+    /// for the subscriber's next poll, which something else causes, as when the end arrives together with
+    /// the tick of a timer.
+    pub(crate) fn end_subscriptions_unannounced(&self) {
+        self.end_every_subscription(false);
+    }
+
+    /// How many of the streams `end_subscriptions` ended are still held by their subscribers.
+    pub(crate) fn ended_streams_held(&self) -> usize {
+        let mut state = self.state();
+        state.ended_subscriptions.retain(Subscription::is_open);
+        state.ended_subscriptions.len()
+    }
+
+    fn end_every_subscription(&self, announce: bool) {
+        let mut state = self.state();
+        let ended = std::mem::take(&mut state.subscriptions);
         for subscription in ended {
-            let Some(inbox) = subscription.inbox.upgrade() else {
-                continue;
-            };
-            let mut inbox = inbox.lock().unwrap_or_else(PoisonError::into_inner);
-            inbox.ended = true;
-            if let Some(waker) = inbox.waker.take() {
-                waker.wake();
+            if let Some(inbox) = subscription.inbox.upgrade() {
+                let mut inbox = inbox.lock().unwrap_or_else(PoisonError::into_inner);
+                inbox.ended = true;
+                if announce && let Some(waker) = inbox.waker.take() {
+                    waker.wake();
+                }
             }
+            state.ended_subscriptions.push(subscription);
         }
     }
 

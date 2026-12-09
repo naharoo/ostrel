@@ -368,7 +368,8 @@ pub struct ConfigOptions {
     /// Principals besides the cluster's own admin. With none, every valid control token is an admin's.
     pub control_principals: Vec<ControlPrincipal>,
     pub limits: Limits,
-    /// Whether the nodes and the Backend read a clock the scenario moves, not Redis time.
+    /// Whether the nodes and the Backend read a clock that stands still until the scenario moves it, not Redis
+    /// time.
     pub manual_clock: bool,
     /// The timeout of every op that sets none, which is also the longest a caller can give a call. Unset
     /// leaves the config's own.

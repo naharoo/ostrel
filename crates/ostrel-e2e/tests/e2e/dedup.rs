@@ -322,8 +322,7 @@ async fn a_duplicate_of_a_result_over_the_cache_limit_ends_result_expired_with_t
     Ok(())
 }
 
-/// How far under the end of the window a duplicate comes: the nodes read the manual clock as an offset on their
-/// own time, which keeps flowing, so the scenario cannot cross a minute.
+/// How far a duplicate comes after the first call: a minute before the end of the dedup window.
 const A_MINUTE_BEFORE_THE_WINDOW_ENDS: Duration = Duration::from_mins(59);
 
 #[tokio::test(flavor = "multi_thread")]

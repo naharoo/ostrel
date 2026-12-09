@@ -18,7 +18,7 @@ use ostrel_backend::types::{
     ExpiryId, ExpiryKind, ExpirySubject, NewCall, Registration, Revision, RevisionMeta,
     RevisionNumber, SessionId, Target,
 };
-use ostrel_backend::{Backend as _, Clock as _, ManualClock};
+use ostrel_backend::{Backend as _, Clock, ManualClock};
 use ostrel_config::{
     ClientAuthConfig, ClientEntry, ClientMethods, ClientSecretHash, ClientSecretMethod,
     ClusterConfig, ConfigDuration, ListenerConfig, SecretRef, SecretSource,
@@ -1198,6 +1198,59 @@ fn milliseconds(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).expect("a test duration fits in milliseconds")
 }
 
+/// A manual clock whose sleepers do not wait for a test to move it: a sleep ends when the runtime's paused timer
+/// finds nothing else to run, and moves the clock to its instant, so that a test of something that waits runs
+/// through the wait and reads, on the clock, how long it took. A task racing the sleep gets to run first. Needs
+/// the runtime's paused time.
+#[derive(Debug)]
+pub(crate) struct AutoClock(ManualClock);
+
+impl AutoClock {
+    pub(crate) fn new(start: Ts) -> Self {
+        Self(ManualClock::new(start))
+    }
+}
+
+impl std::ops::Deref for AutoClock {
+    type Target = ManualClock;
+
+    fn deref(&self) -> &ManualClock {
+        &self.0
+    }
+}
+
+impl Clock for AutoClock {
+    fn now(&self) -> Ts {
+        self.0.now()
+    }
+
+    fn sleep_until(&self, until: Ts) -> ostrel_backend::Sleep<'_> {
+        Box::pin(async move {
+            let ahead = until
+                .unix_micros()
+                .saturating_sub(self.0.now().unix_micros());
+            let Ok(micros) = u64::try_from(ahead) else {
+                return;
+            };
+            if micros == 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_micros(micros)).await;
+            if until > self.0.now() {
+                self.0
+                    .set(until)
+                    .expect("the clock moves forward to the instant");
+            }
+        })
+    }
+}
+
+pub(crate) fn auto_local_clock() -> Arc<AutoClock> {
+    Arc::new(AutoClock::new(
+        Ts::try_from(LOCAL_START_MICROS).expect("test time is valid"),
+    ))
+}
+
 pub(crate) fn local_clock() -> Arc<ManualClock> {
     Arc::new(ManualClock::new(
         Ts::try_from(LOCAL_START_MICROS).expect("test time is valid"),
@@ -1262,6 +1315,62 @@ pub(crate) fn with_logger<T>(
 ) -> T {
     enable_every_callsite_for_every_thread();
     tracing::subscriber::with_default(subscriber, run)
+}
+
+/// What a test's logger wrote.
+#[derive(Clone, Default)]
+pub(crate) struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl tracing_subscriber::fmt::MakeWriter<'_> for Logs {
+    type Writer = Self;
+
+    fn make_writer(&self) -> Self {
+        self.clone()
+    }
+}
+
+impl Logs {
+    pub(crate) fn line_with(&self, message: &str) -> Option<String> {
+        self.lines_with(message).into_iter().next()
+    }
+
+    pub(crate) fn lines_with(&self, message: &str) -> Vec<String> {
+        let bytes = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        String::from_utf8_lossy(&bytes)
+            .lines()
+            .filter(|line| line.contains(message))
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+/// A logger for the thread that holds the guard, which is the one thread a `current_thread` test runs on.
+pub(crate) fn logging() -> (Logs, tracing::subscriber::DefaultGuard) {
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(logs.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .finish();
+    (logs, set_logger(subscriber))
 }
 
 #[cfg(test)]
