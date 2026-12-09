@@ -299,9 +299,8 @@ pub struct Invocation {
     /// When the attempt times out: its own claim plus the attempt timeout, so a redelivery counts from its claim;
     /// absent without an attempt timeout.
     pub attempt_deadline: Option<Ts>,
-    /// The id of the attempt's span, the one its dispatch carried. Absent for an attempt dispatched before
-    /// dispatches carried ids.
-    pub attempt_span_id: Option<SpanId>,
+    /// The id of the attempt's span, the one its dispatch carried.
+    pub attempt_span_id: SpanId,
 }
 
 /// What a responder reported for an attempt.
@@ -615,8 +614,8 @@ pub struct CallRecord {
     /// Set once the call is terminal.
     pub outcome: Option<Outcome>,
     pub expires_at: Option<Ts>,
-    /// The id of the call's span, the one its admission carried. Absent for a call stored before span ids.
-    pub span_id: Option<SpanId>,
+    /// The id of the call's span, the one its admission carried.
+    pub span_id: SpanId,
 }
 
 /// The `op` is the call's own.
@@ -647,7 +646,7 @@ pub struct BranchRecord {
     /// claimed or its queue expiry has ended it, and for an invocation in the op's unassigned queue.
     pub queued_group: Option<GroupName>,
     /// The id of the span of every attempt a dispatch or a redelivery created for the branch, claimed or not, in
-    /// the order of the attempts. Empty for a branch whose attempts were dispatched before dispatches carried ids.
+    /// the order of the attempts.
     pub dispatched: Vec<DispatchedAttempt>,
 }
 
@@ -688,9 +687,8 @@ pub struct AttemptRecord {
     /// Set once the attempt ended, together with `ended_at`.
     pub outcome: Option<Outcome>,
     pub ended_at: Option<Ts>,
-    /// The id of the attempt's span, the one its dispatch carried. Absent for an attempt dispatched before
-    /// dispatches carried ids.
-    pub span_id: Option<SpanId>,
+    /// The id of the attempt's span, the one its dispatch carried.
+    pub span_id: SpanId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

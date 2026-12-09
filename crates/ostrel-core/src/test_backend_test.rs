@@ -2120,9 +2120,7 @@ async fn the_fake_claims_a_queued_invocation_of_the_registrations_group() {
             declared_errors: Vec::new(),
             progress_interval: None,
             attempt_deadline: None,
-            attempt_span_id: Some(ostrel_backend::types::SpanId::from_nonzero(
-                std::num::NonZeroU64::MIN,
-            )),
+            attempt_span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN,),
         }]
     );
     assert_eq!(backend.state_of(&call.call_id), Some(CallState::Running));
@@ -5921,7 +5919,7 @@ async fn the_fake_stores_the_span_id_of_a_call_it_admits() {
         .unwrap();
 
     let record = backend.call(&call.call_id).await.unwrap().unwrap();
-    assert_eq!(record.span_id, Some(call.span_id));
+    assert_eq!(record.span_id, call.span_id);
 }
 
 #[tokio::test]
@@ -5963,7 +5961,7 @@ async fn the_fake_replays_an_admission_whatever_span_id_the_repeat_carries_and_a
     );
     assert_eq!(
         backend.call(&call.call_id).await.unwrap().unwrap().span_id,
-        Some(call.span_id)
+        call.span_id
     );
     assert_eq!(repeat, first);
 }
@@ -6006,7 +6004,7 @@ async fn the_fake_gives_the_attempt_the_span_id_its_dispatch_carried_in_the_clai
             .iter()
             .map(|invocation| invocation.attempt_span_id)
             .collect::<Vec<_>>(),
-        vec![Some(span(7))]
+        vec![span(7)]
     );
     let record = backend.call(&call.call_id).await.unwrap().unwrap();
     assert_eq!(
@@ -6015,7 +6013,7 @@ async fn the_fake_gives_the_attempt_the_span_id_its_dispatch_carried_in_the_clai
             .iter()
             .map(|attempt| attempt.span_id)
             .collect::<Vec<_>>(),
-        vec![Some(span(7))]
+        vec![span(7)]
     );
     assert_eq!(
         record.branches[0].dispatched,
@@ -6066,8 +6064,8 @@ async fn the_fake_gives_each_branch_of_a_broadcast_the_span_id_its_own_dispatch_
     assert_eq!(
         claimed,
         vec![
-            (Branch::Group(eu()), Some(span(1))),
-            (Branch::Group(us()), Some(span(2)))
+            (Branch::Group(eu()), span(1)),
+            (Branch::Group(us()), span(2))
         ]
     );
     let us_branch = branch_of(&backend, call.call_id, &us()).await;
@@ -6078,7 +6076,7 @@ async fn the_fake_gives_each_branch_of_a_broadcast_the_span_id_its_own_dispatch_
                 attempt: AttemptNumber::FIRST,
                 span_id: span(2),
             }],
-            Some(span(2))
+            span(2)
         )
     );
 }
@@ -6141,7 +6139,7 @@ async fn the_fake_gives_a_redelivered_attempt_the_span_id_of_its_redelivery_and_
             .iter()
             .map(|invocation| invocation.attempt_span_id)
             .collect::<Vec<_>>(),
-        vec![Some(span(8))]
+        vec![span(8)]
     );
     assert_eq!(
         backend.call(&call.call_id).await.unwrap().unwrap().branches[0].dispatched,

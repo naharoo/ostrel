@@ -210,7 +210,7 @@ File names are `NNNN-kebab-case-title.md`.
 | [0186](0186-a-registration-is-woken-by-the-notifications-of-its-queues-and-polls-where-it-has-none.md) | A registration is woken by the notifications of its queues and polls where it has none | Accepted |
 | [0187](0187-the-backoff-draw-of-a-node-is-injected-into-everything-that-ends-an-attempt.md) | The backoff draw of a node is injected into everything that ends an attempt | Accepted |
 | [0190](0190-span-ids-are-stored-on-the-call-and-on-each-attempt-the-node-draws-them-and-the-backend-keeps-the-first.md) | Span ids are stored on the call and on each attempt: the node draws them and the Backend keeps the first | Accepted. Amends [0085](0085-observability-in-m1-what-is-measured-what-is-logged-and-what-waits.md) |
-| [0191](0191-storing-span-ids-needs-no-new-layout-version-and-a-record-without-them-reads-none.md) | Storing span ids needs no new layout version, and a record without them reads none | Accepted |
+| [0191](0191-layout-1-is-unreleased-so-its-fields-change-freely.md) | Layout 1 is unreleased, so its fields change freely | Accepted |
 | [0192](0192-the-backend-stamps-a-progress-report-with-its-own-time.md) | The Backend stamps a progress report with its own time | Accepted |
 | [0193](0193-a-claim-passes-over-at-most-256-entries-of-each-queue-and-says-when-it-stopped.md) | A claim passes over at most 256 entries of each queue and says when it stopped | Accepted |
 | [0194](0194-the-cursor-of-a-claim-is-a-field-of-the-registration-and-a-sweep-ends-at-the-end-of-the-queue.md) | The cursor of a claim is state of the registration, and a sweep ends at the end of the queue | Accepted |

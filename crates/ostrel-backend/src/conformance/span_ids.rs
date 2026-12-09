@@ -40,7 +40,7 @@ async fn queued_with_span<B: Backend>(
     Ok(call)
 }
 
-fn span_ids_of_attempts(record: &crate::types::CallRecord) -> Vec<Option<SpanId>> {
+fn span_ids_of_attempts(record: &crate::types::CallRecord) -> Vec<SpanId> {
     record
         .branches
         .iter()
@@ -62,12 +62,12 @@ pub async fn f252_a_call_keeps_the_span_id_its_admission_was_given_in_every_stat
 
     assert_eq!(
         record_of(backend, &call.call_id).await?.span_id,
-        Some(call.span_id),
+        call.span_id,
         "an admitted call reads back the id it was admitted with"
     );
     assert_eq!(
         record_of(backend, &other.call_id).await?.span_id,
-        Some(other.span_id),
+        other.span_id,
         "each call has its own"
     );
     assert_ne!(call.span_id, other.span_id);
@@ -75,7 +75,7 @@ pub async fn f252_a_call_keeps_the_span_id_its_admission_was_given_in_every_stat
     let running = run(&fixture, new_call(&create(), conformance_start())).await?;
     assert_eq!(
         record_of(backend, &running.call_id()).await?.span_id,
-        Some(running.call.span_id),
+        running.call.span_id,
         "a running call keeps it"
     );
     backend
@@ -83,7 +83,7 @@ pub async fn f252_a_call_keeps_the_span_id_its_admission_was_given_in_every_stat
         .await?;
     assert_eq!(
         record_of(backend, &running.call_id()).await?.span_id,
-        Some(running.call.span_id),
+        running.call.span_id,
         "a completed call keeps it"
     );
     Ok(())
@@ -123,7 +123,7 @@ pub async fn f253_an_admission_that_replays_or_joins_a_call_leaves_the_span_id_s
     );
     assert_eq!(
         record_of(backend, &first.call_id).await?.span_id,
-        Some(first.span_id),
+        first.span_id,
         "the id stored first wins over the one the repeat carried"
     );
 
@@ -149,7 +149,7 @@ pub async fn f253_an_admission_that_replays_or_joins_a_call_leaves_the_span_id_s
     );
     assert_eq!(
         record_of(backend, &original.call_id).await?.span_id,
-        Some(original.span_id),
+        original.span_id,
         "a call that joins or conflicts leaves the original's id"
     );
     assert_eq!(backend.call(&joining.call_id).await?, None);
@@ -165,7 +165,7 @@ pub async fn f253_an_admission_that_replays_or_joins_a_call_leaves_the_span_id_s
     .await?;
     assert_eq!(
         record_of(backend, &original.call_id).await?.span_id,
-        Some(original.span_id),
+        original.span_id,
         "the replays left the original's id"
     );
     assert_eq!(backend.call(&joining.call_id).await?, None);
@@ -240,9 +240,9 @@ pub async fn f255_a_claim_of_several_invocations_gives_each_the_span_id_of_its_o
             .map(|invocation| (invocation.attempt_ref.call_id, invocation.attempt_span_id))
             .collect::<Vec<_>>(),
         vec![
-            (first.call_id, Some(span_id("dispatch of the first"))),
-            (second.call_id, Some(span_id("dispatch of the second"))),
-            (third.call_id, Some(span_id("dispatch of the third"))),
+            (first.call_id, span_id("dispatch of the first")),
+            (second.call_id, span_id("dispatch of the second")),
+            (third.call_id, span_id("dispatch of the third")),
         ],
         "each invocation carries the id of its own dispatch, whatever the claim's max"
     );
@@ -253,7 +253,7 @@ pub async fn f255_a_claim_of_several_invocations_gives_each_the_span_id_of_its_o
     ] {
         assert_eq!(
             span_ids_of_attempts(&record_of(backend, &call.call_id).await?),
-            vec![Some(span_id(seed))],
+            vec![span_id(seed)],
             "the stored attempt holds the id of its dispatch"
         );
     }
@@ -290,15 +290,15 @@ pub async fn f256_a_claim_sent_again_returns_the_attempts_and_span_ids_of_its_fi
             .map(|invocation| invocation.attempt_span_id)
             .collect::<Vec<_>>(),
         vec![
-            Some(span_id("dispatch of the one")),
-            Some(span_id("dispatch of the two"))
+            span_id("dispatch of the one"),
+            span_id("dispatch of the two")
         ]
     );
     assert_eq!(replay, first, "the repeat returns what the first send took");
     for (call, seed) in [(&one, "dispatch of the one"), (&two, "dispatch of the two")] {
         assert_eq!(
             span_ids_of_attempts(&record_of(backend, &call.call_id).await?),
-            vec![Some(span_id(seed))],
+            vec![span_id(seed)],
             "the repeat gave no attempt another id"
         );
     }
@@ -319,7 +319,7 @@ pub async fn f256_a_claim_sent_again_returns_the_attempts_and_span_ids_of_its_fi
             .collect::<Vec<_>>(),
         vec![(
             lost_answer_call.call_id,
-            Some(span_id("dispatch of the lost answer"))
+            span_id("dispatch of the lost answer")
         )],
         "a claim whose answer was lost returns the id of the dispatch again"
     );
@@ -384,11 +384,11 @@ pub async fn f259_fifty_parallel_claimers_leave_every_attempt_the_id_of_its_disp
         let stored = span_ids_of_attempts(&record_of(backend, &call.call_id).await?);
         assert_eq!(
             stored,
-            vec![Some(*id)],
+            vec![*id],
             "the attempt holds the one id of its dispatch"
         );
         assert_eq!(
-            carried.get(&call.call_id).copied().flatten(),
+            carried.get(&call.call_id).copied(),
             Some(*id),
             "the invocation carries it"
         );

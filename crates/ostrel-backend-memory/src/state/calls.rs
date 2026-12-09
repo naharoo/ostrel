@@ -362,7 +362,7 @@ impl CallsState {
     pub(crate) fn start_attempt(
         &mut self,
         attempt_ref: &AttemptRef,
-        attempt: AttemptRecord,
+        attempt: impl FnOnce(SpanId) -> AttemptRecord,
     ) -> Option<StartedAttempt> {
         let branch = self
             .calls
@@ -370,10 +370,7 @@ impl CallsState {
             .engine_mut(&attempt_ref.branch)
             .filter(|branch| branch.state() == CallState::Queued)
             .filter(|branch| branch.current_attempt() == *attempt_ref)?;
-        let attempt = AttemptRecord {
-            span_id: branch.span_id_of(attempt_ref.attempt).or(attempt.span_id),
-            ..attempt
-        };
+        let attempt = attempt(branch.span_id_of(attempt_ref.attempt)?);
         let invocation = invocation(branch, attempt_ref, &attempt);
         branch.start(attempt);
         Some(StartedAttempt {

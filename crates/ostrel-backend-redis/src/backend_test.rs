@@ -3664,8 +3664,7 @@ mod injected_time_of_several_clocks {
 }
 
 #[tokio::test]
-async fn a_call_and_an_attempt_stored_without_span_ids_read_none_and_a_replayed_claim_invents_none()
-{
+async fn a_claim_gives_the_attempt_the_span_id_of_its_dispatch_and_the_call_keeps_its_own() {
     let redis = TestRedis::start().await;
     let backend = connect(&redis).await;
     let call = sample_call();
@@ -3678,61 +3677,10 @@ async fn a_call_and_an_attempt_stored_without_span_ids_read_none_and_a_replayed_
         .await
         .unwrap();
     let claim = claim_of(&r, "claim-of-the-call", 1);
-    let claimed = backend.claim_invocations(claim.clone()).await.unwrap();
+    let claimed = backend.claim_invocations(claim).await.unwrap();
     let dispatched = ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN);
-    assert_eq!(claimed[0].attempt_span_id, Some(dispatched));
+    assert_eq!(claimed[0].attempt_span_id, dispatched);
     let stored = backend.call(&call.call_id).await.unwrap().unwrap();
-    assert_eq!(stored.span_id, Some(call.span_id));
-    assert_eq!(stored.branches[0].attempts[0].span_id, Some(dispatched));
-
-    let key = format!("test:call:{}", call.call_id);
-    let json = hash_field(&redis, &key, "att::1").await.unwrap();
-    let mut record: serde_json::Value = serde_json::from_str(&json).unwrap();
-    record.as_object_mut().unwrap().remove("span").unwrap();
-    let mut admin = redis.admin().await;
-    let _: () = admin
-        .hset(&key, "att::1", record.to_string())
-        .await
-        .unwrap();
-    let removed: i64 = admin.hdel(&key, "span").await.unwrap();
-    assert_eq!(removed, 1);
-
-    let before_span_ids = backend.call(&call.call_id).await.unwrap().unwrap();
-    let replay = backend
-        .claim_invocations(ClaimRequest { ..claim })
-        .await
-        .unwrap();
-
-    assert_eq!(before_span_ids.span_id, None);
-    assert_eq!(before_span_ids.branches[0].attempts[0].span_id, None);
-    assert_eq!(
-        replay.iter().map(|i| i.attempt_span_id).collect::<Vec<_>>(),
-        vec![None],
-        "a replay reads the stored attempt, which has no id, and takes none from the repeat"
-    );
-
-    let older = sample_call();
-    backend.admit(older.clone()).await.unwrap();
-    backend
-        .dispatch(&older.call_id, to_default(queue_expires_at))
-        .await
-        .unwrap();
-    let older_key = format!("test:call:{}", older.call_id);
-    let removed: i64 = admin.hdel(&older_key, "dsp::1").await.unwrap();
-    assert_eq!(removed, 1, "the dispatch stored the id of its attempt");
-
-    let queued = backend.call(&older.call_id).await.unwrap().unwrap();
-    let taken = backend
-        .claim_invocations(claim_of(&r, "claim-of-the-older-call", 1))
-        .await
-        .unwrap();
-    let started = backend.call(&older.call_id).await.unwrap().unwrap();
-
-    assert_eq!(queued.branches[0].dispatched, Vec::new());
-    assert_eq!(
-        taken.iter().map(|i| i.attempt_span_id).collect::<Vec<_>>(),
-        vec![None],
-        "an invocation stored without the id of its attempt is claimed without one"
-    );
-    assert_eq!(started.branches[0].attempts[0].span_id, None);
+    assert_eq!(stored.span_id, call.span_id);
+    assert_eq!(stored.branches[0].attempts[0].span_id, dispatched);
 }

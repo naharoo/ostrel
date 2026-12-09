@@ -33,7 +33,11 @@ fn queued(calls: &mut CallsState, deadline: Ts) -> NewCall {
     call
 }
 
-fn assignment(number: u32, claimed_at: Ts) -> AttemptRecord {
+fn assignment(number: u32, claimed_at: Ts) -> impl FnOnce(SpanId) -> AttemptRecord {
+    move |span_id| assigned(number, claimed_at, span_id)
+}
+
+fn assigned(number: u32, claimed_at: Ts, span_id: SpanId) -> AttemptRecord {
     AttemptRecord {
         client_id: "client-a".to_owned(),
         attempt: AttemptNumber::try_from(number).unwrap(),
@@ -47,7 +51,7 @@ fn assignment(number: u32, claimed_at: Ts) -> AttemptRecord {
         stopping: None,
         outcome: None,
         ended_at: None,
-        span_id: None,
+        span_id,
     }
 }
 
@@ -95,7 +99,7 @@ fn an_admitted_call_is_stored_admitted_with_one_undispatched_unicast_branch() {
             progress: None,
             outcome: None,
             expires_at: None,
-            span_id: Some(call.span_id),
+            span_id: call.span_id,
         })
     );
 }
@@ -370,10 +374,10 @@ fn starting_the_queued_attempt_runs_the_call_and_builds_its_invocation() {
     calls
         .queue(&call.call_id, &dispatch_to("default", ts(300)))
         .unwrap();
-    let running = assignment(1, ts(40));
+    let running = assigned(1, ts(40), crate::state::test_support::span());
 
     let started = calls
-        .start_attempt(&attempt(call.call_id, 1), running.clone())
+        .start_attempt(&attempt(call.call_id, 1), |_| running.clone())
         .unwrap();
 
     assert_eq!(
@@ -395,7 +399,7 @@ fn starting_the_queued_attempt_runs_the_call_and_builds_its_invocation() {
                 declared_errors: Vec::new(),
                 progress_interval: Some(Duration::from_millis(10)),
                 attempt_deadline: Some(ts(20_040)),
-                attempt_span_id: Some(crate::state::test_support::span()),
+                attempt_span_id: crate::state::test_support::span(),
             },
             attempt_timeout: Some(Duration::from_millis(20)),
             progress_interval: Some(Duration::from_millis(10)),
@@ -409,13 +413,7 @@ fn starting_the_queued_attempt_runs_the_call_and_builds_its_invocation() {
             .iter()
             .map(|branch| (branch.state, branch.attempts.clone()))
             .collect::<Vec<_>>(),
-        vec![(
-            CallState::Running,
-            vec![AttemptRecord {
-                span_id: Some(crate::state::test_support::span()),
-                ..running
-            }]
-        )]
+        vec![(CallState::Running, vec![running])]
     );
 }
 

@@ -219,8 +219,8 @@ pub struct NewCall {
     pub dedup: Option<DedupSpec>, pub quotas: Vec<QuotaCheck>,
     pub span_id: SpanId,                                             // the call's span, drawn by the node; stored, never derived
 }
-// SpanId: 8 bytes, never all zero (W3C trace context). CallRecord.span_id and AttemptRecord.span_id are Option<SpanId>:
-// a record stored before span ids has none, and a reader is told so, never given an invented id.
+// SpanId: 8 bytes, never all zero (W3C trace context). CallRecord.span_id, AttemptRecord.span_id and
+// Invocation.attempt_span_id are SpanId: every call has the id its admission carried and every attempt the id of its dispatch.
 pub struct DedupSpec { pub scope_hash: [u8;32], pub key_hash: [u8;32], pub request_hash: [u8;32] }
 pub enum QuotaCheck {
     Rate { name: String, key_hash: [u8;32], rate_per_second: f64, burst: u32 },

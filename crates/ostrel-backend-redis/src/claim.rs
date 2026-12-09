@@ -111,7 +111,7 @@ fn invocation(mut row: Fields, lease_expires_at: Ts, lease_ttl: Duration) -> Res
     };
     let deadline = row.ts()?;
     let record = row.call_record_init()?;
-    let attempt_span_id = row.optional_span_id()?;
+    let attempt_span_id = row.span_id()?;
     let op: OpId = record
         .op_id
         .parse()

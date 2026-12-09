@@ -866,7 +866,7 @@ async fn queued_call_expiring_at(
             dispatch_grace: Duration::from_secs(5),
             dedup: None,
             quotas: Vec::new(),
-            span_id: ostrel_backend::types::SpanId::try_from([1; 8]).unwrap(),
+            span_id: SpanId::try_from([1; 8]).unwrap(),
         })
         .await
         .expect("the test call is admitted");
@@ -876,7 +876,7 @@ async fn queued_call_expiring_at(
             &call_id,
             DispatchSpec {
                 target: Target::Group {
-                    span_id: ostrel_backend::types::SpanId::from_nonzero(NonZeroU64::MIN),
+                    span_id: SpanId::from_nonzero(NonZeroU64::MIN),
                     branch: Branch::Unicast,
                     group: "eu".parse().expect("the test group name is valid"),
                 },

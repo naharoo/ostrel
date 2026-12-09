@@ -257,7 +257,7 @@ impl StoredCall {
             progress: None,
             outcome: None,
             expires_at: None,
-            span_id: Some(admitted.span_id),
+            span_id: admitted.span_id,
         };
         let branch = BranchRecord {
             dispatched: Vec::new(),

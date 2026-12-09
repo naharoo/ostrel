@@ -117,7 +117,7 @@ async fn read_ids<B: Backend>(
             .attempts
             .iter()
             .find(|record| record.attempt == number)
-            .and_then(|record| record.span_id),
+            .map(|record| record.span_id),
     ))
 }
 
@@ -138,8 +138,7 @@ async fn assert_attempt<B: Backend>(
     );
     if let Some(invocation) = claimed {
         assert_eq!(
-            invocation.attempt_span_id,
-            Some(expected),
+            invocation.attempt_span_id, expected,
             "{what}: the invocation carries the id of the dispatch"
         );
         assert_eq!(

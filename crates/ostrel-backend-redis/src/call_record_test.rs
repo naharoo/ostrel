@@ -183,7 +183,7 @@ fn record_of(record: &CallRecordInit, state: CallState, branch: BranchRecord) ->
         progress: None,
         outcome: None,
         expires_at: None,
-        span_id: Some(CALL_SPAN.parse().unwrap()),
+        span_id: CALL_SPAN.parse().unwrap(),
     }
 }
 
@@ -304,7 +304,7 @@ fn reads_the_claimed_attempts_of_a_branch() {
         stopping: None,
         outcome: None,
         ended_at: None,
-        span_id: Some(ATTEMPT_SPAN.parse().unwrap()),
+        span_id: ATTEMPT_SPAN.parse().unwrap(),
     };
     assert_eq!(
         stored,
@@ -1017,31 +1017,6 @@ fn reads_the_decided_outcome_with_the_result_of_each_branch() {
         decided.branches[0].outcome.as_ref().unwrap().call_id,
         record.call_id
     );
-}
-
-#[test]
-fn reads_a_call_and_an_attempt_stored_without_a_span_id_as_having_none() {
-    let record = sample_call().record;
-    let Value::Array(mut attempt) = attempt_row() else {
-        unreachable!("an attempt row is an array");
-    };
-    attempt.pop();
-    attempt.push(text(""));
-    let Value::Array(mut fields) = call_reply(
-        &record,
-        "RUNNING",
-        no_outcome(),
-        branch_row("RUNNING", no_outcome(), vec![Value::Array(attempt)]),
-    ) else {
-        unreachable!("a call reply is an array");
-    };
-    fields.pop();
-    fields.push(text(""));
-
-    let stored = stored_call(Value::Array(fields)).unwrap().unwrap();
-
-    assert_eq!(stored.span_id, None);
-    assert_eq!(stored.branches[0].attempts[0].span_id, None);
 }
 
 #[test]

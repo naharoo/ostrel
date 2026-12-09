@@ -14,12 +14,12 @@ if not lease_expires_at then
 end
 
 -- `call_id, branch, attempt, deadline, record, span id` of a claimed attempt; the record is false if the call is
--- gone, and the span id is empty for an attempt stored without one.
+-- gone. The span id is that of the attempt's dispatch; it is empty only when the call is gone.
 local function invocation_row(call_id, branch, attempt)
   local call = redis.call('HMGET', keys.call(call_id), 'deadline', 'init', attempt_field(branch, attempt))
   local span = ''
   if call[3] then
-    span = cjson.decode(call[3]).span or ''
+    span = cjson.decode(call[3]).span
   end
   return {call_id, branch, attempt, tonumber(call[1]), call[2], span}
 end
@@ -253,7 +253,7 @@ local function start_attempt(head, group, labels)
   local timers = redis.call('HMGET', call, 'attempt_timeout', 'progress_interval')
   local attempt = cjson.encode({group = group, reg_id = reg_id, client = registration[6] or '', session = session, node = node_id, labels = labels,
     claimed_at = digits(now), lease_expires_at = digits(lease_expires_at),
-    span = redis.call('HGET', call, dispatched_field(head.branch, head.attempt)) or nil})
+    span = redis.call('HGET', call, dispatched_field(head.branch, head.attempt))})
   redis.call('HSET', call, 'state', 'RUNNING', branch_field(head.branch, 'state'), 'RUNNING',
     attempt_field(head.branch, head.attempt), attempt)
   redis.call('HDEL', call, branch_field(head.branch, 'inv'), branch_field(head.branch, 'group'))

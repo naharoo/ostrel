@@ -73,7 +73,7 @@ pub(crate) fn stored_call(reply: Value) -> Result<Option<CallRecord>, BackendErr
             let wait_until = optional_ts(reply.nested()?)?;
             let collect = collect_rule(reply.nested()?)?;
             let decided_outcome = decided_outcome(reply.nested()?, &init.call_id)?;
-            let span_id = reply.optional_span_id()?;
+            let span_id = reply.span_id()?;
             reply.finish()?;
             Ok(Some(CallRecord {
                 init,
@@ -227,7 +227,7 @@ fn dispatched_attempt(mut row: Fields) -> Result<DispatchedAttempt> {
 }
 
 /// Reads `attempt, group, reg_id, session, node, [label, value, …], claimed_at, lease_expires_at, [stopping],
-/// [outcome], [ended_at], client, span id`, where an empty span id is none.
+/// [outcome], [ended_at], client, span id`.
 fn attempt(mut row: Fields) -> Result<AttemptRecord> {
     let attempt = row.attempt_number()?;
     let group = row.parse()?;
@@ -247,7 +247,7 @@ fn attempt(mut row: Fields) -> Result<AttemptRecord> {
     let outcome = read_outcome(row.nested()?)?;
     let ended_at = optional_ts(row.nested()?)?;
     let client_id = row.text()?;
-    let span_id = row.optional_span_id()?;
+    let span_id = row.span_id()?;
     row.finish()?;
     Ok(AttemptRecord {
         attempt,

@@ -1952,7 +1952,7 @@ impl FakeBackend {
             admitted_at: stored.admitted_at,
             deadline: stored.call.deadline,
             wait_until: stored.wait_until,
-            span_id: Some(stored.call.span_id),
+            span_id: stored.call.span_id,
             state: stored.state,
             cancel: stored.cancel.clone(),
             collect: stored.collect,
@@ -3170,7 +3170,7 @@ fn start_attempt(
         branch: branch.clone(),
         attempt: number,
     };
-    let span_id = stored.span_id_of(branch, number);
+    let span_id = stored.span_id_of(branch, number)?;
     let record = &stored.call.record;
     let attempt_timeout = record
         .policy

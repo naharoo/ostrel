@@ -30,7 +30,7 @@ use ostrel_core::responders::{
     Invocation, InvocationTypes, LeaseState, PendingClaim, QueueWatch, RegisterError, Registered,
     RegistrationError, RegistrationRequest, Reopened, ReportedResult, ResponderInstance,
     ResultRefused, ResumeRequest, Resumed, RevisionNumber, SessionId, SessionTerms, SessionToken,
-    Unauthenticated,
+    SpanId, Unauthenticated,
 };
 use ostrel_core::sdk_support::{SdkSupport, SupportWindow};
 use ostrel_core::stop_notices::StopNotices;
@@ -398,7 +398,7 @@ pub(crate) fn invocation(attempt: AttemptRef) -> Invocation {
         declared_errors: Vec::new(),
         progress_interval: None,
         attempt_deadline: None,
-        attempt_span_id: None,
+        attempt_span_id: SpanId::from_nonzero(std::num::NonZeroU64::MIN),
     }
 }
 

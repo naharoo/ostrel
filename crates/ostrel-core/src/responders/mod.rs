@@ -56,7 +56,9 @@ use crate::subscriptions::Subscriptions;
 /// The Backend types these use cases carry, re-exported for the driving adapter that serves a Session and
 /// may not depend on `ostrel-backend` itself.
 pub use ostrel_backend::BackendError;
-pub use ostrel_backend::types::{AttemptState, Invocation, LeaseState, RevisionNumber, SessionId};
+pub use ostrel_backend::types::{
+    AttemptState, Invocation, LeaseState, RevisionNumber, SessionId, SpanId,
+};
 pub use ostrel_backend::types::{
     Channel as BackendChannel, Event as BackendEvent, QueueGroup as BackendQueueGroup,
 };

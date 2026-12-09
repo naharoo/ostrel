@@ -66,13 +66,10 @@ impl Fields {
         })
     }
 
-    /// Empty text for no span id, or the span id's 16 hex digits.
-    pub(crate) fn optional_span_id(&mut self) -> Result<Option<SpanId>> {
+    /// The span id's 16 hex digits.
+    pub(crate) fn span_id(&mut self) -> Result<SpanId> {
         let text = self.text()?;
-        if text.is_empty() {
-            return Ok(None);
-        }
-        text.parse().map(Some).map_err(|_unparsable| {
+        text.parse().map_err(|_unparsable| {
             self.unexpected("a span id", &Value::BulkString(text.into_bytes()))
         })
     }

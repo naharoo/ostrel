@@ -90,7 +90,7 @@ impl RecordingBackend {
             declared_errors: Vec::new(),
             progress_interval: None,
             attempt_deadline: None,
-            attempt_span_id: None,
+            attempt_span_id: crate::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
         }
     }
 

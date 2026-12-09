@@ -249,11 +249,11 @@ fn a_claim_gives_the_attempt_it_starts_the_span_id_of_its_dispatch_and_the_invoc
             .iter()
             .map(|invocation| invocation.attempt_span_id)
             .collect::<Vec<_>>(),
-        vec![Some(crate::state::test_support::span())]
+        vec![crate::state::test_support::span()]
     );
     let record = state.calls.record(&call.call_id, ts(40)).unwrap();
     assert_eq!(
         record.branches[0].attempts[0].span_id,
-        Some(crate::state::test_support::span())
+        crate::state::test_support::span()
     );
 }

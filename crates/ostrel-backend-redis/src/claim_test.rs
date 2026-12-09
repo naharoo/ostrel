@@ -174,7 +174,7 @@ fn a_claimed_invocation_carries_its_call_and_the_claims_lease() {
             declared_errors: Vec::new(),
             progress_interval: None,
             attempt_deadline: None,
-            attempt_span_id: Some(SPAN.parse().unwrap()),
+            attempt_span_id: SPAN.parse().unwrap(),
         }]
     );
 }
@@ -414,20 +414,6 @@ fn an_invocation_that_is_not_a_row_is_unexpected() {
             found: "int(1)".to_owned(),
         }
     );
-}
-
-#[test]
-fn a_claimed_row_without_a_span_id_reads_none() {
-    let call = sample_call();
-    let Value::Array(mut row) = claimed_row(&call.record, 1) else {
-        unreachable!("a claimed row is an array");
-    };
-    row.pop();
-    row.push(text(""));
-
-    let claimed = invocations(claimed(vec![Value::Array(row)])).unwrap();
-
-    assert_eq!(claimed[0].attempt_span_id, None);
 }
 
 #[test]

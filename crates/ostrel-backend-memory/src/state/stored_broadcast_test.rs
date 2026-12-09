@@ -47,7 +47,7 @@ fn claimed(name: &str) -> AttemptRecord {
         stopping: None,
         outcome: None,
         ended_at: None,
-        span_id: None,
+        span_id: SpanId::from_nonzero(std::num::NonZeroU64::MIN),
     }
 }
 
