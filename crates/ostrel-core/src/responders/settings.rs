@@ -82,19 +82,14 @@ impl InstanceLabels {
         Ok(Self(labels))
     }
 
-    /// The labels of one registration: those of its Session's `Hello`, each one a registration declares itself
-    /// replaced by its own value, within the bounds an instance is held to.
+    /// The labels of one registration: the ones it declares itself where its Session lists the capability, and
+    /// those of its Session's `Hello` where it does not. Never the two together: a `Hello` that says the
+    /// labels of every registration at once would give each registration the others'.
     pub fn of_registration(
         session: &Self,
         own: Option<&BTreeMap<String, String>>,
     ) -> Result<Self, InstanceLabelsError> {
-        let mut labels = session.0.clone();
-        labels.extend(
-            own.into_iter()
-                .flatten()
-                .map(|(name, value)| (name.clone(), value.clone())),
-        );
-        Self::new(labels)
+        own.map_or_else(|| Ok(session.clone()), |own| Self::new(own.clone()))
     }
 
     pub fn as_map(&self) -> &BTreeMap<String, String> {

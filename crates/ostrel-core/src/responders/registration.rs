@@ -37,7 +37,8 @@ pub struct RegistrationRequest {
     pub descriptor_set: Vec<u8>,
     pub descriptor_hash: String,
     /// The labels the registration declares itself, which a Session whose `Hello` lists `registration_labels`
-    /// carries in each `Register`; none for a Session that does not, whose registrations keep the `Hello`'s.
+    /// carries in each `Register`, and which are then all it has; none for a Session that does not, whose
+    /// registrations keep the `Hello`'s.
     pub labels: Option<BTreeMap<String, String>>,
 }
 
@@ -115,7 +116,7 @@ pub enum RegisterRefused {
     RegIdTaken {
         reg_id: RegId,
     },
-    /// The labels of the registration, with the Session's it keeps, break a bound an instance is held to.
+    /// The labels the registration declares break a bound an instance is held to.
     Labels(InstanceLabelsError),
 }
 

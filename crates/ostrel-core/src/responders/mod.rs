@@ -63,7 +63,7 @@ pub use ostrel_backend::types::{
 };
 
 /// One responder instance's Session on this node: the Session's id, the Client its `Hello` authenticated as
-/// and the instance labels every attempt it claims keeps.
+/// and the instance labels its registrations keep unless they declare their own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResponderInstance {
     pub session_id: SessionId,
