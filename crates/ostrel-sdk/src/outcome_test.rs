@@ -418,7 +418,7 @@ fn a_node_that_moved_the_call_elsewhere_names_its_reason() {
 #[test]
 fn a_stream_the_gateway_ended_with_a_status_names_it() {
     let broken = StreamBroken::Rpc {
-        code: Code::Unavailable,
+        code: RpcCode::Unavailable,
         message: "the node is draining".to_owned(),
     };
 

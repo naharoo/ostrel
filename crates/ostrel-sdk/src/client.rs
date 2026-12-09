@@ -11,7 +11,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     AttachHeader, BranchResult as BranchFrame, CancelRequest, GetCallRequest, KeySelector,
     cancel_request,
 };
-use tonic::Code;
 
 use crate::backoff::ReconnectBackoff;
 use crate::call::{Call, CallTimeout, CancelReason};
@@ -25,6 +24,7 @@ use crate::outcome::{
 };
 use crate::responder::handlers::Handlers;
 use crate::responder::serve::Serve;
+use crate::rpc_code::RpcCode;
 use crate::snapshot::CallSnapshot;
 use crate::token::{ClientTokens, TokenError};
 use crate::transport::{ConnectError, Connection};
@@ -607,33 +607,9 @@ fn broke_before_acceptance(failure: &Failure) -> bool {
             // The silence that ends a stream outlasts the window of resubmission, so a resubmission would
             // always be written past it.
             StreamBroken::Silent { .. } => false,
-            StreamBroken::Rpc { code, .. } => resubmits_after(*code),
+            StreamBroken::Rpc { code, .. } => *code == RpcCode::Unavailable,
         },
         _other => false,
-    }
-}
-
-/// Whether an rpc the gateway refused with `code` may have reached a node that admitted the call: only
-/// `UNAVAILABLE`, which says no node answered. Every other status is an answer and reaches the caller.
-fn resubmits_after(code: Code) -> bool {
-    match code {
-        Code::Unavailable => true,
-        Code::Ok
-        | Code::Cancelled
-        | Code::Unknown
-        | Code::InvalidArgument
-        | Code::DeadlineExceeded
-        | Code::NotFound
-        | Code::AlreadyExists
-        | Code::PermissionDenied
-        | Code::ResourceExhausted
-        | Code::FailedPrecondition
-        | Code::Aborted
-        | Code::OutOfRange
-        | Code::Unimplemented
-        | Code::Internal
-        | Code::DataLoss
-        | Code::Unauthenticated => false,
     }
 }
 

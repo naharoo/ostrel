@@ -62,8 +62,8 @@ pub use crate::handle::{
     BranchResult, BranchStream, BroadcastHandle, CallHandle, Collected, ProgressObserver,
 };
 pub use crate::outcome::{
-    CallError, Code, Completion, Declared, DeclaredError, Executed, Failure, Interruption,
-    OutcomeCode, ProtocolViolation, RejectReason, ServerFrameKind, StreamBroken,
+    CallError, Completion, Declared, DeclaredError, Executed, Failure, Interruption, OutcomeCode,
+    ProtocolViolation, RejectReason, ServerFrameKind, StreamBroken,
 };
 pub use crate::responder::ctx::{Cancelled, Ctx, ForwardedToken, Identity, ProgressError};
 pub use crate::responder::frames::SessionViolation;

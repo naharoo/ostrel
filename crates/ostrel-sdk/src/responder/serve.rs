@@ -9,14 +9,14 @@ use ostrel_proto::identifiers::{ContractPackage, GroupName};
 use ostrel_proto::ostrel::gateway::v1::RejectReason;
 use tokio::sync::oneshot;
 use tokio::time::{Instant, sleep_until};
-use tonic::Code;
 
-use crate::gateway::{Gateway, RpcFailed, is_transient};
+use crate::gateway::{Gateway, RpcFailed};
 use crate::responder::frames::SessionViolation;
 use crate::responder::handlers::Handlers;
 use crate::responder::registration::{Draft, RegistrationError};
 use crate::responder::registrations::Registrations;
 use crate::responder::session::{Broken, Ended, Opening, Responder, Shutdown};
+use crate::rpc_code::RpcCode;
 use crate::token::TokenError;
 
 /// How long a Session that opened with a renewed token must stay open for the node to be taken to accept that
@@ -31,7 +31,7 @@ pub enum ServeError {
     #[error("the responder has no access token: {0}")]
     NoToken(TokenError),
     #[error("the node refused the session {code:?}: {message}")]
-    Refused { code: Code, message: String },
+    Refused { code: RpcCode, message: String },
     #[error(
         "the node refused the registration {}: {}",
         reason.as_str_name(),
@@ -297,19 +297,19 @@ async fn drive(
                 }
                 match broken {
                     Broken::Rpc {
-                        code: Code::Unauthenticated,
+                        code: RpcCode::Unauthenticated,
                         message,
                     } => {
                         if renewed {
                             return Err(ServeError::Refused {
-                                code: Code::Unauthenticated,
+                                code: RpcCode::Unauthenticated,
                                 message,
                             });
                         }
                         renewed = true;
                         gateway.renew_token();
                     }
-                    Broken::Rpc { code, message } if !is_transient(code) => {
+                    Broken::Rpc { code, message } if !code.is_transient() => {
                         return Err(ServeError::Refused { code, message });
                     }
                     Broken::Rpc { .. }
@@ -336,7 +336,7 @@ fn drained_of_everything(shutdown: &Shutdown, responder: &Responder) -> bool {
 /// change is not.
 fn transient(failed: RpcFailed) -> Result<(), ServeError> {
     match failed {
-        RpcFailed::Refused { code, message } if is_transient(code) => {
+        RpcFailed::Refused { code, message } if code.is_transient() => {
             tracing::info!("the node refused the session {code:?}: {message}");
             Ok(())
         }
@@ -347,7 +347,7 @@ fn transient(failed: RpcFailed) -> Result<(), ServeError> {
         }
         RpcFailed::NoToken(cause) => Err(ServeError::NoToken(cause)),
         RpcFailed::Violated(violation) => Err(ServeError::Refused {
-            code: Code::Internal,
+            code: RpcCode::Internal,
             message: violation.to_string(),
         }),
     }

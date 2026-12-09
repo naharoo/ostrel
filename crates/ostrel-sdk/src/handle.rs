@@ -21,7 +21,7 @@ use tokio::time::{Duration, sleep, timeout};
 use crate::call::CancelReason;
 use crate::conversation::Ended;
 use crate::conversation::{AcceptedCall, Conversation, ProgressReport, Read};
-use crate::gateway::{Following, Gateway, RpcFailed, is_transient, remaining};
+use crate::gateway::{Following, Gateway, RpcFailed, remaining};
 use crate::outcome::{
     Completion, Failure, Interruption, ProtocolViolation, ServerFrameKind, StreamBroken,
 };
@@ -654,7 +654,7 @@ pub(crate) enum Retry {
 /// pass is, and every other refusal reaches the caller as the interruption it is.
 pub(crate) fn retry_of(failed: RpcFailed) -> Retry {
     match failed {
-        RpcFailed::Refused { code, message } if is_transient(code) => {
+        RpcFailed::Refused { code, message } if code.is_transient() => {
             tracing::debug!("a re-attach the gateway refused {code:?} is tried again: {message}");
             Retry::Again
         }

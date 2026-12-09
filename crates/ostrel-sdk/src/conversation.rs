@@ -19,6 +19,7 @@ use tonic::Status;
 
 use crate::gateway::carries_transport_error;
 use crate::outcome::{Completion, ProtocolViolation, ServerFrameKind, StreamBroken};
+use crate::rpc_code::RpcCode;
 
 /// How often a gateway carries a `Keepalive` on an open call stream
 /// (`housekeeping.invoke_keepalive_interval`).
@@ -82,7 +83,7 @@ fn broken_by(status: &Status) -> StreamBroken {
         StreamBroken::Closed
     } else {
         StreamBroken::Rpc {
-            code: status.code(),
+            code: RpcCode::of(status.code()),
             message: status.message().to_owned(),
         }
     }

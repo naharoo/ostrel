@@ -12,7 +12,6 @@ use ostrel_proto::ostrel::gateway::v1 as wire;
 use tokio::sync::mpsc::Sender;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep_until, timeout};
-use tonic::Code;
 
 use crate::gateway::{Gateway, SessionFrames, SessionStream};
 use crate::responder::attempts::{Ack, Acknowledged, Attempts};
@@ -23,6 +22,7 @@ use crate::responder::frames::{
 use crate::responder::registrations::{ChargeError, Registrations};
 use crate::responder::reported::Failed;
 use crate::responder::serve::{ReadySender, ServeError};
+use crate::rpc_code::RpcCode;
 use crate::token::{AccessToken, TokenError};
 
 /// The capability a node lists when it takes the progress a handler reports.
@@ -94,7 +94,7 @@ impl Shutdown {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum Broken {
     #[error("the node ended the session {code:?}: {message}")]
-    Rpc { code: Code, message: String },
+    Rpc { code: RpcCode, message: String },
     #[error("the node closed the session")]
     Closed,
     #[error("the node sent no frame for {}s, so it is gone", without_a_frame.as_secs())]
@@ -176,7 +176,7 @@ async fn next_frame(incoming: &mut SessionFrames) -> Result<wire::SessionServerF
     match poll_fn(|context| incoming.as_mut().poll_next(context)).await {
         None => Err(Ended::Broken(Broken::Closed)),
         Some(Err(status)) => Err(Ended::Broken(Broken::Rpc {
-            code: status.code(),
+            code: RpcCode::of(status.code()),
             message: status.message().to_owned(),
         })),
         Some(Ok(frame)) => Ok(frame),

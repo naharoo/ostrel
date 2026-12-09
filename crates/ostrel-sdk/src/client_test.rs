@@ -15,6 +15,7 @@ use crate::gateway::Following;
 use crate::gateway::Gateway;
 use crate::handle::BranchResult;
 use crate::outcome::{Completion, Interruption, ProtocolViolation, ServerFrameKind, StreamBroken};
+use crate::rpc_code::RpcCode;
 use crate::snapshot::CallState;
 use crate::test_support::{
     Answer, FakeGateway, NOW, accepted, accepted_attaching, at, branch, branch_result, decided,
@@ -159,7 +160,7 @@ async fn a_call_whose_rpc_the_gateway_refuses_is_never_sent_again() {
         failure.interruption(),
         Some(&Interruption::BeforeAccepted {
             cause: StreamBroken::Rpc {
-                code: Code::Unavailable,
+                code: RpcCode::Unavailable,
                 message: "the node is draining".to_owned()
             }
         })
@@ -498,7 +499,7 @@ async fn a_status_read_the_gateway_refuses_reports_the_status_it_answered() {
     assert_eq!(
         refused,
         RpcFailed::Refused {
-            code: Code::NotFound,
+            code: RpcCode::NotFound,
             message: "unknown call".to_owned()
         }
     );
@@ -659,7 +660,7 @@ async fn an_attach_the_gateway_refuses_reports_the_status_it_answered() {
         failure.interruption(),
         Some(&Interruption::BeforeAccepted {
             cause: StreamBroken::Rpc {
-                code: Code::PermissionDenied,
+                code: RpcCode::PermissionDenied,
                 message: "the caller may not attach".to_owned()
             }
         })
@@ -973,7 +974,7 @@ async fn a_keyed_call_whose_rpc_the_gateway_refuses_transiently_is_submitted_aga
         failure.interruption(),
         Some(&Interruption::BeforeAccepted {
             cause: StreamBroken::Rpc {
-                code: Code::PermissionDenied,
+                code: RpcCode::PermissionDenied,
                 message: "no".to_owned()
             }
         })
@@ -1284,7 +1285,7 @@ async fn an_rpc_refusal_is_submitted_again_only_when_it_is_unavailable() {
             failure.interruption(),
             Some(&Interruption::BeforeAccepted {
                 cause: StreamBroken::Rpc {
-                    code,
+                    code: RpcCode::of(code),
                     message: "no".to_owned()
                 }
             }),
@@ -1383,7 +1384,7 @@ async fn a_cancel_by_key_that_finds_no_call_the_caller_may_cancel_answers_not_fo
     assert_eq!(
         failed,
         RpcFailed::Refused {
-            code: Code::NotFound,
+            code: RpcCode::NotFound,
             message: "unknown call".to_owned()
         }
     );
@@ -1409,7 +1410,7 @@ async fn a_cancel_by_key_a_node_does_not_serve_answers_unimplemented_and_is_not_
     assert_eq!(
         failed,
         RpcFailed::Refused {
-            code: Code::Unimplemented,
+            code: RpcCode::Unimplemented,
             message: "cancel by key".to_owned()
         }
     );
@@ -1713,7 +1714,7 @@ async fn a_resubmission_the_gateway_refuses_as_unauthenticated_twice_reaches_the
         failure.interruption(),
         Some(&Interruption::BeforeAccepted {
             cause: StreamBroken::Rpc {
-                code: Code::Unauthenticated,
+                code: RpcCode::Unauthenticated,
                 message: "the renewed token too".to_owned()
             }
         })
@@ -1763,7 +1764,7 @@ async fn a_cancel_by_key_whose_answer_was_lost_is_asked_once_by_the_sdk_and_agai
     assert_eq!(
         lost,
         RpcFailed::Refused {
-            code: Code::Unavailable,
+            code: RpcCode::Unavailable,
             message: "the answer was lost".to_owned()
         }
     );

@@ -6,7 +6,8 @@ use tokio::sync::mpsc::channel;
 use tokio::time::advance;
 
 use super::*;
-use crate::outcome::{Code, Completion, ProtocolViolation, ServerFrameKind, StreamBroken};
+use crate::outcome::{Completion, ProtocolViolation, ServerFrameKind, StreamBroken};
+use crate::rpc_code::RpcCode;
 use crate::test_support::{
     accepted, accepted_every, at, branch, branch_result, call_stream, carrying, decided, declared,
     failed, keepalive, moved, progress, progress_of, responded, then_silent, within_real_time,
@@ -184,7 +185,7 @@ async fn a_stream_the_gateway_ends_with_a_status_is_broken() {
     assert_eq!(
         conversation.read().await,
         Err(Ended::Broken(StreamBroken::Rpc {
-            code: Code::Unavailable,
+            code: RpcCode::Unavailable,
             message: "the node is draining".to_owned()
         }))
     );
@@ -212,7 +213,7 @@ async fn a_stream_the_node_ends_with_an_unknown_status_is_broken_with_that_statu
     assert_eq!(
         conversation.read().await,
         Err(Ended::Broken(StreamBroken::Rpc {
-            code: Code::Unknown,
+            code: RpcCode::Unknown,
             message: "the node failed".to_owned()
         }))
     );

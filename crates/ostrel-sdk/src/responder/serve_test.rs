@@ -6,7 +6,7 @@ use ostrel_proto::ostrel::gateway::v1::result::Result as Answer;
 use ostrel_proto::ostrel::gateway::v1::session_server_frame as server;
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
-use tonic::{Code, Status};
+use tonic::Status;
 
 use super::*;
 use crate::gateway::RpcFailed;
@@ -21,6 +21,7 @@ use crate::responder::test_support::{
     handlers, heartbeat_ack, invocation, issued, issuing_tokens, registered, registered_as,
     result_ack, running, serving, settled, tokens_that_answer, welcome, wire_attempt,
 };
+use crate::rpc_code::RpcCode;
 use crate::test_support::within_real_time;
 use crate::token::{EndpointAnswer, TokenError};
 
@@ -366,7 +367,7 @@ async fn a_node_that_refuses_the_session_for_good_ends_the_responder() {
     assert_eq!(
         ended,
         Err(ServeError::Refused {
-            code: Code::PermissionDenied,
+            code: RpcCode::PermissionDenied,
             message: "no client of this name".to_owned()
         })
     );
@@ -390,7 +391,7 @@ async fn a_node_that_ends_an_open_session_for_good_ends_the_responder() {
     assert_eq!(
         running.ended().await,
         Err(ServeError::Refused {
-            code: Code::Unimplemented,
+            code: RpcCode::Unimplemented,
             message: "this release serves no such sdk".to_owned()
         })
     );
@@ -447,7 +448,7 @@ async fn a_session_the_node_ended_unauthenticated_again_after_the_renewal_ends_t
     assert_eq!(
         within_real_time("the responder ends", running.ended()).await,
         Err(ServeError::Refused {
-            code: Code::Unauthenticated,
+            code: RpcCode::Unauthenticated,
             message: "the renewed token is refused too".to_owned()
         })
     );
@@ -671,18 +672,18 @@ async fn a_responder_that_shuts_down_with_attempts_it_cannot_deliver_gives_up_wh
 fn only_what_a_later_attempt_may_pass_is_worth_opening_a_session_for_again() {
     assert_eq!(
         transient(RpcFailed::Refused {
-            code: Code::Unavailable,
+            code: RpcCode::Unavailable,
             message: "the node is down".to_owned()
         }),
         Ok(())
     );
     assert_eq!(
         transient(RpcFailed::Refused {
-            code: Code::PermissionDenied,
+            code: RpcCode::PermissionDenied,
             message: "no client of this name".to_owned()
         }),
         Err(ServeError::Refused {
-            code: Code::PermissionDenied,
+            code: RpcCode::PermissionDenied,
             message: "no client of this name".to_owned()
         })
     );
@@ -709,7 +710,7 @@ fn a_gateway_that_breaks_the_call_protocol_opening_a_session_is_an_internal_refu
     assert_eq!(
         ended,
         Err(ServeError::Refused {
-            code: Code::Internal,
+            code: RpcCode::Internal,
             message: "a server frame of the call's stream carries no frame".to_owned()
         })
     );
@@ -1027,7 +1028,7 @@ async fn a_responder_that_ends_for_another_reason_before_it_was_ready_fails_the_
     let ended = serve.run().await;
 
     let refused = Err(ServeError::Refused {
-        code: Code::PermissionDenied,
+        code: RpcCode::PermissionDenied,
         message: "no".to_owned(),
     });
     assert_eq!(ended, refused);

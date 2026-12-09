@@ -9,30 +9,10 @@ use crate::config::{ClientId, ClientSecret, Credentials};
 use crate::gateway::Following;
 use crate::outcome::{Interruption, ProtocolViolation, StreamBroken};
 use crate::responder::test_support::FakeNode;
+use crate::rpc_code::RpcCode;
 use crate::snapshot::CallState;
 use crate::test_support::{Answer, FakeGateway, NOW, at, no_assertion, responded};
 use crate::token::{ClientTokens, EndpointAnswer, TokenError, TokenSource};
-
-/// Every status code the gateway can answer an rpc with, so the ruling on each is stated once.
-const CODES: [Code; 17] = [
-    Code::Ok,
-    Code::Cancelled,
-    Code::Unknown,
-    Code::InvalidArgument,
-    Code::DeadlineExceeded,
-    Code::NotFound,
-    Code::AlreadyExists,
-    Code::PermissionDenied,
-    Code::ResourceExhausted,
-    Code::FailedPrecondition,
-    Code::Aborted,
-    Code::OutOfRange,
-    Code::Unimplemented,
-    Code::Internal,
-    Code::Unavailable,
-    Code::DataLoss,
-    Code::Unauthenticated,
-];
 
 /// A token source that issues a token named after how many it has issued.
 fn issuing_tokens(issued: &Arc<Mutex<u32>>) -> TokenSource {
@@ -159,7 +139,7 @@ async fn a_second_unauthenticated_answer_reaches_the_caller_rather_than_looping(
     assert_eq!(
         refused,
         RpcFailed::Refused {
-            code: Code::Unauthenticated,
+            code: RpcCode::Unauthenticated,
             message: "the client is disabled".to_owned()
         }
     );
@@ -201,7 +181,7 @@ async fn an_rpc_the_gateway_refuses_reports_the_status_it_answered() {
     assert_eq!(
         refused,
         RpcFailed::Refused {
-            code: Code::Unavailable,
+            code: RpcCode::Unavailable,
             message: "the node is draining".to_owned()
         }
     );
@@ -228,37 +208,6 @@ async fn a_rpc_that_cannot_get_a_token_names_the_reason() {
     );
 }
 
-#[test]
-fn only_a_status_a_later_attempt_may_pass_is_worth_trying_again() {
-    let transient: Vec<(Code, bool)> = CODES
-        .into_iter()
-        .map(|code| (code, is_transient(code)))
-        .collect();
-
-    assert_eq!(
-        transient,
-        vec![
-            (Code::Ok, false),
-            (Code::Cancelled, true),
-            (Code::Unknown, true),
-            (Code::InvalidArgument, false),
-            (Code::DeadlineExceeded, true),
-            (Code::NotFound, false),
-            (Code::AlreadyExists, false),
-            (Code::PermissionDenied, false),
-            (Code::ResourceExhausted, true),
-            (Code::FailedPrecondition, false),
-            (Code::Aborted, true),
-            (Code::OutOfRange, false),
-            (Code::Unimplemented, false),
-            (Code::Internal, true),
-            (Code::Unavailable, true),
-            (Code::DataLoss, false),
-            (Code::Unauthenticated, false),
-        ]
-    );
-}
-
 #[tokio::test(start_paused = true)]
 async fn a_gateway_reads_the_time_from_the_clock_it_was_built_with() {
     let fake = FakeGateway::answering(Vec::new());
@@ -271,13 +220,13 @@ async fn a_gateway_reads_the_time_from_the_clock_it_was_built_with() {
 fn every_way_an_rpc_can_fail_before_a_call_was_accepted_says_what_the_caller_may_conclude() {
     assert_eq!(
         RpcFailed::Refused {
-            code: Code::Unavailable,
+            code: RpcCode::Unavailable,
             message: "the node is draining".to_owned()
         }
         .before_accepted(),
         Interruption::BeforeAccepted {
             cause: StreamBroken::Rpc {
-                code: Code::Unavailable,
+                code: RpcCode::Unavailable,
                 message: "the node is draining".to_owned()
             }
         }
@@ -306,14 +255,14 @@ fn a_status_that_carries_a_transport_error_is_no_answer_of_the_gateway() {
     assert_eq!(
         refused(&transport_cancelled),
         RpcFailed::Refused {
-            code: Code::Unavailable,
+            code: RpcCode::Unavailable,
             message: "operation was canceled".to_owned()
         }
     );
     assert_eq!(
         refused(&written),
         RpcFailed::Refused {
-            code: Code::Cancelled,
+            code: RpcCode::Cancelled,
             message: "the gateway wrote this".to_owned()
         }
     );
@@ -331,13 +280,13 @@ fn every_way_an_rpc_can_fail_to_attach_says_what_the_caller_may_conclude() {
     );
     assert_eq!(
         RpcFailed::Refused {
-            code: Code::Unavailable,
+            code: RpcCode::Unavailable,
             message: "the node is draining".to_owned()
         }
         .on_attach(),
         Interruption::BeforeAccepted {
             cause: StreamBroken::Rpc {
-                code: Code::Unavailable,
+                code: RpcCode::Unavailable,
                 message: "the node is draining".to_owned()
             }
         }
@@ -427,7 +376,7 @@ async fn a_second_unauthenticated_answer_to_a_session_reaches_the_responder_rath
     assert_eq!(
         refused,
         RpcFailed::Refused {
-            code: Code::Unauthenticated,
+            code: RpcCode::Unauthenticated,
             message: "the client is disabled".to_owned()
         }
     );
@@ -485,7 +434,7 @@ fn header_with_timeout(seconds: i64) -> CallHeader {
 
 fn never_written_failure() -> RpcFailed {
     RpcFailed::Refused {
-        code: Code::Unavailable,
+        code: RpcCode::Unavailable,
         message: "the connection could not be made".to_owned(),
     }
 }
@@ -548,7 +497,7 @@ async fn a_failure_that_does_not_prove_the_request_unwritten_is_not_submitted_ag
     assert_eq!(
         failed,
         Some(RpcFailed::Refused {
-            code: Code::Unavailable,
+            code: RpcCode::Unavailable,
             message: "the node answered this status".to_owned()
         })
     );

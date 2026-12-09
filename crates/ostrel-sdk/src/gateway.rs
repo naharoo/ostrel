@@ -14,6 +14,8 @@ use tokio::sync::mpsc::Sender;
 use tokio::time::Duration;
 use tonic::{Code, Status};
 
+use crate::rpc_code::RpcCode;
+
 use crate::backoff::ReconnectBackoff;
 use crate::conversation::Conversation;
 use crate::outcome::{Interruption, ProtocolViolation, StreamBroken};
@@ -104,7 +106,7 @@ impl SessionStream {
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RpcFailed {
     #[error("the gateway answered {code:?}: {message}")]
-    Refused { code: Code, message: String },
+    Refused { code: RpcCode, message: String },
     #[error("the caller has no access token: {0}")]
     NoToken(TokenError),
     #[error("the gateway broke the call protocol: {0}")]
@@ -133,35 +135,6 @@ impl RpcFailed {
             Self::NoToken(cause) => Interruption::AttachUnauthenticated { cause },
             other @ (Self::Refused { .. } | Self::Violated(_)) => other.before_accepted(),
         }
-    }
-}
-
-/// Whether an rpc the gateway refused with `code` is worth another attempt, which decides whether a
-/// re-attach waits and tries again or reports the refusal to the caller.
-///
-/// A node never writes `CANCELLED` itself: a transport reports it for a connection that was dropped under an
-/// rpc, as a node that restarts does, and `refused` reads that as `UNAVAILABLE`. One that arrives without a
-/// transport error was written by something between the caller and the node, and is as worth another attempt
-/// as `UNAVAILABLE`.
-pub(crate) fn is_transient(code: Code) -> bool {
-    match code {
-        Code::Cancelled
-        | Code::Unknown
-        | Code::DeadlineExceeded
-        | Code::ResourceExhausted
-        | Code::Aborted
-        | Code::Internal
-        | Code::Unavailable => true,
-        Code::Ok
-        | Code::InvalidArgument
-        | Code::NotFound
-        | Code::AlreadyExists
-        | Code::PermissionDenied
-        | Code::FailedPrecondition
-        | Code::OutOfRange
-        | Code::Unimplemented
-        | Code::DataLoss
-        | Code::Unauthenticated => false,
     }
 }
 
@@ -373,9 +346,9 @@ pub(crate) fn carries_transport_error(status: &Status) -> bool {
 fn refused(status: &Status) -> RpcFailed {
     RpcFailed::Refused {
         code: if carries_transport_error(status) {
-            Code::Unavailable
+            RpcCode::Unavailable
         } else {
-            status.code()
+            RpcCode::of(status.code())
         },
         message: status.message().to_owned(),
     }

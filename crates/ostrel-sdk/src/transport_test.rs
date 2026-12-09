@@ -25,6 +25,7 @@ use crate::conversation::Read;
 use crate::gateway::Following;
 use crate::outcome::{Completion, Interruption, StreamBroken};
 use crate::resubmission::proves_never_written;
+use crate::rpc_code::RpcCode;
 use crate::test_support::{at, responded};
 use crate::token::{ClientTokens, EndpointAnswer, TokenError, TokenSource};
 
@@ -957,7 +958,7 @@ async fn a_cancel_whose_connection_the_peer_resets_is_refused_unavailable() {
         matches!(
             &refused,
             crate::gateway::RpcFailed::Refused {
-                code: tonic::Code::Unavailable,
+                code: RpcCode::Unavailable,
                 ..
             }
         ),
@@ -980,7 +981,7 @@ async fn a_keyed_call_the_node_answers_cancelled_is_submitted_once_and_reaches_t
         failure.interruption(),
         Some(&Interruption::BeforeAccepted {
             cause: StreamBroken::Rpc {
-                code: tonic::Code::Cancelled,
+                code: RpcCode::Cancelled,
                 message: "the node answered this status".to_owned()
             }
         })
@@ -1087,7 +1088,7 @@ fn answered_not_found() -> Treatment {
 fn not_found() -> Interruption {
     Interruption::BeforeAccepted {
         cause: StreamBroken::Rpc {
-            code: tonic::Code::NotFound,
+            code: RpcCode::NotFound,
             message: "the second attempt's answer".to_owned(),
         },
     }

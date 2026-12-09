@@ -7,10 +7,10 @@ use std::time::Duration;
 use ostrel_proto::detail_code::{INVALID_RESPONSE, UNDECLARED_ERROR};
 use ostrel_proto::ostrel::gateway::v1::{AppError, Final, Outcome};
 
+use crate::rpc_code::RpcCode;
 use crate::token::TokenError;
 
 pub use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode, RejectReason};
-pub use tonic::Code;
 
 /// How a request-response call ended.
 #[derive(Debug, PartialEq, Eq)]
@@ -375,7 +375,7 @@ pub enum Interruption {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum StreamBroken {
     #[error("the gateway ended the call's stream {code:?}: {message}")]
-    Rpc { code: Code, message: String },
+    Rpc { code: RpcCode, message: String },
     #[error("the gateway closed the call's stream without a final frame")]
     Closed,
     #[error(
