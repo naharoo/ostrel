@@ -238,3 +238,27 @@ fn a_token_that_no_header_can_carry_is_refused() {
         connected.err()
     );
 }
+
+#[test]
+fn a_status_with_a_cause_reports_the_cause_as_its_source() {
+    let mut status = Status::new(Code::Unavailable, "transport error");
+    status.set_source(Arc::new(std::io::Error::from_raw_os_error(24)));
+
+    let error = RawError::Status(status);
+
+    let source = std::error::Error::source(&error).expect("the status has a cause");
+    assert_eq!(
+        source
+            .source()
+            .and_then(|cause| cause.downcast_ref::<std::io::Error>())
+            .and_then(std::io::Error::raw_os_error),
+        Some(24)
+    );
+}
+
+#[test]
+fn a_status_without_a_cause_has_no_source_to_report() {
+    let error = RawError::Status(Status::new(Code::Unavailable, "transport error"));
+
+    assert!(std::error::Error::source(&error).is_some_and(|status| status.source().is_none()));
+}
