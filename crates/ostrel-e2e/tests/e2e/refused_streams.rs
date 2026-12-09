@@ -31,9 +31,9 @@ async fn a_call_the_node_refused_a_stream_for_ends_ok_on_a_fresh_connection_and_
     let second_call = issue_call(&second, LONG_CALL)?;
     relay.hold_replies_until_streams_opened(2);
 
-    let (first_ended, second_ended) = bounded("both calls ending", GRACE, async {
+    let (first_ended, second_ended) = Box::pin(bounded("both calls ending", GRACE, async {
         tokio::join!(caller.call(first_call), caller.call(second_call))
-    })
+    }))
     .await?;
 
     assert_eq!(invoice_of(first_ended)?, invoice_number(&first));
