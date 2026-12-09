@@ -363,10 +363,7 @@ async fn a_waiter_whose_fetching_lookup_is_dropped_answers_keys_unavailable_and_
         let mut waiter = std::pin::pin!(cache.key_set(Some("a"), at(T0)));
         assert!(poll_once(waiter.as_mut()).is_pending());
         drop(fetching);
-        assert_eq!(
-            waiter.await.err(),
-            Some(JwksCacheError::KeysUnavailable)
-        );
+        assert_eq!(waiter.await.err(), Some(JwksCacheError::KeysUnavailable));
     }
     assert_eq!(held.fetches(), 1);
 
