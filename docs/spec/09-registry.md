@@ -77,6 +77,8 @@ Each rule has a stable code (used in error responses). Rule codes in this sectio
 | `QUOTA_DEFINITION` | RATE ⇒ `rate_per_second > 0` and at most one call per microsecond, `burst ≥ 1` and a burst that spans at most a year at the rate; CONCURRENCY ⇒ `max_in_flight ≥ 1`; no quota name twice in an op. |
 | `REDELIVERIES_ALO_ONLY` | `max_redeliveries` set on an `AT_MOST_ONCE` op ⇒ warning (ignored). |
 | `TOKEN_FORWARD` | none (any op may set it); warning if the op has `expose` containing a label whose listener has `accept_user_auth: false`. |
+| `QUOTA_KEY_ANONYMOUS` | none; warning if a quota of the op has a key that names `client`, `user` or `tenant` and the op's `expose` contains a label whose listener has `require_client_auth: false`: a caller nobody identified has an empty key there, and the quota is not applied to it [SD] ([ADR 0203](../adr/0203-a-quota-keyed-by-who-calls-warns-where-a-listener-takes-callers-nobody-identified.md)). |
+| `QUOTA_NAME_CLUSTER` | none; warning if a quota of the op has the name of a cluster quota whose `ops` glob matches the op: a call of the op ends `REJECTED/POLICY_INVALID` [SD] ([ADR 0204](../adr/0204-an-op-quota-named-like-a-cluster-quota-that-covers-the-op-warns-at-a-push.md)). |
 
 ## 9.7 Breaking-change rules
 

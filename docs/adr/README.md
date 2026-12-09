@@ -211,3 +211,7 @@ File names are `NNNN-kebab-case-title.md`.
 | [0187](0187-the-backoff-draw-of-a-node-is-injected-into-everything-that-ends-an-attempt.md) | The backoff draw of a node is injected into everything that ends an attempt | Accepted |
 | [0200](0200-the-control-ui-is-off-until-a-release-serves-one.md) | The control UI is off until a release serves one | Accepted |
 | [0201](0201-a-client-auth-listener-without-an-auth-client-section-is-a-structural-violation.md) | A client-auth listener without an `auth.client` section is a structural violation | Accepted; amends 0047 |
+| [0202](0202-the-keys-of-every-issuer-are-fetched-in-the-background-by-a-task-of-ostrel-auth.md) | The keys of every issuer are fetched in the background by a task of `ostrel-auth` | Accepted |
+| [0203](0203-a-quota-keyed-by-who-calls-warns-where-a-listener-takes-callers-nobody-identified.md) | A quota keyed by who calls warns where a Listener takes callers nobody identified | Accepted |
+| [0204](0204-an-op-quota-named-like-a-cluster-quota-that-covers-the-op-warns-at-a-push.md) | An op quota named like a cluster quota that covers the op warns at a push | Accepted |
+| [0205](0205-config-check-prints-its-warnings-on-the-error-stream-and-exits-zero.md) | `config check` prints its warnings on the error stream and exits zero | Accepted |

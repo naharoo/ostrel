@@ -43,7 +43,7 @@ Listener ports are fully configurable ([§7.4](07-configuration.md)); these are 
 4. Connect backend; verify layout version (written by `migrate`); abort if the layout is older than required (message: "run ostrel migrate") or newer than supported.
 5. Register node (`node_heartbeat`), start node heartbeat loop.
 6. Load all contracts (`contracts(since: 0)`), build descriptor pools, re-validate every op's policy against the current config ([§9.9](09-registry.md)).
-7. Fetch JWKS of configured issuers (failures are logged; retried in background; they do not block readiness, but tokens from that issuer fail until fetched).
+7. Fetch JWKS of configured issuers (failures are logged; retried in background; they do not block readiness, but tokens from that issuer fail until fetched). A node fetches the keys of every control issuer, user issuer and federation entry in a background task of its own for each, started before it binds a port and stopped when it drains [SD]. A failed fetch is retried after one second, then after twice the wait before it, never more than a minute, on the node's clock [SD]. A cache fetches once at a time: a token that arrives while a fetch is in flight waits for it instead of making its own [SD] ([ADR 0202](../adr/0202-the-keys-of-every-issuer-are-fetched-in-the-background-by-a-task-of-ostrel-auth.md)).
 8. Start reapers, sweepers, notification subscriptions.
 9. Start ops port, control port, data listeners.
 10. Mark ready.
