@@ -100,3 +100,12 @@ F266 each branch of a Broadcast has the span id its dispatch carried (one for ea
 F267 an attempt that ends unclaimed (queue expiry, a cancel while queued, the deadline while queued, also of a redelivery) is read from the call with the span id its dispatch carried
 F268 a dispatch sent again with another span id, a unicast one or a Broadcast, is stale and leaves the id of the first
 F269 a redelivery sent again with another span id, from a resolve or from a completion, leaves the id of the first and makes no attempt
+F270 a claim that passes over fewer than or exactly the bound of entries (256 [SD]) of a queue ahead of an invocation it may take takes it in one claim and does not say it stopped
+F271 a claim that would pass over one entry more than the bound stops with nothing taken and says it stopped, and the next claim goes on from its cursor and takes the invocation
+F272 behind 600 entries passed over the invocation is reached by the third claim, the first two stopping at the bound
+F273 an invocation behind the cursor that becomes takeable (its group emptied) is reached once the sweep has ended and begun again from the head, each invocation of a limited group claimed once
+F274 the bound is of each queue, so an op whose queue is full of entries passed over does not keep another op of the registration from its turn
+F275 a claim sent again returns the same answer, stopped as it was, and moves the cursor once
+F276 fifty parallel claimers behind more entries than the bound claim every invocation they may take once, none lost, within a bounded number of rounds
+F277 a registration that deregisters and registers again has lost its cursor: its next claim passes the bound again from the head, and loses nothing
+F278 a claim that began at a cursor and filled its max leaves the sweep where it ended, so the next claim does not pass the same entries again

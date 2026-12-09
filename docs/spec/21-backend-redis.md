@@ -27,7 +27,7 @@
 | `P contract:{pkg}:blob:{n}` | string | canonical descriptor set bytes |
 | `P nodes` | zset | node_id → lease expires_at |
 | `P node:{id}` | hash | NodeInfo: `version`, `started_at` |
-| `P reg:{reg_id}` | hash | client (the owning client; absent on a registration written before owners were recorded [SD]), session, node, group, ops (json), capacity, advertised_credits, labels (json), lease_ttl (µs) [SD], expires_at |
+| `P reg:{reg_id}` | hash | client (the owning client; absent on a registration written before owners were recorded [SD]), session, node, group, ops (json), capacity, advertised_credits, labels (json), lease_ttl (µs) [SD], expires_at, claim_cursors (json, absent until a claim stops at its bound: per queue key the `[score, member]` of the last entry the registration's claim passed over or took; it is a field of the registration's hash, so it ends with it, and a lost one costs a rescan [SD]) |
 | `P regs` | zset | every `reg_id`, all scored 0, for listing registrations in `reg_id` order [SD] |
 | `P regs:expiry` | zset | `reg_id` → lease expires_at, for the `Registrations` sweep [SD] |
 | `P regs:membership` | hash | `reg_id` → JSON `[group, [op…]]`, so the sweep removes members entries and publishes `MembershipChanged` even after the hash's native expiry [SD] |
