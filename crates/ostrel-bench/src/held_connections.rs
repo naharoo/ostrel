@@ -1,39 +1,39 @@
 //! The connections benchmark: connections to one node, each holding one call open, until the count asked for or
-//! the first refusal.
+//! the first refusal. Every connection presents one access token, fetched once, so the token endpoint's rate
+//! limit never bounds the count.
 
 use std::error::Error;
-use std::time::Duration;
 
 use ostrel_bench::connections::{
     Held, classify, open_files_of_limits, resident_bytes_of_status, steps,
 };
+use ostrel_e2e::raw_client::{RawClient, RawStream, call_header};
+use ostrel_e2e::wait::GRACE;
 use ostrel_e2e::warehouse::Behaviour;
-use ostrel_sdk::{Attachment, Client};
+use ostrel_proto::ostrel::gateway::v1::{
+    InvokeClientFrame, InvokeServerFrame, invoke_client_frame, invoke_server_frame,
+};
+use ostrel_testkit::billing_contract::{Invoices, pb as billing};
+use prost::Message as _;
 
-use crate::benches::held_call;
 use crate::rig::{BenchError, Rig};
-
-/// The time between two connections: each connection fetches a token, and the token endpoint answers 429 above
-/// 20 requests a second for one client and one source address. A limit of the node's, which the harness stays
-/// under so that it is not the bound of the count.
-const TOKEN_ENDPOINT_PACE: Duration = Duration::from_millis(55);
 
 struct Refused {
     os_error: Option<i32>,
     text: String,
 }
 
+type HeldCall = (RawClient, RawStream<InvokeClientFrame, InvokeServerFrame>);
+
 /// Connections to the node of `rig` up to `asked`, one held call on each, and what the node's process then holds.
 pub(crate) async fn connections(rig: &Rig, asked: usize) -> Result<Held, BenchError> {
     let pid = rig.node_pid()?;
-    let mut holders: Vec<(Client, Attachment)> = Vec::with_capacity(asked);
+    let (endpoint, token) = rig.endpoint_and_token().await?;
+    let mut holders: Vec<HeldCall> = Vec::with_capacity(asked);
     let mut bound = None;
-    let mut pace = tokio::time::interval(TOKEN_ENDPOINT_PACE);
-    pace.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     'steps: for target in steps(asked) {
         while holders.len() < target {
-            pace.tick().await;
-            match open_one(rig, holders.len()).await {
+            match open_one(&endpoint, &token, holders.len()).await {
                 Ok(holder) => holders.push(holder),
                 Err(refused) => {
                     bound = Some(bound_of(pid, &refused)?);
@@ -51,26 +51,37 @@ pub(crate) async fn connections(rig: &Rig, asked: usize) -> Result<Held, BenchEr
     })
 }
 
-async fn open_one(rig: &Rig, index: usize) -> Result<(Client, Attachment), Refused> {
-    let client = match rig.callers(1).await {
-        Ok(mut callers) => callers.pop().ok_or_else(|| Refused {
-            os_error: None,
-            text: "a caller was asked for and none came".to_owned(),
-        })?,
-        Err(error) => return Err(refusal_of(error.as_ref())),
-    };
+async fn open_one(endpoint: &str, token: &str, index: usize) -> Result<HeldCall, Refused> {
+    let client = RawClient::with_token(endpoint, token).map_err(|error| refusal_of(&error))?;
     let order = Behaviour::Gate("held".to_owned()).order_id(&format!("held-{index}"));
-    let call = held_call(&order).map_err(|error| refusal_of(error.as_ref()))?;
-    match client.start(call).await {
-        Ok(attachment @ Attachment::Running(_)) => Ok((client, attachment)),
-        Ok(Attachment::Ended(completion)) => Err(Refused {
-            os_error: None,
-            text: format!("the held call ended: {completion:?}"),
-        }),
-        Err(failure) => Err(Refused {
-            os_error: None,
-            text: format!("the held call was not accepted: {failure:?}"),
-        }),
+    let mut call = client.invoke();
+    call.send(InvokeClientFrame {
+        frame: Some(invoke_client_frame::Frame::Header(call_header(
+            Invoices::ISSUE,
+            billing::IssueRequest { order_id: order }.encode_to_vec(),
+        ))),
+    })
+    .await
+    .map_err(|error| refusal_of(&error))?;
+    loop {
+        match call.next(GRACE).await.map_err(|error| refusal_of(&error))? {
+            Some(frame) => match frame.frame {
+                Some(invoke_server_frame::Frame::Accepted(_)) => return Ok((client, call)),
+                Some(invoke_server_frame::Frame::Keepalive(_)) => {}
+                other => {
+                    return Err(Refused {
+                        os_error: None,
+                        text: format!("the call answered {other:?} before it was accepted"),
+                    });
+                }
+            },
+            None => {
+                return Err(Refused {
+                    os_error: None,
+                    text: "the call stream ended before it was accepted".to_owned(),
+                });
+            }
+        }
     }
 }
 

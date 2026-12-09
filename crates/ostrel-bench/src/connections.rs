@@ -41,8 +41,17 @@ pub struct Held {
 }
 
 /// The line that tells what a run of the connections benchmark held.
-pub fn capacity_line(_held: &Held) -> String {
-    String::new()
+pub fn capacity_line(held: &Held) -> String {
+    let stopped = held.bound.as_ref().map_or_else(
+        || "nothing, the count asked was held".to_owned(),
+        ToString::to_string,
+    );
+    format!(
+        "connections: asked {}, held {}, node resident {:.1} MiB at that count; measured once, as a capacity and not a latency, so it has no spread; stopped by: {stopped}",
+        held.asked,
+        held.held,
+        mebibytes(held.resident_bytes),
+    )
 }
 
 #[expect(

@@ -10,6 +10,7 @@ use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::{ConfigOptions, RetrySpec};
 use ostrel_e2e::dev_node::DevNode;
 use ostrel_e2e::node_config::Extra;
+use ostrel_e2e::raw_client::RawClient;
 use ostrel_e2e::redis::Limits;
 use ostrel_e2e::responder_args::ResponderArgs;
 use ostrel_e2e::responder_process::ResponderProcess;
@@ -169,6 +170,24 @@ impl Rig {
                 })
             }
         }
+    }
+
+    /// The data endpoint of the node and an access token for it, fetched once: the connections of the connections
+    /// benchmark present it, so that none of them asks the token endpoint for another.
+    pub(crate) async fn endpoint_and_token(&self) -> Result<(String, String), BenchError> {
+        Ok(match &self.node {
+            Node::Cluster(cluster) => (
+                cluster.node(0).data_endpoint(),
+                cluster.raw_client(0).await?.token().to_owned(),
+            ),
+            Node::Dev(dev) => (
+                dev.data_endpoint(),
+                RawClient::connect(&dev.data_endpoint(), "bench", "bench-secret")
+                    .await?
+                    .token()
+                    .to_owned(),
+            ),
+        })
     }
 
     /// `count` callers of the node, each on a connection of its own.

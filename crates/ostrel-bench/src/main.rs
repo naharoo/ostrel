@@ -5,10 +5,10 @@ use std::process::ExitCode;
 
 use ostrel_bench::affinity;
 use ostrel_bench::args::{Backends, Options};
-use ostrel_bench::connections::{Held, summary_line};
+use ostrel_bench::connections::{Held, capacity_line};
 use ostrel_bench::cpu_plan::{self, Sharing};
 use ostrel_bench::samples::{Aggregate, Row, aggregate};
-use ostrel_bench::table::render_runs;
+use ostrel_bench::table::{render_runs, run_notes};
 
 mod benches;
 mod costs;
@@ -89,7 +89,12 @@ async fn runs_of(
     let mut out = std::io::stdout();
     let mut rows = Vec::new();
     let mut held = Vec::new();
-    for run in 1..=options.runs {
+    let runs = if name == "connections" {
+        1
+    } else {
+        options.runs
+    };
+    for run in 1..=runs {
         writeln!(
             out,
             "[{}] {name}, run {run} of {} ...",
@@ -182,19 +187,16 @@ async fn run() -> Result<(), BenchError> {
             match runs_of(backend, name, &options, &node_cpus).await? {
                 Runs::Rows(runs) => rows.extend(aggregates(backend, &runs)?),
                 Runs::Held(runs) => {
-                    held_lines.push(format!("[{}] {}", backend.name(), summary_line(&runs)?));
+                    held_lines.extend(
+                        runs.iter()
+                            .map(|held| format!("[{}] {}", backend.name(), capacity_line(held))),
+                    );
                 }
                 Runs::Failed(words) => writeln!(out, "{words}")?,
             }
         }
     }
-    let notes = [
-        plan.header(),
-        format!(
-            "runs: {} of each benchmark, each on a rig of its own; every number is median [min-max] over them",
-            options.runs
-        ),
-    ];
+    let notes = run_notes(&plan.header(), options.runs);
     writeln!(out, "\n{}", render_runs(&notes, &rows))?;
     for line in held_lines {
         writeln!(out, "{line}")?;

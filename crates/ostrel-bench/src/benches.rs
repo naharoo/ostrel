@@ -51,11 +51,6 @@ fn issue_call(order_id: &str) -> Result<Call, BenchError> {
         .timeout(CallTimeout::try_from(CALL_TIMEOUT)?))
 }
 
-/// The call each connection of the connections benchmark holds open at the Responder's gate.
-pub(crate) fn held_call(order_id: &str) -> Result<Call, BenchError> {
-    issue_call(order_id)
-}
-
 fn create_call(order_id: &str) -> Result<Call, BenchError> {
     let request = example_contract::pb::CreateOrderRequest {
         order_id: order_id.to_owned(),

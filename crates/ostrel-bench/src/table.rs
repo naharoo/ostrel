@@ -41,8 +41,15 @@ pub fn render_runs(notes: &[String], rows: &[Aggregate]) -> String {
 }
 
 /// The notes above the table: the CPUs, and how many times each benchmark ran.
-pub fn run_notes(_cpu_line: &str, _runs: usize) -> Vec<String> {
-    Vec::new()
+pub fn run_notes(cpu_line: &str, runs: usize) -> Vec<String> {
+    vec![
+        cpu_line.to_owned(),
+        format!(
+            "runs: {runs} of each benchmark, each on a rig of its own; every number is median [min-max] over them"
+        ),
+        "connections: measured once on each Backend whatever the runs, as a capacity and not a latency"
+            .to_owned(),
+    ]
 }
 
 const RUN_HEADER: [&str; 7] = ["name", "runs", "n", "p50 ms", "p99 ms", "max ms", "rate /s"];
