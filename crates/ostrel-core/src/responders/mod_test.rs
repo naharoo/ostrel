@@ -3994,3 +3994,47 @@ async fn a_claim_that_stopped_at_the_bound_is_made_again_at_once_until_the_invoc
         "claim calls and invocations returned, by the entries passed over ahead of the one it may take"
     );
 }
+
+#[tokio::test]
+async fn a_claim_that_fails_after_an_earlier_one_of_the_same_call_still_delivers_what_the_earlier_took()
+ {
+    let clock = backend_clock();
+    let fixture = fixture_on(Arc::clone(&clock)).await;
+    let mut held = SessionRegistrations::default();
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+    held.grant_more(&registered.reg_id, 2)
+        .expect("the Session holds it");
+    let taken = queued_call(&fixture).await;
+    let soon = Ts::try_from(clock.now().unix_micros() + 1_000_000).expect("the expiry is valid");
+    for _ in 0..257 {
+        queued_call_expiring_at(&fixture, |_policy| {}, soon).await;
+    }
+    clock
+        .advance(Duration::from_secs(2))
+        .expect("test time stays in range");
+    fixture
+        .backend
+        .fail_after(FailingMethod::ClaimInvocations, 1, 1);
+
+    let delivered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &registered.reg_id)
+            .await
+            .expect("the claim is answered")
+    });
+
+    let calls: Vec<CallId> = delivered
+        .iter()
+        .map(|invocation| invocation.attempt_ref.call_id)
+        .collect();
+    assert_eq!(
+        calls,
+        vec![taken],
+        "the first claim took one and stopped at the bound; the second failed and the one taken is still delivered"
+    );
+}

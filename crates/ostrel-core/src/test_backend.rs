@@ -43,7 +43,7 @@ use ostrel_backend::types::{
     Seq, SessionId, SpanId, StoppingMark, StoredResult, StreamItem, StreamRef, StreamState,
     SweepKind, Target, Transition, WrappedDek, dedup_hash, expires_at,
 };
-use ostrel_backend::{Backend, BackendError, Clock, ManualClock, Result};
+use ostrel_backend::{Backend, BackendError, CLAIM_PASS_BOUND, Clock, ManualClock, Result};
 use ostrel_proto::ostrel::gateway::v1::{
     BranchResult, ExchangePattern, Executed, Outcome, OutcomeCode, Progress,
 };
@@ -583,7 +583,9 @@ struct FakeState {
     lost_records: BTreeSet<CallId>,
     registrations: BTreeMap<RegId, StoredRegistration>,
     /// The invocations each claim handed out, so a replay by claim id returns them again.
-    claim_replays: BTreeMap<ClaimId, Vec<Invocation>>,
+    claim_replays: BTreeMap<ClaimId, Claimed>,
+    /// Where each registration's next claim goes on in its queue, as the last call it passed over or took.
+    claim_cursors: BTreeMap<RegId, CallId>,
     admit_replies: VecDeque<AdmitReply>,
     /// The gates the next `call` reads wait on, after they have read, one gate per read.
     call_holds: VecDeque<Arc<AdmitGate>>,
@@ -597,6 +599,8 @@ struct FakeState {
     /// The memberships the next `members` reads answer, one per read, before the one a test set.
     members_replies: VecDeque<Vec<GroupInfo>>,
     /// How many of the next calls of each method fail as never sent.
+    /// The calls of a method that are answered normally before its scripted failures begin.
+    passing: BTreeMap<FailingMethod, u32>,
     failures: BTreeMap<FailingMethod, u32>,
     dispatch_replies: VecDeque<TransitionReply>,
     wait_replies: VecDeque<TransitionReply>,
@@ -856,6 +860,13 @@ impl FakeBackend {
     /// The next `calls` calls of `method` fail as never sent; later calls answer normally.
     pub(crate) fn fail(&self, method: FailingMethod, calls: u32) {
         self.state().failures.insert(method, calls);
+    }
+
+    /// The next `passing` calls of `method` answer normally; the `calls` after them fail as never sent.
+    pub(crate) fn fail_after(&self, method: FailingMethod, passing: u32, calls: u32) {
+        let mut state = self.state();
+        state.passing.insert(method, passing);
+        state.failures.insert(method, calls);
     }
 
     /// The next `dispatch` calls are answered by `replies`, in order; later calls behave normally.
@@ -1332,7 +1343,7 @@ impl FakeBackend {
     /// `claim_invocations` as the port specifies it: a replay by claim id returns the same invocations, and
     /// otherwise the registration's Session claims up to `max` queued invocations of its ops in its group whose
     /// queue expiry has not passed, starting an attempt for each.
-    fn apply_claim(&self, request: &ClaimRequest) -> Result<Vec<Invocation>> {
+    fn apply_claim(&self, request: &ClaimRequest) -> Result<Claimed> {
         let now = self.clock.now();
         let lease_expires_at =
             expires_at(now, request.lease_ttl).map_err(|error| BackendError::Invalid {
@@ -1361,10 +1372,16 @@ impl FakeBackend {
                 stored.expires_at > now && stored.registration.session_id == request.session_id
             })
             .map(|stored| stored.registration.clone());
-        let invocations = match held {
+        let claimed = match held {
             Some(registration) => {
-                let claimable = claimable_calls(&state, &registration, now, request.max);
-                claimable
+                let cursor = state.claim_cursors.get(&registration.reg_id).copied();
+                let scan = scan_queue(&state, &registration, now, request.max, cursor);
+                match scan.cursor {
+                    Some(at) => state.claim_cursors.insert(registration.reg_id, at),
+                    None => state.claim_cursors.remove(&registration.reg_id),
+                };
+                let invocations = scan
+                    .taken
                     .into_iter()
                     .filter_map(|(call_id, branch)| {
                         start_attempt(
@@ -1376,17 +1393,21 @@ impl FakeBackend {
                             (now, lease_expires_at),
                         )
                     })
-                    .collect()
+                    .collect();
+                Claimed {
+                    invocations,
+                    stopped_at_bound: scan.stopped_at_bound,
+                }
             }
-            None => Vec::new(),
+            None => Claimed::default(),
         };
         state
             .claim_replays
-            .insert(request.claim_id.clone(), invocations.clone());
+            .insert(request.claim_id.clone(), claimed.clone());
         if answer_lost {
             return scripted(|source| BackendError::Ambiguous { source });
         }
-        Ok(invocations)
+        Ok(claimed)
     }
 
     /// `complete` as the port specifies it for a call with one attempt: an exact replay repeats its answer, a
@@ -2995,6 +3016,12 @@ fn attempt_ref(call_id: CallId, attempt: AttemptNumber) -> AttemptRef {
 
 /// Whether this call of `method` is one a test made fail, counting it off.
 fn failing(state: &mut FakeState, method: FailingMethod) -> bool {
+    if let Some(passing) = state.passing.get_mut(&method)
+        && *passing > 0
+    {
+        *passing -= 1;
+        return false;
+    }
     let Some(left) = state
         .failures
         .get(&method)
@@ -3045,41 +3072,75 @@ fn invalid_registration(registration: &Registration) -> Option<String> {
         })
 }
 
-/// The invocations the registration may claim, oldest call id first, at most `max`: the queued invocation of a
-/// unicast call in its group, and the queued branch of a Broadcast that is named like its group.
-fn claimable_calls(
+/// What a claim read of the registration's queue: what it takes, whether it stopped at the bound, and where its
+/// next claim goes on.
+struct QueueScan {
+    taken: Vec<(CallId, Branch)>,
+    stopped_at_bound: bool,
+    cursor: Option<CallId>,
+}
+
+/// Reads the registration's queue, oldest call id first, forward from `cursor`, as the adapters read a queue: it
+/// takes at most `max` of the invocations the registration may claim, passes over the ones it may not (a queue
+/// expiry that has come) and stops at `CLAIM_PASS_BOUND` of them. A scan that reaches the end of the queue leaves
+/// no cursor; one that stopped at the bound, or began at a cursor and filled its max, leaves the last entry it
+/// passed over or took.
+fn scan_queue(
     state: &FakeState,
     registration: &Registration,
     now: Ts,
     max: u32,
-) -> Vec<(CallId, Branch)> {
+    cursor: Option<CallId>,
+) -> QueueScan {
     let limit = usize::try_from(max).unwrap_or(usize::MAX);
-    state
-        .admitted
-        .iter()
-        .filter(|(_, stored)| registration.ops.contains(&stored.call.op))
-        .filter_map(|(call_id, stored)| {
-            let queued = stored
-                .queued_in
-                .as_ref()
-                .filter(|(group, expires_at)| {
-                    stored.state == CallState::Queued
-                        && *group == registration.group
-                        && *expires_at > now
-                })
-                .map(|_| Branch::Unicast);
-            let branch = stored
-                .branches
-                .get(&registration.group)
-                .filter(|branch| {
-                    branch.state == CallState::Queued
-                        && branch.queued_until.is_some_and(|until| until > now)
-                })
-                .map(|_| Branch::Group(registration.group.clone()));
-            queued.or(branch).map(|branch| (*call_id, branch))
-        })
-        .take(limit)
-        .collect()
+    let bound = usize::try_from(CLAIM_PASS_BOUND).unwrap_or(usize::MAX);
+    let mut scan = QueueScan {
+        taken: Vec::new(),
+        stopped_at_bound: false,
+        cursor: None,
+    };
+    let mut passed = 0;
+    let mut last = None;
+    let mut reached_the_end = true;
+    for (call_id, stored) in &state.admitted {
+        if cursor.is_some_and(|at| *call_id <= at) || !registration.ops.contains(&stored.call.op) {
+            continue;
+        }
+        let queued = stored
+            .queued_in
+            .as_ref()
+            .filter(|(group, _)| stored.state == CallState::Queued && *group == registration.group)
+            .map(|(_, expires_at)| (Branch::Unicast, *expires_at))
+            .or_else(|| {
+                stored
+                    .branches
+                    .get(&registration.group)
+                    .filter(|branch| branch.state == CallState::Queued)
+                    .and_then(|branch| branch.queued_until)
+                    .map(|until| (Branch::Group(registration.group.clone()), until))
+            });
+        let Some((branch, expires_at)) = queued else {
+            continue;
+        };
+        if expires_at > now {
+            scan.taken.push((*call_id, branch));
+            if scan.taken.len() == limit {
+                last = Some(*call_id);
+                reached_the_end = false;
+                break;
+            }
+        } else if passed == bound {
+            scan.stopped_at_bound = true;
+            reached_the_end = false;
+            break;
+        } else {
+            passed += 1;
+        }
+        last = Some(*call_id);
+    }
+    let continues = scan.stopped_at_bound || (cursor.is_some() && !reached_the_end);
+    scan.cursor = if continues { last.or(cursor) } else { None };
+    scan
 }
 
 /// Starts the attempt of the call's queued invocation: the call becomes `RUNNING`, its `Queue` entry gives way
@@ -3807,7 +3868,7 @@ impl Backend for FakeBackend {
 
     async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed> {
         self.record(FakeCall::ClaimInvocations(c.clone()));
-        self.apply_claim(&c).map(Claimed::complete)
+        self.apply_claim(&c)
     }
 
     async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion> {

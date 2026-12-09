@@ -25,7 +25,7 @@ use std::time::Duration;
 use ostrel_auth::authz::AuthzDefaultRules;
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Backend;
-use ostrel_backend::types::{AttemptProgress, Registration, expires_at};
+use ostrel_backend::types::{AttemptProgress, Claimed, Registration, expires_at};
 use ostrel_config::{CapsConfig, HousekeepingConfig, RespondersConfig};
 use ostrel_proto::identifiers::{AttemptRef, GroupName, NodeId, OpId, RegId, Ts};
 use ostrel_proto::ostrel::gateway::v1::Progress;
@@ -550,7 +550,44 @@ impl<'a> ResponderSessions<'a> {
         else {
             return Ok(Vec::new());
         };
-        let claimed = self
+        let claimed = self.claim_once(instance, held, reg_id, pending).await?;
+        let Some(mut claimed) = claimed else {
+            return Ok(Vec::new());
+        };
+        let mut invocations = std::mem::take(&mut claimed.invocations);
+        let mut stopped_at_bound = claimed.stopped_at_bound;
+        while stopped_at_bound {
+            let Some(pending) = held
+                .pending_claim(&instance.session_id, reg_id)
+                .map_err(RegistrationError::UnknownRegistration)?
+            else {
+                break;
+            };
+            let more = match self.claim_once(instance, held, reg_id, pending).await {
+                Ok(Some(more)) => more,
+                Ok(None) => break,
+                Err(error) => {
+                    tracing::warn!(reason = %error, %reg_id, "a claim made again after one that stopped at the bound failed; what the earlier claims took is delivered");
+                    break;
+                }
+            };
+            stopped_at_bound = more.stopped_at_bound;
+            invocations.extend(more.invocations);
+        }
+        Ok(invocations)
+    }
+
+    /// One claim call and what the registration records of its answer; `None` for the repeat of a claim whose
+    /// answer was unknown, which failed again.
+    async fn claim_once(
+        &self,
+        instance: &ResponderInstance,
+        held: &mut SessionRegistrations,
+        reg_id: &RegId,
+        pending: PendingClaim,
+    ) -> Result<Option<Claimed>, RegistrationError> {
+        let now = tokio::time::Instant::now();
+        let answered = self
             .backend
             .claim_invocations(ostrel_backend::types::ClaimRequest {
                 claim_id: pending.claim_id,
@@ -561,27 +598,27 @@ impl<'a> ResponderSessions<'a> {
                 lease_ttl: self.lease_ttl(),
             })
             .await;
-        let invocations = match claimed {
-            Ok(invocations) => invocations,
+        let claimed = match answered {
+            Ok(claimed) => claimed,
             Err(error) => {
                 let repeated = held
                     .claim_failed(reg_id, &error, now)
                     .map_err(RegistrationError::UnknownRegistration)?;
                 if repeated {
                     tracing::debug!(reason = %error, %reg_id, "the repeat of a claim whose answer is unknown failed again");
-                    return Ok(Vec::new());
+                    return Ok(None);
                 }
                 return Err(RegistrationError::Backend(error));
             }
         };
         held.claimed(
             reg_id,
-            invocations
+            claimed
                 .iter()
                 .map(|invocation| invocation.attempt_ref.clone()),
         )
         .map_err(RegistrationError::UnknownRegistration)?;
-        Ok(invocations.invocations)
+        Ok(Some(claimed))
     }
 
     /// The message types of an op, as the revision a call was admitted under declares them. Empty where this
