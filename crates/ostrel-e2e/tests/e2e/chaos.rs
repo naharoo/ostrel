@@ -555,14 +555,18 @@ mod no_second_execution {
     use ostrel_e2e::session_fence::Dead;
     use ostrel_e2e::wait::{GRACE, bounded, until};
     use ostrel_e2e::warehouse::Behaviour;
-    use ostrel_proto::ostrel::gateway::v1::CallState as WireState;
-    use ostrel_sdk::{Call, CancelReason, Client};
+    use ostrel_proto::ostrel::gateway::v1::{
+        CallState as WireState, Executed as WireExecuted, OutcomeCode as WireCode,
+    };
+    use ostrel_sdk::{Call, CancelReason, Client, Executed, OutcomeCode};
     use ostrel_testkit::example_contract::Orders;
 
     use super::no_call_is_lost::{
         DISPATCH_GRACE, NODES, answered_ok, ended_ok, options, survivor_of,
     };
-    use crate::support::{LONGEST_CALL, Test, accepted, cluster_with, create_call, recorded};
+    use crate::support::{
+        LONGEST_CALL, Test, accepted, cluster_with, create_call, outcome_of, recorded, triple,
+    };
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(super) enum Point {
@@ -571,14 +575,25 @@ mod no_second_execution {
         ResponderKilled,
         AdmittingNodeKilled,
         ResultWrittenAndItsNotificationDropped,
+        /// The first call is cancelled and its handler ignores the cancel, with no stop grace set: the key stays
+        /// taken however far the clock goes.
+        CancelledAndIgnored,
     }
 
-    const POINTS: [Point; 5] = [
+    /// Far past any stop grace a cluster could set, and short of the window in which a key is remembered.
+    const FAR_PAST_ANY_GRACE: Duration = Duration::from_mins(10);
+
+    /// One seed for each point, each with the duplicate sent through another node than the one that admitted the
+    /// first call, and together every admitting node and every node of the duplicate.
+    const PLAIN_SEEDS: [u64; 6] = [1, 8, 17, 2, 18, 5];
+
+    const POINTS: [Point; 6] = [
         Point::AdmittedNotDispatched,
         Point::Running,
         Point::ResponderKilled,
         Point::AdmittingNodeKilled,
         Point::ResultWrittenAndItsNotificationDropped,
+        Point::CancelledAndIgnored,
     ];
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -617,7 +632,12 @@ mod no_second_execution {
 
     async fn run(case: usize) -> Test {
         let replay = std::env::var(REPLAY_VAR).ok();
-        let seed = seed_of_case(case, replay.as_deref())?;
+        let seed = match replay.as_deref() {
+            Some(_) => seed_of_case(case, replay.as_deref())?,
+            None => *PLAIN_SEEDS
+                .get(case)
+                .ok_or("the case has no committed seed")?,
+        };
         let mut chaos = Chaos::seeded(seed);
         let schedule = schedule_of(&mut chaos);
         play(schedule)
@@ -652,7 +672,15 @@ mod no_second_execution {
         let caller = cluster.client_of(&caller_front.endpoint()).await?;
         cluster.until_serving(&caller).await?;
         let duplicator = cluster.client_of(&duplicate_front.endpoint()).await?;
-        let order = Behaviour::Gate("held".to_owned()).order_id("duplicated");
+        let behaviour = match schedule.point {
+            Point::CancelledAndIgnored => Behaviour::AfterCancelled("held".to_owned()),
+            Point::AdmittedNotDispatched
+            | Point::Running
+            | Point::ResponderKilled
+            | Point::AdmittingNodeKilled
+            | Point::ResultWrittenAndItsNotificationDropped => Behaviour::Gate("held".to_owned()),
+        };
+        let order = behaviour.order_id("duplicated");
         let mut scene = Scene {
             schedule,
             cluster,
@@ -671,6 +699,7 @@ mod no_second_execution {
             Point::Running | Point::AdmittingNodeKilled => scene.running().await,
             Point::ResultWrittenAndItsNotificationDropped => scene.result_written().await,
             Point::ResponderKilled => scene.responder_killed().await,
+            Point::CancelledAndIgnored => scene.cancelled_and_ignored().await,
         }?;
         scene.responder.exactly(&scene.started, 1).await?;
         Ok(())
@@ -716,11 +745,18 @@ mod no_second_execution {
             let first_caller = self.caller.clone();
             let (repointed, node_replaced) = tokio::sync::oneshot::channel::<()>();
             let first = tokio::spawn(async move {
-                first_caller
+                let failure = first_caller
                     .start(first_call.clone())
                     .await
                     .err()
                     .ok_or("the call was accepted although its dispatch was held")?;
+                if (failure.code(), failure.executed())
+                    != (OutcomeCode::Unavailable, Executed::Unknown)
+                {
+                    return Err(format!(
+                        "the first start did not end unavailable: {failure:?}"
+                    ));
+                }
                 node_replaced.await.map_err(|gone| gone.to_string())?;
                 let handle = accepted(&first_caller, first_call)
                     .await
@@ -789,6 +825,81 @@ mod no_second_execution {
             assert_eq!(duplicate.call_id(), first.call_id());
             ended_ok(duplicate, &self.order, &self.cluster).await?;
             ended_ok(first, &self.order, &self.cluster).await
+        }
+
+        /// The first call is cancelled and its handler ignores the cancel; with no stop grace the clock goes
+        /// `FAR_PAST_ANY_GRACE` on and the duplicate still attaches to the call, which a marker call served afterwards
+        /// shows it did before anything could start.
+        async fn cancelled_and_ignored(&mut self) -> Test {
+            let first = accepted(&self.caller, self.call()?).await?;
+            self.responder
+                .event("the first call starting", &self.started, GRACE)
+                .await?;
+            first
+                .cancel(CancelReason::try_from("no longer wanted".to_owned())?)
+                .await?;
+            self.responder
+                .event(
+                    "the handler told of the cancel",
+                    &format!("cancelled {}", self.order),
+                    GRACE,
+                )
+                .await?;
+            self.cluster.advance_clock(FAR_PAST_ANY_GRACE).await?;
+            self.cluster
+                .until_reapers_passed(ExpiryKind::StopGrace)
+                .await?;
+            let duplicate = accepted(&self.duplicator, self.call()?).await?;
+            assert_eq!(duplicate.call_id(), first.call_id());
+            let marker = Behaviour::Answer.order_id("ignored-marker");
+            let served = bounded(
+                "the marker call",
+                GRACE,
+                accepted(&self.caller, create_call(&marker, LONGEST_CALL)?)
+                    .await?
+                    .result(),
+            )
+            .await?;
+            assert!(
+                matches!(served, ostrel_sdk::Completion::Response(_)),
+                "{served:?}"
+            );
+            let first_id = first.call_id();
+            self.responder.release("held").await?;
+            for handle in [first, duplicate] {
+                let ended = bounded(
+                    "a party of the cancelled call ending",
+                    GRACE,
+                    handle.result(),
+                )
+                .await?;
+                let ostrel_sdk::Completion::Failed(failure) = ended else {
+                    return Err(
+                        format!("a party was expected to be told the cancel: {ended:?}").into(),
+                    );
+                };
+                assert_eq!(
+                    (failure.code(), failure.executed()),
+                    (OutcomeCode::Cancelled, Executed::Unknown)
+                );
+            }
+            let reader = self.schedule.first_node;
+            until(
+                "the cancelled call completed in the Backend",
+                GRACE,
+                || async {
+                    let status = recorded(&self.cluster, reader, first_id).await.ok()?;
+                    (status.state() == WireState::Completed).then_some(())
+                },
+            )
+            .await?;
+            let status = recorded(&self.cluster, reader, first_id).await?;
+            assert_eq!(
+                triple(outcome_of(&status)?),
+                (WireCode::Ok, WireExecuted::Yes, ""),
+                "the late result of the handler is the outcome the call is recorded with"
+            );
+            Ok(())
         }
 
         /// The responder of the running first call dies, the duplicate attaches, and the call is redelivered to a
@@ -919,7 +1030,7 @@ mod no_second_execution {
             let ostrel_sdk::Completion::Failed(failure) = ended else {
                 return Err(format!("the cancelled call was expected to fail: {ended:?}").into());
             };
-            assert_eq!(failure.code(), ostrel_sdk::OutcomeCode::Cancelled);
+            assert_eq!(failure.code(), OutcomeCode::Cancelled);
         }
         let second = accepted(&duplicator, call()?).await?;
         assert_ne!(second.call_id(), first_id);
@@ -987,7 +1098,10 @@ mod no_second_execution {
 
     macro_rules! case {
         ($name:ident, $index:expr, $seed:expr) => {
-            const _: () = assert!(SEEDS[$index] == $seed, "the case is named after its seed");
+            const _: () = assert!(
+                PLAIN_SEEDS[$index] == $seed,
+                "the case is named after its seed"
+            );
 
             #[tokio::test(flavor = "multi_thread")]
             async fn $name() -> Test {
@@ -997,23 +1111,26 @@ mod no_second_execution {
     }
 
     case!(seed_1, 0, 1);
-    case!(seed_2, 1, 2);
-    case!(seed_3, 2, 3);
-    case!(seed_4, 3, 4);
-    case!(seed_5, 4, 5);
-    case!(seed_6, 5, 6);
-    case!(seed_7, 6, 7);
-    case!(seed_23, 7, 23);
+    case!(seed_8, 1, 8);
+    case!(seed_17, 2, 17);
+    case!(seed_2, 3, 2);
+    case!(seed_18, 4, 18);
+    case!(seed_5, 5, 5);
 
     #[test]
-    fn the_committed_seeds_hit_every_point_and_every_admitting_node_and_a_duplicate_through_each_node()
+    fn the_committed_seeds_hit_every_point_with_a_duplicate_through_another_node_and_every_admitting_node_and_a_duplicate_through_each_node()
      {
-        let schedules: Vec<Schedule> = SEEDS
+        let schedules: Vec<Schedule> = PLAIN_SEEDS
             .iter()
             .map(|seed| schedule_of(&mut Chaos::seeded(*seed)))
             .collect();
         for point in POINTS {
-            assert!(schedules.iter().any(|s| s.point == point), "{point:?}");
+            assert!(
+                schedules
+                    .iter()
+                    .any(|s| s.point == point && s.duplicate_through() != s.first_node),
+                "{point:?}"
+            );
         }
         for node in 0..NODES {
             assert!(
