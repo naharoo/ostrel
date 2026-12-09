@@ -335,6 +335,7 @@ async fn starting(
                 invalid_ops: Arc::new(|| latest.invalid_op_count()),
             },
         ),
+        None,
     );
 
     let control_port = if let (Some(_client), Some(control_auth)) =
@@ -472,6 +473,7 @@ async fn starting(
                     (client, clock),
                     config.auth.client.as_ref(),
                 ),
+                listener.max_concurrent_streams_per_connection,
             ));
         }
     }
@@ -484,7 +486,11 @@ async fn starting(
         .transpose()?;
     let data_ports = data_ports
         .into_iter()
-        .map(|(bound_listener, router)| bound_listener.listen().map(|listener| (listener, router)))
+        .map(|(bound_listener, router, streams)| {
+            bound_listener
+                .listen()
+                .map(|listener| (listener, router, streams))
+        })
         .collect::<Result<Vec<_>, _>>()?;
     if let Some((control_listener, admin_api)) = control_port {
         serve_port(
@@ -493,10 +499,18 @@ async fn starting(
             control_listener,
             &served,
             admin_api,
+            None,
         );
     }
-    for (listener, router) in data_ports {
-        serve_port(&mut ports, "a data listener", listener, &served, router);
+    for (listener, router, max_concurrent_streams) in data_ports {
+        serve_port(
+            &mut ports,
+            "a data listener",
+            listener,
+            &served,
+            router,
+            Some(max_concurrent_streams),
+        );
     }
 
     taken.handed_to_drain();

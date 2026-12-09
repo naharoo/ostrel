@@ -305,6 +305,7 @@ pub(super) fn serve_port(
     listener: tokio::net::TcpListener,
     connections: &Connections,
     router: Router,
+    max_concurrent_streams: Option<u32>,
 ) {
     if let Ok(address) = listener.local_addr() {
         tracing::info!(%address, "this node serves a port");
@@ -312,7 +313,13 @@ pub(super) fn serve_port(
     let stop = switch.signal();
     switch.run(
         name,
-        serving(listener, connections.clone(), router, None, stop),
+        serving(
+            listener,
+            connections.clone(),
+            router,
+            max_concurrent_streams,
+            stop,
+        ),
     );
 }
 
@@ -320,7 +327,7 @@ pub(super) fn serve_port(
 ///
 /// Every request carries the peer address of its connection as a `ConnectInfo<SocketAddr>`, because the Admin
 /// API's audit records and the token endpoint's rate limits both read it. `max_concurrent_streams` is the
-/// number of HTTP/2 streams a connection may have open at once; unset leaves the HTTP/2 library's own.
+/// number of HTTP/2 streams a connection may have open at once; unset advertises no limit.
 pub(super) async fn serving(
     listener: tokio::net::TcpListener,
     connections: Connections,
