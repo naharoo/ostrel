@@ -1,8 +1,6 @@
 //! The pure parts of the connections benchmark: the steps, the facts read from a node's process, what bounded
 //! the count and the summary of the runs.
 
-use crate::samples::{SummaryError, spread_of_counts};
-
 /// Why a fact of a process could not be read from what the machine reports.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FactsError {
@@ -42,39 +40,9 @@ pub struct Held {
     pub bound: Option<Bound>,
 }
 
-/// Several runs of the connections benchmark, in words.
-pub fn summary_line(runs: &[Held]) -> Result<String, SummaryError> {
-    let first = runs.first().ok_or(SummaryError::NoSamples)?;
-    let held = spread_of_counts(&runs.iter().map(|run| run.held as u64).collect::<Vec<_>>())?;
-    let resident = spread_of_counts(
-        &runs
-            .iter()
-            .map(|run| run.resident_bytes)
-            .collect::<Vec<_>>(),
-    )?;
-    let mut bounds: Vec<String> = Vec::new();
-    for bound in runs.iter().filter_map(|run| run.bound.as_ref()) {
-        let text = bound.to_string();
-        if !bounds.contains(&text) {
-            bounds.push(text);
-        }
-    }
-    let stopped = if bounds.is_empty() {
-        "nothing, every run held the count asked".to_owned()
-    } else {
-        bounds.join("; ")
-    };
-    Ok(format!(
-        "connections: asked {}, held {} [{}-{}] over {} runs, node resident {:.1} MiB [{:.1}-{:.1}] at that count; stopped by: {stopped}",
-        first.asked,
-        held.median,
-        held.min,
-        held.max,
-        runs.len(),
-        mebibytes(resident.median),
-        mebibytes(resident.min),
-        mebibytes(resident.max),
-    ))
+/// The line that tells what a run of the connections benchmark held.
+pub fn capacity_line(_held: &Held) -> String {
+    String::new()
 }
 
 #[expect(

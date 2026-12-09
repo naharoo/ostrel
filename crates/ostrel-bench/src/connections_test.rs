@@ -1,8 +1,7 @@
 use crate::connections::{
-    Bound, FactsError, Held, OpenFiles, classify, open_files_of_limits, resident_bytes_of_status,
-    steps, summary_line,
+    Bound, FactsError, Held, OpenFiles, capacity_line, classify, open_files_of_limits,
+    resident_bytes_of_status, steps,
 };
-use crate::samples::{Spread, SummaryError, spread_of_counts};
 
 const MIB: u64 = 1024 * 1024;
 
@@ -209,27 +208,6 @@ fn the_error_of_the_harness_wins_over_the_node_s_files() {
     );
 }
 
-#[test]
-fn the_median_of_counts_is_the_middle_and_the_mean_rounded_down_for_an_even_count() {
-    assert_eq!(
-        spread_of_counts(&[30, 10, 20]),
-        Ok(Spread {
-            median: 20,
-            min: 10,
-            max: 30
-        })
-    );
-    assert_eq!(
-        spread_of_counts(&[1, 4]),
-        Ok(Spread {
-            median: 2,
-            min: 1,
-            max: 4
-        })
-    );
-    assert_eq!(spread_of_counts(&[]), Err(SummaryError::NoSamples));
-}
-
 fn held(held: usize, resident_mib: u64, bound: Option<Bound>) -> Held {
     Held {
         asked: 20_000,
@@ -240,35 +218,17 @@ fn held(held: usize, resident_mib: u64, bound: Option<Bound>) -> Held {
 }
 
 #[test]
-fn runs_that_all_held_the_count_asked_say_nothing_stopped_them() {
-    let runs = [
-        held(20_000, 800, None),
-        held(20_000, 820, None),
-        held(20_000, 810, None),
-    ];
-
+fn a_run_that_held_the_count_asked_says_nothing_stopped_it() {
     assert_eq!(
-        summary_line(&runs).unwrap(),
-        "connections: asked 20000, held 20000 [20000-20000] over 3 runs, node resident 810.0 MiB [800.0-820.0] at that count; stopped by: nothing, every run held the count asked"
+        capacity_line(&held(20_000, 810, None)),
+        "connections: asked 20000, held 20000, node resident 810.0 MiB at that count; measured once, as a capacity and not a latency, so it has no spread; stopped by: nothing, the count asked was held"
     );
 }
 
 #[test]
-fn runs_that_stopped_report_the_distinct_bounds_in_the_order_met() {
-    let runs = [
-        held(10_000, 400, Some(Bound::HarnessFileDescriptors)),
-        held(12_000, 500, Some(Bound::HarnessFileDescriptors)),
-        held(20_000, 900, None),
-        held(11_000, 450, Some(Bound::HarnessPorts)),
-    ];
-
+fn a_run_that_stopped_says_what_bounded_it() {
     assert_eq!(
-        summary_line(&runs).unwrap(),
-        "connections: asked 20000, held 11500 [10000-20000] over 4 runs, node resident 475.0 MiB [400.0-900.0] at that count; stopped by: the harness ran out of file descriptors: a limit of the harness process, not of the node; the harness ran out of local ports to connect from: a limit of the machine, not of the node"
+        capacity_line(&held(11_000, 450, Some(Bound::HarnessPorts))),
+        "connections: asked 20000, held 11000, node resident 450.0 MiB at that count; measured once, as a capacity and not a latency, so it has no spread; stopped by: the harness ran out of local ports to connect from: a limit of the machine, not of the node"
     );
-}
-
-#[test]
-fn no_runs_have_no_summary() {
-    assert_eq!(summary_line(&[]), Err(SummaryError::NoSamples));
 }

@@ -40,6 +40,11 @@ pub fn render_runs(notes: &[String], rows: &[Aggregate]) -> String {
     table
 }
 
+/// The notes above the table: the CPUs, and how many times each benchmark ran.
+pub fn run_notes(_cpu_line: &str, _runs: usize) -> Vec<String> {
+    Vec::new()
+}
+
 const RUN_HEADER: [&str; 7] = ["name", "runs", "n", "p50 ms", "p99 ms", "max ms", "rate /s"];
 
 fn run_cells_of(row: &Aggregate) -> [String; 7] {

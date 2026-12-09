@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use crate::samples::{Aggregate, Spread};
-use crate::table::render_runs;
+use crate::table::{render_runs, run_notes};
 
 fn us(median: u64, min: u64, max: u64) -> Spread<Duration> {
     Spread {
@@ -65,4 +65,16 @@ fn a_table_of_no_benchmark_is_its_notes_the_header_and_the_rule() {
 
     assert!(table.starts_with("name | runs | n | p50 ms | p99 ms | max ms | rate /s\n"));
     assert_eq!(table.lines().count(), 2);
+}
+
+#[test]
+fn the_notes_give_the_cpus_the_runs_and_say_the_connections_benchmark_runs_once() {
+    assert_eq!(
+        run_notes("cpu affinity: node 0 on 0-1", 5),
+        [
+            "cpu affinity: node 0 on 0-1",
+            "runs: 5 of each benchmark, each on a rig of its own; every number is median [min-max] over them",
+            "connections: measured once on each Backend whatever the runs, as a capacity and not a latency",
+        ]
+    );
 }

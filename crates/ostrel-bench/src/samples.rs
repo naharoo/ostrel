@@ -66,18 +66,6 @@ pub fn spread_of_rates(values: &[f64]) -> Result<Spread<f64>, SummaryError> {
     Ok(Spread { median, min, max })
 }
 
-/// The median (the mean, rounded down, of the two middle values for an even count) and the extremes of `values`.
-pub fn spread_of_counts(values: &[u64]) -> Result<Spread<u64>, SummaryError> {
-    let mut sorted = values.to_vec();
-    sorted.sort_unstable();
-    let (min, max) = ends(&sorted)?;
-    let median = match middle(&sorted) {
-        Middle::One(value) => value,
-        Middle::Two(low, high) => low + (high - low) / 2,
-    };
-    Ok(Spread { median, min, max })
-}
-
 /// The runs of one benchmark as one row of spreads.
 pub fn aggregate(rows: &[Row]) -> Result<Aggregate, SummaryError> {
     let first = rows.first().ok_or(SummaryError::NoSamples)?;
