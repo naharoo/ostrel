@@ -8,12 +8,15 @@ use ostrel_backend::types::{
 use ostrel_backend::{Backend, Clock, ManualClock};
 use ostrel_config::{CapsConfig, RespondersConfig};
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, NodeId};
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, OutcomeCode, Progress};
+use ostrel_proto::ostrel::gateway::v1::{
+    ExchangePattern, Executed, OutcomeCode, Progress, RejectReason,
+};
 
 use super::*;
 use crate::responders::credits::{Granted, UnknownRegistration};
 use crate::responders::registration::RegistrationRequest;
 use crate::responders::result::ReportedResult;
+use crate::responders::settings::InstanceLabelsError;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
 use crate::test_support::{
     CallSettings, LOCAL_START_MICROS, SERVED_CONTRACT, access_token, authz_defaults,
@@ -275,6 +278,301 @@ async fn a_node_that_cannot_read_backend_time_tells_no_time_left() {
     let left = with_sessions!(&fixture, |sessions| { sessions.time_left(&claimed) });
 
     assert_eq!(left, None);
+}
+
+fn labelled(ops: &[&str], labels: &[(&str, &str)]) -> RegistrationRequest {
+    RegistrationRequest {
+        labels: Some(
+            labels
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect(),
+        ),
+        ..request(ops)
+    }
+}
+
+fn many_labels(count: usize) -> Vec<(String, String)> {
+    (0..count)
+        .map(|index| (format!("label-{index:02}"), "v".to_owned()))
+        .collect()
+}
+
+fn labelled_with(ops: &[&str], labels: Vec<(String, String)>) -> RegistrationRequest {
+    RegistrationRequest {
+        labels: Some(labels.into_iter().collect()),
+        ..request(ops)
+    }
+}
+
+async fn stored_labels(fixture: &Fixture, registered: &Registered) -> BTreeMap<String, String> {
+    fixture
+        .backend
+        .registration(&registered.reg_id)
+        .expect("the Backend holds the registration")
+        .0
+        .labels
+}
+
+fn zone(value: &str) -> (String, String) {
+    ("zone".to_owned(), value.to_owned())
+}
+
+#[tokio::test]
+async fn a_registration_without_labels_of_its_own_keeps_the_labels_of_the_sessions_hello() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+
+    let (unlabelled, empty) = with_sessions!(&fixture, |sessions| {
+        let unlabelled = sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted");
+        let empty = sessions
+            .register(&fixture.instance, &mut held, labelled(&[LOOKUP], &[]))
+            .await
+            .expect("the registration is accepted");
+        (unlabelled, empty)
+    });
+
+    assert_eq!(
+        (
+            stored_labels(&fixture, &unlabelled).await,
+            stored_labels(&fixture, &empty).await
+        ),
+        (
+            BTreeMap::from([zone("eu-west-1a")]),
+            BTreeMap::from([zone("eu-west-1a")])
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_registration_stores_its_own_labels_over_the_labels_of_the_sessions_hello() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(
+                &fixture.instance,
+                &mut held,
+                labelled(&[CREATE], &[("zone", "eu-west-1b"), ("tier", "hot")]),
+            )
+            .await
+            .expect("the registration is accepted")
+    });
+
+    assert_eq!(
+        stored_labels(&fixture, &registered).await,
+        BTreeMap::from([zone("eu-west-1b"), ("tier".to_owned(), "hot".to_owned())])
+    );
+}
+
+#[tokio::test]
+async fn two_registrations_of_one_session_declare_one_label_key_with_two_values_and_each_keeps_its_own()
+ {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+
+    let (first, second) = with_sessions!(&fixture, |sessions| {
+        let first = sessions
+            .register(
+                &fixture.instance,
+                &mut held,
+                labelled(&[CREATE], &[("color", "red")]),
+            )
+            .await
+            .expect("the first registration is accepted");
+        let second = sessions
+            .register(
+                &fixture.instance,
+                &mut held,
+                labelled(&[LOOKUP], &[("color", "blue")]),
+            )
+            .await
+            .expect("the second registration is accepted");
+        (first, second)
+    });
+
+    assert_eq!(
+        (
+            stored_labels(&fixture, &first).await,
+            stored_labels(&fixture, &second).await
+        ),
+        (
+            BTreeMap::from([("color".to_owned(), "red".to_owned()), zone("eu-west-1a")]),
+            BTreeMap::from([("color".to_owned(), "blue".to_owned()), zone("eu-west-1a")]),
+        )
+    );
+    assert_eq!(held.count(), 2);
+}
+
+#[tokio::test]
+async fn a_registration_may_carry_as_many_labels_as_an_instance_may() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    let mut at_the_bound = many_labels(15);
+    at_the_bound.push(zone("eu-west-1b"));
+
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(
+                &fixture.instance,
+                &mut held,
+                labelled_with(&[CREATE], at_the_bound),
+            )
+            .await
+            .expect("sixteen labels, the one the Hello shares replaced, are within the bound")
+    });
+
+    assert_eq!(stored_labels(&fixture, &registered).await.len(), 16);
+}
+
+#[tokio::test]
+async fn a_registration_whose_labels_with_the_sessions_are_more_than_an_instance_may_carry_is_refused_and_the_other_is_not_affected()
+ {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+
+    let (refused, other) = with_sessions!(&fixture, |sessions| {
+        let refused = sessions
+            .register(
+                &fixture.instance,
+                &mut held,
+                labelled_with(&[CREATE], many_labels(16)),
+            )
+            .await
+            .expect_err("seventeen labels with the one of the Hello");
+        fixture.backend.take_calls();
+        let other = sessions
+            .register(
+                &fixture.instance,
+                &mut held,
+                labelled(&[LOOKUP], &[("color", "blue")]),
+            )
+            .await
+            .expect("the other registration is accepted");
+        (refused, other)
+    });
+
+    assert!(
+        matches!(
+            &refused,
+            RegisterError::Refused(RegisterRefused::Labels(InstanceLabelsError::TooMany {
+                count: 17,
+                max: 16
+            }))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(held.count(), 1);
+    assert_eq!(
+        stored_labels(&fixture, &other).await,
+        BTreeMap::from([("color".to_owned(), "blue".to_owned()), zone("eu-west-1a")])
+    );
+}
+
+#[tokio::test]
+async fn a_registration_whose_label_has_no_name_or_is_too_long_is_refused_with_that_error_and_writes_nothing()
+ {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    fixture.backend.take_calls();
+
+    let (nameless, long) = with_sessions!(&fixture, |sessions| {
+        let nameless = sessions
+            .register(
+                &fixture.instance,
+                &mut held,
+                labelled(&[CREATE], &[("", "x")]),
+            )
+            .await
+            .expect_err("a label has a name");
+        let value = "v".repeat(250);
+        let long = sessions
+            .register(
+                &fixture.instance,
+                &mut held,
+                labelled(&[CREATE], &[("long", value.as_str())]),
+            )
+            .await
+            .expect_err("the label is 254 bytes");
+        (nameless, long)
+    });
+
+    assert!(
+        matches!(
+            &nameless,
+            RegisterError::Refused(RegisterRefused::Labels(InstanceLabelsError::EmptyName))
+        ),
+        "{nameless:?}"
+    );
+    assert!(
+        matches!(
+            &long,
+            RegisterError::Refused(RegisterRefused::Labels(InstanceLabelsError::LabelTooLong {
+                name,
+                bytes: 254,
+                max: 256,
+            })) if name == "long"
+        ),
+        "{long:?}"
+    );
+    assert_eq!(fixture.backend.take_calls(), Vec::new());
+    assert_eq!(held.count(), 0);
+}
+
+#[tokio::test]
+async fn a_refused_label_is_told_to_the_responder_as_an_invalid_argument_naming_what_broke_the_bound()
+ {
+    let refused = RegisterRefused::Labels(InstanceLabelsError::TooMany { count: 17, max: 16 });
+
+    assert_eq!(refused.reason(), RejectReason::InvalidArgument);
+    assert_eq!(
+        refused.violations(),
+        vec!["a responder instance carries 17 labels, more than the 16 allowed".to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn a_resume_re_binds_each_registration_with_its_own_labels_and_refuses_only_the_one_that_breaks_a_bound()
+ {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+
+    let resumed = with_sessions!(&fixture, |sessions| {
+        sessions
+            .resume(
+                &fixture.instance,
+                &mut held,
+                ResumeRequest {
+                    registrations: vec![
+                        labelled_with(&[CREATE], many_labels(16)),
+                        labelled(&[LOOKUP], &[("color", "blue")]),
+                    ],
+                    in_flight: Vec::new(),
+                },
+            )
+            .await
+            .expect("a refused registration does not fail the resume")
+    });
+
+    assert_eq!(resumed.registrations.len(), 2);
+    assert_eq!(
+        resumed.registrations[0],
+        Err(RegisterRefused::Labels(InstanceLabelsError::TooMany {
+            count: 17,
+            max: 16
+        }))
+    );
+    let kept = resumed.registrations[1]
+        .as_ref()
+        .expect("the second registration is re-bound");
+    assert_eq!(
+        stored_labels(&fixture, kept).await,
+        BTreeMap::from([("color".to_owned(), "blue".to_owned()), zone("eu-west-1a")])
+    );
 }
 
 #[tokio::test]
