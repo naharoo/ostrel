@@ -331,6 +331,8 @@ async fn the_deadline_reaches_the_handler_on_another_node_long_before_its_next_h
 /// One minute past the fifteen the access tokens of a default cluster last: the node closes the Session of a
 /// responder whose token has expired at its next check.
 const PAST_THE_TOKEN: Duration = Duration::from_mins(16);
+/// How far the clock still has to go from [`PAST_THE_TOKEN`] to pass the deadline of a call given `CALL_TIMEOUT`.
+const REST_OF_THE_DEADLINE: Duration = Duration::from_secs(4 * 60 + 1);
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_deadline_that_passes_while_the_responder_has_no_session_reaches_its_handler_with_the_first_heartbeat_of_the_next_one()
@@ -363,7 +365,7 @@ async fn a_deadline_that_passes_while_the_responder_has_no_session_reaches_its_h
         )
         .await?;
     cluster
-        .advance_clock(CALL_TIMEOUT + Duration::from_secs(1) - PAST_THE_TOKEN)
+        .advance_clock(REST_OF_THE_DEADLINE)
         .await?;
     let completion = bounded("the deadline", GRACE + CLOCK_REFRESH, handle.result()).await?;
     through_relay.release(Rpc::Session, Direction::ToNode);
