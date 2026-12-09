@@ -73,12 +73,12 @@ match orders.attach_create(call_id).await? {
     OrdersCreateAttachment::Ended(ended) => tracing::info!("{ended:?}"),
 }
 
-// broadcast: the decided call with every branch; branches() hands them over as they end instead
+// broadcast
 let notices = NoticesClient::new(&ostrel);
-match notices.announce(pb::Total::default()).collect().await {
-    Ok(all) => tracing::info!("{} branches", all.branches().len()),
-    Err(failed) => tracing::info!("{} branches before it failed", failed.branches().len()),
-}
+let branches = notices.announce(pb::Total::default()).branches().await?; // Stream<Item = NoticesAnnounceBranch>, one as each ends
+tracing::info!("{}", branches.call_id());
+let all = notices.announce(pb::Total::default()).collect().await?; // NoticesAnnounceCollected: outcome() and branches(); the error of a call decided without a response keeps its branches
+tracing::info!("{} branches", all.branches().len());
 
 // progress of any call
 let res = orders
