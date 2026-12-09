@@ -13,7 +13,7 @@ use crate::responder::reported::{Failed, Reported};
 use crate::responder::test_support::{
     CALL, CREATE, DEADLINE, OTHER_CALL, attempt, captured, echoing, handler, invoked,
 };
-use crate::test_support::{NOW, at};
+use crate::test_support::{NOW, at, within_real_time};
 
 fn now() -> SystemTime {
     at(NOW)
@@ -986,10 +986,11 @@ async fn stopped_after_each(
         advance(*span).await;
         tokio::task::yield_now().await;
         if index + 1 == spans.len() {
-            tokio::select! {
-                _finished = attempts.finish_next() => {}
-                () = sleep(Duration::from_secs(1)) => {}
-            }
+            within_real_time(
+                "the stopped handler to finish",
+                attempts.finish_next(),
+            )
+            .await;
         }
         told.push(stopped.load(Ordering::SeqCst));
     }
