@@ -50,7 +50,10 @@ fn only_a_call_queued_for_an_op_and_group_of_the_registration_wakes_it() {
     let second = poll(&mut watch);
     let third = poll(&mut watch);
 
-    assert_eq!((first, second, third), (Poll::Ready(()), Poll::Ready(()), Poll::Pending));
+    assert_eq!(
+        (first, second, third),
+        (Poll::Ready(()), Poll::Ready(()), Poll::Pending)
+    );
 }
 
 #[test]

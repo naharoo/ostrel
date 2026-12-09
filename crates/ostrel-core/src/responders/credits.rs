@@ -8,6 +8,7 @@ use ostrel_backend::{BackendError, CLAIM_REPLAY_WINDOW};
 use ostrel_proto::identifiers::{AttemptRef, RegId};
 use tokio::time::Instant;
 
+use super::queue_watch::QueueWatch;
 use super::settings::Capacity;
 
 /// The registrations of one Session, each with the credits its responder granted and the attempts the node
@@ -37,6 +38,8 @@ struct HeldRegistration {
     /// Whether the responder gave the registration up. It is kept only for the claim in `unanswered`, until a
     /// repeat of it is answered: it counts as no registration, holds no credit and takes no grant.
     released: bool,
+    /// The notifications of the queues the registration claims from, where the Backend publishes them.
+    queues: Option<QueueWatch>,
 }
 
 /// A claim the Backend did not answer in a way that says what it took.
@@ -108,7 +111,32 @@ impl SessionRegistrations {
                 claims: 0,
                 unanswered: None,
                 released: false,
+                queues: None,
             });
+    }
+
+    /// Keeps the notifications of the queues a registration claims from, for as long as the Session holds it.
+    /// A registration the Session does not hold is not watched.
+    pub fn watch_queues(&mut self, reg_id: &RegId, queues: QueueWatch) {
+        if let Some(held) = self.held.get_mut(reg_id).filter(|held| !held.released) {
+            held.queues = Some(queues);
+        }
+    }
+
+    /// The registration a call was queued for, which then claims at once instead of at the poll interval. It
+    /// stays pending while none was. Dropping it loses nothing: a call queued meanwhile is read by the next.
+    pub async fn next_wake(&mut self) -> RegId {
+        std::future::poll_fn(|context| {
+            for (reg_id, held) in &mut self.held {
+                if let Some(queues) = held.queues.as_mut()
+                    && queues.poll_enqueued(context).is_ready()
+                {
+                    return std::task::Poll::Ready(*reg_id);
+                }
+            }
+            std::task::Poll::Pending
+        })
+        .await
     }
 
     /// Gives the registration up. The attempts it claimed keep running on the Session, which still holds them
@@ -121,6 +149,7 @@ impl SessionRegistrations {
         if held.unanswered.is_some() {
             held.released = true;
             held.credits = 0;
+            held.queues = None;
         } else {
             self.held.remove(reg_id);
         }

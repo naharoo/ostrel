@@ -10,6 +10,7 @@ pub mod credits;
 pub mod detail;
 pub mod heartbeat;
 pub mod invocation_types;
+pub mod queue_watch;
 pub mod registration;
 pub mod responder_contract;
 pub mod result;
@@ -38,6 +39,7 @@ pub use self::credits::{
 };
 pub use self::heartbeat::{AttemptHeartbeat, InvalidProgressReport, ProgressReport};
 pub use self::invocation_types::InvocationTypes;
+pub use self::queue_watch::QueueWatch;
 pub use self::registration::{
     AcceptedRegistration, RegisterRefused, RegistrationRequest, RegistrationRules,
     accept_registration,
@@ -49,6 +51,7 @@ pub use self::session_token::{SessionToken, Unauthenticated};
 pub use self::settings::{Capacity, InstanceLabels, InstanceLabelsError};
 use crate::dispatch::{Dispatcher, GroupDraw};
 use crate::node_clock::NodeClock;
+use crate::subscriptions::Subscriptions;
 /// The Backend types these use cases carry, re-exported for the driving adapter that serves a Session and
 /// may not depend on `ostrel-backend` itself.
 pub use ostrel_backend::BackendError;
@@ -163,6 +166,7 @@ pub struct ResponderSessions<'a> {
     responders: RespondersConfig,
     caps: CapsConfig,
     node_id: NodeId,
+    subscriptions: Subscriptions,
     waking: Option<Waking>,
 }
 
@@ -197,6 +201,7 @@ impl<'a> ResponderSessions<'a> {
             responders: responders.clone(),
             caps: caps.clone(),
             node_id,
+            subscriptions: Subscriptions::of_node(backend.capabilities(), node_id),
             waking: None,
         }
     }
@@ -259,6 +264,13 @@ impl<'a> ResponderSessions<'a> {
         )
         .map_err(RegisterError::Refused)?;
         let lease_expires_at = self.lease_end()?;
+        let queues = QueueWatch::open(
+            self.backend,
+            &self.subscriptions,
+            &accepted.group,
+            &accepted.ops,
+        )
+        .await;
         self.backend
             .register(Registration {
                 reg_id: accepted.reg_id,
@@ -284,6 +296,9 @@ impl<'a> ResponderSessions<'a> {
                 | BackendError::Internal { .. }) => RegisterError::Backend(other),
             })?;
         held.hold(accepted.reg_id, accepted.capacity);
+        if let Some(queues) = queues {
+            held.watch_queues(&accepted.reg_id, queues);
+        }
         self.ask_for_a_wake(&accepted.ops);
         Ok(Registered {
             reg_id: accepted.reg_id,
