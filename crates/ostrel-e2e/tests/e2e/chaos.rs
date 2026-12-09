@@ -996,16 +996,19 @@ mod exact_quotas {
     use ostrel_e2e::chaos::{Chaos, REPLAY_VAR, SEEDS, seed_of_case};
     use ostrel_e2e::cluster::Cluster;
     use ostrel_e2e::config_options::ConfigOptions;
+    use ostrel_e2e::interference::Interventions;
     use ostrel_e2e::metrics;
+    use ostrel_e2e::node::Node;
+    use ostrel_e2e::responder_process::ResponderProcess;
     use ostrel_e2e::retry_wait::Wait;
     use ostrel_e2e::wait::{GRACE, bounded, until};
     use ostrel_e2e::warehouse::Behaviour;
     use ostrel_proto::identifiers::CallId;
     use ostrel_proto::ostrel::gateway::v1::CallState as WireState;
-    use ostrel_sdk::{Attachment, Call, CallHandle, Client, Completion, Executed, OutcomeCode};
+    use ostrel_sdk::{Attachment, Call, Client, Completion, Executed, OutcomeCode};
     use tokio::task::JoinSet;
 
-    use super::no_call_is_lost::{NODES, survivor_of};
+    use super::no_call_is_lost::{DISPATCH_GRACE, NODES, survivor_of};
     use crate::quotas::{
         CALL_TIMEOUT, CREATE, MOVE, PAST_THE_NODE_LEASE, SLOW_RATE, WHOLE, ended_as, quota_options,
         rate_quota, slots_quota,
@@ -1018,8 +1021,11 @@ mod exact_quotas {
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(super) enum When {
-        BeforeTheStorm,
-        AfterTheStorm,
+        Before,
+        /// The victim holds the dispatch of every call it admitted, so those calls are admitted in the Backend
+        /// and unanswered while the storm runs; it is killed once the storm is answered.
+        During,
+        After,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1040,7 +1046,7 @@ mod exact_quotas {
 
     pub(super) fn schedule_of(chaos: &mut Chaos) -> Schedule {
         let victim = chaos.which_of("victim", [0_usize, 1, 2]);
-        let when = chaos.at_which_of("kill", [When::BeforeTheStorm, When::AfterTheStorm]);
+        let when = chaos.at_which_of("kill", [When::Before, When::During, When::After]);
         let through_the_victim =
             chaos.which_of("held call admitted through the victim", [0_usize, 1, 2, 3]);
         let mut admitting = [victim; BUDGET];
@@ -1072,7 +1078,7 @@ mod exact_quotas {
     ) -> Result<Vec<Client>, Box<dyn std::error::Error>> {
         let mut callers = Vec::new();
         for node in 0..NODES {
-            if schedule.when == When::AfterTheStorm || node != schedule.victim {
+            if schedule.when == When::After || node != schedule.victim {
                 callers.push(cluster.client(node).await?);
             }
         }
@@ -1093,7 +1099,7 @@ mod exact_quotas {
     type Refusal = (OutcomeCode, Executed, Option<Duration>);
 
     enum Answer {
-        Admitted(CallHandle),
+        Admitted,
         Refused(Refusal),
     }
 
@@ -1111,7 +1117,7 @@ mod exact_quotas {
                 .clone();
             sent.spawn(async move {
                 match caller.start(call).await {
-                    Ok(Attachment::Running(handle)) => Answer::Admitted(handle),
+                    Ok(Attachment::Running(_)) => Answer::Admitted,
                     Ok(Attachment::Ended(Completion::Failed(failure))) | Err(failure) => {
                         Answer::Refused((failure.code(), failure.executed(), failure.retry_after()))
                     }
@@ -1157,39 +1163,108 @@ mod exact_quotas {
         Ok(admitted)
     }
 
-    async fn play_concurrency(schedule: Schedule) -> Test {
-        let mut cluster = cluster_with(quota_options(
-            NODES,
-            &slots_quota("move-slots", MOVE, u32::try_from(BUDGET)?),
-            ConfigOptions::default(),
-        ))
-        .await?;
-        let mut responder = cluster.responder(survivor_of(schedule.victim), "warehouse", 16)?;
-        let mut everyone = Vec::new();
-        for node in 0..NODES {
-            everyone.push(cluster.client(node).await?);
-        }
-        let probe = everyone.first().ok_or("no caller")?.clone();
-        cluster.until_serving(&probe).await?;
+    /// The ids of the calls the Backend holds a record of.
+    async fn recorded_calls(cluster: &Cluster) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        let mut ids: Vec<String> = cluster
+            .redis
+            .call_record_keys()
+            .await?
+            .iter()
+            .filter(|key| !key.ends_with(":result"))
+            .filter_map(|key| key.rsplit_once("call:").map(|(_, id)| id.to_owned()))
+            .collect();
+        ids.sort();
+        ids.dedup();
+        Ok(ids)
+    }
 
-        let before = admitted_by_each_node(&cluster).await?;
-        let mut admitted = Vec::new();
+    /// The pid of the victim and the interventions on it.
+    fn victim_of(
+        cluster: &Cluster,
+        schedule: Schedule,
+    ) -> Result<(Interventions, u32), Box<dyn std::error::Error>> {
+        let pid = cluster
+            .nodes
+            .get(schedule.victim)
+            .and_then(Node::pid)
+            .ok_or("the victim has no process")?;
+        Ok((Interventions::in_dir(cluster.dir().to_path_buf()), pid))
+    }
+
+    async fn until_held_dispatches(interventions: &Interventions, pid: u32, wanted: usize) -> Test {
+        until("the victim holding a dispatch", GRACE, || async {
+            let said = interventions.acknowledged(pid).ok()?;
+            (said.iter().filter(|line| *line == "held dispatch").count() == wanted).then_some(())
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// What a start that never answered ended with once its node was killed.
+    type Unanswered = Option<(OutcomeCode, Executed)>;
+
+    async fn unanswered_after_the_kill(mut starts: JoinSet<Unanswered>, held: usize) -> Test {
+        let mut ended = Vec::new();
+        while let Some(done) = bounded("a held start ending", GRACE * 3, starts.join_next()).await?
+        {
+            ended.push(done?);
+        }
+        assert_eq!(
+            ended,
+            vec![Some((OutcomeCode::Unavailable, Executed::Unknown)); held],
+            "the starts of the calls the killed node held"
+        );
+        Ok(())
+    }
+
+    /// Admits the `BUDGET` held calls one by one in the scheduled order and answers what the Backend knew before,
+    /// the starts the victim holds and their tags. The calls through the victim are held after their admit was
+    /// applied when the kill is `During`; the others are running at the responder once this answers.
+    async fn admit_in_order(
+        cluster: &Cluster,
+        schedule: Schedule,
+        everyone: &[Client],
+        responder: &ResponderProcess,
+    ) -> Result<(Vec<String>, JoinSet<Unanswered>, Vec<String>), Box<dyn std::error::Error>> {
+        let (interventions, pid) = victim_of(cluster, schedule)?;
+        let known = recorded_calls(cluster).await?;
+
+        let before = admitted_by_each_node(cluster).await?;
+        if schedule.when == When::During {
+            interventions.hold(pid, "dispatch")?;
+        }
+        let mut held_by_the_victim = JoinSet::new();
+        let mut held_tags = Vec::new();
         for (position, node) in schedule.admitting.iter().enumerate() {
             let caller = everyone.get(*node).ok_or("no caller of the node")?;
             let tag = format!("slot-{position}");
-            admitted.push(accepted(caller, held_call(&tag)?).await?);
-            responder
-                .event(
-                    "a held call starting",
-                    &format!(
-                        "started {}",
-                        Behaviour::Gate("held".to_owned()).order_id(&tag)
-                    ),
-                    GRACE,
-                )
-                .await?;
+            if schedule.when == When::During && *node == schedule.victim {
+                let caller = caller.clone();
+                let call = held_call(&tag)?;
+                held_by_the_victim.spawn(async move {
+                    caller
+                        .start(call)
+                        .await
+                        .err()
+                        .map(|failure| (failure.code(), failure.executed()))
+                });
+                held_tags.push(tag);
+                until_held_dispatches(&interventions, pid, held_tags.len()).await?;
+            } else {
+                accepted(caller, held_call(&tag)?).await?;
+                responder
+                    .event(
+                        "a held call starting",
+                        &format!(
+                            "started {}",
+                            Behaviour::Gate("held".to_owned()).order_id(&tag)
+                        ),
+                        GRACE,
+                    )
+                    .await?;
+            }
         }
-        let after = admitted_by_each_node(&cluster).await?;
+        let after = admitted_by_each_node(cluster).await?;
         let by_node: Vec<f64> = after
             .iter()
             .zip(&before)
@@ -1197,28 +1272,87 @@ mod exact_quotas {
             .collect();
         let expected: Vec<f64> = (0..NODES)
             .map(|node| {
-                schedule
-                    .admitting
-                    .iter()
-                    .filter(|admitting| **admitting == node)
-                    .count() as f64
+                f64::from(
+                    u8::try_from(
+                        schedule
+                            .admitting
+                            .iter()
+                            .filter(|admitting| **admitting == node)
+                            .count(),
+                    )
+                    .unwrap_or(u8::MAX),
+                )
             })
             .collect();
         assert_eq!(by_node, expected, "the calls each node admitted");
-        assert!(
-            by_node
-                .get(schedule.victim)
-                .is_some_and(|count| *count >= 1.0),
-            "no held call was admitted through the victim"
-        );
 
-        if schedule.when == When::BeforeTheStorm {
+        Ok((known, held_by_the_victim, held_tags))
+    }
+
+    /// Releases the held calls and answers once every admitted call is completed in the Backend and the slot of an
+    /// ended call is free again.
+    async fn ends_and_frees(
+        cluster: &Cluster,
+        schedule: Schedule,
+        responder: &mut ResponderProcess,
+        admitted: Vec<String>,
+        survivor: &Client,
+    ) -> Test {
+        responder.release("held").await?;
+        for id in admitted {
+            let id: CallId = id.parse()?;
+            until(
+                "an admitted call completed in the Backend",
+                GRACE * 3,
+                || async {
+                    let status = recorded(cluster, survivor_of(schedule.victim), id)
+                        .await
+                        .ok()?;
+                    (status.state() == WireState::Completed).then_some(())
+                },
+            )
+            .await?;
+        }
+        let freed = storm(
+            std::slice::from_ref(survivor),
+            vec![move_call(
+                &Behaviour::Answer,
+                "after-the-end",
+                CALL_TIMEOUT,
+            )?],
+        )
+        .await?;
+        assert!(
+            matches!(freed.as_slice(), [Answer::Admitted]),
+            "the slot of an ended call is free"
+        );
+        Ok(())
+    }
+
+    async fn play_concurrency(schedule: Schedule) -> Test {
+        let mut options = quota_options(
+            NODES,
+            &slots_quota("move-slots", MOVE, u32::try_from(BUDGET)?),
+            ConfigOptions::default(),
+        );
+        options.timing.dispatch_grace = DISPATCH_GRACE;
+        let mut cluster = cluster_with(options).await?;
+        let mut responder = cluster.responder(survivor_of(schedule.victim), "warehouse", 16)?;
+        let mut everyone = Vec::new();
+        for node in 0..NODES {
+            everyone.push(cluster.client(node).await?);
+        }
+        let probe = everyone.first().ok_or("no caller")?.clone();
+        cluster.until_serving(&probe).await?;
+        let (known, held_by_the_victim, held_tags) =
+            admit_in_order(&cluster, schedule, &everyone, &responder).await?;
+        if schedule.when == When::Before {
             kill(&mut cluster, schedule.victim).await?;
         }
         let callers: Vec<Client> = everyone
             .iter()
             .enumerate()
-            .filter(|(node, _)| schedule.when == When::AfterTheStorm || *node != schedule.victim)
+            .filter(|(node, _)| schedule.when != When::Before || *node != schedule.victim)
             .map(|(_, caller)| caller.clone())
             .collect();
         let calls = (BUDGET..STORM)
@@ -1228,7 +1362,7 @@ mod exact_quotas {
         let refused: Vec<_> = refused
             .into_iter()
             .map(|answer| match answer {
-                Answer::Admitted(_) => None,
+                Answer::Admitted => None,
                 Answer::Refused(refusal) => Some(refusal),
             })
             .collect();
@@ -1239,10 +1373,17 @@ mod exact_quotas {
                 STORM - BUDGET
             ]
         );
+        let admitted: Vec<String> = recorded_calls(&cluster)
+            .await?
+            .into_iter()
+            .filter(|id| !known.contains(id))
+            .collect();
+        assert_eq!(admitted.len(), BUDGET, "the calls the Backend admitted");
 
-        if schedule.when == When::AfterTheStorm {
+        if schedule.when != When::Before {
             kill(&mut cluster, schedule.victim).await?;
         }
+        unanswered_after_the_kill(held_by_the_victim, held_tags.len()).await?;
         cluster.advance_clock(PAST_THE_NODE_LEASE).await?;
         cluster.until_reapers_passed(ExpiryKind::NodeLease).await?;
         let survivor = cluster.client(survivor_of(schedule.victim)).await?;
@@ -1256,35 +1397,22 @@ mod exact_quotas {
             "a call is admitted although every slot is held, even those admitted through the lost node"
         );
 
-        responder.release("held").await?;
-        let ids: Vec<CallId> = admitted.iter().map(CallHandle::call_id).collect();
-        for id in ids {
-            until(
-                "an admitted call completed in the Backend",
-                GRACE * 3,
-                || async {
-                    let status = recorded(&cluster, survivor_of(schedule.victim), id)
-                        .await
-                        .ok()?;
-                    (status.state() == WireState::Completed).then_some(())
-                },
-            )
-            .await?;
+        if !held_tags.is_empty() {
+            cluster.advance_clock(DISPATCH_GRACE).await?;
+            for tag in &held_tags {
+                responder
+                    .event(
+                        "a call the lost node held starting",
+                        &format!(
+                            "started {}",
+                            Behaviour::Gate("held".to_owned()).order_id(tag)
+                        ),
+                        GRACE,
+                    )
+                    .await?;
+            }
         }
-        let freed = storm(
-            std::slice::from_ref(&survivor),
-            vec![move_call(
-                &Behaviour::Answer,
-                "after-the-end",
-                CALL_TIMEOUT,
-            )?],
-        )
-        .await?;
-        assert!(
-            matches!(freed.as_slice(), [Answer::Admitted(_)]),
-            "the slot of an ended call is free"
-        );
-        Ok(())
+        ends_and_frees(&cluster, schedule, &mut responder, admitted, &survivor).await
     }
 
     async fn rate(case: usize) -> Test {
@@ -1311,11 +1439,32 @@ mod exact_quotas {
         let callers = live_callers(&cluster, schedule).await?;
         let probe = callers.first().ok_or("no caller")?.clone();
         cluster.until_serving(&probe).await?;
-        if schedule.when == When::BeforeTheStorm {
+        if schedule.when == When::Before {
             kill(&mut cluster, schedule.victim).await?;
         }
+        let known = recorded_calls(&cluster).await?;
+        let (interventions, pid) = victim_of(&cluster, schedule).ok().unzip();
+        let mut held_by_the_victim = JoinSet::new();
+        let held = usize::from(schedule.when == When::During);
+        if held == 1 {
+            let (interventions, pid) = interventions.zip(pid).ok_or("the victim has no process")?;
+            interventions.hold(pid, "dispatch")?;
+            let victim = cluster.client(schedule.victim).await?;
+            let call = crate::support::create_call(
+                &Behaviour::Answer.order_id("rate-held"),
+                CALL_TIMEOUT,
+            )?;
+            held_by_the_victim.spawn(async move {
+                victim
+                    .start(call)
+                    .await
+                    .err()
+                    .map(|failure| (failure.code(), failure.executed()))
+            });
+            until_held_dispatches(&interventions, pid, 1).await?;
+        }
         let mut sent = JoinSet::new();
-        for number in 0..STORM {
+        for number in 0..STORM - held {
             let caller = callers
                 .get(number % callers.len())
                 .ok_or("no caller")?
@@ -1336,7 +1485,7 @@ mod exact_quotas {
         let throttled = crate::quotas::throttled(Wait::Whole);
         assert_eq!(
             ended.iter().filter(|end| **end == ok).count(),
-            BUDGET,
+            BUDGET - held,
             "{ended:?}"
         );
         assert_eq!(
@@ -1344,10 +1493,17 @@ mod exact_quotas {
             STORM - BUDGET,
             "{ended:?}"
         );
+        let admitted = recorded_calls(&cluster)
+            .await?
+            .into_iter()
+            .filter(|id| !known.contains(id))
+            .count();
+        assert_eq!(admitted, BUDGET, "the calls the Backend admitted");
 
-        if schedule.when == When::AfterTheStorm {
+        if schedule.when != When::Before {
             kill(&mut cluster, schedule.victim).await?;
         }
+        unanswered_after_the_kill(held_by_the_victim, held).await?;
         let survivor = cluster.client(survivor_of(schedule.victim)).await?;
         let later =
             crate::support::create_call(&Behaviour::Answer.order_id("rate-later"), CALL_TIMEOUT)?;
@@ -1400,7 +1556,7 @@ mod exact_quotas {
                 "node {victim}"
             );
         }
-        for when in [When::BeforeTheStorm, When::AfterTheStorm] {
+        for when in [When::Before, When::During, When::After] {
             assert!(schedules.iter().any(|s| s.when == when), "{when:?}");
         }
     }
