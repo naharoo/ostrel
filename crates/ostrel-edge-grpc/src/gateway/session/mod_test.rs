@@ -93,6 +93,9 @@ async fn the_first_frame_of_a_session_must_be_its_hello() {
     );
 }
 
+/// The frame is already queued behind the `Hello` when the node opens the Session, which no client can arrange
+/// through a real connection: the node refuses only a frame it has read by then, and a client cannot order its
+/// second frame before that read.
 #[tokio::test(start_paused = true)]
 async fn a_frame_a_responder_sent_before_its_welcome_is_refused() {
     let node = FakeNode::new();
