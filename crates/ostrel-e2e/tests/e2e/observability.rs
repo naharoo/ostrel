@@ -109,24 +109,24 @@ async fn the_trace_a_caller_names_reaches_the_responder_and_the_log_lines_of_the
     let lines = logged(&cluster);
     let of_the_call: Vec<&Value> = lines
         .iter()
-        .filter(|line| {
-            line["call_id"] == cancelled_id.to_string()
-                && line["msg"] == "a party cancelled the call it waits on"
-        })
+        .filter(|line| line["call_id"] == cancelled_id.to_string())
         .collect();
+    let cancel_lines = of_the_call
+        .iter()
+        .filter(|line| line["msg"] == "a party cancelled the call it waits on")
+        .count();
 
     let trace = invocation.trace.ok_or("the invocation carries no trace")?;
     assert!(
         trace.traceparent.starts_with(&format!("00-{TRACE_ID}-")),
         "{trace:?}"
     );
-    assert_eq!(of_the_call.len(), 1, "{of_the_call:?}");
-    let line = of_the_call[0];
-    assert_eq!(line["msg"], "a party cancelled the call it waits on");
-    assert_eq!(line["trace_id"], TRACE_ID);
-    assert_eq!(line["op"], Invoices::ISSUE);
-    assert_eq!(line["client_id"], "e2e-client");
-    assert_eq!(line["call_id"], cancelled_id.to_string());
+    assert_eq!(cancel_lines, 1, "{of_the_call:?}");
+    for line in &of_the_call {
+        assert_eq!(line["trace_id"], TRACE_ID, "{line}");
+        assert_eq!(line["op"], Invoices::ISSUE, "{line}");
+        assert_eq!(line["client_id"], "e2e-client", "{line}");
+    }
     Ok(())
 }
 
