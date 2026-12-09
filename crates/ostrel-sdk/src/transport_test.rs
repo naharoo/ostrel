@@ -1013,6 +1013,7 @@ enum Treatment {
 struct ScriptedPeer {
     address: SocketAddr,
     seen: Arc<Mutex<Vec<usize>>>,
+    headers: Arc<Mutex<Vec<http::HeaderMap>>>,
 }
 
 impl ScriptedPeer {
@@ -1023,8 +1024,10 @@ impl ScriptedPeer {
             .expect("the test's own listener");
         let address = listener.local_addr().expect("the test's own address");
         let seen = Arc::new(Mutex::new(Vec::new()));
+        let headers = Arc::new(Mutex::new(Vec::new()));
         let script = Arc::new(Mutex::new(VecDeque::from(treatments)));
         let recorded = Arc::clone(&seen);
+        let recorded_headers = Arc::clone(&headers);
         tokio::spawn(async move {
             let listener = TcpListener::from_std(listener).expect("the test's own listener");
             let mut connections = 0_usize;
@@ -1036,10 +1039,15 @@ impl ScriptedPeer {
                     stream,
                     Arc::clone(&script),
                     Arc::clone(&recorded),
+                    Arc::clone(&recorded_headers),
                 ));
             }
         });
-        Self { address, seen }
+        Self {
+            address,
+            seen,
+            headers,
+        }
     }
 
     async fn serve(
@@ -1047,11 +1055,16 @@ impl ScriptedPeer {
         stream: tokio::net::TcpStream,
         script: Arc<Mutex<VecDeque<Treatment>>>,
         seen: Arc<Mutex<Vec<usize>>>,
+        headers: Arc<Mutex<Vec<http::HeaderMap>>>,
     ) {
         let Ok(mut served) = h2::server::handshake(stream).await else {
             return;
         };
-        while let Some(Ok((_request, mut respond))) = served.accept().await {
+        while let Some(Ok((request, mut respond))) = served.accept().await {
+            headers
+                .lock()
+                .expect("the test's own record")
+                .push(request.headers().clone());
             seen.lock().expect("the test's own record").push(connection);
             let treatment = script
                 .lock()
@@ -1076,6 +1089,11 @@ impl ScriptedPeer {
                 Treatment::GoAway(reason) => served.abrupt_shutdown(reason),
             }
         }
+    }
+
+    /// The headers of each request, in the order they arrived.
+    fn headers(&self) -> Vec<http::HeaderMap> {
+        self.headers.lock().expect("the test's own record").clone()
     }
 
     /// The connection each request arrived on, in the order they arrived.
@@ -1308,4 +1326,33 @@ async fn a_keyed_call_every_sending_of_which_the_peer_refuses_is_written_eight_t
         8,
         "four submissions, each written once more when proved never written"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_second_sending_on_a_fresh_connection_carries_the_headers_of_the_first() {
+    let peer = ScriptedPeer::serving(vec![Treatment::Refuse, answered_not_found()]);
+    let client = client_of(peer.address).await;
+
+    let failure = started(&client, unkeyed_call()).await;
+
+    assert_eq!(failure.interruption(), Some(&not_found()));
+    assert_eq!(peer.seen(), vec![0, 1]);
+    let identity = |headers: &http::HeaderMap| {
+        ["authorization", SDK, CAPABILITIES_OF_SDK].map(|name| {
+            headers
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned)
+        })
+    };
+    let sent = peer.headers();
+    assert_eq!(
+        identity(&sent[0]),
+        [
+            Some("Bearer at-1".to_owned()),
+            Some(format!("{SDK_NAME}/{SDK_VERSION}")),
+            Some(capabilities_of(Following::Result).to_owned()),
+        ]
+    );
+    assert_eq!(identity(&sent[1]), identity(&sent[0]));
 }
