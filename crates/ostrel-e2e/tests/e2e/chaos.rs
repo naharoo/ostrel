@@ -271,7 +271,10 @@ mod no_call_is_lost {
                 .ok_or("the victim has no process")?)
         }
 
-        /// Kills the victim and points both proxies that front it at a survivor.
+        /// Kills the victim, points both proxies that front it at a survivor, and replaces the caller, if its
+        /// connection was the victim's, by a client connected after the re-point as the same registered client:
+        /// the proxy ends the old connection when it notices the node's death, so a new call started on the old
+        /// client can be handed to a connection that is being torn down and is lost unwritten.
         async fn kill_victim(&mut self) -> Test {
             let victim = self.schedule.victim;
             self.cluster
@@ -286,6 +289,12 @@ mod no_call_is_lost {
             }
             if self.schedule.responder_node() == victim {
                 self.responder_front.point_at(survivor);
+            }
+            if self.schedule.caller_node() == victim {
+                self.caller = self
+                    .cluster
+                    .client_of(&self.caller_front.endpoint())
+                    .await?;
             }
             Ok(())
         }
@@ -335,7 +344,7 @@ mod no_call_is_lost {
             self.interventions.hold(pid, "dispatch")?;
             let call = create_call(&self.order_a, LONGEST_CALL)?;
             let caller = self.caller.clone();
-            let (repointed, node_replaced) = tokio::sync::oneshot::channel::<()>();
+            let (repointed, node_replaced) = tokio::sync::oneshot::channel::<Client>();
             let waiting = tokio::spawn(async move {
                 let Err(failure) = caller.start(call.clone()).await else {
                     return Err("the call was accepted although its dispatch was held".to_owned());
@@ -347,8 +356,8 @@ mod no_call_is_lost {
                         "the first start did not end unavailable: {failure:?}"
                     ));
                 }
-                node_replaced.await.map_err(|gone| gone.to_string())?;
-                let handle = accepted(&caller, call)
+                let reconnected = node_replaced.await.map_err(|gone| gone.to_string())?;
+                let handle = accepted(&reconnected, call)
                     .await
                     .map_err(|refused| refused.to_string())?;
                 let call_id = handle.call_id();
@@ -358,7 +367,9 @@ mod no_call_is_lost {
                 .until_acknowledged(pid, "held dispatch")
                 .await?;
             self.kill_victim().await?;
-            repointed.send(()).map_err(|()| "the caller was gone")?;
+            repointed
+                .send(self.caller.clone())
+                .map_err(|_| "the caller was gone")?;
             self.cluster
                 .advance_clock_renewing(DISPATCH_GRACE + Duration::from_secs(1), Orders::CREATE, 1)
                 .await?;
@@ -769,7 +780,10 @@ mod no_second_execution {
                 .ok_or("the admitting node has no process")?)
         }
 
-        /// Kills the admitting node and points the proxies that front it at a survivor.
+        /// Kills the admitting node, points the proxies that front it at a survivor, and replaces every client
+        /// whose connection the kill broke by one connected after the re-point, as the same registered client: the
+        /// proxy ends the old connection when it notices the node's death, so a new call started on the old client
+        /// can be handed to a connection that is being torn down and is lost unwritten.
         async fn kill_admitting_node(&mut self) -> Test {
             let first = self.schedule.first_node;
             self.cluster
@@ -780,8 +794,16 @@ mod no_second_execution {
                 .await?;
             let survivor = vec![self.cluster.data_address(survivor_of(first))];
             self.caller_front.point_at(survivor.clone());
+            self.caller = self
+                .cluster
+                .client_of(&self.caller_front.endpoint())
+                .await?;
             if self.schedule.duplicate_through() == first {
                 self.duplicate_front.point_at(survivor);
+                self.duplicator = self
+                    .cluster
+                    .client_of(&self.duplicate_front.endpoint())
+                    .await?;
             }
             Ok(())
         }
@@ -793,7 +815,7 @@ mod no_second_execution {
             self.interventions.hold(pid, "dispatch")?;
             let first_call = self.call()?;
             let first_caller = self.caller.clone();
-            let (repointed, node_replaced) = tokio::sync::oneshot::channel::<()>();
+            let (repointed, node_replaced) = tokio::sync::oneshot::channel::<Client>();
             let first = tokio::spawn(async move {
                 let failure = first_caller
                     .start(first_call.clone())
@@ -807,8 +829,8 @@ mod no_second_execution {
                         "the first start did not end unavailable: {failure:?}"
                     ));
                 }
-                node_replaced.await.map_err(|gone| gone.to_string())?;
-                let handle = accepted(&first_caller, first_call)
+                let reconnected = node_replaced.await.map_err(|gone| gone.to_string())?;
+                let handle = accepted(&reconnected, first_call)
                     .await
                     .map_err(|refused| refused.to_string())?;
                 Ok::<_, String>((handle.call_id(), handle.result().await))
@@ -818,7 +840,9 @@ mod no_second_execution {
                 .await?;
             let duplicate = accepted(&self.duplicator, self.call()?).await?;
             self.kill_admitting_node().await?;
-            repointed.send(()).map_err(|()| "the caller was gone")?;
+            repointed
+                .send(self.caller.clone())
+                .map_err(|_| "the caller was gone")?;
             self.cluster
                 .advance_clock_renewing(DISPATCH_GRACE + Duration::from_secs(1), Orders::CREATE, 1)
                 .await?;
