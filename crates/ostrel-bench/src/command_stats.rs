@@ -55,6 +55,11 @@ impl CommandStats {
         self.0.get(command).copied().unwrap_or(NEVER)
     }
 
+    /// Every command the report names, with what it did, by name.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, CommandStat)> {
+        self.0.iter().map(|(name, stat)| (name.as_str(), *stat))
+    }
+
     /// What ran after `earlier` was read, command by command.
     pub fn since(&self, earlier: &Self) -> Result<Self, CommandStatsError> {
         if let Some(lost) = earlier.0.keys().find(|name| !self.0.contains_key(*name)) {

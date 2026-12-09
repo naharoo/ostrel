@@ -95,3 +95,13 @@ fn since_refuses_a_command_the_later_report_lost() {
         Err(CommandStatsError::WentBack("publish".to_owned()))
     );
 }
+
+#[test]
+fn every_command_the_report_names_is_listed_by_name() {
+    let parsed = CommandStats::parse(REPORT).expect("the report is well formed");
+    let listed: Vec<_> = parsed.iter().collect();
+    assert_eq!(
+        listed,
+        vec![("evalsha", stat(1200, 96_000)), ("publish", stat(30, 300))]
+    );
+}

@@ -2,8 +2,8 @@ use std::process::{Child, Command};
 use std::time::Duration;
 
 use super::{
-    CpuMicros, CpuTicks, CpuError, RedisCpuError, StatError, ThreadStat, Window, WindowError,
-    micros_of_ticks, parse_redis_cpu, cpu_by_thread_name, threads_in, threads_of, ticks_per_second,
+    CpuError, CpuMicros, CpuTicks, RedisCpuError, StatError, ThreadStat, Window, WindowError,
+    cpu_by_thread_name, micros_of_ticks, parse_redis_cpu, threads_in, threads_of, ticks_per_second,
 };
 use crate::command_stats::CommandStats;
 
@@ -47,7 +47,7 @@ fn a_stat_line_without_a_name_in_parentheses_is_refused() {
 #[test]
 fn a_stat_line_that_stops_before_the_system_ticks_is_refused() {
     let refused = ThreadStat::parse("4242 (node) S 1 4242 4242 0 -1 4194560 100 0 0 0 7");
-    assert_eq!(refused, Err(StatError::TooFewFields { found: 10 }));
+    assert_eq!(refused, Err(StatError::TooFewFields { found: 12 }));
 }
 
 #[test]
@@ -232,7 +232,10 @@ fn a_thread_that_ended_before_the_second_reading_adds_nothing() {
 fn a_thread_whose_ticks_went_back_is_refused() {
     let before = at(&[(1, thread("worker", 10, 0))]);
     let after = at(&[(1, thread("worker", 9, 0))]);
-    assert_eq!(cpu_by_thread_name(&before, &after, 100), Err(CpuError::User));
+    assert_eq!(
+        cpu_by_thread_name(&before, &after, 100),
+        Err(CpuError::User)
+    );
 }
 
 fn commands(evalsha: (u64, u64), publish: (u64, u64), hello: (u64, u64)) -> CommandStats {
