@@ -189,6 +189,81 @@ fn a_final_frame_of_an_outcome_this_sdk_cannot_read_is_a_broken_protocol() {
 }
 
 #[test]
+fn a_final_frame_of_an_outcome_number_no_code_has_is_a_broken_protocol() {
+    for number in [17, 99, -1] {
+        let completion = Completion::of_final(ended(
+            Outcome {
+                code: number,
+                ..outcome(OutcomeCode::Ok)
+            },
+            &[],
+        ));
+
+        let Completion::Failed(failure) = completion else {
+            panic!("outcome {number} is a failure, got {completion:?}");
+        };
+        assert_eq!(
+            failure.interruption(),
+            Some(&Interruption::Protocol(
+                ProtocolViolation::OutcomeUnreadable
+            )),
+            "outcome {number}"
+        );
+    }
+}
+
+#[test]
+fn an_execution_number_no_value_has_is_read_unspecified_on_a_failure() {
+    let completion = Completion::of_final(ended(
+        Outcome {
+            executed: 99,
+            ..outcome(OutcomeCode::Unavailable)
+        },
+        &[],
+    ));
+
+    let Completion::Failed(failure) = completion else {
+        panic!("an unavailable call is a failure, got {completion:?}");
+    };
+    assert_eq!(failure.code(), OutcomeCode::Unavailable);
+    assert_eq!(failure.executed(), Executed::Unspecified);
+}
+
+#[test]
+fn an_execution_number_no_value_has_is_read_unspecified_on_a_declared_error() {
+    let completion = Completion::of_final(ended(
+        Outcome {
+            executed: 99,
+            app_error: Some(insufficient_stock()),
+            ..outcome(OutcomeCode::AppError)
+        },
+        &[],
+    ));
+
+    let Completion::Declared(declared) = completion else {
+        panic!("an app error is a declared error, got {completion:?}");
+    };
+    assert_eq!(declared.executed(), Executed::Unspecified);
+}
+
+#[test]
+fn a_reject_reason_number_no_value_has_is_read_unspecified() {
+    let completion = Completion::of_final(ended(
+        Outcome {
+            reject_reason: 99,
+            ..outcome(OutcomeCode::Rejected)
+        },
+        &[],
+    ));
+
+    let Completion::Failed(failure) = completion else {
+        panic!("a rejected call is a failure, got {completion:?}");
+    };
+    assert_eq!(failure.code(), OutcomeCode::Rejected);
+    assert_eq!(failure.reject_reason(), RejectReason::Unspecified);
+}
+
+#[test]
 fn a_final_frame_of_a_failure_carries_every_field_of_its_outcome() {
     let completion = Completion::of_final(ended(
         Outcome {

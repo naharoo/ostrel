@@ -117,6 +117,20 @@ fn a_status_of_a_state_this_sdk_cannot_read_breaks_the_protocol() {
 }
 
 #[test]
+fn a_status_of_a_state_number_no_state_has_breaks_the_protocol() {
+    for number in [7, 99, -1] {
+        assert_eq!(
+            CallSnapshot::of(CallStatus {
+                state: number,
+                ..running()
+            }),
+            Err(ProtocolViolation::StatusStateUnreadable),
+            "state {number}"
+        );
+    }
+}
+
+#[test]
 fn every_state_a_call_passes_through_is_read_back() -> Result<(), ProtocolViolation> {
     for state in [
         CallState::Admitted,
