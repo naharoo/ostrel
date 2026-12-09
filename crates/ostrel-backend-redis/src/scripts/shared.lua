@@ -319,18 +319,6 @@ local function take_slots(quotas, call_id, now)
   end
 end
 
--- The number of the last attempt dispatched. A call written before `begun` was kept has none: it had dispatched the
--- attempt it was on once it was past ADMITTED and WAITING, and it could not be in BACKOFF.
-local function attempts_begun(state, current_attempt, stored)
-  if stored then
-    return stored
-  end
-  if state == 'ADMITTED' or state == 'WAITING' or state == 'BACKOFF' then
-    return 0
-  end
-  return current_attempt
-end
-
 -- One branch of a call as the transitions of its attempts read it, or nil if the call is unknown or has expired by
 -- `now`, or has no such branch: the call's own fields, and the branch's state, attempts, queued invocation and
 -- outcome as `state`, `current_attempt`, `inv`, `group`, `pending` and `outcome`. A unicast call is its one branch,
@@ -353,7 +341,7 @@ local function load_call(call_id, now, branch)
     inv = f[11], group = f[12], pending = decoded(f[13]), outcome = decoded(f[14]), dedup = f[16] or nil,
     dedup_window = tonumber(f[17]), max_cached = tonumber(f[18]), admitted_at = tonumber(f[19]),
     wait_until = tonumber(f[20]), retries = tonumber(f[21]) or 0, redeliveries = tonumber(f[22]) or 0,
-    begun = attempts_begun(f[9], tonumber(f[10]), tonumber(f[23])), branch = branch, broadcast = f[24] == 'BROADCAST',
+    begun = tonumber(f[23]), branch = branch, broadcast = f[24] == 'BROADCAST',
     dispatched = f[25] ~= false, names = decoded(f[25]) or {}, rule = decoded(f[26]), decided = decoded(f[27]),
     call_state = f[28], pattern = f[29], init = f[30]}
 end

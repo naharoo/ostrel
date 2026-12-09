@@ -256,7 +256,7 @@ local function start_attempt(head, group, labels)
   redis.call('DEL', keys.inv(head.inv_id))
   redis.call('ZREM', keys.expiry('Queue'), id)
   local timers = redis.call('HMGET', call, 'attempt_timeout', 'progress_interval')
-  local attempt = cjson.encode({group = group, reg_id = reg_id, client = registration[6] or '', session = session, node = node_id, labels = labels,
+  local attempt = cjson.encode({group = group, reg_id = reg_id, client = registration[6], session = session, node = node_id, labels = labels,
     claimed_at = digits(now), lease_expires_at = digits(lease_expires_at),
     span = redis.call('HGET', call, dispatched_field(head.branch, head.attempt))})
   redis.call('HSET', call, 'state', 'RUNNING', branch_field(head.branch, 'state'), 'RUNNING',

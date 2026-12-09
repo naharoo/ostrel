@@ -5,12 +5,12 @@ use bytes::Bytes;
 use ostrel_backend::conformance::call_every_method;
 use ostrel_backend::types::{
     Admission, AppErrorBlob, AttemptProgress, AttemptState, CallFilter, CallSelector, CallState,
-    CallSummary, CancelRequest, CancelResult, Capabilities, Claimed, LedTo, Made, NewCall, Page,
+    CallSummary, CancelRequest, CancelResult, Capabilities, Claimed, Made, NewCall, Page,
     Paged, ResolveReason, ResolveTarget, StateFilter, Transition,
 };
 use ostrel_backend::{BackendError, LAYOUT_VERSION, LayoutCheckError, check_layout};
 use ostrel_proto::identifiers::{AttemptNumber, CallId, GroupName, NodeId};
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, Outcome, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
 use redis::AsyncCommands;
 
 use super::*;
@@ -678,50 +678,6 @@ async fn register_stores_the_registration_its_members_entries_and_its_listing_en
 }
 
 #[tokio::test]
-async fn a_registration_written_without_an_owner_goes_to_the_first_client_that_re_binds_it() {
-    let redis = TestRedis::start().await;
-    let backend = connect(&redis).await;
-    let r = registration("blue");
-    let reg_key = format!("test:reg:{}", r.reg_id);
-    backend.register(r.clone()).await.unwrap();
-    redis
-        .admin()
-        .await
-        .hdel::<_, _, ()>(&reg_key, "client")
-        .await
-        .unwrap();
-    let listed = backend
-        .registrations(
-            RegFilter::default(),
-            Page {
-                after: None,
-                limit: NonZeroU32::new(10).unwrap(),
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(listed.items[0].registration.client_id, "");
-
-    let adopted = Registration {
-        client_id: "client-b".to_owned(),
-        ..r.clone()
-    };
-    backend.register(adopted.clone()).await.unwrap();
-
-    assert_eq!(text_hash(&redis, &reg_key).await["client"], "client-b");
-    let taken = backend
-        .register(Registration {
-            client_id: "client-c".to_owned(),
-            ..r
-        })
-        .await;
-    assert!(
-        matches!(taken, Err(BackendError::Conflict { .. })),
-        "{taken:?}"
-    );
-}
-
-#[tokio::test]
 async fn deregister_removes_every_key_of_the_registration() {
     let redis = TestRedis::start().await;
     let backend = connect(&redis).await;
@@ -1159,6 +1115,7 @@ async fn admit_stores_the_call_its_watchdog_and_deadline_entries_and_lists_it_ac
         hash_fields(&redis, &call_key).await,
         [
             "admitted_at",
+            "br::begun",
             "br::current_attempt",
             "br::redeliveries",
             "br::retries",
@@ -1189,6 +1146,7 @@ async fn admit_stores_the_call_its_watchdog_and_deadline_entries_and_lists_it_ac
         ("state", "ADMITTED".to_owned()),
         ("br::state", "ADMITTED".to_owned()),
         ("br::current_attempt", "1".to_owned()),
+        ("br::begun", "0".to_owned()),
         ("deadline", "61000000".to_owned()),
         ("dispatch_grace", "5000000".to_owned()),
         ("result_retention", "0".to_owned()),
@@ -2982,272 +2940,6 @@ async fn a_redelivery_queues_the_next_attempt_and_the_dispatch_that_follows_a_re
             queue_expires_at.unix_micros()
         )]
     );
-}
-
-/// The attempt record of `call` as the scripts before the retry continuations wrote it: no `accepted_final` and no
-/// `accepted_led_to`.
-async fn age_attempt_record(redis: &TestRedis, call: &NewCall, attempt: u32) {
-    let key = format!("test:call:{}", call.call_id);
-    let field = format!("att::{attempt}");
-    let json = hash_field(redis, &key, &field).await.unwrap();
-    let mut record: serde_json::Value = serde_json::from_str(&json).unwrap();
-    for kept_since in ["accepted_final", "accepted_led_to"] {
-        assert!(
-            record.as_object_mut().unwrap().remove(kept_since).is_some(),
-            "a result accepted by this build keeps {kept_since}"
-        );
-    }
-    let _: () = redis
-        .admin()
-        .await
-        .hset(&key, &field, record.to_string())
-        .await
-        .unwrap();
-}
-
-#[tokio::test]
-async fn an_attempt_stored_without_an_owning_client_is_held_by_its_own_session_only() {
-    let redis = TestRedis::start().await;
-    let backend = connect(&redis).await;
-    let call = sample_call();
-    let r = registration("default");
-    backend.register(r.clone()).await.unwrap();
-    backend.admit(call.clone()).await.unwrap();
-    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
-    backend
-        .dispatch(&call.call_id, to_default(queue_expires_at))
-        .await
-        .unwrap();
-    let attempt_ref = backend
-        .claim_invocations(claim_of(&r, "claim-of-the-call", 1))
-        .await
-        .unwrap()
-        .invocations
-        .pop()
-        .unwrap()
-        .attempt_ref;
-    let key = format!("test:call:{}", call.call_id);
-    let json = hash_field(&redis, &key, "att::1").await.unwrap();
-    let mut record: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(
-        record["client"], "client-a",
-        "a claim records the owning client"
-    );
-    record.as_object_mut().unwrap().remove("client");
-    let _: () = redis
-        .admin()
-        .await
-        .hset(&key, "att::1", record.to_string())
-        .await
-        .unwrap();
-    let heartbeat = |session: &str, node_id| AttemptProgress {
-        attempt_ref: attempt_ref.clone(),
-        session_id: SessionId::try_from(session).unwrap(),
-        node_id,
-        lease_ttl: Duration::from_secs(30),
-        progress: None,
-    };
-
-    let owner = backend
-        .progress(&[heartbeat("s1", r.node_id)])
-        .await
-        .unwrap();
-    backend.deregister(&r.reg_id).await.unwrap();
-    let resumed_on = NodeId::generate();
-    backend
-        .register(Registration {
-            session_id: SessionId::try_from("resumed").unwrap(),
-            node_id: resumed_on,
-            ..r.clone()
-        })
-        .await
-        .unwrap();
-    let resumed = backend
-        .progress(&[heartbeat("resumed", resumed_on)])
-        .await
-        .unwrap();
-    let own_session_again = backend
-        .progress(&[heartbeat("s1", r.node_id)])
-        .await
-        .unwrap();
-
-    assert_eq!(owner, vec![AttemptState::Running]);
-    assert_eq!(
-        resumed,
-        vec![AttemptState::Gone],
-        "no registration rehomes an attempt that records no owner"
-    );
-    assert_eq!(own_session_again, vec![AttemptState::Running]);
-}
-
-#[tokio::test]
-async fn a_result_accepted_before_the_retry_continuations_replays_as_final() {
-    let redis = TestRedis::start().await;
-    let backend = connect(&redis).await;
-    let mut call = sample_call();
-    call.record.policy.as_mut().unwrap().result_retention_ms = 900_000;
-    let attempt = run_call(&redis, &backend, &call).await;
-    let ok = || AttemptResult::Ok {
-        result: Bytes::from_static(b"order 42"),
-    };
-    backend.complete(&attempt, ok(), Next::Final).await.unwrap();
-    age_attempt_record(&redis, &call, 1).await;
-
-    let replay = backend.complete(&attempt, ok(), Next::Final).await.unwrap();
-
-    let Completion::Accepted { is_final, moved } = replay else {
-        panic!("an exact replay is accepted again: {replay:?}");
-    };
-    assert!(
-        is_final,
-        "a result accepted by the old scripts made its call final"
-    );
-    assert_eq!(moved.made, Made::Replay);
-    assert_eq!(
-        moved.call.led_to,
-        LedTo::Nothing,
-        "an answer kept without what it led to counts nothing, and is never refused"
-    );
-}
-
-#[tokio::test]
-async fn a_retry_and_a_redelivery_of_a_call_written_by_an_earlier_build_name_what_they_led_to() {
-    for redeliver in [false, true] {
-        let redis = TestRedis::start().await;
-        let backend = connect(&redis).await;
-        let call = sample_call();
-        let attempt = run_call(&redis, &backend, &call).await;
-        let key = format!("test:call:{}", call.call_id);
-        for field in ["pattern", "br::begun", "br::retries", "br::redeliveries"] {
-            let removed: i64 = redis.admin().await.hdel(&key, field).await.unwrap();
-            assert_eq!(removed, 1, "this build writes {field}");
-        }
-        let at = Ts::try_from(redis_time_micros(&redis).await + 2_000_000).unwrap();
-        let next = if redeliver {
-            Next::Redeliver {
-                span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
-                queue_expires_at: at,
-            }
-        } else {
-            Next::RetryAt(at)
-        };
-
-        let completion = backend
-            .complete(&attempt, retryable_failure(), next)
-            .await
-            .unwrap();
-
-        let Completion::Accepted { moved, .. } = completion else {
-            panic!("expected the result to be accepted, got {completion:?}");
-        };
-        let expected = if redeliver {
-            LedTo::Redelivery {
-                group: "default".parse().unwrap(),
-            }
-        } else {
-            LedTo::Retry {
-                outcome: Outcome {
-                    code: OutcomeCode::ResponderFailed.into(),
-                    executed: Executed::Unknown.into(),
-                    detail: "boom".to_owned(),
-                    detail_code: "BOOM".to_owned(),
-                    ..Outcome::default()
-                },
-            }
-        };
-        assert_eq!(moved.call.led_to, expected);
-    }
-}
-
-#[tokio::test]
-async fn a_call_dispatched_before_the_retry_continuations_counts_its_attempts_as_it_did() {
-    let redis = TestRedis::start().await;
-    let backend = connect(&redis).await;
-    let call = sample_call();
-    let attempt = run_call(&redis, &backend, &call).await;
-    let key = format!("test:call:{}", call.call_id);
-    let _: () = redis.admin().await.hdel(&key, "br::begun").await.unwrap();
-    let retry_at = Ts::try_from(redis_time_micros(&redis).await + 2_000_000).unwrap();
-
-    backend
-        .complete(&attempt, retryable_failure(), Next::RetryAt(retry_at))
-        .await
-        .unwrap();
-    let cancelled = backend
-        .cancel(
-            CallSelector::CallId(call.call_id),
-            CancelRequest {
-                reason: "stop".to_owned(),
-                by: "client-a".to_owned(),
-            },
-        )
-        .await
-        .unwrap();
-
-    let CancelResult::Finished { outcome, .. } = cancelled else {
-        panic!("a call in BACKOFF with no live attempt is finished by a cancel: {cancelled:?}");
-    };
-    assert_eq!(
-        outcome.attempts, 1,
-        "one attempt was made: the retry was never dispatched"
-    );
-}
-
-#[tokio::test]
-async fn a_call_queued_before_the_retry_continuations_completes_with_the_attempts_it_dispatched() {
-    let redis = TestRedis::start().await;
-    let backend = connect(&redis).await;
-    let mut call = sample_call();
-    call.record.policy.as_mut().unwrap().result_retention_ms = 900_000;
-    let attempt = run_call(&redis, &backend, &call).await;
-    let key = format!("test:call:{}", call.call_id);
-    let _: () = redis.admin().await.hdel(&key, "br::begun").await.unwrap();
-
-    backend
-        .complete(
-            &attempt,
-            AttemptResult::Ok {
-                result: Bytes::from_static(b"done"),
-            },
-            Next::Final,
-        )
-        .await
-        .unwrap();
-
-    let record = backend.call(&call.call_id).await.unwrap().unwrap();
-    assert_eq!(record.outcome.map(|outcome| outcome.attempts), Some(1));
-}
-
-#[tokio::test]
-async fn an_invocation_queued_before_the_retry_continuations_is_claimed_by_any_session() {
-    let redis = TestRedis::start().await;
-    let backend = connect(&redis).await;
-    let call = sample_call();
-    let r = registration("default");
-    backend.register(r.clone()).await.unwrap();
-    backend.admit(call.clone()).await.unwrap();
-    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
-    backend
-        .dispatch(&call.call_id, to_default(queue_expires_at))
-        .await
-        .unwrap();
-    let queued = scored(&redis, QUEUE).await;
-    let [(inv_id, _)] = queued.as_slice() else {
-        panic!("expected one queued invocation, got {queued:?}");
-    };
-    let _: () = redis
-        .admin()
-        .await
-        .hdel(format!("test:inv:{inv_id}"), "avoid_session")
-        .await
-        .unwrap();
-
-    let claimed = backend
-        .claim_invocations(claim_of(&r, "claim-of-an-old-invocation", 1))
-        .await
-        .unwrap();
-
-    assert_eq!(claimed.invocations.len(), 1);
 }
 
 #[tokio::test]

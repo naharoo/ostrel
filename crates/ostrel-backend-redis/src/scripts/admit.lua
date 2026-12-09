@@ -60,7 +60,7 @@ local unicast = ''
 purge_call(call_id)
 redis.call('HSET', call, 'op', op, 'init', init, 'admitted_at', digits(now), 'deadline', deadline,
   'dispatch_grace', dispatch_grace, 'result_retention', result_retention, 'state', 'ADMITTED',
-  branch_field(unicast, 'state'), 'ADMITTED', branch_field(unicast, 'current_attempt'), '1',
+  branch_field(unicast, 'state'), 'ADMITTED', branch_field(unicast, 'current_attempt'), '1', branch_field(unicast, 'begun'), '0',
   branch_field(unicast, 'retries'), '0', branch_field(unicast, 'redeliveries'), '0',
   'tenant', tenant, 'scope', scope, 'client_id', client_id, 'pattern', exchange_pattern, 'span', span)
 if attempt_timeout ~= '' then

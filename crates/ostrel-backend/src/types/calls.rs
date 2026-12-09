@@ -658,7 +658,7 @@ pub struct AttemptRecord {
     pub group: GroupName,
     pub reg_id: RegId,
     /// The client that owned the registration when the attempt was claimed; only a registration of that client
-    /// holds the attempt. Empty for an attempt stored before owners were recorded, which no registration holds.
+    /// holds the attempt.
     pub client_id: String,
     pub session_id: SessionId,
     pub node_id: NodeId,

@@ -253,7 +253,7 @@ fn cursor_after(reg_id: RegId) -> Cursor {
 }
 
 /// Reads `reg_id, client, session, node, group, [ops], capacity, advertised_credits, [label, value, …],
-/// lease_ttl, expires_at`. A registration a node wrote before owners were recorded has an empty client.
+/// lease_ttl, expires_at`.
 fn registration_info(mut row: Fields) -> Result<RegistrationInfo> {
     let reg_id = row.parse()?;
     let client_id = row.text()?;

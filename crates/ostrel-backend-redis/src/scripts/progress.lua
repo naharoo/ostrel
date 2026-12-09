@@ -17,8 +17,7 @@ end
 
 -- A Session holds an attempt while it is the attempt's Session or holds the live registration the attempt was
 -- claimed through, and that registration belongs to the client the attempt was claimed for; to any other Session
--- the attempt is gone, and nothing changes. An attempt that records no client is held by its own Session only:
--- a stored registration's client is never empty, so no registration's client equals none.
+-- the attempt is gone, and nothing changes.
 local function holds(record, session)
   if record.session == session then
     return true
