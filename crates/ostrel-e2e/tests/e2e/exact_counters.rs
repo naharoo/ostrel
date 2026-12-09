@@ -21,8 +21,8 @@ use crate::quotas::{
     written_with_every_call_counted,
 };
 use crate::support::{
-    FIRST_BACKOFF, LEASE_TTL, LONGEST_CALL, Test, accepted, create_call, failed, retry_policy,
-    retrying, until_backing_off,
+    FIRST_BACKOFF, LEASE_TTL, LONGEST_CALL, Test, accepted, create_call, failed,
+    past_the_avoiding_of_the_retry, retry_policy, retrying, until_backing_off,
 };
 
 const CREATE: &str = "acme.orders.v1.Orders/Create";
@@ -168,7 +168,7 @@ async fn a_workload_with_known_numbers_is_counted_exactly_by_every_counter_over_
     // A quota of two admits two calls and throttles the third, which writes nothing.
     let mut moves = Vec::new();
     for tag in ["m0", "m1", "m2"] {
-        moves.push(ended(&cluster, &first, moved(tag)?, WHOLE).await?.0);
+        moves.push(ended(&first, moved(tag)?, WHOLE).await?.0);
     }
 
     // A key's first call is new, its duplicate while it runs attaches, another request under it conflicts, and a
@@ -202,6 +202,7 @@ async fn a_workload_with_known_numbers_is_counted_exactly_by_every_counter_over_
     cluster
         .advance_clock_renewing(FIRST_BACKOFF, Orders::CREATE, 1)
         .await?;
+    past_the_avoiding_of_the_retry(&cluster, retried.call_id()).await?;
     bounded("the retried call ending", GRACE, retried.result()).await?;
 
     // A responder killed while it holds the call loses its lease, and the call is queued again.
