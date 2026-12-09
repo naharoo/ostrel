@@ -98,7 +98,8 @@ pub struct AdmittedCall {
     pub selection: GroupSelection,
     /// How many attempts of the op each group may run at once, which group selection weighs.
     pub group_limits: GroupLimits,
-    /// Whether the call is unicast or a Broadcast with its collect rule.
+    /// Whether the call this admission created is unicast or a Broadcast with its collect rule. A caller that
+    /// joined a call created nothing, and its attachment learns the kind of the call it joined by reading it.
     pub plan: DispatchPlan,
 }
 
@@ -360,9 +361,9 @@ impl<'a> AdmissionPipeline<'a> {
             Err(failure) => return Err(refused_admission(failure, call_id)),
         };
         self.dedup_observed(&op.id, answer, claim.is_some());
-        let (call_id, attached) = self.joined(answer, call_id, &op).await?;
+        let waits_on = self.joined(answer, call_id, &op).await?;
         Ok(AdmittedCall {
-            call_id,
+            call_id: waits_on.call_id(),
             op: op.id.clone(),
             revision: op.revision.meta().revision.get(),
             admitted_at,
@@ -371,7 +372,7 @@ impl<'a> AdmissionPipeline<'a> {
             effective_wait_for_responder: Duration::from_millis(snapshot.wait_for_responder_ms),
             effective_max_attempts: tightened.max_attempts,
             effective_attempt_timeout: snapshot.attempt_timeout_ms.map(Duration::from_millis),
-            attached,
+            attached: matches!(waits_on, WaitsOn::Joined(_)),
             deprecated: op.deprecated,
             selection,
             group_limits,
@@ -390,16 +391,16 @@ impl<'a> AdmissionPipeline<'a> {
         Ok(Duration::from_micros(u64::try_from(left).unwrap_or(0)))
     }
 
-    /// The call the caller waits on and whether it joined it: its own, or the one that holds its key. A key
-    /// held by another request, or by a call whose result the record did not keep, ends the call instead.
+    /// The call the caller waits on: its own, or the one that holds its key. A key held by another request, or
+    /// by a call whose result the record did not keep, ends the call instead.
     async fn joined(
         &self,
         answer: AdmitAnswer,
         own: CallId,
         op: &ResolvedOp,
-    ) -> Result<(CallId, bool), AdmissionError> {
+    ) -> Result<WaitsOn, AdmissionError> {
         match answer {
-            AdmitAnswer::New => Ok((own, false)),
+            AdmitAnswer::New => Ok(WaitsOn::Own(own)),
             AdmitAnswer::Attached {
                 call_id,
                 record_state,
@@ -408,7 +409,7 @@ impl<'a> AdmissionPipeline<'a> {
                     Err(self.result_expired(call_id, op).await)
                 }
                 DedupRecordState::InFlight | DedupRecordState::Completed { cached: true } => {
-                    Ok((call_id, true))
+                    Ok(WaitsOn::Joined(call_id))
                 }
             },
             AdmitAnswer::Conflict { call_id } => {
@@ -540,6 +541,20 @@ impl<'a> AdmissionPipeline<'a> {
             dispatch_grace: self.housekeeping.dispatch_grace.as_duration(),
             dedup: claim.map(|claim| claim.dedup),
             quotas: Vec::new(),
+        }
+    }
+}
+
+/// The call a caller waits on.
+enum WaitsOn {
+    Own(CallId),
+    Joined(CallId),
+}
+
+impl WaitsOn {
+    fn call_id(&self) -> CallId {
+        match self {
+            Self::Own(call_id) | Self::Joined(call_id) => *call_id,
         }
     }
 }

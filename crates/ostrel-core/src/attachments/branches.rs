@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use ostrel_proto::identifiers::Ts;
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, Progress};
 
-use super::{Attachment, Attachments, CallRefused, Waiting};
+use super::{Attachment, Attachments, CallRefused, Waiting, lookup};
 
 /// What one wake of an attachment produced: the branches to send before anything else, and what the wake
 /// tells the party to do next.
@@ -53,7 +53,7 @@ impl Attachments<'_> {
         attachment: &Attachment,
         given: &BTreeSet<String>,
     ) -> Result<Polled, CallRefused> {
-        if !attachment.is_broadcast() {
+        if !self.is_broadcast(attachment).await? {
             let (waiting, progress) = self.poll_reporting(attachment).await?;
             return Ok(Polled {
                 branches: Vec::new(),
@@ -80,6 +80,24 @@ impl Attachments<'_> {
             waiting,
             progress,
         })
+    }
+}
+
+impl Attachments<'_> {
+    /// Whether the attachment's call is a Broadcast: what the attachment knows, or else what the record of the
+    /// call says, read by the one rule an attach uses.
+    async fn is_broadcast(&self, attachment: &Attachment) -> Result<bool, CallRefused> {
+        if let Some(known) = attachment.broadcast_known() {
+            return Ok(known);
+        }
+        let call_id = attachment.call_id();
+        let record = self
+            .backend
+            .call(&call_id)
+            .await
+            .map_err(CallRefused::Backend)?
+            .ok_or(CallRefused::NotFound { call_id })?;
+        Ok(lookup::is_broadcast(&record))
     }
 }
 
