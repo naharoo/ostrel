@@ -2639,6 +2639,70 @@ async fn the_fake_moves_the_progress_entry_on_a_report_and_not_on_a_heartbeat_wi
 }
 
 #[tokio::test]
+async fn the_fake_records_the_same_report_id_on_the_next_attempt_of_a_branch_as_a_new_report() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let session = session_id();
+    let registration = registration(RegId::generate(), &session, "eu", vec![create()], 4);
+    backend.register(registration.clone()).await.unwrap();
+    let mut call = dispatchable_call();
+    call.record.policy.as_mut().unwrap().progress_interval_ms = Some(10_000);
+    backend.admit(call.clone()).await.unwrap();
+    backend
+        .dispatch(&call.call_id, spec("eu", call.deadline))
+        .await
+        .unwrap();
+    let first = backend
+        .claim_invocations(claim(registration.reg_id, &session, "c-1", 4))
+        .await
+        .unwrap()
+        .invocations
+        .remove(0)
+        .attempt_ref;
+    backend
+        .progress(&[heartbeat_of(&first, Some(Progress::default()))])
+        .await
+        .unwrap();
+    clock.advance(LEASE_TTL).unwrap();
+    let lost = backend
+        .resolve(Resolve {
+            reason: ResolveReason::AttemptLost,
+            target: ResolveTarget::Attempt(first.clone()),
+            next: Next::Redeliver {
+                span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
+                queue_expires_at: call.deadline,
+            },
+        })
+        .await
+        .unwrap();
+    assert!(matches!(lost, Transition::Applied(_)), "{lost:?}");
+    backend.register(registration.clone()).await.unwrap();
+    let second = backend
+        .claim_invocations(claim(registration.reg_id, &session, "c-2", 4))
+        .await
+        .unwrap()
+        .invocations
+        .remove(0)
+        .attempt_ref;
+    let claimed = clock.now().unix_micros();
+    clock.advance(Duration::from_secs(4)).unwrap();
+
+    backend
+        .progress(&[heartbeat_of(&second, Some(Progress::default()))])
+        .await
+        .unwrap();
+
+    assert_eq!(
+        (second.attempt, progress_entry(&backend, &second)),
+        (
+            AttemptNumber::try_from(2).unwrap(),
+            Some(claimed + 4_000_000 + 10_000_000)
+        ),
+        "the report of the id the first attempt reported is a new report on the second, and re-arms its progress expiry"
+    );
+}
+
+#[tokio::test]
 async fn the_fake_stops_an_attempt_that_reported_no_progress_and_leaves_it_live_with_the_failure_pending()
  {
     let clock = backend_clock();
