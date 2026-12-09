@@ -46,10 +46,11 @@ pub fn sessions_ended(lines: &[String]) -> usize {
 #[must_use]
 pub fn lease_ends_of(call_id: &str, listing: &[String]) -> Vec<u64> {
     listing
-        .chunks_exact(2)
-        .filter(|pair| pair.first().is_some_and(|member| member.contains(call_id)))
-        .filter_map(|pair| pair.get(1))
-        .filter_map(|score| score.trim().parse::<u64>().ok())
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .filter(|[member, _score]| member.contains(call_id))
+        .filter_map(|[_member, score]| score.trim().parse::<u64>().ok())
         .collect()
 }
 

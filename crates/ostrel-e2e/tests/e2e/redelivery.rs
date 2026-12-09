@@ -104,8 +104,8 @@ async fn a_frame_of_the_killed_responder_handled_after_the_first_jump_does_not_k
     .await?;
     let killed = cluster.kill_responder(&mut lost, Some(&front)).await?;
     let step = LEASE_TTL / 3 * 2;
-    let called = handle.call_id().to_string();
-    let dead = [Dead::new(&killed, &called)];
+    let running_call = handle.call_id().to_string();
+    let dead = [Dead::new(&killed, &running_call)];
     let (jumped, ()) = tokio::join!(
         cluster.advance_clock_past_the_lease(Orders::CREATE, 1, &dead),
         async {

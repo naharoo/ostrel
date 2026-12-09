@@ -808,9 +808,13 @@ mod no_second_execution {
                 .await?;
             let duplicate = accepted(&self.duplicator, self.call()?).await?;
             assert_eq!(duplicate.call_id(), first.call_id());
-            let called = first.call_id().to_string();
+            let running_call = first.call_id().to_string();
             self.cluster
-                .advance_clock_past_the_lease(Orders::CREATE, 1, &[Dead::new(&killed, &called)])
+                .advance_clock_past_the_lease(
+                    Orders::CREATE,
+                    1,
+                    &[Dead::new(&killed, &running_call)],
+                )
                 .await?;
             standby
                 .event("the redelivered call", &self.started, GRACE)
