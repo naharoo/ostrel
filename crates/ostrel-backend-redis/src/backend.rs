@@ -311,9 +311,7 @@ impl Backend for RedisBackend {
 
     async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed> {
         let claiming = Claiming::new(&c)?;
-        claiming
-            .invocations(self.run(ScriptName::Claim, &claiming.args()).await?)
-            .map(Claimed::complete)
+        claiming.claimed(self.run(ScriptName::Claim, &claiming.args()).await?)
     }
 
     async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion> {

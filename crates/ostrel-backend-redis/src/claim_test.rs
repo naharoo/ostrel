@@ -63,12 +63,26 @@ fn claimed(rows: Vec<Value>) -> Value {
         text("claimed"),
         Value::Int(31_000),
         Value::Array(rows),
+        Value::Int(0),
     ])
 }
 
-fn invocations(reply: Value) -> Result<Vec<Invocation>> {
+fn claimed_at_the_bound(rows: Vec<Value>) -> Value {
+    Value::Array(vec![
+        text("claimed"),
+        Value::Int(31_000),
+        Value::Array(rows),
+        Value::Int(1),
+    ])
+}
+
+fn answer(reply: Value) -> Result<Claimed> {
     let request = request();
-    Claiming::new(&request)?.invocations(reply)
+    Claiming::new(&request)?.claimed(reply)
+}
+
+fn invocations(reply: Value) -> Result<Vec<Invocation>> {
+    answer(reply).map(|claimed| claimed.invocations)
 }
 
 #[test]
@@ -87,6 +101,7 @@ fn claim_sends_the_request_and_the_replay_window_in_microseconds() {
             .text(3)
             .text(30_000_000)
             .text(60_000_000)
+            .text(256)
     );
 }
 
@@ -169,6 +184,7 @@ fn claimed_with_lease_ending_at(rows: Vec<Value>, micros: i64) -> Value {
         text("claimed"),
         Value::Int(micros),
         Value::Array(rows),
+        Value::Int(0),
     ])
 }
 
@@ -270,6 +286,33 @@ fn invocations_are_returned_in_the_order_claimed() {
 #[test]
 fn a_claim_that_took_nothing_is_empty() {
     assert_eq!(invocations(claimed(Vec::new())).unwrap(), Vec::new());
+}
+
+#[test]
+fn a_claim_that_stopped_at_the_bound_says_so_and_one_that_did_not_does_not() {
+    let record = with_policy(|policy| policy.attempt_timeout_ms = None);
+
+    let stopped = answer(claimed_at_the_bound(Vec::new())).unwrap();
+    let complete = answer(claimed(vec![claimed_row(&record, 1)])).unwrap();
+
+    assert_eq!(
+        (stopped.stopped_at_bound, complete.stopped_at_bound),
+        (true, false)
+    );
+}
+
+#[test]
+fn a_stopped_flag_that_is_neither_zero_nor_one_is_unexpected() {
+    let reply = Value::Array(vec![
+        text("claimed"),
+        Value::Int(31_000),
+        Value::Array(Vec::new()),
+        Value::Int(2),
+    ]);
+
+    let error = answer(reply).unwrap_err();
+
+    assert!(matches!(error, BackendError::Internal { .. }), "{error:?}");
 }
 
 #[test]

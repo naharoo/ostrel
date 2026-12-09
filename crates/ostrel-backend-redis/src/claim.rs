@@ -1,7 +1,9 @@
 use std::time::Duration;
 
 use bytes::Bytes;
-use ostrel_backend::types::{ClaimId, ClaimRequest, Invocation, RevisionNumber, expires_at};
+use ostrel_backend::types::{
+    ClaimId, ClaimRequest, Claimed, Invocation, RevisionNumber, expires_at,
+};
 use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::{AttemptRef, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
@@ -60,23 +62,34 @@ impl<'r> Claiming<'r> {
             .text(r.max)
             .text(self.lease_ttl.micros())
             .text(ostrel_backend::CLAIM_REPLAY_WINDOW.as_micros())
+            .text(ostrel_backend::CLAIM_PASS_BOUND)
     }
 
     /// The claimed invocations in the order claimed, each built from the record its call was admitted with.
-    pub(crate) fn invocations(&self, reply: Value) -> Result<Vec<Invocation>> {
+    pub(crate) fn claimed(&self, reply: Value) -> Result<Claimed> {
         let mut reply = Fields::new(ScriptName::Claim, reply)?;
         let tag = reply.text()?;
         match tag.as_str() {
             "claimed" => {
                 let lease_expires_at = reply.ts()?;
-                let invocations = reply
+                let invocations: Result<Vec<Invocation>> = reply
                     .nested()?
                     .rows()?
                     .into_iter()
                     .map(|row| invocation(row, lease_expires_at, self.lease_ttl.duration()))
                     .collect();
+                let stopped_at_bound = match reply.int()? {
+                    0 => false,
+                    1 => true,
+                    other => {
+                        return Err(reply.unexpected("0 or 1", &Value::Int(other)));
+                    }
+                };
                 reply.finish()?;
-                invocations
+                Ok(Claimed {
+                    invocations: invocations?,
+                    stopped_at_bound,
+                })
             }
             "reused" => Err(ClaimError::Reused {
                 claim_id: self.request.claim_id.clone(),
