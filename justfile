@@ -34,9 +34,9 @@ test-crate crate:
 conformance:
     cargo nextest run --workspace --all-features --locked --no-tests=warn -E 'test(/conformance/)'
 
-# End-to-end tests (needs Docker)
-e2e:
-    cargo nextest run --package ostrel-e2e --all-features --locked --no-tests=warn --test-threads 2
+# End-to-end tests (needs Docker); arguments go to nextest, for example: just e2e --partition count:1/3
+e2e *args:
+    cargo nextest run --package ostrel-e2e --all-features --locked --no-tests=warn --test-threads 2 {{args}}
 
 # The demos (need Docker): a caller, three nodes on Redis and a Responder; then a call that survives a killed
 # Responder, and a throttle with its retry_after

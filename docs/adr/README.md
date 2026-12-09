@@ -210,3 +210,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0186](0186-a-registration-is-woken-by-the-notifications-of-its-queues-and-polls-where-it-has-none.md) | A registration is woken by the notifications of its queues and polls where it has none | Accepted |
 | [0187](0187-the-backoff-draw-of-a-node-is-injected-into-everything-that-ends-an-attempt.md) | The backoff draw of a node is injected into everything that ends an attempt | Accepted |
 | [0188](0188-the-benchmark-harness-limits-each-node-to-two-cpus-repeats-every-benchmark-and-measures-connections.md) | The benchmark harness limits each node to two CPUs, repeats every benchmark and measures connections | Accepted |
+| [0189](0189-the-end-to-end-job-runs-in-three-shards-of-nextests-count-partition.md) | The end-to-end job runs in three shards of nextest's count partition | Accepted |
