@@ -517,18 +517,12 @@ async fn housekeeping_loops(loops: Loops<'_>) {
     } = loops;
     let reapers = Reapers::new(
         backend,
-        clock.local(),
         Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM),
         &config.housekeeping,
         IntervalJitter::UNIFORM,
     )
     .measured_by(metrics);
-    let sweepers = Sweepers::new(
-        backend,
-        clock.local(),
-        &config.housekeeping,
-        IntervalJitter::UNIFORM,
-    );
+    let sweepers = Sweepers::new(backend, &config.housekeeping, IntervalJitter::UNIFORM);
     let [
         node_lease,
         dispatch,

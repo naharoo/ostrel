@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ostrel_backend::types::{Expired, ExpiryKind, ExpirySubject};
-use ostrel_backend::{Backend, BackendError, Clock};
+use ostrel_backend::{Backend, BackendError};
 use ostrel_config::HousekeepingConfig;
 use tracing::{Instrument as _, Span};
 
@@ -18,7 +18,6 @@ use crate::dispatch::{
 };
 use crate::jitter::{IntervalJitter, jittered};
 use crate::metrics::Metrics;
-use crate::node_clock::instant_after;
 use crate::node_lease::node_lost;
 use crate::progress_timeout::{SilentAttempt, stop_silent_attempt};
 use crate::stop_grace::{StopGraceEnded, give_up_stopping};
@@ -78,7 +77,6 @@ pub struct ReaperPass {
 /// interval and driving each of them to the handler that owns its rule.
 pub struct Reapers<'a> {
     backend: &'a dyn Backend,
-    clock: &'a dyn Clock,
     dispatcher: Dispatcher<'a>,
     batch: u32,
     interval: Duration,
@@ -103,14 +101,12 @@ impl<'a> Reapers<'a> {
 
     pub fn new(
         backend: &'a dyn Backend,
-        clock: &'a dyn Clock,
         dispatcher: Dispatcher<'a>,
         housekeeping: &HousekeepingConfig,
         jitter: IntervalJitter<'a>,
     ) -> Self {
         Self {
             backend,
-            clock,
             dispatcher,
             batch: housekeeping.reaper_batch,
             interval: housekeeping.reaper_interval.as_duration(),
@@ -126,8 +122,7 @@ impl<'a> Reapers<'a> {
         self
     }
 
-    /// Runs a pass of `kind` every jittered reaper interval, waited on the node's local clock, until `stop`
-    /// resolves. A wait that would end past the largest time there is ends the reaper.
+    /// Runs a pass of `kind` every jittered reaper interval until `stop` resolves.
     ///
     /// The first wait comes before the first pass, so that the reapers of a cluster whose nodes started
     /// together spread out before they first claim. Stopping leaves the entries of the pass that already ran
@@ -135,14 +130,9 @@ impl<'a> Reapers<'a> {
     pub async fn run_until(&self, kind: ExpiryKind, stop: impl Future<Output = ()>) {
         let mut stop = std::pin::pin!(stop);
         loop {
-            let Some(pass_at) =
-                instant_after(self.clock.now(), jittered(self.interval, &self.jitter))
-            else {
-                return;
-            };
             tokio::select! {
                 () = &mut stop => return,
-                () = self.clock.sleep_until(pass_at) => {}
+                () = tokio::time::sleep(jittered(self.interval, &self.jitter)) => {}
             }
             match self.pass(kind).await {
                 Ok(pass) => tracing::debug!(?pass, "a reaper handled what was due"),
