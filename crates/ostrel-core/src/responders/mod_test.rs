@@ -3207,7 +3207,7 @@ mod queue_wakes {
     /// The registration a notification already published wakes, or `None` when the notifications read so far
     /// wake none. The fake delivers a notification to its subscribers before `notify` returns, so a wake that
     /// was owed is ready at once and a negative is read only after the opposite had its chance.
-    async fn woken(held: &mut SessionRegistrations) -> Option<RegId> {
+    fn woken(held: &mut SessionRegistrations) -> Option<RegId> {
         use futures_util::FutureExt as _;
 
         held.next_wake().now_or_never()
@@ -3239,7 +3239,7 @@ mod queue_wakes {
 
         enqueue(&fixture, CREATE, eu()).await;
 
-        assert_eq!(woken(&mut held).await, Some(reg(FIRST)));
+        assert_eq!(woken(&mut held), Some(reg(FIRST)));
     }
 
     #[tokio::test(start_paused = true)]
@@ -3250,7 +3250,7 @@ mod queue_wakes {
 
         enqueue(&fixture, CREATE, QueueGroup::Unassigned).await;
 
-        assert_eq!(woken(&mut held).await, Some(reg(FIRST)));
+        assert_eq!(woken(&mut held), Some(reg(FIRST)));
     }
 
     #[tokio::test(start_paused = true)]
@@ -3265,9 +3265,9 @@ mod queue_wakes {
         .await;
 
         enqueue(&fixture, LOOKUP, eu()).await;
-        let first = woken(&mut held).await;
+        let first = woken(&mut held);
         enqueue(&fixture, CREATE, eu()).await;
-        let second = woken(&mut held).await;
+        let second = woken(&mut held);
 
         assert_eq!(first, Some(reg(SECOND)));
         assert_eq!(second, Some(reg(FIRST)));
@@ -3285,9 +3285,9 @@ mod queue_wakes {
         .await;
 
         enqueue(&fixture, CREATE, us()).await;
-        let first = woken(&mut held).await;
+        let first = woken(&mut held);
         enqueue(&fixture, CREATE, eu()).await;
-        let second = woken(&mut held).await;
+        let second = woken(&mut held);
 
         assert_eq!(first, Some(reg(SECOND)));
         assert_eq!(second, Some(reg(FIRST)));
@@ -3329,9 +3329,7 @@ mod queue_wakes {
         fixture.backend.take_calls();
 
         enqueue(&fixture, CREATE, eu()).await;
-        let woken_reg = woken(&mut held)
-            .await
-            .expect("the enqueue wakes the registration");
+        let woken_reg = woken(&mut held).expect("the enqueue wakes the registration");
         with_sessions!(&fixture, |sessions| {
             sessions
                 .claim(&fixture.instance, &mut held, &woken_reg)
@@ -3361,9 +3359,7 @@ mod queue_wakes {
         fixture.backend.take_calls();
 
         enqueue(&fixture, CREATE, eu()).await;
-        let woken_reg = woken(&mut held)
-            .await
-            .expect("the enqueue wakes the registration");
+        let woken_reg = woken(&mut held).expect("the enqueue wakes the registration");
         with_sessions!(&fixture, |sessions| {
             sessions
                 .claim(&fixture.instance, &mut held, &woken_reg)
@@ -3449,11 +3445,11 @@ mod queue_wakes {
         let mut held = SessionRegistrations::default();
         register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
         enqueue(&fixture, CREATE, eu()).await;
-        let before = woken(&mut held).await;
+        let before = woken(&mut held);
 
         claim_once(&fixture, &mut held, FIRST).await;
         enqueue(&fixture, CREATE, eu()).await;
-        let after = woken(&mut held).await;
+        let after = woken(&mut held);
 
         assert_eq!(
             (before, after, fixture.backend.open_subscriptions()),
@@ -3472,7 +3468,7 @@ mod queue_wakes {
         claim_once(&fixture, &mut held, FIRST).await;
         enqueue(&fixture, CREATE, eu()).await;
 
-        assert_eq!(woken(&mut held).await, Some(reg(FIRST)));
+        assert_eq!(woken(&mut held), Some(reg(FIRST)));
     }
 
     #[tokio::test(start_paused = true)]

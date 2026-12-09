@@ -44,7 +44,7 @@ where
 pub(crate) async fn backend_on(url: &str, name: &str) -> Result<Arc<RedisBackend>, BenchError> {
     let settings = RedisSettings::new(
         RedisTarget::standalone(url)?,
-        KeyPrefix::new(&format!("bench-{name}-{}:", CallId::generate()))?,
+        KeyPrefix::new(format!("bench-{name}-{}:", CallId::generate()))?,
         NonZeroU32::new(16).ok_or("a pool needs a connection")?,
         Duration::from_mins(10),
     )?;
@@ -251,7 +251,12 @@ pub(crate) async fn branch_reads(url: &str) -> Result<Vec<Row>, BenchError> {
             .await?,
         );
         let mut ended = BTreeSet::new();
-        for (index, registration) in registrations.iter().enumerate().take(branches - 1) {
+        for (index, (registration, group)) in registrations
+            .iter()
+            .zip(&groups)
+            .take(branches - 1)
+            .enumerate()
+        {
             let claimed = backend
                 .claim_invocations(claim_of(registration, &format!("claim-{index}"))?)
                 .await?;
@@ -267,7 +272,7 @@ pub(crate) async fn branch_reads(url: &str) -> Result<Vec<Row>, BenchError> {
                     Next::Final,
                 )
                 .await?;
-            ended.insert(groups[index].to_string());
+            ended.insert(group.to_string());
         }
         rows.push(
             read_branches(
