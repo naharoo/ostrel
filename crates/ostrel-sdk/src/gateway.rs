@@ -11,7 +11,7 @@ use ostrel_proto::ostrel::gateway::v1::{
     SessionServerFrame,
 };
 use tokio::sync::mpsc::Sender;
-use tokio::time::Duration;
+use tokio::time::{Duration, Instant};
 use tonic::{Code, Status};
 
 use crate::rpc_code::RpcCode;
@@ -188,13 +188,13 @@ impl Gateway {
         header: CallHeader,
         following: Following,
     ) -> Result<Conversation, RpcFailed> {
-        let deadline = self.deadline_of(&header);
+        let started = Instant::now();
         let first = self
             .invoke_on(header.clone(), following, Link::Shared)
             .await;
         match first {
             Err(Attempt::Refused(status)) if proves_never_written(&status) => {
-                match self.with_time_left(header, deadline) {
+                match self.with_time_left(header, started) {
                     Some(header) => self
                         .invoke_on(header, following, Link::Fresh)
                         .await
@@ -216,22 +216,17 @@ impl Gateway {
             .await
     }
 
-    /// When the call's own timeout runs out, if it has one.
-    fn deadline_of(&self, header: &CallHeader) -> Option<SystemTime> {
-        let timeout = header
+    /// `header` with its timeout cut to what is left of it since `started`, or nothing once none is left. The
+    /// time is counted on the monotonic clock, so no step of the wall clock lengthens it, and what is left is
+    /// never above the timeout the caller gave.
+    fn with_time_left(&self, mut header: CallHeader, started: Instant) -> Option<CallHeader> {
+        if let Some(timeout) = header
             .timeout
-            .and_then(|timeout| Duration::try_from(timeout).ok())?;
-        self.now().checked_add(timeout)
-    }
-
-    /// `header` with its timeout cut to what is left before `deadline`, or nothing once none is left.
-    fn with_time_left(
-        &self,
-        mut header: CallHeader,
-        deadline: Option<SystemTime>,
-    ) -> Option<CallHeader> {
-        if let Some(deadline) = deadline {
-            let left = remaining(deadline, &self.now())?;
+            .and_then(|timeout| Duration::try_from(timeout).ok())
+        {
+            let left = timeout
+                .checked_sub(started.elapsed())
+                .filter(|left| !left.is_zero())?;
             header.timeout = Some(prost_types::Duration::try_from(left).ok()?);
         }
         Some(header)
