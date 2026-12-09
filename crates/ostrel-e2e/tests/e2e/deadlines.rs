@@ -364,9 +364,7 @@ async fn a_deadline_that_passes_while_the_responder_has_no_session_reaches_its_h
             GRACE + CLOCK_REFRESH,
         )
         .await?;
-    cluster
-        .advance_clock(REST_OF_THE_DEADLINE)
-        .await?;
+    cluster.advance_clock(REST_OF_THE_DEADLINE).await?;
     let completion = bounded("the deadline", GRACE + CLOCK_REFRESH, handle.result()).await?;
     through_relay.release(Rpc::Session, Direction::ToNode);
 
