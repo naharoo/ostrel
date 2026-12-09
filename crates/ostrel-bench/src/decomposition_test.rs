@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use super::{
     CpuError, CpuMicros, CpuTicks, RedisCpuError, StatError, ThreadStat, Window, WindowError,
-    cpu_by_thread_name, micros_of_ticks, parse_redis_cpu, threads_in, threads_of, ticks_per_second,
+    cpu_by_thread_name, micros_of_ticks, parse_redis_cpu, thread_report, threads_in, threads_of, ticks_per_second,
 };
 use crate::command_stats::CommandStats;
 
@@ -308,6 +308,63 @@ fn a_window_without_time_is_refused() {
     }
     .report();
     assert_eq!(refused, Err(WindowError::NoTime));
+}
+
+#[test]
+fn a_window_tells_its_rate_and_how_long_a_call_is_in_the_system_by_the_calls_in_flight() {
+    let headline = window().headline(64);
+    assert_eq!(
+        headline.as_deref(),
+        Ok("2000 calls in 4.000 s with 64 in flight: 500.0 calls/s, 128.000 ms in the system per call on average (calls in flight over the rate)")
+    );
+}
+
+#[test]
+fn a_window_with_none_in_flight_is_refused() {
+    assert_eq!(window().headline(0), Err(WindowError::NoneInFlight));
+}
+
+#[test]
+fn a_headline_of_a_window_without_calls_or_time_is_refused() {
+    let no_calls = Window {
+        calls: 0,
+        ..window()
+    };
+    let no_time = Window {
+        wall: Duration::ZERO,
+        ..window()
+    };
+    assert_eq!(no_calls.headline(1), Err(WindowError::NoCalls));
+    assert_eq!(no_time.headline(1), Err(WindowError::NoTime));
+}
+
+#[test]
+fn the_threads_of_a_node_are_told_per_call_and_in_cpus() {
+    let threads = vec![
+        ("worker".to_owned(), micros(2_000_000, 1_000_000)),
+        ("alpha".to_owned(), micros(600_000, 0)),
+    ];
+    let lines = thread_report(&threads, 2_000, Duration::from_secs(4));
+    assert_eq!(
+        lines,
+        Ok(vec![
+            "node threads named worker: 1.500 ms per call, 0.75 CPUs".to_owned(),
+            "node threads named alpha: 0.300 ms per call, 0.15 CPUs".to_owned(),
+        ])
+    );
+}
+
+#[test]
+fn threads_of_a_window_without_calls_or_time_are_refused() {
+    let threads = vec![("worker".to_owned(), micros(1, 1))];
+    assert_eq!(
+        thread_report(&threads, 0, Duration::from_secs(4)),
+        Err(WindowError::NoCalls)
+    );
+    assert_eq!(
+        thread_report(&threads, 1, Duration::ZERO),
+        Err(WindowError::NoTime)
+    );
 }
 
 struct Sleeper(Child);
