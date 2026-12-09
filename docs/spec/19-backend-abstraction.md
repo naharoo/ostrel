@@ -157,6 +157,9 @@ pub trait Backend: Send + Sync + 'static {
         // if the call's stored stop_grace is set. Ends of non-current attempts never trigger a retry decision or
         // redelivery; after ANY attempt end, if the branch has a pending outcome and no live attempt remains,
         // the pending outcome becomes final (§11.10 step 5).
+        // A pending outcome a timer set, or the end of another attempt that is no declared error, becomes
+        // DEADLINE_EXCEEDED at the call deadline instant, whichever of the deadline, the end of the stopping attempt
+        // and a cancel reaches it first (§11.10 step 4b) [SD].
         // preconditions checked against the attempt/branch identity; stale → Transition::Stale; applied →
         // Transition::Applied(Moved)
     async fn progress(&self, p: &[AttemptProgress]) -> Result<Vec<AttemptState>>;
