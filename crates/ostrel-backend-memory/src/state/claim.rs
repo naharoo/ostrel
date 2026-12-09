@@ -8,9 +8,10 @@ use ostrel_backend::types::{
 use ostrel_proto::identifiers::{AttemptRef, Ts};
 
 use super::State;
+use super::claim_continuation::{ContinuationError, decode, encode};
 use super::claim_replays::ClaimReplayError;
 use super::expiry::attempt_entry;
-use super::queues::{QueuedInvocation, Sweep, Taker};
+use super::queues::{Positions, QueuedInvocation, Sweep, Taker};
 use super::time::{TtlError, due_after, expires_at};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -21,15 +22,19 @@ pub(crate) enum ClaimError {
     LeaseTtl(#[from] TtlError),
     #[error(transparent)]
     Replay(#[from] ClaimReplayError),
+    #[error(transparent)]
+    Continuation(#[from] ContinuationError),
 }
 
 impl From<ClaimError> for BackendError {
     fn from(error: ClaimError) -> Self {
         match error {
             ClaimError::Replay(replay) => replay.into(),
-            ClaimError::NoInvocations | ClaimError::LeaseTtl(_) => Self::Invalid {
-                detail: error.to_string(),
-            },
+            ClaimError::NoInvocations | ClaimError::LeaseTtl(_) | ClaimError::Continuation(_) => {
+                Self::Invalid {
+                    detail: error.to_string(),
+                }
+            }
         }
     }
 }
@@ -48,6 +53,10 @@ impl State {
     pub(crate) fn claim(&mut self, request: ClaimRequest, now: Ts) -> Result<Claimed, ClaimError> {
         let max = NonZeroU32::new(request.max).ok_or(ClaimError::NoInvocations)?;
         let lease_expires_at = expires_at(now, request.lease_ttl)?;
+        let start = match &request.continuation {
+            Some(continuation) => decode(continuation, &request.reg_id)?,
+            None => Positions::default(),
+        };
         if let Some(invocations) = self.claim_replays.replay(&request, now)? {
             return Ok(invocations);
         }
@@ -63,7 +72,7 @@ impl State {
                     now,
                     lease_expires_at,
                 };
-                self.claim_for(&claimer, max)
+                self.claim_for(&claimer, max, start)
             }
             None => Claimed::default(),
         };
@@ -74,7 +83,7 @@ impl State {
     /// Starts the attempts of up to `max` invocations the registration's group may take, in rounds of one
     /// invocation per op: each attempt that starts enters its op's place set of the group before the next round
     /// asks whether the group has room, so a limit is never passed by what one claim takes.
-    fn claim_for(&mut self, claimer: &Claimer<'_>, max: NonZeroU32) -> Claimed {
+    fn claim_for(&mut self, claimer: &Claimer<'_>, max: NonZeroU32, start: Positions) -> Claimed {
         let registration = claimer.registration;
         let group = &registration.group;
         let now = claimer.now;
@@ -90,7 +99,7 @@ impl State {
             session: &claimer.request.session_id,
             now,
         };
-        let mut sweep = Sweep::begin(self.membership.claim_cursors(&registration.reg_id));
+        let mut sweep = Sweep::begin(start);
         let mut started = Vec::new();
         while started.len() < room {
             let calls = &self.calls;
@@ -112,13 +121,13 @@ impl State {
                 started.push(self.start_attempt(claimer, queued));
             }
         }
-        let (cursors, stopped_at_bound) = sweep.finish();
-        self.membership
-            .store_claim_cursors(&registration.reg_id, cursors);
+        let continuation = sweep
+            .finish()
+            .map(|positions| encode(&registration.reg_id, &positions));
         Claimed {
             invocations: started,
-            stopped_at_bound,
-            continuation: None,
+            stopped_at_bound: continuation.is_some(),
+            continuation,
         }
     }
 

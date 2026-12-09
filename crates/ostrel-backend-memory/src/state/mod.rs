@@ -8,6 +8,7 @@ mod call_snapshot;
 mod calls;
 mod cancellation;
 mod claim;
+mod claim_continuation;
 mod claim_replays;
 mod completion;
 mod contracts;

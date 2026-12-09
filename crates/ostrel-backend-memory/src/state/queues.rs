@@ -21,7 +21,7 @@ pub(crate) struct QueuesState {
 
 /// A queue's group, ordered so that queues can be keyed by it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum Place {
+pub(crate) enum Place {
     Group(GroupName),
     Unassigned,
 }
@@ -224,18 +224,25 @@ impl QueuesState {
     }
 }
 
-type QueueKey = (OpId, Place);
+pub(crate) type QueueKey = (OpId, Place);
 
-/// Where one registration's next claim goes on in each queue it has read to the bound: the enqueue order of the
-/// last entry its claim passed over or took. A queue without one is read from its head.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct ClaimCursors(BTreeMap<QueueKey, u64>);
+/// Where a claim that goes on leaves a queue it has already read: after the entry of this enqueue order, which
+/// need no longer be in the queue, or at its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Position {
+    After(u64),
+    Ended,
+}
 
-/// One claim's reading of the queues of its registration: each queue is read once, forward from its cursor,
-/// passing over at most `CLAIM_PASS_BOUND` entries of it.
+/// Where each queue a claim stopped at the bound was left: what the continuation of the claim says.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Positions(pub(crate) BTreeMap<QueueKey, Position>);
+
+/// One claim's reading of the queues of its registration: each queue is read once, forward from the position
+/// its continuation gives it or from its head, passing over at most `CLAIM_PASS_BOUND` entries of it.
 #[derive(Debug)]
 pub(crate) struct Sweep {
-    cursors: ClaimCursors,
+    start: Positions,
     scans: BTreeMap<QueueKey, QueueScan>,
 }
 
@@ -248,7 +255,6 @@ enum Reading {
 
 #[derive(Debug)]
 struct QueueScan {
-    began_at_cursor: bool,
     after: Option<u64>,
     last_examined: Option<u64>,
     passed: u32,
@@ -257,14 +263,18 @@ struct QueueScan {
 }
 
 impl QueueScan {
-    fn begin(cursor: Option<u64>) -> Self {
+    fn begin(position: Option<Position>) -> Self {
+        let (after, reading) = match position {
+            Some(Position::After(order)) => (Some(order), Reading::Open),
+            Some(Position::Ended) => (None, Reading::Ended),
+            None => (None, Reading::Open),
+        };
         Self {
-            began_at_cursor: cursor.is_some(),
-            after: cursor,
+            after,
             last_examined: None,
             passed: 0,
             head: None,
-            reading: Reading::Open,
+            reading,
         }
     }
 
@@ -291,18 +301,19 @@ impl QueueScan {
 }
 
 impl Sweep {
-    pub(crate) fn begin(cursors: ClaimCursors) -> Self {
+    /// A reading that starts each queue where `start` says, at its head where it says nothing.
+    pub(crate) fn begin(start: Positions) -> Self {
         Self {
-            cursors,
+            start,
             scans: BTreeMap::new(),
         }
     }
 
     fn scan(&mut self, key: &QueueKey) -> &mut QueueScan {
-        let cursor = self.cursors.0.get(key).copied();
+        let position = self.start.0.get(key).copied();
         self.scans
             .entry(key.clone())
-            .or_insert_with(|| QueueScan::begin(cursor))
+            .or_insert_with(|| QueueScan::begin(position))
     }
 
     fn consumed(&mut self, key: &QueueKey, order: u64) {
@@ -311,32 +322,29 @@ impl Sweep {
         scan.last_examined = Some(order);
     }
 
-    /// The cursors to keep and whether some queue was left at the bound. A queue read to its end starts from
-    /// its head next time; one left at the bound, or one a claim that began at its cursor left unfinished, goes
-    /// on from where this claim ended; a queue this claim did not read keeps its cursor.
-    pub(crate) fn finish(self) -> (ClaimCursors, bool) {
-        let mut cursors = self.cursors;
-        let mut stopped = false;
+    /// Where the claim's next one goes on, if some queue was left at the bound: the position of every queue this
+    /// claim read, and of the others where it was given one. `None` when no queue was left at the bound.
+    pub(crate) fn finish(self) -> Option<Positions> {
+        let stopped = self
+            .scans
+            .values()
+            .any(|scan| scan.reading == Reading::StoppedAtBound);
+        if !stopped {
+            return None;
+        }
+        let mut positions = self.start.0;
         for (key, scan) in self.scans {
-            let keep = match scan.reading {
-                Reading::Ended => false,
-                Reading::StoppedAtBound => {
-                    stopped = true;
-                    true
+            match (scan.reading, scan.last_examined) {
+                (Reading::Ended, _) => {
+                    positions.insert(key, Position::Ended);
                 }
-                Reading::Open => scan.began_at_cursor,
-            };
-            match (keep, scan.last_examined) {
-                (true, Some(at)) => {
-                    cursors.0.insert(key, at);
+                (_, Some(at)) => {
+                    positions.insert(key, Position::After(at));
                 }
-                (true, None) => {}
-                (false, _) => {
-                    cursors.0.remove(&key);
-                }
+                (_, None) => {}
             }
         }
-        (cursors, stopped)
+        Some(Positions(positions))
     }
 }
 
