@@ -1,5 +1,5 @@
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -394,7 +394,7 @@ async fn a_request_that_never_answers_ends_with_the_cut_and_serving_returns() {
     let (listener, address) = on_loopback().await;
     let connections = Connections::new();
     let (started, has_started) = oneshot::channel::<()>();
-    let started = Arc::new(std::sync::Mutex::new(Some(started)));
+    let started = Arc::new(Mutex::new(Some(started)));
     let router = Router::new().route(
         "/never",
         get(move || {
@@ -402,7 +402,7 @@ async fn a_request_that_never_answers_ends_with_the_cut_and_serving_returns() {
             async move {
                 let sender = started
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .unwrap_or_else(PoisonError::into_inner)
                     .take();
                 if let Some(sender) = sender {
                     let _sent = sender.send(());
@@ -670,7 +670,7 @@ async fn an_http2_client_that_never_answers_the_shutdown_ping_is_ended_by_the_cu
     let (listener, address) = on_loopback().await;
     let connections = Connections::new();
     let (started, has_started) = oneshot::channel::<()>();
-    let started = Arc::new(std::sync::Mutex::new(Some(started)));
+    let started = Arc::new(Mutex::new(Some(started)));
     let router = Router::new().route(
         "/",
         axum::routing::any(move || {
@@ -678,7 +678,7 @@ async fn an_http2_client_that_never_answers_the_shutdown_ping_is_ended_by_the_cu
             async move {
                 let sender = started
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .unwrap_or_else(PoisonError::into_inner)
                     .take();
                 if let Some(sender) = sender {
                     let _sent = sender.send(());
@@ -1030,7 +1030,7 @@ async fn a_second_connection_has_a_limit_of_its_own() {
 /// A listener whose `accept` answers with what the test scripted, in order, and then never answers. It
 /// says on `failed` each time it answers with an error.
 struct Scripted {
-    script: std::sync::Mutex<std::collections::VecDeque<io::Result<(DuplexStream, SocketAddr)>>>,
+    script: Mutex<std::collections::VecDeque<io::Result<(DuplexStream, SocketAddr)>>>,
     failed: tokio::sync::mpsc::UnboundedSender<()>,
 }
 
@@ -1039,7 +1039,7 @@ impl Scripted {
         script: Vec<io::Result<(DuplexStream, SocketAddr)>>,
     ) -> (Self, tokio::sync::mpsc::UnboundedReceiver<()>) {
         let (failed, told) = tokio::sync::mpsc::unbounded_channel();
-        let script = std::sync::Mutex::new(script.into());
+        let script = Mutex::new(script.into());
         (Self { script, failed }, told)
     }
 }
@@ -1051,7 +1051,7 @@ impl Accept for Scripted {
         let next = self
             .script
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .pop_front();
         match next {
             Some(Err(error)) => {
@@ -1282,54 +1282,107 @@ async fn a_connection_accepted_as_the_stop_is_asked_does_not_hold_the_port_open(
     drop(client);
 }
 
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl tracing_subscriber::fmt::MakeWriter<'_> for Logs {
+    type Writer = Self;
+
+    fn make_writer(&self) -> Self {
+        self.clone()
+    }
+}
+
+impl Logs {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap_or_else(PoisonError::into_inner)).into_owned()
+    }
+}
+
+fn logging() -> (Logs, tracing::subscriber::DefaultGuard) {
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(logs.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .finish();
+    (logs, crate::test_support::set_logger(subscriber))
+}
+
+/// A listener on a socket that is bound and never listens, whose every `accept` fails with `EINVAL`.
+fn failing_to_accept() -> tokio::net::TcpListener {
+    let socket = bind_socket("127.0.0.1:0".parse().expect("an address"))
+        .expect("a free port is taken")
+        .0;
+    let listener = std::net::TcpListener::from(
+        std::os::fd::AsFd::as_fd(&socket)
+            .try_clone_to_owned()
+            .expect("the socket's descriptor is duplicated"),
+    );
+    listener
+        .set_nonblocking(true)
+        .expect("the test's own listener");
+    tokio::net::TcpListener::from_std(listener).expect("the test's own listener")
+}
+
+fn serving_on(
+    listener: tokio::net::TcpListener,
+) -> (oneshot::Sender<()>, tokio::task::JoinHandle<()>) {
+    let (stop, stopped) = oneshot::channel::<()>();
+    let serving = tokio::spawn(serving(
+        listener,
+        Connections::new(),
+        peer_router(),
+        CONTROL_AND_OPS_STREAM_LIMIT,
+        async move {
+            let _asked = stopped.await;
+        },
+    ));
+    (stop, serving)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_port_whose_accept_fails_logs_it_and_waits_one_retry_before_it_tries_again() {
+    let (logs, _guard) = logging();
+    let began = tokio::time::Instant::now();
+    let (stop, serving) = serving_on(failing_to_accept());
+
+    tokio::time::sleep(ACCEPT_RETRY * 5 / 2).await;
+
+    let text = logs.text();
+    assert_eq!(
+        text.matches("a port of this node could not accept a connection")
+            .count(),
+        3,
+        "one failure at the start, and one after each retry: {text}"
+    );
+    let _asked = stop.send(());
+    ends(serving).await;
+    assert_eq!(
+        began.elapsed(),
+        ACCEPT_RETRY * 5 / 2,
+        "a stop during the wait ends the port without waiting it out"
+    );
+}
+
 mod nagle {
+    use super::{logging, warn_if_nagle_stays_on};
     use std::io;
     use std::net::SocketAddr;
-    use std::sync::{Arc, Mutex, PoisonError};
-
-    use super::warn_if_nagle_stays_on;
-
-    #[derive(Clone, Default)]
-    struct Logs(Arc<Mutex<Vec<u8>>>);
-
-    impl io::Write for Logs {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl tracing_subscriber::fmt::MakeWriter<'_> for Logs {
-        type Writer = Self;
-
-        fn make_writer(&self) -> Self {
-            self.clone()
-        }
-    }
-
-    impl Logs {
-        fn text(&self) -> String {
-            String::from_utf8_lossy(&self.0.lock().unwrap_or_else(PoisonError::into_inner))
-                .into_owned()
-        }
-    }
-
-    fn logging() -> (Logs, tracing::subscriber::DefaultGuard) {
-        let logs = Logs::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(logs.clone())
-            .with_ansi(false)
-            .with_max_level(tracing::Level::TRACE)
-            .finish();
-        (logs, crate::test_support::set_logger(subscriber))
-    }
 
     fn peer() -> SocketAddr {
         "192.0.2.7:4433".parse().expect("an address")
