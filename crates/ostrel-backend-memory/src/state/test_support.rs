@@ -164,6 +164,7 @@ pub(crate) fn claim_request(r: &Registration, claim_id: &str, max: u32) -> Claim
         node_id: r.node_id,
         max,
         lease_ttl: LEASE_TTL,
+        continuation: None,
     }
 }
 

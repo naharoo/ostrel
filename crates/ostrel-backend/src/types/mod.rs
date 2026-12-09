@@ -46,7 +46,7 @@ pub use membership::{
 pub use moved::{AttemptMove, AttemptPhase, CallMove, LedTo, Made, Moved};
 pub use nodes::NodeInfo;
 pub use notifications::{Channel, Event, EventStream, INBOX_CAPACITY, QueueGroup};
-pub use opaque_id::{ClaimId, Cursor, ExpiryId, OpaqueIdError, SessionId};
+pub use opaque_id::{ClaimContinuation, ClaimId, Cursor, ExpiryId, OpaqueIdError, SessionId};
 pub use ostrel_proto::ostrel::internal::v1::{AuditEvent, StoredResult, WrappedDek};
 pub use quota::{QuotaTerms, QuotaTermsError, RateDecision, RateTerms, quota_key_hash};
 pub use report_id::ReportId;

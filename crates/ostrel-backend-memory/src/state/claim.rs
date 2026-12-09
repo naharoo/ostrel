@@ -118,6 +118,7 @@ impl State {
         Claimed {
             invocations: started,
             stopped_at_bound,
+            continuation: None,
         }
     }
 

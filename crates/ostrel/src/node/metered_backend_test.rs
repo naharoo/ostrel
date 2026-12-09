@@ -232,6 +232,7 @@ async fn running(world: &World) -> AttemptRef {
             node_id: registration.node_id,
             max: 1,
             lease_ttl: Duration::from_secs(30),
+            continuation: None,
         })
         .await
         .expect("the invocation is claimed");
@@ -790,6 +791,7 @@ async fn claimed_in(world: &World, group: GroupName, session: &str) -> AttemptRe
             node_id: registration.node_id,
             max: 1,
             lease_ttl: Duration::from_secs(30),
+            continuation: None,
         })
         .await
         .expect("the invocation is claimed");

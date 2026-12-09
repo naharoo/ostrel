@@ -27,6 +27,7 @@ fn request() -> ClaimRequest {
         node_id: NODE.parse().unwrap(),
         max: 3,
         lease_ttl: Duration::from_secs(30),
+        continuation: None,
     }
 }
 

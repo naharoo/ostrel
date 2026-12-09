@@ -1418,6 +1418,7 @@ impl FakeBackend {
                 Claimed {
                     invocations,
                     stopped_at_bound: scan.stopped_at_bound,
+                    continuation: None,
                 }
             }
             None => Claimed::default(),

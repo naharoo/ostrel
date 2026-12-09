@@ -609,6 +609,7 @@ impl<'a> ResponderSessions<'a> {
                 node_id: self.node_id,
                 max: pending.max.get(),
                 lease_ttl: self.lease_ttl(),
+                continuation: None,
             })
             .await;
         let claimed = match answered {

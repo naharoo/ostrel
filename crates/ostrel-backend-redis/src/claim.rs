@@ -89,6 +89,7 @@ impl<'r> Claiming<'r> {
                 Ok(Claimed {
                     invocations: invocations?,
                     stopped_at_bound,
+                    continuation: None,
                 })
             }
             "reused" => Err(ClaimError::Reused {

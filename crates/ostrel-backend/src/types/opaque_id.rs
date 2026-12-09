@@ -70,6 +70,12 @@ opaque_id!(
 );
 
 opaque_id!(
+    /// Where a claim that stopped at its bound left each queue it was reading, which the next claim of the same
+    /// registration passes back to go on from there. The adapter chooses the text and checks it when it comes back.
+    ClaimContinuation
+);
+
+opaque_id!(
     /// Where the next page of a listing starts. The adapter chooses the text; callers pass it back unchanged.
     Cursor
 );

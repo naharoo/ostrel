@@ -760,6 +760,7 @@ impl CallFixture {
                 node_id: self.node_id,
                 max: 1,
                 lease_ttl: Duration::from_secs(30),
+                continuation: None,
             })
             .await
             .expect("the test claim is answered");
@@ -821,6 +822,7 @@ impl CallFixture {
                 node_id,
                 max: 1,
                 lease_ttl: Duration::from_secs(30),
+                continuation: None,
             })
             .await
             .expect("the test claim is answered");
@@ -853,6 +855,7 @@ impl CallFixture {
                 node_id: self.node_id,
                 max: 1,
                 lease_ttl: Duration::from_secs(30),
+                continuation: None,
             })
             .await
             .expect("the test claim is answered");
@@ -1051,6 +1054,7 @@ impl BroadcastFixture {
                     node_id: NodeId::generate(),
                     max: 1,
                     lease_ttl: Duration::from_secs(30),
+                    continuation: None,
                 })
                 .await
                 .expect("the test claim is answered");

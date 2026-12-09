@@ -177,6 +177,7 @@ fn a_sample_claim_is_by_the_registrations_own_session_and_node() {
             node_id: r.node_id,
             max: 3,
             lease_ttl: ATTEMPT_LEASE_TTL,
+            continuation: None,
         }
     );
 }

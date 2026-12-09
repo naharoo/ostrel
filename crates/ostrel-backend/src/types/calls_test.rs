@@ -297,6 +297,7 @@ fn claiming(max: u32) -> ClaimRequest {
         node_id: NodeId::generate(),
         max,
         lease_ttl: Duration::from_secs(30),
+        continuation: None,
     }
 }
 

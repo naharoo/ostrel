@@ -1767,6 +1767,7 @@ fn claim(reg_id: RegId, session: &SessionId, claim: &str, max: u32) -> ClaimRequ
         node_id: NodeId::generate(),
         max,
         lease_ttl: LEASE_TTL,
+        continuation: None,
     }
 }
 

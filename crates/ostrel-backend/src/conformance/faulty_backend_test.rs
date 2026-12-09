@@ -39,6 +39,7 @@ fn claim_request() -> ClaimRequest {
         node_id: NodeId::generate(),
         max: 1,
         lease_ttl: Duration::from_secs(30),
+        continuation: None,
     }
 }
 

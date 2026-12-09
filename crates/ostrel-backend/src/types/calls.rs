@@ -14,7 +14,7 @@ use prost::Message as _;
 
 use super::contracts::RevisionNumber;
 use super::moved::{Made, Moved};
-use super::opaque_id::{ClaimId, SessionId};
+use super::opaque_id::{ClaimContinuation, ClaimId, SessionId};
 use super::report_id::ReportId;
 use super::span_id::SpanId;
 
@@ -198,6 +198,9 @@ pub struct ClaimRequest {
     pub node_id: NodeId,
     pub max: u32,
     pub lease_ttl: Duration,
+    /// Where the claim before it, which stopped at the bound, left each queue; none for a claim that starts at
+    /// the head of every queue.
+    pub continuation: Option<ClaimContinuation>,
 }
 
 impl ClaimRequest {
@@ -210,6 +213,7 @@ impl ClaimRequest {
             node_id,
             max,
             lease_ttl,
+            continuation,
         } = self;
         *claim_id == other.claim_id
             && *reg_id == other.reg_id
@@ -217,6 +221,7 @@ impl ClaimRequest {
             && *node_id == other.node_id
             && *max == other.max
             && *lease_ttl == other.lease_ttl
+            && *continuation == other.continuation
     }
 }
 
@@ -226,6 +231,9 @@ impl ClaimRequest {
 pub struct Claimed {
     pub invocations: Vec<Invocation>,
     pub stopped_at_bound: bool,
+    /// Where each queue the claim stopped at the bound was left, for the next claim of the registration; present
+    /// exactly when `stopped_at_bound`.
+    pub continuation: Option<ClaimContinuation>,
 }
 
 impl Claimed {
@@ -234,6 +242,7 @@ impl Claimed {
         Self {
             invocations,
             stopped_at_bound: false,
+            continuation: None,
         }
     }
 }

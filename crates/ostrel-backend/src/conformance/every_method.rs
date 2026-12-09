@@ -313,6 +313,7 @@ impl Samples {
             node_id: self.node_id,
             max: 1,
             lease_ttl: self.ttl,
+            continuation: None,
         }
     }
 

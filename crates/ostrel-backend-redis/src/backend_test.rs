@@ -920,6 +920,7 @@ fn claim_of(r: &Registration, claim_id: &str, max: u32) -> ClaimRequest {
         node_id: r.node_id,
         max,
         lease_ttl: Duration::from_secs(30),
+        continuation: None,
     }
 }
 

@@ -134,6 +134,7 @@ async fn fixture_of(call: NewCall) -> Fixture {
             node_id: NodeId::generate(),
             max: 4,
             lease_ttl: LEASE_TTL,
+            continuation: None,
         })
         .await
         .expect("the test claim is answered");
