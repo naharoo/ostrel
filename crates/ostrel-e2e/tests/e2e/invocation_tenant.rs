@@ -16,8 +16,7 @@ const TENANT: &str = "acme";
 
 fn in_tenant(tenant_expression: Option<&str>) -> ClusterOptions {
     let sections = tenant_expression
-        .map(|expression| vec![format!("tenancy:\n  tenant: \"{expression}\"")])
-        .unwrap_or_default();
+        .map_or_default(|expression| vec![format!("tenancy:\n  tenant: \"{expression}\"")]);
     ClusterOptions {
         extra: Extra {
             sections,
