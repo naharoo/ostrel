@@ -823,6 +823,17 @@ async fn queued_call_with(
     fixture: &Fixture,
     adjust: impl FnOnce(&mut ostrel_proto::ostrel::internal::v1::PolicySnapshot),
 ) -> CallId {
+    let deadline =
+        Ts::try_from(LOCAL_START_MICROS + 3_600_000_000).expect("the test deadline is valid");
+    queued_call_expiring_at(fixture, adjust, deadline).await
+}
+
+/// A call of `Create` queued in `eu` whose queue expiry is `queue_expires_at`.
+async fn queued_call_expiring_at(
+    fixture: &Fixture,
+    adjust: impl FnOnce(&mut ostrel_proto::ostrel::internal::v1::PolicySnapshot),
+    queue_expires_at: Ts,
+) -> CallId {
     use ostrel_backend::types::{DispatchSpec, NewCall, Target};
     use ostrel_proto::ostrel::Dispatch;
     use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
@@ -870,7 +881,7 @@ async fn queued_call_with(
                     group: "eu".parse().expect("the test group name is valid"),
                 },
                 attempt: AttemptNumber::FIRST,
-                queue_expires_at: deadline,
+                queue_expires_at,
                 avoid_session: None,
                 collect: None,
             },
@@ -3922,4 +3933,64 @@ async fn a_claim_the_node_repeats_after_a_failure_keeps_its_claim_id() {
         .collect();
     assert_eq!(claims.len(), 2);
     assert_eq!(claims[0], claims[1]);
+}
+
+/// How many claims one call of `claim` makes, and how many invocations it returns, when `junk` queued
+/// invocations of the registration's queue, whose queue expiry has come, are ahead of the one it may take.
+async fn claims_made_behind(junk: usize) -> (usize, usize) {
+    let clock = backend_clock();
+    let fixture = fixture_on(Arc::clone(&clock)).await;
+    let mut held = SessionRegistrations::default();
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+    held.grant_more(&registered.reg_id, 2)
+        .expect("the Session holds it");
+    let soon = Ts::try_from(clock.now().unix_micros() + 1_000_000).expect("the expiry is valid");
+    for _ in 0..junk {
+        queued_call_expiring_at(&fixture, |_policy| {}, soon).await;
+    }
+    queued_call(&fixture).await;
+    clock
+        .advance(Duration::from_secs(2))
+        .expect("test time stays in range");
+    fixture.backend.take_calls();
+
+    let claimed = with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &registered.reg_id)
+            .await
+            .expect("the claim is answered")
+    });
+
+    let claims = fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter(|call| matches!(call, FakeCall::ClaimInvocations(_)))
+        .count();
+    (claims, claimed.len())
+}
+
+#[tokio::test]
+async fn a_claim_that_stopped_at_the_bound_is_made_again_at_once_until_the_invocation_is_reached() {
+    let mut made = Vec::new();
+    for junk in [0, 255, 256, 257, 600] {
+        made.push((junk, claims_made_behind(junk).await));
+    }
+
+    assert_eq!(
+        made,
+        vec![
+            (0, (1, 1)),
+            (255, (1, 1)),
+            (256, (1, 1)),
+            (257, (2, 1)),
+            (600, (3, 1)),
+        ],
+        "claim calls and invocations returned, by the entries passed over ahead of the one it may take"
+    );
 }

@@ -6157,3 +6157,123 @@ async fn the_fake_gives_a_redelivered_attempt_the_span_id_of_its_redelivery_and_
         ]
     );
 }
+
+/// A registration in `eu` and, queued ahead of one call it may claim, `junk` calls whose queue expiry has come:
+/// entries a claim passes over. Returns the call it may claim, and the registration.
+async fn junk_ahead_of_one_claimable(
+    backend: &FakeBackend,
+    clock: &ManualClock,
+    junk: usize,
+) -> (NewCall, Registration) {
+    let session = session_id();
+    let registration = registration(RegId::generate(), &session, "eu", vec![create()], 4);
+    backend.register(registration.clone()).await.unwrap();
+    let soon = Ts::try_from(backend_now().unix_micros() + 1_000_000).unwrap();
+    for _ in 0..junk {
+        let call = dispatchable_call();
+        backend.admit(call.clone()).await.unwrap();
+        backend
+            .dispatch(&call.call_id, spec("eu", soon))
+            .await
+            .unwrap();
+    }
+    let claimable = dispatchable_call();
+    backend.admit(claimable.clone()).await.unwrap();
+    backend
+        .dispatch(&claimable.call_id, spec("eu", claimable.deadline))
+        .await
+        .unwrap();
+    clock.advance(Duration::from_secs(2)).unwrap();
+    (claimable, registration)
+}
+
+#[tokio::test]
+async fn the_fake_passes_over_at_most_the_bound_of_a_queue_and_says_it_stopped() {
+    for (junk, expected) in [(255, (1, false)), (256, (1, false)), (257, (0, true))] {
+        let clock = backend_clock();
+        let backend = FakeBackend::new(Arc::clone(&clock));
+        let (_, registration) = junk_ahead_of_one_claimable(&backend, &clock, junk).await;
+
+        let claimed = backend
+            .claim_invocations(claim(
+                registration.reg_id,
+                &registration.session_id,
+                "c-1",
+                4,
+            ))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            (claimed.len(), claimed.stopped_at_bound),
+            expected,
+            "{junk} entries passed over ahead of the claimable one"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_fake_goes_on_from_the_cursor_and_ends_the_sweep_at_the_end_of_the_queue() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let (claimable, registration) = junk_ahead_of_one_claimable(&backend, &clock, 600).await;
+    let mut answers = Vec::new();
+    for number in 1..=3 {
+        let claimed = backend
+            .claim_invocations(claim(
+                registration.reg_id,
+                &registration.session_id,
+                &format!("c-{number}"),
+                4,
+            ))
+            .await
+            .unwrap();
+        answers.push((claimed.len(), claimed.stopped_at_bound));
+    }
+    let after = backend
+        .claim_invocations(claim(
+            registration.reg_id,
+            &registration.session_id,
+            "c-4",
+            4,
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(answers, vec![(0, true), (0, true), (1, false)]);
+    assert_eq!(
+        after.invocations,
+        Vec::new(),
+        "the claimable call was taken once: {claimable:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_claim_the_fake_replays_returns_its_stopped_answer_and_moves_the_cursor_once() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let (_, registration) = junk_ahead_of_one_claimable(&backend, &clock, 257).await;
+    let request = claim(registration.reg_id, &registration.session_id, "c-1", 4);
+
+    let first = backend.claim_invocations(request.clone()).await.unwrap();
+    let again = backend.claim_invocations(request).await.unwrap();
+    let next = backend
+        .claim_invocations(claim(
+            registration.reg_id,
+            &registration.session_id,
+            "c-2",
+            4,
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        (
+            first.stopped_at_bound,
+            again.stopped_at_bound,
+            next.len(),
+            next.stopped_at_bound
+        ),
+        (true, true, 1, false)
+    );
+}
