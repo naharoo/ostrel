@@ -13,8 +13,8 @@ use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use ostrel_sdk::{Executed, OutcomeCode};
 
 use crate::support::{
-    Test, accepted, cluster_serving_contracts, cluster_with, failed, invoice_of, issue_call,
-    options, recorded, triple,
+    TOKENS_OUT_OF_REACH_OF_THE_CLOCK, Test, accepted, cluster_serving_contracts, cluster_with,
+    failed, invoice_of, issue_call, options, recorded, triple,
 };
 
 const LONG_DEADLINE: Duration = Duration::from_mins(20);
@@ -31,6 +31,7 @@ fn manual_clock(nodes: usize) -> ClusterOptions {
             options: ConfigOptions {
                 manual_clock: true,
                 op_timeout: Some(Duration::from_mins(31)),
+                token_ttl: Some(TOKENS_OUT_OF_REACH_OF_THE_CLOCK),
                 ..ConfigOptions::default()
             },
             ..Extra::default()

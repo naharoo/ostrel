@@ -21,8 +21,8 @@ use ostrel_testkit::billing_contract::pb as billing;
 use prost::Message as _;
 
 use crate::support::{
-    HEARTBEAT_THAT_RENEWS, Test, accepted, cluster_with, failed, invoice_of, issue_call, options,
-    outcome_of, recorded, triple,
+    HEARTBEAT_THAT_RENEWS, TOKENS_OUT_OF_REACH_OF_THE_CLOCK, Test, accepted, cluster_with, failed,
+    invoice_of, issue_call, options, outcome_of, recorded, triple,
 };
 
 /// What a caller gives a call, which the cluster's timeout allows.
@@ -41,6 +41,7 @@ fn on_a_manual_clock(nodes: usize, lease_ttl: Duration) -> ClusterOptions {
             options: ConfigOptions {
                 manual_clock: true,
                 op_timeout: Some(LONGEST_CALL),
+                token_ttl: Some(TOKENS_OUT_OF_REACH_OF_THE_CLOCK),
                 ..ConfigOptions::default()
             },
             ..Extra::default()
@@ -336,6 +337,7 @@ async fn a_deadline_that_passes_while_the_responder_has_no_session_reaches_its_h
 -> Test {
     let mut options = on_a_manual_clock(3, Duration::from_hours(3));
     options.timing.heartbeat_interval = HEARTBEAT_THAT_RENEWS;
+    options.extra.options.token_ttl = None;
     let cluster = cluster_with(options).await?;
     let through_relay = FrameRelay::start(vec![cluster.data_address(1)]).await?;
     let mut responder = cluster.responder_through(&through_relay.endpoint(), 1, "warehouse", 2)?;
