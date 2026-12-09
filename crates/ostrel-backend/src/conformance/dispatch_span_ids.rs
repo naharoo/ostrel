@@ -9,12 +9,13 @@ use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
 use super::broadcast::{broadcast_call, broadcast_to};
 use super::retrying::{
     BACKOFF, SHORT_LEASE, branch_of, deadline_of, lost, number, of_attempt, queue_expired,
+    timed_out,
 };
 use super::samples::{
     claim_request, dispatch_to, group, later, new_call, op, registration, session, span_id,
     unicast_attempt,
 };
-use super::scenarios::{GROUP, app_error, record_of};
+use super::scenarios::{GROUP, app_error, call_with_timers, record_of};
 use super::{
     BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend, conformance_start,
 };
@@ -915,4 +916,85 @@ pub async fn f269_a_redelivery_sent_again_is_stale_and_makes_no_attempt_and_chan
         "the sends again made no attempt"
     );
     Ok(())
+}
+
+pub async fn f281_a_retry_dispatched_while_the_attempt_it_stopped_still_stops_has_an_id_of_its_own<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let responder = responder_in(GROUP, LONG_LEASE, &create());
+    backend.register(responder.clone()).await?;
+    let call = call_with_timers(backend, &create(), Some(10_000), None).await?;
+    let call_id = call.call_id;
+    backend.admit(call.clone()).await?;
+    backend
+        .dispatch(
+            &call_id,
+            unicast_to_group(1, call.deadline, given("attempt 1")),
+        )
+        .await?;
+    let first = backend
+        .claim_invocations(ClaimRequest {
+            lease_ttl: LONG_LEASE,
+            ..claim_request(&responder, "claim-1", 1)
+        })
+        .await?
+        .pop()
+        .ok_or(ConformanceError::Setup {
+            what: "the responder claims the first attempt",
+        })?;
+
+    fixture
+        .clock()
+        .set(later(conformance_start(), Duration::from_secs(11)))?;
+    let retry_at = later(backend.now().await?, BACKOFF);
+    let stopped = backend
+        .resolve(timed_out(
+            &unicast_attempt(call_id, 1),
+            Next::StopAndRetryAt(retry_at),
+        ))
+        .await?;
+    assert!(matches!(stopped, Transition::Applied(_)), "{stopped:?}");
+    fixture.clock().set(retry_at)?;
+    let dispatched = backend
+        .dispatch(
+            &call_id,
+            unicast_to_group(2, call.deadline, given("attempt 2")),
+        )
+        .await?;
+    assert!(
+        matches!(dispatched, Transition::Applied(_)),
+        "{dispatched:?}"
+    );
+    let record = record_of(backend, &call_id).await?;
+    assert!(
+        record.branches[0].attempts[0].stopping.is_some()
+            && record.branches[0].attempts[0].outcome.is_none(),
+        "the first attempt is still stopping when the second is dispatched"
+    );
+    let second = claim_next(backend, &responder, "claim-2").await?;
+
+    assert_attempt(
+        backend,
+        &call_id,
+        &Branch::Unicast,
+        2,
+        given("attempt 2"),
+        Some(&second),
+        "the retry dispatched while the first attempt stops",
+    )
+    .await?;
+    assert_attempt(
+        backend,
+        &call_id,
+        &Branch::Unicast,
+        1,
+        given("attempt 1"),
+        Some(&first),
+        "the stopping attempt keeps the id of its own dispatch",
+    )
+    .await
 }

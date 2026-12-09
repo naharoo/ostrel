@@ -111,3 +111,4 @@ F277 a registration that deregisters and registers again has lost its cursor: it
 F278 a claim that began at a cursor and filled its max leaves the sweep where it ended, so the next claim does not pass the same entries again
 F279 the same report id on the next attempt of the branch is a new report, recorded with the later time
 F280 the branches of a Broadcast that report with one id make two reports
+F281 a retry dispatched while the attempt it stopped (StopAndRetryAt) still stops has the span id of its own dispatch, and the stopping attempt keeps its own

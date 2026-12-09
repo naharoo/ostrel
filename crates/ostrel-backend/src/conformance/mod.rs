@@ -336,6 +336,7 @@ pub use dispatch_span_ids::{
     f267_an_attempt_that_ends_unclaimed_is_read_with_the_id_of_its_dispatch,
     f268_a_dispatch_sent_again_is_stale_and_changes_nothing_the_id_included,
     f269_a_redelivery_sent_again_is_stale_and_makes_no_attempt_and_changes_nothing_the_id_included,
+    f281_a_retry_dispatched_while_the_attempt_it_stopped_still_stops_has_an_id_of_its_own,
 };
 pub use invocation_fields::{
     f206_an_invocation_carries_the_declared_errors_progress_interval_and_tenant_of_its_call,
@@ -688,6 +689,7 @@ macro_rules! run_conformance {
             f278_a_claim_that_began_at_a_cursor_and_filled_its_max_leaves_the_sweep_where_it_ended,
             f279_a_report_id_of_one_attempt_is_a_new_report_on_the_next_attempt_of_the_branch,
             f280_the_branches_of_a_broadcast_that_report_with_one_id_make_two_reports,
+            f281_a_retry_dispatched_while_the_attempt_it_stopped_still_stops_has_an_id_of_its_own,
         );
     };
     ($factory:expr; $($test:ident),+ $(,)?) => {
