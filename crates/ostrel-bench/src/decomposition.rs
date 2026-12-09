@@ -60,6 +60,8 @@ pub enum WindowError {
     NoCalls,
     #[error("the window took no time")]
     NoTime,
+    #[error("no call was in flight in the window")]
+    NoneInFlight,
 }
 
 /// Why the threads of a process could not be read.
@@ -289,16 +291,26 @@ pub struct Window {
 }
 
 impl Window {
+    /// The calls, the time they took, the rate, and how long a call was in the system on average, which is the
+    /// calls in flight over the rate.
+    pub fn headline(&self, in_flight: usize) -> Result<String, WindowError> {
+        micros_of_window(self.calls, self.wall)?;
+        if in_flight == 0 {
+            return Err(WindowError::NoneInFlight);
+        }
+        let rate = ratio(self.calls, 1) / self.wall.as_secs_f64();
+        Ok(format!(
+            "{} calls in {:.3} s with {in_flight} in flight: {rate:.1} calls/s, {:.3} ms in the system per call on average (calls in flight over the rate)",
+            self.calls,
+            self.wall.as_secs_f64(),
+            usize_as_f64(in_flight) / rate * 1_000.0,
+        ))
+    }
+
     /// The window told per call, one line for the node, one for Redis, one for each command Redis ran with the
     /// slowest first, and one for the commands in all.
     pub fn report(&self) -> Result<Vec<String>, WindowError> {
-        if self.calls == 0 {
-            return Err(WindowError::NoCalls);
-        }
-        let wall_micros = u64::try_from(self.wall.as_micros()).unwrap_or(u64::MAX);
-        if wall_micros == 0 {
-            return Err(WindowError::NoTime);
-        }
+        let wall_micros = micros_of_window(self.calls, self.wall)?;
         let per_call_ms = |micros: u64| ratio(micros, self.calls) / 1_000.0;
         let node_cores = ratio(self.node.total(), wall_micros);
         let redis_cores = ratio(self.redis.total(), wall_micros);
@@ -339,6 +351,36 @@ impl Window {
         ));
         Ok(lines)
     }
+}
+
+/// The microseconds of a window that had calls and took time.
+fn micros_of_window(calls: u64, wall: Duration) -> Result<u64, WindowError> {
+    if calls == 0 {
+        return Err(WindowError::NoCalls);
+    }
+    match u64::try_from(wall.as_micros()).unwrap_or(u64::MAX) {
+        0 => Err(WindowError::NoTime),
+        micros => Ok(micros),
+    }
+}
+
+/// What each thread name of the node used, per call and in CPUs of the window.
+pub fn thread_report(
+    threads: &[(String, CpuMicros)],
+    calls: u64,
+    wall: Duration,
+) -> Result<Vec<String>, WindowError> {
+    let wall_micros = micros_of_window(calls, wall)?;
+    Ok(threads
+        .iter()
+        .map(|(name, used)| {
+            format!(
+                "node threads named {name}: {:.3} ms per call, {:.2} CPUs",
+                ratio(used.total(), calls) / 1_000.0,
+                ratio(used.total(), wall_micros),
+            )
+        })
+        .collect())
 }
 
 #[expect(

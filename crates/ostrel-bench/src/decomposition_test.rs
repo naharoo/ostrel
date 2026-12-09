@@ -3,7 +3,8 @@ use std::time::Duration;
 
 use super::{
     CpuError, CpuMicros, CpuTicks, RedisCpuError, StatError, ThreadStat, Window, WindowError,
-    cpu_by_thread_name, micros_of_ticks, parse_redis_cpu, thread_report, threads_in, threads_of, ticks_per_second,
+    cpu_by_thread_name, micros_of_ticks, parse_redis_cpu, thread_report, threads_in, threads_of,
+    ticks_per_second,
 };
 use crate::command_stats::CommandStats;
 
@@ -315,7 +316,9 @@ fn a_window_tells_its_rate_and_how_long_a_call_is_in_the_system_by_the_calls_in_
     let headline = window().headline(64);
     assert_eq!(
         headline.as_deref(),
-        Ok("2000 calls in 4.000 s with 64 in flight: 500.0 calls/s, 128.000 ms in the system per call on average (calls in flight over the rate)")
+        Ok(
+            "2000 calls in 4.000 s with 64 in flight: 500.0 calls/s, 128.000 ms in the system per call on average (calls in flight over the rate)"
+        )
     );
 }
 
