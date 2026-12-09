@@ -2068,12 +2068,15 @@ version = "0.1.0"
 name = "ostrel-e2e"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
  "base64 0.23.1",
  "futures-core",
+ "futures-util",
  "ostrel",
  "ostrel-auth",
  "ostrel-backend",
+ "ostrel-backend-memory",
  "ostrel-backend-redis",
  "ostrel-config",
  "ostrel-core",

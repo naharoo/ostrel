@@ -10,7 +10,8 @@ use ostrel_config::SecretSource;
 
 use crate::cli::Cli;
 use crate::io::Io;
-use crate::run::{Exit, run};
+use crate::node::DecorateBackend;
+use crate::run::{Exit, run_decorated};
 use crate::telemetry;
 
 /// What clap leaves the process with when the command line itself is wrong.
@@ -25,6 +26,11 @@ pub const PLUGIN_NAME: &str = "protoc-gen-ostrel";
 /// The dispatch on `argv[0]` comes before clap is given the arguments, because a plugin invocation
 /// carries no Ostrel subcommand at all: its whole request is on stdin.
 pub fn start() -> ExitCode {
+    start_decorated(Box::new(|opened| opened))
+}
+
+/// Runs the binary like [`start`]; a node it serves runs on the Backend `decorate` makes of the one it opened.
+pub fn start_decorated(decorate: DecorateBackend) -> ExitCode {
     if invoked_as_plugin(std::env::args_os().next().as_deref()) {
         return plugin();
     }
@@ -54,7 +60,7 @@ pub fn start() -> ExitCode {
     let mut out = std::io::stdout();
     let mut err = std::io::stderr();
     let mut input = std::io::stdin().lock();
-    let exit = runtime.block_on(run(
+    let exit = runtime.block_on(run_decorated(
         &cli,
         &mut Io {
             out: &mut out,
@@ -62,6 +68,7 @@ pub fn start() -> ExitCode {
             input: &mut input,
             secrets: SecretSource::PROCESS,
         },
+        decorate,
     ));
     ExitCode::from(exit)
 }

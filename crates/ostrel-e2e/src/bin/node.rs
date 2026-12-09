@@ -4,11 +4,16 @@
 //! Unlike the `ostrel` binary, it reads a clock a scenario moves when its environment names the file of one: the
 //! Backend takes its time from that clock instead of Redis, so a scenario advances the time of the whole cluster.
 //! The node's own time is that clock too and stands still between the moves of the scenario.
+//!
+//! It also lets a scenario drop the notifications it is told of and hold its dispatches, through the files of the
+//! directory its environment names, by decorating the Backend the node opens; the `ostrel` binary decorates
+//! nothing.
 
 use std::sync::Arc;
 
 use ostrel_backend::Clock;
 
+use ostrel_e2e::interference::decorator_from_environment;
 use ostrel_e2e::shared_clock::{CLOCK_FILE_VAR, CLOCK_TOKEN_VAR, FileClock, follow_advances};
 
 fn main() -> std::process::ExitCode {
@@ -30,7 +35,7 @@ fn main() -> std::process::ExitCode {
         );
         follow_advances(path, token, clock);
     }
-    ostrel::entry::start()
+    ostrel::entry::start_decorated(decorator_from_environment())
 }
 
 #[expect(

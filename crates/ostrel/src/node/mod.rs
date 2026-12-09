@@ -128,7 +128,21 @@ pub async fn serve(
     secrets: &SecretSource<'_>,
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), StartupAbort> {
-    run(Start::Serve { cli }, secrets, shutdown).await
+    serve_decorated(cli, secrets, Box::new(|opened| opened), shutdown).await
+}
+
+/// What a program that composes its own node makes of the Backend the node opened, before the node measures
+/// and uses it.
+pub type DecorateBackend = Box<dyn FnOnce(Box<dyn Backend>) -> Box<dyn Backend> + Send>;
+
+/// Runs the node the config file names like [`serve`], on the Backend `decorate` makes of the one it opened.
+pub async fn serve_decorated(
+    cli: &Cli,
+    secrets: &SecretSource<'_>,
+    decorate: DecorateBackend,
+    shutdown: impl Future<Output = ()>,
+) -> Result<(), StartupAbort> {
+    run(Start::Serve { cli }, secrets, decorate, shutdown).await
 }
 
 /// Runs a dev node, which says what it is on `banner` before it binds a port, until `shutdown` resolves.
@@ -145,6 +159,7 @@ pub async fn dev(
             banner,
         },
         secrets,
+        Box::new(|opened| opened),
         shutdown,
     )
     .await
@@ -158,12 +173,20 @@ pub async fn dev(
 async fn run(
     mut start: Start<'_>,
     secrets: &SecretSource<'_>,
+    decorate: DecorateBackend,
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), StartupAbort> {
     let mut shutdown = std::pin::pin!(shutdown);
     let mut taken = Taken::nothing();
     let checkpoints = Checkpoints::new(shutdown.as_mut(), start.stop_step());
-    let outcome = Box::pin(starting(&mut start, secrets, checkpoints, &mut taken)).await;
+    let outcome = Box::pin(starting(
+        &mut start,
+        secrets,
+        decorate,
+        checkpoints,
+        &mut taken,
+    ))
+    .await;
     ended(taken, outcome).await
 }
 
@@ -186,6 +209,7 @@ macro_rules! unless_asked_to_stop {
 async fn starting(
     start: &mut Start<'_>,
     secrets: &SecretSource<'_>,
+    decorate: DecorateBackend,
     mut checkpoints: Checkpoints<'_, impl Future<Output = ()>>,
     taken: &mut Taken,
 ) -> Result<Started, StartupAbort> {
@@ -212,7 +236,7 @@ async fn starting(
     unless_asked_to_stop!(checkpoints, StartStep::Backend);
 
     let opened = start.open_backend(&config.backend, secrets).await?;
-    let unmeasured: &'static dyn Backend = Box::leak(opened.backend);
+    let unmeasured: &'static dyn Backend = Box::leak(decorate(opened.backend));
     check_layout(unmeasured.layout_version().await?)?;
     unless_asked_to_stop!(checkpoints, StartStep::Lease);
 

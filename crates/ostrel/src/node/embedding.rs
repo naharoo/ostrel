@@ -125,6 +125,7 @@ pub async fn dev_embedded(
             embedding,
         },
         &secrets,
+        Box::new(|opened| opened),
         shutdown,
     )
     .await

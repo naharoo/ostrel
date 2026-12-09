@@ -1,5 +1,7 @@
 //! The Redis server of a test cluster, in a container that goes when the value does.
 
+use std::collections::BTreeSet;
+
 use crate::node_records::{BranchRecord, branch_field, branch_record};
 use crate::registration_credits::{Registration, parse_number, registration_id, registration_key};
 use testcontainers::core::{ExecCommand, IntoContainerPort, WaitFor};
@@ -215,6 +217,52 @@ impl Redis {
         }
         ids.sort();
         Ok(ids)
+    }
+
+    /// The Sessions that hold the registrations serving `op`, as the Backend lists them now. A registration that
+    /// lapsed and was bound again by a reconnecting responder is held by a Session this did not list before.
+    pub async fn registered_sessions(
+        &self,
+        op: &str,
+    ) -> Result<BTreeSet<String>, RedisUnavailable> {
+        let mut sessions = BTreeSet::new();
+        for members_key in self.keys(&format!("*members:{op}")).await? {
+            for entry in self.zset_entries(&members_key).await? {
+                let Some(key) = registration_key(&members_key, op, &entry) else {
+                    continue;
+                };
+                let session = self.hget_text(&key, "session").await?;
+                if !session.trim().is_empty() {
+                    sessions.insert(session.trim().to_owned());
+                }
+            }
+        }
+        Ok(sessions)
+    }
+
+    /// The ends of the leases of the attempts of the call `call_id`, as the Backend holds them now.
+    pub async fn attempt_lease_ends(&self, call_id: &str) -> Result<Vec<u64>, RedisUnavailable> {
+        let mut ends = Vec::new();
+        for key in self.keys("*exp:AttemptLease").await? {
+            let mut listed = self
+                .container
+                .exec(ExecCommand::new([
+                    self.server.cli(),
+                    "ZRANGE",
+                    key.as_str(),
+                    "0",
+                    "-1",
+                    "WITHSCORES",
+                ]))
+                .await?;
+            let stdout = listed.stdout_to_vec().await?;
+            let listing: Vec<String> = String::from_utf8_lossy(&stdout)
+                .lines()
+                .map(str::to_owned)
+                .collect();
+            ends.extend(crate::session_fence::lease_ends_of(call_id, &listing));
+        }
+        Ok(ends)
     }
 
     /// The record of the branch of `group` of the call `call_id`, as the Backend holds it now: nothing for a call

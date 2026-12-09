@@ -24,7 +24,7 @@ use crate::support::{
 };
 
 pub(crate) const MOVE: &str = "acme.orders.v1.Orders/Move";
-const CREATE: &str = "acme.orders.v1.Orders/Create";
+pub(crate) const CREATE: &str = "acme.orders.v1.Orders/Create";
 const OTHER_CLIENT: &str = "e2e-other";
 pub(crate) const CALL_TIMEOUT: Duration = Duration::from_mins(30);
 /// A rate so slow that what the real time of a scenario refills of it is nothing: a token takes this long.
@@ -43,7 +43,7 @@ const SHORT_DEADLINE: Duration = Duration::from_secs(3);
 const ONE_TRY_SHORT_OF_THE_DEADLINE: Duration = Duration::from_millis(2_950);
 const PAST_THE_TOKEN: Duration = Duration::from_secs(120);
 /// How far the clock goes to pass the lease of a node, which is a quarter of a minute, with a margin.
-const PAST_THE_NODE_LEASE: Duration = Duration::from_secs(60);
+pub(crate) const PAST_THE_NODE_LEASE: Duration = Duration::from_secs(60);
 /// The interval of a node's share of the local quota: a rate of 0.01 a second between two nodes.
 const LOCAL_SHARE: Duration = Duration::from_secs(200);
 fn create_call(order_id: &str, timeout: Duration) -> Result<Call, Box<dyn std::error::Error>> {
@@ -71,7 +71,7 @@ pub(crate) fn rate_quota(
     )
 }
 
-fn slots_quota(name: &str, op: &str, max_in_flight: u32) -> String {
+pub(crate) fn slots_quota(name: &str, op: &str, max_in_flight: u32) -> String {
     format!(
         "  - name: {name}\n    ops: [\"{op}\"]\n    kind: concurrency\n    key: \"client.id\"\n    \
          max_in_flight: {max_in_flight}\n"
@@ -82,7 +82,7 @@ fn local_slots_quota(name: &str, op: &str, max_in_flight: u32) -> String {
     format!("{}    mode: local\n", slots_quota(name, op, max_in_flight))
 }
 
-fn quota_options(nodes: usize, quotas: &str, config: ConfigOptions) -> ClusterOptions {
+pub(crate) fn quota_options(nodes: usize, quotas: &str, config: ConfigOptions) -> ClusterOptions {
     ClusterOptions {
         extra: Extra {
             options: ConfigOptions {
@@ -122,7 +122,10 @@ pub(crate) async fn ended(
 }
 
 /// How a call that ended with `completion` ended, as [`ended`] reads it.
-fn ended_as(completion: Completion, whole: Duration) -> Result<Ended, Box<dyn std::error::Error>> {
+pub(crate) fn ended_as(
+    completion: Completion,
+    whole: Duration,
+) -> Result<Ended, Box<dyn std::error::Error>> {
     Ok(match completion {
         Completion::Response(_) => ok(),
         other @ (Completion::Declared(_) | Completion::Failed(_)) => {
@@ -749,13 +752,13 @@ async fn the_housekeeping_sweep_deletes_a_spent_rate_key_and_leaves_one_that_can
 }
 
 pub(crate) fn op_quota_options(nodes: usize) -> ClusterOptions {
-    ClusterOptions {
+    crate::support::with_tokens_out_of_reach_of_the_clock(ClusterOptions {
         extra: Extra {
             sections: Vec::new(),
             ..quota_options(nodes, "", ConfigOptions::default()).extra
         },
         ..quota_options(nodes, "", ConfigOptions::default())
-    }
+    })
 }
 
 type CallOf = fn(&str, Duration) -> Result<Call, Box<dyn std::error::Error>>;

@@ -4,6 +4,8 @@
 use std::time::Duration;
 
 use ostrel_backend::types::ExpiryKind;
+use ostrel_e2e::proxy::Proxy;
+use ostrel_e2e::session_fence::Dead;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::ostrel::gateway::v1::CallState as WireState;
@@ -15,7 +17,7 @@ use prost::Message as _;
 use crate::support::{
     FIRST_BACKOFF, LEASE_TTL, LONGEST_CALL, Test, accepted, cluster_with, create_call,
     on_a_manual_clock, outcome_of, recorded, retry_policy, retrying, summed, triple,
-    until_backing_off,
+    until_backing_off, with_tokens_out_of_reach_of_the_clock,
 };
 
 const REAPER_CLAIMS: &str = "ostrel_reaper_claims_total";
@@ -25,7 +27,7 @@ const ATTEMPT_LEASE: &[(&str, &str)] = &[("kind", "attempt_lease")];
 #[tokio::test(flavor = "multi_thread")]
 async fn a_killed_responders_at_least_once_call_is_redelivered_at_once_and_ends_ok_with_two_attempts()
 -> Test {
-    let cluster = cluster_with(on_a_manual_clock(1)).await?;
+    let cluster = cluster_with(with_tokens_out_of_reach_of_the_clock(on_a_manual_clock(1))).await?;
     let mut lost = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
@@ -36,9 +38,11 @@ async fn a_killed_responders_at_least_once_call_is_redelivered_at_once_and_ends_
     lost.event("the first attempt starting", &started, GRACE)
         .await?;
     let mut standby = cluster.responder(0, "warehouse", 1)?;
-    lost.kill().await?;
+    standby.until_ready(GRACE).await?;
+    let killed = cluster.kill_responder(&mut lost, None).await?;
+    let call = call_id.to_string();
     cluster
-        .advance_clock_renewing(LEASE_TTL + Duration::from_secs(1), Orders::CREATE, 1)
+        .advance_clock_past_the_lease(Orders::CREATE, 1, &[Dead::new(&killed, &call)])
         .await?;
     standby
         .event("the redelivered attempt starting", &started, GRACE)
@@ -67,6 +71,58 @@ async fn a_killed_responders_at_least_once_call_is_redelivered_at_once_and_ends_
         summed(&cluster, REAPER_CLAIMS, RETRY_DUE).await?,
         0.0,
         "a redelivery waits for no backoff, so no retry came due"
+    );
+    Ok(())
+}
+
+/// A frame of the killed responder that the node handles after the first jump of the way past the lease must
+/// not keep its attempt alive: the relay holds the responder's frames, the responder is killed, and the frame
+/// is delivered once the node has read the first jump.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_frame_of_the_killed_responder_handled_after_the_first_jump_does_not_keep_its_attempt_alive()
+-> Test {
+    let opts = with_tokens_out_of_reach_of_the_clock(on_a_manual_clock(1));
+    let cluster = cluster_with(opts).await?;
+    let front = Proxy::start(vec![cluster.data_address(0)]).await?;
+    let mut lost = cluster.responder_at(&front.endpoint(), "warehouse", 1)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::Gate("held".to_owned()).order_id("late-frame");
+    let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
+    let started = format!("started {order}");
+    lost.event("the first attempt starting", &started, GRACE)
+        .await?;
+    let mut standby = cluster.responder(0, "warehouse", 1)?;
+    standby.until_ready(GRACE).await?;
+    let call = handle.call_id().to_string().into_bytes();
+    front.hold_from(move |chunk| chunk.windows(call.len()).any(|window| window == call));
+    bounded(
+        "a heartbeat of the attempt held",
+        GRACE,
+        front.until_holding(),
+    )
+    .await?;
+    let killed = cluster.kill_responder(&mut lost, Some(&front)).await?;
+    let step = LEASE_TTL / 3 * 2;
+    let running_call = handle.call_id().to_string();
+    let dead = [Dead::new(&killed, &running_call)];
+    let (jumped, ()) = tokio::join!(
+        cluster.advance_clock_past_the_lease(Orders::CREATE, 1, &dead),
+        async {
+            if cluster.until_every_node_read_clock(step).await.is_ok() {
+                front.release();
+            }
+        }
+    );
+    jumped?;
+    standby
+        .event("the redelivered attempt starting", &started, GRACE)
+        .await?;
+    standby.release("held").await?;
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
+    assert!(
+        matches!(completion, Completion::Response(_)),
+        "{completion:?}"
     );
     Ok(())
 }

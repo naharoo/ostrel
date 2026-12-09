@@ -20,6 +20,7 @@ use ostrel_e2e::node_records::BranchRecord;
 use ostrel_e2e::proxy::Proxy;
 use ostrel_e2e::raw_client::{RawClient, RawStream, call_header};
 use ostrel_e2e::responder_process::ResponderProcess;
+use ostrel_e2e::session_fence::Dead;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, notice_gate, notice_order, receipt_number};
 use ostrel_proto::identifiers::CallId;
@@ -36,10 +37,10 @@ use ostrel_testkit::example_contract::{
 use prost::Message as _;
 
 use crate::support::{
-    LEASE_TTL, LONG_CALL, PAST_THE_AVOIDING, Test, accepted_frame,
-    assert_frames_are_the_branches_of, broadcast_final_of, cancel_frame,
-    cluster_serving_broadcast_with, cluster_serving_contracts, options, outcome_of, recorded,
-    retry_policy, retrying, summed, triple, until_attempts_ended, until_groups_serve,
+    LONG_CALL, PAST_THE_AVOIDING, Test, accepted_frame, assert_frames_are_the_branches_of,
+    broadcast_final_of, cancel_frame, cluster_serving_broadcast_with, cluster_serving_contracts,
+    options, outcome_of, recorded, retry_policy, retrying, summed, triple, until_attempts_ended,
+    until_groups_serve,
 };
 use crate::waiting::until_in;
 
@@ -554,6 +555,7 @@ fn on_a_manual_clock(nodes: usize) -> ClusterOptions {
             options: ConfigOptions {
                 manual_clock: true,
                 op_timeout: Some(LONGEST_CALL),
+                token_ttl: Some(crate::support::TOKENS_OUT_OF_REACH_OF_THE_CLOCK),
                 ..ConfigOptions::default()
             },
             ..Extra::default()
@@ -763,7 +765,10 @@ const LONGEST_CALL_ON_THE_CLOCK: Duration = crate::support::LONGEST_CALL;
 #[tokio::test(flavor = "multi_thread")]
 async fn a_branch_whose_responder_is_killed_is_redelivered_alone_and_the_other_branches_run_once()
 -> Test {
-    let cluster = cluster_serving_broadcast_with(crate::support::on_a_manual_clock(4)).await?;
+    let cluster = cluster_serving_broadcast_with(
+        crate::support::with_tokens_out_of_reach_of_the_clock(crate::support::on_a_manual_clock(4)),
+    )
+    .await?;
     let east = cluster.broadcast_responder(1, "east", 2)?;
     let north = cluster.broadcast_responder(2, "north", 2)?;
     let mut lost = cluster.broadcast_responder(3, "south", 2)?;
@@ -787,9 +792,18 @@ async fn a_branch_whose_responder_is_killed_is_redelivered_alone_and_the_other_b
             .await?;
     }
     let mut standby = cluster.broadcast_responder(3, "south", 2)?;
-    lost.kill().await?;
+    standby.until_ready(GRACE).await?;
+    for group in ["east", "north"] {
+        until("a surviving branch ended", GRACE, || async {
+            let record = branch_record(&cluster, call.call_id, group).await.ok()??;
+            (record.state == "COMPLETED").then_some(())
+        })
+        .await?;
+    }
+    let killed = cluster.kill_responder(&mut lost, None).await?;
+    let called = call.call_id.to_string();
     cluster
-        .advance_clock_renewing(LEASE_TTL + Duration::from_secs(1), Notices::REPLICATE, 3)
+        .advance_clock_past_the_lease(Notices::REPLICATE, 3, &[Dead::new(&killed, &called)])
         .await?;
     standby
         .event("the redelivered branch starting", &started, GRACE)

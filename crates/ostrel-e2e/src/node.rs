@@ -9,6 +9,7 @@ use tokio::io::{AsyncBufReadExt as _, AsyncRead, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::watch;
 
+use crate::interference::CHAOS_DIR_VAR;
 use crate::node_config::{Extra, NodeConfig, REDIS_URL_VAR, SIGNING_KEYS_VAR, Timing};
 use crate::ports::Ports;
 use crate::proxy::Proxy;
@@ -35,6 +36,11 @@ pub struct Launch {
     pub control_jwks_uri: String,
     pub timing: Timing,
     pub extra: Extra,
+}
+
+/// The directory whose arm files the node honours, or none where the scenario arms nothing.
+pub(crate) fn chaos_dir_of(launch: &Launch) -> Option<&Path> {
+    launch.extra.interference.then_some(launch.dir.as_path())
 }
 
 /// Why a node did not start.
@@ -237,6 +243,9 @@ impl Node {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        if let Some(dir) = chaos_dir_of(launch) {
+            command.env(CHAOS_DIR_VAR, dir);
+        }
         if launch.extra.options.manual_clock {
             command
                 .env(CLOCK_FILE_VAR, launch.dir.join(CLOCK_FILE_NAME))

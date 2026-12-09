@@ -255,3 +255,5 @@ Rules:
 | **Owning client** | The client that owns a registration, recorded when it is made: only that client re-binds the registration to a new Session. |
 | **Replay** | A request the Backend finds already made, as a transition sent again after its answer was lost: it moves nothing and its answer says so. |
 | **Scrape** | A read of `/metrics` on the ops port. A gauge that is sampled rather than measured along the way, such as the invalid ops of the registry, is read at it. |
+| **Seed** | In a chaos test, the number from which the schedule of a scenario is drawn: what is hit (the victim) and at which observed point, never at which time. The same seed gives the same schedule. |
+| **Interference** | In a test harness, what a scenario arms on a node through files the node reads: dropping every notification of one kind or holding every Backend `dispatch`, each acknowledged by the node in a line the scenario waits for. A node honours it only where its scenario asks. |

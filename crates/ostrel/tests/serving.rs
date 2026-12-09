@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 
 use clap::Parser as _;
 use ostrel::cli::Cli;
-use ostrel::node::{StartupAbort, serve};
+use ostrel::node::{StartupAbort, serve, serve_decorated};
+use ostrel_backend::conformance::FaultyBackend;
+use ostrel_backend_memory::MemoryBackend;
 use ostrel_config::SecretSource;
 
 type Ok = Result<(), Box<dyn Error>>;
@@ -200,6 +202,74 @@ async fn a_node_serves_its_probes_and_its_ports_and_drains_with_a_zero_exit() ->
         "the control port answers, and refuses a request with no bearer token"
     );
     assert!(data_accepted, "the data listener accepts connections");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_hands_the_backend_it_opened_to_its_decorator_once_and_runs_on_what_it_returns() -> Ok
+{
+    let path = config_file("serving-decorated", &config())?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let logs = Captured::default();
+    let decorated = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = std::sync::Arc::clone(&decorated);
+
+    let serving = serve_decorated(
+        &cli,
+        &secrets,
+        Box::new(move |opened| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            opened
+        }),
+        async move {
+            let _asked = stopped.await;
+        },
+    )
+    .with_subscriber(logger_of(&logs));
+    let watching = async {
+        logs.until_logged("this node is ready").await?;
+        let _asked = stop.send(());
+        Ok::<_, Box<dyn Error>>(())
+    };
+    let (served, watched) = tokio::join!(Box::pin(serving), watching);
+    served?;
+    watched?;
+
+    assert_eq!(decorated.load(std::sync::atomic::Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_whose_decorator_returns_a_backend_that_cannot_answer_aborts_its_start_on_it() -> Ok
+{
+    let path = config_file("serving-decorated-unavailable", &config())?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let logs = Captured::default();
+
+    let serving = serve_decorated(
+        &cli,
+        &secrets,
+        Box::new(|_opened| {
+            let unavailable = FaultyBackend::new(MemoryBackend::new(std::sync::Arc::new(
+                ostrel_backend::SystemClock,
+            )));
+            unavailable.faults().make_unavailable(1);
+            Box::new(unavailable)
+        }),
+        std::future::pending::<()>(),
+    )
+    .with_subscriber(logger_of(&logs));
+    let served = tokio::time::timeout(FAILURE_BOUND, Box::pin(serving))
+        .await
+        .map_err(|_elapsed| "the node did not abort its start on the Backend of its decorator")?;
+
+    assert!(
+        matches!(served, Err(StartupAbort::BackendUnreadable(_))),
+        "{served:?}"
+    );
     Ok(())
 }
 
