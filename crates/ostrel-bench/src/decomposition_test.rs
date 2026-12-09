@@ -3,8 +3,9 @@ use std::time::Duration;
 
 use super::{
     CpuError, CpuMicros, CpuTicks, RedisCpuError, StatError, ThreadStat, Window, WindowError,
-    cpu_by_thread_name, micros_of_ticks, parse_redis_cpu, parse_redis_reads, reads_line,
-    thread_report, threads_in, threads_of, ticks_per_second,
+    clients_line, cpu_by_thread_name, micros_of_ticks, parse_redis_clients, parse_redis_cpu,
+    parse_redis_reads, reads_line, section_of, thread_report, threads_in, threads_of,
+    ticks_per_second,
 };
 use crate::command_stats::CommandStats;
 
@@ -445,4 +446,79 @@ fn a_directory_of_threads_that_does_not_exist_is_refused() {
 #[test]
 fn the_machine_counts_a_positive_number_of_ticks_a_second() {
     assert!(ticks_per_second().expect("getconf runs") > 0);
+}
+
+const EVERYTHING: &str = "# Server\r\nredis_version:7.0.15\r\n\r\n# Clients\r\nconnected_clients:3\r\nblocked_clients:0\r\n\r\n# Stats\r\ntotal_reads_processed:1000\r\n\r\n# CPU\r\nused_cpu_sys:1.500000\r\nused_cpu_user:2.250000\r\n\r\n# Commandstats\r\ncmdstat_evalsha:calls=4,usec=100,usec_per_call=25.00,rejected_calls=0,failed_calls=0\r\ncmdstat_publish:calls=2,usec=6,usec_per_call=3.00,rejected_calls=0,failed_calls=0\r\n\r\n# Keyspace\r\ndb0:keys=1,expires=0,avg_ttl=0\r\n";
+
+#[test]
+fn a_section_of_one_report_is_its_lines_between_its_header_and_the_next() {
+    assert_eq!(
+        section_of(EVERYTHING, "Commandstats").as_deref(),
+        Some(
+            "cmdstat_evalsha:calls=4,usec=100,usec_per_call=25.00,rejected_calls=0,failed_calls=0\ncmdstat_publish:calls=2,usec=6,usec_per_call=3.00,rejected_calls=0,failed_calls=0"
+        )
+    );
+    assert_eq!(
+        section_of(EVERYTHING, "Clients").as_deref(),
+        Some("connected_clients:3\nblocked_clients:0")
+    );
+}
+
+#[test]
+fn the_last_section_of_a_report_ends_with_it() {
+    assert_eq!(
+        section_of("# Stats\r\na:1\r\n# Keyspace\r\ndb0:keys=1\r\n", "Keyspace").as_deref(),
+        Some("db0:keys=1")
+    );
+}
+
+#[test]
+fn a_section_the_report_does_not_have_is_none() {
+    assert_eq!(section_of(EVERYTHING, "Replication"), None);
+}
+
+#[test]
+fn a_header_is_matched_whole_and_not_as_a_prefix() {
+    assert_eq!(section_of("# Clientsx\r\na:1\r\n", "Clients"), None);
+}
+
+#[test]
+fn the_cpu_and_the_reads_are_read_from_the_whole_report_as_from_their_sections() {
+    assert_eq!(
+        parse_redis_cpu(EVERYTHING),
+        Ok(micros(2_250_000, 1_500_000))
+    );
+    assert_eq!(parse_redis_reads(EVERYTHING), Ok(1_000));
+}
+
+#[test]
+fn the_connected_clients_are_read_from_the_whole_report() {
+    assert_eq!(parse_redis_clients(EVERYTHING), Ok(3));
+}
+
+#[test]
+fn a_report_without_the_connected_clients_is_refused() {
+    assert_eq!(
+        parse_redis_clients("# Stats\r\na:1\r\n"),
+        Err(RedisCpuError::Missing("connected_clients"))
+    );
+}
+
+#[test]
+fn connected_clients_that_are_not_a_count_are_refused() {
+    assert_eq!(
+        parse_redis_clients("connected_clients:many\r\n"),
+        Err(RedisCpuError::NotACount {
+            key: "connected_clients",
+            text: "many".to_owned()
+        })
+    );
+}
+
+#[test]
+fn the_clients_of_redis_are_told_with_the_one_of_the_reading_included() {
+    assert_eq!(
+        clients_line(3),
+        "redis connected clients at the end of the window: 3 (the connection of the reading itself included)"
+    );
 }
