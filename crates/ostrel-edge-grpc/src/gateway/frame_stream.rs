@@ -9,7 +9,7 @@ use tonic::Status;
 
 /// How many frames a conversation may be ahead of the caller reading them. A caller that falls behind makes
 /// the conversation wait rather than letting the node buffer a call's frames without bound.
-const FRAME_BUFFER: usize = 8;
+pub(crate) const FRAME_BUFFER: usize = 8;
 
 /// The frames the client of a call stream sends, as the conversation reads them.
 pub type ClientFrames<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;

@@ -281,11 +281,17 @@ pub(crate) fn reg_id() -> RegId {
 
 /// A registration the Backend holds, with one op and room for two invocations.
 pub(crate) fn registered() -> Registered {
+    registered_with_room_for(2)
+}
+
+/// A registration the Backend holds, with one op and room for `invocations` of them.
+pub(crate) fn registered_with_room_for(invocations: u32) -> Registered {
     Registered {
         reg_id: reg_id(),
         group: "orders".parse().expect("a group name"),
         ops: vec!["acme.orders.v1.Orders/Create".parse().expect("an op id")],
-        capacity: Capacity::new(2, &CapsConfig::default()).expect("a capacity within the caps"),
+        capacity: Capacity::new(invocations, &CapsConfig::default())
+            .expect("a capacity within the caps"),
         lease_expires_at: deadline(),
     }
 }
@@ -538,6 +544,7 @@ pub(crate) struct FakeNode {
     asked: Arc<Mutex<Asked>>,
     drain: Arc<Drain>,
     stops: StopNotices,
+    times_read: Arc<tokio::sync::watch::Sender<usize>>,
     keepalive_interval: Duration,
     claim_interval: Duration,
 }
@@ -549,6 +556,7 @@ impl Default for FakeNode {
             asked: Arc::default(),
             drain: Arc::new(Drain::new()),
             stops: StopNotices::new(),
+            times_read: Arc::new(tokio::sync::watch::channel(0).0),
             keepalive_interval: HousekeepingConfig::default()
                 .invoke_keepalive_interval
                 .as_duration(),
@@ -774,6 +782,18 @@ impl FakeNode {
     pub(crate) fn will_read_the_time(&self, now: Ts) -> &Self {
         self.programmed().now = Some(now);
         self
+    }
+
+    /// Resolves once the node has read the time `times` times to tell what an attempt has left.
+    pub(crate) async fn until_the_time_was_read(&self, times: usize) {
+        let mut read = self.times_read.subscribe();
+        tokio::time::timeout(
+            Duration::from_mins(5),
+            read.wait_for(|reads| *reads >= times),
+        )
+        .await
+        .expect("the node read the time often enough")
+        .expect("the fixture holds its sender");
     }
 
     /// From now on this node cannot read Backend time when it tells what an attempt has left.
@@ -1123,6 +1143,7 @@ impl FakeNode {
     fn telling_time_left(&self) -> TimeLeftOfInvocation {
         let node = self.clone();
         Arc::new(move |claimed| {
+            node.times_read.send_modify(|reads| *reads += 1);
             let programmed = node.programmed();
             if programmed.time_unreadable {
                 return None;

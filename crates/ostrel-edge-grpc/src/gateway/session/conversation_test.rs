@@ -9,18 +9,20 @@ use ostrel_core::responders::{
 use ostrel_proto::identifiers::{AttemptRef, CallId, RegId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
     AttemptHeartbeat, CancelAck, Deregister, GrantInvocations, Heartbeat, HeartbeatAck, Progress,
-    ReAuth, ReAuthOk, RegState, RegisterFailed, Registered, RejectReason, ResultAck, SessionItem,
-    session_client_frame::Frame as Client, session_server_frame::Frame as Server,
+    ReAuth, ReAuthOk, RegState, Register, RegisterFailed, Registered, RejectReason, ResultAck,
+    SessionItem, session_client_frame::Frame as Client, session_server_frame::Frame as Server,
 };
 use prost_types::Timestamp;
 use tonic::Code;
 
 use super::*;
+use crate::gateway::frame_stream::FRAME_BUFFER;
 use crate::gateway::session::frames::wire_attempt;
 use crate::gateway::test_support::{
     FakeNode, Quiet, ResponderSession, attempt_of, capturing_logs, deadline, hello, hello_listing,
     hello_resuming, invocation as claimed, open_session, refused, reg_id, register,
-    registered as registration, session_frame, session_frame_of_result, session_token, spent_token,
+    registered as registration, registered_with_room_for, session_frame, session_frame_of_result,
+    session_token, spent_token,
 };
 
 /// Long enough for the claims of a Session to come due several times over.
@@ -2389,6 +2391,51 @@ async fn a_redelivered_attempt_is_told_what_it_has_left_when_the_node_sends_it_a
     assert_eq!(
         next_invocation(&mut session).await.time_left,
         Some(seconds(10))
+    );
+}
+
+/// Claims `how_many` attempts of the same deadline in one go, so that the Session's stream holds the frames of
+/// all but the last and the node waits to write the last one.
+async fn session_waiting_to_write_the_last_of(
+    node: &FakeNode,
+    how_many: usize,
+) -> ResponderSession {
+    let room = u32::try_from(how_many).expect("a few frames");
+    node.will_register(Ok(registered_with_room_for(room)));
+    node.will_claim(Ok((0..how_many)
+        .map(|_| claimed(attempt_of(CallId::generate())))
+        .collect()));
+    let mut session = open_session(node, hello_listing(&["resume"]), &[]).await;
+    session.welcome().await;
+    session
+        .send(session_frame(Client::Register(Register {
+            capacity: room,
+            ..register()
+        })))
+        .await;
+    assert!(matches!(
+        session.next_frame().await.frame,
+        Some(Server::Registered(_))
+    ));
+    session.send(grant(room)).await;
+    node.until_the_time_was_read(how_many - 1).await;
+    session
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invocation_the_node_had_to_wait_to_write_is_told_the_time_left_when_it_is_written() {
+    let node = FakeNode::new();
+    let mut session = session_waiting_to_write_the_last_of(&node, FRAME_BUFFER + 1).await;
+
+    node.will_read_the_time(before_the_deadline(20_000_000));
+    let mut times_left = Vec::new();
+    for _ in 0..=FRAME_BUFFER {
+        times_left.push(next_invocation(&mut session).await.time_left);
+    }
+
+    assert_eq!(
+        (times_left.first(), times_left.last()),
+        (Some(&Some(seconds(30))), Some(&Some(seconds(10))))
     );
 }
 
