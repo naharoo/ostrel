@@ -1,7 +1,7 @@
 //! The second milestone, end to end: an idempotent at-least-once call that survives the death of its Responder,
 //! and a call over an exact quota that is told when to come back.
 //!
-//! Run it with `just demo-m2`. It starts a Redis container and two `ostrel serve` processes with a short lease
+//! Run it with `just demo`, which runs it after the first milestone's demo. It starts a Redis container and two `ostrel serve` processes with a short lease
 //! on real time, then:
 //!
 //! 1. calls `Orders/Create` with an idempotency key on a Responder that holds it, kills that Responder, waits

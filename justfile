@@ -38,14 +38,11 @@ conformance:
 e2e:
     cargo nextest run --package ostrel-e2e --all-features --locked --no-tests=warn --test-threads 2
 
-# The first milestone's demo: a caller, three nodes on Redis and a responder (needs Docker)
+# The demos (need Docker): a caller, three nodes on Redis and a Responder; then a call that survives a killed
+# Responder, and a throttle with its retry_after
 demo:
     cargo build --package ostrel-e2e --bins --locked
     cargo run --package ostrel-e2e --example m1_demo --locked
-
-# The second milestone's demo: a call that survives a killed Responder, and a throttle with its retry_after (needs Docker)
-demo-m2:
-    cargo build --package ostrel-e2e --bins --locked
     cargo run --package ostrel-e2e --example m2_demo --locked
 
 # API docs, rustdoc warnings denied
@@ -71,4 +68,4 @@ bench *args:
 ready: fmt-check lint arch test doc deny
 
 # Everything CI runs
-ci: ready e2e demo demo-m2
+ci: ready e2e demo

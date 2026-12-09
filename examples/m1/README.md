@@ -1,6 +1,6 @@
 # The first milestone's demo
 
-`just demo` starts a Redis container and three `ostrel serve` processes, pushes the example contracts
+`just demo` runs it, and then the demo of the second milestone (`examples/m2/`). It starts a Redis container and three `ostrel serve` processes, pushes the example contracts
 (`acme.orders.v1`, `acme.billing.v1`), starts a responder process that reaches the cluster through one node,
 and calls through another:
 

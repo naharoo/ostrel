@@ -1,6 +1,6 @@
 # The second milestone's demo
 
-`just demo-m2` starts a Redis container and two `ostrel serve` processes with a lease of six seconds, pushes
+`just demo` runs it after the demo of the first milestone. It starts a Redis container and two `ostrel serve` processes with a lease of six seconds, pushes
 the example contracts, and tells two stories:
 
 1. an idempotent `AT_LEAST_ONCE` call, `Orders/Create` keyed by its order id, runs on a Responder that holds

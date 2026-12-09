@@ -54,7 +54,6 @@ jobs:
           tool: just,cargo-nextest
       - run: just e2e
       - run: just demo
-      - run: just demo-m2
       - uses: actions/upload-artifact@v7
         if: always()
         with:
