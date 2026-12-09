@@ -9,6 +9,7 @@ use ostrel_backend::types::{Event, EventStream, QueueGroup};
 use ostrel_proto::identifiers::{GroupName, OpId};
 
 use super::QueueWatch;
+use crate::test_support::Watchdog;
 
 const CREATE: &str = "acme.orders.v1.Orders/Create";
 const LOOKUP: &str = "acme.orders.v1.Orders/Lookup";
@@ -198,6 +199,7 @@ fn a_subscription_that_ended_wakes_nothing_more_and_is_not_polled_again() {
 
 #[test]
 fn a_poll_reads_a_bounded_number_of_notifications_and_asks_to_be_polled_again() {
+    let _bounded = Watchdog::watch("a poll over a stream that never runs dry");
     let (stream, read) = endless(enqueued(LOOKUP, QueueGroup::Unassigned));
     let mut watch = watch_of(stream);
     let woken = Arc::new(Woken(AtomicUsize::new(0)));
@@ -213,6 +215,7 @@ fn a_poll_reads_a_bounded_number_of_notifications_and_asks_to_be_polled_again() 
 
 #[test]
 fn a_poll_over_notifications_that_all_queue_a_call_wakes_after_the_bound() {
+    let _bounded = Watchdog::watch("a poll over a stream that always queues a call");
     let (stream, read) = endless(enqueued(CREATE, QueueGroup::Unassigned));
     let mut watch = watch_of(stream);
 

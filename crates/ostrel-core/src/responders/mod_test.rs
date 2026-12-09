@@ -3129,6 +3129,7 @@ mod queue_wakes {
     use ostrel_backend::types::{Channel, Event, QueueGroup};
 
     use super::*;
+    use crate::test_support::Watchdog;
 
     const FIRST: &str = "r_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e01";
     const SECOND: &str = "r_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e02";
@@ -3189,6 +3190,7 @@ mod queue_wakes {
         held: &mut SessionRegistrations,
         requests: &[(&str, &str, &[&str])],
     ) {
+        let _bounded = Watchdog::watch("the registration of a test");
         let registering = async {
             with_sessions!(fixture, |sessions| {
                 for (reg_id, group, ops) in requests {
@@ -3380,6 +3382,7 @@ mod queue_wakes {
     async fn a_registration_is_accepted_while_the_backend_holds_its_subscription_and_waits_for_its_poll()
      {
         let fixture = notifying_fixture().await;
+        let _bounded = Watchdog::watch("a registration that waits for its subscription");
         let gate = fixture.backend.hold_next_subscribe();
         let mut held = SessionRegistrations::default();
 
