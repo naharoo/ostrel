@@ -4,7 +4,7 @@
 use std::error::Error;
 use std::future::IntoFuture;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ostrel_proto::ostrel::gateway::v1::gateway_server::{Gateway, GatewayServer};
@@ -14,7 +14,10 @@ use ostrel_proto::ostrel::gateway::v1::{
     SessionServerFrame, invoke_client_frame, invoke_server_frame,
 };
 use ostrel_sdk::{Client, ClientId, ClientSecret, Config, Credentials};
-use ostrel_testkit::example_contract::{CONTENT_HASH, OrdersClient, pb};
+use ostrel_testkit::example_contract::{
+    CONTENT_HASH, DESCRIPTOR_SET, NoticesClient, OrdersClient, PACKAGE, pb,
+};
+use ostrel_testkit::node::Node as TestNode;
 use ostrel_testkit::stall::{PATIENCE, within};
 use tokio::net::TcpListener;
 use tonic::transport::Server;
@@ -137,13 +140,11 @@ async fn tokens() -> std::io::Result<std::net::SocketAddr> {
     Ok(address)
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_call_of_a_generated_client_carries_the_content_hash_of_its_descriptor_set()
--> Result<(), Box<dyn Error>> {
-    let node = Arc::new(Node::default());
+/// A client of the fake node, which records the op and the descriptor hash of every `Invoke` header.
+async fn client_of_the_fake_node(node: &Arc<Node>) -> Result<Client, Box<dyn Error>> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let gateway = listener.local_addr()?;
-    let served = Arc::clone(&node);
+    let served = Arc::clone(node);
     tokio::spawn(async move {
         let _served = Server::builder()
             .add_service(GatewayServer::new(Fake(served)))
@@ -159,7 +160,38 @@ async fn a_call_of_a_generated_client_carries_the_content_hash_of_its_descriptor
         },
     )
     .with_token_endpoint(format!("http://{token_endpoint}/oauth2/token").parse()?);
-    let client = Client::connect(&config).await?;
+    Ok(Client::connect(&config).await?)
+}
+
+/// The content hash a real node stores for the revision it is pushed the example contract as, which its
+/// answer to the push names: `revision 1 (<hash>): first revision`.
+async fn hash_a_node_stores_for_the_pushed_revision() -> Result<String, Box<dyn Error>> {
+    let node = TestNode::start().await?;
+    let answered = node.push(PACKAGE, DESCRIPTOR_SET).await?;
+    node.shutdown().await?;
+    let hash = answered
+        .strip_prefix("revision 1 (")
+        .and_then(|rest| rest.split_once("): first revision"))
+        .map(|(hash, _rest)| hash.to_owned())
+        .ok_or_else(|| {
+            format!("the push answered neither a first revision nor its hash: {answered}")
+        })?;
+    Ok(hash)
+}
+
+fn recorded(node: &Node) -> Vec<(String, String)> {
+    node.headers
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_unary_call_of_a_generated_client_carries_the_hash_a_node_stores_for_the_pushed_revision()
+-> Result<(), Box<dyn Error>> {
+    let node = Arc::new(Node::default());
+    let client = client_of_the_fake_node(&node).await?;
+    let stored = hash_a_node_stores_for_the_pushed_revision().await?;
 
     let request = pb::CancelOrderRequest {
         order_id: "o-1".to_owned(),
@@ -171,14 +203,40 @@ async fn a_call_of_a_generated_client_carries_the_content_hash_of_its_descriptor
     )
     .await??;
 
-    let compiled_from: ostrel_sdk::ContentHash = CONTENT_HASH.parse()?;
-    assert_eq!(compiled_from.as_str(), CONTENT_HASH);
     assert_eq!(
-        *node.headers.lock().expect("the test's own headers"),
-        [(
-            "acme.orders.v1.Orders/Move".to_owned(),
-            CONTENT_HASH.to_owned()
-        )]
+        recorded(&node),
+        [("acme.orders.v1.Orders/Move".to_owned(), stored)]
     );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broadcast_call_of_a_generated_client_carries_the_hash_a_node_stores_for_the_pushed_revision()
+-> Result<(), Box<dyn Error>> {
+    let node = Arc::new(Node::default());
+    let client = client_of_the_fake_node(&node).await?;
+    let stored = hash_a_node_stores_for_the_pushed_revision().await?;
+
+    within(
+        "the call",
+        PATIENCE,
+        NoticesClient::new(&client)
+            .announce(pb::Total::default())
+            .collect(),
+    )
+    .await??;
+
+    assert_eq!(
+        recorded(&node),
+        [("acme.orders.v1.Notices/Announce".to_owned(), stored)]
+    );
+    Ok(())
+}
+
+#[test]
+fn the_hash_the_stubs_embed_is_the_content_hash_of_the_contract() -> Result<(), Box<dyn Error>> {
+    let compiled_from: ostrel_sdk::ContentHash = CONTENT_HASH.parse()?;
+
+    assert_eq!(compiled_from.as_str(), CONTENT_HASH);
     Ok(())
 }
