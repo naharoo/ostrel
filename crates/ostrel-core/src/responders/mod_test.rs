@@ -3876,3 +3876,99 @@ mod queue_wakes {
         );
     }
 }
+
+#[tokio::test]
+async fn a_claim_carries_one_drawn_span_id_for_each_invocation_it_may_take_in_the_order_drawn() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+    held.grant_more(&registered.reg_id, 3)
+        .expect("the Session holds it");
+    queued_call(&fixture).await;
+    fixture.backend.take_calls();
+    let next = std::sync::atomic::AtomicU64::new(70);
+    let cel = cel_compiler();
+    let defaults = authz_defaults();
+    let sessions = sessions(&fixture, &cel, &defaults).drawing_span_ids_by(
+        crate::span_id_draw::SpanIdDraw {
+            below: &|_bound| next.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+        },
+    );
+
+    sessions
+        .claim(&fixture.instance, &mut held, &registered.reg_id)
+        .await
+        .expect("the claim is answered");
+
+    let carried: Vec<Vec<ostrel_backend::types::SpanId>> = fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| {
+            if let FakeCall::ClaimInvocations(request) = call {
+                Some(request.attempt_span_ids)
+            } else {
+                None
+            }
+        })
+        .collect();
+    let span = |number: u64| ostrel_backend::types::SpanId::try_from(number.to_be_bytes()).unwrap();
+    assert_eq!(carried, vec![vec![span(71), span(72), span(73)]]);
+}
+
+#[tokio::test]
+async fn a_claim_the_node_repeats_after_a_failure_draws_its_span_ids_afresh_and_keeps_its_claim_id() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+    held.grant_more(&registered.reg_id, 1)
+        .expect("the Session holds it");
+    queued_call(&fixture).await;
+    fixture.backend.fail(FailingMethod::ClaimInvocations, 1);
+    fixture.backend.take_calls();
+    let next = std::sync::atomic::AtomicU64::new(0);
+    let cel = cel_compiler();
+    let defaults = authz_defaults();
+    let sessions = sessions(&fixture, &cel, &defaults).drawing_span_ids_by(
+        crate::span_id_draw::SpanIdDraw {
+            below: &|_bound| next.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+        },
+    );
+
+    sessions
+        .claim(&fixture.instance, &mut held, &registered.reg_id)
+        .await
+        .expect_err("the claim was never sent");
+    sessions
+        .claim(&fixture.instance, &mut held, &registered.reg_id)
+        .await
+        .expect("the repeated claim is answered");
+
+    let claims: Vec<_> = fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| {
+            if let FakeCall::ClaimInvocations(request) = call {
+                Some((request.claim_id, request.attempt_span_ids))
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(claims.len(), 2);
+    assert_eq!(claims[0].0, claims[1].0);
+    assert_eq!(claims[0].1.len(), 1);
+    assert_eq!(claims[1].1.len(), 1);
+    assert_ne!(claims[0].1, claims[1].1, "the backend ignores the ids of a repeat, so none is kept for it");
+}

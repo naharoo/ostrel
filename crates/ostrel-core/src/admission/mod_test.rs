@@ -3633,3 +3633,31 @@ async fn an_admission_no_quota_refused_counts_no_throttle() {
         None
     );
 }
+
+#[tokio::test]
+async fn each_admission_gives_its_call_the_next_span_id_the_nodes_draw_answers() {
+    let fixture = fixture().await;
+    let next = std::sync::atomic::AtomicU64::new(40);
+    let draw = crate::span_id_draw::SpanIdDraw {
+        below: &|_bound| next.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+    };
+    let admitting = pipeline(&fixture).drawing_span_ids_by(draw);
+
+    let first = admitting.admit(fixture.request.clone()).await.unwrap();
+    let second = admitting.admit(fixture.request.clone()).await.unwrap();
+
+    let span_of = |call_id| {
+        fixture
+            .backend
+            .admitted_call(&call_id)
+            .map(|call| call.span_id)
+    };
+    assert_eq!(
+        span_of(first.call_id),
+        Some(ostrel_backend::types::SpanId::try_from(41_u64.to_be_bytes()).unwrap())
+    );
+    assert_eq!(
+        span_of(second.call_id),
+        Some(ostrel_backend::types::SpanId::try_from(42_u64.to_be_bytes()).unwrap())
+    );
+}
