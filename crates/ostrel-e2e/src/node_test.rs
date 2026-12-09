@@ -394,3 +394,38 @@ async fn a_status_read_that_is_answered_within_its_bound_reads_the_status() {
 async fn every_http_read_of_a_node_is_given_the_failure_bound_of_the_suite() {
     assert_eq!(HTTP_READ_BOUND, GRACE);
 }
+
+fn logs_of(lines: &[&str]) -> Logs {
+    let logs = Logs::default();
+    for line in lines {
+        logs.push((*line).to_owned());
+    }
+    logs
+}
+
+#[test]
+fn logs_say_a_message_of_a_field_when_a_line_of_that_message_carries_that_value() {
+    let logs = logs_of(&[
+        "not json at all",
+        r#"{"level":"DEBUG","msg":"a call watch is open","call_id":"c-1"}"#,
+    ]);
+
+    assert!(logs.says("a call watch is open", "call_id", "c-1"));
+}
+
+#[test]
+fn logs_do_not_say_a_message_for_another_value_another_field_or_another_message() {
+    let logs = logs_of(&[
+        r#"{"level":"DEBUG","msg":"a call watch is open","call_id":"c-1"}"#,
+        r#"{"level":"DEBUG","msg":"a call watch closed","call_id":"c-2"}"#,
+    ]);
+
+    assert_eq!(
+        (
+            logs.says("a call watch is open", "call_id", "c-2"),
+            logs.says("a call watch is open", "group", "c-1"),
+            logs.says("a call watch is closed", "call_id", "c-1"),
+        ),
+        (false, false, false)
+    );
+}
