@@ -13,6 +13,7 @@ use ostrel_e2e::chaos::{Chaos, REPLAY_VAR, seed_of_case};
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::raw_client::{RawClient, RawStream};
 use ostrel_e2e::responder_process::ResponderProcess;
+use ostrel_e2e::session_fence::Dead;
 use ostrel_e2e::wait::{GRACE, Stalled, bounded, until};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::identifiers::CallId;
@@ -26,8 +27,8 @@ use crate::broadcast::notice_header;
 use crate::support::{
     BROADCAST_FINAL_BOUND, LONGEST_CALL, Test, accepted_frame, branch_frames_of,
     broadcast_final_after, broadcast_final_of, broadcast_final_within,
-    cluster_serving_broadcast_with, on_a_manual_clock, recorded, registrations_kept_their_sessions,
-    triple, until_groups_serve, with_tokens_out_of_reach_of_the_clock,
+    cluster_serving_broadcast_with, on_a_manual_clock, recorded, triple, until_groups_serve,
+    with_tokens_out_of_reach_of_the_clock,
 };
 
 const GROUPS: [&str; 3] = ["east", "north", "south"];
@@ -398,12 +399,16 @@ async fn play(schedule: Schedule, plan: Plan) -> Test {
             .await?;
     }
 
-    let before = cluster.redis.registered_sessions(plan.op).await?;
-    responders
-        .get_mut(schedule.killed)
-        .ok_or("no responder of the killed group")?
-        .kill()
+    let killed = cluster
+        .kill_responder(
+            responders
+                .get_mut(schedule.killed)
+                .ok_or("no responder of the killed group")?,
+            None,
+        )
         .await?;
+    let call = call_id.to_string();
+    let dead = [Dead::new(&killed, &call)];
     for role in plan.answering {
         let responder = responders
             .get_mut(role.group_of(&schedule))
@@ -441,18 +446,21 @@ async fn play(schedule: Schedule, plan: Plan) -> Test {
                     .await?;
                 responder.release(role.gate()).await?;
             }
-            cluster.advance_clock_past_the_lease(plan.op, 2).await?;
+            cluster
+                .advance_clock_past_the_lease(plan.op, 2, &dead)
+                .await?;
             done
         }
         Decided::WhenTheLeaseEnds => {
             let (first, second) = schedule.survivors();
             let ended =
                 branch_frames_of(&mut stream, &[group_name(first), group_name(second)]).await?;
-            cluster.advance_clock_past_the_lease(plan.op, 2).await?;
+            cluster
+                .advance_clock_past_the_lease(plan.op, 2, &dead)
+                .await?;
             broadcast_final_after(&mut stream, ended, BROADCAST_FINAL_BOUND).await?
         }
     };
-    registrations_kept_their_sessions(&cluster, plan.op, &before).await?;
 
     let outcome = done.outcome.as_ref().ok_or("no outcome")?;
     assert_eq!(
@@ -505,19 +513,22 @@ async fn play_redelivery(schedule: Schedule) -> Test {
         2,
     )?;
     standby.until_ready(GRACE).await?;
-    let before = cluster
-        .redis
-        .registered_sessions(Notices::REPLICATE)
+    let killed = cluster
+        .kill_responder(
+            responders
+                .get_mut(schedule.killed)
+                .ok_or("no responder of the killed group")?,
+            None,
+        )
         .await?;
-    responders
-        .get_mut(schedule.killed)
-        .ok_or("no responder of the killed group")?
-        .kill()
-        .await?;
+    let call = call_id.to_string();
     cluster
-        .advance_clock_past_the_lease(Notices::REPLICATE, GROUPS.len())
+        .advance_clock_past_the_lease(
+            Notices::REPLICATE,
+            GROUPS.len(),
+            &[Dead::new(&killed, &call)],
+        )
         .await?;
-    registrations_kept_their_sessions(&cluster, Notices::REPLICATE, &before).await?;
     standby
         .event("the redelivered branch starting", &started, GRACE)
         .await?;
