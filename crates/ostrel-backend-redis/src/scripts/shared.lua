@@ -652,23 +652,32 @@ local function ends_branch(call, attempts, source, won, now, payload, result_siz
 end
 
 -- The first pending outcome wins: `source` becomes the pending outcome only if there is none. One set by an attempt
--- or progress timeout yields to an explicit cancel.
-local function offer_pending(call, attempts, source, yields_to_cancel)
+-- or progress timeout yields to an explicit cancel; one that is the end of another attempt, a declared error
+-- apart, which a responder produced, yields to the call deadline.
+local function offer_pending(call, attempts, source, yields_to_cancel, ends_another_attempt)
   if call.pending then
     return
   end
   local pending = call_outcome(call, attempts, source, false)
   if yields_to_cancel then
     pending.yields_to_cancel = '1'
+  elseif ends_another_attempt and source.code ~= 'APP_ERROR' then
+    pending.ends_another_attempt = '1'
   end
   call.pending = pending
   redis.call('HSET', call.key, branch_field(call.branch, 'pending'), cjson.encode(pending))
 end
 
--- A pending outcome set by an attempt or progress timeout stops yielding to a cancel at the call deadline and becomes
--- the `DEADLINE_EXCEEDED` the call deadline decides, whether or not the deadline was applied yet.
+-- Whether the call deadline replaces `pending`: one set by an attempt or progress timeout, or the end of another
+-- attempt that no responder produced.
+local function yields_at_deadline(pending)
+  return pending ~= nil and (pending.yields_to_cancel or pending.ends_another_attempt) and true or false
+end
+
+-- A pending outcome the call deadline replaces becomes the `DEADLINE_EXCEEDED` the call deadline decides at the
+-- call deadline, whether or not the deadline was applied yet.
 local function end_yielding_at_deadline(call, attempts, now)
-  if call.pending and call.pending.yields_to_cancel and now >= call.deadline then
+  if yields_at_deadline(call.pending) and now >= call.deadline then
     call.pending = nil
     offer_pending(call, attempts, {code = 'DEADLINE_EXCEEDED'}, false)
   end
@@ -676,12 +685,10 @@ end
 
 -- What a cancel offers as the pending outcome of a call or branch with a live attempt: a pending outcome a timer set
 -- yields to it, unless the call deadline has come, which makes it the `DEADLINE_EXCEEDED` the deadline decides.
-local function cancel_stopper(call, cancelled, now)
+local function cancel_stopper(call, attempts, cancelled, now)
+  end_yielding_at_deadline(call, attempts, now)
   if call.pending and call.pending.yields_to_cancel then
     call.pending = nil
-    if now >= call.deadline then
-      return {code = 'DEADLINE_EXCEEDED'}
-    end
   end
   return cancelled
 end
@@ -787,7 +794,7 @@ end
 -- its pending outcome while its live attempts stop.
 local function end_call_by(call, attempts, source, now)
   if has_live(attempts) then
-    offer_pending(call, attempts, source, false)
+    offer_pending(call, attempts, source, false, true)
     stop_live_attempts(call, attempts, source.code, now)
   else
     ends_branch(call, attempts, source, false, now)
