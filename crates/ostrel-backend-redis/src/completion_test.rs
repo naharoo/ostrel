@@ -97,6 +97,7 @@ fn a_continuation_that_ends_the_attempt_is_sent_with_its_time() {
     assert_eq!(args_of(&Next::RetryAt(ts(5))), with("retry", "5"));
     assert_eq!(
         args_of(&Next::Redeliver {
+            span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             queue_expires_at: ts(6)
         }),
         with("redeliver", "6")

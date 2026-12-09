@@ -457,10 +457,15 @@ fn plan(stored: &Stored, call_id: CallId, spec: &DispatchSpec) -> Result<Plan, Q
         Stored::Broadcast(broadcast) => {
             check_expiry(call_id, spec)?;
             match &spec.target {
-                Target::Broadcast { groups } => every_group(call_id, groups, spec.collect),
+                Target::Broadcast { branches } => {
+                    let groups: Vec<GroupName> =
+                        branches.iter().map(|branch| branch.group.clone()).collect();
+                    every_group(call_id, &groups, spec.collect)
+                }
                 Target::Group {
                     branch: Branch::Group(named),
                     group,
+                    ..
                 } => {
                     let branch = Branch::Group(named.clone());
                     if spec.collect.is_some() {
@@ -545,6 +550,7 @@ fn unicast_group(call_id: CallId, spec: &DispatchSpec) -> Result<QueueGroup, Que
         Target::Group {
             branch: Branch::Unicast,
             group,
+            ..
         } => Ok(QueueGroup::Group(group.clone())),
         Target::Group { branch, .. } => Err(QueueCallError::BroadcastBranch {
             call_id,

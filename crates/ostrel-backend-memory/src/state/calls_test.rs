@@ -240,7 +240,12 @@ fn a_dispatch_a_unicast_call_cannot_take_is_rejected_before_anything_changes() {
         (
             DispatchSpec {
                 target: Target::Broadcast {
-                    groups: vec![group("default")],
+                    branches: vec![ostrel_backend::types::BranchTarget {
+                        group: group("default"),
+                        span_id: ostrel_backend::types::SpanId::from_nonzero(
+                            std::num::NonZeroU64::MIN,
+                        ),
+                    }],
                 },
                 ..to_default.clone()
             },
@@ -250,6 +255,7 @@ fn a_dispatch_a_unicast_call_cannot_take_is_rejected_before_anything_changes() {
         (
             DispatchSpec {
                 target: Target::Group {
+                    span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                     branch: Branch::Group(group("default")),
                     group: group("default"),
                 },
@@ -292,6 +298,7 @@ fn a_dispatch_to_the_unassigned_queue_queues_the_call_there() {
     let call = admitted(&mut calls, ts(500));
     let spec = DispatchSpec {
         target: Target::Unassigned {
+            span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             allowed_groups: None,
         },
         ..dispatch_to("default", ts(300))

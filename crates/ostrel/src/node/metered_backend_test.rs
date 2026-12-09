@@ -211,6 +211,7 @@ async fn running(world: &World) -> AttemptRef {
             &call_id,
             DispatchSpec {
                 target: Target::Group {
+                    span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                     branch: Branch::Unicast,
                     group: group(),
                 },
@@ -836,6 +837,7 @@ async fn a_resolution_is_counted_under_the_pattern_and_the_group_its_move_names(
             &call_id,
             DispatchSpec {
                 target: Target::Group {
+                    span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                     branch: Branch::Unicast,
                     group: billing.clone(),
                 },
@@ -909,7 +911,15 @@ async fn each_branch_of_a_broadcast_is_counted_under_its_own_group() {
             &call_id,
             DispatchSpec {
                 target: Target::Broadcast {
-                    groups: vec![eu.clone(), us.clone()],
+                    branches: [eu.clone(), us.clone()]
+                        .into_iter()
+                        .map(|group| ostrel_backend::types::BranchTarget {
+                            group,
+                            span_id: ostrel_backend::types::SpanId::from_nonzero(
+                                std::num::NonZeroU64::MIN,
+                            ),
+                        })
+                        .collect(),
                 },
                 attempt: AttemptNumber::FIRST,
                 queue_expires_at: later(world.backend_time(), Duration::from_secs(30)),
@@ -1000,7 +1010,10 @@ async fn a_result_the_backend_queued_again_counts_one_redelivery_in_the_group_of
             .complete(
                 &attempt,
                 retryable_error(),
-                Next::Redeliver { queue_expires_at },
+                Next::Redeliver {
+                    span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
+                    queue_expires_at,
+                },
             )
             .await
             .expect("the result is answered");

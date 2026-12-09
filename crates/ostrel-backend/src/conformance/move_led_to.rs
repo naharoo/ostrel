@@ -12,7 +12,10 @@ use super::move_identity::{
     broadcast_running, running, running_reporting_every,
 };
 use super::retrying::{lost, of_attempt, queue_expired, timed_out};
-use super::samples::{ATTEMPT_LEASE_TTL, dispatch_to, group, later, unicast_attempt};
+use super::samples::{
+    ATTEMPT_LEASE_TTL, attempt_span_id, dispatch_to, group, later, redelivery_until,
+    unicast_attempt,
+};
 use super::scenarios::{app_error, ok_result};
 use super::{BackendFactory, ConformanceError, ConformanceFixture};
 use crate::Backend;
@@ -124,7 +127,7 @@ async fn a_result_says_what_it_led_to_and_its_replay_says_the_same<F: BackendFac
             .complete(
                 &attempt,
                 app_error(true),
-                Next::Redeliver { queue_expires_at },
+                redelivery_until(queue_expires_at),
             )
             .await?,
     )?;
@@ -139,7 +142,7 @@ async fn a_result_says_what_it_led_to_and_its_replay_says_the_same<F: BackendFac
             .complete(
                 &attempt,
                 app_error(true),
-                Next::Redeliver { queue_expires_at },
+                redelivery_until(queue_expires_at),
             )
             .await?,
     )?;
@@ -167,6 +170,7 @@ async fn an_attempt_lost_says_what_it_led_to<F: BackendFactory>(
         let next = match next_of {
             Some(false) => Next::RetryAt(later(lease_ends, RETRY_AFTER)),
             Some(true) => Next::Redeliver {
+                span_id: attempt_span_id(),
                 queue_expires_at: later(lease_ends, QUEUE_FOR),
             },
             None => Next::Final,
@@ -345,7 +349,7 @@ async fn a_branch_that_is_redelivered_says_so_in_its_own_group<F: BackendFactory
     let queue_expires_at = later(backend.now().await?, QUEUE_FOR);
     let redelivered = accepted(
         backend
-            .complete(&us, app_error(true), Next::Redeliver { queue_expires_at })
+            .complete(&us, app_error(true), redelivery_until(queue_expires_at))
             .await?,
     )?;
     assert_eq!(
@@ -361,7 +365,7 @@ async fn a_branch_that_is_redelivered_says_so_in_its_own_group<F: BackendFactory
     time.on(&fixture).await?;
     let redelivered_again = accepted(
         backend
-            .complete(&us, app_error(true), Next::Redeliver { queue_expires_at })
+            .complete(&us, app_error(true), redelivery_until(queue_expires_at))
             .await?,
     )?;
     assert_led_to(
@@ -423,6 +427,7 @@ async fn a_branch_whose_attempt_is_lost_says_what_it_led_to_in_its_own_group<F: 
         fixture.clock().set(lease_ends)?;
         let next = if redelivers {
             Next::Redeliver {
+                span_id: attempt_span_id(),
                 queue_expires_at: later(lease_ends, QUEUE_FOR),
             }
         } else {

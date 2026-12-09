@@ -452,6 +452,7 @@ fn the_failure_of_a_branch_is_sent_with_its_branch_and_its_continuation() {
     assert!(
         Resolving::new(&Resolve {
             next: Next::Redeliver {
+                span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                 queue_expires_at: ts(9)
             },
             ..resolve

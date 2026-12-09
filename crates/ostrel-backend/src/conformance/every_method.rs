@@ -1,3 +1,4 @@
+use super::samples::attempt_span_id;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::time::Duration;
@@ -293,6 +294,7 @@ impl Samples {
     fn dispatch_spec(&self) -> DispatchSpec {
         DispatchSpec {
             target: Target::Group {
+                span_id: attempt_span_id(),
                 branch: Branch::Unicast,
                 group: self.group.clone(),
             },

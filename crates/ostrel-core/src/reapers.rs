@@ -216,7 +216,14 @@ impl<'a> Reapers<'a> {
             ),
             (ExpiryKind::AttemptLease, ExpirySubject::Attempt(attempt)) => {
                 Handled::AttemptLeaseEnded(
-                    lease_lost(self.backend, id, attempt, &self.dispatcher.backoff()).await?,
+                    lease_lost(
+                        self.backend,
+                        id,
+                        attempt,
+                        &self.dispatcher.backoff(),
+                        &self.dispatcher.span_ids(),
+                    )
+                    .await?,
                 )
             }
             (ExpiryKind::AttemptTimeout, ExpirySubject::Attempt(attempt)) => {

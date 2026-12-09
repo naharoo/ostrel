@@ -127,6 +127,7 @@ async fn an_at_least_once_call_with_no_usable_group_is_queued_for_any_group_unti
             call_id: fixture.admitted.call_id,
             spec: DispatchSpec {
                 target: Target::Unassigned {
+                    span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                     allowed_groups: None
                 },
                 attempt: AttemptNumber::FIRST,
@@ -679,6 +680,7 @@ async fn a_call_that_waits_and_finds_the_groups_without_credits_is_queued_until_
             &housekeeping_with_grace(grace),
             first(),
         )
+        .drawing_span_ids_by(crate::span_id_draw::SpanIdDraw { below: &|_bound| 0 })
         .dispatch(&dispatchable(&fixture))
         .await
         .expect("the call is dispatched");
@@ -858,6 +860,7 @@ async fn an_at_least_once_targeted_call_with_no_usable_group_is_queued_for_the_g
     assert_eq!(
         queue_spec_of(&fixture, &fixture.backend.take_calls()).target,
         Target::Group {
+            span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             branch: Branch::Unicast,
             group: "tenant-acme".parse().expect("the test group name is valid"),
         }
@@ -874,6 +877,7 @@ async fn an_at_least_once_preferred_call_with_no_usable_group_is_queued_for_its_
     assert_eq!(
         queue_spec_of(&fixture, &fixture.backend.take_calls()).target,
         Target::Unassigned {
+            span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             allowed_groups: Some(vec![
                 "eu".parse().expect("the group name is valid"),
                 "us".parse().expect("the group name is valid"),

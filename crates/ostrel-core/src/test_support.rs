@@ -15,9 +15,9 @@ use ostrel_auth::client::{
 };
 use ostrel_auth::tenancy::TenantExpression;
 use ostrel_backend::types::{
-    BranchRecord, CallRecord, CallState, ClaimId, ClaimRequest, CollectRule, DispatchSpec,
-    ExpiryId, ExpiryKind, ExpirySubject, NewCall, Registration, Revision, RevisionMeta,
-    RevisionNumber, SessionId, Target,
+    BranchRecord, BranchTarget, CallRecord, CallState, ClaimId, ClaimRequest, CollectRule,
+    DispatchSpec, ExpiryId, ExpiryKind, ExpirySubject, NewCall, Registration, Revision,
+    RevisionMeta, RevisionNumber, SessionId, Target,
 };
 use ostrel_backend::{Backend as _, Clock, ManualClock};
 use ostrel_config::{
@@ -737,6 +737,9 @@ impl CallFixture {
                 &call_id,
                 DispatchSpec {
                     target: Target::Group {
+                        span_id: ostrel_backend::types::SpanId::from_nonzero(
+                            std::num::NonZeroU64::MIN,
+                        ),
                         branch: Branch::Unicast,
                         group: group(),
                     },
@@ -800,6 +803,9 @@ impl CallFixture {
                 &call_id,
                 DispatchSpec {
                     target: Target::Group {
+                        span_id: ostrel_backend::types::SpanId::from_nonzero(
+                            std::num::NonZeroU64::MIN,
+                        ),
                         branch: Branch::Unicast,
                         group: group(),
                     },
@@ -964,6 +970,9 @@ impl CallFixture {
                 &self.call_id,
                 DispatchSpec {
                     target: Target::Group {
+                        span_id: ostrel_backend::types::SpanId::from_nonzero(
+                            std::num::NonZeroU64::MIN,
+                        ),
                         branch: Branch::Unicast,
                         group: group(),
                     },
@@ -1022,7 +1031,9 @@ impl BroadcastFixture {
                 &call_id,
                 DispatchSpec {
                     target: Target::Broadcast {
-                        groups: groups.iter().map(|name| group_named(name)).collect(),
+                        branches: branch_targets(
+                            groups.iter().map(|name| group_named(name)).collect(),
+                        ),
                     },
                     attempt: AttemptNumber::FIRST,
                     queue_expires_at: deadline,
@@ -1503,4 +1514,15 @@ impl Drop for Watchdog {
     fn drop(&mut self) {
         self.done.send(()).unwrap_or(());
     }
+}
+
+/// The groups of a Broadcast target, each with the id of the span `SpanIdDraw` gives a draw that answers zero.
+pub(crate) fn branch_targets(groups: Vec<GroupName>) -> Vec<BranchTarget> {
+    groups
+        .into_iter()
+        .map(|group| BranchTarget {
+            group,
+            span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
+        })
+        .collect()
 }

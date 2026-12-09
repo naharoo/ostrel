@@ -1440,7 +1440,13 @@ async fn an_admitted_call_is_dispatched_at_once_to_the_group_that_has_responders
         .set_members(&op(CREATE), vec![group("eu", 2, 4)]);
     fixture.backend.take_calls();
 
+    let next = std::sync::atomic::AtomicU64::new(40);
+    let draw = SpanIdDraw {
+        below: &|_bound| next.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+    };
+
     let admitted = pipeline(&fixture)
+        .drawing_span_ids_by(draw)
         .admit(fixture.request.clone())
         .await
         .unwrap();
@@ -1460,6 +1466,9 @@ async fn an_admitted_call_is_dispatched_at_once_to_the_group_that_has_responders
                     call_id: admitted.call_id,
                     spec: DispatchSpec {
                         target: Target::Group {
+                            span_id: ostrel_backend::types::SpanId::from_nonzero(
+                                std::num::NonZeroU64::new(42).unwrap()
+                            ),
                             branch: Branch::Unicast,
                             group: "eu".parse().unwrap(),
                         },

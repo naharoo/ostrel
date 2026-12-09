@@ -14,7 +14,9 @@ use super::retrying::{
     leading_to, number, of_call, register_responder, retry_due_of, retrying_after, run_leased,
     standing,
 };
-use super::samples::{dispatch_to, earlier, group, later, new_call};
+use super::samples::{
+    attempt_span_id, dispatch_to, earlier, group, later, new_call, redelivery_until,
+};
 use super::scenarios::{GROUP, call_outcome, record_of};
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::Backend;
@@ -769,6 +771,7 @@ pub async fn f214_a_failure_of_a_branch_with_a_queued_or_claimed_attempt_is_stal
             &id,
             DispatchSpec {
                 target: crate::types::Target::Group {
+                    span_id: attempt_span_id(),
                     branch: Branch::Group(group("eu")),
                     group: group("eu"),
                 },
@@ -943,9 +946,7 @@ async fn a_redelivery_names_the_group_of_the_attempt_that_was_lost<B: Backend>(
         .complete(
             &running.attempt(),
             super::scenarios::app_error(true),
-            Next::Redeliver {
-                queue_expires_at: running.call.deadline,
-            },
+            redelivery_until(running.call.deadline),
         )
         .await?;
 
@@ -971,6 +972,7 @@ async fn an_invocation_of_the_unassigned_queue_names_no_group<B: Backend>(
             &unassigned.call_id,
             DispatchSpec {
                 target: crate::types::Target::Unassigned {
+                    span_id: attempt_span_id(),
                     allowed_groups: Some(vec![group("eu"), group("us")]),
                 },
                 ..dispatch_to(&group("eu"), unassigned.deadline)

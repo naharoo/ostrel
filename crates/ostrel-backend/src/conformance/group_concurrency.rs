@@ -17,8 +17,8 @@ use super::retrying::{
     lost, of_attempt, queue_expired, run_leased, timed_out_for_retry,
 };
 use super::samples::{
-    ATTEMPT_LEASE_TTL, claim_request, dispatch_to, group, later, new_call, op, registration,
-    session, unicast_attempt,
+    ATTEMPT_LEASE_TTL, attempt_span_id, claim_request, dispatch_to, group, later, new_call, op,
+    redelivery_until, registration, session, unicast_attempt,
 };
 use super::scenarios::{
     GROUP, app_error, attempt_outcome, call_outcome, call_with_timers, decided, ok_result,
@@ -113,7 +113,10 @@ async fn queued_unassigned<B: Backend>(
         .dispatch(
             &call.call_id,
             DispatchSpec {
-                target: Target::Unassigned { allowed_groups },
+                target: Target::Unassigned {
+                    span_id: attempt_span_id(),
+                    allowed_groups,
+                },
                 ..dispatch_to(&group(GROUP), call.deadline)
             },
         )
@@ -458,9 +461,7 @@ async fn f71_after_a_redelivery<F: BackendFactory>(factory: &F) -> Result<(), Co
         .complete(
             &full.attempt(),
             app_error(true),
-            Next::Redeliver {
-                queue_expires_at: call.deadline,
-            },
+            redelivery_until(call.deadline),
         )
         .await?;
     let taken = claim(backend, &full.prober, "after-redelivery", 5).await?;
@@ -795,6 +796,7 @@ async fn f165_expiry<F: BackendFactory>(factory: &F) -> Result<(), ConformanceEr
             &call.call_id,
             DispatchSpec {
                 target: Target::Unassigned {
+                    span_id: attempt_span_id(),
                     allowed_groups: None,
                 },
                 ..dispatch_to(&group(GROUP), queue_expires_at)
@@ -874,6 +876,7 @@ async fn f165_avoiding_a_session<F: BackendFactory>(factory: &F) -> Result<(), C
             &call.call_id,
             DispatchSpec {
                 target: Target::Unassigned {
+                    span_id: attempt_span_id(),
                     allowed_groups: None,
                 },
                 avoid_session: Some(session("avoided-session")),
@@ -909,6 +912,7 @@ async fn f165_avoiding_a_session_for_a_second<F: BackendFactory>(
             &call.call_id,
             DispatchSpec {
                 target: Target::Unassigned {
+                    span_id: attempt_span_id(),
                     allowed_groups: None,
                 },
                 avoid_session: Some(session("avoided-session")),
@@ -1328,9 +1332,7 @@ async fn f171_case<F: BackendFactory>(
     let call_id = stopped.call_id();
     let now = backend.now().await?;
     let next = if redeliver {
-        Next::Redeliver {
-            queue_expires_at: stopped.running.call.deadline,
-        }
+        redelivery_until(stopped.running.call.deadline)
     } else {
         Next::RetryAt(later(now, Duration::from_secs(2)))
     };

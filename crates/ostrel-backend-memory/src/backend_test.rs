@@ -236,6 +236,7 @@ async fn a_dispatch_to_the_unassigned_queue_is_applied() {
     backend.admit(call.clone()).await.unwrap();
     let spec = DispatchSpec {
         target: Target::Unassigned {
+            span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             allowed_groups: None,
         },
         ..dispatch_to("default", ts(3_000))

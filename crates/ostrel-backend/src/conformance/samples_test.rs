@@ -145,6 +145,7 @@ fn a_sample_dispatch_is_the_first_attempt_of_a_unicast_call_into_one_group() {
         spec,
         DispatchSpec {
             target: Target::Group {
+                span_id: attempt_span_id(),
                 branch: Branch::Unicast,
                 group: group("default"),
             },

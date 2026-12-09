@@ -3,15 +3,15 @@
 //! branches.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use ostrel_backend::Backend;
 use ostrel_backend::types::{
-    AttemptResult, ClaimId, ClaimRequest, CollectRule, DispatchSpec, NewCall, Next, Registration,
-    SessionId, SpanId, Target,
+    AttemptResult, BranchTarget, ClaimId, ClaimRequest, CollectRule, DispatchSpec, NewCall, Next,
+    Registration, SessionId, SpanId, Target,
 };
 use ostrel_backend_redis::{KeyPrefix, RedisBackend, RedisSettings, RedisTarget};
 use ostrel_proto::identifiers::{AttemptNumber, CallId, GroupName, NodeId, OpId, Ts};
@@ -167,6 +167,7 @@ pub(crate) async fn claim_under_a_queue(url: &str) -> Result<Vec<Row>, BenchErro
                     backend.as_ref(),
                     &op,
                     Target::Unassigned {
+                        span_id: SpanId::from_nonzero(NonZeroU64::MIN),
                         allowed_groups: Some(vec![elsewhere]),
                     },
                 )
@@ -186,6 +187,7 @@ pub(crate) async fn claim_under_a_queue(url: &str) -> Result<Vec<Row>, BenchErro
                 backend.as_ref(),
                 &op,
                 Target::Unassigned {
+                    span_id: SpanId::from_nonzero(NonZeroU64::MIN),
                     allowed_groups: Some(vec![group.clone()]),
                 },
             )
@@ -246,7 +248,13 @@ pub(crate) async fn branch_reads(url: &str) -> Result<Vec<Row>, BenchError> {
                 &call.call_id,
                 DispatchSpec {
                     target: Target::Broadcast {
-                        groups: groups.clone(),
+                        branches: groups
+                            .iter()
+                            .map(|group| BranchTarget {
+                                group: group.clone(),
+                                span_id: SpanId::from_nonzero(NonZeroU64::MIN),
+                            })
+                            .collect(),
                     },
                     attempt: AttemptNumber::FIRST,
                     queue_expires_at: call.deadline,

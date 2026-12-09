@@ -866,6 +866,7 @@ async fn queued_call_with(
             &call_id,
             DispatchSpec {
                 target: Target::Group {
+                    span_id: ostrel_backend::types::SpanId::from_nonzero(NonZeroU64::MIN),
                     branch: Branch::Unicast,
                     group: "eu".parse().expect("the test group name is valid"),
                 },

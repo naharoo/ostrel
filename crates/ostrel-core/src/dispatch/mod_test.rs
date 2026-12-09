@@ -16,6 +16,7 @@ use crate::admission::caller::CallerAuth;
 use crate::admission::caller_options::CallOptions;
 use crate::admission::{AdmissionPipeline, AdmissionRequest, AdmittedCall};
 use crate::node_clock::NodeClock;
+use crate::span_id_draw::SpanIdDraw;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall, TransitionReply};
 use crate::test_support::{
     BACKEND_AHEAD, LOCAL_START_MICROS, ORDERS_CONTRACT, access_token, authz_defaults,
@@ -98,6 +99,7 @@ pub(super) fn housekeeping() -> HousekeepingConfig {
 
 pub(super) fn dispatcher<'a>(fixture: &'a Fixture, draw: GroupDraw<'a>) -> Dispatcher<'a> {
     Dispatcher::new(&fixture.backend, &fixture.clock, &housekeeping(), draw)
+        .drawing_span_ids_by(SpanIdDraw { below: &|_bound| 0 })
 }
 
 /// A draw that always answers the first candidate.
@@ -196,6 +198,9 @@ async fn a_dispatched_call_queues_its_invocation_in_the_group_that_was_selected(
                 call_id: fixture.admitted.call_id,
                 spec: DispatchSpec {
                     target: Target::Group {
+                        span_id: ostrel_backend::types::SpanId::from_nonzero(
+                            std::num::NonZeroU64::MIN
+                        ),
                         branch: Branch::Unicast,
                         group: "eu".parse().expect("the test group name is valid"),
                     },
@@ -1320,6 +1325,7 @@ mod retries {
     impl Node<'_> {
         fn dispatcher(&self) -> Dispatcher<'_> {
             Dispatcher::new(&self.fixture.backend, &self.clock, &housekeeping(), first())
+                .drawing_span_ids_by(SpanIdDraw { below: &|_bound| 0 })
         }
 
         async fn call(&self) -> DispatchableCall {
@@ -2248,6 +2254,7 @@ mod retries {
             &lease,
             &fixture.attempt,
             &BackoffDraw::UNIFORM,
+            &SpanIdDraw { below: &|_bound| 0 },
         )
         .await
         .expect("the lost lease ends the attempt");
@@ -2293,6 +2300,7 @@ mod retries {
             &lease,
             &fixture.attempt,
             &BackoffDraw::UNIFORM,
+            &SpanIdDraw { below: &|_bound| 0 },
         )
         .await
         .expect("the lost lease ends the attempt");

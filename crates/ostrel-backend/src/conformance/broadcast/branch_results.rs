@@ -1,6 +1,7 @@
 //! The results of a Broadcast's branches as they stand while the call runs: the branches that ended, with the
 //! response of each `OK`, in the order of the dispatch, until the decision fixes the snapshot `Final` carries.
 
+use crate::conformance::samples::redelivery_until;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -302,9 +303,7 @@ async fn f233_a_redelivered_branch_is_not_read_while_it_is_queued_again<F: Backe
         .complete(
             &fleet.attempt("us", 1),
             app_error(true),
-            Next::Redeliver {
-                queue_expires_at: fleet.call.deadline,
-            },
+            redelivery_until(fleet.call.deadline),
         )
         .await?;
     assert_eq!(

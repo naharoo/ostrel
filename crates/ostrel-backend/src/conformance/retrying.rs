@@ -11,7 +11,7 @@ use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, Outcome, Outc
 use super::events::next_event;
 use super::samples::{
     ATTEMPT_LEASE_TTL, claim_request, dispatch_to, earlier, group, later, new_call, op,
-    registration, session, subjects, unicast_attempt,
+    redelivery_until, registration, session, subjects, unicast_attempt,
 };
 use super::scenarios::{
     CLAIM_TTL, GROUP, Running, attempt_outcome, call_outcome, decided, entries_due_for, ok_result,
@@ -856,9 +856,7 @@ pub async fn f38_a_redelivery_returns_the_call_to_the_queue_of_its_group_as_the_
             group: QueueGroup::Group(group(GROUP)),
         }])
         .await?;
-    let redeliver = Next::Redeliver {
-        queue_expires_at: running.call.deadline,
-    };
+    let redeliver = redelivery_until(running.call.deadline);
 
     assert_eq!(
         backend
@@ -940,12 +938,7 @@ pub async fn f90_a_redelivered_invocation_stays_claimable_until_the_deadline<F: 
         .clock()
         .set(later(conformance_start(), SHORT_LEASE))?;
     backend
-        .resolve(lost(
-            &running.attempt(),
-            Next::Redeliver {
-                queue_expires_at: deadline,
-            },
-        ))
+        .resolve(lost(&running.attempt(), redelivery_until(deadline)))
         .await?;
 
     fixture.clock().set(earlier(deadline, ONE_MICROSECOND))?;
@@ -976,9 +969,7 @@ pub async fn f90_a_redelivered_invocation_stays_claimable_until_the_deadline<F: 
     backend
         .resolve(lost(
             &running.attempt(),
-            Next::Redeliver {
-                queue_expires_at: running.call.deadline,
-            },
+            redelivery_until(running.call.deadline),
         ))
         .await?;
     fixture.clock().set(running.call.deadline)?;
@@ -1036,9 +1027,7 @@ pub async fn f104_redeliveries_do_not_consume_max_attempts<F: BackendFactory>(
         Some(unicast_attempt(call_id, 2))
     );
 
-    let redeliver = Next::Redeliver {
-        queue_expires_at: deadline,
-    };
+    let redeliver = redelivery_until(deadline);
     let mut lease_ends = later(conformance_start(), BACKOFF + SHORT_LEASE);
     for (attempt, redeliveries) in [(2, 1), (3, 2)] {
         fixture.clock().set(lease_ends)?;
@@ -1163,9 +1152,7 @@ async fn f75_after_a_redelivery<F: BackendFactory>(
     backend
         .resolve(lost(
             &running.attempt(),
-            Next::Redeliver {
-                queue_expires_at: running.call.deadline,
-            },
+            redelivery_until(running.call.deadline),
         ))
         .await?;
     let finished = if ends_the_call {

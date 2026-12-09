@@ -901,6 +901,7 @@ async fn a_subscription_receives_what_the_scripts_publish() {
 fn to_default(queue_expires_at: Ts) -> DispatchSpec {
     DispatchSpec {
         target: ostrel_backend::types::Target::Group {
+            span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             branch: ostrel_proto::identifiers::Branch::Unicast,
             group: "default".parse().unwrap(),
         },
@@ -2845,7 +2846,10 @@ async fn a_redelivery_queues_the_next_attempt_and_the_dispatch_that_follows_a_re
         .complete(
             &attempt,
             retryable_failure(),
-            Next::Redeliver { queue_expires_at },
+            Next::Redeliver {
+                span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
+                queue_expires_at,
+            },
         )
         .await
         .unwrap();
@@ -3020,6 +3024,7 @@ async fn a_retry_and_a_redelivery_of_a_call_written_by_an_earlier_build_name_wha
         let at = Ts::try_from(redis_time_micros(&redis).await + 2_000_000).unwrap();
         let next = if redeliver {
             Next::Redeliver {
+                span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                 queue_expires_at: at,
             }
         } else {

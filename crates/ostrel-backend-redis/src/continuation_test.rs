@@ -31,6 +31,7 @@ fn every_next_maps_to_its_continuation() {
     );
     assert_eq!(
         Continuation::of(&Next::Redeliver {
+            span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             queue_expires_at: at
         }),
         Ok(Continuation::Redeliver(at))

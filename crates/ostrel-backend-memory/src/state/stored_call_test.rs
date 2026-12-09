@@ -2124,6 +2124,7 @@ fn a_redelivery_queues_the_next_attempt_in_the_group_of_the_lost_attempt() {
             &first(&stored),
             &AttemptEnd::Lost,
             &Next::Redeliver {
+                span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                 queue_expires_at: ts(900),
             },
             ts(200),
@@ -2231,6 +2232,7 @@ fn the_end_of_a_non_current_attempt_ends_only_itself_and_a_pending_outcome_waits
             &first(&stored),
             &AttemptEnd::Lost,
             &Next::Redeliver {
+                span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                 queue_expires_at: ts(900_000),
             },
             ts(62_000),

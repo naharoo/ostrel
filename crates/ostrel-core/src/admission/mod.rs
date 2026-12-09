@@ -287,7 +287,8 @@ impl<'a> AdmissionPipeline<'a> {
             &self.housekeeping,
             GroupDraw::UNIFORM,
         )
-        .backing_off_by(self.backoff);
+        .backing_off_by(self.backoff)
+        .drawing_span_ids_by(self.span_ids);
         let dispatcher = match self.waiters {
             Some(waiters) => dispatcher.holding(waiters),
             None => dispatcher,

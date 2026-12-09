@@ -926,7 +926,9 @@ impl StoredCall {
                 let retried_after = self.outcome_of(ended).unwrap_or_else(|| source.clone());
                 self.back_off(*at, retried_after, &mut effects);
             }
-            Next::Redeliver { queue_expires_at } => {
+            Next::Redeliver {
+                queue_expires_at, ..
+            } => {
                 self.redeliver(group.clone(), *queue_expires_at, now, &mut effects);
             }
             Next::Final | Next::Stop { .. } | Next::StopAndRetryAt(_) => {

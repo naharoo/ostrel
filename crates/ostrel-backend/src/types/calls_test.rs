@@ -40,6 +40,7 @@ fn retry_at_advances_the_current_attempt() {
 #[test]
 fn redeliver_ends_the_attempt() {
     let next = Next::Redeliver {
+        span_id: SpanId::from_nonzero(std::num::NonZeroU64::MIN),
         queue_expires_at: later(),
     };
 
@@ -49,6 +50,7 @@ fn redeliver_ends_the_attempt() {
 #[test]
 fn redeliver_advances_the_current_attempt() {
     let next = Next::Redeliver {
+        span_id: SpanId::from_nonzero(std::num::NonZeroU64::MIN),
         queue_expires_at: later(),
     };
 
@@ -243,6 +245,7 @@ fn a_continuation_names_its_time_and_refuses_one_beyond_the_range() {
     assert_eq!(Next::StopAndRetryAt(limit).time(), Some(limit));
     assert_eq!(
         Next::Redeliver {
+            span_id: SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             queue_expires_at: limit
         }
         .time(),
@@ -253,6 +256,7 @@ fn a_continuation_names_its_time_and_refuses_one_beyond_the_range() {
         Next::RetryAt(beyond),
         Next::StopAndRetryAt(beyond),
         Next::Redeliver {
+            span_id: SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             queue_expires_at: beyond,
         },
     ] {

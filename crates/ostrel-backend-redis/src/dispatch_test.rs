@@ -22,6 +22,7 @@ fn text(value: &str) -> Value {
 fn to_default() -> DispatchSpec {
     DispatchSpec {
         target: Target::Group {
+            span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             branch: Branch::Unicast,
             group: "default".parse().unwrap(),
         },
@@ -91,7 +92,7 @@ fn the_session_to_avoid_is_sent_with_the_dispatch() {
 fn a_broadcast_is_sent_with_its_collect_policy_and_its_groups_in_order() {
     let broadcast = |collect| DispatchSpec {
         target: Target::Broadcast {
-            groups: vec!["blue".parse().unwrap(), "green".parse().unwrap()],
+            branches: branches_of(vec!["blue".parse().unwrap(), "green".parse().unwrap()]),
         },
         collect: Some(collect),
         ..to_default()
@@ -133,6 +134,7 @@ fn the_retry_of_a_branch_names_the_branch_and_its_group() {
     let branch = Branch::Group("blue".parse().unwrap());
     let retry = DispatchSpec {
         target: Target::Group {
+            span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             branch: branch.clone(),
             group: "blue".parse().unwrap(),
         },
@@ -158,7 +160,9 @@ fn the_retry_of_a_branch_names_the_branch_and_its_group() {
 fn a_dispatch_no_call_can_take_is_rejected_before_the_call_is_looked_up() {
     let group = |name: &str| -> GroupName { name.parse().unwrap() };
     let broadcast = |groups: Vec<GroupName>, collect| DispatchSpec {
-        target: Target::Broadcast { groups },
+        target: Target::Broadcast {
+            branches: branches_of(groups),
+        },
         collect,
         ..to_default()
     };
@@ -195,6 +199,7 @@ fn a_dispatch_no_call_can_take_is_rejected_before_the_call_is_looked_up() {
     assert_eq!(
         rejection(&DispatchSpec {
             target: Target::Group {
+                span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                 branch: Branch::Group(group("blue")),
                 group: group("green"),
             },
@@ -219,6 +224,7 @@ fn a_dispatch_no_call_can_take_is_rejected_before_the_call_is_looked_up() {
 fn a_dispatch_to_the_unassigned_queue_names_the_star_group_and_no_groups_that_may_claim() {
     let unassigned = DispatchSpec {
         target: Target::Unassigned {
+            span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             allowed_groups: None,
         },
         ..to_default()
@@ -244,6 +250,7 @@ fn the_groups_that_may_claim_from_the_unassigned_queue_are_sent_as_a_list_even_w
 {
     let allowing = |groups: Vec<GroupName>| DispatchSpec {
         target: Target::Unassigned {
+            span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             allowed_groups: Some(groups),
         },
         ..to_default()
@@ -441,4 +448,14 @@ fn an_unknown_dispatch_outcome_is_unexpected() {
             found: "bulk-string('\"waiting\"')".to_owned(),
         }
     );
+}
+
+fn branches_of(groups: Vec<GroupName>) -> Vec<ostrel_backend::types::BranchTarget> {
+    groups
+        .into_iter()
+        .map(|group| ostrel_backend::types::BranchTarget {
+            group,
+            span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
+        })
+        .collect()
 }

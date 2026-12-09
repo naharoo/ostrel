@@ -91,8 +91,9 @@ impl Dispatching {
             Target::Group {
                 branch: Branch::Unicast,
                 group,
+                ..
             } => (QueueGroup::Group(group.clone()), String::new(), Mode::One),
-            Target::Group { branch, group } => {
+            Target::Group { branch, group, .. } => {
                 if *branch != Branch::Group(group.clone()) {
                     return Err(DispatchError::BranchOfOtherGroup {
                         call_id,
@@ -106,7 +107,10 @@ impl Dispatching {
                     Mode::Branch(branch.clone()),
                 )
             }
-            Target::Broadcast { groups } => {
+            Target::Broadcast { branches } => {
+                let groups: Vec<GroupName> =
+                    branches.iter().map(|branch| branch.group.clone()).collect();
+                let groups = &groups;
                 let collect = every_group(call_id, groups, spec.collect)?;
                 (
                     QueueGroup::Unassigned,
@@ -117,7 +121,7 @@ impl Dispatching {
                     },
                 )
             }
-            Target::Unassigned { allowed_groups } => (
+            Target::Unassigned { allowed_groups, .. } => (
                 QueueGroup::Unassigned,
                 allowed_groups
                     .as_deref()

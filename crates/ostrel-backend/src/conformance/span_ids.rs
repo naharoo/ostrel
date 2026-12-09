@@ -8,8 +8,8 @@ use super::broadcast::{broadcast_call, broadcast_to};
 use super::dedup::{concurrently, idempotent};
 use super::retrying::{SHORT_LEASE, attempt_of, branch_of, dispatch_attempt, lost};
 use super::samples::{
-    claim_request, claim_span_array, claim_span_id, group, later, new_call, op, registration,
-    session, span_id, unicast_attempt,
+    claim_request, claim_span_array, claim_span_id, group, later, new_call, op, redelivery_until,
+    registration, session, span_id, unicast_attempt,
 };
 use super::scenarios::{GROUP, ok_result, queue, queued_call, record_of, run};
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
@@ -227,9 +227,7 @@ pub async fn f254_each_attempt_of_a_call_has_the_span_id_of_its_own_claim_across
     let redelivered = backend
         .resolve(lost(
             &unicast_attempt(call_id, 1),
-            Next::Redeliver {
-                queue_expires_at: call.deadline,
-            },
+            redelivery_until(call.deadline),
         ))
         .await?;
     assert!(

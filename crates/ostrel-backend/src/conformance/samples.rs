@@ -15,9 +15,9 @@ use sha2::{Digest as _, Sha256};
 
 use super::conformance_start;
 use crate::types::{
-    ClaimId, ClaimRequest, Cursor, DispatchSpec, Expired, ExpiryKind, ExpirySubject, NewCall,
-    NodeInfo, Page, Registration, ReportId, ReportedProgress, RevisionNumber, RevisionWrite, Seq,
-    SessionId, SpanId, Target,
+    BranchTarget, ClaimId, ClaimRequest, Cursor, DispatchSpec, Expired, ExpiryKind, ExpirySubject,
+    NewCall, Next, NodeInfo, Page, Registration, ReportId, ReportedProgress, RevisionNumber,
+    RevisionWrite, Seq, SessionId, SpanId, Target,
 };
 
 /// The lease every sample registration asks for.
@@ -194,6 +194,7 @@ pub(crate) fn dispatch_to(group: &GroupName, queue_expires_at: Ts) -> DispatchSp
         target: Target::Group {
             branch: Branch::Unicast,
             group: group.clone(),
+            span_id: attempt_span_id(),
         },
         attempt: AttemptNumber::FIRST,
         queue_expires_at,
@@ -253,6 +254,33 @@ pub(crate) fn stamped(
         at: Some(at.into()),
         ..report.progress.clone()
     }
+}
+
+/// The id of the span of an attempt a sample dispatch creates.
+pub(crate) fn attempt_span_id() -> SpanId {
+    span_id("the span of a sample attempt")
+}
+
+/// A redelivery until `queue_expires_at` whose attempt has the sample span id.
+pub(crate) fn redelivery_until(queue_expires_at: Ts) -> Next {
+    Next::Redeliver {
+        queue_expires_at,
+        span_id: attempt_span_id(),
+    }
+}
+
+/// The groups of a Broadcast with a span id for the first attempt of each branch, as the group's name tells them
+/// apart.
+pub(crate) fn branches_to(groups: Vec<GroupName>) -> Vec<BranchTarget> {
+    groups
+        .into_iter()
+        .map(|group| BranchTarget {
+            span_id: span_id(&format!(
+                "the span of the first attempt of the branch of {group}"
+            )),
+            group,
+        })
+        .collect()
 }
 
 /// A span id that is the same for the same `seed` and differs, as far as a test can tell, for another.

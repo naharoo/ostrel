@@ -4,8 +4,8 @@ use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, NodeId};
 
 use super::events::next_event;
 use super::samples::{
-    DISPATCH_GRACE, claim_request, dispatch_to, earlier, group, later, new_call, op, registration,
-    session, subjects, unicast_attempt,
+    DISPATCH_GRACE, attempt_span_id, branches_to, claim_request, dispatch_to, earlier, group,
+    later, new_call, op, registration, session, subjects, unicast_attempt,
 };
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::types::{
@@ -187,7 +187,7 @@ pub async fn f116_dispatch_is_precondition_checked_and_rejects_targets_the_call_
             "a Broadcast target for a unicast call",
             DispatchSpec {
                 target: Target::Broadcast {
-                    groups: vec![default.clone()],
+                    branches: branches_to(vec![default.clone()]),
                 },
                 ..to_default.clone()
             },
@@ -196,6 +196,7 @@ pub async fn f116_dispatch_is_precondition_checked_and_rejects_targets_the_call_
             "a Broadcast branch of a unicast call",
             DispatchSpec {
                 target: Target::Group {
+                    span_id: attempt_span_id(),
                     branch: Branch::Group(default.clone()),
                     group: default.clone(),
                 },

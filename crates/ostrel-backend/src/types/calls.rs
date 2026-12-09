@@ -144,6 +144,7 @@ pub enum Transition {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DispatchSpec {
+    /// Where the invocation is queued, and the id of the span of the attempt it creates.
     pub target: Target,
     /// From `BACKOFF` this must equal the branch's `current_attempt`; otherwise it becomes it.
     pub attempt: AttemptNumber,
@@ -157,13 +158,28 @@ pub struct DispatchSpec {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     /// The queue of one group. `branch` is [`Branch::Unicast`] for a unicast call, else the branch being retried.
-    Group { branch: Branch, group: GroupName },
+    ///
+    /// `span_id` is the id the node drew for the attempt this dispatch creates: the invocation carries it, the
+    /// claim copies it into the attempt's record, and an attempt that ends unclaimed is read with it.
+    Group {
+        branch: Branch,
+        group: GroupName,
+        span_id: SpanId,
+    },
     /// The op's unassigned queue. With `allowed_groups`, only registrations of those groups may claim it.
     Unassigned {
         allowed_groups: Option<Vec<GroupName>>,
+        span_id: SpanId,
     },
-    /// One branch per group of the Membership snapshot.
-    Broadcast { groups: Vec<GroupName> },
+    /// One branch per group of the Membership snapshot, each with the id of its first attempt's span.
+    Broadcast { branches: Vec<BranchTarget> },
+}
+
+/// A group a Broadcast dispatches a branch to, with the id of the span of the branch's first attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchTarget {
+    pub group: GroupName,
+    pub span_id: SpanId,
 }
 
 /// The Collect Policy of a Broadcast, applied by the Backend as a counting rule over its branches.
@@ -346,7 +362,11 @@ pub enum Next {
     /// `current_attempt += 1`, `retries += 1`, `BACKOFF`, `RetryDue` at the time.
     RetryAt(Ts),
     /// `current_attempt += 1`, enqueued now in the same group; `redeliveries += 1`, `retries` unchanged.
-    Redeliver { queue_expires_at: Ts },
+    /// `span_id` is the id of the span of the attempt the redelivery creates.
+    Redeliver {
+        queue_expires_at: Ts,
+        span_id: SpanId,
+    },
     /// The attempt stays live but stopping; the branch gets the pending outcome.
     Stop { pending_outcome: Outcome },
     /// The attempt stays live but stopping and becomes non-current: `current_attempt += 1`, `retries += 1`,
@@ -386,7 +406,9 @@ impl Next {
     pub fn time(&self) -> Option<Ts> {
         match self {
             Self::RetryAt(at) | Self::StopAndRetryAt(at) => Some(*at),
-            Self::Redeliver { queue_expires_at } => Some(*queue_expires_at),
+            Self::Redeliver {
+                queue_expires_at, ..
+            } => Some(*queue_expires_at),
             Self::Final | Self::Stop { .. } => None,
         }
     }

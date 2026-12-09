@@ -1518,14 +1518,18 @@ impl FakeBackend {
             Target::Group {
                 branch: Branch::Unicast,
                 group,
+                ..
             } => Some(group.clone()),
             Target::Unassigned { .. } => None,
             Target::Group {
                 branch: Branch::Group(branch),
                 group,
+                ..
             } => return self.dispatch_branch(state, call_id, branch, group, spec),
-            Target::Broadcast { groups } => {
-                return self.dispatch_broadcast(state, call_id, groups, spec);
+            Target::Broadcast { branches } => {
+                let groups: Vec<GroupName> =
+                    branches.iter().map(|branch| branch.group.clone()).collect();
+                return self.dispatch_broadcast(state, call_id, &groups, spec);
             }
         };
         let Some(stored) = state.admitted.get_mut(&call_id).filter(|stored| {
@@ -2233,7 +2237,9 @@ fn resolve_attempt_lost(
     }
     match next {
         Next::RetryAt(retry_at) => Transition::Applied(back_off(state, call_id, *retry_at)),
-        Next::Redeliver { queue_expires_at } => {
+        Next::Redeliver {
+            queue_expires_at, ..
+        } => {
             let following = AttemptNumber::try_from(stored.current_attempt.get() + 1)
                 .expect("the number after an attempt is not zero");
             stored.redeliveries += 1;
@@ -2444,7 +2450,9 @@ fn resolve_branch_attempt_lost(
     } else if current {
         match next {
             Next::RetryAt(retry_at) => back_off_branch(state, call_id, group, *retry_at),
-            Next::Redeliver { queue_expires_at } => {
+            Next::Redeliver {
+                queue_expires_at, ..
+            } => {
                 let following = AttemptNumber::try_from(attempt.attempt.get() + 1)
                     .expect("the number after an attempt is not zero");
                 if let Some(branch) = branch_mut(state, call_id, group) {

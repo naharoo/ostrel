@@ -27,7 +27,9 @@ impl Continuation {
             Next::Final => Self::Final,
             Next::Stop { .. } => Self::Stop,
             Next::RetryAt(at) => Self::Retry(*at),
-            Next::Redeliver { queue_expires_at } => Self::Redeliver(*queue_expires_at),
+            Next::Redeliver {
+                queue_expires_at, ..
+            } => Self::Redeliver(*queue_expires_at),
             Next::StopAndRetryAt(at) => Self::StopAndRetry(*at),
         })
     }

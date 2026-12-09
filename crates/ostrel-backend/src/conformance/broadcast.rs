@@ -40,8 +40,8 @@ use super::retrying::{
     deadline_of, fail, number, of_unclaimed, queue_expired, timed_out,
 };
 use super::samples::{
-    ATTEMPT_LEASE_TTL, claim_request, dispatch_to, earlier, group, later, new_call, op,
-    registration, session,
+    ATTEMPT_LEASE_TTL, attempt_span_id, branches_to, claim_request, dispatch_to, earlier, group,
+    later, new_call, op, redelivery_until, registration, session,
 };
 use super::scenarios::{
     app_error, attempt_outcome, call_outcome, entries_due_for, ok_result, record_of,
@@ -125,7 +125,7 @@ pub(super) fn broadcast_to(
 ) -> DispatchSpec {
     DispatchSpec {
         target: Target::Broadcast {
-            groups: names.iter().map(|name| group(name)).collect(),
+            branches: branches_to(names.iter().map(|name| group(name)).collect()),
         },
         collect: rule,
         ..dispatch_to(&group("unused"), queue_expires_at)
@@ -136,6 +136,7 @@ pub(super) fn broadcast_to(
 fn retry_branch(name: &str, attempt: u32, queue_expires_at: Ts) -> DispatchSpec {
     DispatchSpec {
         target: Target::Group {
+            span_id: attempt_span_id(),
             branch: branch_of_group(name),
             group: group(name),
         },
@@ -926,9 +927,7 @@ async fn f173_redelivers<B: Backend>(
         .complete(
             &fleet.attempt("us", 1),
             app_error(true),
-            Next::Redeliver {
-                queue_expires_at: fleet.call.deadline,
-            },
+            redelivery_until(fleet.call.deadline),
         )
         .await?;
     assert!(matches!(
@@ -1447,6 +1446,7 @@ pub async fn f176_dispatch_rejects_the_targets_a_broadcast_cannot_take<F: Backen
             "the unassigned queue for a Broadcast",
             DispatchSpec {
                 target: Target::Unassigned {
+                    span_id: attempt_span_id(),
                     allowed_groups: None,
                 },
                 ..unicast_to_eu.clone()
@@ -1460,6 +1460,7 @@ pub async fn f176_dispatch_rejects_the_targets_a_broadcast_cannot_take<F: Backen
             "a branch retried in another group",
             DispatchSpec {
                 target: Target::Group {
+                    span_id: attempt_span_id(),
                     branch: branch_of_group("eu"),
                     group: group("us"),
                 },
@@ -1523,6 +1524,7 @@ async fn f176_after_a_dispatch<B: Backend>(
             "a Broadcast target with a unicast branch",
             DispatchSpec {
                 target: Target::Group {
+                    span_id: attempt_span_id(),
                     branch: Branch::Unicast,
                     group: group("eu"),
                 },

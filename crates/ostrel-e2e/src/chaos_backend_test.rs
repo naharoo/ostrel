@@ -58,6 +58,7 @@ fn activity(call_id: CallId) -> Event {
 fn dispatch_spec() -> DispatchSpec {
     DispatchSpec {
         target: Target::Group {
+            span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             branch: Branch::Unicast,
             group: GroupName::try_from("payments").expect("a group name"),
         },

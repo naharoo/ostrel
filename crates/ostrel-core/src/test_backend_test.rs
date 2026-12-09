@@ -654,6 +654,7 @@ fn group(name: &str, live_registrations: u32, advertised_credits: u64) -> GroupI
 fn spec(group: &str, queue_expires_at: Ts) -> DispatchSpec {
     DispatchSpec {
         target: Target::Group {
+            span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             branch: Branch::Unicast,
             group: group.parse().unwrap(),
         },
@@ -798,7 +799,7 @@ async fn the_fake_refuses_a_dispatch_to_anything_but_a_group_or_the_unassigned_q
             &call.call_id,
             DispatchSpec {
                 target: Target::Broadcast {
-                    groups: vec!["eu".parse().unwrap()],
+                    branches: crate::test_support::branch_targets(vec!["eu".parse().unwrap()]),
                 },
                 ..spec("eu", call.deadline)
             },
@@ -823,7 +824,7 @@ async fn the_fake_refuses_a_broadcast_dispatch_with_a_collect_rule_of_a_unicast_
             &call.call_id,
             DispatchSpec {
                 target: Target::Broadcast {
-                    groups: vec!["eu".parse().unwrap()],
+                    branches: crate::test_support::branch_targets(vec!["eu".parse().unwrap()]),
                 },
                 collect: Some(CollectRule::All),
                 ..spec("eu", call.deadline)
@@ -3319,6 +3320,7 @@ async fn the_fake_refuses_an_attempt_timeout_that_ends_the_attempt() {
         Next::Final,
         Next::RetryAt(backend_now()),
         Next::Redeliver {
+            span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             queue_expires_at: backend_now(),
         },
     ] {
@@ -3401,6 +3403,7 @@ async fn the_fake_makes_a_call_wait_and_dispatches_a_waiting_call_to_the_unassig
             &call.call_id,
             DispatchSpec {
                 target: Target::Unassigned {
+                    span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                     allowed_groups: None,
                 },
                 ..spec("eu", call.deadline)
@@ -3552,6 +3555,7 @@ async fn the_fake_applies_the_lost_lease_of_a_stopping_attempt_with_the_pending_
     for next in [
         Next::RetryAt(later),
         Next::Redeliver {
+            span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             queue_expires_at: later,
         },
     ] {
@@ -3607,6 +3611,7 @@ async fn the_fake_ends_alone_the_lost_lease_of_an_attempt_that_is_no_longer_the_
             reason: ResolveReason::AttemptLost,
             target: ResolveTarget::Attempt(attempt),
             next: Next::Redeliver {
+                span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                 queue_expires_at: call.deadline,
             },
         })
@@ -3710,7 +3715,7 @@ fn us() -> ostrel_proto::identifiers::GroupName {
 fn broadcast_spec(queue_expires_at: Ts) -> DispatchSpec {
     DispatchSpec {
         target: Target::Broadcast {
-            groups: vec![eu(), us()],
+            branches: crate::test_support::branch_targets(vec![eu(), us()]),
         },
         collect: Some(CollectRule::All),
         ..spec("eu", queue_expires_at)
@@ -3858,7 +3863,9 @@ async fn the_fake_refuses_a_broadcast_dispatch_without_groups_without_a_collect_
     backend.admit(call.clone()).await.unwrap();
     let refusals = [
         DispatchSpec {
-            target: Target::Broadcast { groups: Vec::new() },
+            target: Target::Broadcast {
+                branches: Vec::new(),
+            },
             ..broadcast_spec(call.deadline)
         },
         DispatchSpec {
@@ -3867,7 +3874,7 @@ async fn the_fake_refuses_a_broadcast_dispatch_without_groups_without_a_collect_
         },
         DispatchSpec {
             target: Target::Broadcast {
-                groups: vec![eu(), eu()],
+                branches: crate::test_support::branch_targets(vec![eu(), eu()]),
             },
             ..broadcast_spec(call.deadline)
         },
@@ -3985,6 +3992,7 @@ async fn the_fake_refuses_the_dispatch_to_the_group_of_a_branch_of_a_call_that_i
             &call.call_id,
             DispatchSpec {
                 target: Target::Group {
+                    span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                     branch: Branch::Group(eu()),
                     group: eu(),
                 },
@@ -4086,6 +4094,7 @@ async fn the_fake_dispatches_the_branch_that_backed_off_to_its_own_group_and_no_
             &call.call_id,
             DispatchSpec {
                 target: Target::Group {
+                    span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                     branch: Branch::Group(eu()),
                     group: eu(),
                 },
@@ -4124,6 +4133,7 @@ async fn the_fake_answers_stale_to_a_branch_dispatch_of_another_attempt_or_of_a_
     let branch_dispatch =
         |group: ostrel_proto::identifiers::GroupName, attempt: u32| DispatchSpec {
             target: Target::Group {
+                span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                 branch: Branch::Group(group.clone()),
                 group,
             },
@@ -4160,6 +4170,7 @@ async fn the_fake_refuses_a_branch_dispatch_to_a_group_other_than_the_branchs_ow
             &call.call_id,
             DispatchSpec {
                 target: Target::Group {
+                    span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                     branch: Branch::Group(eu()),
                     group: us(),
                 },
@@ -4923,6 +4934,7 @@ async fn the_fake_redelivers_the_branch_whose_lease_ran_out_and_no_other_branch(
         .resolve(lost_lease(
             &fleet.attempt(&eu(), 1),
             Next::Redeliver {
+                span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                 queue_expires_at: fleet.call.deadline,
             },
         ))
@@ -5002,6 +5014,7 @@ async fn the_fake_leaves_a_branch_attempt_whose_lease_has_not_run_out_alone() {
         .resolve(lost_lease(
             &fleet.attempt(&eu(), 1),
             Next::Redeliver {
+                span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                 queue_expires_at: fleet.call.deadline,
             },
         ))
@@ -5501,6 +5514,7 @@ async fn the_fake_does_not_read_a_branch_that_backs_off_for_a_retry_or_waits_que
             &fleet.call.call_id,
             DispatchSpec {
                 target: Target::Group {
+                    span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                     branch: Branch::Group(eu()),
                     group: eu(),
                 },
