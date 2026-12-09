@@ -16,9 +16,11 @@ struct Version {
     major: u64,
     minor: u64,
     patch: u64,
+    pre_release: bool,
 }
 
 impl Version {
+    /// Semver order: a pre-release is below the release it precedes, and build metadata does not count.
     const fn at_least(self, bound: Self) -> bool {
         if self.major != bound.major {
             return self.major > bound.major;
@@ -26,22 +28,36 @@ impl Version {
         if self.minor != bound.minor {
             return self.minor > bound.minor;
         }
-        self.patch >= bound.patch
+        if self.patch != bound.patch {
+            return self.patch > bound.patch;
+        }
+        !self.pre_release || bound.pre_release
     }
 
-    /// Whether this version is in the caret range that starts at `lower`: what semver says it is, a range that
-    /// holds the line of releases whose leftmost non-zero number is the same.
+    const fn below(self, bound: Self) -> bool {
+        !self.at_least(bound)
+    }
+
+    /// The first release outside the caret range that starts at `self`: the next one of the line of releases
+    /// whose leftmost non-zero number is the same.
+    const fn end_of_caret_range(self) -> Self {
+        let (major, minor, patch) = if self.major > 0 {
+            (self.major + 1, 0, 0)
+        } else if self.minor > 0 {
+            (0, self.minor + 1, 0)
+        } else {
+            (0, 0, self.patch + 1)
+        };
+        Self {
+            major,
+            minor,
+            patch,
+            pre_release: false,
+        }
+    }
+
     const fn in_range_from(self, lower: Self) -> bool {
-        if !self.at_least(lower) {
-            return false;
-        }
-        if lower.major > 0 {
-            return self.major == lower.major;
-        }
-        if lower.minor > 0 {
-            return self.major == 0 && self.minor == lower.minor;
-        }
-        self.major == 0 && self.minor == 0 && self.patch == lower.patch
+        self.at_least(lower) && self.below(lower.end_of_caret_range())
     }
 }
 
@@ -91,6 +107,7 @@ const fn version(text: &[u8], suffix_allowed: bool) -> Option<Version> {
         major,
         minor,
         patch,
+        pre_release: matches!(rest, [b'-', ..]),
     })
 }
 
