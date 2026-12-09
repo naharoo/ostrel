@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 use ostrel_config::CapsConfig;
 use ostrel_proto::ostrel::gateway::v1::{CallState, OutcomeCode};
 
+use crate::refusal::Refused;
+
 /// Why a fact of a process could not be read from what the machine reports.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FactsError {
@@ -32,6 +34,7 @@ pub enum Bound {
     HarnessFileDescriptors,
     MachineFileTable,
     HarnessPorts,
+    HarnessToken,
     NodeFileDescriptors { open: u64, limit: u64 },
     Node(String),
 }
@@ -130,7 +133,16 @@ pub struct Held {
 /// The line that tells what a run of the connections benchmark held.
 pub fn capacity_line(held: &Held) -> String {
     let stopped = held.bound.as_ref().map_or_else(
-        || "nothing, the count asked was held".to_owned(),
+        || {
+            if held.held == held.asked {
+                "nothing, the count asked was held".to_owned()
+            } else {
+                format!(
+                    "nothing refused an open: {} of {} were opened and {} stayed live",
+                    held.opened, held.asked, held.held
+                )
+            }
+        },
         ToString::to_string,
     );
     let lost = if held.lost.is_empty() {
@@ -212,23 +224,20 @@ pub fn open_files_of_limits(limits: &str) -> Result<OpenFiles, FactsError> {
     })
 }
 
-/// What bounded the count, from the operating system's error of the failed connection (if it gave one), the text
-/// of the refusal, and the node's open files and soft limit.
-pub fn classify(
-    os_error: Option<i32>,
-    refusal: &str,
-    node_open: u64,
-    node_limit: Option<u64>,
-) -> Bound {
-    match (os_error, node_limit) {
+/// What bounded the count, from the refusal and the node's open files and soft limit. The errors of the harness's
+/// own operating system come first, then a refusal of the access token the harness presented, then the node's
+/// files.
+pub fn classify(refused: &Refused, node_open: u64, node_limit: Option<u64>) -> Bound {
+    match (refused.os_error, node_limit) {
         (Some(EMFILE), _) => Bound::HarnessFileDescriptors,
         (Some(ENFILE), _) => Bound::MachineFileTable,
         (Some(EADDRNOTAVAIL), _) => Bound::HarnessPorts,
+        _unbound if refused.unauthenticated => Bound::HarnessToken,
         (_, Some(limit)) if node_open + NODE_FILE_SLACK >= limit => Bound::NodeFileDescriptors {
             open: node_open,
             limit,
         },
-        _else => Bound::Node(refusal.to_owned()),
+        _else => Bound::Node(refused.text.clone()),
     }
 }
 
@@ -247,6 +256,9 @@ impl std::fmt::Display for Bound {
             ),
             Self::HarnessPorts => f.write_str(
                 "the harness ran out of local ports to connect from: a limit of the machine, not of the node",
+            ),
+            Self::HarnessToken => f.write_str(
+                "the node answered UNAUTHENTICATED to the access token the harness presented: the harness's own token, not a refusal of the node",
             ),
             Self::NodeFileDescriptors { open, limit } => write!(
                 f,

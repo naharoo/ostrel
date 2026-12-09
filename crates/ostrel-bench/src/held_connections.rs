@@ -135,6 +135,7 @@ async fn open_one(endpoint: &str, token: &str, index: usize) -> Result<Holder, R
                 other => {
                     return Err(Refused {
                         os_error: None,
+                        unauthenticated: false,
                         text: format!("the call answered {other:?} before it was accepted"),
                     });
                 }
@@ -142,6 +143,7 @@ async fn open_one(endpoint: &str, token: &str, index: usize) -> Result<Holder, R
             None => {
                 return Err(Refused {
                     os_error: None,
+                    unauthenticated: false,
                     text: "the call stream ended before it was accepted".to_owned(),
                 });
             }
@@ -153,5 +155,5 @@ fn bound_of(pid: u32, refused: &Refused) -> Result<ostrel_bench::connections::Bo
     let open = u64::try_from(std::fs::read_dir(format!("/proc/{pid}/fd"))?.count())?;
     let limits = std::fs::read_to_string(format!("/proc/{pid}/limits"))?;
     let soft = open_files_of_limits(&limits)?.soft;
-    Ok(classify(refused.os_error, &refused.text, open, soft))
+    Ok(classify(refused, open, soft))
 }
