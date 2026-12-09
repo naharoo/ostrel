@@ -153,10 +153,10 @@ impl<'a> Reapers<'a> {
             .await?;
         let claimed_at = tokio::time::Instant::now();
         let mut failed = 0;
-        let mut deferred = 0;
+        let mut deferred = Vec::new();
         for entry in &due {
             if claimed_at.elapsed() >= HANDLING_WINDOW {
-                deferred += 1;
+                deferred.push(entry);
                 continue;
             }
             let not_handled = async {
@@ -170,15 +170,21 @@ impl<'a> Reapers<'a> {
             .await;
             failed += usize::from(not_handled);
         }
-        if deferred == 0
-            && let Some(metrics) = &self.metrics
-        {
-            metrics.reaper_pass_over(kind);
+        if deferred.is_empty() {
+            if let Some(metrics) = &self.metrics {
+                metrics.reaper_pass_over(kind);
+            }
+        } else {
+            tracing::warn!(
+                %kind,
+                ?deferred,
+                "a pass left claimed entries unhandled for want of time; they come due again after the claim ttl"
+            );
         }
         Ok(ReaperPass {
             kind,
             claimed: due.len(),
-            deferred,
+            deferred: deferred.len(),
             failed,
         })
     }
