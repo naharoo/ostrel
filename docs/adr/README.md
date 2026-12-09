@@ -196,10 +196,16 @@ File names are `NNNN-kebab-case-title.md`.
 | [0172](0172-a-move-names-whose-call-it-was-so-that-metrics-are-counted-from-the-answer-of-a-transition.md) | A move names whose call it was, so that metrics are counted from the answer of a transition | Accepted. Amends [0097](0097-a-transition-says-what-it-made-and-a-registration-names-its-owner.md) |
 | [0173](0173-a-refused-admission-is-counted-from-what-the-admission-answered.md) | A refused admission is counted from what the admission answered | Accepted |
 | [0174](0174-a-move-names-what-the-end-of-an-attempt-led-to-so-that-retries-and-redeliveries-are-counted-from-the-answer-of-a-transition.md) | A move names what the end of an attempt led to, so that retries and redeliveries are counted from the answer of a transition | Accepted. Amends [0172](0172-a-move-names-whose-call-it-was-so-that-metrics-are-counted-from-the-answer-of-a-transition.md) |
+| 0175 | Never assigned: the number was skipped, and numbers are never reused | n/a |
 | [0176](0176-the-clock-port-also-waits-so-that-a-test-holds-every-duration-a-node-waits-on.md) | The Clock port also waits, so that a test holds every duration a node waits on | Accepted |
 | [0177](0177-a-cluster-on-a-manual-clock-can-stand-still-between-its-advances.md) | A cluster on a manual clock stands still between its advances | Accepted |
+| 0178 | Never assigned: the number was skipped, and numbers are never reused | n/a |
+| 0179 | Never assigned: the number was skipped, and numbers are never reused | n/a |
 | [0180](0180-a-node-s-shutdown-ends-within-the-drain-timeout-plus-the-shutdown-grace-and-what-is-still-open-then-is-cut.md) | A node's shutdown ends within `node.drain_timeout` plus `node.shutdown_grace`, and what is still open then is cut | Accepted |
+| 0181 | Never assigned: the number was skipped, and numbers are never reused | n/a |
 | [0182](0182-the-benchmark-harness-is-a-binary-that-drives-real-nodes-and-prints-a-table.md) | The benchmark harness is a binary that drives real nodes and prints a table | Accepted |
+| 0183 | Never assigned: the number was skipped, and numbers are never reused | n/a |
 | [0184](0184-a-seed-chooses-what-chaos-hits-and-at-which-observed-point-and-never-when.md) | A seed chooses what chaos hits and at which observed point, and never when | Accepted |
 | [0185](0185-a-node-sets-no-delay-on-every-connection-a-listener-accepts.md) | A node sets no-delay on every connection a listener accepts | Accepted |
 | [0186](0186-a-registration-is-woken-by-the-notifications-of-its-queues-and-polls-where-it-has-none.md) | A registration is woken by the notifications of its queues and polls where it has none | Accepted |
+| [0187](0187-the-backoff-draw-of-a-node-is-injected-into-everything-that-ends-an-attempt.md) | The backoff draw of a node is injected into everything that ends an attempt | Accepted |

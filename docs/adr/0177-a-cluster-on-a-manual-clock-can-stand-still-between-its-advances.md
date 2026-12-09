@@ -1,6 +1,6 @@
 # 0177. A cluster on a manual clock stands still between its advances
 
-- Status: Accepted
+- Status: Accepted. Amends [0096](0096-the-end-to-end-harness-a-manual-clock-typed-config-and-the-frames-a-scenario-writes.md), [0110](0110-an-advance-of-the-manual-clock-reaches-every-node-before-the-harness-returns.md), [0131](0131-a-node-moves-its-own-clock-before-the-time-its-scripts-hand-the-backend.md)
 - Date: 2026-12-08
 
 ## Context
@@ -22,7 +22,7 @@ and reads its injected clock for those durations; the harness needs a clock that
   the clock it is given. `ostrel serve` never installs one.
 - A sleeper on the file clock ends when the process adopts an offset that reaches its instant.
 - A scenario crosses a duration by `advance_clock`, placed after the condition that makes the advance meaningful was
-  observed (the failed attempt recorded, the retry queued, the first ask counted). What a frozen clock never passes by
+  observed (the failed attempt recorded, the retry queued, the first ask counted). What a clock that stands still never passes by
   itself: the second a retried invocation is kept from the Session that failed (the scenario waits until the retry is
   queued, then advances past it), the window of Backend time between two progress frames of a stream, the wait of a
   throttle at admission, the backoff of a retry. The access tokens of a scenario that moves the clock live longer
@@ -37,9 +37,9 @@ and reads its injected clock for those durations; the harness needs a clock that
 
 ## Consequences
 
-The 14 scenarios that stalled when the frozen clock was tried as the default were each adapted by reading what they
+The 14 scenarios that stalled when the stand-still clock was tried as the default were each adapted by reading what they
 waited on real flow for (`retention`, `progress`, `capacity`, `quotas`, `retries`, `handler_trait`, `broadcast`). Three
-show the rules the frozen clock makes provable: `quotas::a_policy_that_retries_throttled_waits_a_rate_quota_out_by_the_clock_and_asks_the_backend_once_more`
+show the rules the stand-still clock makes provable: `quotas::a_policy_that_retries_throttled_waits_a_rate_quota_out_by_the_clock_and_asks_the_backend_once_more`
 (the wait of a retried throttle, which the clock alone ends), `retries::a_retry_in_a_group_of_two_responders_runs_on_the_responder_that_did_not_fail`
 (the second a retry keeps the Session that failed away) and the `token_endpoint` scenarios (a token whose hour the
 scenario crosses by one second of clock). The `retry_after` of a throttle is therefore read exactly against the wait it
@@ -53,5 +53,5 @@ enables the feature, so the product that ships is compiled without it on every g
 
 ## Alternatives considered
 
-Keeping the flowing clock beside the frozen one: rejected, since time that flows between advances is real time again
+Keeping the flowing clock beside the one that stands still: rejected, since time that flows between advances is real time again
 and no scenario can then order two events by it.
