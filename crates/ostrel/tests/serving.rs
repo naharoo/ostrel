@@ -922,3 +922,75 @@ async fn a_node_configured_to_export_spans_says_that_this_release_does_not() -> 
     );
     Ok(())
 }
+
+const H2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+const FRAME_SETTINGS: u8 = 0x4;
+const FLAG_ACK: u8 = 0x1;
+const SETTING_MAX_CONCURRENT_STREAMS: u16 = 0x3;
+
+/// The number of concurrent streams the node at `address` says a connection to it may have open, read from
+/// the first SETTINGS frame it sends to an HTTP/2 client, or none if that frame sets no limit.
+async fn advertised_streams(address: &str) -> Result<Option<u32>, Box<dyn Error>> {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let read = async {
+        let mut client = tokio::net::TcpStream::connect(address).await?;
+        client.write_all(H2_PREFACE).await?;
+        client
+            .write_all(&[0, 0, 0, FRAME_SETTINGS, 0, 0, 0, 0, 0])
+            .await?;
+        loop {
+            let mut header = [0_u8; 9];
+            client.read_exact(&mut header).await?;
+            let length = u32::from_be_bytes([0, header[0], header[1], header[2]]);
+            let mut payload = vec![0_u8; usize::try_from(length)?];
+            client.read_exact(&mut payload).await?;
+            if header[3] != FRAME_SETTINGS || header[4] & FLAG_ACK != 0 {
+                continue;
+            }
+            let (settings, _rest) = payload.as_chunks::<6>();
+            for &[id_high, id_low, v0, v1, v2, v3] in settings {
+                if u16::from_be_bytes([id_high, id_low]) == SETTING_MAX_CONCURRENT_STREAMS {
+                    return Ok(Some(u32::from_be_bytes([v0, v1, v2, v3])));
+                }
+            }
+            return Ok::<_, Box<dyn Error>>(None);
+        }
+    };
+    tokio::time::timeout(FAILURE_BOUND, read)
+        .await
+        .map_err(|_elapsed| format!("{address} sent no SETTINGS frame in time"))?
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_data_listener_advertises_its_own_limit_of_concurrent_streams_and_the_default_when_unset()
+-> Ok {
+    let yaml = config_with_second_listener("127.0.0.1:0").replacen(
+        "    bind: 127.0.0.1:0\n  - name: second",
+        "    bind: 127.0.0.1:0\n    max_concurrent_streams_per_connection: 3\n  - name: second",
+        1,
+    );
+    let path = config_file("serving-stream-limits", &yaml)?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let logs = Captured::default();
+
+    let serving = serve(&cli, &secrets, async move {
+        let _asked = stopped.await;
+    })
+    .with_subscriber(logger_of(&logs));
+    let probing = async {
+        logs.until_logged("this node is ready").await?;
+        let bound = addresses_of(&logs.lines(), BOUND);
+        let first = advertised_streams(bound.get(2).ok_or("no first listener")?).await;
+        let second = advertised_streams(bound.get(3).ok_or("no second listener")?).await;
+        let _asked = stop.send(());
+        Ok::<_, Box<dyn Error>>((first?, second?))
+    };
+    let (served, probed) = tokio::join!(Box::pin(serving), probing);
+    served?;
+
+    assert_eq!(probed?, (Some(3), Some(1000)));
+    Ok(())
+}

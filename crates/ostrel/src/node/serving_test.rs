@@ -737,6 +737,296 @@ async fn an_http2_client_that_never_answers_the_shutdown_ping_is_ended_by_the_cu
         .expect("serving does not panic");
 }
 
+const FRAME_DATA: u8 = 0x0;
+const FRAME_RST_STREAM: u8 = 0x3;
+const FLAG_END_STREAM: u8 = 0x1;
+const SETTING_MAX_CONCURRENT_STREAMS: u16 = 0x3;
+const REFUSED_STREAM: u32 = 0x7;
+
+struct H2Frame {
+    kind: u8,
+    flags: u8,
+    stream: u32,
+    payload: Vec<u8>,
+}
+
+/// A client that speaks HTTP/2 frame by frame, so that what the node sends is read exactly.
+struct H2Client {
+    connection: TcpStream,
+}
+
+impl H2Client {
+    /// Opens a connection and completes the settings exchange; answers the client and the stream limit the
+    /// node advertised, if it advertised one.
+    async fn connect(address: SocketAddr) -> (Self, Option<u32>) {
+        let mut client = Self {
+            connection: bounded_connect(address).await,
+        };
+        client.send(H2_PREFACE.to_vec()).await;
+        client.send(h2_frame(FRAME_SETTINGS, 0, 0, &[])).await;
+        let settings = client
+            .until("the settings of the node", |frame| {
+                frame.kind == FRAME_SETTINGS && frame.flags & FLAG_ACK == 0
+            })
+            .await;
+        client
+            .send(h2_frame(FRAME_SETTINGS, FLAG_ACK, 0, &[]))
+            .await;
+        let (pairs, _rest) = settings.payload.as_chunks::<6>();
+        let advertised = pairs.iter().find_map(|&[id_high, id_low, v0, v1, v2, v3]| {
+            (u16::from_be_bytes([id_high, id_low]) == SETTING_MAX_CONCURRENT_STREAMS)
+                .then(|| u32::from_be_bytes([v0, v1, v2, v3]))
+        });
+        (client, advertised)
+    }
+
+    async fn send(&mut self, bytes: Vec<u8>) {
+        self.connection
+            .write_all(&bytes)
+            .await
+            .expect("the client sends");
+    }
+
+    /// Opens `stream` with a complete request, so that the stream stays open until the node has answered.
+    async fn open(&mut self, stream: u32) {
+        let headers = [&[0x83_u8, 0x86, 0x84, 0x01, 0x04][..], b"node"].concat();
+        self.send(h2_frame(
+            FRAME_HEADERS,
+            FLAG_END_HEADERS | FLAG_END_STREAM,
+            stream,
+            &headers,
+        ))
+        .await;
+    }
+
+    async fn until(&mut self, what: &str, found: impl Fn(&H2Frame) -> bool) -> H2Frame {
+        let connection = &mut self.connection;
+        tokio::time::timeout(PATIENCE, async {
+            loop {
+                let mut header = [0_u8; 9];
+                connection
+                    .read_exact(&mut header)
+                    .await
+                    .unwrap_or_else(|error| panic!("the node ended the connection: {error}"));
+                let length = u32::from_be_bytes([0, header[0], header[1], header[2]]);
+                let mut payload = vec![0_u8; usize::try_from(length).expect("a frame length")];
+                connection
+                    .read_exact(&mut payload)
+                    .await
+                    .expect("a payload");
+                let frame = H2Frame {
+                    kind: header[3],
+                    flags: header[4],
+                    stream: u32::from_be_bytes([header[5], header[6], header[7], header[8]]),
+                    payload,
+                };
+                if found(&frame) {
+                    return frame;
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_elapsed| panic!("the node never sent {what}"))
+    }
+}
+
+/// A node serving every request by announcing it and then waiting for a permit from the test.
+struct Held {
+    opened: tokio::sync::mpsc::UnboundedReceiver<()>,
+    release: Arc<tokio::sync::Semaphore>,
+}
+
+impl Held {
+    async fn opened(&mut self, count: usize) {
+        for _ in 0..count {
+            tokio::time::timeout(PATIENCE, self.opened.recv())
+                .await
+                .expect("a request reached its handler")
+                .expect("the handler reports");
+        }
+    }
+}
+
+struct Limited {
+    address: SocketAddr,
+    held: Held,
+    stop: oneshot::Sender<()>,
+    serving: tokio::task::JoinHandle<()>,
+}
+
+impl Limited {
+    async fn serving(max_concurrent_streams: u32) -> Self {
+        let (listener, address) = on_loopback().await;
+        let (announce, opened) = tokio::sync::mpsc::unbounded_channel();
+        let release = Arc::new(tokio::sync::Semaphore::new(0));
+        let router = Router::new().route(
+            "/",
+            axum::routing::any({
+                let release = Arc::clone(&release);
+                move || {
+                    let announce = announce.clone();
+                    let release = Arc::clone(&release);
+                    async move {
+                        let _told = announce.send(());
+                        release
+                            .acquire()
+                            .await
+                            .expect("the gate stays open")
+                            .forget();
+                        "done"
+                    }
+                }
+            }),
+        );
+        let (stop, stopped) = oneshot::channel::<()>();
+        let serving = tokio::spawn(serving(
+            listener,
+            Connections::new(),
+            router,
+            Some(max_concurrent_streams),
+            async move {
+                let _asked = stopped.await;
+            },
+        ));
+        Self {
+            address,
+            held: Held { opened, release },
+            stop,
+            serving,
+        }
+    }
+
+    /// Lets every handler finish and stops serving; the clients must be dropped first.
+    async fn finish(self) {
+        self.held.release.add_permits(1_000);
+        let _asked = self.stop.send(());
+        tokio::time::timeout(PATIENCE, self.serving)
+            .await
+            .expect("serving ends once its clients are gone")
+            .expect("serving does not panic");
+    }
+}
+
+#[tokio::test]
+async fn a_port_advertises_the_stream_limit_it_was_given() {
+    let node = Limited::serving(3).await;
+
+    let (client, advertised) = H2Client::connect(node.address).await;
+
+    assert_eq!(advertised, Some(3));
+    drop(client);
+    node.finish().await;
+}
+
+#[tokio::test]
+async fn each_port_advertises_its_own_stream_limit() {
+    let first = Limited::serving(2).await;
+    let second = Limited::serving(5).await;
+
+    let (first_client, first_advertised) = H2Client::connect(first.address).await;
+    let (second_client, second_advertised) = H2Client::connect(second.address).await;
+
+    assert_eq!((first_advertised, second_advertised), (Some(2), Some(5)));
+    drop((first_client, second_client));
+    first.finish().await;
+    second.finish().await;
+}
+
+/// Opens `limit` streams, each observed at its handler, then one more.
+async fn refuses_the_stream_past(limit: u32) {
+    let mut node = Limited::serving(limit).await;
+    let (mut client, _advertised) = H2Client::connect(node.address).await;
+    for index in 0..limit {
+        client.open(1 + 2 * index).await;
+    }
+    node.held
+        .opened(usize::try_from(limit).expect("a small limit"))
+        .await;
+    let past = 1 + 2 * limit;
+
+    client.open(past).await;
+
+    let refusal = client
+        .until("a reset of the stream past the limit", |frame| {
+            frame.kind == FRAME_RST_STREAM && frame.stream == past
+        })
+        .await;
+    assert_eq!(
+        refusal.payload,
+        REFUSED_STREAM.to_be_bytes().to_vec(),
+        "the stream past the limit is refused, not failed"
+    );
+    assert!(
+        node.held.opened.try_recv().is_err(),
+        "the refused stream reached no handler"
+    );
+    drop(client);
+    node.finish().await;
+}
+
+#[tokio::test]
+async fn the_stream_past_a_limit_of_one_is_refused_before_it_reaches_a_handler() {
+    refuses_the_stream_past(1).await;
+}
+
+#[tokio::test]
+async fn the_stream_past_a_limit_of_three_is_refused_before_it_reaches_a_handler() {
+    refuses_the_stream_past(3).await;
+}
+
+#[tokio::test]
+async fn a_stream_is_served_once_one_of_the_streams_held_open_has_ended() {
+    let mut node = Limited::serving(2).await;
+    let (mut client, _advertised) = H2Client::connect(node.address).await;
+    client.open(1).await;
+    client.open(3).await;
+    node.held.opened(2).await;
+    client.open(5).await;
+    let _refused = client
+        .until("a reset of the stream past the limit", |frame| {
+            frame.kind == FRAME_RST_STREAM && frame.stream == 5
+        })
+        .await;
+
+    node.held.release.add_permits(1);
+    let _ended = client
+        .until("the end of one of the streams held open", |frame| {
+            frame.kind == FRAME_DATA
+                && frame.flags & FLAG_END_STREAM != 0
+                && (frame.stream == 1 || frame.stream == 3)
+        })
+        .await;
+    client.open(7).await;
+
+    node.held.opened(1).await;
+    drop(client);
+    node.finish().await;
+}
+
+#[tokio::test]
+async fn a_second_connection_has_a_limit_of_its_own() {
+    let mut node = Limited::serving(2).await;
+    let (mut first, _advertised) = H2Client::connect(node.address).await;
+    first.open(1).await;
+    first.open(3).await;
+    node.held.opened(2).await;
+    let (mut second, _advertised) = H2Client::connect(node.address).await;
+
+    second.open(1).await;
+    second.open(3).await;
+    node.held.opened(2).await;
+    second.open(5).await;
+
+    let refusal = second
+        .until("a reset of the stream past the limit", |frame| {
+            frame.kind == FRAME_RST_STREAM && frame.stream == 5
+        })
+        .await;
+    assert_eq!(refusal.payload, REFUSED_STREAM.to_be_bytes().to_vec());
+    drop((first, second));
+    node.finish().await;
+}
+
 mod nagle {
     use std::io;
     use std::net::SocketAddr;
