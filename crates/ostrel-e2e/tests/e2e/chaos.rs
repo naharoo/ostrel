@@ -88,11 +88,11 @@ mod no_call_is_lost {
     };
 
     /// How long a call may be admitted and not dispatched before the watchdog of a surviving node dispatches it.
-    const DISPATCH_GRACE: Duration = Duration::from_mins(5);
+    pub(super) const DISPATCH_GRACE: Duration = Duration::from_mins(5);
     /// A keepalive makes the node read the call again, so that a keepalive within a scenario's bound would recover a
     /// dropped notification beside the poll: out of reach, only the poll does.
     const KEEPALIVE_OUT_OF_REACH: Duration = ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES;
-    const NODES: usize = 3;
+    pub(super) const NODES: usize = 3;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(super) enum Point {
@@ -154,11 +154,11 @@ mod no_call_is_lost {
         }
     }
 
-    fn survivor_of(victim: usize) -> usize {
+    pub(super) fn survivor_of(victim: usize) -> usize {
         (victim + 1) % NODES
     }
 
-    fn options() -> ClusterOptions {
+    pub(super) fn options() -> ClusterOptions {
         let manual = on_a_manual_clock(NODES);
         with_tokens_out_of_reach_of_the_clock(ClusterOptions {
             timing: Timing {
@@ -170,13 +170,13 @@ mod no_call_is_lost {
         })
     }
 
-    async fn ended_ok(handle: CallHandle, order: &str, cluster: &Cluster) -> Test {
+    pub(super) async fn ended_ok(handle: CallHandle, order: &str, cluster: &Cluster) -> Test {
         let call_id = handle.call_id();
         let completion = bounded("the call ending", GRACE * 3, handle.result()).await?;
         answered_ok(completion, call_id, order, cluster).await
     }
 
-    async fn answered_ok(
+    pub(super) async fn answered_ok(
         completion: Completion,
         call_id: ostrel_proto::identifiers::CallId,
         order: &str,
@@ -529,6 +529,446 @@ mod no_call_is_lost {
                     .iter()
                     .any(|s| s.point == Point::ClaimedAndRunning && s.fault == fault),
                 "{fault:?} of a running attempt"
+            );
+        }
+    }
+}
+
+mod no_second_execution {
+    //! A duplicate of a call, with the same idempotency key, sent through a seeded node at a seeded observed point
+    //! of the first call's life, attaches to the call in flight and never starts a second execution: both callers
+    //! get the one result, and the responders' call logs hold the executions the schedule implies, which are never
+    //! in flight at once because a responder that ran the first is dead before another runs it again.
+
+    use std::time::Duration;
+
+    use ostrel_backend::types::ExpiryKind;
+    use ostrel_e2e::chaos::{Chaos, REPLAY_VAR, SEEDS, seed_of_case};
+    use ostrel_e2e::cluster::Cluster;
+    use ostrel_e2e::interference::Interventions;
+    use ostrel_e2e::node::Node;
+    use ostrel_e2e::node_config::Timing;
+    use ostrel_e2e::proxy::Proxy;
+    use ostrel_e2e::responder_process::ResponderProcess;
+    use ostrel_e2e::wait::{GRACE, bounded, until};
+    use ostrel_e2e::warehouse::Behaviour;
+    use ostrel_proto::ostrel::gateway::v1::CallState as WireState;
+    use ostrel_sdk::{Call, CancelReason, Client};
+    use ostrel_testkit::example_contract::Orders;
+
+    use super::no_call_is_lost::{
+        DISPATCH_GRACE, NODES, answered_ok, ended_ok, options, survivor_of,
+    };
+    use crate::support::{LONGEST_CALL, Test, accepted, cluster_with, create_call, recorded};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum Point {
+        AdmittedNotDispatched,
+        Running,
+        ResponderKilled,
+        AdmittingNodeKilled,
+        ResultWrittenAndItsNotificationDropped,
+    }
+
+    const POINTS: [Point; 5] = [
+        Point::AdmittedNotDispatched,
+        Point::Running,
+        Point::ResponderKilled,
+        Point::AdmittingNodeKilled,
+        Point::ResultWrittenAndItsNotificationDropped,
+    ];
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) struct Schedule {
+        pub point: Point,
+        pub first_node: usize,
+        pub duplicate_node: usize,
+    }
+
+    pub(super) fn schedule_of(chaos: &mut Chaos) -> Schedule {
+        let first_node = chaos.which_of("admitting node", [0_usize, 1, 2]);
+        let duplicate_node = chaos.which_of("duplicate node", [0_usize, 1, 2]);
+        let point = chaos.at_which_of("point", POINTS);
+        Schedule {
+            point,
+            first_node,
+            duplicate_node,
+        }
+    }
+
+    impl Schedule {
+        fn responder_node(&self) -> usize {
+            (self.first_node + 1) % NODES
+        }
+
+        /// The node the duplicate is sent through: the seeded one, or a survivor where it is dead by then.
+        fn duplicate_through(&self) -> usize {
+            let dead = matches!(self.point, Point::AdmittingNodeKilled);
+            if dead && self.duplicate_node == self.first_node {
+                survivor_of(self.first_node)
+            } else {
+                self.duplicate_node
+            }
+        }
+    }
+
+    async fn run(case: usize) -> Test {
+        let replay = std::env::var(REPLAY_VAR).ok();
+        let seed = seed_of_case(case, replay.as_deref())?;
+        let mut chaos = Chaos::seeded(seed);
+        let schedule = schedule_of(&mut chaos);
+        play(schedule)
+            .await
+            .map_err(|failed| format!("{failed}; {} => {schedule:?}", chaos.schedule()).into())
+    }
+
+    /// Everything one schedule plays on.
+    struct Scene {
+        schedule: Schedule,
+        cluster: Cluster,
+        interventions: Interventions,
+        caller_front: Proxy,
+        duplicate_front: Proxy,
+        responder_front: Proxy,
+        responder: ResponderProcess,
+        caller: Client,
+        duplicator: Client,
+        order: String,
+        started: String,
+    }
+
+    async fn play(schedule: Schedule) -> Test {
+        let cluster = cluster_with(options()).await?;
+        let interventions = Interventions::in_dir(cluster.dir().to_path_buf());
+        let caller_front = Proxy::start(vec![cluster.data_address(schedule.first_node)]).await?;
+        let duplicate_front =
+            Proxy::start(vec![cluster.data_address(schedule.duplicate_through())]).await?;
+        let responder_front =
+            Proxy::start(vec![cluster.data_address(schedule.responder_node())]).await?;
+        let responder = cluster.responder_at(&responder_front.endpoint(), "warehouse", 4)?;
+        let caller = cluster.client_of(&caller_front.endpoint()).await?;
+        cluster.until_serving(&caller).await?;
+        let duplicator = cluster.client_of(&duplicate_front.endpoint()).await?;
+        let order = Behaviour::Gate("held".to_owned()).order_id("duplicated");
+        let mut scene = Scene {
+            schedule,
+            cluster,
+            interventions,
+            caller_front,
+            duplicate_front,
+            responder_front,
+            responder,
+            caller,
+            duplicator,
+            started: format!("started {order}"),
+            order,
+        };
+        match schedule.point {
+            Point::AdmittedNotDispatched => scene.admitted_not_dispatched().await,
+            Point::Running | Point::AdmittingNodeKilled => scene.running().await,
+            Point::ResultWrittenAndItsNotificationDropped => scene.result_written().await,
+            Point::ResponderKilled => scene.responder_killed().await,
+        }?;
+        scene.responder.exactly(&scene.started, 1).await?;
+        Ok(())
+    }
+
+    impl Scene {
+        fn call(&self) -> Result<Call, Box<dyn std::error::Error>> {
+            create_call(&self.order, LONGEST_CALL)
+        }
+
+        fn admitting_pid(&self) -> Result<u32, Box<dyn std::error::Error>> {
+            Ok(self
+                .cluster
+                .nodes
+                .get(self.schedule.first_node)
+                .and_then(Node::pid)
+                .ok_or("the admitting node has no process")?)
+        }
+
+        /// Kills the admitting node and points the proxies that front it at a survivor.
+        async fn kill_admitting_node(&mut self) -> Test {
+            let first = self.schedule.first_node;
+            self.cluster
+                .nodes
+                .get_mut(first)
+                .ok_or("no admitting node")?
+                .kill()
+                .await?;
+            let survivor = vec![self.cluster.data_address(survivor_of(first))];
+            self.caller_front.point_at(survivor.clone());
+            if self.schedule.duplicate_through() == first {
+                self.duplicate_front.point_at(survivor);
+            }
+            Ok(())
+        }
+
+        /// The first call is admitted and its dispatch held by its node, the duplicate attaches, the node dies and
+        /// a survivor's watchdog dispatches the call once the dispatch grace has passed on the manual clock.
+        async fn admitted_not_dispatched(&mut self) -> Test {
+            let pid = self.admitting_pid()?;
+            self.interventions.hold(pid, "dispatch")?;
+            let first_call = self.call()?;
+            let first_caller = self.caller.clone();
+            let (repointed, node_replaced) = tokio::sync::oneshot::channel::<()>();
+            let first = tokio::spawn(async move {
+                first_caller
+                    .start(first_call.clone())
+                    .await
+                    .err()
+                    .ok_or("the call was accepted although its dispatch was held")?;
+                node_replaced.await.map_err(|gone| gone.to_string())?;
+                let handle = accepted(&first_caller, first_call)
+                    .await
+                    .map_err(|refused| refused.to_string())?;
+                Ok::<_, String>((handle.call_id(), handle.result().await))
+            });
+            self.interventions
+                .until_acknowledged(pid, "held dispatch")
+                .await?;
+            let duplicate = accepted(&self.duplicator, self.call()?).await?;
+            self.kill_admitting_node().await?;
+            repointed.send(()).map_err(|()| "the caller was gone")?;
+            self.cluster
+                .advance_clock_renewing(DISPATCH_GRACE + Duration::from_secs(1), Orders::CREATE, 1)
+                .await?;
+            self.responder
+                .event("the call starting", &self.started, GRACE)
+                .await?;
+            self.responder.release("held").await?;
+            let (first_id, completion) = bounded("the first call ending", GRACE * 3, first)
+                .await??
+                .map_err(Box::<dyn std::error::Error>::from)?;
+            assert_eq!(duplicate.call_id(), first_id);
+            answered_ok(completion, first_id, &self.order, &self.cluster).await?;
+            ended_ok(duplicate, &self.order, &self.cluster).await
+        }
+
+        /// The first call runs, its admitting node perhaps dies, and the duplicate attaches to it.
+        async fn running(&mut self) -> Test {
+            let first = accepted(&self.caller, self.call()?).await?;
+            self.responder
+                .event("the first call starting", &self.started, GRACE)
+                .await?;
+            if self.schedule.point == Point::AdmittingNodeKilled {
+                self.kill_admitting_node().await?;
+            }
+            let duplicate = accepted(&self.duplicator, self.call()?).await?;
+            assert_eq!(duplicate.call_id(), first.call_id());
+            self.responder.release("held").await?;
+            ended_ok(first, &self.order, &self.cluster).await?;
+            ended_ok(duplicate, &self.order, &self.cluster).await
+        }
+
+        /// The first call's result is written while its node is told of nothing, and the duplicate that comes
+        /// once the call is completed in the Backend is answered the cached result.
+        async fn result_written(&mut self) -> Test {
+            let first = accepted(&self.caller, self.call()?).await?;
+            self.responder
+                .event("the first call starting", &self.started, GRACE)
+                .await?;
+            let pid = self.admitting_pid()?;
+            self.interventions.drop_notifications(pid, "CallChanged")?;
+            self.responder.release("held").await?;
+            self.interventions
+                .until_acknowledged(pid, "dropped CallChanged")
+                .await?;
+            let reader = survivor_of(self.schedule.first_node);
+            until("the call completed in the Backend", GRACE, || async {
+                let status = recorded(&self.cluster, reader, first.call_id())
+                    .await
+                    .ok()?;
+                (status.state() == WireState::Completed).then_some(())
+            })
+            .await?;
+            let duplicate = accepted(&self.duplicator, self.call()?).await?;
+            assert_eq!(duplicate.call_id(), first.call_id());
+            ended_ok(duplicate, &self.order, &self.cluster).await?;
+            ended_ok(first, &self.order, &self.cluster).await
+        }
+
+        /// The responder of the running first call dies, the duplicate attaches, and the call is redelivered to a
+        /// standby once the lease has ended: the call runs once on each responder, never on both at once.
+        async fn responder_killed(&mut self) -> Test {
+            let first = accepted(&self.caller, self.call()?).await?;
+            self.responder
+                .event("the first call starting", &self.started, GRACE)
+                .await?;
+            let mut standby =
+                self.cluster
+                    .responder_at(&self.responder_front.endpoint(), "warehouse", 4)?;
+            standby.until_ready(GRACE).await?;
+            self.responder.kill().await?;
+            let duplicate = accepted(&self.duplicator, self.call()?).await?;
+            assert_eq!(duplicate.call_id(), first.call_id());
+            self.cluster
+                .advance_clock_past_the_lease(Orders::CREATE, 1)
+                .await?;
+            standby
+                .event("the redelivered call", &self.started, GRACE)
+                .await?;
+            standby.release("held").await?;
+            ended_ok(first, &self.order, &self.cluster).await?;
+            ended_ok(duplicate, &self.order, &self.cluster).await?;
+            Ok(standby.exactly(&self.started, 1).await?)
+        }
+    }
+
+    const STOP_GRACE: Duration = Duration::from_mins(5);
+    const A_MINUTE_BEFORE_THE_GRACE_ENDS: Duration = Duration::from_mins(4);
+    const PAST_THE_GRACE: Duration = Duration::from_mins(2);
+
+    /// With a stop grace the call a caller cancelled stays stopping while its handler ignores the cancel, and its
+    /// key stays taken: a duplicate before the grace ends attaches and starts nothing, which a marker call served
+    /// after the clock moved shows; once the grace ended on the clock the key is free and the same request starts
+    /// a second execution.
+    async fn play_with_a_stop_grace(schedule: Schedule) -> Test {
+        let cluster = cluster_with(ostrel_e2e::cluster::ClusterOptions {
+            timing: Timing {
+                stop_grace: Some(STOP_GRACE),
+                ..options().timing
+            },
+            ..options()
+        })
+        .await?;
+        let mut responder = cluster.responder(schedule.responder_node(), "warehouse", 4)?;
+        let caller = cluster.client(schedule.first_node).await?;
+        let duplicator = cluster.client(schedule.duplicate_node).await?;
+        cluster.until_serving(&caller).await?;
+        let order = Behaviour::AfterCancelled("held".to_owned()).order_id("graced");
+        let started = format!("started {order}");
+        let call = || create_call(&order, LONGEST_CALL);
+
+        let first = accepted(&caller, call()?).await?;
+        responder
+            .event("the first call starting", &started, GRACE)
+            .await?;
+        first
+            .cancel(CancelReason::try_from("no longer wanted".to_owned())?)
+            .await?;
+        responder
+            .event(
+                "the handler told of the cancel",
+                &format!("cancelled {order}"),
+                GRACE,
+            )
+            .await?;
+        let first_id = first.call_id();
+
+        cluster
+            .advance_clock(A_MINUTE_BEFORE_THE_GRACE_ENDS)
+            .await?;
+        cluster.until_reapers_passed(ExpiryKind::StopGrace).await?;
+        let attached = accepted(&duplicator, call()?).await?;
+        assert_eq!(attached.call_id(), first_id);
+        let marker_order = Behaviour::Answer.order_id("grace-marker");
+        let served = bounded(
+            "the marker call",
+            GRACE,
+            accepted(&caller, create_call(&marker_order, LONGEST_CALL)?)
+                .await?
+                .result(),
+        )
+        .await?;
+        assert!(
+            matches!(served, ostrel_sdk::Completion::Response(_)),
+            "{served:?}"
+        );
+        responder.exactly(&started, 1).await?;
+
+        cluster.advance_clock(PAST_THE_GRACE).await?;
+        cluster.until_reapers_passed(ExpiryKind::StopGrace).await?;
+        let first_ended = bounded("the cancelled call ending", GRACE, first.result()).await?;
+        let attached_ended = bounded("the attached call ending", GRACE, attached.result()).await?;
+        for ended in [first_ended, attached_ended] {
+            let ostrel_sdk::Completion::Failed(failure) = ended else {
+                return Err(format!("the cancelled call was expected to fail: {ended:?}").into());
+            };
+            assert_eq!(failure.code(), ostrel_sdk::OutcomeCode::Cancelled);
+        }
+        let second = accepted(&duplicator, call()?).await?;
+        assert_ne!(second.call_id(), first_id);
+        responder
+            .event("the second execution starting", &started, GRACE)
+            .await?;
+        responder.exactly(&started, 2).await?;
+        responder.release("held").await?;
+        Ok(())
+    }
+
+    async fn run_with_a_stop_grace(case: usize) -> Test {
+        let replay = std::env::var(REPLAY_VAR).ok();
+        let seed = seed_of_case(case, replay.as_deref())?;
+        let mut chaos = Chaos::seeded(seed);
+        let schedule = schedule_of(&mut chaos);
+        play_with_a_stop_grace(schedule)
+            .await
+            .map_err(|failed| format!("{failed}; {} => {schedule:?}", chaos.schedule()).into())
+    }
+
+    mod with_a_stop_grace {
+        use super::*;
+
+        macro_rules! case {
+            ($name:ident, $index:expr, $seed:expr) => {
+                const _: () = assert!(SEEDS[$index] == $seed, "the case is named after its seed");
+
+                #[tokio::test(flavor = "multi_thread")]
+                async fn $name() -> Test {
+                    run_with_a_stop_grace($index).await
+                }
+            };
+        }
+
+        case!(seed_1, 0, 1);
+        case!(seed_2, 1, 2);
+        case!(seed_3, 2, 3);
+        case!(seed_4, 3, 4);
+        case!(seed_5, 4, 5);
+        case!(seed_6, 5, 6);
+        case!(seed_7, 6, 7);
+        case!(seed_23, 7, 23);
+    }
+
+    macro_rules! case {
+        ($name:ident, $index:expr, $seed:expr) => {
+            const _: () = assert!(SEEDS[$index] == $seed, "the case is named after its seed");
+
+            #[tokio::test(flavor = "multi_thread")]
+            async fn $name() -> Test {
+                run($index).await
+            }
+        };
+    }
+
+    case!(seed_1, 0, 1);
+    case!(seed_2, 1, 2);
+    case!(seed_3, 2, 3);
+    case!(seed_4, 3, 4);
+    case!(seed_5, 4, 5);
+    case!(seed_6, 5, 6);
+    case!(seed_7, 6, 7);
+    case!(seed_23, 7, 23);
+
+    #[test]
+    fn the_committed_seeds_hit_every_point_and_every_admitting_node_and_a_duplicate_through_each_node()
+     {
+        let schedules: Vec<Schedule> = SEEDS
+            .iter()
+            .map(|seed| schedule_of(&mut Chaos::seeded(*seed)))
+            .collect();
+        for point in POINTS {
+            assert!(schedules.iter().any(|s| s.point == point), "{point:?}");
+        }
+        for node in 0..NODES {
+            assert!(
+                schedules.iter().any(|s| s.first_node == node),
+                "admitting node {node}"
+            );
+            assert!(
+                schedules.iter().any(|s| s.duplicate_node == node),
+                "duplicate node {node}"
             );
         }
     }
