@@ -65,6 +65,11 @@ const CAPABILITIES: Capabilities = Capabilities {
     max_value_bytes: 1024 * 1024,
 };
 
+const NOTIFYING_CAPABILITIES: Capabilities = Capabilities {
+    notifications: true,
+    ..CAPABILITIES
+};
+
 /// A method the fake received, with the arguments the tests look at.
 #[derive(Debug, Clone, PartialEq)]
 #[expect(
@@ -663,6 +668,8 @@ pub(crate) struct FakeBackend {
     state: Mutex<FakeState>,
     /// While set, `calls` answers only once the gate is released.
     calls_gate: Mutex<Option<Arc<tokio::sync::watch::Sender<bool>>>>,
+    /// Whether the fake says it publishes notifications, as the adapters that do.
+    notifying: std::sync::atomic::AtomicBool,
 }
 
 impl FakeBackend {
@@ -671,7 +678,14 @@ impl FakeBackend {
             clock,
             state: Mutex::new(FakeState::default()),
             calls_gate: Mutex::new(None),
+            notifying: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// From now on the fake says it publishes notifications, so nodes subscribe to channels.
+    pub(crate) fn notifying(&self) {
+        self.notifying
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// How many subscriptions still have a stream held by a subscriber.
@@ -3487,7 +3501,11 @@ fn scripted<T>(kind: fn(Box<FakeFailure>) -> BackendError) -> Result<T> {
 #[async_trait::async_trait]
 impl Backend for FakeBackend {
     fn capabilities(&self) -> &Capabilities {
-        &CAPABILITIES
+        if self.notifying.load(std::sync::atomic::Ordering::SeqCst) {
+            &NOTIFYING_CAPABILITIES
+        } else {
+            &CAPABILITIES
+        }
     }
 
     async fn now(&self) -> Result<Ts> {
