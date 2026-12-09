@@ -23,6 +23,8 @@ Every node runs one reaper task per `ExpiryKind`, each looping every `housekeepi
 | `CallDeadline` | call | [§11.9](11-call-lifecycle.md) (all non-terminal states incl. `ADMITTED`) |
 | `StreamIdle` | stream call | `DEADLINE_EXCEEDED/IDLE_TIMEOUT`, responder attempt stopping |
 
+A reaper claims under an id of its node. A claim whose answer was lost is repeated under the same id by the next pass of its kind, which returns its entries without the hold passing, and a reaper that stops releases the claim of its last pass when entries were left unhandled or its answer was never read, so that they are due for any node's reaper at once; a node that died neither repeats nor releases and the hold ends its claim (ADR 0197) [SD].
+
 "Retry decision" = [§13.3](13-retries-redelivery.md) evaluated by the core from the call record's policy snapshot, producing `Next`.
 
 ## 22.3 Sweepers (passive expiry)

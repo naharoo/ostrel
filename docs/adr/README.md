@@ -216,3 +216,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0194](0194-a-claim-that-stopped-at-the-bound-hands-out-a-continuation-and-the-backend-keeps-no-cursor.md) | A claim that stopped at the bound hands out a continuation, and the Backend keeps no cursor | Accepted |
 | [0195](0195-the-node-claims-again-at-once-while-the-answer-says-it-stopped-at-the-bound.md) | The node claims again at once while the answer carries a continuation | Accepted |
 | [0196](0196-a-claim-starts-at-the-head-of-every-queue-unless-its-request-carries-a-continuation.md) | A claim starts at the head of every queue unless its request carries a continuation | Accepted |
+| [0197](0197-a-reaper-claim-carries-an-id-so-that-the-node-repeats-it-after-a-lost-answer-and-releases-it-when-it-gives-up.md) | A reaper claim carries an id, so that the node repeats it after a lost answer and releases it when it gives up | Accepted |

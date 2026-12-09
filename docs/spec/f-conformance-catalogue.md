@@ -118,3 +118,14 @@ F284 a backlog that grows between claims never lets a newer invocation pass an o
 F285 a claim id sent again with another continuation, or with none, or one made without a continuation sent with one, is a conflict of the claim id
 F286 a continuation handed out for another registration, and a garbled one, are Invalid and write nothing: the claim id stays free and a continuation of the registration is accepted
 F287 a continuation whose entry left the queue is placed by its order (its score and then its member) and the claim that carries it takes the invocation after it
+F288 a reaper claim by id whose answer was lost and is sent again returns the same entries, still hidden from another reaper
+F289 a repeated claim hides its entries again for the claim ttl from the repeat, not from the first claim
+F290 a claim sent again after its hold lapsed claims the due entries afresh
+F291 a claim sent again does not return entries another claim took after its hold lapsed, and does not extend that claim's hold
+F292 a claim id sent again with another batch or claim ttl is Invalid and writes nothing: the hold is not renewed
+F293 a released claim makes its entries due for another reaper's claim at once, while its hold has not ended
+F294 releasing a claim that is unknown, already released or sent twice changes nothing; the released id sent again claims afresh
+F295 a claim partly acknowledged returns and releases only what is left; an acknowledged entry stays gone
+F296 claims of one id in two kinds are two claims: releasing one kind leaves the other held and repeatable
+F297 fifty parallel reapers claiming by distinct ids return every due entry exactly once
+F298 an entry its own transition removed after the claim is neither returned by a repeat nor brought back by a release

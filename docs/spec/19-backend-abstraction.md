@@ -197,6 +197,10 @@ pub trait Backend: Send + Sync + 'static {
     // ── expiry (§22) ──────────────────────────────────────────────────────
     async fn claim_expired(&self, kind: ExpiryKind, batch: u32, claim_ttl: Duration) -> Result<Vec<Expired>>;
         // returns entries with expires_at ≤ now, hiding them for claim_ttl (visibility timeout)
+    async fn claim_expired_repeatable(&self, claim_id: ClaimId, kind: ExpiryKind, batch: u32, claim_ttl: Duration) -> Result<Vec<Expired>>;
+        // claim_expired a reaper can repeat after a lost answer; idempotent by claim_id within kind
+    async fn release_expired(&self, kind: ExpiryKind, claim_id: &ClaimId) -> Result<()>;
+        // gives up a live claim: the entries it still holds are due at once
     async fn ack_expired(&self, kind: ExpiryKind, ids: &[ExpiryId]) -> Result<()>;   // remove without action
     async fn sweep(&self, kind: SweepKind, batch: u32) -> Result<u64>;
 
@@ -303,6 +307,7 @@ Transitions that change call state, a transition that ends a branch of a Broadca
 ## 19.4 Expiry claiming
 
 - `claim_expired(kind, batch, claim_ttl)` atomically selects up to `batch` entries with `expires_at ≤ now` and re-schedules each to `now + claim_ttl` (hidden while being processed). It returns `Expired{id, kind, subject}`. The kind fixes what the subject is: a node (`NodeLease`), a call (`Dispatch`, `Wait`, `CallDeadline`, `StreamIdle`), a call/branch (`RetryDue`) or an attempt (`AttemptLease`, `AttemptTimeout`, `Progress`, `StopGrace`, and `Queue`, whose invocation is identified by its attempt).
+- `claim_expired_repeatable(claim_id, kind, batch, claim_ttl)` is `claim_expired` that a reaper may repeat and give up. Idempotent by `claim_id` within `kind`: while the claim's hold lasts a replay returns the entries the claim still holds (not those acknowledged, removed by their transition, moved, or claimed by another claim since) and hides them again for `claim_ttl` from the replay; a claim whose hold has lapsed is no claim and the id claims afresh; a replay with another `batch` or `claim_ttl` is `Invalid` and writes nothing. `release_expired(kind, claim_id)` makes the entries the live claim still holds due at once and forgets the claim; an unknown, lapsed or released claim changes nothing (ADR 0197) [SD].
 - The reaper then performs the corresponding transition (`resolve`, `dispatch`, …), which **removes** the entry atomically as part of the state change; or calls `ack_expired` if the subject no longer needs action (state moved on). `ack_expired` removes an entry only while the claim that hid it still holds it: an entry a transition moved or created again since the claim (a progress report, the next backoff) is left where that put it, because its subject still needs it (ADR 0123) [SD].
 - A reaper pass starts handling an entry only within half of `claim_ttl` after its claim, by the node's monotonic clock; the entries it has no time left for come due again after the hold, for any node's next pass, neither acknowledged nor lost (ADR 0123) [SD].
 - If a node dies mid-processing, the entry reappears after `claim_ttl` [SD: 30 s] and another node handles it. Transitions are idempotent/stale-checked, so double handling is harmless.
