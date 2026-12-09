@@ -7,9 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ostrel_proto::ostrel::gateway::v1::gateway_server::{Gateway, GatewayServer};
 use ostrel_proto::ostrel::gateway::v1::{
-    CallState, CallStatus, CancelResponse, Executed, InvokeServerFrame, Outcome, OutcomeCode,
-    SessionClientFrame, SessionServerFrame, Welcome, cancel_request, invoke_server_frame,
-    session_client_frame, session_server_frame,
+    CallStatus, CancelResponse, InvokeServerFrame, Outcome, SessionClientFrame, SessionServerFrame,
+    Welcome, cancel_request, invoke_server_frame, session_client_frame, session_server_frame,
 };
 use tokio::net::TcpListener;
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -20,6 +19,7 @@ use tonic::{Request, Response, Status, Streaming};
 use super::*;
 use crate::call::Call;
 use crate::client::Client;
+use crate::codes::{CallState, Executed, OutcomeCode};
 use crate::config::{ClientId, ClientSecret, Config, Credentials};
 use crate::conversation::Read;
 use crate::gateway::Following;

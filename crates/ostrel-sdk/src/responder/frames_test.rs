@@ -325,7 +325,7 @@ fn a_register_failed_tells_the_reason_and_the_violations() {
         served,
         Ok(Served::RegisterFailed {
             reg_ref: "registration".to_owned(),
-            reason: wire::RejectReason::IncompatibleContract,
+            reason: RejectReason::IncompatibleContract,
             violations: vec!["acme.orders.v1.Orders/Create#FIELD_DELETED".to_owned()],
         })
     );

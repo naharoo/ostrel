@@ -13,6 +13,7 @@ use tokio::sync::mpsc::Sender;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep_until, timeout};
 
+use crate::codes::RejectReason;
 use crate::gateway::{Gateway, SessionFrames, SessionStream};
 use crate::responder::attempts::{Ack, Acknowledged, Attempts};
 use crate::responder::ctx::Cancelled;
@@ -615,7 +616,7 @@ impl Responder {
         &self,
         live: &Live,
         reg_ref: &str,
-        reason: wire::RejectReason,
+        reason: RejectReason,
         violations: Vec<String>,
     ) -> Ended {
         // The refusal is what the responder ends with, whether or not the node still reads the others' giving up.

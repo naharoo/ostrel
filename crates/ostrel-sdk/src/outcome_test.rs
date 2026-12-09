@@ -175,7 +175,13 @@ fn a_final_frame_without_an_outcome_is_a_broken_protocol() {
 
 #[test]
 fn a_final_frame_of_an_outcome_this_sdk_cannot_read_is_a_broken_protocol() {
-    let completion = Completion::of_final(ended(outcome(OutcomeCode::Unspecified), &[]));
+    let completion = Completion::of_final(ended(
+        Outcome {
+            code: 0,
+            ..outcome(OutcomeCode::Ok)
+        },
+        &[],
+    ));
 
     let Completion::Failed(failure) = completion else {
         panic!("an unspecified outcome is a failure, got {completion:?}");

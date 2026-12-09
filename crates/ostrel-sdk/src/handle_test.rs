@@ -3,8 +3,7 @@ use std::sync::Mutex;
 
 use futures_core::Stream;
 use ostrel_proto::ostrel::gateway::v1::{
-    Accepted as AcceptedFrame, CallStatus, Executed, OutcomeCode, cancel_request,
-    invoke_server_frame::Frame,
+    Accepted as AcceptedFrame, CallStatus, cancel_request, invoke_server_frame::Frame,
 };
 use tokio::sync::mpsc::{Receiver, channel};
 use tokio::time::Duration;
@@ -12,6 +11,7 @@ use tonic::Code;
 
 use super::*;
 use crate::backoff::{Draw, ReconnectBackoff};
+use crate::codes::{Executed, OutcomeCode};
 use crate::config::{ClientId, ClientSecret, Credentials};
 use crate::conversation::{Conversation, KEEPALIVE_INTERVAL, MISSED_KEEPALIVES, ServerFrames};
 use crate::gateway::Gateway;

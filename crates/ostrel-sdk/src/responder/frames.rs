@@ -11,6 +11,7 @@ use ostrel_proto::ostrel::gateway::v1::session_client_frame as client;
 use ostrel_proto::ostrel::gateway::v1::session_server_frame::Frame;
 
 use crate::client::{RESPONDER_CAPABILITIES, SDK_NAME, SDK_VERSION};
+use crate::codes::RejectReason;
 use crate::responder::credits::CreditsError;
 use crate::responder::ctx::{CallDetails, ForwardedToken, Identity, Progress};
 use crate::responder::reported::Reported;
@@ -114,7 +115,7 @@ pub(crate) enum Served {
     },
     RegisterFailed {
         reg_ref: String,
-        reason: wire::RejectReason,
+        reason: RejectReason,
         violations: Vec<String>,
     },
     Invocation(Box<Invoked>),
@@ -299,7 +300,7 @@ impl Served {
                 reg_id: reg_id_of(&registered.reg_id)?,
             }),
             Frame::RegisterFailed(failed) => Ok(Self::RegisterFailed {
-                reason: failed.reason(),
+                reason: RejectReason::from_wire(failed.reason),
                 reg_ref: failed.reg_ref,
                 violations: failed.violations,
             }),

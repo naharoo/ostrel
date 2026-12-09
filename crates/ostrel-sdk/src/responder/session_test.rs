@@ -11,6 +11,7 @@ use tokio::time::{Instant, advance};
 use tonic::Status;
 
 use crate::client::{SDK_NAME, SDK_VERSION};
+use crate::codes::RejectReason;
 use crate::responder::ctx::Cancelled;
 use crate::responder::frames::SessionViolation;
 use crate::responder::handlers::{DeclaredReply, Handled, Handler};
@@ -1313,7 +1314,7 @@ async fn a_registration_the_node_refuses_ends_the_responder_with_the_reason_and_
     assert_eq!(
         running.ended().await,
         Err(ServeError::RegistrationRefused {
-            reason: wire::RejectReason::IncompatibleContract,
+            reason: RejectReason::IncompatibleContract,
             violations: vec!["acme.orders.v1.Orders/Create#FIELD_DELETED".to_owned()],
         })
     );
@@ -2169,7 +2170,7 @@ async fn a_registration_the_node_refuses_ends_the_responder_naming_it_and_gives_
         Err(ServeError::OneRegistrationRefused {
             contract: "acme.billing.v1".parse().expect("a package"),
             group: "billing-group".parse().expect("a group"),
-            reason: wire::RejectReason::IncompatibleContract,
+            reason: RejectReason::IncompatibleContract,
             violations: vec!["acme.billing.v1.Invoices/Issue#FIELD_DELETED".to_owned()],
         })
     );
@@ -2180,7 +2181,7 @@ fn the_refusal_of_one_registration_says_which_contract_and_group_it_was() {
     let refused = ServeError::OneRegistrationRefused {
         contract: "acme.billing.v1".parse().expect("a package"),
         group: "billing-group".parse().expect("a group"),
-        reason: wire::RejectReason::IncompatibleContract,
+        reason: RejectReason::IncompatibleContract,
         violations: vec!["a".to_owned(), "b".to_owned()],
     };
 
@@ -2394,7 +2395,7 @@ async fn a_refusal_of_a_registration_nobody_asked_for_is_the_plain_refusal_even_
     assert_eq!(
         running.ended().await,
         Err(ServeError::RegistrationRefused {
-            reason: wire::RejectReason::NotFound,
+            reason: RejectReason::NotFound,
             violations: vec!["acme.nothing.v1 is unknown".to_owned()],
         })
     );

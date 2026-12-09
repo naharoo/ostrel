@@ -6,10 +6,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ostrel_proto::identifiers::{ContractPackage, GroupName};
-use ostrel_proto::ostrel::gateway::v1::RejectReason;
 use tokio::sync::oneshot;
 use tokio::time::{Instant, sleep_until};
 
+use crate::codes::RejectReason;
 use crate::gateway::{Gateway, RpcFailed};
 use crate::responder::frames::SessionViolation;
 use crate::responder::handlers::{Handlers, HandlersError, IntoHandlers};

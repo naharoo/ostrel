@@ -12,13 +12,13 @@ use std::time::{Duration, SystemTime};
 use futures_core::Stream;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
-    Accepted, AppError, AttachHeader, BranchResult, CallHeader, CallStatus, CancelRequest,
-    Executed, Final, GetCallRequest, InvokeServerFrame, Keepalive, Moved, Outcome, OutcomeCode,
-    Progress, invoke_server_frame,
+    Accepted, AppError, AttachHeader, BranchResult, CallHeader, CallStatus, CancelRequest, Final,
+    GetCallRequest, InvokeServerFrame, Keepalive, Moved, Outcome, Progress, invoke_server_frame,
 };
 use tokio::sync::mpsc::{Receiver, Sender, channel};
 use tonic::{Code, Status};
 
+use crate::codes::{Executed, OutcomeCode};
 use crate::conversation::{AcceptedCall, Conversation, ServerFrames};
 use crate::gateway::{Following, GatewayRpcs, Link, Opening, Rpc};
 use crate::token::{AccessToken, ReadFile};

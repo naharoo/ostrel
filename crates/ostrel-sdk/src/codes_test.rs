@@ -32,7 +32,7 @@ fn every_outcome_code_of_the_wire_reads_as_the_code_of_its_name() {
             "number {number}"
         );
         let named = wire::OutcomeCode::try_from(number).map(|wire| wire.as_str_name());
-        assert_eq!(Ok(code.name()), named, "number {number}");
+        assert_eq!(Ok(code.as_str_name()), named, "number {number}");
     }
 }
 
@@ -57,7 +57,7 @@ fn every_execution_of_the_wire_reads_as_the_value_of_its_name() {
     for (number, executed) in table {
         assert_eq!(Executed::from_wire(number), executed, "number {number}");
         let named = wire::Executed::try_from(number).map(|wire| wire.as_str_name());
-        assert_eq!(Ok(executed.name()), named, "number {number}");
+        assert_eq!(Ok(executed.as_str_name()), named, "number {number}");
     }
 }
 
@@ -91,7 +91,7 @@ fn every_reject_reason_of_the_wire_reads_as_the_reason_of_its_name() {
     for (number, reason) in table {
         assert_eq!(RejectReason::from_wire(number), reason, "number {number}");
         let named = wire::RejectReason::try_from(number).map(|wire| wire.as_str_name());
-        assert_eq!(Ok(reason.name()), named, "number {number}");
+        assert_eq!(Ok(reason.as_str_name()), named, "number {number}");
     }
 }
 
@@ -121,7 +121,7 @@ fn every_call_state_of_the_wire_reads_as_the_state_of_its_name() {
     for (number, state) in table {
         assert_eq!(CallState::from_wire(number), Some(state), "number {number}");
         let named = wire::CallState::try_from(number).map(|wire| wire.as_str_name());
-        assert_eq!(Ok(state.name()), named, "number {number}");
+        assert_eq!(Ok(state.as_str_name()), named, "number {number}");
     }
 }
 

@@ -2,13 +2,13 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ostrel_proto::ostrel::gateway::v1::{
-    CallStatus, Credits, Executed, KeySelector, OutcomeCode, cancel_request,
-    invoke_server_frame::Frame,
+    CallStatus, Credits, KeySelector, cancel_request, invoke_server_frame::Frame,
 };
 use tonic::Code;
 
 use super::*;
 use crate::backoff::ReconnectBackoff;
+use crate::codes::{Executed, OutcomeCode};
 use crate::config::{ClientId, ClientSecret, Credentials};
 use crate::conversation::{KEEPALIVE_INTERVAL, MISSED_KEEPALIVES, ProgressReport};
 use crate::gateway::Following;
@@ -1942,8 +1942,8 @@ async fn attaching_to_a_finished_broadcast_that_failed_answers_its_branches_with
         )),
         Frame::Final(ostrel_proto::ostrel::gateway::v1::Final {
             outcome: Some(ostrel_proto::ostrel::gateway::v1::Outcome {
-                code: OutcomeCode::ResponderFailed as i32,
-                executed: Executed::Yes as i32,
+                code: OutcomeCode::ResponderFailed.into(),
+                executed: Executed::Yes.into(),
                 ..Default::default()
             }),
             payload: Vec::new(),

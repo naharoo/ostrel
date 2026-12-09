@@ -1,11 +1,10 @@
-use ostrel_proto::ostrel::gateway::v1::{
-    Accepted as AcceptedFrame, Credits, Executed, Item, OutcomeCode,
-};
+use ostrel_proto::ostrel::gateway::v1::{Accepted as AcceptedFrame, Credits, Item};
 use prost_types::Timestamp;
 use tokio::sync::mpsc::channel;
 use tokio::time::advance;
 
 use super::*;
+use crate::codes::{Executed, OutcomeCode};
 use crate::outcome::{Completion, ProtocolViolation, ServerFrameKind, StreamBroken};
 use crate::rpc_code::RpcCode;
 use crate::test_support::{

@@ -1,7 +1,8 @@
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::Outcome;
 use prost_types::Timestamp;
 
 use super::*;
+use crate::codes::{Executed, OutcomeCode};
 use crate::outcome::{Completion, ProtocolViolation};
 use crate::test_support::at;
 
@@ -109,7 +110,7 @@ fn a_status_whose_deadline_is_no_point_in_time_breaks_the_protocol() {
 fn a_status_of_a_state_this_sdk_cannot_read_breaks_the_protocol() {
     assert_eq!(
         CallSnapshot::of(CallStatus {
-            state: CallState::Unspecified.into(),
+            state: 0,
             ..running()
         }),
         Err(ProtocolViolation::StatusStateUnreadable)
