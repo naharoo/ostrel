@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use super::{
     CpuError, CpuMicros, CpuTicks, RedisCpuError, StatError, ThreadStat, Window, WindowError,
-    cpu_by_thread_name, micros_of_ticks, parse_redis_cpu, parse_redis_reads, reads_line, thread_report, threads_in, threads_of,
-    ticks_per_second,
+    cpu_by_thread_name, micros_of_ticks, parse_redis_cpu, parse_redis_reads, reads_line,
+    thread_report, threads_in, threads_of, ticks_per_second,
 };
 use crate::command_stats::CommandStats;
 
@@ -280,7 +280,7 @@ fn a_window_lists_the_commands_redis_ran_per_call_with_the_slowest_first() {
         [
             "redis command evalsha: 11.00 per call, 800.0 us of server time per call",
             "redis command publish: 4.00 per call, 2.0 us of server time per call",
-            "redis commands per call: 15.00, each a round trip the node waits for unless it sends it beside another",
+            "redis commands counted per call: 15.00, those a script runs included",
         ]
     );
 }
@@ -372,14 +372,18 @@ fn threads_of_a_window_without_calls_or_time_are_refused() {
 
 #[test]
 fn the_network_reads_of_redis_are_read_from_its_stats() {
-    let parsed = parse_redis_reads("# Stats\r\ntotal_reads_processed:1234\r\ntotal_writes_processed:99\r\n");
+    let parsed =
+        parse_redis_reads("# Stats\r\ntotal_reads_processed:1234\r\ntotal_writes_processed:99\r\n");
     assert_eq!(parsed, Ok(1_234));
 }
 
 #[test]
 fn stats_without_the_reads_are_refused() {
     let refused = parse_redis_reads("# Stats\r\ntotal_writes_processed:99\r\n");
-    assert_eq!(refused, Err(RedisCpuError::Missing("total_reads_processed")));
+    assert_eq!(
+        refused,
+        Err(RedisCpuError::Missing("total_reads_processed"))
+    );
 }
 
 #[test]
@@ -398,7 +402,9 @@ fn reads_that_are_not_a_count_are_refused() {
 fn the_reads_of_a_window_are_told_per_call() {
     assert_eq!(
         reads_line(15_000, 2_000).as_deref(),
-        Ok("redis network reads per call: 7.50 (a read takes in one command or several the node sent together)")
+        Ok(
+            "redis network reads per call: 7.50 (a read takes in one command or several the node sent together)"
+        )
     );
 }
 

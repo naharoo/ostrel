@@ -7,7 +7,7 @@ use std::time::Instant;
 use ostrel_bench::command_stats::CommandStats;
 use ostrel_bench::decomposition::{
     CpuMicros, CpuTicks, ThreadStat, Window, cpu_by_thread_name, micros_of_ticks, parse_redis_cpu,
-    thread_report, threads_of, ticks_per_second,
+    parse_redis_reads, reads_line, thread_report, threads_of, ticks_per_second,
 };
 use ostrel_e2e::warehouse::Behaviour;
 use tokio::sync::Semaphore;
@@ -25,32 +25,35 @@ struct Reading {
     threads: Vec<(u32, ThreadStat)>,
     redis: CpuMicros,
     commands: CommandStats,
+    reads: u64,
 }
 
 /// The readings of a window are taken as near to its edges as the node's own are: Redis's first, then the node's.
 async fn read_before(rig: &Rig, pid: u32) -> Result<Reading, BenchError> {
-    let (redis, commands) = redis_reading(rig).await?;
+    let (redis, commands, reads) = redis_reading(rig).await?;
     let (node, threads) = node_reading(pid)?;
     Ok(Reading {
         node,
         threads,
         redis,
         commands,
+        reads,
     })
 }
 
 async fn read_after(rig: &Rig, pid: u32) -> Result<Reading, BenchError> {
     let (node, threads) = node_reading(pid)?;
-    let (redis, commands) = redis_reading(rig).await?;
+    let (redis, commands, reads) = redis_reading(rig).await?;
     Ok(Reading {
         node,
         threads,
         redis,
         commands,
+        reads,
     })
 }
 
-async fn redis_reading(rig: &Rig) -> Result<(CpuMicros, CommandStats), BenchError> {
+async fn redis_reading(rig: &Rig) -> Result<(CpuMicros, CommandStats, u64), BenchError> {
     let cpu = rig
         .redis_info("cpu")
         .await?
@@ -59,7 +62,11 @@ async fn redis_reading(rig: &Rig) -> Result<(CpuMicros, CommandStats), BenchErro
         .redis_command_stats()
         .await?
         .ok_or("the decomposition needs a node on Redis")?;
-    Ok((parse_redis_cpu(&cpu)?, commands))
+    let stats = rig
+        .redis_info("stats")
+        .await?
+        .ok_or("the decomposition needs a node on Redis")?;
+    Ok((parse_redis_cpu(&cpu)?, commands, parse_redis_reads(&stats)?))
 }
 
 fn node_reading(pid: u32) -> Result<(CpuTicks, Vec<(u32, ThreadStat)>), BenchError> {
@@ -104,6 +111,11 @@ async fn window(rig: &Rig, in_flight: usize, calls: usize) -> Result<Vec<String>
     let mut lines = vec![format!("decomposition on redis, {in_flight} in flight:")];
     lines.push(window.headline(in_flight)?);
     lines.extend(window.report()?);
+    let reads = after
+        .reads
+        .checked_sub(before.reads)
+        .ok_or("the reads of Redis went back: it restarted")?;
+    lines.push(reads_line(reads, window.calls)?);
     lines.extend(thread_report(&threads, window.calls, wall)?);
     Ok(lines)
 }

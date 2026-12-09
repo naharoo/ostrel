@@ -49,6 +49,8 @@ pub enum CpuError {
 pub enum RedisCpuError {
     #[error("the report has no `{0}` line")]
     Missing(&'static str),
+    #[error("`{text}` of `{key}` is not a count")]
+    NotACount { key: &'static str, text: String },
     #[error("`{text}` of `{key}` is not seconds with at most six digits after the point")]
     NotSeconds { key: &'static str, text: String },
 }
@@ -170,6 +172,31 @@ pub fn parse_redis_cpu(info: &str) -> Result<CpuMicros, RedisCpuError> {
         user: seconds_of(info, "used_cpu_user")?,
         system: seconds_of(info, "used_cpu_sys")?,
     })
+}
+
+/// The network reads Redis has taken in since it started, from its `INFO stats` (or `INFO`) report.
+pub fn parse_redis_reads(info: &str) -> Result<u64, RedisCpuError> {
+    const KEY: &str = "total_reads_processed";
+    let text = info
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(KEY)?.strip_prefix(':'))
+        .ok_or(RedisCpuError::Missing(KEY))?;
+    text.parse()
+        .map_err(|_not_a_count| RedisCpuError::NotACount {
+            key: KEY,
+            text: text.to_owned(),
+        })
+}
+
+/// The reads of a window per call.
+pub fn reads_line(reads: u64, calls: u64) -> Result<String, WindowError> {
+    if calls == 0 {
+        return Err(WindowError::NoCalls);
+    }
+    Ok(format!(
+        "redis network reads per call: {:.2} (a read takes in one command or several the node sent together)",
+        ratio(reads, calls)
+    ))
 }
 
 fn seconds_of(info: &str, key: &'static str) -> Result<u64, RedisCpuError> {
@@ -346,7 +373,7 @@ impl Window {
             ));
         }
         lines.push(format!(
-            "redis commands per call: {:.2}, each a round trip the node waits for unless it sends it beside another",
+            "redis commands counted per call: {:.2}, those a script runs included",
             ratio(in_all, self.calls),
         ));
         Ok(lines)
