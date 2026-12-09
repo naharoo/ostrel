@@ -219,10 +219,14 @@ fn an_invocation_delivers_the_request_and_response_types_it_is_given() {
         request: "acme.orders.v1.CreateOrder".to_owned(),
         response: "acme.orders.v1.Order".to_owned(),
     };
-    let Some(Frame::Invocation(delivered)) =
-        invocation(&claimed(attempt_of(CallId::generate())), reg_id(), &types, None)
-            .expect("the call's own data decodes")
-            .frame
+    let Some(Frame::Invocation(delivered)) = invocation(
+        &claimed(attempt_of(CallId::generate())),
+        reg_id(),
+        &types,
+        None,
+    )
+    .expect("the call's own data decodes")
+    .frame
     else {
         panic!("an invocation frame");
     };
