@@ -401,7 +401,8 @@ async fn arrived(hold: &Hold, calls: usize) {
 }
 
 #[tokio::test]
-async fn a_subscription_held_at_its_gate_reaches_the_backend_only_once_released_and_other_calls_pass() {
+async fn a_subscription_held_at_its_gate_reaches_the_backend_only_once_released_and_other_calls_pass()
+ {
     let backend = Arc::new(faulty());
     let hold = backend.faults().hold_subscriptions();
     let subscribing = tokio::spawn({

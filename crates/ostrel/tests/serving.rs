@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 
 use clap::Parser as _;
 use ostrel::cli::Cli;
-use ostrel::node::{StartupAbort, serve, serve_decorated};
-use ostrel_backend::conformance::FaultyBackend;
+use ostrel::node::{DecorateBackend, StartupAbort, serve, serve_decorated};
+use ostrel_backend::Backend as _;
+use ostrel_backend::conformance::{FaultyBackend, Hold};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_config::SecretSource;
 
@@ -45,6 +46,7 @@ mod ports;
 mod waiting;
 
 use captured::Captured;
+use ports::says;
 use tracing::instrument::WithSubscriber as _;
 
 /// The ports one node of these tests serves, as the node logged them: every node binds port zero.
@@ -203,29 +205,126 @@ async fn a_node_serves_its_probes_and_its_ports_and_drains_with_a_zero_exit() ->
     Ok(())
 }
 
+/// A migrated in-memory Backend for a node, whose subscriptions alone wait at the returned gate.
+async fn backend_holding_subscriptions()
+-> Result<(DecorateBackend, std::sync::Arc<Hold>), Box<dyn Error>> {
+    let memory = MemoryBackend::new(std::sync::Arc::new(ostrel_backend::SystemClock));
+    memory.migrate(ostrel_backend::LAYOUT_VERSION).await?;
+    let held = FaultyBackend::new(memory);
+    let hold = held.faults().hold_subscriptions();
+    let decorate: DecorateBackend = Box::new(move |_opened| Box::new(held));
+    Ok((decorate, hold))
+}
+
+/// Reads `/readyz` until the only condition it names as failing is `contracts_loaded`, which is every other
+/// startup step done; fails at `FAILURE_BOUND` saying what it last saw, and at once on a node that is ready.
+async fn until_only_contracts_are_missing(url: &str) -> Result<(), Box<dyn Error>> {
+    let deadline = Instant::now() + FAILURE_BOUND;
+    loop {
+        let last = answered(url).await?;
+        if last.0 == 200 {
+            return Err(
+                "the node was ready while its contracts follower had not subscribed".into(),
+            );
+        }
+        if last == (503, r#"{"failing":["contracts_loaded"]}"#.to_owned()) {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(
+                format!("{url} never named only contracts_loaded, and last said {last:?}").into(),
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn a_node_that_says_it_is_ready_answers_readyz_with_200_on_the_first_read() -> Ok {
-    let path = config_file("serving-ready-line", &config())?;
+async fn a_node_is_ready_only_once_its_contracts_follower_has_subscribed_and_then_answers_readyz_with_200_on_the_first_read()
+-> Ok {
+    let path = config_file("serving-ready-after-subscribed", &config())?;
     let cli = cli(&path)?;
     let secrets = secrets();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let logs = Captured::default();
+    let (decorate, hold) = backend_holding_subscriptions().await?;
 
-    let serving = serve(&cli, &secrets, async move {
+    let serving = serve_decorated(&cli, &secrets, decorate, async move {
         let _asked = stopped.await;
     })
     .with_subscriber(logger_of(&logs));
     let probing = async {
+        tokio::time::timeout(FAILURE_BOUND, hold.until_calls(1))
+            .await
+            .map_err(|_elapsed| "the contracts follower never subscribed")?;
+        logs.until_logged(BOUND).await?;
+        let ops = logs
+            .port("ops")
+            .ok_or("the node did not log its ops port")?;
+        let readyz = format!("http://127.0.0.1:{ops}/readyz");
+        until_only_contracts_are_missing(&readyz).await?;
+        let ready_while_held = logs
+            .lines()
+            .iter()
+            .any(|line| says(line, "this node is ready"));
+
+        hold.release();
         let ports = Ports::of_the_ready_node(&logs).await?;
         let first = answered(&format!("http://127.0.0.1:{}/readyz", ports.ops)).await?;
         let _asked = stop.send(());
-        Ok::<_, Box<dyn Error>>(first)
+        Ok::<_, Box<dyn Error>>((ready_while_held, first))
     };
 
     let (served, probed) = tokio::join!(Box::pin(serving), probing);
 
-    assert_eq!(probed?, (200, "ok".to_owned()));
+    assert_eq!(probed?, (false, (200, "ok".to_owned())));
     assert!(served.is_ok(), "a node that drained exits zero");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_whose_contracts_follower_can_never_subscribe_still_drains_on_a_stop_signal() -> Ok {
+    let path = config_file("serving-never-subscribed", &config())?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let logs = Captured::default();
+    let (decorate, hold) = backend_holding_subscriptions().await?;
+
+    let serving = tokio::time::timeout(
+        FAILURE_BOUND,
+        Box::pin(
+            serve_decorated(&cli, &secrets, decorate, async move {
+                let _asked = stopped.await;
+            })
+            .with_subscriber(logger_of(&logs)),
+        ),
+    );
+    let probing = async {
+        tokio::time::timeout(FAILURE_BOUND, hold.until_calls(1))
+            .await
+            .map_err(|_elapsed| "the contracts follower never subscribed")?;
+        logs.until_logged(BOUND).await?;
+        let ops = logs
+            .port("ops")
+            .ok_or("the node did not log its ops port")?;
+        until_only_contracts_are_missing(&format!("http://127.0.0.1:{ops}/readyz")).await?;
+        let _asked = stop.send(());
+        Ok::<_, Box<dyn Error>>(())
+    };
+
+    let (served, probed) = tokio::join!(serving, probing);
+
+    probed?;
+    let drained = served.map_err(|_elapsed| "the node did not drain while its follower waited")?;
+    assert!(drained.is_ok(), "a node that drained exits zero");
+    assert!(
+        !logs
+            .lines()
+            .iter()
+            .any(|line| says(line, "this node is ready")),
+        "the node said it was ready although it never subscribed"
+    );
     Ok(())
 }
 
@@ -559,7 +658,7 @@ async fn served_while<T, Fut>(
     probing: impl FnOnce(Captured) -> Fut,
 ) -> Result<T, Box<dyn Error>>
 where
-    Fut: std::future::Future<Output = Result<T, Box<dyn Error>>>,
+    Fut: Future<Output = Result<T, Box<dyn Error>>>,
 {
     let path = config_file(name, yaml)?;
     let cli = cli(&path)?;
@@ -616,6 +715,50 @@ async fn a_node_fetches_the_keys_of_its_issuers_at_startup_and_is_ready_while_th
         still_held,
         "the node was ready only after the fetch ended, not while the issuer still held it"
     );
+    Ok(())
+}
+
+/// Reads what the node sent on `held` until it closes the connection; fails at `FAILURE_BOUND` if it never does.
+async fn until_closed(mut held: tokio::net::TcpStream) -> Result<(), Box<dyn Error>> {
+    use tokio::io::AsyncReadExt as _;
+    let mut buffer = [0_u8; 1024];
+    tokio::time::timeout(FAILURE_BOUND, async {
+        loop {
+            if held.read(&mut buffer).await? == 0 {
+                return Ok::<_, io::Error>(());
+            }
+        }
+    })
+    .await
+    .map_err(|_elapsed| "the node never closed the fetch its warm-up held")??;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_that_is_stopped_ends_the_fetch_its_warm_up_holds() -> Ok {
+    let mut issuer = SilentIssuer::bind().await?;
+    let yaml = config_trusting(&issuer, None, None);
+    let path = config_file("serving-stop-ends-warm-up", &yaml)?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let logs = Captured::default();
+
+    let serving = serve(&cli, &secrets, async move {
+        let _asked = stopped.await;
+    })
+    .with_subscriber(logger_of(&logs));
+    let probing = async {
+        let held = issuer.fetch_arrives().await?;
+        let _ports = Ports::of_the_ready_node(&logs).await?;
+        let _asked = stop.send(());
+        until_closed(held).await
+    };
+
+    let (served, probed) = tokio::join!(Box::pin(serving), probing);
+
+    probed?;
+    assert!(served.is_ok(), "a node that drained exits zero");
     Ok(())
 }
 
