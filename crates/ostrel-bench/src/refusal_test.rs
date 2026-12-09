@@ -47,10 +47,27 @@ fn a_status_the_node_wrote_has_no_error_of_the_operating_system() {
     )));
 
     assert_eq!(refused.os_error, None);
+    assert!(!refused.unauthenticated);
     assert_eq!(
         refused.text,
         RawError::Status(Status::new(Code::ResourceExhausted, "too many calls")).to_string()
     );
+}
+
+#[test]
+fn a_status_of_unauthenticated_is_told_apart_from_any_other_status() {
+    let refused = refusal_of(&RawError::Status(Status::new(
+        Code::Unauthenticated,
+        "the access token has expired",
+    )));
+
+    assert!(refused.unauthenticated);
+    assert_eq!(refused.os_error, None);
+}
+
+#[test]
+fn a_transport_failure_is_not_an_authentication_refusal() {
+    assert!(!refusal_of(&transport_error_of(24)).unauthenticated);
 }
 
 #[test]
