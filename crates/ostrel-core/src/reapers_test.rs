@@ -526,6 +526,60 @@ fn retry_time_of(node: &Node) -> Option<Ts> {
 }
 
 #[tokio::test]
+async fn the_attempt_lease_reaper_redelivers_with_the_one_id_the_span_id_draw_of_its_node_gives() {
+    let node =
+        Node::of(CallFixture::running_with(OUTLIVES_THE_LEASE, at_least_once(1)).await).await;
+    node.advance(PAST_THE_LEASE);
+    let next = std::sync::atomic::AtomicU64::new(40);
+    let draw = crate::span_id_draw::SpanIdDraw {
+        below: &|_bound| next.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+    };
+    let reapers = Reapers::new(
+        &node.fixture.backend,
+        Dispatcher::new(
+            &node.fixture.backend,
+            &node.clock,
+            &housekeeping(),
+            first_group(),
+        )
+        .drawing_span_ids_by(draw),
+        &housekeeping(),
+        shortest(),
+    );
+
+    let pass = reapers
+        .pass(ExpiryKind::AttemptLease)
+        .await
+        .expect("the reaper claims the due lease");
+
+    assert_eq!((pass.claimed, pass.failed), (1, 0));
+    let record = node
+        .fixture
+        .backend
+        .call(&node.call_id())
+        .await
+        .expect("the call is read")
+        .expect("the call exists");
+    let redelivered = record.branches[0]
+        .dispatched
+        .iter()
+        .find(|dispatched| dispatched.attempt.get() == 2)
+        .map(|dispatched| dispatched.span_id);
+    assert_eq!(
+        redelivered,
+        Some(ostrel_backend::types::SpanId::from_nonzero(
+            std::num::NonZeroU64::new(41).expect("forty-one is not zero")
+        )),
+        "the second attempt has the id the reaper's dispatcher drew"
+    );
+    assert_eq!(
+        next.load(std::sync::atomic::Ordering::SeqCst),
+        41,
+        "the draw is asked once"
+    );
+}
+
+#[tokio::test]
 async fn the_attempt_lease_reaper_retries_at_the_time_the_draw_of_its_node_gives() {
     let node = Node::of(
         CallFixture::running_with(OUTLIVES_THE_LEASE, |policy| {
