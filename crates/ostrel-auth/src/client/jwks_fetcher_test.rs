@@ -129,8 +129,8 @@ async fn fetch_rejects_discovery_metadata_without_a_jwks_uri() {
 
 #[tokio::test]
 async fn fetch_sends_the_bearer_token_read_from_its_file_on_every_fetch() {
-    let token_file =
-        std::env::temp_dir().join(format!("ostrel-auth-jwks-token-{}", std::process::id()));
+    let scratch = tempfile::tempdir().unwrap();
+    let token_file = scratch.path().join("token");
     std::fs::write(&token_file, "first-token\n").unwrap();
     let server = CannedServer::start(vec![(200, "", jwks_body()), (200, "", jwks_body())]).await;
     let mut jwks_source = source(&server.base, Some(format!("{}/keys", server.base)));
@@ -248,7 +248,8 @@ fn new_accepts_a_pem_ca_certificate() {
 
 #[test]
 fn for_federation_entry_reads_the_ca_file() {
-    let ca_file = std::env::temp_dir().join(format!("ostrel-auth-ca-{}.pem", std::process::id()));
+    let scratch = tempfile::tempdir().unwrap();
+    let ca_file = scratch.path().join("ca.pem");
     std::fs::write(&ca_file, CA_PEM).unwrap();
     let mut entry = k8s_federation_entry();
     entry.jwks_ca_file = Some(ca_file);
