@@ -334,7 +334,7 @@ impl Backend for MeteredBackend {
     ) -> Result<Vec<Expired>> {
         let claimed = self
             .measured(
-                "claim_expired",
+                "claim_expired_repeatable",
                 self.inner
                     .claim_expired_repeatable(claim_id, kind, batch, claim_ttl),
             )
