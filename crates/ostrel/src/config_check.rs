@@ -214,6 +214,7 @@ impl CheckedConfig {
         };
         problems.extend(cluster_expression_problems(&config, &cel));
         problems.extend(cluster_quota_problems(&config));
+        let warnings = cluster_quota_warnings(&config, &cel);
         if problems.is_empty()
             && let (
                 Some(authz_defaults),
@@ -234,7 +235,7 @@ impl CheckedConfig {
             )
         {
             return Ok(Self {
-                warnings: Vec::new(),
+                warnings,
                 config,
                 cel,
                 policy,
@@ -275,6 +276,30 @@ fn cluster_quota_problems(config: &ClusterConfig) -> Vec<ConfigProblem> {
                 .map(|source| ConfigProblem::Quota {
                     key: format!("quotas[{index}]"),
                     source,
+                })
+        })
+        .collect()
+}
+
+/// A warning for each cluster quota whose key reads the caller's identity and each Listener that takes callers
+/// nobody identified: its quota is not applied to them. Quotas in config order, then Listeners in config order. A
+/// cluster quota applies by op glob, and which labels an op is exposed on is known only from its contract, so every
+/// such Listener counts.
+fn cluster_quota_warnings(config: &ClusterConfig, cel: &CelCompiler) -> Vec<ConfigWarning> {
+    config
+        .quotas
+        .iter()
+        .enumerate()
+        .filter(|(_, quota)| cel.reads_caller_identity(quota.key.as_str()))
+        .flat_map(|(index, quota)| {
+            config
+                .listeners
+                .iter()
+                .filter(|listener| !listener.require_client_auth)
+                .map(move |listener| ConfigWarning::QuotaKeyAnonymous {
+                    index,
+                    quota: quota.name.clone(),
+                    listener: listener.name.clone(),
                 })
         })
         .collect()

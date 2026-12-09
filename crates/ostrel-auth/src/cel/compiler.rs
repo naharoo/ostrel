@@ -139,6 +139,9 @@ pub(super) fn dialect_runtime() -> Env {
     runtime
 }
 
+/// The variables that hold who calls: all of them are empty for a call nobody identified.
+const CALLER_VARIABLES: [&str; 3] = ["client", "user", "tenant"];
+
 impl CelCompiler {
     pub fn new(limits: CelLimits) -> Self {
         let runtime = Arc::new(dialect_runtime());
@@ -151,8 +154,13 @@ impl CelCompiler {
 
     /// Whether the expression names the caller's identity (`client`, `user` or `tenant`), which a call nobody
     /// identified leaves empty. An expression that does not parse reads nothing.
-    pub fn reads_caller_identity(&self, _source: &str) -> bool {
-        false
+    pub fn reads_caller_identity(&self, source: &str) -> bool {
+        self.runtime.compile(source).is_ok_and(|program| {
+            let references = program.references();
+            CALLER_VARIABLES
+                .iter()
+                .any(|variable| references.has_variable(variable))
+        })
     }
 
     /// Compiles an expression from the cluster config, checking it against its environment.

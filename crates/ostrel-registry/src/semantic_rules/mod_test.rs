@@ -1,4 +1,4 @@
-use ostrel_config::ClusterConfig;
+use ostrel_config::{ClusterConfig, QuotaConfig};
 use prost_reflect::MethodDescriptor;
 
 use super::*;
@@ -8,7 +8,7 @@ use crate::semantic_rules::test_contracts::{cel_compiler, described, resolve};
 
 type Described = (SemanticRule, String, String);
 
-/// `internal` accepts user tokens, `public` does not.
+/// `internal` accepts user tokens, `public` does not; `open` takes callers nobody identified.
 fn listeners() -> Vec<ListenerConfig> {
     ClusterConfig::from_yaml(
         "\
@@ -26,10 +26,41 @@ listeners:
     bind: 0.0.0.0:7701
     expose: [public]
     accept_user_auth: false
+  - name: open
+    kind: http
+    bind: 0.0.0.0:7702
+    expose: [open]
+    require_client_auth: false
 ",
     )
     .expect("test config parses")
     .listeners
+}
+
+/// A cluster quota named `clash` that covers every op.
+fn cluster_quotas() -> Vec<QuotaConfig> {
+    ClusterConfig::from_yaml(
+        "\
+cluster:
+  name: test
+backend:
+  kind: memory
+listeners:
+  - name: internal
+    kind: grpc
+    bind: 0.0.0.0:7700
+    require_client_auth: false
+quotas:
+  - name: clash
+    ops: [\"acme.*\"]
+    kind: rate
+    key: \"'all'\"
+    rate_per_second: 1
+    burst: 1
+",
+    )
+    .expect("test config parses")
+    .quotas
 }
 
 /// A contract with the shared messages and service `Orders` holding `rpcs`.
@@ -79,7 +110,7 @@ fn check(body: &str) -> Result<Vec<SemanticViolation>, SemanticRuleErrors> {
         .collect();
     let cel = cel_compiler();
     let listeners = listeners();
-    SemanticRules::new(&cel, &listeners, &[]).check(&ops)
+    SemanticRules::new(&cel, &listeners, &cluster_quotas()).check(&ops)
 }
 
 /// The errors and the warnings of `body`.
@@ -408,6 +439,34 @@ fn rule_cases() -> Vec<RuleCase> {
                 R::TokenForward,
                 "forward_token",
                 "`forward_token` has no user token to forward from listener `public`, which serves label `public` with `accept_user_auth: false`",
+            ),
+        ),
+        warning_case(
+            R::QuotaKeyAnonymous,
+            unary(
+                "quotas: [{ name: \"q\" kind: RATE key: \"tenant\" rate_per_second: 1 burst: 1 }]",
+            ),
+            unary(
+                "expose: [\"open\"] quotas: [{ name: \"q\" kind: RATE key: \"tenant\" rate_per_second: 1 burst: 1 }]",
+            ),
+            at_create(
+                R::QuotaKeyAnonymous,
+                "quotas",
+                "quota `q` reads the caller's identity, so its key is empty for a caller nobody identified and the quota is not applied to that caller; listener `open` serves label `open` with `require_client_auth: false`",
+            ),
+        ),
+        warning_case(
+            R::QuotaNameCluster,
+            unary(
+                "quotas: [{ name: \"q\" kind: RATE key: \"tenant\" rate_per_second: 1 burst: 1 }]",
+            ),
+            unary(
+                "quotas: [{ name: \"clash\" kind: RATE key: \"tenant\" rate_per_second: 1 burst: 1 }]",
+            ),
+            at_create(
+                R::QuotaNameCluster,
+                "quotas",
+                "quota `clash` has the name of cluster quota `clash`, whose op glob `acme.*` covers this op, so every call to the op ends `REJECTED/POLICY_INVALID`",
             ),
         ),
     ]
