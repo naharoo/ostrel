@@ -3,7 +3,9 @@ use std::time::Duration;
 use ostrel_proto::identifiers::{OpId, Ts};
 
 use super::dedup::concurrently;
-use super::samples::{DISPATCH_GRACE, dispatch_to, group, later, new_call, op, parse};
+use super::samples::{
+    DISPATCH_GRACE, dispatch_to, group, later, new_call, node, op, parse, subjects,
+};
 use super::scenarios::{CLAIM_TTL, GROUP};
 use super::{
     BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend, conformance_start,
@@ -13,6 +15,7 @@ use crate::{Backend, BackendError};
 
 const ONE_MICROSECOND: Duration = Duration::from_micros(1);
 const KIND: ExpiryKind = ExpiryKind::Dispatch;
+const NODE_TTL: Duration = Duration::from_secs(15);
 
 fn create() -> OpId {
     op("acme.orders.v1.Orders/Create")
@@ -485,6 +488,58 @@ pub async fn f298_an_entry_its_transition_removed_after_the_claim_is_neither_ret
         anonymous_claim(backend, KIND).await?,
         named(&left),
         "a release brings back no entry its transition removed"
+    );
+    Ok(())
+}
+
+pub async fn f304_an_entry_moved_back_to_due_and_claimed_by_another_claim_in_the_same_instant_is_that_claims_alone<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let leaving = node("1.0.0");
+    backend.node_heartbeat(&leaving, NODE_TTL).await?;
+    fixture.clock().set(later(conformance_start(), NODE_TTL))?;
+    let kind = ExpiryKind::NodeLease;
+    let subject = vec![(kind, ExpirySubject::Node(leaving.node_id))];
+
+    let first = backend
+        .claim_expired_repeatable(claim_id("reaper-a"), kind, 100, CLAIM_TTL)
+        .await?;
+    assert_eq!(subjects(&first), subject, "the first claim takes the lease");
+    backend.node_leave(&leaving.node_id).await?;
+    let second = backend
+        .claim_expired_repeatable(claim_id("reaper-b"), kind, 100, CLAIM_TTL)
+        .await?;
+    assert_eq!(
+        subjects(&second),
+        subject,
+        "the leave made the lease due again at once, and the second claim, in the same instant with the same ttl, takes it"
+    );
+
+    assert_eq!(
+        backend
+            .claim_expired_repeatable(claim_id("reaper-a"), kind, 100, CLAIM_TTL)
+            .await?,
+        Vec::new(),
+        "a repeat of the first claim does not return an entry another claim holds"
+    );
+    backend.release_expired(kind, &claim_id("reaper-a")).await?;
+    assert_eq!(
+        subjects(&backend.claim_expired(kind, 100, CLAIM_TTL).await?),
+        Vec::new(),
+        "a release of the first claim does not make due an entry the second claim holds"
+    );
+    assert_eq!(
+        subjects(
+            &backend
+                .claim_expired_repeatable(claim_id("reaper-b"), kind, 100, CLAIM_TTL)
+                .await?
+        ),
+        subject,
+        "the second claim still holds it"
     );
     Ok(())
 }

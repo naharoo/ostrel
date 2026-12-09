@@ -134,3 +134,4 @@ F300 the same pending outcome that is a result the responder produced (a retryab
 F301 the end of the stopping attempt one microsecond before the deadline completes the call with the end of the other attempt, whichever kind
 F302 a cancel at the deadline instant or after it, of a call holding the end of another attempt as pending, is recorded and leaves what the deadline decides: `DEADLINE_EXCEEDED`, or the produced result
 F303 a result the stopping attempt produces after the deadline wins over the end of another attempt, with the deadline applied before or after
+F304 an entry its own transition moved back to due, taken by another claim in the same instant with the same claim ttl, is that claim's alone: a repeat of the first claim does not return it and a release of the first claim does not make it due
