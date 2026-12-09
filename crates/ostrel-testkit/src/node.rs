@@ -156,19 +156,14 @@ impl Node {
     }
 
     /// Pushes a contract the way `ostrel contract push --control` does: through the control port. It answers
-    /// once the node serves the revision it wrote: the push itself does not sync the node's revisions after
-    /// the write, and a `check` does, so a responder that registers next is not refused for want of it.
+    /// once the node serves the revision it wrote.
     pub async fn push(
         &self,
         package: &str,
         descriptor_set: &'static [u8],
     ) -> Result<String, PushError> {
-        let pushed = self
-            .through_control(ContractEndpoint::Push, package, descriptor_set)
-            .await?;
-        self.through_control(ContractEndpoint::Check, package, descriptor_set)
-            .await?;
-        Ok(pushed)
+        self.through_control(ContractEndpoint::Push, package, descriptor_set)
+            .await
     }
 
     async fn through_control(

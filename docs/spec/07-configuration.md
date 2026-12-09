@@ -69,7 +69,7 @@ listeners:                           # REQUIRED, ≥1 data listener
     bind: "host:port"
     tls: { cert_file: path, key_file: path }   # optional; omit when mesh/ingress terminates TLS
     expose: [label]                  # visibility labels this listener serves; [SD] default ["internal"]
-    require_client_auth: bool        # [SD] true
+    require_client_auth: bool        # [SD] true; a listener that requires it needs the `auth.client` section (config check)
     accept_user_auth: bool           # [SD] true
     serve_oauth: bool                # serve /oauth2/token + /.well-known/* on this port; [SD] true for grpc kind
     max_connections: int             # [SD] 10000
