@@ -109,7 +109,10 @@ async fn the_trace_a_caller_names_reaches_the_responder_and_the_log_lines_of_the
     let lines = logged(&cluster);
     let of_the_call: Vec<&Value> = lines
         .iter()
-        .filter(|line| line["call_id"] == cancelled_id.to_string())
+        .filter(|line| {
+            line["call_id"] == cancelled_id.to_string()
+                && line["msg"] == "a party cancelled the call it waits on"
+        })
         .collect();
 
     let trace = invocation.trace.ok_or("the invocation carries no trace")?;
