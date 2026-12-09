@@ -175,6 +175,62 @@ async fn a_request_in_flight_when_serving_is_asked_to_stop_is_still_answered() {
         .expect("serving does not panic");
 }
 
+#[tokio::test]
+async fn a_connection_a_port_serves_is_counted_while_it_is_open_and_not_after_the_client_closes_it()
+{
+    let (listener, address) = on_loopback().await;
+    let connections = Connections::new();
+    let (stop, stopped) = oneshot::channel::<()>();
+    let serving = tokio::spawn(serving(
+        listener,
+        connections.clone(),
+        peer_router(),
+        async move {
+            let _asked = stopped.await;
+        },
+    ));
+    let mut connection = TcpStream::connect(address).await.expect("the node accepts");
+    let _answer = requested(&mut connection).await;
+
+    assert_eq!(connections.open(), 1);
+
+    drop(connection);
+    tokio::time::timeout(PATIENCE, connections.none_open())
+        .await
+        .expect("the connection is no longer counted once the client closed it");
+    assert_eq!(connections.open(), 0);
+    let _asked = stop.send(());
+    tokio::time::timeout(PATIENCE, serving)
+        .await
+        .expect("serving ends once asked to stop")
+        .expect("serving does not panic");
+}
+
+#[tokio::test]
+async fn a_port_that_has_stopped_serving_refuses_new_connections() {
+    let (listener, address) = on_loopback().await;
+    let (stop, stopped) = oneshot::channel::<()>();
+    let serving = tokio::spawn(serving(
+        listener,
+        Connections::new(),
+        peer_router(),
+        async move {
+            let _asked = stopped.await;
+        },
+    ));
+    let _asked = stop.send(());
+    tokio::time::timeout(PATIENCE, serving)
+        .await
+        .expect("serving ends once asked to stop")
+        .expect("serving does not panic");
+
+    let refused = TcpStream::connect(address)
+        .await
+        .expect_err("a port that stopped serving refuses");
+
+    assert_eq!(refused.kind(), io::ErrorKind::ConnectionRefused);
+}
+
 /// On Linux two sockets that do not listen share an address, so a duplicate surfaces at listen.
 #[cfg(target_os = "linux")]
 #[tokio::test]
