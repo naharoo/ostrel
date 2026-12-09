@@ -159,12 +159,7 @@ async fn broadcast(schedule: Schedule) -> Test {
     for responder in &mut responders {
         responder.release("held").await?;
     }
-    let done = bounded(
-        "the Final frame",
-        GRACE * 3,
-        broadcast_final_of(&mut stream),
-    )
-    .await??;
+    let done = broadcast_final_of(&mut stream).await?;
 
     let outcome = done.outcome.as_ref().ok_or("no outcome")?;
     assert_eq!(

@@ -13,7 +13,7 @@ use ostrel_e2e::chaos::{Chaos, REPLAY_VAR, SEEDS, seed_of_case};
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::raw_client::{RawClient, RawStream};
 use ostrel_e2e::responder_process::ResponderProcess;
-use ostrel_e2e::wait::{GRACE, bounded, until};
+use ostrel_e2e::wait::{GRACE, Stalled, bounded, until};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
@@ -24,9 +24,9 @@ use ostrel_testkit::broadcast_contract::Notices;
 
 use crate::broadcast::notice_header;
 use crate::support::{
-    LONGEST_CALL, Test, accepted_frame, broadcast_final_of, cluster_serving_broadcast_with,
-    on_a_manual_clock, recorded, registrations_kept_their_sessions, triple, until_groups_serve,
-    with_tokens_out_of_reach_of_the_clock,
+    LONGEST_CALL, Test, accepted_frame, broadcast_final_of, broadcast_final_within,
+    cluster_serving_broadcast_with, on_a_manual_clock, recorded, registrations_kept_their_sessions,
+    triple, until_groups_serve, with_tokens_out_of_reach_of_the_clock,
 };
 
 const GROUPS: [&str; 3] = ["east", "north", "south"];
@@ -327,12 +327,10 @@ fn wanted(schedule: &Schedule, branches: &[Branch; 3]) -> Vec<Seen> {
     wanted
 }
 
-/// The `Final` frame, which a Broadcast that is never decided never sends: the keepalives before it keep the
-/// read of every frame alive, so the whole wait is bounded here.
 async fn the_final(
     stream: &mut RawStream<InvokeClientFrame, InvokeServerFrame>,
 ) -> Result<Final, Box<dyn std::error::Error>> {
-    bounded("the Final frame", GRACE * 3, broadcast_final_of(stream)).await?
+    broadcast_final_of(stream).await
 }
 
 async fn until_completed(cluster: &Cluster, node: usize, call_id: CallId) -> Test {
@@ -512,6 +510,50 @@ async fn play_redelivery(schedule: Schedule) -> Test {
     for responder in responders.iter().chain(std::iter::once(&standby)) {
         responder.exactly(&started, 1).await?;
     }
+    Ok(())
+}
+
+/// The helper that reads the `Final` frame of a Broadcast stalls with its own bound when nothing decides the
+/// call, though the node writes a keepalive every two seconds: every branch is held, so the call is never
+/// decided. The outer bound is the failure bound of a helper that does not stall.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broadcast_nothing_decides_fails_the_wait_for_its_final_frame_at_the_bound_of_the_wait()
+-> Test {
+    let schedule = schedule_of(&mut Chaos::seeded(SEEDS[0]));
+    let plan = all();
+    let (cluster, responders) = serving_groups(schedule, plan.op).await?;
+    let [killed_script, first_script, second_script] = &plan.scripts;
+    let notice = Behaviour::by_group(
+        "collect-undecided",
+        &[
+            (group_name(schedule.killed), killed_script),
+            (group_name(schedule.survivors().0), first_script),
+            (group_name(schedule.survivors().1), second_script),
+        ],
+    );
+    let (_client, mut stream, _call_id) = sent(&cluster, schedule, plan.op, &notice).await?;
+    for responder in &responders {
+        responder
+            .event("the branch starting", &format!("started {notice}"), GRACE)
+            .await?;
+    }
+
+    let waited = bounded(
+        "the helper failing",
+        GRACE * 3,
+        broadcast_final_within(&mut stream, GRACE),
+    )
+    .await?;
+    let stalled = waited
+        .err()
+        .ok_or("a Broadcast nothing decides answered with a Final frame")?;
+    assert_eq!(
+        stalled.downcast_ref::<Stalled>(),
+        Some(&Stalled {
+            what: "the Final frame of a Broadcast",
+            within: GRACE,
+        })
+    );
     Ok(())
 }
 
