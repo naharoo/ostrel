@@ -1697,9 +1697,12 @@ impl QueueWakes {
     /// Resolves once the Session has read a call queued, which it acts on before it does anything else: what it
     /// claimed for it is already recorded.
     pub(crate) async fn read(&self) {
-        tokio::time::timeout(Duration::from_secs(60), self.read.notified())
-            .await
-            .expect("the Session read the queued call");
+        within_real_time(
+            "the Session reading the queued call",
+            tokio::time::timeout(Duration::from_secs(60), self.read.notified()),
+        )
+        .await
+        .expect("the Session read the queued call");
     }
 }
 
