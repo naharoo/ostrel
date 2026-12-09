@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use crate::samples::{Row, SummaryError, summarize};
+use crate::samples::{Row, SummaryError, by_name, summarize};
 
 fn millis(values: impl IntoIterator<Item = u64>) -> Vec<Duration> {
     values.into_iter().map(Duration::from_millis).collect()
@@ -268,4 +268,47 @@ mod spread {
         );
         assert_eq!(error.to_string(), "only some runs of `a` have a rate");
     }
+}
+
+fn named(name: &str) -> Row {
+    Row {
+        name: name.to_owned(),
+        n: 1,
+        p50: Duration::ZERO,
+        p99: Duration::ZERO,
+        max: Duration::ZERO,
+        rate: None,
+    }
+}
+
+#[test]
+fn the_rows_of_the_runs_are_grouped_by_name_in_the_order_they_first_appeared() {
+    let runs = [
+        vec![named("b"), named("a")],
+        vec![named("a"), named("b")],
+    ];
+
+    let grouped = by_name(&runs);
+
+    assert_eq!(
+        grouped.iter().map(|(name, rows)| (name.as_str(), rows.len())).collect::<Vec<_>>(),
+        [("b", 2), ("a", 2)]
+    );
+}
+
+#[test]
+fn a_row_only_a_later_run_has_is_grouped_with_that_run_alone() {
+    let runs = [vec![named("a")], vec![named("a"), named("late")]];
+
+    let grouped = by_name(&runs);
+
+    assert_eq!(
+        grouped.iter().map(|(name, rows)| (name.as_str(), rows.len())).collect::<Vec<_>>(),
+        [("a", 2), ("late", 1)]
+    );
+}
+
+#[test]
+fn no_run_has_no_group() {
+    assert_eq!(by_name(&[]), Vec::new());
 }

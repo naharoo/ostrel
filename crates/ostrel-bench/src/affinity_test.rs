@@ -1,7 +1,8 @@
 use std::process::{Child, Command};
 
 use crate::affinity::{
-    AffinityError, StatusError, allowed, allowed_of_status, check_confirmed, confirm, pin,
+    AffinityError, StatusError, allowed, allowed_in, allowed_of_status, check_confirmed, confirm,
+    pin, taskset_command,
 };
 use crate::cpu_plan::CpuListError;
 
@@ -148,40 +149,108 @@ fn a_limit_other_than_the_one_applied_is_not_confirmed() {
     );
 }
 
-#[test]
-fn a_cpu_the_machine_does_not_have_is_refused_with_what_taskset_said() {
-    let sleeper = Sleeper::start();
-    let missing = own_cpus().last().copied().expect("a CPU") + 1;
+/// Beyond the `CONFIG_NR_CPUS` of any kernel.
+const NO_KERNEL_HAS_THIS_CPU: usize = 1_000_000;
 
-    let error = pin(sleeper.pid(), &[missing]).unwrap_err();
+#[test]
+fn a_cpu_no_machine_has_is_refused_with_the_error_of_the_harness_and_what_taskset_said() {
+    let sleeper = Sleeper::start();
+
+    let error = pin(sleeper.pid(), &[NO_KERNEL_HAS_THIS_CPU]).unwrap_err();
+
+    let AffinityError::Pin { pid, cpus, reason } = error else {
+        panic!("expected a refused limit, got {error:?}");
+    };
+    assert_eq!(pid, sleeper.pid());
+    assert_eq!(cpus, "1000000");
+    assert!(reason.starts_with("taskset: "), "{reason}");
+}
+
+#[test]
+fn taskset_is_asked_in_the_c_locale_so_that_what_it_says_does_not_depend_on_the_machine() {
+    let command = taskset_command(42, "0-1");
+
+    assert_eq!(command.get_program(), "taskset");
+    assert_eq!(
+        command.get_args().collect::<Vec<_>>(),
+        ["-a", "-p", "-c", "0-1", "42"]
+    );
+    assert_eq!(
+        command
+            .get_envs()
+            .map(|(name, value)| (name.to_owned(), value.map(std::ffi::OsStr::to_owned)))
+            .collect::<Vec<_>>(),
+        [(
+            std::ffi::OsString::from("LC_ALL"),
+            Some(std::ffi::OsString::from("C"))
+        )]
+    );
+}
+
+struct ProcRoot(std::path::PathBuf);
+
+impl ProcRoot {
+    fn new(test: &str) -> Self {
+        let root = std::env::temp_dir().join(format!("ostrel-bench-{test}-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&root));
+        std::fs::create_dir_all(&root).expect("the root is created");
+        Self(root)
+    }
+
+    fn thread(&self, pid: u32, thread: &str, status: &str) {
+        let dir = self.0.join(pid.to_string()).join("task").join(thread);
+        std::fs::create_dir_all(&dir).expect("the thread directory is created");
+        std::fs::write(dir.join("status"), status).expect("the status is written");
+    }
+}
+
+impl Drop for ProcRoot {
+    fn drop(&mut self) {
+        drop(std::fs::remove_dir_all(&self.0));
+    }
+}
+
+#[test]
+fn a_process_a_proc_root_has_not_cannot_be_read() {
+    let root = ProcRoot::new("a_process_a_proc_root_has_not");
+
+    let error = allowed_in(&root.0, 4_242).unwrap_err();
 
     assert_eq!(
         error,
-        AffinityError::Pin {
-            pid: sleeper.pid(),
-            cpus: missing.to_string(),
+        AffinityError::Unreadable {
+            pid: 4_242,
             reason: format!(
-                "taskset: failed to set pid {}'s affinity: Invalid argument",
-                sleeper.pid()
+                "No such file or directory (os error 2) reading {}/4242/task",
+                root.0.display()
             ),
         }
     );
 }
 
 #[test]
-fn a_process_that_is_gone_cannot_be_read() {
-    let gone = {
-        let sleeper = Sleeper::start();
-        sleeper.pid()
-    };
-
-    let error = allowed(gone).unwrap_err();
+fn the_threads_of_a_process_are_read_in_thread_order_and_entries_that_are_no_thread_are_skipped() {
+    let root = ProcRoot::new("the_threads_of_a_process_are_read");
+    root.thread(9, "12", "Name:\tx\nCpus_allowed_list:\t4-5\n");
+    root.thread(9, "9", "Name:\tx\nCpus_allowed_list:\t0\n");
+    root.thread(9, "self", "Cpus_allowed_list:\t7\n");
 
     assert_eq!(
-        error,
-        AffinityError::Unreadable {
-            pid: gone,
-            reason: format!("No such file or directory (os error 2) reading /proc/{gone}/task"),
-        }
+        allowed_in(&root.0, 9).unwrap(),
+        [(9, vec![0]), (12, vec![4, 5])]
+    );
+}
+
+#[test]
+fn a_thread_whose_status_names_no_cpus_is_unreadable() {
+    let root = ProcRoot::new("a_thread_whose_status_names_no_cpus");
+    root.thread(9, "9", "Name:\tx\n");
+
+    assert_eq!(
+        allowed_in(&root.0, 9),
+        Err(AffinityError::Unreadable {
+            pid: 9,
+            reason: "the status has no Cpus_allowed_list line".to_owned(),
+        })
     );
 }

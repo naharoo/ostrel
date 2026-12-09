@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use crate::samples::{Aggregate, Spread};
-use crate::table::{render_runs, run_notes};
+use crate::table::{progress_line, render_runs, run_notes};
 
 fn us(median: u64, min: u64, max: u64) -> Spread<Duration> {
     Spread {
@@ -76,5 +76,18 @@ fn the_notes_give_the_cpus_the_runs_and_say_the_connections_benchmark_runs_once(
             "runs: 5 of each benchmark, each on a rig of its own; every number is median [min-max] over them",
             "connections: measured once on each Backend whatever the runs, as a capacity and not a latency",
         ]
+    );
+}
+
+#[test]
+fn the_progress_line_of_a_benchmark_that_ran_five_times_counts_to_five() {
+    assert_eq!(progress_line("redis", "unary", 2, 5), "[redis] unary, run 2 of 5 ...");
+}
+
+#[test]
+fn the_progress_line_of_a_benchmark_that_runs_once_counts_to_one() {
+    assert_eq!(
+        progress_line("memory", "connections", 1, 1),
+        "[memory] connections, run 1 of 1 ..."
     );
 }

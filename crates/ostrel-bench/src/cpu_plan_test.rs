@@ -1,5 +1,6 @@
 use crate::cpu_plan::{
-    CpuListError, CpuPlan, CpuPlanError, Sharing, format_cpu_list, parse_cpu_list, plan,
+    CpuListError, CpuPlan, CpuPlanError, QuotaError, QuotaReading, Sharing, format_cpu_list,
+    parse_cpu_list, plan, quota_reading_of,
 };
 
 #[test]
@@ -193,5 +194,91 @@ fn the_header_says_when_the_nodes_share_cpus_with_each_other() {
     assert_eq!(
         plan.header(),
         "cpu affinity: node 0 on 0-1, node 1 on 0,2, load generator on 0-2 (the nodes share CPUs with each other and with the load generator: the machine has 3 CPUs for 2 nodes of 2 CPUs)"
+    );
+}
+
+#[test]
+fn a_cpu_max_of_max_is_no_quota() {
+    assert_eq!(quota_reading_of(Some("max 100000\n")), Ok(QuotaReading::Unlimited));
+}
+
+#[test]
+fn a_cpu_max_with_a_quota_and_a_period_is_read_in_microseconds() {
+    assert_eq!(
+        quota_reading_of(Some("200000 100000\n")),
+        Ok(QuotaReading::Limited {
+            quota_us: 200_000,
+            period_us: 100_000
+        })
+    );
+}
+
+#[test]
+fn a_cpu_max_that_is_not_there_is_an_unreadable_quota() {
+    assert_eq!(quota_reading_of(None), Ok(QuotaReading::Unreadable));
+}
+
+#[test]
+fn a_cpu_max_that_is_not_a_quota_is_refused_with_its_text() {
+    for text in ["", "max", "x 100000", "200000 y", "0 100000", "200000 0", "1 2 3"] {
+        assert_eq!(
+            quota_reading_of(Some(text)),
+            Err(QuotaError::Malformed(text.to_owned())),
+            "{text:?}"
+        );
+    }
+}
+
+fn six_cpus() -> CpuPlan {
+    plan(&[0, 1, 2, 3, 4, 5], 1, 2).unwrap()
+}
+
+#[test]
+fn a_quota_below_the_cpus_the_plan_uses_is_said() {
+    let limited = QuotaReading::Limited {
+        quota_us: 599_999,
+        period_us: 100_000,
+    };
+
+    assert_eq!(
+        six_cpus().quota_note(&limited),
+        Some("the CPU quota of the container (cpu.max 599999 100000) is below the 6 CPUs the plan uses: the nodes and the load generator are limited by time together, whatever their affinity".to_owned())
+    );
+}
+
+#[test]
+fn a_quota_of_exactly_the_cpus_the_plan_uses_is_not_said() {
+    let limited = QuotaReading::Limited {
+        quota_us: 600_000,
+        period_us: 100_000,
+    };
+
+    assert_eq!(six_cpus().quota_note(&limited), None);
+}
+
+#[test]
+fn no_quota_is_not_said() {
+    assert_eq!(six_cpus().quota_note(&QuotaReading::Unlimited), None);
+}
+
+#[test]
+fn a_quota_that_could_not_be_read_is_said() {
+    assert_eq!(
+        six_cpus().quota_note(&QuotaReading::Unreadable),
+        Some("the CPU quota of the container could not be read (no cpu.max): the CPUs may be limited by time as well as by affinity".to_owned())
+    );
+}
+
+#[test]
+fn cpus_shared_by_the_nodes_and_the_load_generator_count_once() {
+    let one_cpu = plan(&[0], 1, 2).unwrap();
+    let limited = QuotaReading::Limited {
+        quota_us: 50_000,
+        period_us: 100_000,
+    };
+
+    assert_eq!(
+        one_cpu.quota_note(&limited),
+        Some("the CPU quota of the container (cpu.max 50000 100000) is below the 1 CPUs the plan uses: the nodes and the load generator are limited by time together, whatever their affinity".to_owned())
     );
 }
