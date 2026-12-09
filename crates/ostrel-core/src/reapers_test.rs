@@ -4,7 +4,7 @@ use std::time::Duration;
 use ostrel_auth::authz::AuthzDefaultRules;
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::types::{
-    CallSelector, CallState, CancelRequest, Expired, ExpiryId, ExpirySubject, GroupInfo, NodeInfo,
+    CallSelector, CallState, CancelRequest, Expired, ExpiryId, ExpirySubject, NodeInfo,
 };
 use ostrel_backend::{Clock, ManualClock};
 use ostrel_config::HousekeepingConfig;
@@ -23,11 +23,8 @@ use crate::subscriptions::Subscriptions;
 use crate::test_backend::{FailingMethod, FakeCall, TransitionReply};
 use crate::test_support::{
     A_QUARTER_SECOND, CallFixture, CallSettings, a_quarter_second_after, at_least_once,
-    authz_defaults, cel_compiler, config, jittered_fully, local_clock, logging, new_call, op,
-    retrying,
+    authz_defaults, cel_compiler, config, jittered_fully, local_clock, logging, new_call, retrying,
 };
-
-const CREATE: &str = "acme.orders.v1.Orders/Create";
 
 /// The dispatch grace of the fixture's call, after which its watchdog is due.
 const DISPATCH_GRACE: Duration = Duration::from_secs(5);
@@ -611,28 +608,20 @@ async fn the_progress_reaper_retries_at_the_time_the_draw_of_its_node_gives() {
 #[tokio::test]
 async fn the_queue_reaper_retries_at_the_time_the_draw_of_its_node_gives() {
     let node = Node::of(
-        CallFixture::queued_with(
-            CallSettings {
-                timeout: Duration::from_secs(120),
-                ..CallSettings::default()
-            },
-            |policy| {
-                retrying(2, &[RetryOn::Overloaded])(policy);
-                jittered_fully(policy);
-            },
-        )
+        CallFixture::admitted_with(CallSettings::default(), |policy| {
+            retrying(2, &[RetryOn::Overloaded])(policy);
+            jittered_fully(policy);
+        })
         .await,
     )
     .await;
-    node.fixture.backend.set_members(
-        &op(CREATE),
-        vec![GroupInfo {
-            group: "eu".parse().expect("the test group name is valid"),
-            live_registrations: 2,
-            advertised_credits: 4,
-            running_attempts: 0,
-        }],
-    );
+    node.advance(DISPATCH_GRACE);
+    let dispatched = node
+        .reapers()
+        .pass(ExpiryKind::Dispatch)
+        .await
+        .expect("the watchdog dispatches the call");
+    assert_eq!(dispatched.claimed, 1);
     node.advance(CLAIM_GRACE);
 
     let pass = node

@@ -211,17 +211,25 @@ impl<'a> Reapers<'a> {
             (ExpiryKind::CallDeadline, ExpirySubject::Call(call_id)) => {
                 Handled::DeadlineReached(deadline_due(self.backend, id, *call_id).await?)
             }
-            (ExpiryKind::Queue, ExpirySubject::Attempt(attempt)) => {
-                Handled::QueueExpired(expire_unclaimed(self.backend, id, attempt).await?)
-            }
+            (ExpiryKind::Queue, ExpirySubject::Attempt(attempt)) => Handled::QueueExpired(
+                expire_unclaimed(self.backend, id, attempt, &self.dispatcher.backoff()).await?,
+            ),
             (ExpiryKind::AttemptLease, ExpirySubject::Attempt(attempt)) => {
-                Handled::AttemptLeaseEnded(lease_lost(self.backend, id, attempt).await?)
+                Handled::AttemptLeaseEnded(
+                    lease_lost(self.backend, id, attempt, &self.dispatcher.backoff()).await?,
+                )
             }
             (ExpiryKind::AttemptTimeout, ExpirySubject::Attempt(attempt)) => {
-                Handled::AttemptTimedOut(stop_timed_out_attempt(self.backend, id, attempt).await?)
+                Handled::AttemptTimedOut(
+                    stop_timed_out_attempt(self.backend, id, attempt, &self.dispatcher.backoff())
+                        .await?,
+                )
             }
             (ExpiryKind::Progress, ExpirySubject::Attempt(attempt)) => {
-                Handled::SilentAttemptStopped(stop_silent_attempt(self.backend, id, attempt).await?)
+                Handled::SilentAttemptStopped(
+                    stop_silent_attempt(self.backend, id, attempt, &self.dispatcher.backoff())
+                        .await?,
+                )
             }
             (ExpiryKind::StopGrace, ExpirySubject::Attempt(attempt)) => {
                 Handled::StopGraceEnded(give_up_stopping(self.backend, id, attempt).await?)

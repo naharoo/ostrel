@@ -15,8 +15,9 @@ const MINIMUM_HEADROOM: Duration = Duration::from_millis(100);
 
 /// Which backoff a retry waits: a draw answering a number below the bound it is given, in microseconds. A
 /// number at or above the bound wraps, so no draw leaves the jitter.
+#[derive(Clone, Copy)]
 pub struct BackoffDraw<'a> {
-    pub below: &'a dyn Fn(NonZeroU64) -> u64,
+    pub below: &'a (dyn Fn(NonZeroU64) -> u64 + Sync),
 }
 
 impl BackoffDraw<'static> {

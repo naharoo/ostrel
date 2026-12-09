@@ -14,6 +14,7 @@ use super::super::mod_test::{
     Fixture, dispatchable, dispatcher, first, fixture_with_clocks, group, housekeeping,
 };
 use super::super::{DispatchableCall, Dispatched, Dispatcher, PreClaimOutcome, expire_unclaimed};
+use crate::retry_decision::BackoffDraw;
 use crate::test_backend::FakeCall;
 use crate::test_support::{backend_clock, local_clock};
 
@@ -807,7 +808,7 @@ async fn an_at_least_once_wait_that_ends_ends_the_first_attempt_queued_for_any_g
     backend_time.advance(WAIT).unwrap();
     fixture.backend.take_calls();
 
-    expire_unclaimed(&fixture.backend, &entry, &attempt)
+    expire_unclaimed(&fixture.backend, &entry, &attempt, &BackoffDraw::UNIFORM)
         .await
         .expect("the queue expiry ends the call");
 

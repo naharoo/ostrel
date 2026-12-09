@@ -166,6 +166,7 @@ async fn complete_in_session(
         session,
         &fixture.attempt,
         reported,
+        &BackoffDraw::UNIFORM,
     )
     .await
 }
@@ -606,6 +607,7 @@ async fn a_result_for_an_attempt_no_session_ever_claimed_is_unknown() {
         &fixture.session,
         &unknown,
         ReportedResult::Cancelled,
+        &BackoffDraw::UNIFORM,
     )
     .await;
 
@@ -1070,6 +1072,7 @@ async fn a_contract_the_node_no_longer_holds_asks_the_responder_to_deliver_the_r
         &fixture.session,
         &fixture.attempt,
         ReportedResult::Response(encoded(ORDER, "id", "o-1")),
+        &BackoffDraw::UNIFORM,
     )
     .await
     .expect_err("the node holds no revision of the contract");
@@ -1102,6 +1105,7 @@ async fn a_cancel_acknowledgement_needs_no_schema() {
         &fixture.session,
         &fixture.attempt,
         ReportedResult::Cancelled,
+        &BackoffDraw::UNIFORM,
     )
     .await;
 
@@ -1156,6 +1160,7 @@ async fn a_result_for_a_branch_a_unicast_call_has_not_is_unknown() {
         &fixture.session,
         &branched,
         ReportedResult::Cancelled,
+        &BackoffDraw::UNIFORM,
     )
     .await;
 
@@ -1255,6 +1260,7 @@ async fn complete_second(
         &fixture.session,
         second,
         reported,
+        &BackoffDraw::UNIFORM,
     )
     .await
 }
@@ -1511,6 +1517,7 @@ async fn a_failure_reported_for_one_branch_is_retried_for_that_branch_alone() {
         &BroadcastFixture::session("eu"),
         &attempt,
         a_failure(),
+        &BackoffDraw::UNIFORM,
     )
     .await;
 
@@ -1541,6 +1548,7 @@ async fn a_failure_reported_for_one_branch_that_the_policy_does_not_retry_ends_t
         &BroadcastFixture::session("us"),
         &attempt,
         a_failure(),
+        &BackoffDraw::UNIFORM,
     )
     .await;
 
@@ -1575,6 +1583,7 @@ async fn a_result_reported_by_the_session_of_another_branch_is_refused_and_chang
         &BroadcastFixture::session("us"),
         &fleet.attempt("eu", 1),
         a_failure(),
+        &BackoffDraw::UNIFORM,
     )
     .await;
 

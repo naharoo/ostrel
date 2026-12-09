@@ -8,7 +8,7 @@ use ostrel_proto::identifiers::AttemptRef;
 use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 
 use crate::attempt_end::next_after;
-use crate::retry_decision::PROGRESS_TIMEOUT;
+use crate::retry_decision::{BackoffDraw, PROGRESS_TIMEOUT};
 
 /// What the expiry of an attempt's progress interval did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +33,7 @@ pub async fn stop_silent_attempt(
     backend: &dyn Backend,
     entry: &ExpiryId,
     attempt: &AttemptRef,
+    draw: &BackoffDraw<'_>,
 ) -> Result<SilentAttempt, BackendError> {
     let Some(record) = backend.call(&attempt.call_id).await? else {
         return acknowledge(backend, entry).await;
@@ -48,6 +49,7 @@ pub async fn stop_silent_attempt(
         attempt.attempt,
         &silent,
         backend.now().await?,
+        draw,
     );
     let retried = matches!(next, Next::StopAndRetryAt(_));
     let stop = Resolve {

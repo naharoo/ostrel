@@ -11,6 +11,7 @@ use super::group_selection::{GroupSelection, GroupSelectionError};
 use super::op_of;
 use super::pre_claim::PreClaimOutcome;
 use crate::attempt_end::{allows_retries, next_after};
+use crate::retry_decision::BackoffDraw;
 
 /// What the expiry of an unclaimed invocation did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,11 +58,12 @@ pub enum QueueExpiryError {
 /// groups it could have been claimed from: the group whose queue holds it, or, for the unassigned queue, the groups
 /// the call allows. The Backend answers `Stale` once its clock has reached
 /// the call's deadline, which keeps a redelivery whose queue expiry is the deadline from deciding the outcome
-/// twice.
+/// twice. `draw` decides the jitter of the backoff of a retry.
 pub async fn expire_unclaimed(
     backend: &dyn Backend,
     entry: &ExpiryId,
     attempt: &AttemptRef,
+    draw: &BackoffDraw<'_>,
 ) -> Result<QueueExpiry, QueueExpiryError> {
     let call_id = attempt.call_id;
     let Some(record) = backend.call(&call_id).await? else {
@@ -99,6 +101,7 @@ pub async fn expire_unclaimed(
             attempt.attempt,
             &outcome.outcome(),
             backend.now().await?,
+            draw,
         )
     } else {
         Next::Final

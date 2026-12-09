@@ -1730,7 +1730,7 @@ mod retries {
             .clock
             .advance(Duration::from_secs(5))
             .expect("the test clock stays in range");
-        let expiry = expire_unclaimed(&fixture.backend, &queued, &attempt)
+        let expiry = expire_unclaimed(&fixture.backend, &queued, &attempt, &BackoffDraw::UNIFORM)
             .await
             .expect("the expiry is handled");
         fixture
@@ -1870,7 +1870,7 @@ mod retries {
             ))
             .expect("the test clock stays in range");
 
-        let expiry = expire_unclaimed(&fixture.backend, &queued, &attempt)
+        let expiry = expire_unclaimed(&fixture.backend, &queued, &attempt, &BackoffDraw::UNIFORM)
             .await
             .expect("the expiry is handled");
         assert_eq!(
@@ -1961,7 +1961,7 @@ mod retries {
             .expiry_entry(ExpiryKind::Queue, &ExpirySubject::Attempt(retry.clone()))
             .expect("the dispatched retry has a Queue entry");
 
-        let expiry = expire_unclaimed(&fixture.backend, &queued, &retry)
+        let expiry = expire_unclaimed(&fixture.backend, &queued, &retry, &BackoffDraw::UNIFORM)
             .await
             .expect("the expiry is handled");
 
@@ -2012,7 +2012,7 @@ mod retries {
             .expect("the dispatched retry has a Queue entry");
         fixture.backend.take_calls();
 
-        let expiry = expire_unclaimed(&fixture.backend, &queued, &retry)
+        let expiry = expire_unclaimed(&fixture.backend, &queued, &retry, &BackoffDraw::UNIFORM)
             .await
             .expect("the expiry is handled");
 
@@ -2243,9 +2243,14 @@ mod retries {
         let (lease, _) = fixture
             .attempt_entry(ExpiryKind::AttemptLease)
             .expect("a claimed attempt has a lease");
-        crate::attempt_lease::lease_lost(&fixture.backend, &lease, &fixture.attempt)
-            .await
-            .expect("the lost lease ends the attempt");
+        crate::attempt_lease::lease_lost(
+            &fixture.backend,
+            &lease,
+            &fixture.attempt,
+            &BackoffDraw::UNIFORM,
+        )
+        .await
+        .expect("the lost lease ends the attempt");
         fixture
             .clock
             .advance(Duration::from_secs(1))
@@ -2283,9 +2288,14 @@ mod retries {
         let (lease, _) = fixture
             .attempt_entry(ExpiryKind::AttemptLease)
             .expect("a claimed attempt has a lease");
-        crate::attempt_lease::lease_lost(&fixture.backend, &lease, &fixture.attempt)
-            .await
-            .expect("the lost lease ends the attempt");
+        crate::attempt_lease::lease_lost(
+            &fixture.backend,
+            &lease,
+            &fixture.attempt,
+            &BackoffDraw::UNIFORM,
+        )
+        .await
+        .expect("the lost lease ends the attempt");
         fixture
             .clock
             .advance(Duration::from_secs(1))

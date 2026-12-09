@@ -13,6 +13,7 @@ use ostrel_registry::schema_validation::PayloadSchema;
 use prost_reflect::DescriptorPool;
 
 use crate::attempt_end::{allows_retries, next_after};
+use crate::retry_decision::BackoffDraw;
 
 use super::result::{
     CheckableResult, ReportedResult, ResultSchema, unchecked_result, validated_result,
@@ -116,6 +117,7 @@ pub async fn complete_attempt(
     session: &SessionId,
     attempt: &AttemptRef,
     reported: ReportedResult,
+    draw: &BackoffDraw<'_>,
 ) -> Result<(), ResultRefused> {
     let call_id = attempt.call_id;
     let record = backend
@@ -155,6 +157,7 @@ pub async fn complete_attempt(
             attempt.attempt,
             &outcome,
             backend.now().await.map_err(ResultRefused::Backend)?,
+            draw,
         ),
         None => Next::Final,
     };

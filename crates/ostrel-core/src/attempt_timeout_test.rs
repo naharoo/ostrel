@@ -89,9 +89,14 @@ async fn a_timed_out_attempt_the_policy_retries_stops_and_its_call_waits_for_the
     let now = fixture.clock.now();
     let retry_at = Ts::try_from(now.unix_micros() + 1_000_000).expect("the test instant is valid");
 
-    let ended = stop_timed_out_attempt(&fixture.backend, &entry, &fixture.attempt)
-        .await
-        .expect("the attempt timed out");
+    let ended = stop_timed_out_attempt(
+        &fixture.backend,
+        &entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the attempt timed out");
 
     assert_eq!(ended, TimedOutAttempt::StoppedForRetry);
     assert!(
@@ -174,9 +179,14 @@ async fn a_timed_out_attempt_the_policy_does_not_retry_stops_with_the_timeout_pe
         .advance(PAST_THE_ATTEMPT_TIMEOUT)
         .expect("the test clock stays in range");
 
-    let ended = stop_timed_out_attempt(&fixture.backend, &entry, &fixture.attempt)
-        .await
-        .expect("the attempt timed out");
+    let ended = stop_timed_out_attempt(
+        &fixture.backend,
+        &entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the attempt timed out");
 
     assert_eq!(ended, TimedOutAttempt::Stopped);
     assert!(fixture.backend.take_calls().contains(&timeout_of(
@@ -216,9 +226,14 @@ async fn a_timed_out_attempt_of_an_at_most_once_call_is_never_retried_even_when_
         .advance(PAST_THE_ATTEMPT_TIMEOUT)
         .expect("the test clock stays in range");
 
-    let ended = stop_timed_out_attempt(&fixture.backend, &entry, &fixture.attempt)
-        .await
-        .expect("the attempt timed out");
+    let ended = stop_timed_out_attempt(
+        &fixture.backend,
+        &entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the attempt timed out");
 
     assert_eq!(ended, TimedOutAttempt::Stopped);
     assert_eq!(
@@ -250,9 +265,14 @@ async fn the_timeout_of_an_attempt_that_already_ended_acknowledges_its_entry() {
     let completed = fixture.backend.outcome_of(&fixture.call_id);
     fixture.backend.take_calls();
 
-    let ended = stop_timed_out_attempt(&fixture.backend, &entry, &fixture.attempt)
-        .await
-        .expect("there is no attempt left to stop");
+    let ended = stop_timed_out_attempt(
+        &fixture.backend,
+        &entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("there is no attempt left to stop");
 
     assert_eq!(ended, TimedOutAttempt::Stale);
     assert!(
@@ -275,9 +295,14 @@ async fn the_timeout_of_an_attempt_whose_call_is_gone_acknowledges_its_entry_and
     fixture.backend.lose_record(fixture.call_id);
     fixture.backend.take_calls();
 
-    let ended = stop_timed_out_attempt(&fixture.backend, &entry, &fixture.attempt)
-        .await
-        .expect("a call that is gone has no attempt to stop");
+    let ended = stop_timed_out_attempt(
+        &fixture.backend,
+        &entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("a call that is gone has no attempt to stop");
 
     assert_eq!(ended, TimedOutAttempt::Stale);
     assert_eq!(
@@ -302,7 +327,13 @@ async fn a_timeout_whose_call_cannot_be_read_is_reported_and_keeps_its_entry() {
     fixture.backend.fail(FailingMethod::Call, 1);
     fixture.backend.take_calls();
 
-    let failed = stop_timed_out_attempt(&fixture.backend, &entry, &fixture.attempt).await;
+    let failed = stop_timed_out_attempt(
+        &fixture.backend,
+        &entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await;
 
     assert!(
         matches!(failed, Err(BackendError::NotExecuted { .. })),
@@ -328,7 +359,13 @@ async fn a_timeout_entry_the_backend_would_not_acknowledge_is_reported() {
     fixture.backend.script_resolves([TransitionReply::Stale]);
     fixture.backend.fail(FailingMethod::AckExpired, 1);
 
-    let failed = stop_timed_out_attempt(&fixture.backend, &entry, &fixture.attempt).await;
+    let failed = stop_timed_out_attempt(
+        &fixture.backend,
+        &entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await;
 
     assert!(
         matches!(failed, Err(BackendError::NotExecuted { .. })),
@@ -349,7 +386,13 @@ async fn a_timeout_the_backend_did_not_take_is_reported_and_keeps_its_entry() {
         .backend
         .script_resolves([TransitionReply::NotExecuted]);
 
-    let failed = stop_timed_out_attempt(&fixture.backend, &entry, &fixture.attempt).await;
+    let failed = stop_timed_out_attempt(
+        &fixture.backend,
+        &entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await;
 
     assert!(
         matches!(failed, Err(BackendError::NotExecuted { .. })),
@@ -373,9 +416,14 @@ async fn stopped_for_a_retry() -> CallFixture {
         .clock
         .advance(PAST_THE_ATTEMPT_TIMEOUT)
         .expect("the test clock stays in range");
-    let stopped = stop_timed_out_attempt(&fixture.backend, &entry, &fixture.attempt)
-        .await
-        .expect("the attempt timed out");
+    let stopped = stop_timed_out_attempt(
+        &fixture.backend,
+        &entry,
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the attempt timed out");
     assert_eq!(stopped, TimedOutAttempt::StoppedForRetry);
     fixture.backend.take_calls();
     fixture
@@ -388,6 +436,7 @@ async fn report(fixture: &CallFixture, reported: ReportedResult) -> Result<(), R
         &fixture.session,
         &fixture.attempt,
         reported,
+        &BackoffDraw::UNIFORM,
     )
     .await
 }
@@ -628,7 +677,7 @@ async fn the_timeout_of_one_branch_attempt_stops_it_and_backs_that_branch_off_al
         .entry_of(ExpiryKind::AttemptTimeout, &attempt)
         .expect("a claimed attempt has a timeout");
 
-    let stopped = stop_timed_out_attempt(&fleet.backend, &entry, &attempt)
+    let stopped = stop_timed_out_attempt(&fleet.backend, &entry, &attempt, &BackoffDraw::UNIFORM)
         .await
         .expect("the timeout stops the attempt");
 
@@ -678,7 +727,7 @@ async fn the_timeout_of_one_branch_attempt_that_nothing_retries_leaves_the_timeo
         .entry_of(ExpiryKind::AttemptTimeout, &attempt)
         .expect("a claimed attempt has a timeout");
 
-    let stopped = stop_timed_out_attempt(&fleet.backend, &entry, &attempt)
+    let stopped = stop_timed_out_attempt(&fleet.backend, &entry, &attempt, &BackoffDraw::UNIFORM)
         .await
         .expect("the timeout stops the attempt");
 

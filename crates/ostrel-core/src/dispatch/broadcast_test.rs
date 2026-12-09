@@ -18,6 +18,7 @@ use crate::dispatch::{
     QueueExpiry, Waiters, expire_unclaimed,
 };
 use crate::node_clock::NodeClock;
+use crate::retry_decision::BackoffDraw;
 use crate::test_backend::{FakeBackend, FakeCall};
 use crate::test_support::{
     CREATE, CallSettings, ORDERS_CONTRACT, at_least_once, backend_clock, config, local_clock,
@@ -1108,7 +1109,7 @@ async fn the_queue_expiry_of_a_branch_looks_only_at_the_group_of_that_branch() {
         .expect("the branch has a Queue entry")
         .0;
 
-    let expired = expire_unclaimed(&fixture.backend, &entry, &queued)
+    let expired = expire_unclaimed(&fixture.backend, &entry, &queued, &BackoffDraw::UNIFORM)
         .await
         .expect("the expiry is handled");
 

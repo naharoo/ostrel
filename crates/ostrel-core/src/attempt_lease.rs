@@ -9,6 +9,7 @@ use ostrel_proto::ostrel::Delivery;
 use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 
 use crate::attempt_end::{allows_retries, next_after};
+use crate::retry_decision::BackoffDraw;
 
 /// What the expiry of an attempt's lease did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,12 +42,15 @@ pub enum AttemptLeaseEnded {
 /// heartbeat renews an attempt's lease and moves its entry, so an entry acknowledged here would leave a live
 /// attempt with nothing watching it. It is acknowledged only once no live attempt of that number is left,
 /// which is the only `Stale` that will never need the entry again.
+///
+/// `draw` decides the jitter of the backoff of a retry.
 pub async fn lease_lost(
     backend: &dyn Backend,
     entry: &ExpiryId,
     attempt: &AttemptRef,
+    draw: &BackoffDraw<'_>,
 ) -> Result<AttemptLeaseEnded, BackendError> {
-    let next = continuation(backend, attempt).await?;
+    let next = continuation(backend, attempt, draw).await?;
     let ended = match next {
         Next::Redeliver { .. } => AttemptLeaseEnded::Redelivered,
         Next::RetryAt(_) => AttemptLeaseEnded::Retried,
@@ -71,7 +75,11 @@ pub async fn lease_lost(
 
 /// What follows a lost attempt: a redelivery that waits in the group for as long as the deadline allows, or
 /// the end of the attempt.
-async fn continuation(backend: &dyn Backend, attempt: &AttemptRef) -> Result<Next, BackendError> {
+async fn continuation(
+    backend: &dyn Backend,
+    attempt: &AttemptRef,
+    draw: &BackoffDraw<'_>,
+) -> Result<Next, BackendError> {
     let Some(record) = backend.call(&attempt.call_id).await? else {
         return Ok(Next::Final);
     };
@@ -108,6 +116,7 @@ async fn continuation(backend: &dyn Backend, attempt: &AttemptRef) -> Result<Nex
         attempt.attempt,
         &lost,
         now,
+        draw,
     ))
 }
 

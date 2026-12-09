@@ -213,6 +213,7 @@ impl Dispatcher<'_> {
                 call.attempt(),
                 &outcome.outcome(),
                 now,
+                &self.backoff,
             )
         } else {
             Next::Final

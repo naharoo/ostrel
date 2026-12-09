@@ -49,6 +49,7 @@ async fn a_failure_the_policy_retries_is_retried_after_the_first_backoff() {
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         now,
+        &BackoffDraw::UNIFORM,
     );
 
     assert_eq!(next, Next::RetryAt(one_second_after(now)));
@@ -70,6 +71,7 @@ async fn a_failure_the_policy_does_not_list_is_final() {
         AttemptNumber::FIRST,
         &failed(OutcomeCode::NoResponders),
         now,
+        &BackoffDraw::UNIFORM,
     );
     let not_listed = next_after(
         &record,
@@ -77,6 +79,7 @@ async fn a_failure_the_policy_does_not_list_is_final() {
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         now,
+        &BackoffDraw::UNIFORM,
     );
 
     assert_eq!(listed, Next::RetryAt(one_second_after(now)));
@@ -104,6 +107,7 @@ async fn a_policy_that_allows_one_attempt_never_retries() {
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         now,
+        &BackoffDraw::UNIFORM,
     );
     let two = next_after(
         &two_attempts.record().await,
@@ -111,6 +115,7 @@ async fn a_policy_that_allows_one_attempt_never_retries() {
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         now,
+        &BackoffDraw::UNIFORM,
     );
 
     assert_eq!(one, Next::Final);
@@ -128,6 +133,7 @@ async fn a_call_with_no_retry_policy_is_final() {
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         fixture.clock.now(),
+        &BackoffDraw::UNIFORM,
     );
 
     assert_eq!(next, Next::Final);
@@ -148,6 +154,7 @@ async fn an_attempt_that_may_have_run_is_not_retried_for_an_at_most_once_call() 
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderLost),
         fixture.clock.now(),
+        &BackoffDraw::UNIFORM,
     );
 
     assert_eq!(next, Next::Final);
@@ -169,6 +176,7 @@ async fn an_attempt_that_may_have_run_is_retried_for_an_at_least_once_call() {
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderLost),
         now,
+        &BackoffDraw::UNIFORM,
     );
 
     assert_eq!(next, Next::RetryAt(one_second_after(now)));
@@ -189,6 +197,7 @@ async fn an_attempt_that_is_no_longer_the_current_one_is_never_retried() {
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         now,
+        &BackoffDraw::UNIFORM,
     );
     let of_stale = next_after(
         &moved_on,
@@ -196,6 +205,7 @@ async fn an_attempt_that_is_no_longer_the_current_one_is_never_retried() {
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         now,
+        &BackoffDraw::UNIFORM,
     );
 
     assert_eq!(of_current, Next::RetryAt(one_second_after(now)));
@@ -216,6 +226,7 @@ async fn a_call_that_already_has_a_pending_outcome_is_not_retried() {
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         now,
+        &BackoffDraw::UNIFORM,
     );
     let pending = next_after(
         &with_pending,
@@ -223,6 +234,7 @@ async fn a_call_that_already_has_a_pending_outcome_is_not_retried() {
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         now,
+        &BackoffDraw::UNIFORM,
     );
 
     assert_eq!(free, Next::RetryAt(one_second_after(now)));
@@ -245,6 +257,7 @@ async fn a_call_with_a_cancel_is_not_retried() {
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         fixture.clock.now(),
+        &BackoffDraw::UNIFORM,
     );
 
     assert_eq!(next, Next::Final);
@@ -268,6 +281,7 @@ async fn a_retry_that_could_not_finish_before_the_deadline_is_not_made() {
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         short.clock.now(),
+        &BackoffDraw::UNIFORM,
     );
     let in_time = next_after(
         &long.record().await,
@@ -275,6 +289,7 @@ async fn a_retry_that_could_not_finish_before_the_deadline_is_not_made() {
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         long.clock.now(),
+        &BackoffDraw::UNIFORM,
     );
 
     assert_eq!(too_late, Next::Final);
@@ -298,6 +313,7 @@ async fn the_retries_already_scheduled_are_the_budget_and_the_backoff_grows_with
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         now,
+        &BackoffDraw::UNIFORM,
     );
     record.branches[0].retries = 2;
     let third = next_after(
@@ -306,6 +322,7 @@ async fn the_retries_already_scheduled_are_the_budget_and_the_backoff_grows_with
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         now,
+        &BackoffDraw::UNIFORM,
     );
 
     assert_eq!(
@@ -346,6 +363,7 @@ async fn an_attempt_timeout_the_policy_retries_stops_the_attempt_and_schedules_t
         AttemptNumber::FIRST,
         &attempt_timeout(),
         now,
+        &BackoffDraw::UNIFORM,
     );
 
     assert_eq!(next, Next::StopAndRetryAt(one_second_after(now)));
@@ -363,6 +381,7 @@ async fn an_attempt_timeout_of_an_at_most_once_call_stops_the_attempt_and_is_nev
         AttemptNumber::FIRST,
         &attempt_timeout(),
         fixture.clock.now(),
+        &BackoffDraw::UNIFORM,
     );
 
     assert_eq!(next, stops_with(attempt_timeout()));
@@ -383,6 +402,7 @@ async fn an_attempt_timeout_the_policy_does_not_list_stops_the_attempt_with_the_
         AttemptNumber::FIRST,
         &attempt_timeout(),
         fixture.clock.now(),
+        &BackoffDraw::UNIFORM,
     );
 
     assert_eq!(next, stops_with(attempt_timeout()));
@@ -400,6 +420,7 @@ async fn an_attempt_timeout_of_a_call_with_no_retry_policy_stops_the_attempt_wit
         AttemptNumber::FIRST,
         &attempt_timeout(),
         fixture.clock.now(),
+        &BackoffDraw::UNIFORM,
     );
 
     assert_eq!(next, stops_with(attempt_timeout()));
@@ -417,6 +438,7 @@ async fn an_attempt_timeout_after_the_last_attempt_stops_the_attempt_with_the_ti
         AttemptNumber::FIRST,
         &attempt_timeout(),
         fixture.clock.now(),
+        &BackoffDraw::UNIFORM,
     );
 
     assert_eq!(next, stops_with(attempt_timeout()));
@@ -441,6 +463,7 @@ async fn an_attempt_timeout_whose_retry_could_not_finish_before_the_deadline_is_
         AttemptNumber::FIRST,
         &attempt_timeout(),
         fixture.clock.now(),
+        &BackoffDraw::UNIFORM,
     );
     let with_room = next_after(
         &roomy.record().await,
@@ -448,6 +471,7 @@ async fn an_attempt_timeout_whose_retry_could_not_finish_before_the_deadline_is_
         AttemptNumber::FIRST,
         &attempt_timeout(),
         roomy.clock.now(),
+        &BackoffDraw::UNIFORM,
     );
 
     assert_eq!(next, stops_with(attempt_timeout()));
@@ -472,6 +496,7 @@ async fn the_attempt_timeout_of_the_policy_is_the_time_a_retry_must_leave_before
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         leaves_a_tenth.clock.now(),
+        &BackoffDraw::UNIFORM,
     );
     let whole = next_after(
         &leaves_the_whole_timeout.record().await,
@@ -479,6 +504,7 @@ async fn the_attempt_timeout_of_the_policy_is_the_time_a_retry_must_leave_before
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         leaves_the_whole_timeout.clock.now(),
+        &BackoffDraw::UNIFORM,
     );
 
     assert_eq!(
@@ -502,6 +528,7 @@ async fn an_attempt_timeout_of_an_attempt_that_is_no_longer_the_current_one_is_n
         AttemptNumber::FIRST,
         &attempt_timeout(),
         now,
+        &BackoffDraw::UNIFORM,
     );
     let next = next_after(
         &record,
@@ -509,6 +536,7 @@ async fn an_attempt_timeout_of_an_attempt_that_is_no_longer_the_current_one_is_n
         AttemptNumber::FIRST,
         &attempt_timeout(),
         now,
+        &BackoffDraw::UNIFORM,
     );
 
     assert_eq!(of_current, Next::StopAndRetryAt(one_second_after(now)));
@@ -533,6 +561,7 @@ async fn an_attempt_timeout_of_a_call_that_has_a_pending_outcome_or_a_cancel_is_
         AttemptNumber::FIRST,
         &attempt_timeout(),
         fixture.clock.now(),
+        &BackoffDraw::UNIFORM,
     );
     assert_eq!(
         free,
@@ -546,6 +575,7 @@ async fn an_attempt_timeout_of_a_call_that_has_a_pending_outcome_or_a_cancel_is_
             AttemptNumber::FIRST,
             &attempt_timeout(),
             fixture.clock.now(),
+            &BackoffDraw::UNIFORM,
         );
 
         assert_eq!(next, stops_with(attempt_timeout()));
@@ -563,6 +593,7 @@ async fn a_deadline_exceeded_that_is_not_an_attempt_timeout_is_not_retried_as_on
         AttemptNumber::FIRST,
         &failed(OutcomeCode::DeadlineExceeded),
         fixture.clock.now(),
+        &BackoffDraw::UNIFORM,
     );
 
     assert_eq!(next, Next::Final);
@@ -588,6 +619,7 @@ async fn a_progress_timeout_the_policy_retries_stops_the_attempt_and_schedules_t
         AttemptNumber::FIRST,
         &progress_timeout(),
         now,
+        &BackoffDraw::UNIFORM,
     );
 
     assert_eq!(next, Next::StopAndRetryAt(one_second_after(now)));
@@ -605,6 +637,7 @@ async fn a_progress_timeout_of_an_at_most_once_call_stops_the_attempt_and_is_nev
         AttemptNumber::FIRST,
         &progress_timeout(),
         fixture.clock.now(),
+        &BackoffDraw::UNIFORM,
     );
 
     assert_eq!(next, stops_with(progress_timeout()));
@@ -621,6 +654,7 @@ async fn a_progress_timeout_is_retried_as_a_responder_failure_and_not_as_an_atte
         AttemptNumber::FIRST,
         &progress_timeout(),
         fixture.clock.now(),
+        &BackoffDraw::UNIFORM,
     );
 
     assert_eq!(next, stops_with(progress_timeout()));
@@ -637,6 +671,7 @@ async fn an_attempt_timeout_is_not_retried_by_a_policy_that_lists_only_responder
         AttemptNumber::FIRST,
         &attempt_timeout(),
         fixture.clock.now(),
+        &BackoffDraw::UNIFORM,
     );
 
     assert_eq!(next, stops_with(attempt_timeout()));
@@ -657,6 +692,7 @@ async fn a_progress_timeout_after_the_last_attempt_stops_the_attempt_with_the_fa
         AttemptNumber::FIRST,
         &progress_timeout(),
         fixture.clock.now(),
+        &BackoffDraw::UNIFORM,
     );
 
     assert_eq!(next, stops_with(progress_timeout()));
@@ -673,6 +709,7 @@ async fn a_progress_timeout_of_an_attempt_that_is_no_longer_the_current_one_is_n
         AttemptNumber::try_from(2).expect("two is an attempt number"),
         &progress_timeout(),
         fixture.clock.now(),
+        &BackoffDraw::UNIFORM,
     );
 
     assert_eq!(next, stops_with(progress_timeout()));
@@ -724,6 +761,7 @@ async fn a_branch_is_retried_by_its_own_budget_and_never_by_another_branchs() {
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         now,
+        &BackoffDraw::UNIFORM,
     );
     let fresh = next_after(
         &record,
@@ -731,6 +769,7 @@ async fn a_branch_is_retried_by_its_own_budget_and_never_by_another_branchs() {
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         now,
+        &BackoffDraw::UNIFORM,
     );
 
     assert_eq!(spent, Next::Final, "east used its two retries");
@@ -751,6 +790,7 @@ async fn a_branch_that_has_moved_on_to_another_attempt_is_not_retried_for_the_ol
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         now,
+        &BackoffDraw::UNIFORM,
     );
     let current = next_after(
         &record,
@@ -758,6 +798,7 @@ async fn a_branch_that_has_moved_on_to_another_attempt_is_not_retried_for_the_ol
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         now,
+        &BackoffDraw::UNIFORM,
     );
 
     assert_eq!(moved_on, Next::Final);
@@ -778,6 +819,7 @@ async fn a_pending_outcome_of_one_branch_does_not_stop_another_branch_retrying()
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         now,
+        &BackoffDraw::UNIFORM,
     );
     let free = next_after(
         &record,
@@ -785,6 +827,7 @@ async fn a_pending_outcome_of_one_branch_does_not_stop_another_branch_retrying()
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         now,
+        &BackoffDraw::UNIFORM,
     );
 
     assert_eq!(pending, Next::Final);
@@ -804,6 +847,7 @@ async fn an_attempt_timeout_of_a_branch_stops_it_with_the_retry_scheduled_beside
         AttemptNumber::FIRST,
         &attempt_timeout(),
         now,
+        &BackoffDraw::UNIFORM,
     );
 
     assert_eq!(next, Next::StopAndRetryAt(one_second_after(now)));
@@ -821,6 +865,7 @@ async fn a_branch_the_record_does_not_hold_is_never_retried() {
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         fixture.clock.now(),
+        &BackoffDraw::UNIFORM,
     );
     let other = next_after(
         &record,
@@ -828,6 +873,7 @@ async fn a_branch_the_record_does_not_hold_is_never_retried() {
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         fixture.clock.now(),
+        &BackoffDraw::UNIFORM,
     );
 
     assert_eq!(unicast, Next::Final);

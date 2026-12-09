@@ -51,6 +51,7 @@ pub use self::session_token::{SessionToken, Unauthenticated};
 pub use self::settings::{Capacity, InstanceLabels, InstanceLabelsError};
 use crate::dispatch::{Dispatcher, GroupDraw};
 use crate::node_clock::NodeClock;
+use crate::retry_decision::BackoffDraw;
 use crate::subscriptions::Subscriptions;
 /// The Backend types these use cases carry, re-exported for the driving adapter that serves a Session and
 /// may not depend on `ostrel-backend` itself.
@@ -171,6 +172,7 @@ pub struct ResponderSessions<'a> {
     node_id: NodeId,
     subscriptions: Subscriptions,
     waking: Option<Waking>,
+    backoff: BackoffDraw<'a>,
 }
 
 struct Waking {
@@ -206,7 +208,15 @@ impl<'a> ResponderSessions<'a> {
             node_id,
             subscriptions: Subscriptions::of_node(backend.capabilities(), node_id),
             waking: None,
+            backoff: BackoffDraw::UNIFORM,
         }
+    }
+
+    /// Draws the jitter of the backoff of the retry a result asks for, and of the calls this node dispatches
+    /// when a registration wakes them, from `backoff`, which is the uniform draw unless a node says otherwise.
+    #[must_use]
+    pub fn backing_off_by(self, backoff: BackoffDraw<'a>) -> Self {
+        Self { backoff, ..self }
     }
 
     /// A registration this node accepts dispatches the calls waiting for the responders of its ops at once,
@@ -333,7 +343,8 @@ impl<'a> ResponderSessions<'a> {
             self.clock,
             &waking.housekeeping,
             GroupDraw::UNIFORM,
-        );
+        )
+        .backing_off_by(self.backoff);
         for op in ops {
             if let Err(error) = dispatcher.dispatch_waiting(op).await {
                 tracing::warn!(%op, %error, "the calls waiting for a registered op were not dispatched; their reaper does");
@@ -597,6 +608,7 @@ impl<'a> ResponderSessions<'a> {
             &instance.session_id,
             attempt,
             reported,
+            &self.backoff,
         )
         .await;
         if matches!(

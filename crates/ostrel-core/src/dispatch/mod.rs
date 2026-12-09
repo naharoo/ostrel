@@ -26,6 +26,7 @@ pub use self::queue_expiry::{QueueExpiry, QueueExpiryError, expire_unclaimed};
 pub use self::waiters::{WAITER_CAP, Waiters};
 use crate::attempt_end::next_after;
 use crate::node_clock::{NodeClock, instant_after};
+use crate::retry_decision::BackoffDraw;
 
 /// What the dispatch of a call's attempt did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +80,7 @@ pub struct Dispatcher<'a> {
     claim_grace: Duration,
     recheck_interval: Duration,
     draw: GroupDraw<'a>,
+    backoff: BackoffDraw<'a>,
     waiters: Option<&'a Waiters>,
 }
 
@@ -95,8 +97,21 @@ impl<'a> Dispatcher<'a> {
             claim_grace: housekeeping.claim_grace.as_duration(),
             recheck_interval: housekeeping.wait_recheck_interval.as_duration(),
             draw,
+            backoff: BackoffDraw::UNIFORM,
             waiters: None,
         }
+    }
+
+    /// Draws the jitter of the backoff of every retry this dispatcher schedules from `backoff`, which is the
+    /// uniform draw unless a node says otherwise.
+    #[must_use]
+    pub fn backing_off_by(self, backoff: BackoffDraw<'a>) -> Self {
+        Self { backoff, ..self }
+    }
+
+    /// The draw of the backoff of the retries of this dispatcher's node, which its reapers follow.
+    pub fn backoff(&self) -> BackoffDraw<'a> {
+        self.backoff
     }
 
     /// Enqueues the invocation of the call's attempt in the group that was selected, or ends the attempt with
@@ -207,6 +222,7 @@ impl<'a> Dispatcher<'a> {
                 call.attempt(),
                 &outcome.outcome(),
                 self.backend.now().await?,
+                &self.backoff,
             )
         } else {
             Next::Final

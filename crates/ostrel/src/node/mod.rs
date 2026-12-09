@@ -38,6 +38,7 @@ use ostrel_core::node_clock::{BACKEND_TIME_REFRESH_INTERVAL, NodeClock};
 use ostrel_core::node_lease::NodeLease;
 use ostrel_core::reapers::Reapers;
 use ostrel_core::responders::{ResponderSessions, wake_channel};
+use ostrel_core::retry_decision::BackoffDraw;
 use ostrel_core::sdk_support::SupportWindow;
 use ostrel_core::stop_notices::{StopNotices, follow_stops};
 use ostrel_core::sweepers::Sweepers;
@@ -357,6 +358,7 @@ async fn starting(
             .holding_waiters(waiters),
         ));
         let waiting = Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM)
+            .backing_off_by(BackoffDraw::UNIFORM)
             .holding(waiters);
         let waiters_stop = ports.signal();
         let notified = backend.capabilities().notifications;
@@ -388,6 +390,7 @@ async fn starting(
                 &config.caps,
                 node_id,
             )
+            .backing_off_by(BackoffDraw::UNIFORM)
             .waking_waiting_calls(&config.housekeeping, wake_requests),
         ));
         let waking = ports.signal();
@@ -532,7 +535,8 @@ async fn housekeeping_loops(loops: Loops<'_>) {
     } = loops;
     let reapers = Reapers::new(
         backend,
-        Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM),
+        Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM)
+            .backing_off_by(BackoffDraw::UNIFORM),
         &config.housekeeping,
         IntervalJitter::UNIFORM,
     )
