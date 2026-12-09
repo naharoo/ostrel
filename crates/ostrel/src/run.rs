@@ -14,6 +14,7 @@ use crate::cli::{
 use crate::config_check::{self, BackendReach, ConfigProblems, Secrets};
 use crate::contract::{self, ContractAnswer, ContractEndpoint, ContractRefused};
 use crate::io::Io;
+use crate::node::DecorateBackend;
 use crate::{keygen, secret_hash, version};
 use crate::{node, signals};
 use ostrel_registry::pipeline::PushMode;
@@ -132,9 +133,22 @@ async fn contracted(
 }
 
 pub async fn run(cli: &Cli, io: &mut Io<'_>) -> Exit {
+    run_decorated(cli, io, Box::new(|opened| opened)).await
+}
+
+/// Runs the subcommand like [`run`]; a node that `serve` starts runs on the Backend `decorate` makes of the one
+/// it opened.
+pub async fn run_decorated(cli: &Cli, io: &mut Io<'_>, decorate: DecorateBackend) -> Exit {
     match &cli.command {
         Command::Serve => {
-            match Box::pin(node::serve(cli, &io.secrets, signals::terminated())).await {
+            match Box::pin(node::serve_decorated(
+                cli,
+                &io.secrets,
+                decorate,
+                signals::terminated(),
+            ))
+            .await
+            {
                 Ok(()) => Exit::Ok,
                 Err(abort) => refuse(io.err, &abort),
             }

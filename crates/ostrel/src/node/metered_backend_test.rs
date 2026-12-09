@@ -937,7 +937,3 @@ async fn each_branch_of_a_broadcast_is_counted_under_its_own_group() {
         Some(1.0)
     );
 }
-
-#[cfg(feature = "chaos")]
-#[path = "interference_test.rs"]
-mod interference_test;

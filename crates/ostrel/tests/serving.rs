@@ -249,7 +249,7 @@ async fn a_node_whose_decorator_returns_a_backend_that_cannot_answer_aborts_its_
     let secrets = secrets();
     let logs = Captured::default();
 
-    let served = serve_decorated(
+    let serving = serve_decorated(
         &cli,
         &secrets,
         Box::new(|_opened| {
@@ -261,8 +261,10 @@ async fn a_node_whose_decorator_returns_a_backend_that_cannot_answer_aborts_its_
         }),
         std::future::pending::<()>(),
     )
-    .with_subscriber(logger_of(&logs))
-    .await;
+    .with_subscriber(logger_of(&logs));
+    let served = tokio::time::timeout(FAILURE_BOUND, Box::pin(serving))
+        .await
+        .map_err(|_elapsed| "the node did not abort its start on the Backend of its decorator")?;
 
     assert!(
         matches!(served, Err(StartupAbort::BackendUnreadable(_))),

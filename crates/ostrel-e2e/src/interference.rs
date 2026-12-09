@@ -12,9 +12,10 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ostrel::node::interference::{self, Interference};
+use ostrel::node::DecorateBackend;
 use ostrel_backend::types::Event;
 
+use crate::chaos_backend::{ChaosBackend, Interference};
 use crate::wait::{GRACE, Stalled, until};
 
 /// The environment variable that names the directory of the files, which the node binary of the harness reads
@@ -41,10 +42,15 @@ fn ack_file(dir: &Path, pid: u32) -> PathBuf {
     dir.join(format!("chaos-{pid}.ack"))
 }
 
-/// Installs the interference of the files in the directory `CHAOS_DIR_VAR` names, if it names one.
-pub fn install_from_environment() {
-    if let Some(dir) = std::env::var_os(CHAOS_DIR_VAR) {
-        interference::install(Arc::new(FileInterference::of_this_process(dir.into())));
+/// The decoration of the node's Backend by the interference of the files in the directory `CHAOS_DIR_VAR`
+/// names, or none where the environment names no directory.
+pub fn decorator_from_environment() -> DecorateBackend {
+    match std::env::var_os(CHAOS_DIR_VAR) {
+        Some(dir) => {
+            let interference = Arc::new(FileInterference::of_this_process(dir.into()));
+            Box::new(move |opened| Box::new(ChaosBackend::new(opened, interference)))
+        }
+        None => Box::new(|opened| opened),
     }
 }
 

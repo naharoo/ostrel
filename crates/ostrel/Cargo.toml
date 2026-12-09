@@ -14,18 +14,12 @@ path = "src/lib.rs"
 name = "ostrel"
 path = "src/main.rs"
 
-[features]
-# Lets a binary that links this crate install an `Interference` into the Backend of its node. Nothing in this crate
-# installs one.
-chaos = []
-
 [dependencies]
 async-trait = { workspace = true }
 axum = { workspace = true, features = ["http1", "http2", "json", "tokio"] }
 base64 = { workspace = true }
 bytes = { workspace = true }
 clap = { workspace = true }
-futures-util = { workspace = true }
 ostrel-auth = { path = "../ostrel-auth" }
 ostrel-backend = { path = "../ostrel-backend" }
 ostrel-backend-memory = { path = "../ostrel-backend-memory" }

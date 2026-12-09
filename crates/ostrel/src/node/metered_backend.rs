@@ -27,8 +27,6 @@ use ostrel_proto::identifiers::{
 use ostrel_proto::ostrel::gateway::v1::BranchResult;
 use tokio::time::Instant;
 
-use super::interference;
-
 /// A Backend that measures what passes through it.
 pub struct MeteredBackend {
     inner: &'static dyn Backend,
@@ -242,7 +240,6 @@ impl Backend for MeteredBackend {
     }
 
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {
-        interference::held("dispatch").await;
         self.measured("dispatch", self.inner.dispatch(call, d))
             .await
     }
@@ -336,10 +333,8 @@ impl Backend for MeteredBackend {
     }
 
     async fn subscribe(&self, channels: &[Channel]) -> Result<EventStream> {
-        let events = self
-            .measured("subscribe", self.inner.subscribe(channels))
-            .await?;
-        Ok(interference::subscribed(events))
+        self.measured("subscribe", self.inner.subscribe(channels))
+            .await
     }
 
     async fn unsubscribe(&self, channels: &[Channel]) -> Result<()> {
