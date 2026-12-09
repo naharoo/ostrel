@@ -39,9 +39,9 @@ use ostrel_backend::types::{
     DispatchSpec, DispatchedAttempt, Event, EventStream, Expired, ExpiryId, ExpiryKind,
     ExpirySubject, GroupInfo, Invocation, LeaseState, LedTo, Made, Moved, NewCall, Next, NodeInfo,
     Page, Paged, PutRevision, RecordEffect, RegFilter, RegRenewal, Registration, RegistrationInfo,
-    Resolve, ResolveReason, ResolveTarget, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
-    Seq, SessionId, SpanId, StoppingMark, StoredResult, StreamItem, StreamRef, StreamState,
-    SweepKind, Target, Transition, WrappedDek, dedup_hash, expires_at,
+    ReportId, Resolve, ResolveReason, ResolveTarget, Revision, RevisionMeta, RevisionNumber,
+    RevisionWrite, Seq, SessionId, SpanId, StoppingMark, StoredResult, StreamItem, StreamRef,
+    StreamState, SweepKind, Target, Transition, WrappedDek, dedup_hash, expires_at,
 };
 use ostrel_backend::{Backend, BackendError, CLAIM_PASS_BOUND, Clock, ManualClock, Result};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -308,6 +308,8 @@ struct StoredCall {
     decided: Option<DecidedOutcome>,
     /// The latest progress report of any attempt of the call.
     progress: Option<Progress>,
+    /// The id of the report the unicast attempt recorded last and the attempt it was reported for.
+    progress_id: Option<(AttemptNumber, ReportId)>,
     /// The span id each attempt's dispatch or redelivery carried, set once per attempt, claimed or not.
     dispatched: Vec<(Branch, DispatchedAttempt)>,
     /// The branches of a Broadcast, one per group of its membership snapshot; empty for a unicast call.
@@ -330,6 +332,8 @@ struct StoredBranch {
     /// While the branch is `QUEUED`, when its invocation leaves the queue of the group named like the branch.
     queued_until: Option<Ts>,
     attempt: Option<StoredAttempt>,
+    /// The id of the report the branch recorded last and the attempt it was reported for.
+    progress_id: Option<(AttemptNumber, ReportId)>,
     /// The response of the attempt that won the branch; empty for a branch that did not answer.
     response: Bytes,
 }
@@ -422,6 +426,24 @@ impl StoredCall {
         if self.span_id_of(branch, attempt).is_none() {
             self.dispatched
                 .push((branch.clone(), DispatchedAttempt { attempt, span_id }));
+        }
+    }
+
+    fn progress_id_of(&self, branch: &Branch) -> Option<(AttemptNumber, ReportId)> {
+        match branch {
+            Branch::Unicast => self.progress_id,
+            Branch::Group(group) => self.branches.get(group)?.progress_id,
+        }
+    }
+
+    fn record_progress_id(&mut self, branch: &Branch, recorded: (AttemptNumber, ReportId)) {
+        match branch {
+            Branch::Unicast => self.progress_id = Some(recorded),
+            Branch::Group(group) => {
+                if let Some(stored) = self.branches.get_mut(group) {
+                    stored.progress_id = Some(recorded);
+                }
+            }
         }
     }
 
@@ -1103,6 +1125,7 @@ impl FakeBackend {
                 collect: None,
                 decided: None,
                 progress: None,
+                progress_id: None,
                 dispatched: Vec::new(),
                 branches: Branches::default(),
             },
@@ -1717,6 +1740,7 @@ impl FakeBackend {
                         pending_outcome: None,
                         queued_until: Some(spec.queue_expires_at),
                         attempt: None,
+                        progress_id: None,
                         response: Bytes::new(),
                     },
                 )
@@ -3292,7 +3316,13 @@ fn renew_attempt(
         .admitted
         .get(&attempt_ref.call_id)
         .and_then(|stored| progress_interval(&stored.call.record));
-    let fresh = entry.progress.as_ref();
+    let fresh = entry.progress.as_ref().filter(|sent| {
+        let recorded = state
+            .admitted
+            .get(&attempt_ref.call_id)
+            .and_then(|stored| stored.progress_id_of(&attempt_ref.branch));
+        recorded != Some((attempt_ref.attempt, sent.id))
+    });
     let live = state
         .admitted
         .get_mut(&attempt_ref.call_id)
@@ -3331,6 +3361,7 @@ fn renew_attempt(
             at: Some(now.into()),
             ..report.progress.clone()
         });
+        stored.record_progress_id(&attempt_ref.branch, (attempt_ref.attempt, report.id));
     }
     schedule_attempt_entry(
         &mut state.expiry,

@@ -5878,6 +5878,52 @@ async fn the_fake_stamps_a_report_with_its_own_time_and_keeps_the_first_stamp_of
 }
 
 #[tokio::test]
+async fn the_fake_records_an_entry_anew_when_another_report_replaced_it_since() {
+    use crate::test_support::{CallFixture, CallSettings};
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let entry = |message: &str| AttemptProgress {
+        attempt_ref: fixture.attempt.clone(),
+        session_id: fixture.session.clone(),
+        node_id: fixture.node_id,
+        lease_ttl: LEASE_TTL,
+        progress: Some(reported(Progress {
+            percent: Some(10),
+            message: message.to_owned(),
+            at: None,
+        })),
+    };
+    let (a, b) = (entry("a"), entry("bb"));
+
+    for sent in [&a, &b] {
+        fixture
+            .backend
+            .progress(std::slice::from_ref(sent))
+            .await
+            .expect("accepted");
+        fixture
+            .clock
+            .advance(Duration::from_secs(1))
+            .expect("the clock advances");
+    }
+    let again_at = fixture.clock.now();
+    fixture
+        .backend
+        .progress(std::slice::from_ref(&a))
+        .await
+        .expect("accepted");
+
+    assert_eq!(
+        fixture.record().await.progress,
+        Some(Progress {
+            percent: Some(10),
+            message: "a".to_owned(),
+            at: Some(again_at.into()),
+        }),
+        "only the last report is remembered, so the first sent after another is recorded anew"
+    );
+}
+
+#[tokio::test]
 async fn the_fake_answers_the_waits_a_test_scripts_and_then_waits_as_it_does_unscripted() {
     let backend = FakeBackend::new(backend_clock());
     let call = dispatchable_call();
