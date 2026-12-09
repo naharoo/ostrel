@@ -24,7 +24,8 @@ use ostrel_testkit::broadcast_contract::Notices;
 
 use crate::broadcast::notice_header;
 use crate::support::{
-    LONGEST_CALL, Test, accepted_frame, broadcast_final_of, broadcast_final_within,
+    BROADCAST_FINAL_BOUND, LONGEST_CALL, Test, accepted_frame, branch_frames_of,
+    broadcast_final_after, broadcast_final_of, broadcast_final_within,
     cluster_serving_broadcast_with, on_a_manual_clock, recorded, registrations_kept_their_sessions,
     triple, until_groups_serve, with_tokens_out_of_reach_of_the_clock,
 };
@@ -32,9 +33,10 @@ use crate::support::{
 const GROUPS: [&str; 3] = ["east", "north", "south"];
 const NODES: usize = 4;
 
-/// The shared seeds leave a combination of the family unreached: these four reach every group that dies, every
-/// node it is hit through, a caller on the node of the dead group, on a node of a surviving group and on a node
-/// with no responder, and a standby on another node than the dead responder's.
+/// One run of a plan per seed is a cluster of four nodes and three responders: these four seeds are the fewest
+/// that reach every group that dies, every node it is hit through, a caller on the node of the dead group, on a
+/// node of a surviving group and on a node with no responder, and a standby on another node than the dead
+/// responder's.
 const COLLECT_SEEDS: [u64; 4] = [1, 3, 32, 9];
 /// A branch as an assertion reads it: group, code, what was executed, detail code and attempts.
 type Seen = (String, WireCode, WireExecuted, String, u32);
@@ -245,6 +247,27 @@ fn quorum_out_of_reach_at_once() -> Plan {
     }
 }
 
+/// `QUORUM(2)`, one survivor answering and one failing: the quorum is not out of reach, since the dead branch
+/// could still answer, so nothing decides the call until the lease of that branch ends, and then it is
+/// `INCOMPLETE`.
+fn quorum_open_for_the_dead_branch() -> Plan {
+    Plan {
+        op: Notices::CONFIRM,
+        scripts: [
+            held(Role::Killed),
+            held(Role::First),
+            failing_after(Role::Second, "second-broke"),
+        ],
+        answering: &[Role::First],
+        failing: &[Role::Second],
+        cancelled: None,
+        decided: Decided::WhenTheLeaseEnds,
+        outcome: (WireCode::Incomplete, WireExecuted::Yes),
+        attempts: 3,
+        branches: [LOST, OK, FAILED],
+    }
+}
+
 fn group_name(group: usize) -> &'static str {
     GROUPS.get(group).copied().unwrap_or_default()
 }
@@ -422,8 +445,11 @@ async fn play(schedule: Schedule, plan: Plan) -> Test {
             done
         }
         Decided::WhenTheLeaseEnds => {
+            let (first, second) = schedule.survivors();
+            let ended =
+                branch_frames_of(&mut stream, &[group_name(first), group_name(second)]).await?;
             cluster.advance_clock_past_the_lease(plan.op, 2).await?;
-            the_final(&mut stream).await?
+            broadcast_final_after(&mut stream, ended, BROADCAST_FINAL_BOUND).await?
         }
     };
     registrations_kept_their_sessions(&cluster, plan.op, &before).await?;
@@ -618,6 +644,10 @@ async fn quorum_unreachable(case: usize) -> Test {
     run(case, quorum_out_of_reach_at_once).await
 }
 
+async fn quorum_open(case: usize) -> Test {
+    run(case, quorum_open_for_the_dead_branch).await
+}
+
 cases!(
     all_ends_incomplete_when_the_dead_branch_ends,
     all_with_a_group_killed
@@ -637,6 +667,10 @@ cases!(
 cases!(
     quorum_is_incomplete_at_once_when_it_is_out_of_reach_and_cancels_the_dead_branch,
     quorum_unreachable
+);
+cases!(
+    quorum_stays_open_for_the_dead_branch_and_is_incomplete_when_its_lease_ends,
+    quorum_open
 );
 cases!(all_at_least_once_redelivers_the_dead_branch, redelivered);
 

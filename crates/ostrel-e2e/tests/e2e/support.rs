@@ -449,7 +449,15 @@ pub(crate) async fn broadcast_final_within<Out>(
     stream: &mut RawStream<Out, InvokeServerFrame>,
     bound: Duration,
 ) -> Result<Final, Box<dyn Error>> {
-    let mut frames = Vec::new();
+    broadcast_final_after(stream, Vec::new(), bound).await
+}
+
+/// [`broadcast_final_within`] for a stream whose `branch` frames `frames` were read already.
+pub(crate) async fn broadcast_final_after<Out>(
+    stream: &mut RawStream<Out, InvokeServerFrame>,
+    mut frames: Vec<BranchResult>,
+    bound: Duration,
+) -> Result<Final, Box<dyn Error>> {
     let done = bounded(
         "the Final frame of a Broadcast",
         bound,
@@ -461,6 +469,45 @@ pub(crate) async fn broadcast_final_within<Out>(
     }
     assert_frames_are_the_branches_of(&frames, &done)?;
     Ok(done)
+}
+
+/// The `branch` frames of a Broadcast that is not decided yet, read until one has come of each of `groups`: the
+/// branches of those groups have ended. A `Final` frame before that is a failure, and the whole wait is bounded.
+pub(crate) async fn branch_frames_of<Out>(
+    stream: &mut RawStream<Out, InvokeServerFrame>,
+    groups: &[&str],
+) -> Result<Vec<BranchResult>, Box<dyn Error>> {
+    bounded(
+        "the branch frames of the groups",
+        BROADCAST_FINAL_BOUND,
+        branches_of_groups(stream, groups),
+    )
+    .await?
+}
+
+async fn branches_of_groups<Out>(
+    stream: &mut RawStream<Out, InvokeServerFrame>,
+    groups: &[&str],
+) -> Result<Vec<BranchResult>, Box<dyn Error>> {
+    let mut frames: Vec<BranchResult> = Vec::new();
+    while !groups
+        .iter()
+        .all(|group| frames.iter().any(|frame| frame.group == *group))
+    {
+        match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
+            Some(invoke_server_frame::Frame::Branch(branch)) => frames.push(branch),
+            Some(
+                invoke_server_frame::Frame::Keepalive(_) | invoke_server_frame::Frame::Accepted(_),
+            ) => {}
+            other => {
+                return Err(format!(
+                    "the stream answered {other:?} before the branches of {groups:?} ended"
+                )
+                .into());
+            }
+        }
+    }
+    Ok(frames)
 }
 
 async fn final_after_branches<Out>(
