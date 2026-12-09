@@ -210,9 +210,9 @@ async fn backend_holding_subscriptions()
 -> Result<(DecorateBackend, std::sync::Arc<Hold>), Box<dyn Error>> {
     let memory = MemoryBackend::new(std::sync::Arc::new(ostrel_backend::SystemClock));
     memory.migrate(ostrel_backend::LAYOUT_VERSION).await?;
-    let held = FaultyBackend::new(memory);
-    let hold = held.faults().hold_subscriptions();
-    let decorate: DecorateBackend = Box::new(move |_opened| Box::new(held));
+    let faulty = FaultyBackend::new(memory);
+    let hold = faulty.faults().hold_subscriptions();
+    let decorate: DecorateBackend = Box::new(move |_opened| Box::new(faulty));
     Ok((decorate, hold))
 }
 
@@ -642,10 +642,10 @@ fn config_trusting(
         );
     }
     if let Some(user) = user {
-        yaml.push_str(&format!(
-            "  user:\n    issuers:\n      - name: people\n        issuer: {base}\n        jwks_uri: {base}/keys\n        audiences: [ostrel]\n",
+        yaml = format!(
+            "{yaml}  user:\n    issuers:\n      - name: people\n        issuer: {base}\n        jwks_uri: {base}/keys\n        audiences: [ostrel]\n",
             base = user.base
-        ));
+        );
     }
     yaml
 }

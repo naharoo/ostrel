@@ -396,7 +396,7 @@ async fn the_fake_time_of_these_tests_completes_a_wait_only_once_advanced_to_its
     let time = FakeTime::new();
     let clock = time.warmup_clock();
     let mut waiting = pin!((clock.wait)(Duration::from_secs(5)));
-    assert!(time.parked().is_empty());
+    assert_eq!(time.parked(), Vec::<Duration>::new());
 
     assert!(poll_once(waiting.as_mut()).is_pending());
     assert_eq!(time.parked(), vec![Duration::from_secs(5)]);
@@ -406,5 +406,5 @@ async fn the_fake_time_of_these_tests_completes_a_wait_only_once_advanced_to_its
     within("the wait", waiting).await;
 
     assert_eq!(time.wall_now(), at(FakeTime::START + 5));
-    assert!(time.parked().is_empty());
+    assert_eq!(time.parked(), Vec::<Duration>::new());
 }

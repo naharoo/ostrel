@@ -428,8 +428,8 @@ async fn the_subscription_gate_counts_only_subscriptions() {
 
     claim_expired(&backend).await.unwrap();
     assert_eq!(hold.calls(), 0);
-    backend.subscribe(&[Channel::Contracts]).await.unwrap();
-    backend.subscribe(&[Channel::Contracts]).await.unwrap();
+    let _first = backend.subscribe(&[Channel::Contracts]).await.unwrap();
+    let _second = backend.subscribe(&[Channel::Contracts]).await.unwrap();
 
     assert_eq!(hold.calls(), 2);
 }
