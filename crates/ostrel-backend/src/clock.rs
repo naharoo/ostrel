@@ -57,7 +57,9 @@ impl TimeSources for HostSources {
 
 /// Backend time that never runs slower than the monotonic clock: a reading is the later of the wall clock and
 /// the previous reading plus the monotonic time since it. A wall clock stepped back cannot lengthen a wait or
-/// a budget; one stepped forward is followed.
+/// a budget; one stepped forward is followed. A caller samples the sources before it takes the lock, so a
+/// sample can be stored after a later one: the stored monotonic time never goes back, or the next reading
+/// would count the span between the two samples twice.
 struct TrackedClock<S> {
     sources: S,
     last: Mutex<Option<Reading>>,
@@ -93,6 +95,7 @@ impl<S: TimeSources> TrackedClock<S> {
             Some(previous) => wall.max(previous.advanced_to(monotonic)),
             None => wall,
         };
+        let monotonic = last.map_or(monotonic, |previous| previous.monotonic.max(monotonic));
         *last = Some(Reading { time, monotonic });
         time
     }
