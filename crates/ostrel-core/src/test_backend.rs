@@ -178,6 +178,9 @@ pub(crate) enum FailingMethod {
     ClaimInvocations,
     /// The claim is made and its answer is lost: the call answers `Ambiguous`.
     ClaimAnswerLost,
+    /// The claim is made and the call answers `Internal`, as the Redis adapter does for a script that failed
+    /// after it wrote.
+    ClaimInternal,
     Progress,
     Cancel,
     Call,
@@ -612,6 +615,9 @@ struct FakeState {
     wait_holds: VecDeque<Arc<AdmitGate>>,
     /// The gates the next `subscribe` calls wait on, before they subscribe, one gate per call.
     subscribe_holds: VecDeque<Arc<AdmitGate>>,
+    /// The gates the next `claim_invocations` calls wait on, before they apply, one entry per call; a call with
+    /// no gate passes.
+    claim_holds: VecDeque<Option<Arc<AdmitGate>>>,
     /// The membership a test set for an op, which `members` answers instead of the derived one.
     members: BTreeMap<OpId, Vec<GroupInfo>>,
     /// The memberships the next `members` reads answer, one per read, before the one a test set.
@@ -872,6 +878,18 @@ impl FakeBackend {
     pub(crate) fn hold_next_subscribe(&self) -> Arc<AdmitGate> {
         let gate = Arc::new(AdmitGate::default());
         self.state().subscribe_holds.push_back(Arc::clone(&gate));
+        gate
+    }
+
+    /// The `claim_invocations` call after the next `passing` ones waits, after it was recorded and before it
+    /// applies, until the returned gate is released.
+    pub(crate) fn hold_claim_after(&self, passing: u32) -> Arc<AdmitGate> {
+        let gate = Arc::new(AdmitGate::default());
+        let mut state = self.state();
+        for _ in 0..passing {
+            state.claim_holds.push_back(None);
+        }
+        state.claim_holds.push_back(Some(Arc::clone(&gate)));
         gate
     }
 
@@ -1383,6 +1401,7 @@ impl FakeBackend {
             .map(|continuation| continuation_position(continuation, &request.reg_id))
             .transpose()?;
         let answer_lost = failing(&mut state, FailingMethod::ClaimAnswerLost);
+        let internal = failing(&mut state, FailingMethod::ClaimInternal);
         if let Some(replayed) = state.claim_replays.get(&request.claim_id) {
             if answer_lost {
                 return scripted(|source| BackendError::Ambiguous { source });
@@ -1428,6 +1447,9 @@ impl FakeBackend {
             .insert(request.claim_id.clone(), claimed.clone());
         if answer_lost {
             return scripted(|source| BackendError::Ambiguous { source });
+        }
+        if internal {
+            return scripted(|source| BackendError::Internal { source });
         }
         Ok(claimed)
     }
@@ -3907,6 +3929,11 @@ impl Backend for FakeBackend {
 
     async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed> {
         self.record(FakeCall::ClaimInvocations(c.clone()));
+        let hold = self.state().claim_holds.pop_front().flatten();
+        if let Some(gate) = hold {
+            gate.entered.notify_one();
+            gate.release.notified().await;
+        }
         self.apply_claim(&c)
     }
 

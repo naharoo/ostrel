@@ -4101,6 +4101,204 @@ async fn a_claim_that_fails_after_an_earlier_one_of_the_same_call_still_delivers
     );
 }
 
+/// A Session whose registration of two credits has `taken` queued first and 257 entries after it that its queue
+/// expiry has passed, so that its claim takes `taken` and stops at the bound, and a claim that goes on from there
+/// reaches the end.
+async fn a_chain_of_two_claims() -> (Fixture, SessionRegistrations, RegId, CallId) {
+    let clock = backend_clock();
+    let fixture = fixture_on(Arc::clone(&clock)).await;
+    let mut held = SessionRegistrations::default();
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+    held.grant_more(&registered.reg_id, 2)
+        .expect("the Session holds it");
+    let taken = queued_call(&fixture).await;
+    let soon = Ts::try_from(clock.now().unix_micros() + 1_000_000).expect("the expiry is valid");
+    for _ in 0..257 {
+        queued_call_expiring_at(&fixture, |_policy| {}, soon).await;
+    }
+    clock
+        .advance(Duration::from_secs(2))
+        .expect("test time stays in range");
+    fixture.backend.take_calls();
+    (fixture, held, registered.reg_id, taken)
+}
+
+/// The claim requests the Backend received, in order.
+fn claim_requests_of(fixture: &Fixture) -> Vec<ostrel_backend::types::ClaimRequest> {
+    fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| {
+            if let FakeCall::ClaimInvocations(request) = call {
+                Some(request)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_claim_of_a_chain_whose_answer_is_unknown_is_repeated_at_the_next_tick_as_it_was_made() {
+    for method in [FailingMethod::ClaimAnswerLost, FailingMethod::ClaimInternal] {
+        let (fixture, mut held, reg_id, taken) = a_chain_of_two_claims().await;
+        fixture.backend.fail_after(method, 1, 1);
+
+        let delivered = with_sessions!(&fixture, |sessions| {
+            sessions
+                .claim(&fixture.instance, &mut held, &reg_id)
+                .await
+                .expect("the chain delivers what its first claim took")
+        });
+        let owed = held.unanswered_claims();
+        let repeated = with_sessions!(&fixture, |sessions| {
+            sessions
+                .claim(&fixture.instance, &mut held, &reg_id)
+                .await
+                .expect("the repeat is answered")
+        });
+
+        let requests = claim_requests_of(&fixture);
+        let [first, second, repeat] = requests.as_slice() else {
+            panic!(
+                "{method:?}: expected a fresh claim, the one that carries a continuation and its repeat, got {requests:?}"
+            );
+        };
+        assert_eq!(
+            (
+                delivered
+                    .iter()
+                    .map(|invocation| invocation.attempt_ref.call_id)
+                    .collect::<Vec<_>>(),
+                owed,
+                repeated,
+                second.claim_id == repeat.claim_id,
+                first.claim_id == second.claim_id,
+                first.continuation.is_none(),
+                second.continuation.is_some(),
+                second.continuation == repeat.continuation,
+                held.unanswered_claims(),
+            ),
+            (
+                vec![taken],
+                vec![reg_id],
+                Vec::new(),
+                true,
+                false,
+                true,
+                true,
+                true,
+                Vec::new()
+            ),
+            "{method:?}: the claim whose answer is unknown is owed (which a Drain waits for) and repeated with its id and its continuation"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_first_claim_that_is_the_repeat_of_one_that_stopped_goes_on_from_its_continuation() {
+    let (fixture, mut held, reg_id, taken) = a_chain_of_two_claims().await;
+    fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
+    with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &reg_id)
+            .await
+            .expect_err("the answer of the first claim was lost");
+    });
+    fixture.backend.take_calls();
+
+    let delivered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &reg_id)
+            .await
+            .expect("the repeat is answered and the chain goes on")
+    });
+
+    let requests = claim_requests_of(&fixture);
+    let [repeat, onward] = requests.as_slice() else {
+        panic!("expected the repeat of the first claim and one that goes on, got {requests:?}");
+    };
+    let replayed = fixture
+        .backend
+        .claim_invocations(repeat.clone())
+        .await
+        .expect("the first claim is still replayable");
+    assert_eq!(
+        (
+            delivered
+                .iter()
+                .map(|invocation| invocation.attempt_ref.call_id)
+                .collect::<Vec<_>>(),
+            repeat.continuation.clone(),
+            replayed.continuation.is_some(),
+            onward.continuation.clone() == replayed.continuation,
+        ),
+        (vec![taken], None, true, true),
+        "the repeat of the first claim answered stopped, so the claim after it carries the continuation it answered"
+    );
+}
+
+#[tokio::test]
+async fn a_session_that_ends_between_two_claims_of_a_chain_keeps_what_the_first_claim_took() {
+    let (fixture, mut held, reg_id, taken) = a_chain_of_two_claims().await;
+    let gate = fixture.backend.hold_claim_after(1);
+    let ended = with_sessions!(&fixture, |sessions| {
+        let claim = sessions.claim(&fixture.instance, &mut held, &reg_id);
+        tokio::pin!(claim);
+        tokio::select! {
+            () = gate.entered() => true,
+            _ = &mut claim => false,
+        }
+    });
+
+    assert!(
+        ended,
+        "the second claim of the chain is held at the Backend"
+    );
+    let attempt = AttemptRef {
+        call_id: taken,
+        branch: Branch::Unicast,
+        attempt: AttemptNumber::FIRST,
+    };
+    assert!(
+        held.holds_attempt(&attempt),
+        "the attempt the first claim took is booked on the Session before the second claim is made, so the end of the Session reaches it"
+    );
+}
+
+#[tokio::test]
+async fn a_chain_whose_second_claim_is_held_delivers_both_claims_once_it_is_released() {
+    let (fixture, mut held, reg_id, taken) = a_chain_of_two_claims().await;
+    let later = queued_call(&fixture).await;
+    let gate = fixture.backend.hold_claim_after(1);
+
+    let delivered = with_sessions!(&fixture, |sessions| {
+        let claim = sessions.claim(&fixture.instance, &mut held, &reg_id);
+        tokio::pin!(claim);
+        tokio::select! {
+            () = gate.entered() => {}
+            _ = &mut claim => panic!("the second claim was never held"),
+        }
+        gate.release();
+        claim.await.expect("the chain is answered")
+    });
+
+    assert_eq!(
+        delivered
+            .iter()
+            .map(|invocation| invocation.attempt_ref.call_id)
+            .collect::<Vec<_>>(),
+        vec![taken, later],
+        "what the first claim took and what the second one found are both delivered, oldest first"
+    );
+}
+
 #[tokio::test]
 async fn a_replayed_claim_of_a_released_registration_that_stopped_at_the_bound_still_delivers_what_it_took()
  {

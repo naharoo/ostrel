@@ -945,3 +945,65 @@ fn a_registration_given_up_with_a_claim_unanswered_is_woken_by_no_queue() {
 
     assert_eq!(held.next_wake().now_or_never(), None);
 }
+
+fn continuation(text: &str) -> ClaimContinuation {
+    ClaimContinuation::try_from(text).expect("the test continuation is not empty")
+}
+
+#[test]
+fn a_new_claim_goes_on_from_the_continuation_the_loop_carries_and_takes_every_credit() {
+    let (mut held, reg_id) = holding(4);
+    held.grant_more(&reg_id, 3).expect("the Session holds it");
+
+    let pending = held
+        .pending_claim(&session(), &reg_id, Some(continuation("left-here")))
+        .expect("the Session holds it")
+        .expect("it has credits");
+
+    assert_eq!(
+        (pending.max.get(), pending.continuation),
+        (3, Some(continuation("left-here")))
+    );
+}
+
+#[test]
+fn a_registration_without_credits_makes_no_claim_whatever_continuation_the_loop_carries() {
+    let (held, reg_id) = holding(4);
+
+    assert_eq!(
+        held.pending_claim(&session(), &reg_id, Some(continuation("left-here"))),
+        Ok(None)
+    );
+}
+
+#[test]
+fn a_claim_whose_answer_is_unknown_is_repeated_with_its_own_continuation_and_not_the_loops() {
+    let (mut held, reg_id) = holding(4);
+    held.grant_more(&reg_id, 2).expect("the Session holds it");
+    held.claim_failed(
+        &reg_id,
+        &answer_lost(),
+        first_try(),
+        Some(continuation("first")),
+    )
+    .expect("the Session holds it");
+
+    let pending = held
+        .pending_claim(&session(), &reg_id, Some(continuation("another")))
+        .expect("the Session holds it")
+        .expect("a claim is owed");
+
+    assert_eq!(
+        (
+            pending.claim_id,
+            pending.max.get(),
+            pending.continuation.clone()
+        ),
+        (
+            held.claim_id(&session(), &reg_id)
+                .expect("the Session holds it"),
+            2,
+            Some(continuation("first"))
+        )
+    );
+}
