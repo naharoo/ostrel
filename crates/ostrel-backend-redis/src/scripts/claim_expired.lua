@@ -4,14 +4,22 @@ local hidden_until = lease_end(now, claim_ttl)
 if not hidden_until then
   return {'beyond_time_range', now}
 end
-local index, held = keys.expiry(kind), keys.expiry_held(kind)
+local index, held, holders = keys.expiry(kind), keys.expiry_held(kind), keys.expiry_holders(kind)
 -- A hold that has lapsed is no claim any more: the entry is due again, or was removed.
+for _, lapsed in ipairs(redis.call('ZRANGEBYSCORE', held, '-inf', digits(now))) do
+  redis.call('HDEL', holders, lapsed)
+end
 redis.call('ZREMRANGEBYSCORE', held, '-inf', digits(now))
 local function claim_due()
   local due = redis.call('ZRANGEBYSCORE', index, '-inf', digits(now), 'LIMIT', 0, batch)
   for _, id in ipairs(due) do
     redis.call('ZADD', index, hidden_until, id)
     redis.call('ZADD', held, hidden_until, id)
+    if claim_id == '' then
+      redis.call('HDEL', holders, id)
+    else
+      redis.call('HSET', holders, id, claim_id)
+    end
   end
   return due
 end
@@ -34,12 +42,14 @@ if stored[1] then
   if tonumber(stored[1]) ~= batch or tonumber(stored[2]) ~= claim_ttl then
     return {'claim_reused'}
   end
-  -- Only what the claim still holds: an entry acknowledged, removed or claimed again since is not its.
+  -- Only what the claim still holds: an entry acknowledged, removed, moved or claimed by another claim since is not
+  -- its, even when that claim hid it until the same instant.
   entries = {}
   local hidden = tonumber(stored[3])
   for _, id in ipairs(redis.call('SMEMBERS', ids_key)) do
     local due, hold = redis.call('ZSCORE', index, id), redis.call('ZSCORE', held, id)
-    if due and hold and tonumber(due) == hidden and tonumber(hold) == hidden then
+    if due and hold and tonumber(due) == hidden and tonumber(hold) == hidden
+        and redis.call('HGET', holders, id) == claim_id then
       entries[#entries + 1] = id
     end
   end

@@ -24,6 +24,7 @@ local keys = {
   members = function(op) return key('members:' .. op) end,
   expiry = function(kind) return key('exp:' .. kind) end,
   expiry_held = function(kind) return key('exp:held:' .. kind) end,
+  expiry_holders = function(kind) return key('exp:holders:' .. kind) end,
   expiry_claims = function(kind) return key('exp:claims:' .. kind) end,
   expiry_claim = function(kind, claim_id) return key('exp:claim:' .. kind .. ':' .. claim_id) end,
   expiry_claim_ids = function(kind, claim_id) return key('exp:claimed:' .. kind .. ':' .. claim_id) end,
