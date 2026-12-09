@@ -826,7 +826,29 @@ mod no_second_execution {
         }
     }
 
+    /// What a stop-grace case draws: the node that admits, the node that sends the duplicate and, with the
+    /// responder's node fixed by the first, nothing else: the point of the cancel is the same in every case.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct GraceSchedule {
+        first_node: usize,
+        duplicate_node: usize,
+    }
+
+    /// Every pair of an admitting and a duplicate node: nine cases, of which the committed seeds draw a
+    /// subset that the coverage test names.
+    fn grace_schedule_of(chaos: &mut Chaos) -> GraceSchedule {
+        let first_node = chaos.which_of("admitting node", [0_usize, 1, 2]);
+        let duplicate_node = chaos.which_of("duplicate node", [0_usize, 1, 2]);
+        GraceSchedule {
+            first_node,
+            duplicate_node,
+        }
+    }
+
     const STOP_GRACE: Duration = Duration::from_mins(5);
+    /// How long the first call runs before it is cancelled: a grace measured from the claim of the attempt and
+    /// not from the cancel is over by the time the duplicate comes.
+    const RUNNING_BEFORE_THE_CANCEL: Duration = Duration::from_mins(3);
     const A_MINUTE_BEFORE_THE_GRACE_ENDS: Duration = Duration::from_mins(4);
     const PAST_THE_GRACE: Duration = Duration::from_mins(2);
 
@@ -834,7 +856,7 @@ mod no_second_execution {
     /// key stays taken: a duplicate before the grace ends attaches and starts nothing, which a marker call served
     /// after the clock moved shows; once the grace ended on the clock the key is free and the same request starts
     /// a second execution.
-    async fn play_with_a_stop_grace(schedule: Schedule) -> Test {
+    async fn play_with_a_stop_grace(schedule: GraceSchedule) -> Test {
         let cluster = cluster_with(ostrel_e2e::cluster::ClusterOptions {
             timing: Timing {
                 stop_grace: Some(STOP_GRACE),
@@ -843,7 +865,7 @@ mod no_second_execution {
             ..options()
         })
         .await?;
-        let mut responder = cluster.responder(schedule.responder_node(), "warehouse", 4)?;
+        let mut responder = cluster.responder((schedule.first_node + 1) % NODES, "warehouse", 4)?;
         let caller = cluster.client(schedule.first_node).await?;
         let duplicator = cluster.client(schedule.duplicate_node).await?;
         cluster.until_serving(&caller).await?;
@@ -855,6 +877,7 @@ mod no_second_execution {
         responder
             .event("the first call starting", &started, GRACE)
             .await?;
+        cluster.advance_clock(RUNNING_BEFORE_THE_CANCEL).await?;
         first
             .cancel(CancelReason::try_from("no longer wanted".to_owned())?)
             .await?;
@@ -912,7 +935,7 @@ mod no_second_execution {
         let replay = std::env::var(REPLAY_VAR).ok();
         let seed = seed_of_case(case, replay.as_deref())?;
         let mut chaos = Chaos::seeded(seed);
-        let schedule = schedule_of(&mut chaos);
+        let schedule = grace_schedule_of(&mut chaos);
         play_with_a_stop_grace(schedule)
             .await
             .map_err(|failed| format!("{failed}; {} => {schedule:?}", chaos.schedule()).into())
@@ -920,6 +943,26 @@ mod no_second_execution {
 
     mod with_a_stop_grace {
         use super::*;
+
+        #[test]
+        fn the_committed_seeds_draw_a_duplicate_through_the_node_of_the_first_call_and_through_each_other_node()
+         {
+            let schedules: Vec<GraceSchedule> = SEEDS
+                .iter()
+                .map(|seed| grace_schedule_of(&mut Chaos::seeded(*seed)))
+                .collect();
+            assert!(schedules.iter().any(|s| s.duplicate_node == s.first_node));
+            for node in 0..NODES {
+                assert!(
+                    schedules.iter().any(|s| s.first_node == node),
+                    "admitting node {node}"
+                );
+                assert!(
+                    schedules.iter().any(|s| s.duplicate_node == node),
+                    "duplicate node {node}"
+                );
+            }
+        }
 
         macro_rules! case {
             ($name:ident, $index:expr, $seed:expr) => {
