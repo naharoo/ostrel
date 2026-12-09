@@ -383,3 +383,76 @@ async fn a_deadline_that_passes_while_the_responder_has_no_session_reaches_its_h
     responder.release("never").await?;
     Ok(())
 }
+
+/// How far a skewed responder's wall clock is from the nodes'.
+const AN_HOUR: Duration = Duration::from_hours(1);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_responder_whose_wall_clock_is_an_hour_ahead_serves_a_call_to_its_end() -> Test {
+    let cluster = cluster_with(on_a_manual_clock(3, Duration::from_hours(3))).await?;
+    let mut responder = cluster.responder_clock_ahead(1, "warehouse", 2, AN_HOUR)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::GateUnlessStopped("held".to_owned()).order_id("hour-ahead");
+    let handle = accepted(&caller, issue_call(&order, CALL_TIMEOUT)?).await?;
+    let call_id = handle.call_id();
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+
+    responder.release("held").await?;
+    let completion = bounded("the result", GRACE, handle.result()).await?;
+
+    assert_eq!(invoice_of(completion)?, invoice_number(&order));
+    responder
+        .event("the handler ending", &format!("finished {order}"), GRACE)
+        .await?;
+    assert!(
+        !responder.has_reported(&format!("cancelled {order}")),
+        "the handler was told to stop before its time was out"
+    );
+    let status = until("the call completed", GRACE, || async {
+        let status = recorded(&cluster, 2, call_id).await.ok()?;
+        (status.state() == WireState::Completed).then_some(status)
+    })
+    .await?;
+    assert_eq!(
+        triple(outcome_of(&status)?),
+        (WireCode::Ok, WireExecuted::Yes, "")
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_responder_whose_wall_clock_is_an_hour_behind_has_its_handler_stopped_at_the_deadline()
+-> Test {
+    let cluster = cluster_with(on_a_manual_clock(3, Duration::from_hours(3))).await?;
+    let mut responder = cluster.responder_clock_behind(1, "warehouse", 2, AN_HOUR)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::AfterCancelled("never".to_owned()).order_id("hour-behind");
+    let handle = accepted(&caller, issue_call(&order, CALL_TIMEOUT)?).await?;
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+
+    cluster
+        .advance_clock(CALL_TIMEOUT + Duration::from_secs(1))
+        .await?;
+    let completion = bounded("the deadline", GRACE + CLOCK_REFRESH, handle.result()).await?;
+    responder
+        .event(
+            "the handler told to stop",
+            &format!("cancelled {order}"),
+            GRACE + CLOCK_REFRESH,
+        )
+        .await?;
+
+    let failure = failed(completion)?;
+    assert_eq!(
+        (failure.code(), failure.executed(), failure.detail_code()),
+        (OutcomeCode::DeadlineExceeded, Executed::Unknown, "")
+    );
+    responder.release("never").await?;
+    Ok(())
+}

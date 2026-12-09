@@ -22,12 +22,11 @@ use ostrel_testkit::shipping_contract::{ShipmentsClient, pb as shipping};
 use prost::Message as _;
 
 use crate::support::{
-    FIRST_BACKOFF, LONG_CALL, LONGEST_CALL, Test, accepted, cluster_serving_contracts,
-    cluster_serving_shipping, cluster_with, create_call, on_a_manual_clock, options, order_call,
-    outcome_of, past_the_avoiding_of_the_retry, recorded, retry_policy, retrying, summed, triple,
+    LONG_CALL, LONGEST_CALL, Test, accepted, cluster_serving_contracts, cluster_serving_shipping,
+    cluster_with, create_call, on_a_manual_clock, options, order_call, outcome_of,
+    past_the_avoiding_of_the_retry, recorded, retry_policy, retrying, summed, triple,
     until_attempts_ended, until_backing_off, with_tokens_out_of_reach_of_the_clock,
 };
-use crate::waiting::until_in;
 
 /// How far the first advance goes: under the least the first retry waits.
 const UNDER_THE_LOWER_BOUND: Duration = Duration::from_secs(270);
@@ -346,94 +345,6 @@ async fn a_cancellation_a_handler_returns_though_nothing_cancelled_the_call_is_a
         )
     );
     assert_eq!(ended.attempts, 1);
-    Ok(())
-}
-
-/// How long an attempt of the cluster below may run.
-const SIX_MINUTES: Duration = Duration::from_mins(6);
-/// How far the clock moves to leave an attempt a second past its timeout.
-const PAST_THE_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(361);
-/// How far the responder's clock runs ahead of the nodes': it reads every attempt's deadline as passed.
-const TWICE_THE_ATTEMPT_TIMEOUT: Duration = Duration::from_mins(12);
-/// How long a call waits for a credit: more than the cluster's clock moves while a scenario waits for it.
-const WAIT_FOR_A_CREDIT: Duration = Duration::from_mins(20);
-
-/// Asserts only what holds on every schedule: the handler's return, then a call still `RUNNING` (a held
-/// cancellation is never reported to the node), then, once the clock passes the attempt timeout, the call
-/// ending `DEADLINE_EXCEEDED` with `ATTEMPT_TIMEOUT` and the call that waited for the credit served. That the
-/// responder keeps the slot and the lease of the held attempt while it is held, and grants no credit for it,
-/// is pinned on the paused clock by the Session tests
-/// `an_attempt_that_returned_its_cancellation_after_the_deadline_keeps_its_slot_and_its_lease` and
-/// `a_cancellation_returned_by_a_handler_started_after_its_deadline_is_held_not_reported`: no event of the
-/// end-to-end level orders the handling of the return before a heartbeat, so a scenario could only read it
-/// from real time.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_cancellation_returned_after_the_responders_own_deadline_stop_is_held_until_the_node_asks_the_attempt_to_stop()
--> Test {
-    let mut timing_out = retrying(1, retry_policy());
-    timing_out.extra.options.attempt_timeout = Some(SIX_MINUTES);
-    timing_out.extra.options.wait_for_responder = Some(WAIT_FOR_A_CREDIT);
-    let cluster = cluster_with(timing_out).await?;
-    let responder = cluster.responder_clock_ahead(0, "warehouse", 1, TWICE_THE_ATTEMPT_TIMEOUT)?;
-    let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
-    let order = Behaviour::ReturnCancelled.order_id("deadline-stop");
-    let started = format!("started {order}");
-    let handle = accepted(&caller, order_call(Orders::AMEND, &order, LONGEST_CALL)?).await?;
-    let call_id = handle.call_id();
-    responder
-        .event(
-            "the cancellation returned",
-            &format!("returned cancelled {order}"),
-            GRACE,
-        )
-        .await?;
-
-    let told_nothing = recorded(&cluster, 0, call_id).await?;
-    assert_eq!(
-        (told_nothing.state(), told_nothing.outcome),
-        (WireState::Running, None),
-        "the node was told nothing of the attempt"
-    );
-    let later_order = Behaviour::Answer.order_id("after-deadline-stop");
-    let later = accepted(
-        &caller,
-        order_call(Orders::AMEND, &later_order, LONGEST_CALL)?,
-    )
-    .await?;
-    until_in(&cluster, 0, later.call_id(), WireState::Queued).await?;
-
-    cluster
-        .advance_clock_renewing(PAST_THE_ATTEMPT_TIMEOUT, Orders::AMEND, 1)
-        .await?;
-    let completion = bounded("the call ending", GRACE, handle.result()).await?;
-    until_in(&cluster, 0, call_id, WireState::Completed).await?;
-    let status = recorded(&cluster, 0, call_id).await?;
-    let served = bounded("the later call ending", GRACE, later.result()).await?;
-    cluster
-        .advance_clock_renewing(FIRST_BACKOFF, Orders::AMEND, 1)
-        .await?;
-    cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
-
-    let Completion::Failed(failure) = &completion else {
-        return Err(format!("the call ended {completion:?}").into());
-    };
-    assert_eq!(failure.code(), OutcomeCode::DeadlineExceeded);
-    let ended = outcome_of(&status)?;
-    assert_eq!(
-        triple(ended),
-        (
-            WireCode::DeadlineExceeded,
-            WireExecuted::Unknown,
-            "ATTEMPT_TIMEOUT"
-        )
-    );
-    assert_eq!(ended.attempts, 1);
-    assert!(
-        matches!(served, Completion::Response(_)),
-        "the credit the held attempt held went to the call that waited: {served:?}"
-    );
-    responder.exactly(&started, 1).await?;
     Ok(())
 }
 
