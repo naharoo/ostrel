@@ -1218,6 +1218,90 @@ async fn an_admission_the_backend_did_not_confirm_is_timed_and_not_counted_as_a_
     assert_eq!(series(&metrics.render(), "ostrel_calls_total", &[]), None);
 }
 
+/// Exactly the refusals `outcome` names were counted, once, and the admission was timed once.
+fn counted_once_as_the_only_call(metrics: &Metrics, outcome: &str) {
+    assert_eq!(refusals_of(metrics, outcome), Some(1.0));
+    assert_eq!(
+        series(&metrics.render(), "ostrel_calls_total", &[]),
+        Some(1.0),
+        "one series, one count"
+    );
+    assert_eq!(admissions_timed(metrics), Some(1.0));
+}
+
+#[tokio::test]
+async fn an_admission_every_try_of_which_the_backend_proved_unexecuted_is_counted_unavailable() {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .script_admits(vec![crate::test_backend::AdmitReply::NotExecuted; 3]);
+
+    let metrics = refused_with(&fixture).await;
+
+    counted_once_as_the_only_call(&metrics, "UNAVAILABLE");
+}
+
+#[tokio::test]
+async fn an_admission_the_backend_found_invalid_is_counted_internal() {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .script_admits([crate::test_backend::AdmitReply::Invalid {
+            detail: "the record contradicts itself".to_owned(),
+        }]);
+
+    let metrics = refused_with(&fixture).await;
+
+    counted_once_as_the_only_call(&metrics, "INTERNAL");
+}
+
+#[tokio::test]
+async fn an_answer_the_backend_gives_that_contradicts_the_request_is_timed_and_not_counted() {
+    let fixture = fixture().await;
+    script_admission(
+        &fixture,
+        Admission::Conflict {
+            call_id: original(),
+            made: Made::New,
+        },
+    );
+
+    let metrics = refused_with(&fixture).await;
+
+    assert_eq!(admissions_timed(&metrics), Some(1.0));
+    assert_eq!(series(&metrics.render(), "ostrel_calls_total", &[]), None);
+}
+
+#[tokio::test]
+async fn a_duplicate_whose_kept_result_is_gone_is_counted_result_expired_once_and_not_internal() {
+    let (fixture, first) = keyed_duplicate_fixture().await;
+    finished_call(
+        &fixture,
+        first,
+        Outcome {
+            code: OutcomeCode::Ok.into(),
+            executed: Executed::Yes.into(),
+            attempts: 1,
+            call_id: first.to_string(),
+            ..Outcome::default()
+        },
+    )
+    .await;
+    answer_kept_result_gone(&fixture, first);
+
+    let metrics = refused_with(&fixture).await;
+
+    assert_eq!(
+        refusals_of_op(&metrics, &fixture.request.op, "RESULT_EXPIRED"),
+        Some(1.0)
+    );
+    assert_eq!(
+        series(&metrics.render(), "ostrel_calls_total", &[]),
+        Some(1.0),
+        "one series, one count"
+    );
+}
+
 #[tokio::test]
 async fn a_refusal_of_an_op_no_contract_registers_is_counted_under_no_op() {
     let mut fixture = fixture().await;
