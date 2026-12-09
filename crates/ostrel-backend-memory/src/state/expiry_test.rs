@@ -359,3 +359,125 @@ fn acking_unknown_ids_or_none_changes_nothing() {
         subjects(&[entry])
     );
 }
+
+fn claim_id(text: &str) -> ClaimId {
+    ClaimId::try_from(text).unwrap()
+}
+
+fn expiring_node_lease(expiry: &mut ExpiryState) -> Expired {
+    let entry = node_lease(NodeId::generate());
+    expiry.schedule(entry.clone(), ts(10));
+    entry
+}
+
+#[test]
+fn a_repeatable_claim_sent_again_returns_its_entry_and_hides_it_until_the_new_instant() {
+    let mut expiry = ExpiryState::default();
+    let entry = expiring_node_lease(&mut expiry);
+    let ttl = Duration::from_micros(30);
+
+    let first = expiry.claim_repeatable(
+        claim_id("a"),
+        ExpiryKind::NodeLease,
+        ts(10),
+        batch(5),
+        ttl,
+        ts(40),
+    );
+    let again = expiry.claim_repeatable(
+        claim_id("a"),
+        ExpiryKind::NodeLease,
+        ts(20),
+        batch(5),
+        ttl,
+        ts(50),
+    );
+
+    assert_eq!(first, Ok(vec![entry.clone()]));
+    assert_eq!(again, Ok(vec![entry]));
+    assert_eq!(
+        expiry.claim(ExpiryKind::NodeLease, ts(49), batch(5), ts(80)),
+        Vec::new()
+    );
+    assert_eq!(
+        subjects(&expiry.claim(ExpiryKind::NodeLease, ts(50), batch(5), ts(80))).len(),
+        1
+    );
+}
+
+#[test]
+fn a_repeatable_claim_sent_again_with_another_batch_or_ttl_is_refused_and_changes_nothing() {
+    let mut expiry = ExpiryState::default();
+    expiring_node_lease(&mut expiry);
+    let ttl = Duration::from_micros(30);
+    expiry
+        .claim_repeatable(
+            claim_id("a"),
+            ExpiryKind::NodeLease,
+            ts(10),
+            batch(5),
+            ttl,
+            ts(40),
+        )
+        .unwrap();
+
+    let other_batch = expiry.claim_repeatable(
+        claim_id("a"),
+        ExpiryKind::NodeLease,
+        ts(20),
+        batch(4),
+        ttl,
+        ts(50),
+    );
+    let other_ttl = expiry.claim_repeatable(
+        claim_id("a"),
+        ExpiryKind::NodeLease,
+        ts(20),
+        batch(5),
+        Duration::from_micros(31),
+        ts(51),
+    );
+
+    assert_eq!(
+        (other_batch, other_ttl),
+        (Err(ClaimIdReused), Err(ClaimIdReused))
+    );
+    assert_eq!(
+        expiry
+            .claim(ExpiryKind::NodeLease, ts(40), batch(5), ts(70))
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn releasing_makes_due_only_what_the_claim_still_holds() {
+    let mut expiry = ExpiryState::default();
+    let held = expiring_node_lease(&mut expiry);
+    let ttl = Duration::from_micros(30);
+    expiry
+        .claim_repeatable(
+            claim_id("a"),
+            ExpiryKind::NodeLease,
+            ts(10),
+            batch(5),
+            ttl,
+            ts(40),
+        )
+        .unwrap();
+    let other = node_lease(NodeId::generate());
+    expiry.schedule(other.clone(), ts(10));
+    expiry.claim(ExpiryKind::NodeLease, ts(11), batch(5), ts(41));
+
+    expiry.release(ExpiryKind::NodeLease, &claim_id("a"), ts(20));
+
+    assert_eq!(
+        expiry.claim(ExpiryKind::NodeLease, ts(20), batch(5), ts(60)),
+        vec![held]
+    );
+    expiry.release(ExpiryKind::NodeLease, &claim_id("a"), ts(21));
+    assert_eq!(
+        expiry.claim(ExpiryKind::NodeLease, ts(21), batch(5), ts(61)),
+        Vec::new()
+    );
+}

@@ -19,7 +19,7 @@ use ostrel_proto::identifiers::{
 use ostrel_proto::ostrel::gateway::v1::BranchResult;
 
 use crate::error::MemoryBackendError;
-use crate::state::{RecordKey, State, expires_at, node_lease};
+use crate::state::{ClaimIdReused, RecordKey, State, expires_at, node_lease};
 
 /// Nothing persists and nothing is shared beyond the process; payload size limits are the gateway's caps, not
 /// this Backend's.
@@ -301,15 +301,25 @@ impl Backend for MemoryBackend {
 
     async fn claim_expired_repeatable(
         &self,
-        _claim_id: ClaimId,
+        claim_id: ClaimId,
         kind: ExpiryKind,
         batch: u32,
         claim_ttl: Duration,
     ) -> Result<Vec<Expired>> {
-        self.claim_expired(kind, batch, claim_ttl).await
+        let batch = positive_batch(batch, "a claim of expired entries")?;
+        let (mut state, now) = self.lock_at_now()?;
+        let hidden_until = expires_at(now, claim_ttl)?;
+        state
+            .expiry
+            .claim_repeatable(claim_id, kind, now, batch, claim_ttl, hidden_until)
+            .map_err(|ClaimIdReused| BackendError::Invalid {
+                detail: "a claim id was sent again with another batch or claim ttl".to_owned(),
+            })
     }
 
-    async fn release_expired(&self, _kind: ExpiryKind, _claim_id: &ClaimId) -> Result<()> {
+    async fn release_expired(&self, kind: ExpiryKind, claim_id: &ClaimId) -> Result<()> {
+        let (mut state, now) = self.lock_at_now()?;
+        state.expiry.release(kind, claim_id, now);
         Ok(())
     }
 

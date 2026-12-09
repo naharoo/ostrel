@@ -1,14 +1,28 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
+use std::time::Duration;
 
-use ostrel_backend::types::{Expired, ExpiryId, ExpiryKind, ExpirySubject};
+use ostrel_backend::types::{ClaimId, Expired, ExpiryId, ExpiryKind, ExpirySubject};
 use ostrel_proto::identifiers::{AttemptRef, Branch, CallId, NodeId, Ts};
 
 /// The claimable expiry index, one ordered index per expiry kind.
 #[derive(Debug, Default)]
 pub(crate) struct ExpiryState {
     indexes: BTreeMap<ExpiryKind, ExpiryIndex>,
+    claims: BTreeMap<(ExpiryKind, ClaimId), LiveClaim>,
 }
+
+/// A claim a reaper can repeat or release, for as long as its hold lasts.
+#[derive(Debug)]
+struct LiveClaim {
+    batch: NonZeroU32,
+    claim_ttl: Duration,
+    hidden_until: Ts,
+}
+
+/// A claim id sent again with a batch or claim ttl other than the claim's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ClaimIdReused;
 
 /// The entries of one kind, ordered by when they are due, and each entry's due time by its id.
 #[derive(Debug, Default)]
@@ -24,6 +38,8 @@ struct Scheduled {
     /// Whether a claim hides the entry and nothing has moved it since: only then does an acknowledgement
     /// remove it.
     claimed: bool,
+    /// The repeatable claim that hides the entry, if one does: only that claim may return or release it.
+    holder: Option<ClaimId>,
 }
 
 impl ExpiryIndex {
@@ -38,15 +54,36 @@ impl ExpiryIndex {
             due_at,
             entry,
             claimed: false,
+            holder: None,
         });
     }
 
-    fn hide_until(&mut self, entry: Expired, hidden_until: Ts) {
+    fn hide_until(&mut self, entry: Expired, hidden_until: Ts, holder: Option<ClaimId>) {
         self.insert(Scheduled {
             due_at: hidden_until,
             entry,
             claimed: true,
+            holder,
         });
+    }
+
+    fn held_by(&self, holder: &ClaimId) -> Vec<Expired> {
+        self.by_due
+            .iter()
+            .filter_map(|(_, id)| self.entries.get(id))
+            .filter(|scheduled| scheduled.claimed && scheduled.holder.as_ref() == Some(holder))
+            .map(|scheduled| scheduled.entry.clone())
+            .collect()
+    }
+
+    fn due_at_most(&self, now: Ts, batch: NonZeroU32) -> Vec<Expired> {
+        self.by_due
+            .iter()
+            .take_while(|(due_at, _)| *due_at <= now)
+            .take(usize::try_from(batch.get()).unwrap_or(usize::MAX))
+            .filter_map(|(_, id)| self.entries.get(id))
+            .map(|scheduled| scheduled.entry.clone())
+            .collect()
     }
 
     fn insert(&mut self, scheduled: Scheduled) {
@@ -116,18 +153,69 @@ impl ExpiryState {
         let Some(index) = self.indexes.get_mut(&kind) else {
             return Vec::new();
         };
-        let due: Vec<Expired> = index
-            .by_due
-            .iter()
-            .take_while(|(due_at, _)| *due_at <= now)
-            .take(usize::try_from(batch.get()).unwrap_or(usize::MAX))
-            .filter_map(|(_, id)| index.entries.get(id))
-            .map(|scheduled| scheduled.entry.clone())
-            .collect();
+        let due = index.due_at_most(now, batch);
         for entry in &due {
-            index.hide_until(entry.clone(), hidden_until);
+            index.hide_until(entry.clone(), hidden_until, None);
         }
         due
+    }
+
+    /// [`claim`](Self::claim) that remembers itself under `claim_id` while its hold lasts. Sent again while
+    /// the hold lasts, it returns the entries it still holds and hides them afresh until `hidden_until`; once
+    /// the hold has lapsed it is a claim like any other.
+    pub(crate) fn claim_repeatable(
+        &mut self,
+        claim_id: ClaimId,
+        kind: ExpiryKind,
+        now: Ts,
+        batch: NonZeroU32,
+        claim_ttl: Duration,
+        hidden_until: Ts,
+    ) -> Result<Vec<Expired>, ClaimIdReused> {
+        self.claims.retain(|_, live| live.hidden_until > now);
+        let key = (kind, claim_id);
+        let live = self.claims.get(&key);
+        if let Some(live) = live
+            && (live.batch != batch || live.claim_ttl != claim_ttl)
+        {
+            return Err(ClaimIdReused);
+        }
+        let repeated = live.is_some();
+        let Some(index) = self.indexes.get_mut(&kind) else {
+            return Ok(Vec::new());
+        };
+        let entries = if repeated {
+            index.held_by(&key.1)
+        } else {
+            index.due_at_most(now, batch)
+        };
+        for entry in &entries {
+            index.hide_until(entry.clone(), hidden_until, Some(key.1.clone()));
+        }
+        self.claims.insert(
+            key,
+            LiveClaim {
+                batch,
+                claim_ttl,
+                hidden_until,
+            },
+        );
+        Ok(entries)
+    }
+
+    /// Makes due at `now` the entries the live claim `claim_id` still holds, and forgets the claim.
+    pub(crate) fn release(&mut self, kind: ExpiryKind, claim_id: &ClaimId, now: Ts) {
+        let Some(live) = self.claims.remove(&(kind, claim_id.clone())) else {
+            return;
+        };
+        if live.hidden_until <= now {
+            return;
+        }
+        if let Some(index) = self.indexes.get_mut(&kind) {
+            for entry in index.held_by(claim_id) {
+                index.set_due(entry, now);
+            }
+        }
     }
 }
 

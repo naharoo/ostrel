@@ -39,7 +39,7 @@ use contracts::ContractsState;
 use dedup::DedupState;
 pub(crate) use dedup::RecordKey;
 use expiry::ExpiryState;
-pub(crate) use expiry::node_lease;
+pub(crate) use expiry::{ClaimIdReused, node_lease};
 use group_places::GroupPlacesState;
 use layout::LayoutState;
 use membership::MembershipState;
