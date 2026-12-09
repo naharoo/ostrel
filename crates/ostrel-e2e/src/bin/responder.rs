@@ -95,18 +95,18 @@ async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
             .group(&args.group)
             .capacity(args.capacity)
             .drain_timeout(drain_timeout);
-        zoned(shipping, args.zone_labels, &args.group)
+        labelled_by_group(shipping, args.group_label_key.as_deref(), &args.group)
     } else {
         serving
     };
     let serving = match &args.second_group {
-        Some(second_group) => zoned(
+        Some(second_group) => labelled_by_group(
             serving
                 .and_serve(warehouse_in(second_group, &gates, true).shipping_handlers()?)
                 .group(second_group)
                 .capacity(args.capacity)
                 .drain_timeout(drain_timeout),
-            args.zone_labels,
+            args.group_label_key.as_deref(),
             second_group,
         ),
         None => serving,
@@ -138,12 +138,11 @@ async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// The registration just declared, labelled with the `zone` of its group when the scenario asks for labels.
-fn zoned(serving: Serve, labelled: bool, group: &str) -> Serve {
-    if labelled {
-        serving.label("zone", group)
-    } else {
-        serving
+/// The registration just declared, labelled with the name of its group under `key` when the scenario asks for it.
+fn labelled_by_group(serving: Serve, key: Option<&str>, group: &str) -> Serve {
+    match key {
+        Some(key) => serving.label(key, group),
+        None => serving,
     }
 }
 

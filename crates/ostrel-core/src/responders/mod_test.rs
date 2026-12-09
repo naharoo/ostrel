@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use bytes::Bytes;
 use ostrel_backend::types::{
     AttemptProgress, CallFilter, CallState, ExpiryKind, ExpirySubject, GroupInfo, LeaseState,
     RegRenewal, StateFilter,
@@ -9,7 +10,7 @@ use ostrel_backend::{Backend, Clock, ManualClock};
 use ostrel_config::{CapsConfig, RespondersConfig};
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, NodeId};
 use ostrel_proto::ostrel::gateway::v1::{
-    ExchangePattern, Executed, OutcomeCode, Progress, RejectReason,
+    ExchangePattern, Executed, OutcomeCode, Progress, RejectReason, TraceContext,
 };
 
 use super::*;
@@ -169,8 +170,8 @@ fn lease_end(fixture: &Fixture) -> Ts {
 }
 
 /// A claimed invocation whose deadlines are the given instants, which only `time_left` reads.
-fn claimed_ending(deadline: Ts, attempt_deadline: Option<Ts>) -> ostrel_backend::types::Invocation {
-    ostrel_backend::types::Invocation {
+fn claimed_ending(deadline: Ts, attempt_deadline: Option<Ts>) -> Invocation {
+    Invocation {
         attempt_ref: AttemptRef {
             call_id: CallId::generate(),
             branch: Branch::Unicast,
@@ -181,10 +182,10 @@ fn claimed_ending(deadline: Ts, attempt_deadline: Option<Ts>) -> ostrel_backend:
         exchange_pattern: ExchangePattern::RequestResponse,
         deadline,
         idempotency_key: None,
-        payload: bytes::Bytes::new(),
-        metadata: bytes::Bytes::new(),
-        forward: bytes::Bytes::new(),
-        trace: ostrel_proto::ostrel::gateway::v1::TraceContext::default(),
+        payload: Bytes::new(),
+        metadata: Bytes::new(),
+        forward: Bytes::new(),
+        trace: TraceContext::default(),
         lease_expires_at: deadline,
         tenant: String::new(),
         declared_errors: Vec::new(),
@@ -306,7 +307,7 @@ fn labelled_with(ops: &[&str], labels: Vec<(String, String)>) -> RegistrationReq
     }
 }
 
-async fn stored_labels(fixture: &Fixture, registered: &Registered) -> BTreeMap<String, String> {
+fn stored_labels(fixture: &Fixture, registered: &Registered) -> BTreeMap<String, String> {
     fixture
         .backend
         .registration(&registered.reg_id)
@@ -332,7 +333,7 @@ async fn a_registration_that_declares_no_labels_keeps_the_labels_of_the_sessions
     });
 
     assert_eq!(
-        stored_labels(&fixture, &unlabelled).await,
+        stored_labels(&fixture, &unlabelled),
         BTreeMap::from([zone("eu-west-1a")])
     );
 }
@@ -360,8 +361,8 @@ async fn a_registration_that_declares_labels_has_those_and_not_the_labels_of_the
 
     assert_eq!(
         (
-            stored_labels(&fixture, &own).await,
-            stored_labels(&fixture, &none).await
+            stored_labels(&fixture, &own),
+            stored_labels(&fixture, &none)
         ),
         (
             BTreeMap::from([("tier".to_owned(), "hot".to_owned())]),
@@ -398,8 +399,8 @@ async fn two_registrations_of_one_session_declare_one_label_key_with_two_values_
 
     assert_eq!(
         (
-            stored_labels(&fixture, &first).await,
-            stored_labels(&fixture, &second).await
+            stored_labels(&fixture, &first),
+            stored_labels(&fixture, &second)
         ),
         (
             BTreeMap::from([("color".to_owned(), "red".to_owned())]),
@@ -426,7 +427,7 @@ async fn a_registration_may_carry_as_many_labels_as_an_instance_may() {
             .expect("sixteen labels are within the bound")
     });
 
-    assert_eq!(stored_labels(&fixture, &registered).await.len(), 16);
+    assert_eq!(stored_labels(&fixture, &registered).len(), 16);
 }
 
 #[tokio::test]
@@ -468,7 +469,7 @@ async fn a_registration_that_declares_more_labels_than_an_instance_may_carry_is_
     );
     assert_eq!(held.count(), 1);
     assert_eq!(
-        stored_labels(&fixture, &other).await,
+        stored_labels(&fixture, &other),
         BTreeMap::from([("color".to_owned(), "blue".to_owned())])
     );
 }
@@ -541,14 +542,13 @@ async fn a_label_of_exactly_the_longest_length_is_accepted() {
     });
 
     assert_eq!(
-        stored_labels(&fixture, &registered).await.get("long"),
+        stored_labels(&fixture, &registered).get("long"),
         Some(&value)
     );
 }
 
-#[tokio::test]
-async fn a_refused_label_is_told_to_the_responder_as_an_invalid_argument_naming_what_broke_the_bound()
- {
+#[test]
+fn a_refused_label_is_told_to_the_responder_as_an_invalid_argument_naming_what_broke_the_bound() {
     let refused = RegisterRefused::Labels(InstanceLabelsError::TooMany { count: 17, max: 16 });
 
     assert_eq!(refused.reason(), RejectReason::InvalidArgument);
@@ -593,7 +593,7 @@ async fn a_resume_re_binds_each_registration_with_its_own_labels_and_refuses_onl
         .as_ref()
         .expect("the second registration is re-bound");
     assert_eq!(
-        stored_labels(&fixture, kept).await,
+        stored_labels(&fixture, kept),
         BTreeMap::from([("color".to_owned(), "blue".to_owned())])
     );
 }

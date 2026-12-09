@@ -122,7 +122,7 @@ async fn a_welcomed_session_registers_the_ops_the_responder_serves() {
             capacity: 2,
             descriptor_set: DESCRIPTOR_SET.to_vec(),
             descriptor_hash: CONTENT_HASH.to_owned(),
-            labels: std::collections::HashMap::new(),
+            labels: HashMap::new(),
         }
     );
 }
@@ -1684,7 +1684,7 @@ async fn one_registration_writes_these_frames_in_this_order_from_its_hello_to_it
                     "resume".to_owned(),
                     "time_left".to_owned()
                 ],
-                instance_labels: std::collections::HashMap::new(),
+                instance_labels: HashMap::new(),
                 resume: None,
             }),
             client::Frame::Register(wire::Register {
@@ -1695,7 +1695,7 @@ async fn one_registration_writes_these_frames_in_this_order_from_its_hello_to_it
                 capacity: 2,
                 descriptor_set: DESCRIPTOR_SET.to_vec(),
                 descriptor_hash: CONTENT_HASH.to_owned(),
-                labels: std::collections::HashMap::new(),
+                labels: HashMap::new(),
             }),
             client::Frame::Grant(wire::GrantInvocations {
                 reg_id: REG.to_owned(),

@@ -40,9 +40,9 @@ pub struct ResponderArgs {
     /// `shipping` asks for: one op served in two registrations of one Session. A cluster that pushed the shipping
     /// contract accepts it; the orders contract has no op a caller can target at a group.
     pub second_group: Option<String>,
-    /// Whether each registration of the shipping contract declares the label `zone`, with the name of its group
-    /// as the value: one label key with a value for each registration of the Session.
-    pub zone_labels: bool,
+    /// The label key each registration of the shipping contract declares, with the name of its group as the value:
+    /// one key with a value for each registration of the Session.
+    pub group_label_key: Option<String>,
 }
 
 impl ResponderArgs {
@@ -59,7 +59,7 @@ impl ResponderArgs {
         let mut token_endpoint = None;
         let mut clock_ahead_ms = 0;
         let mut second_group = None;
-        let mut zone_labels = false;
+        let mut group_label_key = None;
         let mut args = args.into_iter();
         while let Some(flag) = args.next() {
             let value = args
@@ -80,7 +80,7 @@ impl ResponderArgs {
                 "--token-endpoint" => token_endpoint = Some(value),
                 "--clock-ahead-ms" => clock_ahead_ms = number("--clock-ahead-ms", &value)?,
                 "--second-group" => second_group = Some(value),
-                "--zone-labels" => zone_labels = boolean("--zone-labels", &value)?,
+                "--group-label-key" => group_label_key = Some(value),
                 _unknown => return Err(ArgsError::Unknown(flag)),
             }
         }
@@ -97,7 +97,7 @@ impl ResponderArgs {
             token_endpoint,
             clock_ahead_ms,
             second_group,
-            zone_labels,
+            group_label_key,
         })
     }
 
@@ -135,7 +135,9 @@ impl ResponderArgs {
         if let Some(second_group) = &self.second_group {
             args.extend(["--second-group".to_owned(), second_group.clone()]);
         }
-        args.extend(["--zone-labels".to_owned(), self.zone_labels.to_string()]);
+        if let Some(key) = &self.group_label_key {
+            args.extend(["--group-label-key".to_owned(), key.clone()]);
+        }
         args
     }
 }

@@ -213,7 +213,7 @@ fn the_labels_of_a_register_frame_travel_to_the_core_as_the_responder_wrote_them
     let labelled = Register {
         labels: [
             ("color".to_owned(), "red".to_owned()),
-            ("".to_owned(), "nameless".to_owned()),
+            (String::new(), "nameless".to_owned()),
         ]
         .into_iter()
         .collect(),

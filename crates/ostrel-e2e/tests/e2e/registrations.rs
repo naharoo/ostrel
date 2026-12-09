@@ -45,15 +45,15 @@ fn two_groups(endpoint: &str, token_endpoint: Option<String>, capacity: u32) -> 
         token_endpoint,
         clock_ahead_ms: 0,
         second_group: Some(SOUTH.to_owned()),
-        zone_labels: false,
+        group_label_key: None,
     }
 }
 
-/// The responder of two groups whose registrations of the shipping contract each declare the label `zone`, one
-/// with the value of its group: one label key, two values, in one Session.
+/// The responder of two groups whose registrations of the shipping contract each declare the label `zone` with
+/// the name of their group: one label key, two values, in one Session.
 fn zoned(cluster: &Cluster, capacity: u32) -> Result<ResponderProcess, Box<dyn Error>> {
     let args = ResponderArgs {
-        zone_labels: true,
+        group_label_key: Some("zone".to_owned()),
         ..two_groups(&cluster.node(0).data_endpoint(), None, capacity)
     };
     Ok(ResponderProcess::start(&responder_binary(), &args)?)
