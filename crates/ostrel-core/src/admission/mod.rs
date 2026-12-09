@@ -341,7 +341,7 @@ impl<'a> AdmissionPipeline<'a> {
             Err(failure) => return Err(refused_admission(failure, call_id)),
         };
         self.dedup_observed(&op.id, answer, claim.is_some());
-        let (call_id, attached) = self.joined(answer, call_id).await?;
+        let (call_id, attached) = self.joined(answer, call_id, &op).await?;
         Ok(AdmittedCall {
             call_id,
             op: op.id.clone(),
@@ -377,6 +377,7 @@ impl<'a> AdmissionPipeline<'a> {
         &self,
         answer: AdmitAnswer,
         own: CallId,
+        op: &ResolvedOp,
     ) -> Result<(CallId, bool), AdmissionError> {
         match answer {
             AdmitAnswer::New => Ok((own, false)),
@@ -385,7 +386,7 @@ impl<'a> AdmissionPipeline<'a> {
                 record_state,
             } => match record_state {
                 DedupRecordState::Completed { cached: false } => {
-                    Err(self.result_expired(call_id).await)
+                    Err(self.result_expired(call_id, op).await)
                 }
                 DedupRecordState::InFlight | DedupRecordState::Completed { cached: true } => {
                     Ok((call_id, true))
@@ -397,8 +398,20 @@ impl<'a> AdmissionPipeline<'a> {
         }
     }
 
-    /// How the call that holds the key ended, for the duplicate that finds its result gone.
-    async fn result_expired(&self, original: CallId) -> AdmissionError {
+    /// How the call that holds the key ended, for the duplicate that finds its result gone. An original the Backend
+    /// does not confirm leaves the duplicate with the `INTERNAL` its caller gets and no call of its own to count it
+    /// when it ends, so it is counted here.
+    async fn result_expired(&self, original: CallId, op: &ResolvedOp) -> AdmissionError {
+        let error = self.original_ended(original).await;
+        if error.counted_outcome().is_none()
+            && let Some(metrics) = &self.metrics
+        {
+            metrics.call_refused(&op.id, op.exchange_pattern, error.outcome().code());
+        }
+        error
+    }
+
+    async fn original_ended(&self, original: CallId) -> AdmissionError {
         match self.backend.call(&original).await {
             Ok(Some(record)) => match record.outcome {
                 Some(outcome) => AdmissionError::ResultExpired {

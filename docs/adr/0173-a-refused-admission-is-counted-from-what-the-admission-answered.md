@@ -20,7 +20,8 @@ is the admission pipeline's own.
   `UNAVAILABLE`, `IDEMPOTENCY_CONFLICT`, `RESULT_EXPIRED`, `INTERNAL` for a refusal of the Backend) and has no entry
   in `ostrel_call_duration_seconds`, as it never ran.
 - An admission the Backend did not confirm or contradicted is timed and not counted: its call may exist, and is
-  counted when it ends.
+  counted when it ends. A duplicate whose kept result is gone and whose original the Backend cannot read, finds no
+  record of or finds with no outcome has no call of its own: its caller gets `INTERNAL` and it is counted under that.
 - `op` and `exchange_pattern` of a refusal are those of the op a contract registers under the request's name,
   visible on the request's listener. A request that names any other op is counted under none and not timed: the
   name was minted by the caller and would make an unbounded label.
@@ -43,4 +44,4 @@ the listener) leave no series; `ostrel_auth_failures_total` counts the authentic
 
 - Labelling an unknown op with a fixed `unknown` value: it hides which op a caller means and adds a value the spec
   does not list.
-- Counting the unconfirmed admissions as `INTERNAL`: it would count a call twice when it exists.
+- Counting the unconfirmed admissions as `INTERNAL`: it would count a call twice when it exists. A duplicate has no call of its own, which is why it is the one unconfirmed answer counted.
