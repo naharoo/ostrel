@@ -11,8 +11,103 @@ pub(crate) enum Admission {
     MalformedRuntime,
 }
 
-pub(crate) const fn admission(_required: &str, _runtime: &str) -> Admission {
-    Admission::Admitted
+#[derive(Clone, Copy)]
+struct Version {
+    major: u64,
+    minor: u64,
+    patch: u64,
+}
+
+impl Version {
+    const fn at_least(self, bound: Self) -> bool {
+        if self.major != bound.major {
+            return self.major > bound.major;
+        }
+        if self.minor != bound.minor {
+            return self.minor > bound.minor;
+        }
+        self.patch >= bound.patch
+    }
+
+    /// Whether this version is in the caret range that starts at `lower`: what semver says it is, a range that
+    /// holds the line of releases whose leftmost non-zero number is the same.
+    const fn in_range_from(self, lower: Self) -> bool {
+        if !self.at_least(lower) {
+            return false;
+        }
+        if lower.major > 0 {
+            return self.major == lower.major;
+        }
+        if lower.minor > 0 {
+            return self.major == 0 && self.minor == lower.minor;
+        }
+        self.major == 0 && self.minor == 0 && self.patch == lower.patch
+    }
+}
+
+/// The digits at `from`, and where they end; nothing when there is none or they do not fit.
+const fn number(text: &[u8], from: usize) -> Option<(u64, usize)> {
+    let mut at = from;
+    let mut value: u64 = 0;
+    while at < text.len() && text[at].is_ascii_digit() {
+        let digit = (text[at] - b'0') as u64;
+        value = match value.checked_mul(10) {
+            Some(shifted) => match shifted.checked_add(digit) {
+                Some(next) => next,
+                None => return None,
+            },
+            None => return None,
+        };
+        at += 1;
+    }
+    if at == from { None } else { Some((value, at)) }
+}
+
+/// `MAJOR.MINOR.PATCH` at `from`. A runtime may carry a pre-release or build suffix, which no range does.
+const fn version(text: &[u8], from: usize, suffix_allowed: bool) -> Option<Version> {
+    let Some((major, at)) = number(text, from) else {
+        return None;
+    };
+    if at >= text.len() || text[at] != b'.' {
+        return None;
+    }
+    let Some((minor, at)) = number(text, at + 1) else {
+        return None;
+    };
+    if at >= text.len() || text[at] != b'.' {
+        return None;
+    }
+    let Some((patch, at)) = number(text, at + 1) else {
+        return None;
+    };
+    let rest_is_allowed =
+        at == text.len() || (suffix_allowed && (text[at] == b'-' || text[at] == b'+'));
+    if !rest_is_allowed {
+        return None;
+    }
+    Some(Version {
+        major,
+        minor,
+        patch,
+    })
+}
+
+pub(crate) const fn admission(required: &str, runtime: &str) -> Admission {
+    let range = required.as_bytes();
+    if range.is_empty() || range[0] != b'^' {
+        return Admission::MalformedRange;
+    }
+    let Some(lower) = version(range, 1, false) else {
+        return Admission::MalformedRange;
+    };
+    let Some(linked) = version(runtime.as_bytes(), 0, true) else {
+        return Admission::MalformedRuntime;
+    };
+    if linked.in_range_from(lower) {
+        Admission::Admitted
+    } else {
+        Admission::Outside
+    }
 }
 
 /// Fails the build of generated code that needs another runtime than the one linked.
