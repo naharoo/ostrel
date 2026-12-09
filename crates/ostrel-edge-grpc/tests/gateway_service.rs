@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::future::poll_fn;
 use std::io;
+use std::num::NonZeroU64;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -33,8 +34,8 @@ use ostrel_core::attachments::{
 use ostrel_core::cancellation::CancelResult;
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_core::responders::{
-    InvocationTypes, RegisterError, RegisterRefused, ResponderInstance, Resumed, SessionId,
-    SessionTerms, SessionToken,
+    InvocationTypes, RegisterError, RegisterRefused, ReportId, ResponderInstance, Resumed,
+    SessionId, SessionTerms, SessionToken,
 };
 use ostrel_core::sdk_support::SupportWindow;
 use ostrel_edge_grpc::gateway::authentication::CallerAuthentication;
@@ -381,6 +382,7 @@ fn responder_use_cases() -> Fixture<ResponderUseCases> {
         reopen: Arc::new(|_channels| {
             Box::pin(async { Err("these tests hold no queue watch".to_owned()) })
         }),
+        draw_report_id: Arc::new(|| ReportId::from_nonzero(NonZeroU64::MIN)),
     })
 }
 

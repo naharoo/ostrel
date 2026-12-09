@@ -200,6 +200,7 @@ pub fn responder_use_cases(
         }),
         types: declaring_types(sessions),
         reopen: reopening_queue_watches(sessions),
+        draw_report_id: Arc::new(move || sessions.draw_report_id()),
         complete: Arc::new(move |mut session: Session, attempt, reported| {
             Box::pin(async move {
                 let completed = sessions

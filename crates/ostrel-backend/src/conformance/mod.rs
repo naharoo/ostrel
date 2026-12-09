@@ -97,6 +97,7 @@ pub use broadcast::{
     f242_the_groups_a_reader_already_has_are_not_read_again_and_the_rest_keep_their_order,
     f243_one_progress_call_announces_a_call_once_however_many_of_its_branches_reported,
     f244_the_events_of_a_channel_arrive_in_the_order_their_publishing_calls_returned,
+    f280_the_branches_of_a_broadcast_that_report_with_one_id_make_two_reports,
 };
 pub use call_listing::{
     f129_calls_lists_the_calls_matching_every_field_of_its_filter_by_call_id,
@@ -271,8 +272,9 @@ pub use progress::{
 pub use progress_time::{
     f260_a_progress_report_is_stamped_with_the_time_the_backend_records_it_and_no_other,
     f261_two_reports_of_equal_content_are_two_reports_and_the_later_has_the_later_time,
-    f262_a_progress_entry_delivered_twice_is_recorded_twice_the_second_with_the_later_time,
-    f263_a_report_of_an_ended_attempt_changes_nothing,
+    f262_a_progress_entry_sent_again_keeps_the_time_of_its_first_recording,
+    f263_an_entry_delivered_twice_announces_and_stamps_once_and_a_report_of_an_ended_attempt_changes_nothing,
+    f279_a_report_id_of_one_attempt_is_a_new_report_on_the_next_attempt_of_the_branch,
 };
 pub use quotas::{
     f18_a_rate_quota_admits_exactly_its_burst_under_50_parallel_admits,
@@ -667,8 +669,8 @@ macro_rules! run_conformance {
                             f259_fifty_parallel_claimers_leave_every_attempt_the_id_of_its_dispatch_and_no_id_on_two_attempts,
             f260_a_progress_report_is_stamped_with_the_time_the_backend_records_it_and_no_other,
             f261_two_reports_of_equal_content_are_two_reports_and_the_later_has_the_later_time,
-            f262_a_progress_entry_delivered_twice_is_recorded_twice_the_second_with_the_later_time,
-            f263_a_report_of_an_ended_attempt_changes_nothing,
+            f262_a_progress_entry_sent_again_keeps_the_time_of_its_first_recording,
+            f263_an_entry_delivered_twice_announces_and_stamps_once_and_a_report_of_an_ended_attempt_changes_nothing,
             f264_a_first_dispatch_gives_its_attempt_the_id_it_carried_into_a_group_queue_and_the_unassigned_queue,
             f265_a_retry_and_every_redelivery_of_a_unicast_call_give_their_attempts_the_id_their_own_dispatch_carried,
             f266_each_branch_of_a_broadcast_and_each_retry_or_redelivery_of_a_branch_has_the_id_its_own_dispatch_carried,
@@ -684,6 +686,8 @@ macro_rules! run_conformance {
             f276_fifty_parallel_claimers_behind_more_than_the_bound_claim_every_invocation_once,
             f277_a_registration_that_deregisters_loses_its_cursor_and_only_rescans,
             f278_a_claim_that_began_at_a_cursor_and_filled_its_max_leaves_the_sweep_where_it_ended,
+            f279_a_report_id_of_one_attempt_is_a_new_report_on_the_next_attempt_of_the_branch,
+            f280_the_branches_of_a_broadcast_that_report_with_one_id_make_two_reports,
         );
     };
     ($factory:expr; $($test:ident),+ $(,)?) => {

@@ -6,7 +6,7 @@ use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode, Progress};
 use super::events::{await_event, next_event};
 use super::samples::{
     ATTEMPT_LEASE_TTL, LEASE_TTL, claim_request, dispatch_to, group, new_call, op, package,
-    registration, revision_write, seq, session,
+    registration, report_id, revision_write, seq, session,
 };
 use super::scenarios::{
     GROUP, call_outcome, entries_due_for, long_after_deadline, ok_result, record_of,
@@ -16,7 +16,8 @@ use super::{
 };
 use crate::types::{
     AttemptProgress, AttemptResult, CallSelector, CallState, CancelRequest, Channel, Event,
-    EventStream, NewCall, Next, QueueGroup, Registration, Seq, StoredResult, SweepKind,
+    EventStream, NewCall, Next, QueueGroup, Registration, ReportedProgress, Seq, StoredResult,
+    SweepKind,
 };
 use crate::{Backend, BackendError};
 
@@ -86,10 +87,13 @@ async fn assert_call_events_are_published<B: Backend>(
             session_id: responder.session_id.clone(),
             node_id: responder.node_id,
             lease_ttl: ATTEMPT_LEASE_TTL,
-            progress: Some(Progress {
-                percent: Some(50),
-                message: "half way".to_owned(),
-                at: None,
+            progress: Some(ReportedProgress {
+                id: report_id(1),
+                progress: Progress {
+                    percent: Some(50),
+                    message: "half way".to_owned(),
+                    at: None,
+                },
             }),
         }])
         .await?;

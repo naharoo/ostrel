@@ -418,6 +418,7 @@ async fn starting(
                 node_id,
             )
             .backing_off_by(BackoffDraw::UNIFORM)
+            .drawing_span_ids_by(SpanIdDraw::RANDOM)
             .waking_waiting_calls(&config.housekeeping, wake_requests),
         ));
         let waking = ports.signal();

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use ostrel_core::responders::{
     AttemptHeartbeat as ReportedAttempt, AttemptState, BackendError, Invocation, LeaseState,
-    ProgressReport, RegisterError, RegisterRefused, RegistrationError, ReportedResult,
+    ProgressReport, RegisterError, RegisterRefused, RegistrationError, ReportId, ReportedResult,
     ResultRefused, RevisionNumber, Unauthenticated, UnknownRegistration,
 };
 use ostrel_proto::identifiers::{AttemptRef, CallId, RegId};
@@ -343,7 +343,12 @@ async fn a_heartbeat_hands_the_progress_it_carries_to_the_node_with_its_attempt(
         vec![vec![ReportedAttempt {
             attempt,
             progress: Some(
-                ProgressReport::new(Some(60), "most of it".to_owned()).expect("a valid report")
+                ProgressReport::new(
+                    Some(60),
+                    "most of it".to_owned(),
+                    ReportId::from_nonzero(std::num::NonZeroU64::MIN)
+                )
+                .expect("a valid report")
             ),
         }]]
     );

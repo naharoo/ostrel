@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use ostrel_backend::types::{
     AttemptProgress, CallFilter, CallState, ExpiryKind, ExpirySubject, GroupInfo, LeaseState,
-    RegRenewal, StateFilter,
+    RegRenewal, ReportId, StateFilter,
 };
 use ostrel_backend::{Backend, Clock, ManualClock};
 use ostrel_config::{CapsConfig, RespondersConfig};
@@ -1704,8 +1704,13 @@ fn progress_entries(fixture: &Fixture) -> Vec<AttemptProgress> {
         .collect()
 }
 
-fn report_of(percent: u32, message: &str) -> ProgressReport {
-    ProgressReport::new(Some(percent), message.to_owned()).expect("the test report is valid")
+fn report_id(number: u64) -> ReportId {
+    ReportId::from_nonzero(NonZeroU64::new(number).expect("a test report id is not zero"))
+}
+
+fn report_of(percent: u32, message: &str, id: u64) -> ProgressReport {
+    ProgressReport::new(Some(percent), message.to_owned(), report_id(id))
+        .expect("the test report is valid")
 }
 
 #[tokio::test]
@@ -1714,7 +1719,7 @@ async fn a_heartbeat_hands_the_report_of_an_attempt_to_the_backend_with_the_atte
     running.fixture.backend.take_calls();
     let reported = AttemptHeartbeat {
         attempt: running.attempt.clone(),
-        progress: Some(report_of(40, "four tenths")),
+        progress: Some(report_of(40, "four tenths", 1)),
     };
 
     let states = with_sessions!(&running.fixture, |sessions| {
@@ -1735,12 +1740,61 @@ async fn a_heartbeat_hands_the_report_of_an_attempt_to_the_backend_with_the_atte
     assert_eq!(entries[0].node_id, running.fixture.node_id);
     assert_eq!(entries[0].lease_ttl, LEASE_TTL);
     assert_eq!(
-        entries[0].progress.clone(),
+        entries[0]
+            .progress
+            .as_ref()
+            .map(|reported| reported.progress.clone()),
         Some(Progress {
             percent: Some(40),
             message: "four tenths".to_owned(),
             at: None
         })
+    );
+}
+
+#[tokio::test]
+async fn a_report_a_heartbeat_sends_again_carries_the_id_it_was_given_and_another_report_of_equal_content_its_own()
+ {
+    let mut running = running().await;
+    running.fixture.backend.take_calls();
+    let attempt = |report| AttemptHeartbeat {
+        attempt: running.attempt.clone(),
+        progress: Some(report),
+    };
+    let report = attempt(report_of(7, "same", 501));
+    let alike = attempt(report_of(7, "same", 502));
+    let silent = AttemptHeartbeat {
+        attempt: running.attempt.clone(),
+        progress: None,
+    };
+
+    for entries in [
+        [report.clone(), silent.clone()],
+        [report, silent.clone()],
+        [alike, silent],
+    ] {
+        with_sessions!(&running.fixture, |sessions| {
+            sessions
+                .heartbeat_attempts(&running.fixture.instance, &mut running.held, &entries)
+                .await
+                .expect("the heartbeat is answered")
+        });
+    }
+
+    assert_eq!(
+        progress_entries(&running.fixture)
+            .iter()
+            .map(|entry| entry.progress.as_ref().map(|reported| reported.id))
+            .collect::<Vec<_>>(),
+        vec![
+            Some(report_id(501)),
+            None,
+            Some(report_id(501)),
+            None,
+            Some(report_id(502)),
+            None,
+        ],
+        "an entry sent again carries its id, a report of equal content has another, and a heartbeat without a report none"
     );
 }
 
@@ -1759,7 +1813,7 @@ async fn a_heartbeat_entry_without_a_report_carries_none_beside_one_that_has_it(
         },
         AttemptHeartbeat {
             attempt: running.attempt.clone(),
-            progress: Some(report_of(7, "")),
+            progress: Some(report_of(7, "", 1)),
         },
     ];
 
@@ -1773,7 +1827,15 @@ async fn a_heartbeat_entry_without_a_report_carries_none_beside_one_that_has_it(
     let sent = progress_entries(&running.fixture);
     assert_eq!(
         sent.iter()
-            .map(|entry| { (entry.attempt_ref.clone(), entry.progress.clone(),) })
+            .map(|entry| {
+                (
+                    entry.attempt_ref.clone(),
+                    entry
+                        .progress
+                        .as_ref()
+                        .map(|reported| reported.progress.clone()),
+                )
+            })
             .collect::<Vec<_>>(),
         vec![
             (other, None),
@@ -1826,7 +1888,7 @@ async fn an_attempt_a_report_names_that_the_backend_finds_gone_is_answered_gone(
                 &mut running.held,
                 &[AttemptHeartbeat {
                     attempt: ended.clone(),
-                    progress: Some(report_of(1, "")),
+                    progress: Some(report_of(1, "", 1)),
                 }],
             )
             .await

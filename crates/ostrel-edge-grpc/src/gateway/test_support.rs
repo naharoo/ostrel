@@ -3,6 +3,8 @@
 //! answers what the test programmed and remembers what it was asked.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::num::NonZeroU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
@@ -28,7 +30,7 @@ use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_core::responders::{
     AttemptHeartbeat, AttemptState, BackendError, Capacity, GivenUpClaim, InstanceLabelsError,
     Invocation, InvocationTypes, LeaseState, PendingClaim, QueueWatch, RegisterError, Registered,
-    RegistrationError, RegistrationRequest, Reopened, ReportedResult, ResponderInstance,
+    RegistrationError, RegistrationRequest, Reopened, ReportId, ReportedResult, ResponderInstance,
     ResultRefused, ResumeRequest, Resumed, RevisionNumber, SessionId, SessionTerms, SessionToken,
     SpanId, Unauthenticated,
 };
@@ -57,9 +59,9 @@ use crate::gateway::session::frames::wire_attempt;
 use crate::gateway::session::hello::MetadataSdk;
 use crate::gateway::session::use_cases::{
     AuthenticateSession, ClaimInvocations, CompleteAttempt, DeclareInvocationTypes,
-    Deregister as DeregisterUseCase, NameInstance, RebindAttempts, Register as RegisterUseCase,
-    RenewRegistrations, RenewSessionToken, ReopenQueueWatch, ResponderUseCases,
-    Resume as ResumeUseCase, Session, StoppedAttempt,
+    Deregister as DeregisterUseCase, DrawReportId, NameInstance, RebindAttempts,
+    Register as RegisterUseCase, RenewRegistrations, RenewSessionToken, ReopenQueueWatch,
+    ResponderUseCases, Resume as ResumeUseCase, Session, StoppedAttempt,
 };
 use crate::gateway::use_cases::{
     CallUseCases, LookUpAfterCancel, PollAttachmentWithProgress, RequestCancelOnListener, WatchCall,
@@ -398,7 +400,7 @@ pub(crate) fn invocation(attempt: AttemptRef) -> Invocation {
         declared_errors: Vec::new(),
         progress_interval: None,
         attempt_deadline: None,
-        attempt_span_id: SpanId::from_nonzero(std::num::NonZeroU64::MIN),
+        attempt_span_id: SpanId::from_nonzero(NonZeroU64::MIN),
     }
 }
 
@@ -837,7 +839,17 @@ impl FakeNode {
             types: self.declaring_types(),
             complete: self.completing(),
             reopen: self.reopening(),
+            draw_report_id: self.drawing_report_ids(),
         }
+    }
+
+    /// Draws the report ids 1, 2, 3 and so on, so that a test reads which report an entry carries.
+    fn drawing_report_ids(&self) -> DrawReportId {
+        let drawn = Arc::new(AtomicU64::new(0));
+        Arc::new(move || {
+            let number = drawn.fetch_add(1, Ordering::SeqCst) + 1;
+            ReportId::from_nonzero(NonZeroU64::new(number).unwrap_or(NonZeroU64::MIN))
+        })
     }
 
     fn authenticating(&self) -> AuthenticateSession {

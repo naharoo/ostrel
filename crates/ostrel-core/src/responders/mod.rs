@@ -28,7 +28,6 @@ use ostrel_backend::Backend;
 use ostrel_backend::types::{AttemptProgress, Claimed, Registration, expires_at};
 use ostrel_config::{CapsConfig, HousekeepingConfig, RespondersConfig};
 use ostrel_proto::identifiers::{AttemptRef, GroupName, NodeId, OpId, RegId, Ts};
-use ostrel_proto::ostrel::gateway::v1::Progress;
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::op_policy::ClusterPolicy;
 use tokio::sync::mpsc;
@@ -52,12 +51,13 @@ pub use self::settings::{Capacity, InstanceLabels, InstanceLabelsError};
 use crate::dispatch::{Dispatcher, GroupDraw};
 use crate::node_clock::NodeClock;
 use crate::retry_decision::BackoffDraw;
+use crate::span_id_draw::SpanIdDraw;
 use crate::subscriptions::Subscriptions;
 /// The Backend types these use cases carry, re-exported for the driving adapter that serves a Session and
 /// may not depend on `ostrel-backend` itself.
 pub use ostrel_backend::BackendError;
 pub use ostrel_backend::types::{
-    AttemptState, Invocation, LeaseState, RevisionNumber, SessionId, SpanId,
+    AttemptState, Invocation, LeaseState, ReportId, RevisionNumber, SessionId, SpanId,
 };
 pub use ostrel_backend::types::{
     Channel as BackendChannel, Event as BackendEvent, QueueGroup as BackendQueueGroup,
@@ -175,6 +175,7 @@ pub struct ResponderSessions<'a> {
     subscriptions: Subscriptions,
     waking: Option<Waking>,
     backoff: BackoffDraw<'a>,
+    span_ids: SpanIdDraw<'a>,
 }
 
 struct Waking {
@@ -211,6 +212,7 @@ impl<'a> ResponderSessions<'a> {
             subscriptions: Subscriptions::of_node(backend.capabilities(), node_id),
             waking: None,
             backoff: BackoffDraw::UNIFORM,
+            span_ids: SpanIdDraw::RANDOM,
         }
     }
 
@@ -219,6 +221,18 @@ impl<'a> ResponderSessions<'a> {
     #[must_use]
     pub fn backing_off_by(self, backoff: BackoffDraw<'a>) -> Self {
         Self { backoff, ..self }
+    }
+
+    /// The ids of the progress reports this node receives from its responders are drawn with `span_ids`.
+    #[must_use]
+    pub fn drawing_span_ids_by(self, span_ids: SpanIdDraw<'a>) -> Self {
+        Self { span_ids, ..self }
+    }
+
+    /// The id of a progress report the node has just received from a responder, which stays with the report for
+    /// every send of it to the Backend.
+    pub fn draw_report_id(&self) -> ReportId {
+        self.span_ids.draw_report_id()
     }
 
     /// A registration this node accepts dispatches the calls waiting for the responders of its ops at once,
@@ -456,7 +470,7 @@ impl<'a> ResponderSessions<'a> {
                 session_id: instance.session_id.clone(),
                 node_id: self.node_id,
                 lease_ttl: self.lease_ttl(),
-                progress: entry.progress.clone().map(Progress::from),
+                progress: entry.progress.as_ref().map(ProgressReport::reported),
             })
             .collect();
         let states: Vec<(AttemptRef, AttemptState)> = self

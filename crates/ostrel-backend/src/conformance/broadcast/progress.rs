@@ -12,19 +12,22 @@ use super::{
     retry_branch, start,
 };
 use crate::Backend;
-use crate::conformance::samples::{ATTEMPT_LEASE_TTL, stamped};
+use crate::conformance::samples::{ATTEMPT_LEASE_TTL, report_id, stamped};
 use crate::conformance::scenarios::ok_result;
 use crate::conformance::{BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend};
 use crate::types::{
-    AttemptProgress, AttemptState, CallState, Channel, CollectRule, Event, Next, StreamDirection,
-    StreamRef,
+    AttemptProgress, AttemptState, CallState, Channel, CollectRule, Event, Next, ReportedProgress,
+    StreamDirection, StreamRef,
 };
 
-fn report_of(percent: u32) -> Progress {
-    Progress {
-        percent: Some(percent),
-        message: format!("{percent}% done"),
-        at: None,
+fn report_of(percent: u32) -> ReportedProgress {
+    ReportedProgress {
+        id: report_id(u64::from(percent) + 1),
+        progress: Progress {
+            percent: Some(percent),
+            message: format!("{percent}% done"),
+            at: None,
+        },
     }
 }
 
@@ -37,7 +40,7 @@ async fn heartbeat_of<B: Backend>(
     backend: &FaultyBackend<B>,
     fleet: &Fleet,
     group: &str,
-    progress: Option<Progress>,
+    progress: Option<ReportedProgress>,
 ) -> Result<(), ConformanceError> {
     heartbeat_of_attempt(backend, fleet, group, 1, progress)
         .await
@@ -50,7 +53,7 @@ async fn heartbeat_of_attempt<B: Backend>(
     fleet: &Fleet,
     group: &str,
     attempt: u32,
-    progress: Option<Progress>,
+    progress: Option<ReportedProgress>,
 ) -> Result<AttemptState, ConformanceError> {
     let responder = fleet.responder(group)?;
     let mut states = backend
@@ -244,7 +247,7 @@ pub async fn f241_a_stopping_attempt_and_a_branch_the_decision_stopped_still_rep
 fn entry_of(
     fleet: &Fleet,
     group: &str,
-    progress: Option<Progress>,
+    progress: Option<ReportedProgress>,
 ) -> Result<AttemptProgress, ConformanceError> {
     let responder = fleet.responder(group)?;
     Ok(AttemptProgress {
@@ -367,6 +370,33 @@ pub async fn f244_the_events_of_a_channel_arrive_in_the_order_their_publishing_c
         ],
         "the events of a channel are delivered in the order of the calls that published them, and a notify made \
          after those calls returned comes after every event they published"
+    );
+    Ok(())
+}
+
+pub async fn f280_the_branches_of_a_broadcast_that_report_with_one_id_make_two_reports<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let fleet = start(&fixture, &["eu", "us"], CollectRule::All).await?;
+    fleet.claim_all(backend, &["eu", "us"]).await?;
+
+    let eu_at = fixture.clock().advance(Duration::from_secs(1))?;
+    heartbeat_of(backend, &fleet, "eu", Some(report_of(40))).await?;
+    assert_eq!(
+        fleet.record(backend).await?.progress,
+        Some(recorded(40, eu_at)),
+        "the first branch's report"
+    );
+    let us_at = fixture.clock().advance(Duration::from_secs(2))?;
+    heartbeat_of(backend, &fleet, "us", Some(report_of(40))).await?;
+    assert_eq!(
+        fleet.record(backend).await?.progress,
+        Some(recorded(40, us_at)),
+        "the same id from another branch is another report, recorded with the later time"
     );
     Ok(())
 }

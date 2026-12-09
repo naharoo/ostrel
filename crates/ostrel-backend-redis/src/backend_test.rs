@@ -1893,7 +1893,10 @@ async fn a_progress_report_of_any_text_is_read_back_as_reported() {
             session_id: SessionId::try_from("s1").unwrap(),
             node_id: NodeId::generate(),
             lease_ttl: Duration::from_secs(30),
-            progress: Some(report.clone()),
+            progress: Some(ostrel_backend::types::ReportedProgress {
+                id: ostrel_backend::types::ReportId::from_nonzero(std::num::NonZeroU64::MIN),
+                progress: report.clone(),
+            }),
         }])
         .await
         .unwrap();
@@ -2146,6 +2149,7 @@ mod test_clock {
         backend: &RedisBackend,
         attempt: &AttemptRef,
         report: &ostrel_proto::ostrel::gateway::v1::Progress,
+        id: u64,
     ) {
         let states = backend
             .progress(&[AttemptProgress {
@@ -2153,7 +2157,12 @@ mod test_clock {
                 session_id: SessionId::try_from("s1").unwrap(),
                 node_id: NodeId::generate(),
                 lease_ttl: Duration::from_secs(30),
-                progress: Some(report.clone()),
+                progress: Some(ostrel_backend::types::ReportedProgress {
+                    id: ostrel_backend::types::ReportId::from_nonzero(
+                        std::num::NonZeroU64::new(id).unwrap(),
+                    ),
+                    progress: report.clone(),
+                }),
             }])
             .await
             .unwrap();
@@ -2185,7 +2194,7 @@ mod test_clock {
         let attempt = run_call(&redis, &backend, &call).await;
         let (first, second) = (report("first"), report("second"));
 
-        report_as_this_node(&backend, &attempt, &first).await;
+        report_as_this_node(&backend, &attempt, &first, 1).await;
         let key = format!("test:call:{}", call.call_id);
         let stored: Option<String> = redis.admin().await.hget(&key, "progress_at").await.unwrap();
         assert_eq!(stored.as_deref(), Some("1000000"));
@@ -2198,7 +2207,7 @@ mod test_clock {
         );
 
         clock.advance(Duration::from_secs(5)).unwrap();
-        report_as_this_node(&backend, &attempt, &second).await;
+        report_as_this_node(&backend, &attempt, &second, 2).await;
         assert_eq!(
             read_progress(&backend, &call).await,
             ostrel_proto::ostrel::gateway::v1::Progress {

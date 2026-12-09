@@ -1146,7 +1146,10 @@ fn renewal(node_id: NodeId, lease_expires_at: i64, report: Option<Progress>) -> 
         session_id: session("s9"),
         node_id,
         lease_expires_at: ts(lease_expires_at),
-        report,
+        report: report.map(|progress| ReportedProgress {
+            id: ostrel_backend::types::ReportId::from_nonzero(std::num::NonZeroU64::MIN),
+            progress,
+        }),
     }
 }
 

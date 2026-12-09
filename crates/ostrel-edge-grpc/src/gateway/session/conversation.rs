@@ -183,33 +183,37 @@ async fn exchange(
                 tracing::debug!(%status, "the stream of a responder's session broke");
                 return;
             }
-            Woke::Asked(Some(Ok(frame))) => match asked_of(*frame) {
-                Err(refusal) => return sink.fail(refusal.status()).await,
-                Ok(Asked::Drain) => {
-                    drained_owed |= drain_ack && !draining_responder;
-                    draining_responder = true;
-                    session.registrations.stop_credits();
-                    settle_drain(session, &mut drained_owed, sink).await
+            Woke::Asked(Some(Ok(frame))) => {
+                match asked_of(*frame, &*service.responders.draw_report_id) {
+                    Err(refusal) => return sink.fail(refusal.status()).await,
+                    Ok(Asked::Drain) => {
+                        drained_owed |= drain_ack && !draining_responder;
+                        draining_responder = true;
+                        session.registrations.stop_credits();
+                        settle_drain(session, &mut drained_owed, sink).await
+                    }
+                    Ok(Asked::Register { .. }) if draining_responder => {
+                        return sink
+                            .fail(ProtocolViolation::RegisterAfterDrain.status())
+                            .await;
+                    }
+                    Ok(Asked::Register { reg_ref, request }) => {
+                        registered_meanwhile = true;
+                        register(service, session, reg_ref, request, sink).await
+                    }
+                    Ok(Asked::Deregister(reg_id)) => deregister(service, session, reg_id).await,
+                    Ok(Asked::Grant { reg_id, credits }) => {
+                        grant(service, session, reg_id, credits, sink).await
+                    }
+                    Ok(Asked::Heartbeat(attempts)) => {
+                        heartbeat(service, session, attempts, sink).await
+                    }
+                    Ok(Asked::Reported { attempt, result }) => {
+                        report(service, session, attempt, result, sink).await
+                    }
+                    Ok(Asked::ReAuth(token)) => reauth(service, session, token, sink).await,
                 }
-                Ok(Asked::Register { .. }) if draining_responder => {
-                    return sink
-                        .fail(ProtocolViolation::RegisterAfterDrain.status())
-                        .await;
-                }
-                Ok(Asked::Register { reg_ref, request }) => {
-                    registered_meanwhile = true;
-                    register(service, session, reg_ref, request, sink).await
-                }
-                Ok(Asked::Deregister(reg_id)) => deregister(service, session, reg_id).await,
-                Ok(Asked::Grant { reg_id, credits }) => {
-                    grant(service, session, reg_id, credits, sink).await
-                }
-                Ok(Asked::Heartbeat(attempts)) => heartbeat(service, session, attempts, sink).await,
-                Ok(Asked::Reported { attempt, result }) => {
-                    report(service, session, attempt, result, sink).await
-                }
-                Ok(Asked::ReAuth(token)) => reauth(service, session, token, sink).await,
-            },
+            }
         };
         match step {
             Step::Go(next) => session = next,

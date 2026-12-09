@@ -2,8 +2,8 @@ use bytes::Bytes;
 use ostrel_backend::types::{
     AttemptMove, AttemptPhase, AttemptRecord, AttemptResult, AttemptState, BranchRecord, CallMove,
     CallRecord, CallState, CallSummary, CancelMark, CancelResult, Completion, DedupRef,
-    DispatchedAttempt, LedTo, Made, Moved, NewCall, Next, QueueGroup, RecordEffect, SessionId,
-    SpanId, StoppingMark, StoredResult,
+    DispatchedAttempt, LedTo, Made, Moved, NewCall, Next, QueueGroup, RecordEffect,
+    ReportedProgress, SessionId, SpanId, StoppingMark, StoredResult,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, GroupName, NodeId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, Progress};
@@ -224,7 +224,7 @@ pub(crate) struct Renewal {
     pub(crate) session_id: SessionId,
     pub(crate) node_id: NodeId,
     pub(crate) lease_expires_at: Ts,
-    pub(crate) report: Option<Progress>,
+    pub(crate) report: Option<ReportedProgress>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1269,7 +1269,7 @@ impl StoredCall {
         if let Some(report) = &renewal.report {
             self.record.progress = Some(Progress {
                 at: Some(now.into()),
-                ..report.clone()
+                ..report.progress.clone()
             });
         }
         let state = stop_reason.map_or(AttemptState::Running, |reason| {

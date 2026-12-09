@@ -1,5 +1,5 @@
 -- Each heartbeat entry is sent as this many arguments, after the count of entries.
-local ENTRY_ARGS = 8
+local ENTRY_ARGS = 9
 local count = tonumber(ARGV[1])
 local now = backend_now()
 
@@ -12,7 +12,7 @@ for i = 1, count do
   end
   entries[i] = {call_id = ARGV[base + 1], branch = ARGV[base + 2], number = tonumber(ARGV[base + 3]),
     session = ARGV[base + 4], node = ARGV[base + 5], lease_expires_at = lease_expires_at,
-    reported = ARGV[base + 7] == '1', report = ARGV[base + 8]}
+    reported = ARGV[base + 7] == '1', report = ARGV[base + 8], report_id = ARGV[base + 9]}
 end
 
 -- A Session holds an attempt while it is the attempt's Session or holds the live registration the attempt was

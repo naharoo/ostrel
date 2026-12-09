@@ -3329,7 +3329,7 @@ fn renew_attempt(
     {
         stored.progress = Some(Progress {
             at: Some(now.into()),
-            ..report.clone()
+            ..report.progress.clone()
         });
     }
     schedule_attempt_entry(

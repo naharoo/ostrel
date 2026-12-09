@@ -20,6 +20,7 @@ pub use self::progress::{
     f241_a_stopping_attempt_and_a_branch_the_decision_stopped_still_report_and_an_ended_attempt_does_not,
     f243_one_progress_call_announces_a_call_once_however_many_of_its_branches_reported,
     f244_the_events_of_a_channel_arrive_in_the_order_their_publishing_calls_returned,
+    f280_the_branches_of_a_broadcast_that_report_with_one_id_make_two_reports,
 };
 
 use std::collections::{HashMap, HashSet};

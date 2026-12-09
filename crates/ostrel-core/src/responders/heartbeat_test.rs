@@ -3,6 +3,9 @@ use ostrel_proto::ostrel::gateway::v1::Progress;
 use super::*;
 
 const MAX_MESSAGE_CHARS: usize = 256;
+fn id() -> ReportId {
+    ReportId::from_nonzero(std::num::NonZeroU64::MIN)
+}
 
 fn text_of(chars: usize) -> String {
     "a".repeat(chars)
@@ -10,7 +13,8 @@ fn text_of(chars: usize) -> String {
 
 #[test]
 fn a_report_with_neither_percent_nor_message_is_valid() {
-    let report = ProgressReport::new(None, String::new()).expect("an empty report is a report");
+    let report =
+        ProgressReport::new(None, String::new(), id()).expect("an empty report is a report");
 
     assert_eq!(
         Progress::from(report),
@@ -25,7 +29,7 @@ fn a_report_with_neither_percent_nor_message_is_valid() {
 #[test]
 fn a_percent_of_zero_and_of_one_hundred_are_valid() {
     for percent in [0, 100] {
-        let report = ProgressReport::new(Some(percent), "working".to_owned())
+        let report = ProgressReport::new(Some(percent), "working".to_owned(), id())
             .expect("the percent is within bounds");
 
         assert_eq!(
@@ -42,15 +46,15 @@ fn a_percent_of_zero_and_of_one_hundred_are_valid() {
 #[test]
 fn a_percent_over_one_hundred_is_refused() {
     assert_eq!(
-        ProgressReport::new(Some(101), String::new()),
+        ProgressReport::new(Some(101), String::new(), id()),
         Err(InvalidProgressReport::PercentOutOfRange { percent: 101 })
     );
 }
 
 #[test]
 fn a_message_of_exactly_the_limit_is_valid() {
-    let report =
-        ProgressReport::new(None, text_of(MAX_MESSAGE_CHARS)).expect("the message is at the limit");
+    let report = ProgressReport::new(None, text_of(MAX_MESSAGE_CHARS), id())
+        .expect("the message is at the limit");
 
     assert_eq!(
         Progress::from(report).message.chars().count(),
@@ -61,7 +65,7 @@ fn a_message_of_exactly_the_limit_is_valid() {
 #[test]
 fn a_message_one_character_over_the_limit_is_refused() {
     assert_eq!(
-        ProgressReport::new(None, text_of(MAX_MESSAGE_CHARS + 1)),
+        ProgressReport::new(None, text_of(MAX_MESSAGE_CHARS + 1), id()),
         Err(InvalidProgressReport::MessageTooLong {
             chars: MAX_MESSAGE_CHARS + 1
         })
@@ -70,7 +74,7 @@ fn a_message_one_character_over_the_limit_is_refused() {
 
 #[test]
 fn the_limit_counts_characters_not_bytes() {
-    let report = ProgressReport::new(None, "é".repeat(MAX_MESSAGE_CHARS))
+    let report = ProgressReport::new(None, "é".repeat(MAX_MESSAGE_CHARS), id())
         .expect("two hundred and fifty-six characters are within the limit");
 
     assert_eq!(
