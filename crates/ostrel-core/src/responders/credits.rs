@@ -141,8 +141,9 @@ impl SessionRegistrations {
             .collect()
     }
 
-    /// Hands a registration's watch the answer to its subscription. Whether the Session still holds the
-    /// registration: where it does not, the answer is dropped, and the stream with it, so the Backend lets go.
+    /// Hands a registration's watch the answer to its subscription. Whether the watch is open now: it is not
+    /// where the Backend refused the subscription, nor where the Session no longer holds the registration, whose
+    /// answer is dropped, and the stream with it, so the Backend lets go.
     pub fn watch_reopened(&mut self, reg_id: &RegId, outcome: Reopened) -> bool {
         match self
             .held
@@ -151,7 +152,7 @@ impl SessionRegistrations {
         {
             Some(queues) => {
                 queues.reopened(outcome);
-                true
+                queues.is_open()
             }
             None => false,
         }

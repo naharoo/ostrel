@@ -123,6 +123,12 @@ impl QueueWatch {
         }
     }
 
+    /// Whether the watch holds a subscription.
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        self.events.is_some()
+    }
+
     fn polls(&mut self, why: &str) {
         if !std::mem::replace(&mut self.said_it_polls, true) {
             tracing::warn!(reg_id = %self.reg_id, group = %self.group, %why, "a registration's queue watch is closed; it claims at its poll interval until it is open again");
