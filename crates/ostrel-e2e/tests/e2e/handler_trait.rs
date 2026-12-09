@@ -23,8 +23,8 @@ use prost::Message as _;
 use crate::support::{
     FIRST_BACKOFF, LEASE_TTL, LONG_CALL, LONGEST_CALL, Test, accepted, cluster_serving_contracts,
     cluster_serving_shipping, cluster_with, create_call, on_a_manual_clock, options, order_call,
-    outcome_of, past_the_avoiding_of_the_retry, recorded, retry_policy, retrying, summed, triple,
-    until_attempts_ended, until_backing_off,
+    outcome_of, past_the_avoiding_of_the_retry, recorded, registrations_kept_their_sessions,
+    retry_policy, retrying, summed, triple, until_attempts_ended, until_backing_off,
 };
 use crate::waiting::until_in;
 
@@ -249,10 +249,13 @@ async fn a_cancellation_returned_by_the_second_attempt_of_a_redelivered_call_end
     lost.event("the first attempt starting", &started, GRACE)
         .await?;
     let standby = cluster.responder(0, "warehouse", 1)?;
+    standby.until_ready(GRACE).await?;
+    let before = cluster.redis.registered_sessions(Orders::CREATE).await?;
     lost.kill().await?;
     cluster
         .advance_clock_renewing(LEASE_TTL + Duration::from_secs(1), Orders::CREATE, 1)
         .await?;
+    registrations_kept_their_sessions(&cluster, Orders::CREATE, &before).await?;
     standby
         .event("the redelivered attempt starting", &started, GRACE)
         .await?;

@@ -1,6 +1,8 @@
 //! What Redis holds about the credits the registrations of an op advertise, which `members` reads: the entries
 //! of the op's members set name the registrations, each registration's hash holds its advertised credits.
 
+use std::collections::BTreeSet;
+
 const SEPARATOR: char = '\u{1f}';
 
 /// The key of the hash of the registration `entry` of the members set at `members_key` names, which lies under
@@ -48,6 +50,13 @@ pub fn served(registrations: &[Registration], wanted: usize, now: u64) -> bool {
         .filter(|registration| registration.is_live_at(now))
         .count();
     live >= wanted && count_advertising(registrations, now) >= 1
+}
+
+/// The Sessions in `after` that did not hold a registration in `before`, in order: a registration whose lease
+/// lapsed is bound again by a reconnecting responder under a Session of its own, so a jump of the clock that a
+/// registration survives leaves none.
+pub fn new_sessions(before: &BTreeSet<String>, after: &BTreeSet<String>) -> Vec<String> {
+    after.difference(before).cloned().collect()
 }
 
 /// Whether `wanted` registrations hold a lease that ends at `floor` or later: a lease renewed by a heartbeat after

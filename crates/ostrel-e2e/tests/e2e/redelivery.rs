@@ -14,8 +14,8 @@ use prost::Message as _;
 
 use crate::support::{
     FIRST_BACKOFF, LEASE_TTL, LONGEST_CALL, Test, accepted, cluster_with, create_call,
-    on_a_manual_clock, outcome_of, recorded, retry_policy, retrying, summed, triple,
-    until_backing_off,
+    on_a_manual_clock, outcome_of, recorded, registrations_kept_their_sessions, retry_policy,
+    retrying, summed, triple, until_backing_off,
 };
 
 const REAPER_CLAIMS: &str = "ostrel_reaper_claims_total";
@@ -36,10 +36,13 @@ async fn a_killed_responders_at_least_once_call_is_redelivered_at_once_and_ends_
     lost.event("the first attempt starting", &started, GRACE)
         .await?;
     let mut standby = cluster.responder(0, "warehouse", 1)?;
+    standby.until_ready(GRACE).await?;
+    let before = cluster.redis.registered_sessions(Orders::CREATE).await?;
     lost.kill().await?;
     cluster
         .advance_clock_renewing(LEASE_TTL + Duration::from_secs(1), Orders::CREATE, 1)
         .await?;
+    registrations_kept_their_sessions(&cluster, Orders::CREATE, &before).await?;
     standby
         .event("the redelivered attempt starting", &started, GRACE)
         .await?;

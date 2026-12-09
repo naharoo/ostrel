@@ -84,7 +84,7 @@ mod no_call_is_lost {
 
     use crate::support::{
         LEASE_TTL, LONGEST_CALL, Test, accepted, cluster_with, create_call, on_a_manual_clock,
-        outcome_of, recorded, triple,
+        outcome_of, recorded, registrations_kept_their_sessions, triple,
     };
 
     /// How long a call may be admitted and not dispatched before the watchdog of a surviving node dispatches it.
@@ -426,6 +426,11 @@ mod no_call_is_lost {
                         4,
                     )?;
                     standby.until_ready(GRACE).await?;
+                    let before = self
+                        .cluster
+                        .redis
+                        .registered_sessions(Orders::CREATE)
+                        .await?;
                     self.responder.kill().await?;
                     self.cluster
                         .advance_clock_renewing(
@@ -433,6 +438,8 @@ mod no_call_is_lost {
                             Orders::CREATE,
                             1,
                         )
+                        .await?;
+                    registrations_kept_their_sessions(&self.cluster, Orders::CREATE, &before)
                         .await?;
                     standby
                         .event("the redelivered first call", &started_a, GRACE)
