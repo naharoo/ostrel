@@ -213,13 +213,17 @@ pub(crate) struct Written {
 }
 
 /// The outcomes under which a node counts a call its admission refused: such a call was neither admitted nor
-/// ran, though its admission was timed and it is counted among the calls.
-const REFUSAL_OUTCOMES: [&str; 5] = [
+/// ran, though its admission was timed and it is counted among the calls. `INTERNAL` is one: a Backend that finds
+/// the admission invalid, and a duplicate whose original cannot be confirmed, are counted under it, so a scenario
+/// that reads `written` ends no call `INTERNAL`. An admission the Backend did not confirm is timed and counted
+/// nowhere: `written` takes it for an admitted call, which it is only if the call exists.
+const REFUSAL_OUTCOMES: [&str; 6] = [
     "REJECTED",
     "THROTTLED",
     "UNAVAILABLE",
     "IDEMPOTENCY_CONFLICT",
     "RESULT_EXPIRED",
+    "INTERNAL",
 ];
 
 pub(crate) async fn written(cluster: &Cluster) -> Result<Written, Box<dyn Error>> {

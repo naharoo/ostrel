@@ -58,7 +58,9 @@ pub enum Unobservable {
     CompletedWithoutOutcome,
     #[error("attempt {attempt} ended and its move names no outcome")]
     AttemptEndedWithoutOutcome { attempt: u32 },
-    #[error("the attempt retried has outcome code {code}, which no outcome carries")]
+    #[error(
+        "the retry of the attempt is not counted: its outcome has the code {code}, which no outcome code names"
+    )]
     UnreadableRetriedOutcome { code: i32 },
 }
 

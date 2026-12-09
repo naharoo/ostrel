@@ -32,7 +32,8 @@ is the admission pipeline's own.
   request), once per request. The answer carries all of it, so no port changes.
 - `ostrel_throttled_total` counts each answer of a quota that refused an admission try, named by the quota the
   answer names, whether the call ends `THROTTLED` or a retry then admits it: the metric counts what quotas
-  refused, and `ostrel_calls_total` the calls that ended.
+  refused, and `ostrel_calls_total` the calls that ended. A try whose answer was lost is not counted, as no answer
+  named the quota that refused it.
 
 ## Consequences
 

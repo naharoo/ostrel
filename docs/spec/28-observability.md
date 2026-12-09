@@ -61,7 +61,7 @@ A call's duration (`ostrel_call_duration_seconds`) ends when the node read the a
 
 `ostrel_dedup_total` counts a call that claims an idempotency key by what the Backend answered, once per request: `new` where it created the Dedup Record, `attached` for a duplicate of a call that has not finished, `cached` for a duplicate whose kept result is returned, `expired` for a duplicate whose kept result is gone, `conflict` for a key held for another request; a call that claims no key, and one whose admission was refused before the Backend answered, is counted by none [SD].
 
-`ostrel_throttled_total` counts each admission try that a quota refused, under the name of that quota, including a try the op's retry rule then sends again, so it can exceed the calls that end `THROTTLED` [SD].
+`ostrel_throttled_total` counts each admission try that a quota refused, under the name of that quota, including a try the op's retry rule then sends again, so it can exceed the calls that end `THROTTLED`, and does not count a try whose answer was lost [SD].
 
 `ostrel_retries_total` counts each retry the Backend scheduled, under the outcome code of the attempt that is retried: its own outcome when it ended, the outcome of the failure the core decided for an attempt no responder claimed, and the outcome of its timer for an attempt stopped for the retry [SD]. `ostrel_redeliveries_total` counts each redelivery under the op and the group the redelivered attempt was claimed in [SD]. Both are counted from the answer of the transition that made them, never from a replay ([ADR 0174](../adr/0174-a-move-names-what-the-end-of-an-attempt-led-to-so-that-retries-and-redeliveries-are-counted-from-the-answer-of-a-transition.md)).
 

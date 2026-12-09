@@ -22,7 +22,7 @@ pub use ostrel_backend::types::GroupLimits;
 use ostrel_backend::types::{Admission, DedupRecordState, DedupSpec, NewCall};
 use ostrel_config::{HousekeepingConfig, ListenerConfig, MetadataConfig, QuotaConfig};
 use ostrel_proto::identifiers::{CallId, GroupName, NodeId, OpId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{Identity, TraceContext};
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Identity, TraceContext};
 use ostrel_proto::ostrel::group_selection;
 use ostrel_proto::ostrel::internal::v1::{
     CallMetadata, CallRecordInit, ForwardBlob, PolicySnapshot,
@@ -169,12 +169,13 @@ impl<'a> AdmissionPipeline<'a> {
     /// Admits the call, or ends it with the outcome of the step that refused it.
     pub async fn admit(&self, request: AdmissionRequest) -> Result<AdmittedCall, AdmissionError> {
         let started = Instant::now();
-        let answered = Box::pin(self.admit_call(&request)).await;
+        let mut resolved = None;
+        let answered = Box::pin(self.admit_call(&request, &mut resolved)).await;
         let took = started.elapsed();
         let admitted = match answered {
             Ok(admitted) => admitted,
             Err(refusal) => {
-                self.refusal_observed(&request, &refusal, took);
+                self.refusal_observed(&request, resolved, &refusal, took);
                 return Err(refusal);
             }
         };
@@ -191,22 +192,29 @@ impl<'a> AdmissionPipeline<'a> {
     }
 
     /// Observes the admission `refusal` ended and, where the call may not exist, counts it under the outcome
-    /// the caller gets. Only an op a contract registers is a label: any other name was minted by the caller.
+    /// the caller gets. Only an op a contract registers is a label: any other name was minted by the caller. The
+    /// op is the one the admission resolved; a refusal before that resolves it again, as no revision can have
+    /// changed what it names meanwhile.
     fn refusal_observed(
         &self,
         request: &AdmissionRequest,
+        resolved: Option<OpLabels>,
         refusal: &AdmissionError,
         took: Duration,
     ) {
         let Some(metrics) = &self.metrics else {
             return;
         };
-        let Ok(op) = resolve_op(self.latest, &request.op, &request.listener) else {
-            return;
+        let labels = match resolved {
+            Some(labels) => labels,
+            None => match resolve_op(self.latest, &request.op, &request.listener) {
+                Ok(op) => OpLabels::of(&op),
+                Err(_unregistered) => return,
+            },
         };
-        metrics.admission_observed(&op.id, took);
+        metrics.admission_observed(&labels.op, took);
         if let Some(outcome) = refusal.counted_outcome() {
-            metrics.call_refused(&op.id, op.exchange_pattern, outcome);
+            metrics.call_refused(&labels.op, labels.exchange_pattern, outcome);
         }
     }
 
@@ -265,7 +273,11 @@ impl<'a> AdmissionPipeline<'a> {
         }
     }
 
-    async fn admit_call(&self, request: &AdmissionRequest) -> Result<AdmittedCall, AdmissionError> {
+    async fn admit_call(
+        &self,
+        request: &AdmissionRequest,
+        resolved: &mut Option<OpLabels>,
+    ) -> Result<AdmittedCall, AdmissionError> {
         let admitted_at = self
             .clock
             .backend_now()
@@ -279,6 +291,7 @@ impl<'a> AdmissionPipeline<'a> {
             now,
         )?;
         let op = resolve_op(self.latest, &request.op, &request.listener)?;
+        *resolved = Some(OpLabels::of(&op));
         check_listener_support(&op, &request.listener)?;
         check_supported_semantics(&op.policy, op.exchange_pattern).map_err(Rejection::from)?;
         let payload = validate_request(
@@ -569,8 +582,23 @@ fn deadline(admitted_at: Ts, timeout: Duration) -> Result<Ts, AdmissionError> {
     Ok(deadline)
 }
 
-/// How a call whose admission did not succeed ends.
-/// What the Backend answered to a call, as a Dedup Record sees it; none for a call that claims no key.
+/// What a counter labels a call with, of the op its admission resolved.
+struct OpLabels {
+    op: OpId,
+    exchange_pattern: ExchangePattern,
+}
+
+impl OpLabels {
+    fn of(op: &ResolvedOp) -> Self {
+        Self {
+            op: op.id.clone(),
+            exchange_pattern: op.exchange_pattern,
+        }
+    }
+}
+
+/// What the Backend answered to a call, as a Dedup Record sees it: `new` is counted only for a call that claims a
+/// key, as a call without one creates no record; none for it otherwise.
 fn dedup_result(answer: AdmitAnswer, claims_key: bool) -> Option<DedupResult> {
     match answer {
         AdmitAnswer::New => claims_key.then_some(DedupResult::New),
@@ -583,6 +611,8 @@ fn dedup_result(answer: AdmitAnswer, claims_key: bool) -> Option<DedupResult> {
     }
 }
 
+/// How a call whose admission did not succeed ends: the outcome its caller gets. `Ambiguous` and `Contradicted`
+/// leave `call_id` in the error, as the call may exist and the caller attaches to it with that id.
 fn refused_admission(failure: AdmitFailure, call_id: CallId) -> AdmissionError {
     match failure {
         AdmitFailure::Unavailable => AdmissionError::Unavailable,
