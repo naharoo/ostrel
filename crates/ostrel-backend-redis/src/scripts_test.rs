@@ -72,6 +72,7 @@ fn every_script_has_a_distinct_name() {
             "result",
             "branch_results",
             "ack_expired",
+            "release_expired",
             "sweep_calls",
             "sweep_results",
             "sweep_registrations",

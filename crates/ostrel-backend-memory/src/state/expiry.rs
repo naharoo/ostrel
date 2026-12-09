@@ -181,17 +181,20 @@ impl ExpiryState {
             return Err(ClaimIdReused);
         }
         let repeated = live.is_some();
-        let Some(index) = self.indexes.get_mut(&kind) else {
-            return Ok(Vec::new());
+        let entries = match self.indexes.get_mut(&kind) {
+            Some(index) => {
+                let entries = if repeated {
+                    index.held_by(&key.1)
+                } else {
+                    index.due_at_most(now, batch)
+                };
+                for entry in &entries {
+                    index.hide_until(entry.clone(), hidden_until, Some(key.1.clone()));
+                }
+                entries
+            }
+            None => Vec::new(),
         };
-        let entries = if repeated {
-            index.held_by(&key.1)
-        } else {
-            index.due_at_most(now, batch)
-        };
-        for entry in &entries {
-            index.hide_until(entry.clone(), hidden_until, Some(key.1.clone()));
-        }
         self.claims.insert(
             key,
             LiveClaim {

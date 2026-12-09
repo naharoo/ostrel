@@ -38,7 +38,7 @@ use crate::dedup::DedupLookup;
 use crate::dispatch::Dispatching;
 use crate::error::{ConnectError, RedisBackendError, command_failed};
 use crate::eviction::{EvictionPolicy, check_eviction_policy};
-use crate::expiry::{ExpiryAck, ExpiryClaim, acknowledged};
+use crate::expiry::{ExpiryAck, ExpiryClaim, ExpiryRelease, acknowledged, released};
 use crate::keys::Keys;
 use crate::layout::{check_migration_target, migration_outcome, parse_layout};
 use crate::membership::{Listing, Registering, deregister_args, group_members, leases, renew_args};
@@ -396,22 +396,27 @@ impl Backend for RedisBackend {
         batch: u32,
         claim_ttl: Duration,
     ) -> Result<Vec<Expired>> {
-        let claim = ExpiryClaim::new(kind, batch, claim_ttl)?;
+        let claim = ExpiryClaim::new(kind, batch, claim_ttl, None)?;
         claim.claimed(self.run(ScriptName::ClaimExpired, &claim.args()).await?)
     }
 
     async fn claim_expired_repeatable(
         &self,
-        _claim_id: ClaimId,
+        claim_id: ClaimId,
         kind: ExpiryKind,
         batch: u32,
         claim_ttl: Duration,
     ) -> Result<Vec<Expired>> {
-        self.claim_expired(kind, batch, claim_ttl).await
+        let claim = ExpiryClaim::new(kind, batch, claim_ttl, Some(&claim_id))?;
+        claim.claimed(self.run(ScriptName::ClaimExpired, &claim.args()).await?)
     }
 
-    async fn release_expired(&self, _kind: ExpiryKind, _claim_id: &ClaimId) -> Result<()> {
-        Ok(())
+    async fn release_expired(&self, kind: ExpiryKind, claim_id: &ClaimId) -> Result<()> {
+        let release = ExpiryRelease::new(kind, claim_id);
+        released(
+            self.run(ScriptName::ReleaseExpired, &release.args())
+                .await?,
+        )
     }
 
     async fn ack_expired(&self, kind: ExpiryKind, ids: &[ExpiryId]) -> Result<()> {
