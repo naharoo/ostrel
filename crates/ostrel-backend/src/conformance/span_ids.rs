@@ -142,8 +142,13 @@ pub async fn f253_an_admission_that_replays_or_joins_a_call_leaves_the_span_id_s
     assert_eq!(backend.call(&conflicting.call_id).await?, None);
 
     replays_with_another_span_id(backend, "the joined admission", &joining, &attached).await?;
-    replays_with_another_span_id(backend, "the conflicting admission", &conflicting, &conflict)
-        .await?;
+    replays_with_another_span_id(
+        backend,
+        "the conflicting admission",
+        &conflicting,
+        &conflict,
+    )
+    .await?;
     assert_eq!(
         record_of(backend, &original.call_id).await?.span_id,
         Some(original.span_id),
