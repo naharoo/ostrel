@@ -312,7 +312,7 @@ pub(crate) fn forwarded(user: Option<Identity>, token: Vec<u8>) -> Bytes {
     .into()
 }
 
-/// A `Hello` of the fixtures' SDK, with one instance label and no resume.
+/// A `Hello` of the fixtures' SDK, with no resume.
 pub(crate) fn hello() -> SessionClientFrame {
     hello_of(None)
 }

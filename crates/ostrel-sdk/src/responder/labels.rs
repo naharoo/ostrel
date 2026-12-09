@@ -7,8 +7,8 @@ pub const MAX_INSTANCE_LABELS: usize = 16;
 /// The longest instance label, name and value together, in bytes.
 pub const MAX_INSTANCE_LABEL_BYTES: usize = 256;
 
-/// The labels (`version`, `zone`, `pod`, …) a responder instance declares in its `Hello`. The node checks the
-/// same bounds, so a label this refuses is one the node would have refused the session for.
+/// The labels (`version`, `zone`, `pod`, …) a responder instance declares in a `Register`. The node checks the
+/// same bounds, so a label this refuses is one the node would have refused that `Register` for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InstanceLabels(BTreeMap<String, String>);
 
