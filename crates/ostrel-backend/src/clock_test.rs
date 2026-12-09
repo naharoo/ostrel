@@ -209,6 +209,10 @@ mod tracking {
         fn pass(&self, by: Duration) {
             *self.monotonic.lock().unwrap() += by;
         }
+
+        fn set_monotonic(&self, monotonic: Duration) {
+            *self.monotonic.lock().unwrap() = monotonic;
+        }
     }
 
     impl TimeSources for Arc<FakeSources> {
@@ -309,6 +313,19 @@ mod tracking {
             assert!(reading > last, "{reading} is not after {last}");
             last = reading;
         }
+    }
+
+    #[test]
+    fn a_reading_whose_monotonic_sample_was_taken_before_a_later_one_does_not_set_the_clock_back() {
+        let (sources, clock) = clock_at_start();
+        sources.set_monotonic(Duration::from_micros(150));
+        assert_eq!(micros(&clock), 10_000_000_000);
+
+        sources.set_monotonic(Duration::from_micros(100));
+        assert_eq!(micros(&clock), 10_000_000_000);
+
+        sources.set_monotonic(Duration::from_micros(160));
+        assert_eq!(micros(&clock), 10_000_000_010);
     }
 
     fn poll_once(sleep: &mut Sleep<'_>) -> Poll<()> {
