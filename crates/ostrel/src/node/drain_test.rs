@@ -27,6 +27,11 @@ const SECOND: Duration = Duration::from_secs(1);
 const GRACE: Duration = Duration::from_secs(5);
 
 /// An instant no test of the ops port's own grace reaches.
+/// The end of a shutdown whose drain timeout is `timeout`, as the node computes it once when it starts to stop.
+fn ends_after(timeout: Duration) -> tokio::time::Instant {
+    tokio::time::Instant::now() + timeout + GRACE
+}
+
 fn far_away() -> tokio::time::Instant {
     tokio::time::Instant::now() + Duration::from_secs(3600)
 }
@@ -168,7 +173,7 @@ impl Node {
                 housekeeping: &mut housekeeping,
                 lease: self.lease,
                 timeout,
-                shutdown_grace: GRACE,
+                ends_by: ends_after(timeout),
             }) => steps,
             () = watching => unreachable!("the watch ends with the test"),
         };
@@ -279,7 +284,7 @@ async fn housekeeping_that_does_not_stop_in_time_is_abandoned_and_said_so() {
         housekeeping: &mut housekeeping,
         lease: node.lease,
         timeout: Duration::from_secs(30),
-        shutdown_grace: GRACE,
+        ends_by: ends_after(Duration::from_secs(30)),
     })
     .await;
 
@@ -322,7 +327,7 @@ async fn a_lease_that_cannot_be_given_up_is_said_so_and_does_not_keep_the_node_r
         housekeeping: &mut housekeeping,
         lease: node.lease,
         timeout: Duration::from_secs(30),
-        shutdown_grace: GRACE,
+        ends_by: ends_after(Duration::from_secs(30)),
     })
     .await;
 
@@ -564,7 +569,7 @@ async fn a_drain_whose_lease_cannot_be_given_up_says_so_once_and_never_that_it_w
         housekeeping: &mut housekeeping,
         lease: node.lease,
         timeout: Duration::from_secs(30),
-        shutdown_grace: GRACE,
+        ends_by: ends_after(Duration::from_secs(30)),
     })
     .await;
 
@@ -843,7 +848,7 @@ async fn drained_with<L: Future<Output = ()>>(
             housekeeping,
             lease: node.lease,
             timeout: Duration::from_secs(30),
-            shutdown_grace: GRACE,
+            ends_by: ends_after(Duration::from_secs(30)),
         }),
     )
     .await

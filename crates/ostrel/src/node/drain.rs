@@ -267,9 +267,10 @@ pub struct DrainOf<'a, 'b, L> {
     pub lease: &'a NodeLease<'a>,
     /// `node.drain_timeout`: how long the drain waits for the connections.
     pub timeout: Duration,
-    /// `node.shutdown_grace`: how long past `timeout` the housekeeping may still take to stop and the lease to
-    /// be given up. The drain ends no later than `timeout` plus this, whatever it waits for.
-    pub shutdown_grace: Duration,
+    /// When the shutdown ends, `node.drain_timeout` plus `node.shutdown_grace` after it began: the housekeeping
+    /// may still take to stop and the lease to be given up until then, and the drain ends no later, whatever it
+    /// waits for. The node computes it once, for everything that stops with it.
+    pub ends_by: Instant,
 }
 
 /// Drains the node and answers the steps it took.
@@ -288,9 +289,8 @@ pub async fn drain<L: Future<Output = ()>>(node: DrainOf<'_, '_, L>) -> Vec<Drai
         housekeeping,
         lease,
         timeout,
-        shutdown_grace,
+        ends_by,
     } = node;
-    let ends_by = Instant::now() + timeout + shutdown_grace;
     readiness.withdraw(ReadinessCheck::NotDraining);
     let mut steps = vec![DrainStep::MarkedNotReady];
     listeners.flip();

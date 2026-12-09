@@ -515,7 +515,7 @@ async fn starting(
         housekeeping: &mut housekeeping,
         lease,
         timeout: drain_timeout,
-        shutdown_grace,
+        ends_by,
     })
     .await;
     tracing::info!(?steps, "this node drained");

@@ -78,7 +78,8 @@ tests and an end-to-end run (nothing about them is decided: they were not reache
 - the refresh cadence of the node clock and its failed-read delay (`node_clock.rs`).
 
 Left on the runtime's timer for good, because each only bounds a failure or feeds a metric: the bound on a Backend
-subscription of a call watch (`attachments/call_watch.rs`, after which a party polls instead), the drain bounds
+subscription of a call watch (`attachments/call_watch.rs`, after which a party polls instead) and of a queue watch
+(`responders/queue_watch.rs`, its `OPEN_BOUND`, after which a registration polls instead), the drain bounds
 (`node/drain.rs`), the readiness probe cadence (`node/housekeeping.rs`), the metric timing of the metered Backend, the
 evaluation budget of CEL, the reconnect delay of the Redis notifications and the event wait of the conformance suite.
 The SDK's own timers (its heartbeat, renewal and resume waits) are the SDK's: they run on the caller's runtime. `ostrel-backend` depends on `tokio` unconditionally (for the system
