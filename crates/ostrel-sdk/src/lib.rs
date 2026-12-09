@@ -39,6 +39,7 @@ pub mod handle;
 pub mod outcome;
 pub mod responder;
 mod resubmission;
+mod rpc_code;
 pub mod snapshot;
 pub mod token;
 mod transport;
@@ -73,6 +74,7 @@ pub use crate::responder::handlers::{
 pub use crate::responder::labels::{InstanceLabels, InstanceLabelsError};
 pub use crate::responder::registration::RegistrationError;
 pub use crate::responder::serve::{Ready, Serve, ServeError};
+pub use crate::rpc_code::RpcCode;
 pub use crate::snapshot::{CallSnapshot, CallState};
 pub use crate::token::TokenError;
 pub use crate::transport::ConnectError;
