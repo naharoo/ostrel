@@ -41,6 +41,27 @@ pub struct Config {
 }
 
 impl Config {
+    /// A configuration built in code: the token endpoint is the one the gateway endpoint serves, and no
+    /// certificate authority replaces the system roots.
+    pub fn new(endpoint: Endpoint, credentials: Credentials) -> Self {
+        Self {
+            token_endpoint: endpoint.clone(),
+            endpoint,
+            credentials,
+            certificate_authority: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_token_endpoint(self, _token_endpoint: Endpoint) -> Self {
+        self
+    }
+
+    #[must_use]
+    pub fn with_certificate_authority(self, _file: PathBuf) -> Self {
+        self
+    }
+
     /// The configuration of this process, every setting from its environment variable.
     pub fn from_env() -> Result<Self, ConfigError> {
         Settings::default().resolve(&Environment::PROCESS)
