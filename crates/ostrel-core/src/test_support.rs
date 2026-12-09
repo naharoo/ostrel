@@ -1317,6 +1317,57 @@ pub(crate) fn with_logger<T>(
     tracing::subscriber::with_default(subscriber, run)
 }
 
+/// What a test's logger wrote.
+#[derive(Clone, Default)]
+pub(crate) struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl tracing_subscriber::fmt::MakeWriter<'_> for Logs {
+    type Writer = Self;
+
+    fn make_writer(&self) -> Self {
+        self.clone()
+    }
+}
+
+impl Logs {
+    pub(crate) fn line_with(&self, message: &str) -> Option<String> {
+        let bytes = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        String::from_utf8_lossy(&bytes)
+            .lines()
+            .find(|line| line.contains(message))
+            .map(str::to_owned)
+    }
+}
+
+/// A logger for the thread that holds the guard, which is the one thread a `current_thread` test runs on.
+pub(crate) fn logging() -> (Logs, tracing::subscriber::DefaultGuard) {
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(logs.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .finish();
+    (logs, crate::test_support::set_logger(subscriber))
+}
+
 #[cfg(test)]
 #[path = "test_support_test.rs"]
 mod test_support_test;

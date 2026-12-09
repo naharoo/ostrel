@@ -21,7 +21,8 @@ use crate::node_lease::{LEASE_TTL, NodeLease};
 use crate::subscriptions::Subscriptions;
 use crate::test_backend::{FailingMethod, FakeCall, TransitionReply};
 use crate::test_support::{
-    CallFixture, CallSettings, authz_defaults, cel_compiler, config, local_clock, new_call,
+    CallFixture, CallSettings, Logs, authz_defaults, cel_compiler, config, local_clock, logging,
+    new_call,
 };
 
 /// The dispatch grace of the fixture's call, after which its watchdog is due.
@@ -988,57 +989,6 @@ async fn every_expiry_fires_and_a_waiting_party_converges_without_any_notificati
         Vec::new(),
         "a node on this Backend subscribes to nothing, so only its own reads can reach it"
     );
-}
-
-/// What a test's logger wrote.
-#[derive(Clone, Default)]
-struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
-
-impl std::io::Write for Logs {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl tracing_subscriber::fmt::MakeWriter<'_> for Logs {
-    type Writer = Self;
-
-    fn make_writer(&self) -> Self {
-        self.clone()
-    }
-}
-
-impl Logs {
-    fn line_with(&self, message: &str) -> Option<String> {
-        let bytes = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        String::from_utf8_lossy(&bytes)
-            .lines()
-            .find(|line| line.contains(message))
-            .map(str::to_owned)
-    }
-}
-
-/// A logger for the thread that holds the guard, which is the one thread a `current_thread` test runs on.
-fn logging() -> (Logs, tracing::subscriber::DefaultGuard) {
-    let logs = Logs::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(logs.clone())
-        .with_ansi(false)
-        .with_max_level(tracing::Level::TRACE)
-        .finish();
-    (logs, crate::test_support::set_logger(subscriber))
 }
 
 #[tokio::test]
