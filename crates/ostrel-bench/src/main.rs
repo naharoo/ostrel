@@ -243,6 +243,11 @@ async fn measure(
         }?;
         return Ok(Measured::Rows(rows));
     }
+    if name == "decomposition" {
+        return Ok(Measured::Told(
+            decompose::decomposition(backend, options, node_cpus, options.calls).await?,
+        ));
+    }
     let settings = Settings {
         retry: (name == "retry").then(benches::retry_policy),
         op_timeout: (name == "connections").then_some(HELD_CALL_TIMEOUT),
@@ -263,7 +268,6 @@ async fn measure(
     let mut responder = rig.responder("bench", benches::RESPONDER_CAPACITY).await?;
     let measured = match name {
         "unary" => Measured::Rows(benches::unary(&rig, options.calls).await?),
-        "decomposition" => Measured::Told(decompose::decomposition(&rig, options.calls).await?),
         "connections" => Measured::Held(
             held_connections::connections(&rig, &mut responder, options.connections).await?,
         ),

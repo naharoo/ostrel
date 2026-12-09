@@ -188,6 +188,41 @@ pub fn parse_redis_reads(info: &str) -> Result<u64, RedisCpuError> {
         })
 }
 
+/// The connections Redis holds, from its `INFO clients` (or `INFO`) report.
+pub fn parse_redis_clients(info: &str) -> Result<u64, RedisCpuError> {
+    const KEY: &str = "connected_clients";
+    let text = info
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(KEY)?.strip_prefix(':'))
+        .ok_or(RedisCpuError::Missing(KEY))?;
+    text.parse()
+        .map_err(|_not_a_count| RedisCpuError::NotACount {
+            key: KEY,
+            text: text.to_owned(),
+        })
+}
+
+/// The connections Redis held at the end of a window.
+pub fn clients_line(clients: u64) -> String {
+    format!(
+        "redis connected clients at the end of the window: {clients} (the connection of the reading itself included)"
+    )
+}
+
+/// The lines of the section `name` of an `INFO` report, between its `# name` header and the next header.
+pub fn section_of(report: &str, name: &str) -> Option<String> {
+    let header = format!("# {name}");
+    let mut lines = report.lines().skip_while(|line| *line != header);
+    lines.next()?;
+    Some(
+        lines
+            .take_while(|line| !line.starts_with('#'))
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
 /// The reads of a window per call.
 pub fn reads_line(reads: u64, calls: u64) -> Result<String, WindowError> {
     if calls == 0 {
