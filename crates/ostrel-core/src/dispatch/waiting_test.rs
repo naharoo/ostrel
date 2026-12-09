@@ -160,14 +160,13 @@ async fn a_dispatch_into_the_unassigned_queue_draws_one_id_for_its_attempt() {
         .await
         .expect("the call waits");
 
-    let sent = fixture
-        .backend
-        .take_calls()
-        .into_iter()
-        .find_map(|call| match call {
-            FakeCall::Dispatch { spec, .. } => Some(spec.target),
-            _ => None,
-        });
+    let sent = fixture.backend.take_calls().into_iter().find_map(|call| {
+        if let FakeCall::Dispatch { spec, .. } = call {
+            Some(spec.target)
+        } else {
+            None
+        }
+    });
     assert_eq!(
         sent,
         Some(Target::Unassigned {

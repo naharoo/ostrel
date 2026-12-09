@@ -239,9 +239,12 @@ async fn a_dispatch_gives_its_attempt_the_id_its_draw_answers_and_draws_exactly_
         .backend
         .take_calls()
         .into_iter()
-        .filter_map(|call| match call {
-            FakeCall::Dispatch { spec, .. } => Some(spec.target),
-            _ => None,
+        .filter_map(|call| {
+            if let FakeCall::Dispatch { spec, .. } = call {
+                Some(spec.target)
+            } else {
+                None
+            }
         })
         .collect();
     assert_eq!(
