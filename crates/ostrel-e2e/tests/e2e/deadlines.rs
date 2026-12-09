@@ -326,3 +326,58 @@ async fn the_deadline_reaches_the_handler_on_another_node_long_before_its_next_h
     responder.release("never").await?;
     Ok(())
 }
+
+/// One minute past the fifteen the access tokens of a default cluster last: the node closes the Session of a
+/// responder whose token has expired at its next check.
+const PAST_THE_TOKEN: Duration = Duration::from_mins(16);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deadline_that_passes_while_the_responder_has_no_session_reaches_its_handler_with_the_first_heartbeat_of_the_next_one()
+-> Test {
+    let mut options = on_a_manual_clock(3, Duration::from_hours(3));
+    options.timing.heartbeat_interval = HEARTBEAT_THAT_RENEWS;
+    let cluster = cluster_with(options).await?;
+    let through_relay = FrameRelay::start(vec![cluster.data_address(1)]).await?;
+    let mut responder = cluster.responder_through(&through_relay.endpoint(), 1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::AfterCancelled("never".to_owned()).order_id("between-sessions");
+    let handle = accepted(&caller, issue_call(&order, CALL_TIMEOUT)?).await?;
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+    let hellos = through_relay.count(Rpc::Session, Direction::ToNode, "Hello")?;
+    through_relay.hold(Rpc::Session, Direction::ToNode);
+
+    cluster.advance_clock(PAST_THE_TOKEN).await?;
+    through_relay
+        .until_count(
+            "the responder opening a Session again",
+            Rpc::Session,
+            Direction::ToNode,
+            "Hello",
+            hellos + 1,
+            GRACE + CLOCK_REFRESH,
+        )
+        .await?;
+    cluster
+        .advance_clock(CALL_TIMEOUT + Duration::from_secs(1) - PAST_THE_TOKEN)
+        .await?;
+    let completion = bounded("the deadline", GRACE + CLOCK_REFRESH, handle.result()).await?;
+    through_relay.release(Rpc::Session, Direction::ToNode);
+
+    responder
+        .event(
+            "the handler told to stop",
+            &format!("cancelled {order}"),
+            GRACE + CLOCK_REFRESH,
+        )
+        .await?;
+    let failure = failed(completion)?;
+    assert_eq!(
+        (failure.code(), failure.executed(), failure.detail_code()),
+        (OutcomeCode::DeadlineExceeded, Executed::Unknown, "")
+    );
+    responder.release("never").await?;
+    Ok(())
+}
