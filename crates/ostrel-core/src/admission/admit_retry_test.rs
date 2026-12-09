@@ -1269,6 +1269,98 @@ mod on_the_injected_clock {
         assert_eq!(backend.take_calls(), admits(&call, 2));
     }
 
+    #[tokio::test]
+    async fn a_throttle_is_retried_a_retry_after_after_it_was_answered_not_after_it_was_asked() {
+        let backend = FakeBackend::new(backend_clock());
+        let gate = Arc::new(AdmitGate::default());
+        backend.script_admits([AdmitReply::Held {
+            gate: Arc::clone(&gate),
+            then: Box::new(AdmitReply::Answer(throttled(Duration::from_secs(2)))),
+        }]);
+        let call = new_call();
+        let clock = manual();
+        let mut admitting = start(
+            &backend,
+            &clock,
+            &call,
+            budget().following(Some(eligible())),
+            WITHIN,
+        );
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        gate.entered().await;
+        clock.advance(Duration::from_secs(1)).unwrap();
+        gate.release();
+
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        clock.advance(Duration::from_micros(1_999_999)).unwrap();
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        assert_eq!(backend.take_calls(), admits(&call, 1));
+        clock.advance(Duration::from_micros(1)).unwrap();
+
+        assert_eq!(poll_once(&mut admitting), Poll::Ready(Ok(AdmitAnswer::New)));
+        assert_eq!(backend.take_calls(), admits(&call, 1));
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_backend_is_asked_again_a_backoff_after_it_answered_not_after_it_was_asked()
+     {
+        let backend = FakeBackend::new(backend_clock());
+        let gate = Arc::new(AdmitGate::default());
+        backend.script_admits([AdmitReply::Held {
+            gate: Arc::clone(&gate),
+            then: Box::new(AdmitReply::NotExecuted),
+        }]);
+        let call = new_call();
+        let clock = manual();
+        let wait = backoff(&call.call_id, 1);
+        let mut admitting = start(&backend, &clock, &call, budget(), WITHIN);
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        gate.entered().await;
+        clock.advance(Duration::from_secs(1)).unwrap();
+        gate.release();
+
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        clock
+            .advance(wait.checked_sub(Duration::from_micros(1)).unwrap())
+            .unwrap();
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        assert_eq!(backend.take_calls(), admits(&call, 1));
+        clock.advance(Duration::from_micros(1)).unwrap();
+
+        assert_eq!(poll_once(&mut admitting), Poll::Ready(Ok(AdmitAnswer::New)));
+        assert_eq!(backend.take_calls(), admits(&call, 1));
+    }
+
+    #[tokio::test]
+    async fn the_time_a_try_took_to_be_answered_counts_against_the_deadline_of_the_retry_it_decides()
+     {
+        let backend = FakeBackend::new(backend_clock());
+        let gate = Arc::new(AdmitGate::default());
+        backend.script_admits([AdmitReply::Held {
+            gate: Arc::clone(&gate),
+            then: Box::new(AdmitReply::Answer(throttled(Duration::from_millis(2_500)))),
+        }]);
+        let call = new_call();
+        let clock = manual();
+        let mut admitting = start(
+            &backend,
+            &clock,
+            &call,
+            budget().following(Some(eligible())),
+            Duration::from_secs(3),
+        );
+        assert_eq!(poll_once(&mut admitting), Poll::Pending);
+        gate.entered().await;
+        clock.advance(Duration::from_secs(1)).unwrap();
+        gate.release();
+
+        assert_eq!(
+            poll_once(&mut admitting),
+            Poll::Ready(Err(throttled_failure(Duration::from_millis(2_500))))
+        );
+        assert_eq!(backend.take_calls(), admits(&call, 1));
+    }
+
     const THE_WAIT: Duration = Duration::from_millis(100);
 
     fn manual_ending_in(micros_left: i64) -> Arc<ManualClock> {
