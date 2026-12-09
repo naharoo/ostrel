@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -8,10 +9,11 @@ use ostrel_backend::types::{
 };
 use ostrel_backend::{Clock as _, ManualClock};
 use ostrel_proto::identifiers::{OpId, RegId, Ts};
+use tokio::sync::oneshot;
 
 use super::*;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
-use crate::test_support::{CREATE, backend_clock, group, op};
+use crate::test_support::{CREATE, backend_clock, group, local_clock, op};
 
 /// A node that keeps its lease, with the Backend clock its lease is measured against.
 struct Fixture {
@@ -201,41 +203,106 @@ async fn a_lease_the_backend_would_not_renew_is_reported() {
     );
 }
 
+const YIELDS: usize = 1000;
+const ONE_MILLISECOND: Duration = Duration::from_millis(1);
+
+/// Waits, yielding to the heartbeat, until the node's clock has `sleepers` waiters.
+async fn until_sleepers(clock: &ManualClock, sleepers: usize) {
+    for _ in 0..YIELDS {
+        if clock.sleepers() == sleepers {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("the heartbeat never had {sleepers} sleepers on the clock");
+}
+
+fn stopping() -> (oneshot::Sender<()>, impl Future<Output = ()>) {
+    let (stop, stopped) = oneshot::channel::<()>();
+    (stop, async move {
+        let _ = stopped.await;
+    })
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_held_lease_is_renewed_every_heartbeat_interval() {
     let fixture = fixture();
+    let clock = local_clock();
+    let lease = fixture.lease();
+    let (stop, stopped) = stopping();
 
-    fixture
-        .lease()
-        .hold(tokio::time::sleep(
-            HEARTBEAT_INTERVAL * 2 + Duration::from_secs(2),
-        ))
-        .await;
-
-    assert_eq!(
-        heartbeats(&fixture.backend),
-        3,
-        "at once, so a node that just started is in the cluster, and then every interval"
-    );
+    let ((), ()) = tokio::join!(lease.hold(&*clock, stopped), async {
+        until_sleepers(&clock, 1).await;
+        assert_eq!(
+            heartbeats(&fixture.backend),
+            1,
+            "at once, so a node that just started is in the cluster"
+        );
+        clock
+            .advance(HEARTBEAT_INTERVAL - ONE_MILLISECOND)
+            .expect("the test clock stays in range");
+        tokio::task::yield_now().await;
+        assert_eq!(
+            (heartbeats(&fixture.backend), clock.sleepers()),
+            (0, 1),
+            "not before the interval"
+        );
+        clock
+            .advance(ONE_MILLISECOND)
+            .expect("the test clock stays in range");
+        until_sleepers(&clock, 1).await;
+        assert_eq!(heartbeats(&fixture.backend), 1, "the first interval");
+        clock
+            .advance(HEARTBEAT_INTERVAL)
+            .expect("the test clock stays in range");
+        until_sleepers(&clock, 1).await;
+        assert_eq!(heartbeats(&fixture.backend), 1, "the second interval");
+        stop.send(()).expect("the heartbeat is still running");
+    });
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_renewal_the_backend_refused_does_not_stop_the_heartbeat() {
     let fixture = fixture();
     fixture.backend.fail(FailingMethod::NodeHeartbeat, 1);
+    let clock = local_clock();
+    let lease = fixture.lease();
+    let (stop, stopped) = stopping();
 
-    fixture
-        .lease()
-        .hold(tokio::time::sleep(
-            HEARTBEAT_INTERVAL + Duration::from_secs(1),
-        ))
-        .await;
+    let ((), ()) = tokio::join!(lease.hold(&*clock, stopped), async {
+        until_sleepers(&clock, 1).await;
+        assert_eq!(heartbeats(&fixture.backend), 1, "the refused renewal");
+        clock
+            .advance(HEARTBEAT_INTERVAL)
+            .expect("the test clock stays in range");
+        until_sleepers(&clock, 1).await;
+        assert_eq!(heartbeats(&fixture.backend), 1, "the renewal after it");
+        stop.send(()).expect("the heartbeat is still running");
+    });
 
-    assert_eq!(heartbeats(&fixture.backend), 2);
     assert_eq!(
         fixture.live_nodes().await,
         vec![fixture.node.clone()],
         "the lease outlives two missed heartbeats, so the next renewal is in time"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lease_told_to_stop_while_it_waits_is_not_renewed_again() {
+    let fixture = fixture();
+    let clock = local_clock();
+    let lease = fixture.lease();
+    let (stop, stopped) = stopping();
+
+    let ((), ()) = tokio::join!(lease.hold(&*clock, stopped), async {
+        until_sleepers(&clock, 1).await;
+        stop.send(()).expect("the heartbeat is still running");
+    });
+
+    assert_eq!(
+        (heartbeats(&fixture.backend), clock.sleepers()),
+        (1, 0),
+        "the renewal at the start, and no sleeper left behind"
     );
 }
 

@@ -4,7 +4,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use ostrel_backend::types::{ExpiryId, ExpiryKind, NodeInfo};
-use ostrel_backend::{Backend, BackendError};
+use ostrel_backend::{Backend, BackendError, Clock};
 use ostrel_proto::identifiers::NodeId;
 
 /// How often a node renews its own lease.
@@ -40,7 +40,7 @@ impl<'a> NodeLease<'a> {
     ///
     /// A renewal that fails is logged and left to the next one: the lease outlives two of them, and a node
     /// whose Backend stays unreachable is one the cluster is right to give up on.
-    pub async fn hold(&self, stop: impl Future<Output = ()>) {
+    pub async fn hold(&self, _clock: &dyn Clock, stop: impl Future<Output = ()>) {
         let mut stop = std::pin::pin!(stop);
         loop {
             if let Err(error) = self.renew().await {
