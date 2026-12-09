@@ -41,6 +41,27 @@ pub(crate) type Opening<Request> = Arc<
         + Sync,
 >;
 
+/// An rpc that opens a call's stream, which also says which connection the request is written on.
+pub(crate) type Invoking = Arc<
+    dyn Fn(
+            CallHeader,
+            AccessToken,
+            Following,
+            Link,
+        ) -> Pin<Box<dyn Future<Output = Result<Conversation, Status>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// Which connection an `Invoke` is written on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Link {
+    /// The connection every rpc of the client shares.
+    Shared,
+    /// A connection made for this request alone, so that it is not the one that refused an earlier one.
+    Fresh,
+}
+
 /// What the handle that reads a call's stream can follow, which is what the rpc that opened the stream lists
 /// in its capabilities: a node sends a Broadcast's branch frames only to a stream that can read them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,7 +76,7 @@ pub(crate) enum Following {
 /// connection; a test answers them directly.
 #[derive(Clone)]
 pub(crate) struct GatewayRpcs {
-    pub(crate) invoke: Opening<CallHeader>,
+    pub(crate) invoke: Invoking,
     pub(crate) attach: Opening<AttachHeader>,
     pub(crate) cancel: Rpc<CancelRequest, CallStatus>,
     pub(crate) call_status: Rpc<GetCallRequest, CallStatus>,
@@ -190,8 +211,10 @@ impl Gateway {
         header: CallHeader,
         following: Following,
     ) -> Result<Conversation, RpcFailed> {
-        self.authenticated(|token| (self.rpcs.invoke)(header.clone(), token, following))
-            .await
+        self.authenticated(|token| {
+            (self.rpcs.invoke)(header.clone(), token, following, Link::Shared)
+        })
+        .await
     }
 
     /// Opens an `Attach` stream on the call the header names.

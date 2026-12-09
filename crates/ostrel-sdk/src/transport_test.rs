@@ -419,6 +419,7 @@ async fn an_invoke_carries_its_header_the_caller_s_token_and_the_sdk_it_comes_fr
         Call::of(OP.parse().expect("an op id"), b"the request".to_vec()).header(),
         token(),
         Following::Result,
+        Link::Shared,
     )
     .await
     .expect("the node answers");
@@ -452,6 +453,7 @@ async fn an_invoke_and_an_attach_of_a_reader_of_branches_list_the_broadcast_capa
         Call::of(OP.parse().expect("an op id"), b"the request".to_vec()).header(),
         token(),
         Following::Branches,
+        Link::Shared,
     )
     .await
     .expect("the node answers");
@@ -616,6 +618,7 @@ async fn detaching_carries_a_detach_frame_to_the_node_and_closes_the_stream() {
         Call::of(OP.parse().expect("an op id"), b"the request".to_vec()).header(),
         token(),
         Following::Result,
+        Link::Shared,
     )
     .await
     .expect("the node answers");

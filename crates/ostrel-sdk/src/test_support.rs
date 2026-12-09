@@ -20,7 +20,7 @@ use tokio::sync::mpsc::{Receiver, Sender, channel};
 use tonic::{Code, Status};
 
 use crate::conversation::{AcceptedCall, Conversation, ServerFrames};
-use crate::gateway::{Following, GatewayRpcs, Opening, Rpc};
+use crate::gateway::{Following, GatewayRpcs, Link, Opening, Rpc};
 use crate::token::{AccessToken, ReadFile};
 
 /// The failure bound of a wait in a paused-time test: generous, and measured on real time outside the paused
@@ -192,6 +192,7 @@ pub(crate) struct FakeGateway {
     pub(crate) reads: Mutex<Vec<GetCallRequest>>,
     pub(crate) tokens: Mutex<Vec<String>>,
     pub(crate) followings: Mutex<Vec<(&'static str, Following)>>,
+    links: Mutex<Vec<Link>>,
     detachments: Mutex<Vec<Receiver<()>>>,
 }
 
@@ -236,6 +237,11 @@ impl FakeGateway {
         locked(&self.followings).clone()
     }
 
+    /// The connection each `Invoke` was asked to be written on, in the order the rpcs were made.
+    pub(crate) fn links(&self) -> Vec<Link> {
+        locked(&self.links).clone()
+    }
+
     pub(crate) fn tokens(&self) -> Vec<String> {
         self.tokens.lock().expect("the test's own tokens").clone()
     }
@@ -247,9 +253,10 @@ impl FakeGateway {
         let cancelled = Arc::clone(self);
         let read = Arc::clone(self);
         GatewayRpcs {
-            invoke: Arc::new(move |header, token, following| {
+            invoke: Arc::new(move |header, token, following, link| {
                 let gateway = Arc::clone(&invoked);
                 Box::pin(async move {
+                    locked(&gateway.links).push(link);
                     locked(&gateway.followings).push(("invoke", following));
                     gateway
                         .headers
@@ -521,7 +528,9 @@ fn refused_opening<Request: 'static>() -> Opening<Request> {
 /// Rpcs that answer `UNIMPLEMENTED` to every call, which a test overrides for the ones it is about.
 pub(crate) fn refusing_every_call() -> GatewayRpcs {
     GatewayRpcs {
-        invoke: refused_opening(),
+        invoke: Arc::new(|_header, _token, _following, _link| {
+            Box::pin(async { Err(Status::unimplemented("this test serves no such rpc")) })
+        }),
         attach: refused_opening(),
         cancel: refused(),
         call_status: refused(),
