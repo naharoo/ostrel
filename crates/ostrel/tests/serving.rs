@@ -84,8 +84,6 @@ listeners:
     bind: 127.0.0.1:0
 control:
   bind: 127.0.0.1:0
-  ui:
-    enabled: false
 ops:
   bind: 127.0.0.1:0
 auth:
@@ -407,9 +405,7 @@ listeners:
   - name: public
     kind: http
     bind: 127.0.0.1:0
-control:
-  ui:
-    enabled: false
+    require_client_auth: false
 ";
     let path = config_file("serving-http-listener", with_http)?;
     let cli = cli(&path)?;
@@ -432,7 +428,7 @@ control:
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_node_refuses_to_start_a_listener_that_needs_client_auth_the_config_has_not_got() -> Ok {
+async fn a_node_refuses_to_start_on_a_config_whose_client_auth_listener_has_no_auth_client_section() -> Ok {
     let without_client_auth = "\
 cluster:
   name: test-cluster
@@ -442,9 +438,6 @@ listeners:
   - name: internal
     kind: grpc
     bind: 127.0.0.1:0
-control:
-  ui:
-    enabled: false
 ";
     let path = config_file("serving-no-client-auth", without_client_auth)?;
     let cli = cli(&path)?;
@@ -452,10 +445,14 @@ control:
 
     let aborted = Box::pin(serve(&cli, &secrets, std::future::pending())).await;
 
+    assert!(
+        matches!(aborted, Err(StartupAbort::Config(_))),
+        "the config's validation is what refuses it"
+    );
     assert_eq!(
         aborted.err().map(|abort| abort.to_string()),
         Some(
-            "listener `internal` requires client auth, which needs the `auth.client` section the config has not got"
+            "`listeners[0].require_client_auth`: needs the `auth.client` section, which the config does not have"
                 .to_owned()
         )
     );

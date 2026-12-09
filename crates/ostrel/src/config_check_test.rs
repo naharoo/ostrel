@@ -17,9 +17,7 @@ listeners:
   - name: internal
     kind: grpc
     bind: 127.0.0.1:7700
-control:
-  ui:
-    enabled: false
+    require_client_auth: false
 ";
 
 fn config_of(yaml: &str) -> ClusterConfig {
@@ -58,6 +56,17 @@ fn a_config_that_holds_builds_what_the_node_derives_from_it() {
 }
 
 #[test]
+fn a_listener_that_requires_client_auth_without_the_auth_client_section_is_a_problem_with_its_path() {
+    let without_section = MINIMAL.replace("    require_client_auth: false\n", "");
+    assert_eq!(
+        problems(&without_section),
+        [
+            "`listeners[0].require_client_auth`: needs the `auth.client` section, which the config does not have"
+        ]
+    );
+}
+
+#[test]
 fn every_structural_violation_is_one_problem_of_its_own() {
     assert_eq!(
         problems(
@@ -67,9 +76,6 @@ cluster:
 backend:
   kind: memory
 listeners: []
-control:
-  ui:
-    enabled: false
 "
         ),
         vec![
@@ -310,9 +316,6 @@ cluster:
 backend:
   kind: memory
 listeners: []
-control:
-  ui:
-    enabled: false
 ",
         ),
         Secrets::Resolve,
@@ -354,9 +357,7 @@ listeners:
   - name: internal
     kind: grpc
     bind: 127.0.0.1:7700
-control:
-  ui:
-    enabled: false
+    require_client_auth: false
 ",
         ),
         Secrets::Skip,

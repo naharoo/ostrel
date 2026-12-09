@@ -486,9 +486,7 @@ listeners:
   - name: internal
     kind: grpc
     bind: 127.0.0.1:7700
-control:
-  ui:
-    enabled: false
+    require_client_auth: false
 ",
     )
     .expect("the config is written");

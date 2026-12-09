@@ -24,8 +24,6 @@ listeners:
     bind: 127.0.0.1:7700
 control:
   bind: 127.0.0.1:7790
-  ui:
-    enabled: false
 ops:
   bind: 127.0.0.1:9090
 ";

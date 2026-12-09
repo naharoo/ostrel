@@ -78,12 +78,11 @@ fn cookie_key_with_both_env_and_file_is_rejected() {
 #[test]
 fn control_bind_and_public_url_are_read() {
     let control: ControlConfig = parse_section(
-        "bind: 127.0.0.1:8000\npublic_url: https://ostrel-control.example\nui: { enabled: false }\n",
+        "bind: 127.0.0.1:8000\npublic_url: https://ostrel-control.example\n",
     );
     assert_eq!(control.bind.to_string(), "127.0.0.1:8000");
     assert_eq!(
         control.public_url.as_deref(),
         Some("https://ostrel-control.example")
     );
-    assert!(!control.ui.enabled);
 }

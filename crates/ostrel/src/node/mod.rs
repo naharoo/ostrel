@@ -80,12 +80,6 @@ pub enum StartupAbort {
     Listeners(Listeners),
     #[error("{0}")]
     ClientAuth(#[from] ClientAuthUnavailable),
-    /// A Listener needs client auth to tell its callers apart, and a cluster that configured none has no
-    /// signing keys to issue or validate an access token with.
-    #[error(
-        "listener `{name}` requires client auth, which needs the `auth.client` section the config has not got"
-    )]
-    ClientAuthMissing { name: String },
     #[error("{0}")]
     Backend(#[from] BackendOpenError),
     #[error("{0}")]
@@ -224,11 +218,6 @@ async fn starting(
         .into_iter()
         .cloned()
         .collect();
-    if let Some(without_auth) = needs_client_auth(&config, &served_listeners) {
-        return Err(StartupAbort::ClientAuthMissing {
-            name: without_auth.name.clone(),
-        });
-    }
     unless_asked_to_stop!(checkpoints, StartStep::ClientAuth);
 
     let client = start.client_auth(&config, secrets, checked.federation)?;
@@ -658,17 +647,4 @@ fn data_listener(
         )
         .into_router(),
     )
-}
-
-/// The first Listener that requires client auth where the config configures none.
-fn needs_client_auth<'a>(
-    config: &ClusterConfig,
-    listeners: &'a [ListenerConfig],
-) -> Option<&'a ListenerConfig> {
-    if config.auth.client.is_some() {
-        return None;
-    }
-    listeners
-        .iter()
-        .find(|listener| listener.require_client_auth)
 }

@@ -29,9 +29,7 @@ listeners:
   - name: internal
     kind: grpc
     bind: 127.0.0.1:7700
-control:
-  ui:
-    enabled: false
+    require_client_auth: false
 ";
 
 /// A config whose every section is wrong in its own way, so one run reports all of them.
@@ -44,9 +42,6 @@ listeners:
   - name: internal
     kind: grpc
     bind: 127.0.0.1:7700
-control:
-  ui:
-    enabled: false
 caps:
   max_timeout: 1s
 defaults:
@@ -73,9 +68,7 @@ listeners:
   - name: internal
     kind: grpc
     bind: 127.0.0.1:7700
-control:
-  ui:
-    enabled: false
+    require_client_auth: false
 ";
 
 struct Ran {

@@ -20,9 +20,6 @@ listeners:
   - name: internal
     kind: grpc
     bind: 127.0.0.1:7700
-control:
-  ui:
-    enabled: false
 ";
 
 /// The two endpoints of a node whose Backend holds no contract at all.

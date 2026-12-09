@@ -46,9 +46,6 @@ listeners:
   - name: internal
     kind: grpc
     bind: 127.0.0.1:7700
-control:
-  ui:
-    enabled: false
 ";
 
 fn listener() -> ostrel_config::ListenerConfig {
