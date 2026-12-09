@@ -585,6 +585,7 @@ pub async fn f73_the_dispatch_watchdog_dispatches_a_call_its_admitting_node_left
         backend
             .claim_invocations(claim_request(&responder, "claim-1", 10))
             .await?
+            .invocations
             .len(),
         1,
         "the watchdog's dispatch queued exactly one invocation"
@@ -833,7 +834,7 @@ pub async fn f126_a_queue_expiry_completes_the_queued_call_with_the_cores_outcom
     let claim = backend
         .claim_invocations(claim_request(&responder, "claim-1", 1))
         .await?;
-    assert_eq!(claim.len(), 1, "the responder claims the oldest invocation");
+    assert_eq!(claim.invocations.len(), 1, "the oldest is claimed");
 
     fixture
         .clock()

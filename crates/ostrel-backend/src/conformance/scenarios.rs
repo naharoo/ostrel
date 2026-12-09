@@ -86,7 +86,7 @@ pub(crate) async fn run<B: Backend>(
     let mut claimed = backend
         .claim_invocations(claim_request(&responder, &claim_id, 1))
         .await?;
-    let invocation = claimed.pop().ok_or(ConformanceError::Setup {
+    let invocation = claimed.invocations.pop().ok_or(ConformanceError::Setup {
         what: "the responder claims the queued call",
     })?;
     Ok(Running {

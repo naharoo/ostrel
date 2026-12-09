@@ -236,7 +236,7 @@ pub(super) async fn running_reporting_every<B: Backend>(
     let claimed = backend
         .claim_invocations(claim_request(&responder, "claim-billing", 1))
         .await?;
-    if claimed.len() != 1 {
+    if claimed.invocations.len() != 1 {
         return Err(ConformanceError::Setup {
             what: "the responder claims the queued call",
         });
@@ -549,7 +549,7 @@ impl Retrying {
         let claimed = backend
             .claim_invocations(claim_request(&self.elsewhere, "claim-elsewhere", 1))
             .await?;
-        if claimed.len() != 1 {
+        if claimed.invocations.len() != 1 {
             return Err(ConformanceError::Setup {
                 what: "the responder elsewhere claims the retry",
             });

@@ -53,9 +53,9 @@ use super::{
 };
 use crate::types::{
     Admission, AttemptMove, AttemptPhase, AttemptResult, BranchRecord, CallMove, CallRecord,
-    CallState, CancelResult, Channel, CollectRule, Completion, DecidedOutcome, DedupRecordState,
-    DispatchSpec, Event, EventStream, ExpiryKind, ExpirySubject, Invocation, Made, Moved, NewCall,
-    Next, Registration, ResolveReason, Target, Transition,
+    CallState, CancelResult, Channel, Claimed, CollectRule, Completion, DecidedOutcome,
+    DedupRecordState, DispatchSpec, Event, EventStream, ExpiryKind, ExpirySubject, Invocation,
+    Made, Moved, NewCall, Next, Registration, ResolveReason, Target, Transition,
 };
 use crate::{Backend, BackendError};
 
@@ -783,7 +783,7 @@ async fn f172_claims<B: Backend>(
         backend
             .claim_invocations(claim_request(fleet.responder("ap")?, "ap-claim", 10))
             .await?,
-        Vec::new(),
+        Claimed::default(),
         "a group that is not a branch is given nothing"
     );
     let eu = fleet.claim(backend, "eu", "first").await?;
@@ -1417,7 +1417,7 @@ async fn probe<B: Backend>(
             5,
         ))
         .await?;
-    Ok(taken.len())
+    Ok(taken.invocations.len())
 }
 
 pub async fn f176_dispatch_rejects_the_targets_a_broadcast_cannot_take<F: BackendFactory>(
@@ -1641,7 +1641,11 @@ pub async fn f177_a_collect_decision_or_dispatch_sent_again_or_raced_takes_effec
                 10,
             ))
             .await?;
-        assert_eq!(taken.len(), 1, "each branch was made once: {name}");
+        assert_eq!(
+            taken.invocations.len(),
+            1,
+            "each branch was made once: {name}"
+        );
     }
     Ok(())
 }

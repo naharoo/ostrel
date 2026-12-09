@@ -1418,7 +1418,6 @@ impl FakeBackend {
                     .map(|last| continuation_after(&registration.reg_id, last));
                 Claimed {
                     invocations,
-                    stopped_at_bound: continuation.is_some(),
                     continuation,
                 }
             }
@@ -3103,10 +3102,6 @@ struct QueueScan {
 }
 
 /// The continuation of a claim of `reg_id` that stopped after the call `last`.
-#[expect(
-    clippy::expect_used,
-    reason = "a continuation starts with a registration id, which is never empty"
-)]
 fn continuation_after(reg_id: &RegId, last: CallId) -> ClaimContinuation {
     ClaimContinuation::try_from(format!("{reg_id};{last}"))
         .expect("a continuation starts with a registration id")

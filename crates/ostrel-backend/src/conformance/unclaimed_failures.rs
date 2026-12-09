@@ -866,7 +866,11 @@ pub async fn f216_a_branch_names_the_group_whose_queue_holds_its_invocation_unti
     let claimed = backend
         .claim_invocations(claim_request(&responder, "claim-1", 1))
         .await?;
-    assert_eq!(claimed.len(), 1, "the responder of eu takes the invocation");
+    assert_eq!(
+        claimed.invocations.len(),
+        1,
+        "the responder of eu takes the invocation"
+    );
     assert_eq!(
         queued_groups(record_of(backend, &admitted_call.call_id).await?),
         vec![(CallState::Running, None)],

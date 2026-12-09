@@ -354,7 +354,11 @@ async fn a_broadcast_is_cancelled_as_by_its_id<F: BackendFactory>(
     let claimed = backend
         .claim_invocations(claim_request(&eu, "eu-claim", 1))
         .await?;
-    assert_eq!(claimed.len(), 1, "the eu responder claims its branch");
+    assert_eq!(
+        claimed.invocations.len(),
+        1,
+        "the eu responder claims its branch"
+    );
 
     let stopped = backend
         .cancel(

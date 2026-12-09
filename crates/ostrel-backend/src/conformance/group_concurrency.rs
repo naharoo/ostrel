@@ -237,7 +237,10 @@ pub async fn f28_group_max_in_flight_is_enforced_exactly_across_parallel_claimer
     .await
     .into_iter()
     .collect::<Result<Vec<_>, _>>()?;
-    let taken: Vec<AttemptRef> = claims.iter().flat_map(|claimed| refs(claimed)).collect();
+    let taken: Vec<AttemptRef> = claims
+        .iter()
+        .flat_map(|claimed| refs(&claimed.invocations))
+        .collect();
     assert_eq!(
         (taken.len(), distinct(&taken)),
         (3, 3),
@@ -710,7 +713,7 @@ pub async fn f30_the_unassigned_queue_is_claimable_by_any_group_once<F: BackendF
     let winners: Vec<(usize, Vec<AttemptRef>)> = claims
         .iter()
         .enumerate()
-        .map(|(number, claimed)| (number, refs(claimed)))
+        .map(|(number, claimed)| (number, refs(&claimed.invocations)))
         .filter(|(_, attempts)| !attempts.is_empty())
         .collect();
     assert_eq!(
@@ -1038,9 +1041,15 @@ async fn f168_a_claim_sent_again<F: BackendFactory>(factory: &F) -> Result<(), C
     .await
     .into_iter()
     .collect::<Result<Vec<_>, _>>()?;
-    let given: HashSet<AttemptRef> = sends.iter().flat_map(|claimed| refs(claimed)).collect();
+    let given: HashSet<AttemptRef> = sends
+        .iter()
+        .flat_map(|claimed| refs(&claimed.invocations))
+        .collect();
     assert_eq!(
-        (given.len(), sends.iter().all(|claimed| claimed.len() == 1)),
+        (
+            given.len(),
+            sends.iter().all(|claimed| claimed.invocations.len() == 1)
+        ),
         (1, true),
         "a claim whose answer was lost and is sent again is given the same invocation each time"
     );

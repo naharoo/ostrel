@@ -436,6 +436,7 @@ pub async fn f235_a_call_that_is_not_a_dispatched_broadcast_has_no_ended_branch_
         .claim_invocations(claim_request(&responder, "unicast-claim", 1))
         .await?;
     let attempt = claimed
+        .invocations
         .first()
         .map(|invocation| invocation.attempt_ref.clone())
         .ok_or(ConformanceError::Setup {

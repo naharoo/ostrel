@@ -105,7 +105,7 @@ async fn chain<B: Backend>(
             continuation.as_ref(),
         )
         .await?;
-        continuation = claimed.continuation.clone();
+        claimed.continuation.clone_into(&mut continuation);
         let filled = u32::try_from(claimed.invocations.len()).is_ok_and(|taken| taken >= max);
         answers.push(claimed);
         if continuation.is_none() || filled {

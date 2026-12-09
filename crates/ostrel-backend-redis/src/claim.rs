@@ -93,7 +93,6 @@ impl<'r> Claiming<'r> {
                 let continuation = ClaimContinuation::try_from(continuation).ok();
                 Ok(Claimed {
                     invocations: invocations?,
-                    stopped_at_bound: continuation.is_some(),
                     continuation,
                 })
             }
@@ -129,7 +128,10 @@ fn check_continuation(continuation: &ClaimContinuation, reg_id: &RegId) -> Resul
             [serde_json::Value::String(score), serde_json::Value::String(_member)]
                 if score.parse::<f64>().is_ok_and(f64::is_finite)
         ),
-        _ => false,
+        serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::Object(_) => false,
     };
     if registration != reg_id.to_string() || !queues.values().all(is_position) {
         return Err(refused().into());

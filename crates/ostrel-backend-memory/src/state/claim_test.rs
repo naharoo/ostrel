@@ -23,8 +23,9 @@ fn one_queued(state: &mut State, change: impl FnOnce(&mut NewCall)) -> (Registra
     (r, call)
 }
 
-fn claimed_attempts(invocations: &[Invocation]) -> Vec<AttemptRef> {
-    invocations
+fn claimed_attempts(claimed: &Claimed) -> Vec<AttemptRef> {
+    claimed
+        .invocations
         .iter()
         .map(|invocation| invocation.attempt_ref.clone())
         .collect()
@@ -51,6 +52,7 @@ fn a_claim_starts_the_queued_attempt_with_its_entries_and_publishes_that_the_cal
     assert_eq!(claimed_attempts(&claimed), vec![attempt(call.call_id, 1)]);
     assert_eq!(
         claimed
+            .invocations
             .iter()
             .map(|i| i.lease_expires_at)
             .collect::<Vec<_>>(),
@@ -188,9 +190,9 @@ fn a_claim_by_a_session_not_holding_the_registration_takes_nothing_and_is_rememb
         .unwrap();
     let replayed = state.claim(foreign, ts(41)).unwrap();
 
-    assert_eq!(refused, Vec::new());
+    assert_eq!(refused, Claimed::default());
     assert_eq!(claimed_attempts(&held), vec![attempt(call.call_id, 1)]);
-    assert_eq!(replayed, Vec::new());
+    assert_eq!(replayed, Claimed::default());
 }
 
 #[test]
@@ -246,6 +248,7 @@ fn a_claim_gives_the_attempt_it_starts_the_span_id_of_its_dispatch_and_the_invoc
 
     assert_eq!(
         claimed
+            .invocations
             .iter()
             .map(|invocation| invocation.attempt_span_id)
             .collect::<Vec<_>>(),

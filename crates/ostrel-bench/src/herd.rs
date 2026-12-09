@@ -75,7 +75,7 @@ pub(crate) async fn queue_wake_herd(url: &str) -> Result<Vec<Row>, BenchError> {
                     drop(report.send(Report::Claimed {
                         at,
                         took: at - started,
-                        got: claimed.len(),
+                        got: claimed.invocations.len(),
                     }));
                 }
             }));

@@ -26,7 +26,8 @@ use crate::types::{Made, Moved};
 pub const CLAIM_REPLAY_WINDOW: Duration = Duration::from_secs(60);
 
 /// How many entries of one queue a claim passes over, skipped or deleted as stale, before it stops and says so.
-/// An entry a claim takes is never counted. The registration's cursor of the queue is where its next claim goes on.
+/// An entry a claim takes is never counted. The Backend keeps no position of a claim: where a claim that stopped
+/// left each queue is in its answer's continuation, which the next claim of the same loop carries.
 pub const CLAIM_PASS_BOUND: u32 = 256;
 
 /// The port to the Backend, which holds all state shared by the nodes of a cluster.
@@ -91,8 +92,11 @@ pub trait Backend: Send + Sync + 'static {
     /// Enqueues the invocation(s) of the target branch(es) → `QUEUED`; precondition-checked per branch.
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition>;
     /// Claims eligible queued invocations for a registration → `RUNNING`. Idempotent by `c.claim_id`: a replay
-    /// returns the same answer and moves no cursor. A claim passes over at most [`CLAIM_PASS_BOUND`] entries of
-    /// each queue; the answer says whether it stopped at that bound, so that more may be claimable.
+    /// returns the same answer, continuation included, and the request's continuation is part of the claim's
+    /// identity. A claim reads each queue from its head, or from where `c.continuation` left it, and passes over
+    /// at most [`CLAIM_PASS_BOUND`] entries of each; the answer carries a continuation when it stopped at that
+    /// bound, so that more may be claimable. A continuation that is garbled, or was handed out for another
+    /// registration, is `Invalid` and nothing is written.
     async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed>;
     /// Records a responder's result under the first-wins and attempt-currency rules; `next` applies when the
     /// result is a non-final outcome of the current attempt. An exact replay returns the original completion.

@@ -69,13 +69,18 @@ async fn assert_call_events_are_published<B: Backend>(
     let claimed = backend
         .claim_invocations(claim_request(responder, "claim-1", 1))
         .await?;
-    assert_eq!(claimed.len(), 1, "the responder claims the call");
+    assert_eq!(
+        claimed.invocations.len(),
+        1,
+        "the responder claims the call"
+    );
     assert_eq!(
         next_event(call_events).await?,
         call_changed(call.call_id, CallState::Running),
         "a claim publishes CallChanged{{RUNNING}}"
     );
     let attempt = claimed
+        .invocations
         .first()
         .map(|invocation| invocation.attempt_ref.clone())
         .ok_or(ConformanceError::Setup {

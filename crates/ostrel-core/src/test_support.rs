@@ -764,7 +764,11 @@ impl CallFixture {
             })
             .await
             .expect("the test claim is answered");
-        assert_eq!(claimed.len(), 1, "the responder claims the other call");
+        assert_eq!(
+            claimed.invocations.len(),
+            1,
+            "the responder claims the other call"
+        );
     }
 
     /// A call other than the fixture's, admitted already, is run by a responder of its own op and completed
@@ -826,7 +830,11 @@ impl CallFixture {
             })
             .await
             .expect("the test claim is answered");
-        assert_eq!(claimed.len(), 1, "the responder claims the call");
+        assert_eq!(
+            claimed.invocations.len(),
+            1,
+            "the responder claims the call"
+        );
         self.backend
             .complete(
                 &AttemptRef {
@@ -860,7 +868,7 @@ impl CallFixture {
             .await
             .expect("the test claim is answered");
         assert_eq!(
-            invocations.len(),
+            invocations.invocations.len(),
             1,
             "the responder claims the queued invocation"
         );
@@ -1059,7 +1067,7 @@ impl BroadcastFixture {
                 .await
                 .expect("the test claim is answered");
             assert_eq!(
-                claimed.len(),
+                claimed.invocations.len(),
                 1,
                 "the Session of {name} claims its own branch"
             );

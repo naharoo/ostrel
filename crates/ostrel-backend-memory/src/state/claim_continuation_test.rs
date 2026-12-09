@@ -68,7 +68,7 @@ fn a_continuation_that_is_not_the_text_this_backend_writes_is_refused() {
         text(&reg_id, &format!(";{hex_op},g,3")),
         text(&reg_id, &format!(";{hex_op},gzz,3")),
         text(&reg_id, &format!(";{hex_op},g{},3,4", hex("blue"))),
-        text(&reg_id, &format!(";nothex,u,3")),
+        text(&reg_id, ";nothex,u,3"),
         text(&reg_id, &format!(";{},u,3", hex("not an op"))),
         text(&reg_id, &format!(";{hex_op},u,3;{hex_op},u,4")),
     ];

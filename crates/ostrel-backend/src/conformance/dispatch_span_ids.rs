@@ -90,6 +90,7 @@ async fn claim_next<B: Backend>(
             ..claim_request(responder, claim_id, 1)
         })
         .await?
+        .invocations
         .pop()
         .ok_or(ConformanceError::Setup {
             what: "the responder claims the next attempt",
@@ -200,8 +201,8 @@ pub async fn f264_a_first_dispatch_gives_its_attempt_the_id_it_carried_into_a_gr
     let claimed = backend
         .claim_invocations(claim_request(&responder, "claim-1", 2))
         .await?;
-    assert_eq!(claimed.len(), 2, "both invocations are claimed");
-    for invocation in &claimed {
+    assert_eq!(claimed.invocations.len(), 2, "both invocations are claimed");
+    for invocation in &claimed.invocations {
         let (call, id) = if invocation.attempt_ref.call_id == in_group.call_id {
             (&in_group, given("the group queue"))
         } else {
@@ -942,6 +943,7 @@ pub async fn f281_a_retry_dispatched_while_the_attempt_it_stopped_still_stops_ha
             ..claim_request(&responder, "claim-1", 1)
         })
         .await?
+        .invocations
         .pop()
         .ok_or(ConformanceError::Setup {
             what: "the responder claims the first attempt",

@@ -126,7 +126,6 @@ impl State {
             .map(|positions| encode(&registration.reg_id, &positions));
         Claimed {
             invocations: started,
-            stopped_at_bound: continuation.is_some(),
             continuation,
         }
     }

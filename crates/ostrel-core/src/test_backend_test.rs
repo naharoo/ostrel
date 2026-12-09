@@ -2101,7 +2101,7 @@ async fn the_fake_claims_a_queued_invocation_of_the_registrations_group() {
 
     let lease_expires_at = Ts::try_from(backend_now().unix_micros() + 30_000_000).unwrap();
     assert_eq!(
-        invocations,
+        invocations.invocations,
         vec![Invocation {
             attempt_ref: AttemptRef {
                 call_id: call.call_id,
@@ -2158,7 +2158,7 @@ async fn the_fake_replays_a_claim_by_its_claim_id() {
     let first = backend.claim_invocations(request.clone()).await.unwrap();
     let replay = backend.claim_invocations(request).await.unwrap();
 
-    assert_eq!(first.len(), 1);
+    assert_eq!(first.invocations.len(), 1);
     assert_eq!(replay, first);
 }
 
@@ -2172,8 +2172,12 @@ async fn a_claim_the_fake_forgot_is_claimed_afresh_by_its_claim_id() {
     backend.forget_claim_replays();
     let again = backend.claim_invocations(request).await.unwrap();
 
-    assert_eq!(first.len(), 1);
-    assert_eq!(again, Vec::new(), "the queue holds nothing more to claim");
+    assert_eq!(first.invocations.len(), 1);
+    assert_eq!(
+        again,
+        Claimed::default(),
+        "the queue holds nothing more to claim"
+    );
 }
 
 #[tokio::test]
@@ -2209,9 +2213,9 @@ async fn the_fake_claims_nothing_for_another_group_another_session_or_a_passed_q
         .await
         .unwrap();
 
-    assert_eq!(other_group, Vec::new());
-    assert_eq!(other_session, Vec::new());
-    assert_eq!(expired, Vec::new());
+    assert_eq!(other_group, Claimed::default());
+    assert_eq!(other_session, Claimed::default());
+    assert_eq!(expired, Claimed::default());
 }
 
 #[tokio::test]
@@ -2247,6 +2251,7 @@ async fn running(backend: &FakeBackend) -> (NewCall, AttemptRef) {
         .await
         .unwrap();
     let attempt = invocations
+        .invocations
         .first()
         .expect("the claim takes the queued invocation")
         .attempt_ref
@@ -2524,7 +2529,10 @@ async fn the_fake_claims_an_invocation_with_the_policy_fields_the_real_backends_
         .await
         .unwrap();
 
-    let invocation = claimed.first().expect("the queued call is claimed");
+    let invocation = claimed
+        .invocations
+        .first()
+        .expect("the queued call is claimed");
     assert_eq!(invocation.tenant, "acme");
     assert_eq!(
         invocation.declared_errors,
@@ -2552,7 +2560,7 @@ async fn running_with_a_progress_interval(backend: &FakeBackend) -> (NewCall, At
         .claim_invocations(claim(registration.reg_id, &session, "c-1", 4))
         .await
         .unwrap();
-    let attempt = invocations.first().unwrap().attempt_ref.clone();
+    let attempt = invocations.invocations.first().unwrap().attempt_ref.clone();
     (call, attempt)
 }
 
@@ -3201,7 +3209,7 @@ async fn running_with_an_attempt_timeout(backend: &FakeBackend) -> (NewCall, Att
         .claim_invocations(claim(registration.reg_id, &session, "c-1", 4))
         .await
         .unwrap();
-    let attempt = invocations.first().unwrap().attempt_ref.clone();
+    let attempt = invocations.invocations.first().unwrap().attempt_ref.clone();
     (call, attempt)
 }
 
@@ -3671,7 +3679,7 @@ async fn the_fake_settles_the_dedup_record_of_a_call_with_the_end_it_had() {
             .claim_invocations(claim(registration.reg_id, &session, &claim_id, 1))
             .await
             .unwrap();
-        let attempt = invocations.first().unwrap().attempt_ref.clone();
+        let attempt = invocations.invocations.first().unwrap().attempt_ref.clone();
         backend
             .complete(&attempt, result, Next::Final)
             .await
@@ -4533,6 +4541,7 @@ async fn claimed_broadcast(tweak: impl FnOnce(&mut PolicySnapshot)) -> ClaimedBr
             .unwrap();
         assert_eq!(
             claimed
+                .invocations
                 .iter()
                 .map(|invocation| invocation.attempt_ref.clone())
                 .collect::<Vec<_>>(),
@@ -6047,6 +6056,7 @@ async fn the_fake_gives_the_attempt_the_span_id_its_dispatch_carried_in_the_clai
 
     assert_eq!(
         claimed
+            .invocations
             .iter()
             .map(|invocation| invocation.attempt_span_id)
             .collect::<Vec<_>>(),
@@ -6102,6 +6112,7 @@ async fn the_fake_gives_each_branch_of_a_broadcast_the_span_id_its_own_dispatch_
             .unwrap();
         claimed.extend(
             invocations
+                .invocations
                 .into_iter()
                 .map(|invocation| (invocation.attempt_ref.branch, invocation.attempt_span_id)),
         );
@@ -6152,7 +6163,7 @@ async fn the_fake_gives_a_redelivered_attempt_the_span_id_of_its_redelivery_and_
     clock.advance(LEASE_TTL).unwrap();
     let redeliver = |id| {
         lost_lease(
-            &first[0].attempt_ref,
+            &first.invocations[0].attempt_ref,
             Next::Redeliver {
                 queue_expires_at: call.deadline,
                 span_id: id,
@@ -6182,6 +6193,7 @@ async fn the_fake_gives_a_redelivered_attempt_the_span_id_of_its_redelivery_and_
     assert_eq!(repeated, Transition::Stale);
     assert_eq!(
         second
+            .invocations
             .iter()
             .map(|invocation| invocation.attempt_span_id)
             .collect::<Vec<_>>(),

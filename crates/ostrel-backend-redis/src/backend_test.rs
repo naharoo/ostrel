@@ -5,8 +5,8 @@ use bytes::Bytes;
 use ostrel_backend::conformance::call_every_method;
 use ostrel_backend::types::{
     Admission, AppErrorBlob, AttemptProgress, AttemptState, CallFilter, CallSelector, CallState,
-    CallSummary, CancelRequest, CancelResult, Capabilities, LedTo, Made, NewCall, Page, Paged,
-    ResolveReason, ResolveTarget, StateFilter, Transition,
+    CallSummary, CancelRequest, CancelResult, Capabilities, Claimed, LedTo, Made, NewCall, Page,
+    Paged, ResolveReason, ResolveTarget, StateFilter, Transition,
 };
 use ostrel_backend::{BackendError, LAYOUT_VERSION, LayoutCheckError, check_layout};
 use ostrel_proto::identifiers::{AttemptNumber, CallId, GroupName, NodeId};
@@ -1539,7 +1539,7 @@ async fn claim_takes_the_invocation_out_of_its_queue_and_keeps_the_claim_for_rep
         .await
         .unwrap();
 
-    let [invocation] = claimed.as_slice() else {
+    let [invocation] = claimed.invocations.as_slice() else {
         panic!("expected one invocation, got {claimed:?}");
     };
     let lease_expires_at = invocation.lease_expires_at.unix_micros();
@@ -1601,7 +1601,7 @@ async fn claim_drops_an_invocation_whose_call_has_moved_on() {
             .await
             .unwrap();
 
-        assert_eq!(claimed, Vec::new(), "{field}");
+        assert_eq!(claimed, Claimed::default(), "{field}");
         assert!(!key_exists(&redis, &format!("test:inv:{inv_id}")).await);
         assert_eq!(scored(&redis, QUEUE).await, [], "{field}");
         assert_eq!(scored(&redis, "test:exp:Queue").await, [], "{field}");
@@ -1740,7 +1740,7 @@ async fn run_call(redis: &TestRedis, backend: &RedisBackend, call: &NewCall) -> 
         .claim_invocations(claim_of(&r, &format!("claim-of-{}", call.call_id), 1))
         .await
         .unwrap();
-    claimed.pop().unwrap().attempt_ref
+    claimed.invocations.pop().unwrap().attempt_ref
 }
 
 #[tokio::test]
@@ -2331,7 +2331,7 @@ mod test_clock {
             .claim_invocations(claim_of(&r, "claim-1", 1))
             .await
             .unwrap();
-        claimed.pop().unwrap().attempt_ref
+        claimed.invocations.pop().unwrap().attempt_ref
     }
 
     #[tokio::test]
@@ -3027,6 +3027,7 @@ async fn an_attempt_stored_without_an_owning_client_is_held_by_its_own_session_o
         .claim_invocations(claim_of(&r, "claim-of-the-call", 1))
         .await
         .unwrap()
+        .invocations
         .pop()
         .unwrap()
         .attempt_ref;
@@ -3251,7 +3252,7 @@ async fn an_invocation_queued_before_the_retry_continuations_is_claimed_by_any_s
         .await
         .unwrap();
 
-    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed.invocations.len(), 1);
 }
 
 #[tokio::test]
@@ -3384,7 +3385,7 @@ async fn a_call_admitted_before_group_limits_were_kept_is_not_limited() {
         .unwrap();
 
     assert_eq!(
-        claimed.len(),
+        claimed.invocations.len(),
         2,
         "the call without the field was written by scripts that kept no limit, and runs as unlimited"
     );
@@ -3425,7 +3426,7 @@ async fn a_member_whose_call_is_gone_or_ended_does_not_count_and_is_removed_by_t
         .unwrap();
 
     assert_eq!(
-        claimed.len(),
+        claimed.invocations.len(),
         1,
         "the members of a call that is terminal and of a call that is gone fill no place"
     );
@@ -3518,7 +3519,7 @@ async fn a_unicast_call_is_stored_with_no_field_of_a_broadcast_and_is_read_whole
         .claim_invocations(claim_of(&r, "claim-1", 1))
         .await
         .unwrap();
-    let [invocation] = claimed.as_slice() else {
+    let [invocation] = claimed.invocations.as_slice() else {
         panic!("expected one invocation, got {claimed:?}");
     };
     let record = backend.call(&call.call_id).await.unwrap().unwrap();
@@ -3686,7 +3687,7 @@ async fn a_claim_gives_the_attempt_the_span_id_of_its_dispatch_and_the_call_keep
     let claim = claim_of(&r, "claim-of-the-call", 1);
     let claimed = backend.claim_invocations(claim).await.unwrap();
     let dispatched = ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN);
-    assert_eq!(claimed[0].attempt_span_id, dispatched);
+    assert_eq!(claimed.invocations[0].attempt_span_id, dispatched);
     let stored = backend.call(&call.call_id).await.unwrap().unwrap();
     assert_eq!(stored.span_id, call.span_id);
     assert_eq!(stored.branches[0].attempts[0].span_id, dispatched);

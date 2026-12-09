@@ -8,7 +8,7 @@ use super::samples::{
 };
 use super::scenarios::{GROUP, ok_result, record_of, run};
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
-use crate::types::{Admission, DispatchSpec, Made, NewCall, Next, SpanId, Target};
+use crate::types::{Admission, Claimed, DispatchSpec, Made, NewCall, Next, SpanId, Target};
 use crate::{Backend, BackendError};
 
 fn create() -> ostrel_proto::identifiers::OpId {
@@ -234,6 +234,7 @@ pub async fn f255_a_claim_of_several_invocations_gives_each_the_span_id_of_its_o
 
     assert_eq!(
         claimed
+            .invocations
             .iter()
             .map(|invocation| (invocation.attempt_ref.call_id, invocation.attempt_span_id))
             .collect::<Vec<_>>(),
@@ -284,6 +285,7 @@ pub async fn f256_a_claim_sent_again_returns_the_attempts_and_span_ids_of_its_fi
 
     assert_eq!(
         first
+            .invocations
             .iter()
             .map(|invocation| invocation.attempt_span_id)
             .collect::<Vec<_>>(),
@@ -306,12 +308,13 @@ pub async fn f256_a_claim_sent_again_returns_the_attempts_and_span_ids_of_its_fi
     let unseen = backend
         .claim_invocations(claim_request(&responder, "claim-2", 1))
         .await?;
-    assert_eq!(unseen, Vec::new(), "the answer is lost");
+    assert_eq!(unseen, Claimed::default(), "the answer is lost");
     let repeat = backend
         .claim_invocations(claim_request(&responder, "claim-2", 1))
         .await?;
     assert_eq!(
         repeat
+            .invocations
             .iter()
             .map(|invocation| (invocation.attempt_ref.call_id, invocation.attempt_span_id))
             .collect::<Vec<_>>(),
@@ -372,7 +375,7 @@ pub async fn f259_fifty_parallel_claimers_leave_every_attempt_the_id_of_its_own_
 
     let mut carried = std::collections::BTreeMap::new();
     for answer in answers {
-        for invocation in answer? {
+        for invocation in answer?.invocations {
             carried.insert(invocation.attempt_ref.call_id, invocation.attempt_span_id);
         }
     }

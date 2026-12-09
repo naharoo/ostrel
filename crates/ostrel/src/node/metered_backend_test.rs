@@ -237,6 +237,7 @@ async fn running(world: &World) -> AttemptRef {
         .await
         .expect("the invocation is claimed");
     claimed
+        .invocations
         .into_iter()
         .next()
         .expect("one invocation is claimed")
@@ -796,6 +797,7 @@ async fn claimed_in(world: &World, group: GroupName, session: &str) -> AttemptRe
         .await
         .expect("the invocation is claimed");
     claimed
+        .invocations
         .into_iter()
         .next()
         .expect("one invocation is claimed")

@@ -261,6 +261,7 @@ pub async fn f279_a_report_id_of_one_attempt_is_a_new_report_on_the_next_attempt
         .await?;
     assert_eq!(
         claimed
+            .invocations
             .iter()
             .map(|invocation| invocation.attempt_ref.clone())
             .collect::<Vec<_>>(),

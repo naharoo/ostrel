@@ -209,7 +209,11 @@ pub(crate) fn run(state: &mut State, call: &NewCall) -> Registration {
             ts(CLAIMED_AT),
         )
         .unwrap();
-    assert_eq!(claimed.len(), 1, "the responder claims the call");
+    assert_eq!(
+        claimed.invocations.len(),
+        1,
+        "the responder claims the call"
+    );
     responder
 }
 

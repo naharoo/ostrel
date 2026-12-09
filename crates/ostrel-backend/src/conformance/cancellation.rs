@@ -18,8 +18,8 @@ use super::{
 };
 use crate::types::{
     AttemptProgress, AttemptResult, AttemptState, CallRecord, CallSelector, CallState, CancelMark,
-    CancelRequest, CancelResult, Channel, Completion, Event, ExpiryKind, ExpirySubject, NewCall,
-    Next, Resolve, ResolveReason, ResolveTarget, StoppingMark, Transition,
+    CancelRequest, CancelResult, Channel, Claimed, Completion, Event, ExpiryKind, ExpirySubject,
+    NewCall, Next, Resolve, ResolveReason, ResolveTarget, StoppingMark, Transition,
 };
 use crate::{Backend, BackendError};
 
@@ -146,7 +146,7 @@ pub async fn f45_cancelling_an_unclaimed_call_completes_it_cancelled_without_exe
         backend
             .claim_invocations(claim_request(&responder, "claim-1", 10))
             .await?,
-        Vec::new(),
+        Claimed::default(),
         "the queued invocation was deleted"
     );
     for call in [&admitted, &queued] {

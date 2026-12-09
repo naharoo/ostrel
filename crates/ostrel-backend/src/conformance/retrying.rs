@@ -323,7 +323,7 @@ pub(super) async fn claim_one<B: Backend>(
         lease_ttl: lease,
         ..claim_request(responder, claim_id, 1)
     };
-    Ok(backend.claim_invocations(request).await?.pop())
+    Ok(backend.claim_invocations(request).await?.invocations.pop())
 }
 
 /// Queues `call` and has a new responder claim it with an attempt lease of `lease`.

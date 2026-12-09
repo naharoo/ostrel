@@ -139,6 +139,7 @@ async fn fixture_of(call: NewCall) -> Fixture {
         .await
         .expect("the test claim is answered");
     let attempt = invocations
+        .invocations
         .first()
         .expect("the claim takes the queued invocation")
         .attempt_ref

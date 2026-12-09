@@ -11,8 +11,8 @@ use super::samples::{
 use super::scenarios::{CLAIM_TTL, GROUP, call_outcome, decided, ok_result, record_of};
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::types::{
-    Admission, CallSelector, CallState, CancelRequest, CancelResult, Completion, Expired, ExpiryId,
-    ExpiryKind, ExpirySubject, Made, NewCall, Next, Registration, Resolve, ResolveReason,
+    Admission, CallSelector, CallState, CancelRequest, CancelResult, Claimed, Completion, Expired,
+    ExpiryId, ExpiryKind, ExpirySubject, Made, NewCall, Next, Registration, Resolve, ResolveReason,
     ResolveTarget, StoredResult, SweepKind, Transition,
 };
 use crate::{Backend, BackendError};
@@ -199,7 +199,7 @@ pub async fn f67_a_claim_whose_node_died_before_sending_it_ends_by_the_attempt_l
         backend
             .claim_invocations(claim_request(&responder, "claim-1", 1))
             .await?,
-        Vec::new(),
+        Claimed::default(),
         "the claiming node dies before it sends the invocation"
     );
     assert_eq!(
@@ -211,7 +211,7 @@ pub async fn f67_a_claim_whose_node_died_before_sending_it_ends_by_the_attempt_l
         backend
             .claim_invocations(claim_request(&responder, "claim-2", 1))
             .await?,
-        Vec::new(),
+        Claimed::default(),
         "the claimed invocation is not handed out again"
     );
 
@@ -305,6 +305,7 @@ async fn assert_a_duplicated_call_lifecycle_takes_effect_once<B: Backend>(
         .await?;
     assert_eq!(
         claimed
+            .invocations
             .iter()
             .map(|invocation| invocation.attempt_ref.clone())
             .collect::<Vec<_>>(),

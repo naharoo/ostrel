@@ -208,7 +208,7 @@ async fn a_dropped_invocation_claim_executes_and_returns_nothing() {
 
     let claimed = backend.claim_invocations(claim_request()).await.unwrap();
 
-    assert_eq!(claimed, Vec::new());
+    assert_eq!(claimed, Claimed::default());
     assert_eq!(backend.inner().calls(), vec!["claim_invocations"]);
 }
 

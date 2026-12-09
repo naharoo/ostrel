@@ -197,8 +197,12 @@ pub(crate) async fn claim_under_a_queue(url: &str) -> Result<Vec<Row>, BenchErro
                 .claim_invocations(claim_of(&registration, &format!("claim-{claim}"))?)
                 .await?;
             samples.push(started.elapsed());
-            if claimed.len() != 1 {
-                return Err(format!("a claim took {} invocations, not one", claimed.len()).into());
+            if claimed.invocations.len() != 1 {
+                return Err(format!(
+                    "a claim took {} invocations, not one",
+                    claimed.invocations.len()
+                )
+                .into());
             }
         }
         rows.push(summarize(
@@ -280,10 +284,11 @@ pub(crate) async fn branch_reads(url: &str) -> Result<Vec<Row>, BenchError> {
             .take(branches - 1)
             .enumerate()
         {
-            let claimed = backend
+            let invocations = backend
                 .claim_invocations(claim_of(registration, &format!("claim-{index}"))?)
-                .await?;
-            let invocation = claimed.first().ok_or("a branch had nothing to claim")?;
+                .await?
+                .invocations;
+            let invocation = invocations.first().ok_or("a branch had nothing to claim")?;
             let _completion = backend
                 .complete(
                     &invocation.attempt_ref,

@@ -13,8 +13,8 @@ use super::samples::{
 use super::scenarios::queued_call;
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::types::{
-    AttemptRecord, CallState, Channel, ClaimRequest, Event, ExpiryKind, ExpirySubject, Invocation,
-    NewCall, Next, Registration, Resolve, ResolveReason, ResolveTarget, SpanId,
+    AttemptRecord, CallState, Channel, ClaimRequest, Claimed, Event, ExpiryKind, ExpirySubject,
+    Invocation, NewCall, Next, Registration, Resolve, ResolveReason, ResolveTarget, SpanId,
 };
 use crate::{Backend, BackendError};
 
@@ -62,16 +62,16 @@ pub async fn f26_claim_returns_at_most_max_invocations_oldest_first<F: BackendFa
         .await?;
 
     assert_eq!(
-        attempt_refs(&two),
+        attempt_refs(&two.invocations),
         first_attempts(&[&first, &second]),
         "a claim takes at most `max` invocations, oldest first"
     );
     assert_eq!(
-        attempt_refs(&rest),
+        attempt_refs(&rest.invocations),
         first_attempts(&[&third]),
         "a later claim takes what is left"
     );
-    assert_eq!(none, Vec::new(), "an empty queue yields nothing");
+    assert_eq!(none, Claimed::default(), "an empty queue yields nothing");
     Ok(())
 }
 
@@ -97,12 +97,12 @@ pub async fn f27_claim_takes_from_every_op_of_the_registration_in_turn<F: Backen
         .await?;
 
     assert_eq!(
-        attempt_refs(&first_round),
+        attempt_refs(&first_round.invocations),
         first_attempts(&[&create_1, &ship_1]),
         "each round takes one invocation per op, oldest head first, so a busy op cannot starve another"
     );
     assert_eq!(
-        attempt_refs(&second_round),
+        attempt_refs(&second_round.invocations),
         first_attempts(&[&create_2, &create_3]),
         "once an op's queue is empty, the rounds continue with the others"
     );
@@ -129,7 +129,7 @@ pub async fn f27_claim_takes_from_every_op_of_the_registration_in_turn<F: Backen
     assert_eq!(
         one_at_a_time
             .iter()
-            .flat_map(|claimed| attempt_refs(claimed))
+            .flat_map(|claimed| attempt_refs(&claimed.invocations))
             .collect::<Vec<_>>(),
         first_attempts(&[&create_4, &create_5, &ship_2, &create_6]),
         "claims of one take the oldest head, so every op is served in turn of age"
@@ -169,16 +169,23 @@ pub async fn f32_two_claimers_never_get_the_same_invocation<F: BackendFactory>(
     );
     let (by_one, by_other) = (by_one?, by_other?);
 
-    let claimed_by_one: BTreeSet<CallId> = by_one.iter().map(|i| i.attempt_ref.call_id).collect();
-    let claimed_by_other: BTreeSet<CallId> =
-        by_other.iter().map(|i| i.attempt_ref.call_id).collect();
+    let claimed_by_one: BTreeSet<CallId> = by_one
+        .invocations
+        .iter()
+        .map(|i| i.attempt_ref.call_id)
+        .collect();
+    let claimed_by_other: BTreeSet<CallId> = by_other
+        .invocations
+        .iter()
+        .map(|i| i.attempt_ref.call_id)
+        .collect();
     assert_eq!(
         claimed_by_one.intersection(&claimed_by_other).count(),
         0,
         "no invocation is claimed by both"
     );
     assert_eq!(
-        by_one.len() + by_other.len(),
+        by_one.invocations.len() + by_other.invocations.len(),
         queued.len(),
         "every invocation is claimed exactly once"
     );
@@ -243,6 +250,7 @@ pub async fn f33_claim_creates_the_attempt_lease_attempt_timeout_and_progress_en
     let untimed_attempt = ExpirySubject::Attempt(unicast_attempt(untimed.call_id, 1));
     assert_eq!(
         claimed
+            .invocations
             .iter()
             .map(|invocation| invocation.lease_expires_at)
             .collect::<Vec<_>>(),
@@ -337,7 +345,7 @@ pub async fn f76_claim_never_hands_out_an_invocation_of_a_terminal_call<F: Backe
         .await?;
 
     assert_eq!(
-        attempt_refs(&claimed),
+        attempt_refs(&claimed.invocations),
         first_attempts(&[&long]),
         "the invocation of the call that completed while queued is never claimed"
     );
@@ -382,7 +390,7 @@ pub async fn f80_claim_invocations_replayed_by_claim_id_returns_the_same_invocat
     let replayed = backend.claim_invocations(claim.clone()).await?;
 
     assert_eq!(
-        attempt_refs(&claimed),
+        attempt_refs(&claimed.invocations),
         first_attempts(&[&first]),
         "the claim takes the oldest"
     );
@@ -409,12 +417,12 @@ pub async fn f80_claim_invocations_replayed_by_claim_id_returns_the_same_invocat
         .await?;
 
     assert_eq!(
-        attempt_refs(&duplicated),
+        attempt_refs(&duplicated.invocations),
         first_attempts(&[&second]),
         "a claim executed twice, as after a lost reply, returns its invocations once"
     );
     assert_eq!(
-        attempt_refs(&next),
+        attempt_refs(&next.invocations),
         first_attempts(&[&third]),
         "the duplicated claim took nothing more"
     );
@@ -424,7 +432,7 @@ pub async fn f80_claim_invocations_replayed_by_claim_id_returns_the_same_invocat
         .set(later(conformance_start(), REPLAY_WINDOW))?;
     assert_eq!(
         backend.claim_invocations(claim).await?,
-        Vec::new(),
+        Claimed::default(),
         "after 60 s the claim id is a new claim, and nothing is left to claim"
     );
     Ok(())
@@ -461,7 +469,7 @@ pub async fn f117_claim_takes_only_for_the_claimers_live_registration_and_reject
         backend
             .claim_invocations(claim_request(&elsewhere, "claim-1", 10))
             .await?,
-        Vec::new(),
+        Claimed::default(),
         "a registration of another group does not claim the group's invocations"
     );
     assert_eq!(
@@ -471,7 +479,7 @@ pub async fn f117_claim_takes_only_for_the_claimers_live_registration_and_reject
                 ..claim_request(&mine, "claim-2", 10)
             })
             .await?,
-        Vec::new(),
+        Claimed::default(),
         "a Session the registration is not bound to claims nothing for it"
     );
     assert_eq!(
@@ -481,7 +489,7 @@ pub async fn f117_claim_takes_only_for_the_claimers_live_registration_and_reject
                 ..claim_request(&mine, "claim-3", 10)
             })
             .await?,
-        Vec::new(),
+        Claimed::default(),
         "an unknown registration claims nothing"
     );
     let invalid = [
@@ -516,7 +524,7 @@ pub async fn f117_claim_takes_only_for_the_claimers_live_registration_and_reject
         .claim_invocations(claim_request(&mine, "claim-7", 10))
         .await?;
     assert_eq!(
-        attempt_refs(&claimed),
+        attempt_refs(&claimed.invocations),
         first_attempts(&[&call]),
         "none of the refused claims took the invocation"
     );
@@ -534,7 +542,7 @@ pub async fn f117_claim_takes_only_for_the_claimers_live_registration_and_reject
         backend
             .claim_invocations(claim_request(&mine, "claim-8", 10))
             .await?,
-        Vec::new(),
+        Claimed::default(),
         "an expired registration claims nothing"
     );
     Ok(())
@@ -592,7 +600,7 @@ pub async fn f118_a_claimed_invocation_carries_the_call_and_records_its_attempt_
 
     let lease_expires_at = later(claimed_at, ATTEMPT_LEASE_TTL);
     assert_eq!(
-        claimed,
+        claimed.invocations,
         vec![Invocation {
             attempt_ref: unicast_attempt(call.call_id, 1),
             op: create,
@@ -659,6 +667,7 @@ pub async fn f118_a_claimed_invocation_carries_the_call_and_records_its_attempt_
         backend
             .claim_invocations(claim_request(&r, "claim-2", 10))
             .await?
+            .invocations
             .iter()
             .map(|invocation| invocation.idempotency_key.clone())
             .collect::<Vec<_>>(),
