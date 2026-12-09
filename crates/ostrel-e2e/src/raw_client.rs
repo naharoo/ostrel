@@ -54,7 +54,7 @@ pub enum RawError {
     #[error("the token is no metadata value")]
     TokenNotMetadata,
     #[error("the gateway answered {0}")]
-    Status(Status),
+    Status(#[source] Status),
     #[error(transparent)]
     Stalled(#[from] Stalled),
     #[error("the stream is closed")]
