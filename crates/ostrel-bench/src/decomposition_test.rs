@@ -2,10 +2,10 @@ use std::process::{Child, Command};
 use std::time::Duration;
 
 use super::{
-    CpuError, CpuMicros, CpuTicks, RedisCpuError, StatError, ThreadStat, Window, WindowError,
-    clients_line, cpu_by_thread_name, micros_of_ticks, parse_redis_clients, parse_redis_cpu,
-    parse_redis_reads, reads_line, section_of, thread_report, threads_in, threads_of,
-    ticks_per_second,
+    CpuError, CpuMicros, CpuTicks, ProcError, RedisCpuError, StatError, ThreadStat, Window,
+    WindowError, clients_line, cpu_by_thread_name, micros_of_ticks, parse_redis_clients,
+    parse_redis_cpu, parse_redis_reads, reads_line, section_of, thread_report, threads_in,
+    threads_of, ticks_of,
 };
 use crate::command_stats::CommandStats;
 
@@ -437,15 +437,154 @@ fn the_threads_of_a_running_process_are_read_from_proc_with_their_names() {
     assert_eq!(threads[0].1.name, "sleep");
 }
 
-#[test]
-fn a_directory_of_threads_that_does_not_exist_is_refused() {
-    let missing = std::env::temp_dir().join(format!("no-such-tasks-{}", std::process::id()));
-    assert!(threads_in(&missing).is_err());
+struct TaskRoot(std::path::PathBuf);
+
+impl TaskRoot {
+    fn new(test: &str) -> Self {
+        let root = std::env::temp_dir().join(format!("ostrel-bench-{test}-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&root));
+        std::fs::create_dir_all(&root).expect("the root is created");
+        Self(root)
+    }
+
+    fn thread(&self, entry: &str, stat: Option<&str>) {
+        let directory = self.0.join(entry);
+        std::fs::create_dir_all(&directory).expect("the thread directory is created");
+        if let Some(stat) = stat {
+            std::fs::write(directory.join("stat"), stat).expect("the stat is written");
+        }
+    }
+}
+
+impl Drop for TaskRoot {
+    fn drop(&mut self) {
+        drop(std::fs::remove_dir_all(&self.0));
+    }
 }
 
 #[test]
-fn the_machine_counts_a_positive_number_of_ticks_a_second() {
-    assert!(ticks_per_second().expect("getconf runs") > 0);
+fn a_directory_of_threads_that_does_not_exist_is_refused_with_what_the_machine_said() {
+    let missing = std::env::temp_dir().join(format!("no-such-tasks-{}", std::process::id()));
+
+    assert_eq!(
+        threads_in(&missing),
+        Err(ProcError::Unreadable {
+            what: missing.display().to_string(),
+            reason: "No such file or directory (os error 2)".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn a_thread_whose_stat_vanished_is_skipped_and_the_others_are_read_in_thread_order() {
+    let root = TaskRoot::new("vanished-stat");
+    root.thread("20", Some(&stat_line("late", "1", "2")));
+    root.thread("10", None);
+    root.thread("5", Some(&stat_line("early", "3", "4")));
+
+    assert_eq!(
+        threads_in(&root.0),
+        Ok(vec![(5, thread("early", 3, 4)), (20, thread("late", 1, 2))])
+    );
+}
+
+#[test]
+fn an_entry_that_is_not_a_thread_id_is_skipped() {
+    let root = TaskRoot::new("not-a-thread");
+    root.thread("self", Some(&stat_line("ignored", "9", "9")));
+    root.thread("-1", Some(&stat_line("ignored", "9", "9")));
+    root.thread("7", Some(&stat_line("worker", "1", "1")));
+
+    assert_eq!(threads_in(&root.0), Ok(vec![(7, thread("worker", 1, 1))]));
+}
+
+#[test]
+fn a_thread_whose_stat_line_is_malformed_is_refused_with_its_id_and_what_is_wrong() {
+    let root = TaskRoot::new("malformed-stat");
+    root.thread("7", Some("7 no name here"));
+
+    assert_eq!(
+        threads_in(&root.0),
+        Err(ProcError::Stat {
+            thread: 7,
+            error: StatError::NoName
+        })
+    );
+}
+
+#[test]
+fn a_thread_whose_ticks_are_not_a_number_is_refused_with_its_id_and_the_field() {
+    let root = TaskRoot::new("bad-ticks");
+    root.thread("9", Some(&stat_line("worker", "x", "2")));
+
+    assert_eq!(
+        threads_in(&root.0),
+        Err(ProcError::Stat {
+            thread: 9,
+            error: StatError::NotATickCount {
+                field: "utime",
+                text: "x".to_owned()
+            }
+        })
+    );
+}
+
+#[test]
+fn the_ticks_a_second_are_read_from_what_getconf_answered() {
+    assert_eq!(ticks_of(Ok("100\n".to_owned())), Ok(100));
+}
+
+#[test]
+fn a_getconf_that_did_not_run_is_refused_with_why() {
+    assert_eq!(
+        ticks_of(Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "no getconf here"
+        ))),
+        Err(ProcError::Ticks(
+            "getconf did not run: no getconf here".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn a_getconf_answer_that_is_not_a_count_is_refused_with_what_it_said() {
+    for answer in ["undefined\n", "-5\n", "", "1.5\n"] {
+        assert_eq!(
+            ticks_of(Ok(answer.to_owned())),
+            Err(ProcError::Ticks(format!(
+                "getconf answered `{}`",
+                answer.trim()
+            ))),
+            "{answer:?}"
+        );
+    }
+}
+
+#[test]
+fn seconds_whose_microseconds_do_not_fit_are_refused() {
+    assert_eq!(
+        parse_redis_cpu("used_cpu_user:18446744073709551615\nused_cpu_sys:0\n"),
+        Err(RedisCpuError::NotSeconds {
+            key: "used_cpu_user",
+            text: "18446744073709551615".to_owned()
+        })
+    );
+}
+
+#[test]
+fn seconds_that_fit_until_the_fraction_is_added_are_refused() {
+    assert_eq!(
+        parse_redis_cpu("used_cpu_user:18446744073709.551616\nused_cpu_sys:0\n"),
+        Err(RedisCpuError::NotSeconds {
+            key: "used_cpu_user",
+            text: "18446744073709.551616".to_owned()
+        })
+    );
+    assert_eq!(
+        parse_redis_cpu("used_cpu_user:18446744073709.551615\nused_cpu_sys:0\n"),
+        Ok(micros(u64::MAX, 0))
+    );
 }
 
 const EVERYTHING: &str = "# Server\r\nredis_version:7.0.15\r\n\r\n# Clients\r\nconnected_clients:3\r\nblocked_clients:0\r\n\r\n# Stats\r\ntotal_reads_processed:1000\r\n\r\n# CPU\r\nused_cpu_sys:1.500000\r\nused_cpu_user:2.250000\r\n\r\n# Commandstats\r\ncmdstat_evalsha:calls=4,usec=100,usec_per_call=25.00,rejected_calls=0,failed_calls=0\r\ncmdstat_publish:calls=2,usec=6,usec_per_call=3.00,rejected_calls=0,failed_calls=0\r\n\r\n# Keyspace\r\ndb0:keys=1,expires=0,avg_ttl=0\r\n";

@@ -163,7 +163,10 @@ fn a_cpu_no_machine_has_is_refused_with_the_error_of_the_harness_and_what_taskse
     };
     assert_eq!(pid, sleeper.pid());
     assert_eq!(cpus, "1000000");
-    assert!(reason.starts_with("taskset: "), "{reason}");
+    assert_eq!(
+        reason,
+        format!("taskset: failed to set pid {pid}'s affinity: Invalid argument")
+    );
 }
 
 #[test]
