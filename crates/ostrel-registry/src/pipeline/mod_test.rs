@@ -1059,11 +1059,11 @@ fn expected_quota_warnings() -> Vec<(String, String)> {
     vec![
         (
             "QUOTA_KEY_ANONYMOUS".to_owned(),
-            "quota `per-sku` reads the caller's identity, so its key is empty for a caller nobody identified and the quota is not applied to that caller; listener `edge` serves label `open` with `require_client_auth: false`".to_owned(),
+            "quota `per-sku` is keyed by who calls: its key is empty for a caller nobody identified, so the quota is left out of that caller's calls; listener `edge` serves label `open` with `require_client_auth: false`".to_owned(),
         ),
         (
             "QUOTA_KEY_ANONYMOUS".to_owned(),
-            "quota `per-tenant` reads the caller's identity, so its key is empty for a caller nobody identified and the quota is not applied to that caller; listener `edge` serves label `open` with `require_client_auth: false`".to_owned(),
+            "quota `per-tenant` is keyed by who calls: its key is empty for a caller nobody identified, so the quota is left out of that caller's calls; listener `edge` serves label `open` with `require_client_auth: false`".to_owned(),
         ),
         (
             "QUOTA_NAME_CLUSTER".to_owned(),

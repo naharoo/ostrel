@@ -69,10 +69,18 @@ fn found(policy: &EffectiveOpPolicy, listeners: &[ListenerConfig]) -> Vec<Semant
     )
 }
 
-fn message(quota: &str, listener: &str, label: &str) -> String {
+const LEFT_OUT: &str = "is keyed by who calls: its key is empty for a caller nobody identified, so the quota is left out of that caller's calls";
+const REJECTED: &str = "is keyed by who calls: its key cannot be computed for a caller nobody identified, so every call of that caller is rejected with `QUOTA_KEY_UNRESOLVED`";
+const UNDETERMINED: &str = "is keyed by who calls and by the call: for a caller nobody identified its key may be empty, so the quota is left out of the call, or may not be computable, so the call is rejected with `QUOTA_KEY_UNRESOLVED`, and which it is depends on the call";
+
+fn message_of(clause: &str, quota: &str, listener: &str, label: &str) -> String {
     format!(
-        "quota `{quota}` reads the caller's identity, so its key is empty for a caller nobody identified and the quota is not applied to that caller; listener `{listener}` serves label `{label}` with `require_client_auth: false`"
+        "quota `{quota}` {clause}; listener `{listener}` serves label `{label}` with `require_client_auth: false`"
     )
+}
+
+fn message(quota: &str, listener: &str, label: &str) -> String {
+    message_of(LEFT_OUT, quota, listener, label)
 }
 
 #[test]
@@ -93,13 +101,16 @@ fn a_quota_keyed_by_the_client_of_an_op_an_unauthenticated_listener_serves_is_a_
 }
 
 #[test]
-fn every_expression_that_reads_the_caller_is_a_warning() {
-    for key in [
-        "client.id",
-        "user.subject",
-        "tenant",
-        "client.id + request.order_id",
-        "tenant == '' ? request.order_id : tenant",
+fn each_kind_of_key_that_reads_the_caller_says_what_happens_to_a_caller_nobody_identified() {
+    for (key, clause) in [
+        ("client.id", LEFT_OUT),
+        ("tenant", LEFT_OUT),
+        ("has(user.subject) ? user.subject : client.id", LEFT_OUT),
+        ("user.subject", REJECTED),
+        ("client.labels.team", REJECTED),
+        ("client.id + '/' + user.subject", REJECTED),
+        ("client.id + request.order_id", UNDETERMINED),
+        ("tenant == '' ? request.order_id : tenant", UNDETERMINED),
     ] {
         let found = found(
             &policy(&["internal"], vec![quota_keyed("q", key)]),
@@ -111,11 +122,28 @@ fn every_expression_that_reads_the_caller_is_a_warning() {
             [(
                 SemanticRule::QuotaKeyAnonymous,
                 QUOTAS_PATH,
-                message("q", "mixed", "internal").as_str()
+                message_of(clause, "q", "mixed", "internal").as_str()
             )],
             "key `{key}`"
         );
     }
+}
+
+#[test]
+fn a_key_that_computes_to_something_for_a_caller_nobody_identified_is_no_warning() {
+    assert_eq!(
+        found(
+            &policy(
+                &["public"],
+                vec![quota_keyed(
+                    "q",
+                    "has(user.subject) ? user.subject : 'anonymous'"
+                )]
+            ),
+            &listeners()
+        ),
+        []
+    );
 }
 
 #[test]

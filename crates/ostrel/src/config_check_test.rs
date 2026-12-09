@@ -424,10 +424,18 @@ fn warnings(yaml: &str) -> Vec<String> {
         .collect()
 }
 
-fn anonymous(index: usize, quota: &str, listener: &str) -> String {
+fn said(clause: &str, index: usize, quota: &str, listener: &str) -> String {
     format!(
-        "quotas[{index}].key: QUOTA_KEY_ANONYMOUS: quota `{quota}` reads the caller's identity, so its key is empty for a caller nobody identified and the quota is not applied to that caller; listener `{listener}` has `require_client_auth: false`"
+        "quotas[{index}].key: QUOTA_KEY_ANONYMOUS: quota `{quota}` {clause}; listener `{listener}` has `require_client_auth: false`"
     )
+}
+
+const LEFT_OUT: &str = "is keyed by who calls: its key is empty for a caller nobody identified, so the quota is left out of that caller's calls";
+const REJECTED: &str = "is keyed by who calls: its key cannot be computed for a caller nobody identified, so every call of that caller is rejected with `QUOTA_KEY_UNRESOLVED`";
+const UNDETERMINED: &str = "is keyed by who calls and by the call: for a caller nobody identified its key may be empty, so the quota is left out of the call, or may not be computable, so the call is rejected with `QUOTA_KEY_UNRESOLVED`, and which it is depends on the call";
+
+fn anonymous(index: usize, quota: &str, listener: &str) -> String {
+    said(LEFT_OUT, index, quota, listener)
 }
 
 #[test]
@@ -461,10 +469,44 @@ fn the_warnings_are_in_the_order_of_the_quotas_then_the_listeners() {
         [
             anonymous(0, "by-tenant", "edge-a"),
             anonymous(0, "by-tenant", "edge-b"),
-            anonymous(2, "by-user", "edge-a"),
-            anonymous(2, "by-user", "edge-b"),
+            said(REJECTED, 2, "by-user", "edge-a"),
+            said(REJECTED, 2, "by-user", "edge-b"),
         ]
     );
+}
+
+#[test]
+fn each_kind_of_key_that_reads_the_caller_says_what_happens_to_a_caller_nobody_identified() {
+    for (key, clause) in [
+        ("client.id", LEFT_OUT),
+        ("tenant", LEFT_OUT),
+        ("has(user.subject) ? user.subject : client.id", LEFT_OUT),
+        ("user.subject", REJECTED),
+        ("client.labels.team", REJECTED),
+        ("client.id + '/' + user.subject", REJECTED),
+        ("client.id + string(now)", UNDETERMINED),
+    ] {
+        let yaml = format!("{OPEN_LISTENERS}quotas:\n{}", quota("q", key));
+
+        assert_eq!(
+            warnings(&yaml),
+            [
+                said(clause, 0, "q", "edge-a"),
+                said(clause, 0, "q", "edge-b")
+            ],
+            "key `{key}`"
+        );
+    }
+}
+
+#[test]
+fn a_key_that_computes_to_something_for_a_caller_nobody_identified_is_no_warning() {
+    let yaml = format!(
+        "{OPEN_LISTENERS}quotas:\n{}",
+        quota("q", "has(user.subject) ? user.subject : 'anonymous'")
+    );
+
+    assert_eq!(warnings(&yaml), Vec::<String>::new());
 }
 
 #[test]

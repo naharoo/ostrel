@@ -160,6 +160,13 @@ pub enum AnonymousCallerKey {
     Undetermined,
 }
 
+impl AnonymousCallerKey {
+    /// What a warning says of a quota with this key, after the quota's name; stub.
+    pub fn warning(self) -> Option<&'static str> {
+        None
+    }
+}
+
 impl CelCompiler {
     pub fn new(limits: CelLimits) -> Self {
         let runtime = Arc::new(dialect_runtime());

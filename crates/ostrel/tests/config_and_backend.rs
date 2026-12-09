@@ -154,7 +154,7 @@ async fn config_check_accepts_a_quota_that_skips_anonymous_callers_and_says_so_o
     );
     assert_eq!(
         ran.err,
-        "warning: quotas[0].key: QUOTA_KEY_ANONYMOUS: quota `per-client` reads the caller's identity, so its key is empty for a caller nobody identified and the quota is not applied to that caller; listener `internal` has `require_client_auth: false`\n"
+        "warning: quotas[0].key: QUOTA_KEY_ANONYMOUS: quota `per-client` is keyed by who calls: its key is empty for a caller nobody identified, so the quota is left out of that caller's calls; listener `internal` has `require_client_auth: false`\n"
     );
     Ok(())
 }
