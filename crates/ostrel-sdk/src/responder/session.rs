@@ -346,7 +346,9 @@ impl Responder {
             draining: None,
             last_heard: Instant::now(),
         };
-        let ended = self.exchange(&mut live, &mut incoming, shutdown).await;
+        let ended = self
+            .exchange(&mut live, &mut incoming, shutdown, resuming)
+            .await;
         if matches!(ended, Err(Ended::Drained)) {
             settle(live, &mut incoming).await;
         }
@@ -383,8 +385,14 @@ impl Responder {
         live: &mut Live,
         incoming: &mut SessionFrames,
         shutdown: &mut Shutdown,
+        resuming: bool,
     ) -> Result<Infallible, Ended> {
         let interval = live.welcomed.heartbeat_interval();
+        if resuming {
+            // The node publishes a stop only to the Sessions it has open, so what stopped while this responder
+            // had none is told by the first heartbeat, which cannot wait an interval.
+            self.beat(live)?;
+        }
         let mut beat = interval_at(Instant::now() + interval, interval);
         beat.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let wake = self.attempts.progress_wake();

@@ -124,6 +124,7 @@ async fn a_responder_whose_session_broke_reconnects_after_the_first_backoff_wind
         })
     );
     second.send(server::Frame::Welcome(welcome())).await;
+    second.heartbeat().await;
     second.send(registered("registration")).await;
     assert_eq!(
         second.grant().await,
@@ -145,6 +146,7 @@ async fn a_resumed_session_registers_nothing_a_second_time() {
     let mut second = node.session().await;
     second.hello().await;
     second.send(server::Frame::Welcome(welcome())).await;
+    assert_eq!(second.heartbeat().await, wire::Heartbeat::default());
     settled().await;
 
     assert_eq!(
@@ -204,6 +206,11 @@ async fn an_attempt_a_welcome_says_ended_while_the_session_was_down_is_stopped_a
             ..welcome()
         }))
         .await;
+    assert_eq!(
+        second.heartbeat().await,
+        wire::Heartbeat::default(),
+        "the attempt that ended is not listed as in flight"
+    );
     second.send(registered("registration")).await;
 
     assert_eq!(
@@ -231,6 +238,7 @@ async fn a_result_nobody_accepted_before_the_session_broke_is_sent_again_on_the_
     let mut second = node.session().await;
     second.hello().await;
     second.send(server::Frame::Welcome(welcome())).await;
+    second.heartbeat().await;
 
     second.send(registered("registration")).await;
     let again = second.result().await;
@@ -428,6 +436,7 @@ async fn a_session_the_node_ended_unauthenticated_again_after_the_renewal_ends_t
     let mut second = node.session().await;
     second.hello().await;
     second.send(server::Frame::Welcome(welcome())).await;
+    second.heartbeat().await;
     second.send(registered("registration")).await;
     second.grant().await;
 
@@ -458,6 +467,7 @@ async fn a_session_that_stayed_open_on_the_renewed_token_is_renewed_again_when_t
     let mut second = node.session().await;
     second.hello().await;
     second.send(server::Frame::Welcome(welcome())).await;
+    second.heartbeat().await;
     second.send(registered("registration")).await;
     second.grant().await;
     let opened = Instant::now();
@@ -593,6 +603,7 @@ async fn a_responder_that_shuts_down_while_it_has_no_session_drains_on_the_one_i
     let mut second = node.session().await;
     second.hello().await;
     second.send(server::Frame::Welcome(welcome())).await;
+    second.heartbeat().await;
 
     second.send(registered("registration")).await;
 

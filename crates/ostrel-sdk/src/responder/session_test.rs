@@ -1139,6 +1139,7 @@ async fn a_session_that_breaks_while_an_attempt_is_in_flight_is_drained_again_on
         .send(server::Frame::Welcome(welcome_listing_drain_ack()))
         .await;
 
+    assert_eq!(second.heartbeat().await, heartbeat_of_the_held_attempt());
     assert_eq!(second.drain().await, wire::Drain {});
     second.send(registered("registration")).await;
     second.send(drained()).await;
@@ -2203,6 +2204,7 @@ async fn a_resumed_session_restores_every_registration_and_grants_what_each_has_
     let mut second = node.session().await;
     let hello = second.hello().await;
     second.send(server::Frame::Welcome(welcome())).await;
+    assert_eq!(second.heartbeat().await, heartbeat_of_the_held_attempt());
     second.send(registered_as("registration", REG)).await;
     second
         .send(registered_as("registration-1", REG_BILLING))
@@ -2691,15 +2693,20 @@ async fn a_held_cancellation_the_welcome_of_the_replacing_session_says_is_gone_i
     let (mut second, _resume) = resumed_with(&node, first, gone).await;
 
     assert_eq!(
+        second.heartbeat().await,
+        wire::Heartbeat::default(),
+        "the gone attempt is not listed"
+    );
+    assert_eq!(
         second.grant().await.n,
         1,
         "the credit of a gone attempt is free"
     );
-    let heartbeat = second.heartbeat().await;
+    settled().await;
     assert_eq!(
         second.written(),
         Vec::new(),
-        "nothing is sent for a gone attempt, the first heartbeat of the Session ({heartbeat:?}) included"
+        "nothing is sent for a gone attempt"
     );
 }
 
@@ -2908,6 +2915,7 @@ async fn an_invocation_through_a_registration_of_an_earlier_session_the_node_has
     let mut second = node.session().await;
     second.hello().await;
     second.send(server::Frame::Welcome(welcome())).await;
+    assert_eq!(second.heartbeat().await, wire::Heartbeat::default());
 
     second
         .send(invocation_through(REG, CALL, 1, CREATE, b"stale"))
