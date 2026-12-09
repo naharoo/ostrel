@@ -290,7 +290,6 @@ async fn starting(
     for failed in &synced.failed {
         tracing::error!(%failed, "a contract revision this node holds no longer loads");
     }
-    readiness.satisfy(ReadinessCheck::ContractsLoaded);
     unless_asked_to_stop!(checkpoints, StartStep::Housekeeping);
 
     let cel: &'static CelCompiler = rules.cel();

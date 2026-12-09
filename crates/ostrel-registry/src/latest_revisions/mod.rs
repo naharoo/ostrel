@@ -108,13 +108,14 @@ impl LatestRevisions {
         self.follow_announcing(backend, poll_interval, || {}).await;
     }
 
+    /// As [`follow`](Self::follow), and calls `announce` once, when the subscription is taken (or refused) and
+    /// the first sync ran: from then on a write to the Backend reaches the node by notification.
     pub async fn follow_announcing(
         &self,
         backend: &dyn Backend,
         poll_interval: Duration,
         announce: impl FnOnce(),
     ) {
-        let _unannounced = announce;
         let mut notifications = backend
             .subscribe(&[Channel::Contracts])
             .await
@@ -124,6 +125,9 @@ impl LatestRevisions {
             .ok();
         let mut polls = tokio::time::interval(poll_interval);
         polls.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        polls.tick().await;
+        self.sync_or_log(backend).await;
+        announce();
         loop {
             let mut notifications_ended = false;
             tokio::select! {

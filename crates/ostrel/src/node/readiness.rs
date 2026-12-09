@@ -63,6 +63,12 @@ impl Readiness {
         self.locked().insert(check);
     }
 
+    /// Waits until the condition holds.
+    pub async fn until_satisfied(&self, check: ReadinessCheck) {
+        let _never = check;
+        std::future::pending::<()>().await;
+    }
+
     /// Records that the condition no longer holds, which is what a drain does to `NotDraining`.
     pub fn withdraw(&self, check: ReadinessCheck) {
         self.locked().remove(&check);

@@ -7,7 +7,7 @@ use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::NodeId;
 use ostrel_registry::latest_revisions::LatestRevisions;
 
-use super::readiness::Readiness;
+use super::readiness::{Readiness, ReadinessCheck};
 
 /// How often a node on the in-memory Backend repeats that it is the only replica that Backend can serve.
 pub const SINGLE_REPLICA_WARNING_INTERVAL: Duration = Duration::from_mins(10);
@@ -59,15 +59,20 @@ pub async fn probe_backend(
     }
 }
 
-/// Keeps the node's contracts up to date until the returned future is dropped.
+/// Keeps the node's contracts up to date until the returned future is dropped. The contracts are loaded for
+/// readiness once the follower has subscribed and synced, which is when a write to the Backend can no longer
+/// reach the node unnoticed.
 pub async fn follow_contracts(
     latest: &LatestRevisions,
     backend: &dyn Backend,
     poll_interval: Duration,
     readiness: &Readiness,
 ) {
-    let _unrecorded = readiness;
-    latest.follow(backend, poll_interval).await;
+    latest
+        .follow_announcing(backend, poll_interval, || {
+            readiness.satisfy(ReadinessCheck::ContractsLoaded);
+        })
+        .await;
 }
 
 /// Warns that the in-memory Backend serves this node alone, at startup and every interval after it.
