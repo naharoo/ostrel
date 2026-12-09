@@ -56,6 +56,7 @@ use crate::subscriptions::Subscriptions;
 /// may not depend on `ostrel-backend` itself.
 pub use ostrel_backend::BackendError;
 pub use ostrel_backend::types::{AttemptState, Invocation, LeaseState, RevisionNumber, SessionId};
+pub use ostrel_backend::types::{Event as BackendEvent, QueueGroup as BackendQueueGroup};
 
 /// One responder instance's Session on this node: the Session's id, the Client its `Hello` authenticated as
 /// and the instance labels every attempt it claims keeps.

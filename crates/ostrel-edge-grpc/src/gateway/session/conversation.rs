@@ -99,7 +99,6 @@ async fn write(
 enum Woke {
     Drained,
     ClaimDue,
-    /// A call was queued for this registration.
     Queued(RegId),
     Stopped(AttemptRef),
     Asked(Option<Result<Box<wire::SessionClientFrame>, Status>>),
