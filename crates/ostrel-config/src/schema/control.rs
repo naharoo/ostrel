@@ -30,17 +30,11 @@ impl Default for ControlConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct UiConfig {
     /// Off by default: a node serves no UI yet, and an enabled UI makes `control.public_url` required.
     pub enabled: bool,
-}
-
-impl Default for UiConfig {
-    fn default() -> Self {
-        Self { enabled: false }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
