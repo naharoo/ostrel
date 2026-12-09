@@ -1246,7 +1246,7 @@ impl GoAwayPeer {
                 settings.extend([0, 0, 8, GOAWAY_FRAME, 0, 0, 0, 0, 0]);
                 settings.extend(0_u32.to_be_bytes());
                 settings.extend(u32::from(h2::Reason::REFUSED_STREAM).to_be_bytes());
-                let _ = stream.write_all(&settings).await;
+                drop(stream.write_all(&settings).await);
                 return;
             }
         }

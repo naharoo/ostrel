@@ -194,7 +194,7 @@ impl Gateway {
             .await;
         match first {
             Err(Attempt::Refused(status)) if proves_never_written(&status) => {
-                match self.with_time_left(header, started) {
+                match Self::with_time_left(header, started) {
                     Some(header) => self
                         .invoke_on(header, following, Link::Fresh)
                         .await
@@ -219,7 +219,7 @@ impl Gateway {
     /// `header` with its timeout cut to what is left of it since `started`, or nothing once none is left. The
     /// time is counted on the monotonic clock, so no step of the wall clock lengthens it, and what is left is
     /// never above the timeout the caller gave.
-    fn with_time_left(&self, mut header: CallHeader, started: Instant) -> Option<CallHeader> {
+    fn with_time_left(mut header: CallHeader, started: Instant) -> Option<CallHeader> {
         if let Some(timeout) = header
             .timeout
             .and_then(|timeout| Duration::try_from(timeout).ok())

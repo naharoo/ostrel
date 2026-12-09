@@ -415,7 +415,7 @@ async fn the_current_token_of_a_client_that_has_none_says_why() {
 
 /// A gateway whose wall clock is the paused clock of the test, so a delayed answer moves it exactly.
 fn gateway_on_the_test_clock(rpcs: GatewayRpcs) -> Gateway {
-    let started = tokio::time::Instant::now();
+    let started = Instant::now();
     Gateway::new(
         rpcs,
         ClientTokens::new(credentials(), issuing_tokens(&Arc::new(Mutex::new(0)))),
@@ -570,7 +570,7 @@ async fn the_time_left_for_the_second_sending_is_counted_on_the_monotonic_clock(
         Answer::Delayed(Duration::from_secs(10), Box::new(Answer::NeverWritten)),
         Answer::Closing(vec![responded(b"the response")]),
     ]);
-    let started = tokio::time::Instant::now();
+    let started = Instant::now();
     let an_hour = Duration::from_secs(3600);
     let gateway = Gateway::new(
         fake.rpcs(),
