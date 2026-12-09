@@ -141,41 +141,9 @@ pub async fn f253_an_admission_that_replays_or_joins_a_call_leaves_the_span_id_s
     assert_eq!(backend.call(&joining.call_id).await?, None);
     assert_eq!(backend.call(&conflicting.call_id).await?, None);
 
-    for (what, sent, answer) in [
-        ("the joined admission", &joining, &attached),
-        ("the conflicting admission", &conflicting, &conflict),
-    ] {
-        let again = NewCall {
-            span_id: span_id(&format!("{what} sent again")),
-            ..sent.clone()
-        };
-        assert_ne!(again.span_id, sent.span_id);
-        let replay = backend.admit(again).await?;
-        let expected = match answer {
-            Admission::Attached {
-                call_id,
-                record_state,
-                ..
-            } => Admission::Attached {
-                call_id: *call_id,
-                record_state: *record_state,
-                made: Made::Replay,
-            },
-            Admission::Conflict { call_id, .. } => Admission::Conflict {
-                call_id: *call_id,
-                made: Made::Replay,
-            },
-            Admission::Admitted { .. } | Admission::Throttled { .. } => {
-                return Err(ConformanceError::Setup {
-                    what: "the answer to replay is an attach or a conflict",
-                });
-            }
-        };
-        assert_eq!(
-            replay, expected,
-            "{what}, sent again with another span id, replays its original answer"
-        );
-    }
+    replays_with_another_span_id(backend, "the joined admission", &joining, &attached).await?;
+    replays_with_another_span_id(backend, "the conflicting admission", &conflicting, &conflict)
+        .await?;
     assert_eq!(
         record_of(backend, &original.call_id).await?.span_id,
         Some(original.span_id),
@@ -183,6 +151,45 @@ pub async fn f253_an_admission_that_replays_or_joins_a_call_leaves_the_span_id_s
     );
     assert_eq!(backend.call(&joining.call_id).await?, None);
     assert_eq!(backend.call(&conflicting.call_id).await?, None);
+    Ok(())
+}
+
+async fn replays_with_another_span_id<B: Backend>(
+    backend: &B,
+    what: &str,
+    sent: &NewCall,
+    answer: &Admission,
+) -> Result<(), ConformanceError> {
+    let again = NewCall {
+        span_id: span_id(&format!("{what} sent again")),
+        ..sent.clone()
+    };
+    assert_ne!(again.span_id, sent.span_id);
+    let replay = backend.admit(again).await?;
+    let expected = match answer {
+        Admission::Attached {
+            call_id,
+            record_state,
+            ..
+        } => Admission::Attached {
+            call_id: *call_id,
+            record_state: *record_state,
+            made: Made::Replay,
+        },
+        Admission::Conflict { call_id, .. } => Admission::Conflict {
+            call_id: *call_id,
+            made: Made::Replay,
+        },
+        Admission::Admitted { .. } | Admission::Throttled { .. } => {
+            return Err(ConformanceError::Setup {
+                what: "the answer to replay is an attach or a conflict",
+            });
+        }
+    };
+    assert_eq!(
+        replay, expected,
+        "{what}, sent again with another span id, replays its original answer"
+    );
     Ok(())
 }
 
