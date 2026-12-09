@@ -1478,6 +1478,45 @@ async fn an_admitted_call_is_dispatched_at_once_to_the_group_that_has_responders
 }
 
 #[tokio::test]
+async fn the_retry_of_a_call_the_pipeline_dispatched_is_drawn_by_the_pipelines_draw() {
+    let contract = ORDERS_CONTRACT
+        .replace(
+            "wait_for_responder: \"5s\",\n      retry: {\n        max_attempts: 3, retry_on: [NO_RESPONDERS],\n        backoff: { initial: \"1s\", multiplier: 2.0, max: \"30s\", jitter: NONE }",
+            "retry: {\n        max_attempts: 3, retry_on: [NO_RESPONDERS],\n        backoff: { initial: \"1s\", multiplier: 2.0, max: \"30s\", jitter: FULL }",
+        );
+    assert_ne!(contract, ORDERS_CONTRACT, "the op's policy was rewritten");
+    let backend = FakeBackend::new(backend_clock());
+    backend.store_revision(orders_revision(&contract, 1));
+    let mut fixture = fixture().await;
+    fixture.latest = synced_revisions(&backend).await;
+    fixture.backend = backend;
+    fixture.request.op = "acme.orders.v1.Orders/PatientRetrying".to_owned();
+
+    let admitted = pipeline(&fixture)
+        .backing_off_by(crate::test_support::A_QUARTER_SECOND)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    let due_at = fixture
+        .backend
+        .expiry_entry(
+            ExpiryKind::RetryDue,
+            &ExpirySubject::Branch {
+                call_id: admitted.call_id,
+                branch: Branch::Unicast,
+            },
+        )
+        .map(|(_, due_at)| due_at);
+    assert_eq!(
+        due_at,
+        Some(crate::test_support::a_quarter_second_after(micros(
+            fixture.backend.now_micros()
+        )))
+    );
+}
+
+#[tokio::test]
 async fn an_admitted_call_without_a_responder_ends_no_responders_at_once() {
     let fixture = fixture().await;
 
