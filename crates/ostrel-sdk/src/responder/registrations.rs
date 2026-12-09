@@ -79,22 +79,17 @@ fn reg_ref_of(index: usize) -> String {
 
 impl Registrations {
     /// The registrations the program declared, each with the handlers it serves, which are refused unless
-    /// they are one registration per contract and group. Each declares its own labels. Of several registrations,
-    /// the first at fault is refused, named by its position.
+    /// they are one registration per contract and group. Each declares its own labels. The first registration at
+    /// fault is refused, named by its position from one; a contract registered twice in a group names both.
     pub(crate) fn of(declared: Vec<(Draft, Handlers)>) -> Result<Self, RegistrationError> {
         let mut held: Vec<Held> = Vec::new();
-        let several = declared.len() > 1;
         for (index, (draft, handlers)) in declared.into_iter().enumerate() {
             let group = draft.group.clone();
             let registration = Registration::of(draft, &handlers).map_err(|source| {
-                if several {
-                    RegistrationError::InRegistration {
-                        position: index + 1,
-                        group,
-                        source: Box::new(source),
-                    }
-                } else {
-                    source
+                RegistrationError::InRegistration {
+                    position: index + 1,
+                    group,
+                    source: Box::new(source),
                 }
             })?;
             let served: BTreeMap<OpId, Handler> = registration
@@ -106,15 +101,15 @@ impl Registrations {
                         .map(|handler| (op.clone(), handler.clone()))
                 })
                 .collect();
-            if held.iter().any(|earlier| {
+            if let Some(earlier) = held.iter().position(|earlier| {
                 earlier.registration.contract() == registration.contract()
                     && earlier.registration.group() == registration.group()
             }) {
                 return Err(RegistrationError::RegistrationRepeated {
                     contract: registration.contract().clone(),
                     group: registration.group().clone(),
-                    first: 0,
-                    second: 0,
+                    first: earlier + 1,
+                    second: index + 1,
                 });
             }
             held.push(Held {
