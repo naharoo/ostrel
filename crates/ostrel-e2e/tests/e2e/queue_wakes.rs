@@ -32,13 +32,19 @@ async fn a_call_queued_for_an_idle_responder_on_another_node_reaches_it_without_
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
     cluster.until_credits_advertised(Invoices::ISSUE, 1).await?;
+    let registered = cluster.redis.registered_ids(Invoices::ISSUE).await?;
+    let [reg_id] = registered.as_slice() else {
+        return Err(
+            format!("the responder holds one registration of the op, not {registered:?}").into(),
+        );
+    };
     until_logged(
         &cluster,
         1,
         "the queue watch of the responder's registration being open on its node (else it polls, ten minutes away)",
         "a registration's queue watch is open",
-        "group",
-        "warehouse",
+        "reg_id",
+        reg_id,
     )
     .await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("o-queued");

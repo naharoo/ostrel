@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use ostrel_backend::Backend;
 use ostrel_backend::types::{Channel, Event, EventStream, QueueGroup};
-use ostrel_proto::identifiers::{GroupName, OpId};
+use ostrel_proto::identifiers::{GroupName, OpId, RegId};
 
 use crate::subscriptions::Subscriptions;
 
@@ -19,6 +19,7 @@ pub type Reopened = Result<EventStream, String>;
 /// registration whose subscription is closed is subscribed again at the Session's next claim tick, beside the
 /// frames of its responder, until it is open.
 pub struct QueueWatch {
+    reg_id: RegId,
     group: GroupName,
     ops: Vec<OpId>,
     /// What to subscribe to again; empty where the Backend publishes nothing, which is never retried.
@@ -33,6 +34,7 @@ pub struct QueueWatch {
 impl fmt::Debug for QueueWatch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("QueueWatch")
+            .field("reg_id", &self.reg_id)
             .field("group", &self.group)
             .field("ops", &self.ops)
             .finish_non_exhaustive()
@@ -56,6 +58,7 @@ impl QueueWatch {
     pub async fn open(
         backend: &dyn Backend,
         subscriptions: &Subscriptions,
+        reg_id: RegId,
         group: &GroupName,
         ops: &[OpId],
     ) -> Self {
@@ -63,7 +66,7 @@ impl QueueWatch {
             .iter()
             .flat_map(|op| subscriptions.of_registration(op, group))
             .collect();
-        let mut watch = Self::closed(group.clone(), ops.to_vec(), channels);
+        let mut watch = Self::closed(reg_id, group.clone(), ops.to_vec(), channels);
         if !watch.channels.is_empty() {
             let outcome = Self::subscribe(backend, &watch.channels).await;
             watch.reopened(outcome);
@@ -73,8 +76,9 @@ impl QueueWatch {
 
     /// A watch of `channels` that holds no subscription yet, which [`Self::reopen_request`] asks for.
     #[must_use]
-    pub fn closed(group: GroupName, ops: Vec<OpId>, channels: Vec<Channel>) -> Self {
+    pub fn closed(reg_id: RegId, group: GroupName, ops: Vec<OpId>, channels: Vec<Channel>) -> Self {
         Self {
+            reg_id,
             group,
             ops,
             channels,
@@ -110,9 +114,9 @@ impl QueueWatch {
         match outcome {
             Ok(events) => {
                 self.events = Some(events);
-                tracing::debug!(group = %self.group, "a registration's queue watch is open");
+                tracing::debug!(reg_id = %self.reg_id, group = %self.group, "a registration's queue watch is open");
                 if std::mem::take(&mut self.said_it_polls) {
-                    tracing::info!(group = %self.group, "a registration's queue watch is open again; its calls wake it");
+                    tracing::info!(reg_id = %self.reg_id, group = %self.group, "a registration's queue watch is open again; its calls wake it");
                 }
             }
             Err(why) => self.polls(&why),
@@ -121,14 +125,20 @@ impl QueueWatch {
 
     fn polls(&mut self, why: &str) {
         if !std::mem::replace(&mut self.said_it_polls, true) {
-            tracing::warn!(group = %self.group, %why, "a registration's queue watch is closed; it claims at its poll interval until it is open again");
+            tracing::warn!(reg_id = %self.reg_id, group = %self.group, %why, "a registration's queue watch is closed; it claims at its poll interval until it is open again");
         }
     }
 
     /// A watch fed by `events`, of which it reads the ones that queue a call for `group` or for no group yet
     /// among `ops`.
-    pub fn from_events(group: GroupName, ops: Vec<OpId>, events: EventStream) -> Self {
+    pub fn from_events(
+        reg_id: RegId,
+        group: GroupName,
+        ops: Vec<OpId>,
+        events: EventStream,
+    ) -> Self {
         Self {
+            reg_id,
             group,
             ops,
             channels: Vec::new(),

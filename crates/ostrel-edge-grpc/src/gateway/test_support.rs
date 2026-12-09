@@ -687,6 +687,7 @@ impl FakeNode {
         self.programmed().queue_wakes.insert(
             reg_id,
             QueueWatch::from_events(
+                reg_id,
                 group.clone(),
                 vec![op.clone()],
                 Box::pin(QueuedCalls {
@@ -709,9 +710,10 @@ impl FakeNode {
             op: op.clone(),
             group: ostrel_core::responders::BackendQueueGroup::Group(group.clone()),
         }];
-        self.programmed()
-            .queue_wakes
-            .insert(reg_id, QueueWatch::closed(group, vec![op], channels));
+        self.programmed().queue_wakes.insert(
+            reg_id,
+            QueueWatch::closed(reg_id, group, vec![op], channels),
+        );
         self
     }
 

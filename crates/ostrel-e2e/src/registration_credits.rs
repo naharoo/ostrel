@@ -11,6 +11,11 @@ pub fn registration_key(members_key: &str, op: &str, entry: &str) -> Option<Stri
     Some(format!("{prefix}reg:{reg_id}"))
 }
 
+/// The id of the registration a members set `entry` names, which the entry holds after its group.
+pub fn registration_id(entry: &str) -> Option<&str> {
+    entry.split_once(SEPARATOR).map(|(_group, reg_id)| reg_id)
+}
+
 /// The credits and the lease of one registration, as its hash holds them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Registration {

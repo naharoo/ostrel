@@ -868,13 +868,14 @@ fn the_unanswered_claim_of_a_registration_given_up_is_repeated_within_the_window
     assert_eq!(held.claim_targets(), Vec::new());
 }
 
-fn always_woken(op: &str) -> QueueWatch {
+fn always_woken(reg_id: RegId, op: &str) -> QueueWatch {
     let op: OpId = op.parse().expect("the test op is valid");
     let event = ostrel_backend::types::Event::Enqueued {
         op: op.clone(),
         group: ostrel_backend::types::QueueGroup::Unassigned,
     };
     QueueWatch::from_events(
+        reg_id,
         "eu".parse().expect("the test group is valid"),
         vec![op],
         Box::pin(futures_util::stream::repeat(event)),
@@ -891,7 +892,7 @@ fn registrations_that_always_have_a_call_queued_are_woken_in_turn() {
     let (first, second) = (RegId::generate(), RegId::generate());
     for reg_id in [first, second] {
         held.hold(reg_id, capacity(1));
-        held.watch_queues(&reg_id, always_woken(OP));
+        held.watch_queues(&reg_id, always_woken(reg_id, OP));
     }
 
     let woken: Vec<RegId> = (0..4)
@@ -918,7 +919,7 @@ fn a_registration_given_up_with_a_claim_unanswered_is_woken_by_no_queue() {
     use futures_util::FutureExt as _;
 
     let (mut held, reg_id) = holding(1);
-    held.watch_queues(&reg_id, always_woken(OP));
+    held.watch_queues(&reg_id, always_woken(reg_id, OP));
     held.grant_more(&reg_id, 1).expect("the Session holds it");
     held.claim_failed(&reg_id, &answer_lost(), first_try())
         .expect("the Session holds it");

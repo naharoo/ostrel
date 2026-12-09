@@ -121,7 +121,14 @@ fn poll(watch: &mut QueueWatch) -> Poll<()> {
 }
 
 fn watch_of(stream: EventStream) -> QueueWatch {
-    QueueWatch::from_events(group("eu"), vec![op(CREATE)], stream)
+    QueueWatch::from_events(
+        "r_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e01"
+            .parse()
+            .expect("the test registration id is valid"),
+        group("eu"),
+        vec![op(CREATE)],
+        stream,
+    )
 }
 
 #[test]

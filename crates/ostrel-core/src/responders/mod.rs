@@ -270,6 +270,7 @@ impl<'a> ResponderSessions<'a> {
         let queues = QueueWatch::open(
             self.backend,
             &self.subscriptions,
+            accepted.reg_id,
             &accepted.group,
             &accepted.ops,
         )

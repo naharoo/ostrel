@@ -1,7 +1,7 @@
 //! The Redis server of a test cluster, in a container that goes when the value does.
 
 use crate::node_records::{BranchRecord, branch_field, branch_record};
-use crate::registration_credits::{Registration, parse_number, registration_key};
+use crate::registration_credits::{Registration, parse_number, registration_id, registration_key};
 use testcontainers::core::{ExecCommand, IntoContainerPort, WaitFor};
 use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, GenericImage, ImageExt as _};
@@ -200,6 +200,20 @@ impl Redis {
             }
         }
         Ok(registrations)
+    }
+
+    /// The ids of the registrations that serve `op`, which the cluster has not yet seen removed, sorted.
+    pub async fn registered_ids(&self, op: &str) -> Result<Vec<String>, RedisUnavailable> {
+        let mut ids = Vec::new();
+        for members_key in self.keys(&format!("*members:{op}")).await? {
+            for entry in self.zset_entries(&members_key).await? {
+                if let Some(reg_id) = registration_id(&entry) {
+                    ids.push(reg_id.to_owned());
+                }
+            }
+        }
+        ids.sort();
+        Ok(ids)
     }
 
     /// The record of the branch of `group` of the call `call_id`, as the Backend holds it now: nothing for a call
