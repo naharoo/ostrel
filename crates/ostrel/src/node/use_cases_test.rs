@@ -329,6 +329,7 @@ async fn a_session_that_holds_no_registration_renews_nothing() {
         instance,
         registrations: SessionRegistrations::default(),
         lists_time_left: false,
+        lists_registration_labels: false,
     };
 
     let (_session, renewed) = (node.responders.renew)(session).await;

@@ -196,6 +196,7 @@ message Register {
   uint32 capacity = 5;
   bytes descriptor_set = 6;              // canonical FileDescriptorSet of the ONE contract all `ops` belong to
   string descriptor_hash = 7;
+  map<string, string> labels = 8;        // the labels of this registration; read only on a Session whose Hello lists registration_labels
 }
 message Deregister { string reg_id = 1; }
 message GrantInvocations { string reg_id = 1; uint32 n = 2; }   // additive

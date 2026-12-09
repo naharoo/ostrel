@@ -13,7 +13,7 @@ use ostrel_proto::identifiers::AttemptRef;
 use ostrel_proto::ostrel::gateway::v1 as wire;
 use tonic::Status;
 
-use self::frames::{DRAIN_ACK, TIME_LEFT};
+use self::frames::{DRAIN_ACK, REGISTRATION_LABELS, TIME_LEFT};
 use self::hello::{MetadataSdk, agreed_sdk, first_hello, resumed};
 use self::use_cases::Session;
 use crate::gateway::GatewayService;
@@ -79,6 +79,10 @@ async fn open(
         instance,
         registrations: SessionRegistrations::default(),
         lists_time_left: hello.capabilities.iter().any(|listed| listed == TIME_LEFT),
+        lists_registration_labels: hello
+            .capabilities
+            .iter()
+            .any(|listed| listed == REGISTRATION_LABELS),
     };
     let drain_ack = hello.capabilities.iter().any(|listed| listed == DRAIN_ACK);
     match hello.resume {
@@ -107,7 +111,14 @@ async fn resume_session(
         .iter()
         .map(|register| register.reg_ref.clone())
         .collect();
-    let request = resumed(resume).map_err(|violation| violation.status())?;
+    let mut request = resumed(resume).map_err(|violation| violation.status())?;
+    if !session.lists_registration_labels {
+        request.registrations = request
+            .registrations
+            .into_iter()
+            .map(hello::without_labels)
+            .collect();
+    }
     let (session, rebound) = (service.responders.resume)(session, request).await;
     let rebound = match rebound {
         Ok(rebound) => rebound,

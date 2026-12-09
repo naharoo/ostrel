@@ -3,6 +3,7 @@ use ostrel_core::sdk_support::SdkSupport;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{Register, Resume, SessionClientFrame};
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 use tonic::Code;
 
 use super::*;
@@ -69,6 +70,7 @@ fn register() -> Register {
         capacity: 2,
         descriptor_set: b"the contract".to_vec(),
         descriptor_hash: "sha256:abc".to_owned(),
+        labels: HashMap::new(),
     }
 }
 
