@@ -4,7 +4,7 @@ What was left out of a milestone on purpose, and what a later milestone or a lat
 
 **A change that defers something adds a row in the same change**, the way a change that adds a term updates the glossary. A row says what is missing, why it waits, who should take it, and what waiting costs. The change that does the work deletes the row.
 
-A milestone in progress takes its rows over into its plan under `milestones/`, with the work package that closes each item, and gives back here what it did not close: what M2 left is under **What M2 left**, each row with who takes it.
+A milestone in progress takes its rows over into its plan under `milestones/`, with the work package that closes each item, and gives back here what it did not close: what M2 left is under **What M2 left**, each row with who takes it. [`milestones/M2-5.md`](milestones/M2-5.md) names the work package that closes each row outside the headings M3 to M7; a row stays here until that work package deletes it.
 
 A row sits under a milestone only where [§31](spec/31-milestones.md) puts the feature in that milestone. Anything else sits under **Not in any milestone**, or under the heading for what kind of work it is, and needs an owner before the milestone it belongs to is decomposed.
 
