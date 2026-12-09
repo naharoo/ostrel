@@ -221,3 +221,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0211](0211-a-registration-declares-its-own-labels-in-its-register.md) | A registration declares its own labels in its `Register` | Accepted. Amends [0087](0087-one-session-for-every-contract-a-responder-serves.md) |
 | [0212](0212-a-caller-that-joins-a-call-is-told-the-values-of-that-call.md) | A caller that joins a call is told the values of that call | Accepted. Amends [0112](0112-the-core-reads-writes-and-scopes-an-idempotency-key-and-answers-a-duplicate-from-what-admit-says.md) |
 | [0213](0213-the-node-builds-its-own-http2-connections.md) | The node builds its own HTTP/2 connections | Accepted |
+| [0214](0214-a-request-proved-never-written-is-submitted-once-more-on-a-fresh-connection.md) | A request proved never written is submitted once more on a fresh connection | Accepted |
