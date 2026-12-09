@@ -22,6 +22,9 @@ use crate::wait::{GRACE, Stalled, until};
 /// and the `ostrel` binary does not.
 pub const CHAOS_DIR_VAR: &str = "OSTREL_E2E_CHAOS_DIR";
 
+/// The Backend methods the node asks the interference about, which is all a `hold` directive can act on.
+const HOLDABLE_METHODS: [&str; 1] = ["dispatch"];
+
 /// The name of a kind of notification, as a directive writes it.
 pub fn kind_of(event: &Event) -> &'static str {
     match event {
@@ -132,8 +135,17 @@ impl Interventions {
         self.arm(pid, &format!("drop {kind}"))
     }
 
-    /// Has the node of process `pid` hold every call of the Backend method `method` from now on.
+    /// Has the node of process `pid` hold every call of the Backend method `method` from now on. A method the
+    /// node never asks about would be armed and never applied, so it is refused.
     pub fn hold(&self, pid: u32, method: &str) -> std::io::Result<()> {
+        if !HOLDABLE_METHODS.contains(&method) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "the node holds no call of the Backend method `{method}`; only `dispatch` can be held"
+                ),
+            ));
+        }
         self.arm(pid, &format!("hold {method}"))
     }
 
