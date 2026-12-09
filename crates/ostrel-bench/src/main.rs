@@ -12,6 +12,7 @@ use ostrel_bench::table::{render_runs, run_notes};
 
 mod benches;
 mod costs;
+mod decompose;
 mod held_connections;
 mod herd;
 mod rig;
@@ -25,6 +26,12 @@ const WATCH_PARTIES: [usize; 3] = [1, 100, 1_000];
 enum Measured {
     Rows(Vec<Row>),
     Held(Held),
+    Told(Vec<String>),
+}
+
+/// The benchmarks that measure a capacity or a cost and not a latency: they run once whatever `--runs` says.
+fn runs_once(name: &str) -> bool {
+    matches!(name, "connections" | "decomposition")
 }
 
 #[tokio::main]
@@ -51,7 +58,7 @@ fn plan_cpus() -> Result<cpu_plan::CpuPlan, BenchError> {
     Ok(plan)
 }
 
-const BENCHMARKS: [&str; 8] = [
+const BENCHMARKS: [&str; 9] = [
     "unary",
     "watch",
     "retry",
@@ -60,6 +67,7 @@ const BENCHMARKS: [&str; 8] = [
     "waiters",
     "herd",
     "connections",
+    "decomposition",
 ];
 
 /// Why a benchmark is not run on `backend`, if it is not.
@@ -69,6 +77,7 @@ fn skipped(backend: Backend, name: &str) -> Option<&'static str> {
         (Backend::Memory, "claim" | "branches" | "waiters" | "herd") => {
             Some("it is measured on Redis, where a claim and a read cost round trips")
         }
+        (Backend::Memory, "decomposition") => Some("it counts what Redis ran and used"),
         _else => None,
     }
 }
@@ -77,6 +86,7 @@ fn skipped(backend: Backend, name: &str) -> Option<&'static str> {
 enum Runs {
     Rows(Vec<Vec<Row>>),
     Held(Vec<Held>),
+    Told(Vec<Vec<String>>),
     Failed(String),
 }
 
@@ -89,22 +99,20 @@ async fn runs_of(
     let mut out = std::io::stdout();
     let mut rows = Vec::new();
     let mut held = Vec::new();
-    let runs = if name == "connections" {
-        1
-    } else {
-        options.runs
-    };
+    let mut told = Vec::new();
+    let runs = if runs_once(name) { 1 } else { options.runs };
     for run in 1..=runs {
         writeln!(
             out,
             "[{}] {name}, run {run} of {} ...",
             backend.name(),
-            options.runs
+            runs
         )?;
         out.flush()?;
         match measure(backend, name, options, node_cpus, run == 1).await {
             Ok(Measured::Rows(measured)) => rows.push(measured),
             Ok(Measured::Held(measured)) => held.push(measured),
+            Ok(Measured::Told(measured)) => told.push(measured),
             Err(error) => {
                 return Ok(Runs::Failed(format!(
                     "[{}] {name}: not measured, run {run} failed: {error}",
@@ -113,10 +121,10 @@ async fn runs_of(
             }
         }
     }
-    Ok(if name == "connections" {
-        Runs::Held(held)
-    } else {
-        Runs::Rows(rows)
+    Ok(match name {
+        "connections" => Runs::Held(held),
+        "decomposition" => Runs::Told(told),
+        _else => Runs::Rows(rows),
     })
 }
 
@@ -174,7 +182,7 @@ async fn run() -> Result<(), BenchError> {
     let mut out = std::io::stdout();
     writeln!(out, "{}", plan.header())?;
     let mut rows: Vec<Aggregate> = Vec::new();
-    let mut held_lines: Vec<String> = Vec::new();
+    let mut closing_lines: Vec<String> = Vec::new();
     for &backend in backends {
         for name in BENCHMARKS {
             if !options.only.is_empty() && !options.only.iter().any(|only| only == name) {
@@ -187,10 +195,13 @@ async fn run() -> Result<(), BenchError> {
             match runs_of(backend, name, &options, &node_cpus).await? {
                 Runs::Rows(runs) => rows.extend(aggregates(backend, &runs)?),
                 Runs::Held(runs) => {
-                    held_lines.extend(
+                    closing_lines.extend(
                         runs.iter()
                             .map(|held| format!("[{}] {}", backend.name(), capacity_line(held))),
                     );
+                }
+                Runs::Told(runs) => {
+                    closing_lines.extend(runs.into_iter().flatten());
                 }
                 Runs::Failed(words) => writeln!(out, "{words}")?,
             }
@@ -198,7 +209,7 @@ async fn run() -> Result<(), BenchError> {
     }
     let notes = run_notes(&plan.header(), options.runs);
     writeln!(out, "\n{}", render_runs(&notes, &rows))?;
-    for line in held_lines {
+    for line in closing_lines {
         writeln!(out, "{line}")?;
     }
     Ok(())
@@ -243,6 +254,7 @@ async fn measure(
     let mut responder = rig.responder("bench", benches::RESPONDER_CAPACITY).await?;
     let measured = match name {
         "unary" => Measured::Rows(benches::unary(&rig, options.calls).await?),
+        "decomposition" => Measured::Told(decompose::decomposition(&rig, options.calls).await?),
         "connections" => {
             Measured::Held(held_connections::connections(&rig, options.connections).await?)
         }

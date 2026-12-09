@@ -210,6 +210,14 @@ impl Rig {
         }
     }
 
+    /// A section of the `INFO` report of the Redis, for a rig on Redis.
+    pub(crate) async fn redis_info(&self, section: &str) -> Result<Option<String>, BenchError> {
+        match &self.node {
+            Node::Cluster(cluster) => Ok(Some(cluster.redis.info(section).await?)),
+            Node::Dev(_) => Ok(None),
+        }
+    }
+
     /// The command counters of the Redis, for a rig on Redis.
     pub(crate) async fn redis_command_stats(&self) -> Result<Option<CommandStats>, BenchError> {
         match &self.node {
