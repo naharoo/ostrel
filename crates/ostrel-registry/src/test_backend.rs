@@ -45,6 +45,14 @@ pub(crate) struct FakeBackend {
     dropped_subscriptions: Arc<AtomicU32>,
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum NextPutRevision {
+    #[default]
+    Applied,
+    Refused,
+    AnswerLost,
+}
+
 #[derive(Default)]
 struct FakeState {
     seq: Seq,
@@ -65,8 +73,7 @@ struct FakeState {
     /// Revisions another node writes just before each of the next `put_revision` calls.
     interleaved_writes: Vec<RevisionWrite>,
     put_revision_calls: u32,
-    refuse_next_put_revision: bool,
-    lose_answer_of_next_put_revision: bool,
+    next_put_revision: NextPutRevision,
     calls_queries: Vec<(CallFilter, Page)>,
     contracts_calls: u32,
     revision_reads: u32,
@@ -95,13 +102,13 @@ impl FakeBackend {
 
     /// The next `put_revision` fails as `NotExecuted` and writes nothing.
     pub(crate) fn refuse_next_put_revision(&self) {
-        self.state.lock().unwrap().refuse_next_put_revision = true;
+        self.state.lock().unwrap().next_put_revision = NextPutRevision::Refused;
     }
 
     /// The next `put_revision` is applied and then answers `Ambiguous`, as a connection lost after the write
     /// does.
     pub(crate) fn lose_the_answer_of_the_next_put_revision(&self) {
-        self.state.lock().unwrap().lose_answer_of_next_put_revision = true;
+        self.state.lock().unwrap().next_put_revision = NextPutRevision::AnswerLost;
     }
 
     pub(crate) fn delete(&self, package: &ContractPackage) {
@@ -397,7 +404,8 @@ impl Backend for FakeBackend {
     async fn put_revision(&self, w: RevisionWrite, expect_seq: Seq) -> Result<PutRevision> {
         let mut state = self.state.lock().unwrap();
         state.put_revision_calls += 1;
-        if std::mem::take(&mut state.refuse_next_put_revision) {
+        let fate = std::mem::take(&mut state.next_put_revision);
+        if fate == NextPutRevision::Refused {
             return Err(BackendError::NotExecuted {
                 source: "the fake Backend refuses the write".into(),
             });
@@ -412,7 +420,7 @@ impl Backend for FakeBackend {
             state.unavailable_contracts_reads = state.unavailable_reads_after_a_write;
             state.unavailable_reads_after_a_write = 0;
         }
-        if std::mem::take(&mut state.lose_answer_of_next_put_revision) {
+        if fate == NextPutRevision::AnswerLost {
             return Err(BackendError::Ambiguous {
                 source: "the fake Backend lost the answer of the write".into(),
             });
