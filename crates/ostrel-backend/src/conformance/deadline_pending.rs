@@ -320,29 +320,132 @@ pub async fn f303_a_result_the_stopping_attempt_produces_after_the_call_deadline
     factory: &F,
 ) -> Result<(), ConformanceError> {
     for end in AnotherEnd::ALL {
-        for reaper_first in [true, false] {
-            let fixture = ConformanceFixture::new(factory).await?;
-            let backend = fixture.backend();
-            let standing = Standing::with(&fixture, end).await?;
-            fixture
-                .clock()
-                .set(later(standing.deadline(), AFTER_THE_DEADLINE))?;
-            if reaper_first {
-                backend.resolve(deadline_of(standing.call_id())).await?;
+        for (late, produced, code) in [
+            (ok_result("late"), "an OK", OutcomeCode::Ok),
+            (
+                app_error(false),
+                "a non-retryable declared error",
+                OutcomeCode::AppError,
+            ),
+        ] {
+            for reaper_first in [true, false] {
+                let fixture = ConformanceFixture::new(factory).await?;
+                let backend = fixture.backend();
+                let standing = Standing::with(&fixture, end).await?;
+                fixture
+                    .clock()
+                    .set(later(standing.deadline(), AFTER_THE_DEADLINE))?;
+                if reaper_first {
+                    backend.resolve(deadline_of(standing.call_id())).await?;
+                }
+
+                backend
+                    .complete(&standing.first(), late.clone(), Next::Final)
+                    .await?;
+
+                let outcome = record_of(backend, &standing.call_id()).await?.outcome;
+                assert_eq!(
+                    outcome.map(|outcome| (outcome.code(), outcome.executed())),
+                    Some((code, Executed::Yes)),
+                    "{produced} of the stopping attempt wins over {} (reaper first: {reaper_first})",
+                    end.what()
+                );
             }
-
-            backend
-                .complete(&standing.first(), ok_result("late"), Next::Final)
-                .await?;
-
-            let outcome = record_of(backend, &standing.call_id()).await?.outcome;
-            assert_eq!(
-                outcome.map(|outcome| (outcome.code(), outcome.executed())),
-                Some((OutcomeCode::Ok, Executed::Yes)),
-                "an OK of the stopping attempt wins over {} (reaper first: {reaper_first})",
-                end.what()
-            );
         }
+    }
+    Ok(())
+}
+
+pub async fn f308_a_cancel_before_the_call_deadline_keeps_the_pending_end_of_another_attempt_and_the_deadline_applied_after_it_decides<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    for end in AnotherEnd::ALL {
+        let fixture = ConformanceFixture::new(factory).await?;
+        let backend = fixture.backend();
+        let standing = Standing::with(&fixture, end).await?;
+        let expected = if end.code() == OutcomeCode::AppError {
+            standing.held.clone()
+        } else {
+            standing.deadline_exceeded()
+        };
+
+        assert!(
+            matches!(
+                backend
+                    .cancel(by_id(standing.call_id()), cancel_request())
+                    .await?,
+                CancelResult::Stopping { .. }
+            ),
+            "the cancel before the deadline stops the call that is running on"
+        );
+        assert_eq!(
+            pending_of(&fixture, &standing.call_id()).await?,
+            standing.held,
+            "a cancel before the deadline keeps {} as the pending outcome",
+            end.what()
+        );
+
+        fixture.clock().set(standing.deadline())?;
+        assert!(
+            matches!(
+                backend.resolve(deadline_of(standing.call_id())).await?,
+                Transition::Applied(_)
+            ),
+            "the deadline applies after the cancel, with {} pending",
+            end.what()
+        );
+        assert_eq!(
+            pending_of(&fixture, &standing.call_id()).await?,
+            expected,
+            "the deadline applied after the cancel decides over {}",
+            end.what()
+        );
+        assert_eq!(
+            standing.first_attempt_acknowledges(&fixture).await?,
+            Some(expected),
+            "the call completes with what the deadline decided after a cancel over {}",
+            end.what()
+        );
+    }
+    Ok(())
+}
+
+pub async fn f309_a_cancel_one_microsecond_before_the_call_deadline_leaves_the_end_of_the_stopping_attempt_to_complete_the_call_with_the_end_of_another_attempt<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    for end in AnotherEnd::ALL {
+        let fixture = ConformanceFixture::new(factory).await?;
+        let backend = fixture.backend();
+        let standing = Standing::with(&fixture, end).await?;
+        fixture
+            .clock()
+            .set(earlier(standing.deadline(), ONE_MICROSECOND))?;
+
+        assert!(
+            matches!(
+                backend
+                    .cancel(by_id(standing.call_id()), cancel_request())
+                    .await?,
+                CancelResult::Stopping { .. }
+            ),
+            "the cancel one microsecond before the deadline stops the call that is running on"
+        );
+        assert_eq!(
+            pending_of(&fixture, &standing.call_id()).await?,
+            standing.held,
+            "the cancel keeps {} as the pending outcome",
+            end.what()
+        );
+        assert_eq!(
+            standing.first_attempt_acknowledges(&fixture).await?,
+            Some(standing.held.clone()),
+            "the end of the stopping attempt completes the call with {} after the cancel",
+            end.what()
+        );
     }
     Ok(())
 }

@@ -342,6 +342,8 @@ pub use deadline_pending::{
     f301_one_microsecond_before_the_call_deadline_the_end_of_the_stopping_attempt_completes_the_call_with_the_end_of_another_attempt,
     f302_a_cancel_at_or_after_the_call_deadline_leaves_the_pending_end_of_another_attempt_as_the_deadline_decides,
     f303_a_result_the_stopping_attempt_produces_after_the_call_deadline_wins_over_the_end_of_another_attempt,
+    f308_a_cancel_before_the_call_deadline_keeps_the_pending_end_of_another_attempt_and_the_deadline_applied_after_it_decides,
+    f309_a_cancel_one_microsecond_before_the_call_deadline_leaves_the_end_of_the_stopping_attempt_to_complete_the_call_with_the_end_of_another_attempt,
 };
 pub use dispatch_span_ids::{
     f264_a_first_dispatch_gives_its_attempt_the_id_it_carried_into_a_group_queue_and_the_unassigned_queue,
@@ -739,6 +741,8 @@ macro_rules! run_conformance {
             f301_one_microsecond_before_the_call_deadline_the_end_of_the_stopping_attempt_completes_the_call_with_the_end_of_another_attempt,
             f302_a_cancel_at_or_after_the_call_deadline_leaves_the_pending_end_of_another_attempt_as_the_deadline_decides,
             f303_a_result_the_stopping_attempt_produces_after_the_call_deadline_wins_over_the_end_of_another_attempt,
+            f308_a_cancel_before_the_call_deadline_keeps_the_pending_end_of_another_attempt_and_the_deadline_applied_after_it_decides,
+            f309_a_cancel_one_microsecond_before_the_call_deadline_leaves_the_end_of_the_stopping_attempt_to_complete_the_call_with_the_end_of_another_attempt,
             f304_an_entry_moved_back_to_due_and_claimed_by_another_claim_in_the_same_instant_is_that_claims_alone,
             f305_a_claim_whose_hold_lapsed_neither_releases_nor_repeats_the_entries_of_the_repeatable_claim_that_took_them,
             f306_an_entry_moved_after_the_claim_is_neither_returned_by_a_repeat_nor_made_due_by_a_release,
