@@ -15,7 +15,7 @@ use ostrel_core::cancellation::Cancellations;
 use ostrel_core::responders::session_token::SessionToken;
 use ostrel_core::responders::{ResponderInstance, ResponderSessions, SessionId};
 use ostrel_edge_grpc::gateway::session::use_cases::{
-    DeclareInvocationTypes, ReopenQueueWatch, ResponderUseCases, Session,
+    DeclareInvocationTypes, NameInstance, ReopenQueueWatch, ResponderUseCases, Session,
 };
 use ostrel_edge_grpc::gateway::use_cases::CallUseCases;
 
@@ -108,6 +108,13 @@ fn reopening_queue_watches(sessions: &'static ResponderSessions<'static>) -> Reo
     Arc::new(move |channels| Box::pin(async move { sessions.reopen_queue_watch(&channels).await }))
 }
 
+/// The instance of a Session, named when its `Hello` is read.
+fn naming_instances() -> NameInstance {
+    Arc::new(|token, labels: BTreeMap<String, String>| {
+        ResponderInstance::new(session_id(), token, labels)
+    })
+}
+
 /// Binds every responder use case to the node's Sessions.
 pub fn responder_use_cases(
     sessions: &'static ResponderSessions<'static>,
@@ -134,9 +141,7 @@ pub fn responder_use_cases(
                 Ok(SessionToken::new(&authenticated))
             })
         }),
-        instance: Arc::new(|token, labels: BTreeMap<String, String>| {
-            ResponderInstance::new(session_id(), token, labels)
-        }),
+        instance: naming_instances(),
         renew_token: Arc::new(move |held, renewing_token| {
             let auth = Arc::clone(&renewing);
             let now = Arc::clone(&now);
