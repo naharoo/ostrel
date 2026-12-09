@@ -13,11 +13,11 @@ use futures_core::Stream;
 use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimRequest, Claimed, Completion, ContractChanges, DedupRecord, DispatchSpec, Event,
-    EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, NewCall, Next, NodeInfo,
-    Page, Paged, PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve,
-    Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq, SessionId, StoredResult,
-    StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
+    Channel, ClaimId, ClaimRequest, Claimed, Completion, ContractChanges, DedupRecord,
+    DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState,
+    NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
+    RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq,
+    SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, Result};
 use ostrel_proto::identifiers::{
@@ -231,6 +231,22 @@ impl Backend for ChaosBackend {
         claim_ttl: Duration,
     ) -> Result<Vec<Expired>> {
         self.inner.claim_expired(kind, batch, claim_ttl).await
+    }
+
+    async fn claim_expired_repeatable(
+        &self,
+        claim_id: ClaimId,
+        kind: ExpiryKind,
+        batch: u32,
+        claim_ttl: Duration,
+    ) -> Result<Vec<Expired>> {
+        self.inner
+            .claim_expired_repeatable(claim_id, kind, batch, claim_ttl)
+            .await
+    }
+
+    async fn release_expired(&self, kind: ExpiryKind, claim_id: &ClaimId) -> Result<()> {
+        self.inner.release_expired(kind, claim_id).await
     }
 
     async fn ack_expired(&self, kind: ExpiryKind, ids: &[ExpiryId]) -> Result<()> {

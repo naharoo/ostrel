@@ -25,6 +25,7 @@ mod event_stream;
 mod events;
 mod every_method;
 mod expiry;
+mod expiry_claims;
 mod factory;
 mod fault_tolerance;
 mod faults;
@@ -342,6 +343,19 @@ pub use dispatch_span_ids::{
     f268_a_dispatch_sent_again_is_stale_and_changes_nothing_the_id_included,
     f269_a_redelivery_sent_again_is_stale_and_makes_no_attempt_and_changes_nothing_the_id_included,
     f281_a_retry_dispatched_while_the_attempt_it_stopped_still_stops_has_an_id_of_its_own,
+};
+pub use expiry_claims::{
+    f288_a_reaper_claim_whose_answer_was_lost_and_is_sent_again_returns_the_same_entries,
+    f289_a_repeated_claim_hides_its_entries_again_for_the_claim_ttl_from_the_repeat,
+    f290_a_claim_sent_again_after_its_hold_lapsed_claims_the_due_entries_afresh,
+    f291_a_claim_sent_again_does_not_return_entries_another_claim_took_after_its_hold_lapsed,
+    f292_a_claim_id_sent_again_with_another_batch_or_ttl_is_invalid_and_writes_nothing,
+    f293_a_released_claim_makes_its_entries_due_for_another_reaper_at_once,
+    f294_releasing_a_claim_that_is_unknown_released_or_replayed_changes_nothing,
+    f295_a_claim_partly_acknowledged_returns_and_releases_only_what_is_left,
+    f296_claims_of_one_id_in_two_kinds_are_two_claims,
+    f297_fifty_parallel_reapers_claiming_by_id_return_every_due_entry_exactly_once,
+    f298_an_entry_its_transition_removed_after_the_claim_is_neither_returned_nor_brought_back,
 };
 pub use invocation_fields::{
     f206_an_invocation_carries_the_declared_errors_progress_interval_and_tenant_of_its_call,
@@ -697,6 +711,17 @@ macro_rules! run_conformance {
             f285_a_claim_id_sent_again_with_another_continuation_or_none_is_a_reused_id,
             f286_a_continuation_of_another_registration_or_a_garbled_one_is_invalid_and_writes_nothing,
             f287_a_continuation_whose_entry_left_the_queue_goes_on_after_its_place,
+            f288_a_reaper_claim_whose_answer_was_lost_and_is_sent_again_returns_the_same_entries,
+            f289_a_repeated_claim_hides_its_entries_again_for_the_claim_ttl_from_the_repeat,
+            f290_a_claim_sent_again_after_its_hold_lapsed_claims_the_due_entries_afresh,
+            f291_a_claim_sent_again_does_not_return_entries_another_claim_took_after_its_hold_lapsed,
+            f292_a_claim_id_sent_again_with_another_batch_or_ttl_is_invalid_and_writes_nothing,
+            f293_a_released_claim_makes_its_entries_due_for_another_reaper_at_once,
+            f294_releasing_a_claim_that_is_unknown_released_or_replayed_changes_nothing,
+            f295_a_claim_partly_acknowledged_returns_and_releases_only_what_is_left,
+            f296_claims_of_one_id_in_two_kinds_are_two_claims,
+            f297_fifty_parallel_reapers_claiming_by_id_return_every_due_entry_exactly_once,
+            f298_an_entry_its_transition_removed_after_the_claim_is_neither_returned_nor_brought_back,
             f279_a_report_id_of_one_attempt_is_a_new_report_on_the_next_attempt_of_the_branch,
             f280_the_branches_of_a_broadcast_that_report_with_one_id_make_two_reports,
             f281_a_retry_dispatched_while_the_attempt_it_stopped_still_stops_has_an_id_of_its_own,

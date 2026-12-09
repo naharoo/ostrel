@@ -11,11 +11,11 @@ use crate::Result;
 use crate::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimRequest, Claimed, Completion, ContractChanges, DedupRecord, DispatchSpec, Event,
-    EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, NewCall, Next, NodeInfo,
-    Page, Paged, PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve,
-    Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq, SessionId, StoredResult,
-    StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
+    Channel, ClaimId, ClaimRequest, Claimed, Completion, ContractChanges, DedupRecord,
+    DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState,
+    NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
+    RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq,
+    SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
 };
 #[cfg(doc)]
 use crate::types::{Made, Moved};
@@ -139,6 +139,23 @@ pub trait Backend: Send + Sync + 'static {
         batch: u32,
         claim_ttl: Duration,
     ) -> Result<Vec<Expired>>;
+    /// [`claim_expired`](Self::claim_expired) that a reaper can repeat and give up. Idempotent by `claim_id` within
+    /// `kind`: while the claim is live a replay returns the entries the claim still holds, earliest due first,
+    /// and hides them again for `claim_ttl` from the replay, because the node that repeats a claim handles what
+    /// it returns. An entry that was acknowledged, or was claimed by another claim after this one's hold lapsed,
+    /// or was moved since, is not the claim's any more and is not returned. A claim whose hold has lapsed is no
+    /// claim: its entries are due and the id claims afresh. A replay whose `batch` or `claim_ttl` differs is
+    /// `Invalid` and nothing is written.
+    async fn claim_expired_repeatable(
+        &self,
+        claim_id: ClaimId,
+        kind: ExpiryKind,
+        batch: u32,
+        claim_ttl: Duration,
+    ) -> Result<Vec<Expired>>;
+    /// Gives up the live claim `claim_id` of `kind`: the entries it still holds are due for any reaper at once.
+    /// A claim that is unknown, lapsed or already released changes nothing.
+    async fn release_expired(&self, kind: ExpiryKind, claim_id: &ClaimId) -> Result<()>;
     /// Removes entries whose subject needs no action any more.
     async fn ack_expired(&self, kind: ExpiryKind, ids: &[ExpiryId]) -> Result<()>;
     /// Deletes up to `batch` expired records of `kind`; returns how many.

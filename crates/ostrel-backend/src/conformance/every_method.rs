@@ -154,6 +154,23 @@ async fn call_expiry_and_notification_methods(
                 .await,
         ),
         outcome(
+            "claim_expired_repeatable",
+            backend
+                .claim_expired_repeatable(
+                    parse::<ClaimId>("claim-1"),
+                    ExpiryKind::CallDeadline,
+                    1,
+                    s.ttl,
+                )
+                .await,
+        ),
+        outcome(
+            "release_expired",
+            backend
+                .release_expired(ExpiryKind::CallDeadline, &parse::<ClaimId>("claim-1"))
+                .await,
+        ),
+        outcome(
             "ack_expired",
             backend.ack_expired(ExpiryKind::CallDeadline, ids).await,
         ),

@@ -909,7 +909,7 @@ fn to_default(queue_expires_at: Ts) -> DispatchSpec {
 
 fn claim_of(r: &Registration, claim_id: &str, max: u32) -> ClaimRequest {
     ClaimRequest {
-        claim_id: ostrel_backend::types::ClaimId::try_from(claim_id).unwrap(),
+        claim_id: ClaimId::try_from(claim_id).unwrap(),
         reg_id: r.reg_id,
         session_id: r.session_id.clone(),
         node_id: r.node_id,

@@ -18,11 +18,12 @@ use ostrel_proto::ostrel::gateway::v1::{BranchResult, ExchangePattern, TraceCont
 use crate::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimRequest, Claimed, Completion, ContractChanges, DedupRecord, DispatchSpec, Event,
-    EventStream, Expired, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState,
-    NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
-    RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq,
-    SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
+    Channel, ClaimId, ClaimRequest, Claimed, Completion, ContractChanges, DedupRecord,
+    DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo,
+    Invocation, LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter,
+    RegRenewal, Registration, RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber,
+    RevisionWrite, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
+    Transition, WrappedDek,
 };
 use crate::{Backend, BackendError, Clock, ManualClock, Result};
 
@@ -296,6 +297,22 @@ impl Backend for RecordingBackend {
             .filter(|method| **method == "claim_expired")
             .count();
         Ok(vec![Self::claimed_expiry(claim)])
+    }
+
+    async fn claim_expired_repeatable(
+        &self,
+        _claim_id: ClaimId,
+        _kind: ExpiryKind,
+        _batch: u32,
+        _claim_ttl: Duration,
+    ) -> Result<Vec<Expired>> {
+        self.record("claim_expired_repeatable");
+        Ok(Vec::new())
+    }
+
+    async fn release_expired(&self, _kind: ExpiryKind, _claim_id: &ClaimId) -> Result<()> {
+        self.record("release_expired");
+        Ok(())
     }
 
     async fn ack_expired(&self, _kind: ExpiryKind, _ids: &[ExpiryId]) -> Result<()> {

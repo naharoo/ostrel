@@ -14,11 +14,11 @@ use super::faults::{ClaimFate, Delivery, Faults, InjectedFault, NotificationDeli
 use crate::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimRequest, Claimed, Completion, ContractChanges, DedupRecord, DispatchSpec, Event,
-    EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, NewCall, Next, NodeInfo,
-    Page, Paged, PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve,
-    Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq, SessionId, StoredResult,
-    StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
+    Channel, ClaimId, ClaimRequest, Claimed, Completion, ContractChanges, DedupRecord,
+    DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState,
+    NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
+    RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq,
+    SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
 };
 use crate::{Backend, BackendError, Result};
 
@@ -268,6 +268,25 @@ impl<B: Backend> Backend for FaultyBackend<B> {
         claim_ttl: Duration,
     ) -> Result<Vec<Expired>> {
         self.deliver_claim(|| self.inner.claim_expired(kind, batch, claim_ttl))
+            .await
+    }
+
+    async fn claim_expired_repeatable(
+        &self,
+        claim_id: ClaimId,
+        kind: ExpiryKind,
+        batch: u32,
+        claim_ttl: Duration,
+    ) -> Result<Vec<Expired>> {
+        self.deliver_claim(|| {
+            self.inner
+                .claim_expired_repeatable(claim_id.clone(), kind, batch, claim_ttl)
+        })
+        .await
+    }
+
+    async fn release_expired(&self, kind: ExpiryKind, claim_id: &ClaimId) -> Result<()> {
+        self.deliver(|| self.inner.release_expired(kind, claim_id))
             .await
     }
 

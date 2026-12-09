@@ -4,7 +4,7 @@ use super::*;
 use crate::ManualClock;
 use crate::conformance::recording_backend::RecordingBackend;
 
-const ASYNC_METHODS: [&str; 43] = [
+const ASYNC_METHODS: [&str; 45] = [
     "now",
     "layout_version",
     "migrate",
@@ -39,6 +39,8 @@ const ASYNC_METHODS: [&str; 43] = [
     "append",
     "read",
     "claim_expired",
+    "claim_expired_repeatable",
+    "release_expired",
     "ack_expired",
     "sweep",
     "subscribe",
@@ -90,6 +92,8 @@ async fn keeps_each_methods_success_or_error() {
             "now",
             "claim_invocations",
             "claim_expired",
+            "claim_expired_repeatable",
+            "release_expired",
             "subscribe",
             "notify"
         ]

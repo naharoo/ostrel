@@ -1,0 +1,481 @@
+use std::time::Duration;
+
+use ostrel_proto::identifiers::{OpId, Ts};
+
+use super::dedup::concurrently;
+use super::samples::{DISPATCH_GRACE, dispatch_to, group, later, new_call, op};
+use super::scenarios::{CLAIM_TTL, GROUP};
+use super::{
+    BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend, conformance_start,
+};
+use crate::types::{ClaimId, Expired, ExpiryKind, ExpirySubject, NewCall};
+use crate::{Backend, BackendError};
+
+const ONE_MICROSECOND: Duration = Duration::from_micros(1);
+const KIND: ExpiryKind = ExpiryKind::Dispatch;
+
+fn create() -> OpId {
+    op("acme.orders.v1.Orders/Create")
+}
+
+fn claim_id(text: &str) -> ClaimId {
+    ClaimId::try_from(text).expect("a test claim id is not empty")
+}
+
+fn first_due() -> Ts {
+    later(conformance_start(), DISPATCH_GRACE)
+}
+
+/// The instant the entries of the calls admitted at `conformance_start` are claimed at.
+fn claim_time() -> Ts {
+    later(first_due(), ONE_MICROSECOND)
+}
+
+async fn admit_calls<B: Backend>(
+    backend: &FaultyBackend<B>,
+    count: usize,
+) -> Result<Vec<NewCall>, ConformanceError> {
+    let mut calls = Vec::new();
+    for _ in 0..count {
+        let call = new_call(&create(), conformance_start());
+        backend.admit(call.clone()).await?;
+        calls.push(call);
+    }
+    Ok(calls)
+}
+
+fn named(calls: &[NewCall]) -> Vec<String> {
+    let mut named: Vec<String> = calls.iter().map(|call| call.call_id.to_string()).collect();
+    named.sort_unstable();
+    named
+}
+
+/// The calls the dispatch entries of `claimed` are about, in a fixed order.
+fn claimed_calls(claimed: &[Expired]) -> Vec<String> {
+    let mut named: Vec<String> = claimed
+        .iter()
+        .map(|expired| match expired.subject() {
+            ExpirySubject::Call(call_id) => call_id.to_string(),
+            other => panic!("a dispatch entry is about a call, not {other:?}"),
+        })
+        .collect();
+    named.sort_unstable();
+    named
+}
+
+async fn anonymous_claim<B: Backend>(
+    backend: &FaultyBackend<B>,
+    kind: ExpiryKind,
+) -> Result<Vec<String>, ConformanceError> {
+    Ok(claimed_calls(
+        &backend.claim_expired(kind, 100, CLAIM_TTL).await?,
+    ))
+}
+
+async fn repeatable<B: Backend>(
+    backend: &FaultyBackend<B>,
+    id: &str,
+    kind: ExpiryKind,
+) -> Result<Vec<Expired>, ConformanceError> {
+    Ok(backend
+        .claim_expired_repeatable(claim_id(id), kind, 100, CLAIM_TTL)
+        .await?)
+}
+
+pub async fn f288_a_reaper_claim_whose_answer_was_lost_and_is_sent_again_returns_the_same_entries<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let calls = admit_calls(backend, 2).await?;
+    fixture.clock().set(claim_time())?;
+
+    fixture.faults().drop_claims(1);
+    let lost = repeatable(backend, "reaper-a", KIND).await?;
+    assert_eq!(
+        claimed_calls(&lost),
+        Vec::<String>::new(),
+        "the answer of the first claim never reached the reaper"
+    );
+    let repeated = repeatable(backend, "reaper-a", KIND).await?;
+    assert_eq!(
+        claimed_calls(&repeated),
+        named(&calls),
+        "the claim sent again returns the entries the lost answer carried"
+    );
+    assert_eq!(
+        anonymous_claim(backend, KIND).await?,
+        Vec::<String>::new(),
+        "another reaper still finds them hidden"
+    );
+    Ok(())
+}
+
+pub async fn f289_a_repeated_claim_hides_its_entries_again_for_the_claim_ttl_from_the_repeat<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let calls = admit_calls(backend, 2).await?;
+    fixture.clock().set(claim_time())?;
+    fixture.faults().drop_claims(1);
+    repeatable(backend, "reaper-a", KIND).await?;
+
+    let repeated_at = later(claim_time(), Duration::from_secs(10));
+    fixture.clock().set(repeated_at)?;
+    assert_eq!(
+        claimed_calls(&repeatable(backend, "reaper-a", KIND).await?),
+        named(&calls),
+        "the repeat returns the entries"
+    );
+
+    fixture
+        .clock()
+        .set(later(claim_time(), Duration::from_secs(35)))?;
+    assert_eq!(
+        anonymous_claim(backend, KIND).await?,
+        Vec::<String>::new(),
+        "the hold of the first claim has ended, and the entries are still hidden for the repeat's hold"
+    );
+    fixture.clock().set(later(repeated_at, CLAIM_TTL))?;
+    assert_eq!(
+        anonymous_claim(backend, KIND).await?,
+        named(&calls),
+        "the repeat's hold ends a claim ttl after the repeat and the entries are due again"
+    );
+    Ok(())
+}
+
+pub async fn f290_a_claim_sent_again_after_its_hold_lapsed_claims_the_due_entries_afresh<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let calls = admit_calls(backend, 2).await?;
+    fixture.clock().set(claim_time())?;
+    fixture.faults().drop_claims(1);
+    repeatable(backend, "reaper-a", KIND).await?;
+
+    fixture.clock().set(later(claim_time(), CLAIM_TTL))?;
+    assert_eq!(
+        claimed_calls(&repeatable(backend, "reaper-a", KIND).await?),
+        named(&calls),
+        "the entries are due again and the id claims them afresh"
+    );
+    Ok(())
+}
+
+pub async fn f291_a_claim_sent_again_does_not_return_entries_another_claim_took_after_its_hold_lapsed<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let calls = admit_calls(backend, 2).await?;
+    fixture.clock().set(claim_time())?;
+    repeatable(backend, "reaper-a", KIND).await?;
+
+    let taken_at = later(claim_time(), CLAIM_TTL);
+    fixture.clock().set(taken_at)?;
+    assert_eq!(
+        anonymous_claim(backend, KIND).await?,
+        named(&calls),
+        "another reaper takes what the lapsed hold released"
+    );
+    fixture
+        .clock()
+        .set(later(taken_at, Duration::from_secs(1)))?;
+    assert_eq!(
+        repeatable(backend, "reaper-a", KIND).await?,
+        Vec::new(),
+        "the first reaper's claim, sent again, no longer holds them"
+    );
+    fixture.clock().set(later(taken_at, CLAIM_TTL))?;
+    assert_eq!(
+        anonymous_claim(backend, KIND).await?,
+        named(&calls),
+        "the repeat did not extend the other claim's hold: it ended a claim ttl after that claim"
+    );
+    Ok(())
+}
+
+pub async fn f292_a_claim_id_sent_again_with_another_batch_or_ttl_is_invalid_and_writes_nothing<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let calls = admit_calls(backend, 2).await?;
+    fixture.clock().set(claim_time())?;
+    repeatable(backend, "reaper-a", KIND).await?;
+
+    fixture
+        .clock()
+        .set(later(claim_time(), Duration::from_secs(10)))?;
+    let other_batch = backend
+        .claim_expired_repeatable(claim_id("reaper-a"), KIND, 1, CLAIM_TTL)
+        .await;
+    assert!(
+        matches!(other_batch, Err(BackendError::Invalid { .. })),
+        "a repeat with another batch is a reused id, got {other_batch:?}"
+    );
+    let other_ttl = backend
+        .claim_expired_repeatable(
+            claim_id("reaper-a"),
+            KIND,
+            100,
+            later_by(CLAIM_TTL, Duration::from_secs(1)),
+        )
+        .await;
+    assert!(
+        matches!(other_ttl, Err(BackendError::Invalid { .. })),
+        "a repeat with another claim ttl is a reused id, got {other_ttl:?}"
+    );
+
+    fixture.clock().set(later(claim_time(), CLAIM_TTL))?;
+    assert_eq!(
+        anonymous_claim(backend, KIND).await?,
+        named(&calls),
+        "the refused repeats renewed nothing: the hold ended a claim ttl after the first claim"
+    );
+    Ok(())
+}
+
+fn later_by(base: Duration, by: Duration) -> Duration {
+    base + by
+}
+
+pub async fn f293_a_released_claim_makes_its_entries_due_for_another_reaper_at_once<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let calls = admit_calls(backend, 2).await?;
+    fixture.clock().set(claim_time())?;
+    repeatable(backend, "reaper-a", KIND).await?;
+    assert_eq!(
+        anonymous_claim(backend, KIND).await?,
+        Vec::<String>::new(),
+        "the claim hides its entries before it is released"
+    );
+
+    backend.release_expired(KIND, &claim_id("reaper-a")).await?;
+    assert_eq!(
+        claimed_calls(&repeatable(backend, "reaper-b", KIND).await?),
+        named(&calls),
+        "another reaper's claim takes them at once, while the hold of the released claim has not ended"
+    );
+    Ok(())
+}
+
+pub async fn f294_releasing_a_claim_that_is_unknown_released_or_replayed_changes_nothing<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let calls = admit_calls(backend, 2).await?;
+    fixture.clock().set(claim_time())?;
+
+    repeatable(backend, "reaper-b", KIND).await?;
+    backend
+        .release_expired(KIND, &claim_id("reaper-unknown"))
+        .await?;
+    assert_eq!(
+        anonymous_claim(backend, KIND).await?,
+        Vec::<String>::new(),
+        "releasing an unknown claim leaves the entries of another claim hidden"
+    );
+
+    backend.release_expired(KIND, &claim_id("reaper-b")).await?;
+    assert_eq!(
+        claimed_calls(&repeatable(backend, "reaper-c", KIND).await?),
+        named(&calls),
+        "the release made the entries due and another claim took them"
+    );
+    backend.release_expired(KIND, &claim_id("reaper-b")).await?;
+    fixture.faults().duplicate(1);
+    backend.release_expired(KIND, &claim_id("reaper-b")).await?;
+    assert_eq!(
+        anonymous_claim(backend, KIND).await?,
+        Vec::<String>::new(),
+        "a release of a claim already released, sent twice, leaves the next claim's entries hidden"
+    );
+
+    backend.release_expired(KIND, &claim_id("reaper-c")).await?;
+    assert_eq!(
+        claimed_calls(&repeatable(backend, "reaper-b", KIND).await?),
+        named(&calls),
+        "the released id, sent again, claims the due entries afresh"
+    );
+    Ok(())
+}
+
+pub async fn f295_a_claim_partly_acknowledged_returns_and_releases_only_what_is_left<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let calls = admit_calls(backend, 3).await?;
+    fixture.clock().set(claim_time())?;
+    let claimed = repeatable(backend, "reaper-a", KIND).await?;
+    assert_eq!(
+        claimed_calls(&claimed),
+        named(&calls),
+        "the claim takes all"
+    );
+    let handled = claimed.first().expect("the claim took entries").clone();
+    backend
+        .ack_expired(KIND, std::slice::from_ref(handled.id()))
+        .await?;
+    let left: Vec<NewCall> = calls
+        .iter()
+        .filter(|call| ExpirySubject::Call(call.call_id) != *handled.subject())
+        .cloned()
+        .collect();
+
+    assert_eq!(
+        claimed_calls(&repeatable(backend, "reaper-a", KIND).await?),
+        named(&left),
+        "a repeat returns the entries not acknowledged"
+    );
+    backend.release_expired(KIND, &claim_id("reaper-a")).await?;
+    assert_eq!(
+        anonymous_claim(backend, KIND).await?,
+        named(&left),
+        "the release made due what was left, and the acknowledged entry stays gone"
+    );
+    Ok(())
+}
+
+pub async fn f296_claims_of_one_id_in_two_kinds_are_two_claims<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let deadline = later(conformance_start(), Duration::from_secs(5));
+    let call = NewCall {
+        deadline,
+        ..new_call(&create(), conformance_start())
+    };
+    backend.admit(call.clone()).await?;
+    fixture.clock().set(later(deadline, ONE_MICROSECOND))?;
+    let dispatch = repeatable(backend, "reaper-a", ExpiryKind::Dispatch).await?;
+    let call_deadline = repeatable(backend, "reaper-a", ExpiryKind::CallDeadline).await?;
+    assert_eq!(
+        (dispatch.len(), call_deadline.len()),
+        (1, 1),
+        "each kind holds its own entry under the same id"
+    );
+
+    backend
+        .release_expired(ExpiryKind::Dispatch, &claim_id("reaper-a"))
+        .await?;
+    assert_eq!(
+        anonymous_claim(backend, ExpiryKind::CallDeadline).await?,
+        Vec::<String>::new(),
+        "releasing the claim of one kind leaves the claim of the other kind hidden"
+    );
+    assert_eq!(
+        repeatable(backend, "reaper-a", ExpiryKind::CallDeadline)
+            .await?
+            .len(),
+        1,
+        "and the other kind's claim still repeats"
+    );
+    assert_eq!(
+        anonymous_claim(backend, ExpiryKind::Dispatch).await?,
+        vec![call.call_id.to_string()],
+        "the released kind's entry is due"
+    );
+    Ok(())
+}
+
+pub async fn f297_fifty_parallel_reapers_claiming_by_id_return_every_due_entry_exactly_once<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    const REAPERS: usize = 50;
+    const DUE: usize = 40;
+
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let calls = admit_calls(backend, DUE).await?;
+    fixture.clock().set(claim_time())?;
+
+    let claims = concurrently(
+        (0..REAPERS)
+            .map(|number| async move {
+                backend
+                    .claim_expired_repeatable(
+                        claim_id(&format!("reaper-{number}")),
+                        KIND,
+                        1,
+                        CLAIM_TTL,
+                    )
+                    .await
+            })
+            .collect(),
+    )
+    .await;
+    let mut taken = Vec::new();
+    for claim in claims {
+        taken.extend(claim?);
+    }
+    assert_eq!(
+        claimed_calls(&taken),
+        named(&calls),
+        "every due entry is claimed, none twice"
+    );
+    Ok(())
+}
+
+pub async fn f298_an_entry_its_transition_removed_after_the_claim_is_neither_returned_nor_brought_back<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let calls = admit_calls(backend, 2).await?;
+    fixture.clock().set(claim_time())?;
+    repeatable(backend, "reaper-a", KIND).await?;
+    let dispatched = calls.first().expect("two calls were admitted");
+    backend
+        .dispatch(
+            &dispatched.call_id,
+            dispatch_to(
+                &group(GROUP),
+                later(conformance_start(), Duration::from_secs(60)),
+            ),
+        )
+        .await?;
+    let left: Vec<NewCall> = calls.iter().skip(1).cloned().collect();
+
+    assert_eq!(
+        claimed_calls(&repeatable(backend, "reaper-a", KIND).await?),
+        named(&left),
+        "a repeat returns only the entry whose call still needs the dispatch"
+    );
+    backend.release_expired(KIND, &claim_id("reaper-a")).await?;
+    assert_eq!(
+        anonymous_claim(backend, KIND).await?,
+        named(&left),
+        "a release brings back no entry its transition removed"
+    );
+    Ok(())
+}

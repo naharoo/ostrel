@@ -4162,6 +4162,20 @@ impl Backend for FakeBackend {
         self.apply_claim_expired(kind, batch, claim_ttl)
     }
 
+    async fn claim_expired_repeatable(
+        &self,
+        _claim_id: ClaimId,
+        kind: ExpiryKind,
+        batch: u32,
+        claim_ttl: Duration,
+    ) -> Result<Vec<Expired>> {
+        self.claim_expired(kind, batch, claim_ttl).await
+    }
+
+    async fn release_expired(&self, _kind: ExpiryKind, _claim_id: &ClaimId) -> Result<()> {
+        Ok(())
+    }
+
     async fn ack_expired(&self, kind: ExpiryKind, ids: &[ExpiryId]) -> Result<()> {
         self.record(FakeCall::AckExpired {
             kind,
