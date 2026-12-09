@@ -167,7 +167,10 @@ pub async fn read_within<T, E: Into<Box<dyn std::error::Error>>>(
     within: Duration,
     reading: impl Future<Output = Result<T, E>>,
 ) -> Result<T, Box<dyn std::error::Error>> {
-    reading.await.map_err(Into::into)
+    match bounded(what, within, reading).await {
+        Ok(read) => read.map_err(Into::into),
+        Err(stalled) => Err(stalled.into()),
+    }
 }
 
 #[cfg(test)]

@@ -9,7 +9,7 @@ use ostrel_e2e::metrics;
 use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::raw_client::{RawStream, call_header};
 use ostrel_e2e::responder_process::ResponderProcess;
-use ostrel_e2e::wait::{CALL_TIMEOUT_NO_DELAY_REACHES, GRACE, bounded};
+use ostrel_e2e::wait::{CALL_TIMEOUT_NO_DELAY_REACHES, GRACE, bounded, read_within};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::Jitter;
@@ -395,28 +395,38 @@ pub(crate) fn cancel_frame(reason: &str) -> InvokeClientFrame {
 pub(crate) async fn accepted_call_id<Out>(
     stream: &mut RawStream<Out, InvokeServerFrame>,
 ) -> Result<CallId, Box<dyn Error>> {
-    loop {
-        match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
-            Some(invoke_server_frame::Frame::Accepted(accepted)) => {
-                return Ok(accepted.call_id.parse()?);
+    read_within::<_, Box<dyn Error>>("the Accepted frame of a call", GRACE, async {
+        loop {
+            match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
+                Some(invoke_server_frame::Frame::Accepted(accepted)) => {
+                    return Ok(accepted.call_id.parse()?);
+                }
+                Some(invoke_server_frame::Frame::Keepalive(_)) => {}
+                other => {
+                    return Err(format!("the stream answered {other:?} before Accepted").into());
+                }
             }
-            Some(invoke_server_frame::Frame::Keepalive(_)) => {}
-            other => return Err(format!("the stream answered {other:?} before Accepted").into()),
         }
-    }
+    })
+    .await
 }
 
 /// The `Accepted` frame the node writes next, skipping the keepalives before it.
 pub(crate) async fn accepted_frame<Out>(
     stream: &mut RawStream<Out, InvokeServerFrame>,
 ) -> Result<Accepted, Box<dyn Error>> {
-    loop {
-        match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
-            Some(invoke_server_frame::Frame::Accepted(accepted)) => return Ok(accepted),
-            Some(invoke_server_frame::Frame::Keepalive(_)) => {}
-            other => return Err(format!("the stream answered {other:?} before Accepted").into()),
+    read_within::<_, Box<dyn Error>>("the Accepted frame of a call", GRACE, async {
+        loop {
+            match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
+                Some(invoke_server_frame::Frame::Accepted(accepted)) => return Ok(accepted),
+                Some(invoke_server_frame::Frame::Keepalive(_)) => {}
+                other => {
+                    return Err(format!("the stream answered {other:?} before Accepted").into());
+                }
+            }
         }
-    }
+    })
+    .await
 }
 
 /// The `Final` frame the node writes next, skipping the frames of a call that is not a Broadcast before it.
@@ -424,15 +434,19 @@ pub(crate) async fn accepted_frame<Out>(
 pub(crate) async fn final_of<Out>(
     stream: &mut RawStream<Out, InvokeServerFrame>,
 ) -> Result<Final, Box<dyn Error>> {
-    loop {
-        match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
-            Some(invoke_server_frame::Frame::Final(done)) => return Ok(done),
-            Some(
-                invoke_server_frame::Frame::Keepalive(_) | invoke_server_frame::Frame::Accepted(_),
-            ) => {}
-            other => return Err(format!("the stream answered {other:?} before Final").into()),
+    read_within::<_, Box<dyn Error>>("the Final frame of a call", GRACE, async {
+        loop {
+            match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
+                Some(invoke_server_frame::Frame::Final(done)) => return Ok(done),
+                Some(
+                    invoke_server_frame::Frame::Keepalive(_)
+                    | invoke_server_frame::Frame::Accepted(_),
+                ) => {}
+                other => return Err(format!("the stream answered {other:?} before Final").into()),
+            }
         }
-    }
+    })
+    .await
 }
 
 /// What a Broadcast that is never decided is waited for, in all: the keepalives of the stream do not extend it.

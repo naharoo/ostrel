@@ -14,7 +14,7 @@ use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::raw_client::{RawStream, call_header};
-use ostrel_e2e::wait::{GRACE, bounded, until};
+use ostrel_e2e::wait::{GRACE, bounded, read_within, until};
 use ostrel_e2e::warehouse::{
     Behaviour, FIRST_PERCENT, FIRST_REPORT, SECOND_PERCENT, SECOND_REPORT,
 };
@@ -676,20 +676,24 @@ async fn a_caller_that_does_not_list_progress_is_sent_none_while_one_that_lists_
     heartbeat_reporting_progress(&mut session, &attempt, 41).await?;
     let second = next_progress(&mut listing).await?;
     session.send(result_frame(&attempt, "INV-declined")).await?;
-    let mut declined = Vec::new();
-    loop {
-        let frame = declining
-            .next(GRACE)
-            .await?
-            .and_then(|frame| frame.frame)
-            .ok_or("the declining stream ended without a final frame")?;
-        if matches!(frame, invoke_server_frame::Frame::Final(_)) {
-            break;
-        }
-        if !matches!(frame, invoke_server_frame::Frame::Keepalive(_)) {
-            declined.push(frame);
-        }
-    }
+    let declined =
+        read_within::<_, Box<dyn Error>>("the final frame of the declining stream", GRACE, async {
+            let mut declined = Vec::new();
+            loop {
+                let frame = declining
+                    .next(GRACE)
+                    .await?
+                    .and_then(|frame| frame.frame)
+                    .ok_or("the declining stream ended without a final frame")?;
+                if matches!(frame, invoke_server_frame::Frame::Final(_)) {
+                    return Ok(declined);
+                }
+                if !matches!(frame, invoke_server_frame::Frame::Keepalive(_)) {
+                    declined.push(frame);
+                }
+            }
+        })
+        .await?;
 
     assert_eq!((first.percent, second.percent), (Some(40), Some(41)));
     assert_eq!(
