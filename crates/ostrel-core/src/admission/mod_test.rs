@@ -2127,7 +2127,8 @@ async fn a_joined_call_the_backend_cannot_read_is_ambiguous_and_names_it() {
 
 #[tokio::test]
 async fn a_joined_call_whose_record_names_no_dispatch_the_core_knows_is_a_backend_contradiction() {
-    let records: [(&str, Box<dyn Fn(&mut CallRecordInit)>); 3] = [
+    type Tweak = Box<dyn Fn(&mut CallRecordInit)>;
+    let records: [(&str, Tweak); 3] = [
         ("no policy snapshot", Box::new(|init| init.policy = None)),
         (
             "an unspecified dispatch",
