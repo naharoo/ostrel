@@ -457,6 +457,55 @@ async fn a_handler_is_told_its_deadline_passed_when_it_does_and_not_before() {
     assert!(stopped.load(Ordering::SeqCst), "the deadline passed");
 }
 
+/// A handler that returns at the instant its time left runs out, saying whether it was told that it had.
+fn returning_when_its_time_left_runs_out() -> Handler {
+    handler(CREATE, |ctx, _payload| async move {
+        sleep(Duration::from_secs(DEADLINE - NOW)).await;
+        let said: &[u8] = if ctx.is_cancelled() {
+            b"stopped"
+        } else {
+            b"finished"
+        };
+        Handled::Response(said.to_vec())
+    })
+}
+
+/// The select is not left to pick a ready branch at random, which would make this fail with half the attempts
+/// of a build without the bias: a handler whose own timer and the one of its time left elapse in one poll has
+/// finished, and is never told it was stopped.
+#[tokio::test(start_paused = true)]
+async fn a_handler_that_returns_at_the_instant_its_time_left_runs_out_has_returned_and_is_not_stopped()
+ {
+    let mut attempts = Attempts::new();
+    let numbers = 1..=64_u32;
+    for number in numbers.clone() {
+        started(
+            &mut attempts,
+            CALL,
+            number,
+            returning_when_its_time_left_runs_out(),
+        );
+    }
+    tokio::task::yield_now().await;
+
+    advance(Duration::from_secs(DEADLINE - NOW)).await;
+    for _ in numbers.clone() {
+        attempts.finish_next().await;
+    }
+
+    let mut reported = due(&mut attempts);
+    reported.sort_by_key(|(attempt, _)| attempt.attempt.get());
+    assert_eq!(
+        reported,
+        numbers
+            .map(|number| (
+                attempt(CALL, number),
+                Reported::Response(b"finished".to_vec())
+            ))
+            .collect::<Vec<_>>()
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_handler_started_after_its_deadline_is_told_so_at_once() {
     let mut attempts = Attempts::new();
