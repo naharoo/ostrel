@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use ostrel_core::responders::{
@@ -2429,5 +2430,142 @@ async fn each_attempt_of_a_call_is_told_its_own_time_left() {
     assert_eq!(
         (one.time_left, two.time_left),
         (Some(seconds(10)), Some(seconds(28)))
+    );
+}
+
+fn red() -> wire::Register {
+    wire::Register {
+        labels: [("color".to_owned(), "red".to_owned())]
+            .into_iter()
+            .collect(),
+        ..register()
+    }
+}
+
+async fn labels_the_core_was_asked_to_register(
+    node: &FakeNode,
+    capabilities: &[&str],
+    frame: wire::Register,
+) -> Vec<Option<BTreeMap<String, String>>> {
+    node.will_register(Ok(registration()));
+    let mut session = open_session(node, hello_listing(capabilities), &[]).await;
+    session.welcome().await;
+    session.send(session_frame(Client::Register(frame))).await;
+    assert!(matches!(
+        session.next_frame().await.frame,
+        Some(Server::Registered(_))
+    ));
+    node.asked()
+        .registered
+        .iter()
+        .map(|request| request.labels.clone())
+        .collect()
+}
+
+fn the_color_red() -> BTreeMap<String, String> {
+    BTreeMap::from([("color".to_owned(), "red".to_owned())])
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_register_of_a_session_that_lists_registration_labels_reaches_the_core_with_its_labels() {
+    let node = FakeNode::new();
+
+    assert_eq!(
+        labels_the_core_was_asked_to_register(&node, &["registration_labels"], red()).await,
+        vec![Some(the_color_red())]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_register_with_no_labels_of_a_session_that_lists_registration_labels_declares_none_of_its_own()
+ {
+    let node = FakeNode::new();
+
+    assert_eq!(
+        labels_the_core_was_asked_to_register(&node, &["registration_labels"], register()).await,
+        vec![Some(BTreeMap::new())]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_register_of_a_session_that_does_not_list_registration_labels_reaches_the_core_without_them()
+ {
+    let node = FakeNode::new();
+
+    assert_eq!(
+        labels_the_core_was_asked_to_register(&node, &["resume"], red()).await,
+        vec![None]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_capability_that_only_resembles_registration_labels_is_not_it() {
+    let node = FakeNode::new();
+
+    assert_eq!(
+        labels_the_core_was_asked_to_register(
+            &node,
+            &["registration_label", "registration_labels_v2", "labels"],
+            red()
+        )
+        .await,
+        vec![None]
+    );
+}
+
+async fn labels_the_core_was_asked_to_resume(
+    node: &FakeNode,
+    capabilities: &[&str],
+) -> Vec<Option<BTreeMap<String, String>>> {
+    node.will_watch_closed_queues(reg_id());
+    node.will_resume(Ok(ostrel_core::responders::Resumed {
+        registrations: vec![Ok(registration())],
+        attempts: Vec::new(),
+    }));
+    let wire::session_client_frame::Frame::Hello(hello) =
+        hello_listing(capabilities).frame.expect("a frame")
+    else {
+        unreachable!("hello_listing builds a Hello");
+    };
+    let mut session = open_session(
+        node,
+        session_frame(wire::session_client_frame::Frame::Hello(wire::Hello {
+            resume: Some(wire::Resume {
+                previous_session_id: "s_before".to_owned(),
+                registrations: vec![red()],
+                in_flight: Vec::new(),
+            }),
+            ..hello
+        })),
+        &[],
+    )
+    .await;
+    session.welcome().await;
+    node.asked()
+        .resumed
+        .iter()
+        .flat_map(|resume| resume.registrations.iter())
+        .map(|request| request.labels.clone())
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resume_of_a_session_that_lists_registration_labels_re_binds_each_registration_with_its_labels()
+ {
+    let node = FakeNode::new();
+
+    assert_eq!(
+        labels_the_core_was_asked_to_resume(&node, &["resume", "registration_labels"]).await,
+        vec![Some(the_color_red())]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resume_of_a_session_that_does_not_list_registration_labels_re_binds_without_them() {
+    let node = FakeNode::new();
+
+    assert_eq!(
+        labels_the_core_was_asked_to_resume(&node, &["resume"]).await,
+        vec![None]
     );
 }

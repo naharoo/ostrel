@@ -2,7 +2,7 @@
 //! on, the clock their tokens are read against, and a use case of the call lifecycle for each one that
 //! answers what the test programmed and remembers what it was asked.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
@@ -372,6 +372,7 @@ pub(crate) fn register() -> Register {
         capacity: 2,
         descriptor_set: b"the contract".to_vec(),
         descriptor_hash: "sha256:abc".to_owned(),
+        labels: HashMap::new(),
     }
 }
 

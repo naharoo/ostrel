@@ -2,6 +2,7 @@ use ostrel_core::responders::{RegistrationRequest, ResumeRequest};
 use ostrel_core::sdk_support::SdkSupport;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{Register, Resume, SessionClientFrame};
+use std::collections::BTreeMap;
 use tonic::Code;
 
 use super::*;
@@ -200,7 +201,29 @@ fn a_register_frame_travels_to_the_core_with_every_value_as_the_responder_wrote_
             capacity: 2,
             descriptor_set: b"the contract".to_vec(),
             descriptor_hash: "sha256:abc".to_owned(),
+            labels: Some(BTreeMap::new()),
         }
+    );
+}
+
+#[test]
+fn the_labels_of_a_register_frame_travel_to_the_core_as_the_responder_wrote_them() {
+    let labelled = Register {
+        labels: [
+            ("color".to_owned(), "red".to_owned()),
+            ("".to_owned(), "nameless".to_owned()),
+        ]
+        .into_iter()
+        .collect(),
+        ..register()
+    };
+
+    assert_eq!(
+        registration(labelled).labels,
+        Some(BTreeMap::from([
+            ("color".to_owned(), "red".to_owned()),
+            (String::new(), "nameless".to_owned()),
+        ]))
     );
 }
 
