@@ -592,3 +592,25 @@ fn broadcast_attachment_is_matched_in_full_without_a_wildcard_arm() {
     }
     assert_eq!(read(None), 0);
 }
+
+fn sdk_source(path: &str) -> String {
+    let full = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(path);
+    std::fs::read_to_string(&full)
+        .unwrap_or_else(|error| panic!("the source {} is readable: {error}", full.display()))
+}
+
+#[test]
+fn the_modules_that_speak_the_transport_are_crate_private() {
+    let lib = sdk_source("lib.rs");
+    let public_modules: Vec<&str> = lib
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("pub mod "))
+        .map(|rest| rest.trim_end_matches(';'))
+        .collect();
+    for private in ["conversation", "gateway", "transport", "resubmission"] {
+        assert!(
+            !public_modules.contains(&private),
+            "the module {private} speaks the transport and is crate-private, the public modules are {public_modules:?}"
+        );
+    }
+}
