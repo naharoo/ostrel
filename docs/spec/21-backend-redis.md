@@ -12,7 +12,7 @@
 - Every state transition is a Lua script loaded with `SCRIPT LOAD` at startup and invoked with `EVALSHA` (reload on `NOSCRIPT`). Scripts obtain time with `redis.call('TIME')` (converted to µs) — never from node arguments (except under the `test-clock` feature).
 - Scripts use `cjson`/`cmsgpack` for structured fields. Opaque blobs (policy snapshot, payloads, forward attributes) are stored as binary fields that scripts never parse.
 - Scripts PUBLISH notifications inside the script (atomic with the transition).
-- Script list (one per mutating trait method): `put_revision`, `delete_contract`, `node_heartbeat`, `register`, `renew`, `deregister`, `admit`, `wait`, `dispatch`, `claim`, `complete`, `resolve`, `progress`, `cancel`, `grant`, `append`, `claim_expired`, `ack_expired`, `put_dek`, `sweep_*`.
+- Script list (one per mutating trait method): `put_revision`, `delete_contract`, `node_heartbeat`, `register`, `renew`, `deregister`, `admit`, `wait`, `dispatch`, `claim`, `complete`, `resolve`, `progress`, `cancel`, `grant`, `append`, `claim_expired`, `release_expired`, `ack_expired`, `put_dek`, `sweep_*`.
 
 ## 21.3 Key schema
 
@@ -53,7 +53,11 @@
 | `P quota:rate:expiry` | zset | member `key_hash` → score its arrival time, which the `Quotas` sweep deletes the rate keys by [SD] |
 | `P quota:slots:{key_hash}` | set | the call ids holding a slot of a concurrency key [SD]; members whose call record is missing, expired or `COMPLETED` do not count and are pruned lazily (no time-based expiry, because calls may legitimately outlive their deadline while stopping) |
 | `P quota:slots:index` | zset | member `key_hash` of each concurrency key with holders → score the time it was last pruned, the order the `Quotas` sweep visits them in [SD] |
-| `P exp:held:{kind}` | zset | expiry id → the time until which a reaper's claim hides the entry, the score the claim gave the entry in `exp:{kind}`; `ack_expired` removes an entry only while its two scores are equal, that is while no transition has moved or created it since the claim, and a lapsed hold is removed by the next claim [SD] |
+| `P exp:held:{kind}` | zset | expiry id → the time until which a reaper's claim hides the entry, the score the claim gave the entry in `exp:{kind}`; `ack_expired` removes an entry only while its two scores are equal, that is while no transition has moved or created it since the claim, and a lapsed hold is removed by the next claim of the kind [SD] |
+| `P exp:holders:{kind}` | hash | expiry id → the id of the claim that hides the entry, written with `exp:held:{kind}` by the claim and removed with it by `ack_expired`, `release_expired` and the next claim of the kind after the hold lapsed; a claim repeats or releases an entry only while it is the entry's holder, its two scores equal, so a claim that hid an entry until the same instant as another claim cannot take it from that claim [SD] |
+| `P exp:claims:{kind}` | zset | claim id → the end of its hold, the claims of `kind` that may still be repeated or released; a lapsed claim is removed by the next claim of the kind [SD] |
+| `P exp:claim:{kind}:{claim_id}` | hash | `batch`, `ttl` and `until` (the end of the hold) of the claim; ends natively with the hold, and `release_expired` deletes it [SD] |
+| `P exp:claimed:{kind}:{claim_id}` | set | the expiry ids the claim took; ends natively with the hold, and `release_expired` deletes it [SD] |
 | `P exp:{kind}` | zset | expiry id → expires_at (or claim visibility time); the id names the subject: node id, call id, `call_id|branch` or `call_id|branch|attempt` [SD]; a `RetryDue` entry is `call_id|` for a unicast call |
 | `P dek:{dek_id}` | hash | wrapped key, provider, key ref, created_at, expires_at |
 | `P audit` | stream | audit events (`XADD * MINID ~`) |
