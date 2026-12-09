@@ -47,6 +47,7 @@ fn assignment(number: u32, claimed_at: Ts) -> AttemptRecord {
         stopping: None,
         outcome: None,
         ended_at: None,
+        span_id: None,
     }
 }
 
@@ -93,6 +94,7 @@ fn an_admitted_call_is_stored_admitted_with_one_undispatched_unicast_branch() {
             progress: None,
             outcome: None,
             expires_at: None,
+            span_id: Some(call.span_id),
         })
     );
 }
@@ -387,6 +389,7 @@ fn starting_the_queued_attempt_runs_the_call_and_builds_its_invocation() {
                 declared_errors: Vec::new(),
                 progress_interval: Some(Duration::from_millis(10)),
                 attempt_deadline: Some(ts(20_040)),
+                attempt_span_id: None,
             },
             attempt_timeout: Some(Duration::from_millis(20)),
             progress_interval: Some(Duration::from_millis(10)),

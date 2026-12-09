@@ -255,6 +255,7 @@ impl StoredCall {
             progress: None,
             outcome: None,
             expires_at: None,
+            span_id: Some(admitted.span_id),
         };
         let branch = BranchRecord {
             branch: Branch::Unicast,

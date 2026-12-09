@@ -23,6 +23,7 @@ fn invocation() -> Invocation {
         declared_errors: Vec::new(),
         progress_interval: None,
         attempt_deadline: None,
+        attempt_span_id: None,
     }
 }
 
@@ -97,4 +98,19 @@ fn a_reused_claim_id_is_a_conflict() {
         matches!(&error, BackendError::Conflict { detail } if detail == "claim claim-1 was made as another claim"),
         "{error:?}"
     );
+}
+
+#[test]
+fn a_claim_sent_again_with_other_span_ids_replays_the_first_invocations() {
+    let mut replays = ClaimReplaysState::default();
+    let request = claim_request(&registration("s1", "default", &[create()]), "claim-1", 2);
+    let invocations = vec![invocation()];
+    replays.remember(request.clone(), invocations.clone(), ts(0));
+    let again = ClaimRequest {
+        attempt_span_ids: request.attempt_span_ids.iter().rev().copied().collect(),
+        ..request.clone()
+    };
+
+    assert_ne!(again, request);
+    assert_eq!(replays.replay(&again, ts(1)), Ok(Some(invocations)));
 }

@@ -52,7 +52,9 @@ impl ClaimReplaysState {
         self.claims.retain(|_, claim| claim.is_replayable(now));
         match self.claims.get(&request.claim_id) {
             None => Ok(None),
-            Some(claim) if claim.request == *request => Ok(Some(claim.invocations.clone())),
+            Some(claim) if claim.request.is_the_same_claim_as(request) => {
+                Ok(Some(claim.invocations.clone()))
+            }
             Some(_) => Err(ClaimReplayError::Reused {
                 claim_id: request.claim_id.clone(),
             }),

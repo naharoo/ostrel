@@ -47,6 +47,7 @@ fn claimed(name: &str) -> AttemptRecord {
         stopping: None,
         outcome: None,
         ended_at: None,
+        span_id: None,
     }
 }
 

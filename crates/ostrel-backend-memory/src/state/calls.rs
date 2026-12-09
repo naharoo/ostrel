@@ -146,7 +146,7 @@ impl CallsState {
     pub(crate) fn is_replay(&self, call: &NewCall, now: Ts) -> Result<bool, AdmitCallError> {
         match self.live(&call.call_id, now) {
             None => Ok(false),
-            Some(stored) if *stored.admitted() == *call => Ok(true),
+            Some(stored) if stored.admitted().is_the_same_call_as(call) => Ok(true),
             Some(_) => Err(AdmitCallError::Reused {
                 call_id: call.call_id,
             }),
@@ -584,6 +584,7 @@ fn invocation(
         attempt_deadline: snapshot
             .attempt_timeout
             .and_then(|timeout| due_after(attempt.claimed_at, timeout)),
+        attempt_span_id: attempt.span_id,
     }
 }
 

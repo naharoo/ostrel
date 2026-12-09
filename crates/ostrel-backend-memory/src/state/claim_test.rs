@@ -235,3 +235,58 @@ fn a_claim_id_reused_for_another_claim_is_a_conflict() {
         matches!(BackendError::from(error), BackendError::Conflict { detail } if detail == "claim claim-1 was made as another claim")
     );
 }
+
+#[test]
+fn a_claim_gives_each_attempt_it_starts_the_next_span_id_and_the_invocation_carries_it() {
+    let mut state = State::default();
+    let (r, call) = one_queued(&mut state, |_| {});
+    let request = claim_request(&r, "claim-1", 3);
+
+    let claimed = state.claim(request.clone(), ts(40)).unwrap();
+
+    assert_eq!(
+        claimed
+            .iter()
+            .map(|invocation| invocation.attempt_span_id)
+            .collect::<Vec<_>>(),
+        vec![Some(request.attempt_span_ids[0])]
+    );
+    let record = state.calls.record(&call.call_id, ts(40)).unwrap();
+    assert_eq!(
+        record.branches[0].attempts[0].span_id,
+        Some(request.attempt_span_ids[0])
+    );
+}
+
+#[test]
+fn a_claim_with_too_few_or_repeated_span_ids_is_refused_before_it_takes_anything() {
+    let mut state = State::default();
+    let (r, call) = one_queued(&mut state, |_| {});
+    let few = ClaimRequest {
+        attempt_span_ids: Vec::new(),
+        ..claim_request(&r, "claim-1", 1)
+    };
+    let one = claim_request(&r, "claim-2", 2).attempt_span_ids[0];
+    let repeated = ClaimRequest {
+        attempt_span_ids: vec![one, one],
+        ..claim_request(&r, "claim-2", 2)
+    };
+
+    assert_eq!(
+        state.claim(few, ts(40)),
+        Err(ClaimError::SpanIds(ClaimSpanIdsError::Count {
+            max: 1,
+            given: 0
+        }))
+    );
+    assert_eq!(
+        state.claim(repeated, ts(40)),
+        Err(ClaimError::SpanIds(ClaimSpanIdsError::Repeated {
+            span_id: one
+        }))
+    );
+    assert_eq!(
+        state.calls.record(&call.call_id, ts(40)).unwrap().state,
+        CallState::Queued
+    );
+}

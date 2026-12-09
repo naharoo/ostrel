@@ -1,4 +1,5 @@
 use ostrel_proto::ostrel::gateway::v1::{AppError, Outcome, OutcomeCode};
+use ostrel_proto::ostrel::internal::v1::CallRecordInit;
 
 use super::*;
 
@@ -326,6 +327,52 @@ fn a_claim_that_gives_one_span_id_to_two_attempts_is_refused() {
 }
 
 #[test]
+fn a_claim_sent_again_with_other_span_ids_is_the_same_claim() {
+    let sent = claiming(2, vec![span(1), span(2)]);
+    let again = ClaimRequest {
+        attempt_span_ids: vec![span(3), span(4)],
+        ..sent.clone()
+    };
+
+    assert!(sent.is_the_same_claim_as(&again));
+}
+
+#[test]
+fn a_claim_that_differs_in_any_other_field_is_another_claim() {
+    let sent = claiming(2, vec![span(1), span(2)]);
+    let others = [
+        ClaimRequest {
+            claim_id: ClaimId::try_from("claim-2").unwrap(),
+            ..sent.clone()
+        },
+        ClaimRequest {
+            reg_id: ostrel_proto::identifiers::RegId::generate(),
+            ..sent.clone()
+        },
+        ClaimRequest {
+            session_id: SessionId::try_from("session-2").unwrap(),
+            ..sent.clone()
+        },
+        ClaimRequest {
+            node_id: ostrel_proto::identifiers::NodeId::generate(),
+            ..sent.clone()
+        },
+        ClaimRequest {
+            max: 3,
+            ..sent.clone()
+        },
+        ClaimRequest {
+            lease_ttl: std::time::Duration::from_secs(31),
+            ..sent.clone()
+        },
+    ];
+
+    for other in others {
+        assert!(!sent.is_the_same_claim_as(&other), "{other:?}");
+    }
+}
+
+#[test]
 fn a_claim_span_id_error_becomes_an_invalid_backend_error() {
     let error = crate::BackendError::from(ClaimSpanIdsError::Count { max: 3, given: 2 });
 
@@ -333,4 +380,75 @@ fn a_claim_span_id_error_becomes_an_invalid_backend_error() {
         matches!(&error, crate::BackendError::Invalid { detail } if detail == "a claim of up to 3 invocations carries 2 span ids, one for each"),
         "{error:?}"
     );
+}
+
+fn admitted(call_id: CallId) -> NewCall {
+    NewCall {
+        call_id,
+        op: "acme.orders.v1.Orders/Create".parse().unwrap(),
+        record: CallRecordInit {
+            call_id: call_id.to_string(),
+            request: b"request".to_vec(),
+            ..CallRecordInit::default()
+        },
+        deadline: later(),
+        dispatch_grace: std::time::Duration::from_secs(5),
+        dedup: None,
+        quotas: Vec::new(),
+        span_id: span(1),
+    }
+}
+
+#[test]
+fn an_admission_sent_again_with_another_span_id_is_the_same_call() {
+    let sent = admitted(CallId::generate());
+    let again = NewCall {
+        span_id: span(2),
+        ..sent.clone()
+    };
+
+    assert!(sent.is_the_same_call_as(&again));
+}
+
+#[test]
+fn an_admission_that_differs_in_any_other_field_is_another_call() {
+    let sent = admitted(CallId::generate());
+    let others = [
+        admitted(CallId::generate()),
+        NewCall {
+            op: "acme.orders.v1.Orders/Ship".parse().unwrap(),
+            ..sent.clone()
+        },
+        NewCall {
+            record: CallRecordInit {
+                request: b"another".to_vec(),
+                ..sent.record.clone()
+            },
+            ..sent.clone()
+        },
+        NewCall {
+            deadline: Ts::try_from(3_000_000).unwrap(),
+            ..sent.clone()
+        },
+        NewCall {
+            dispatch_grace: std::time::Duration::from_secs(6),
+            ..sent.clone()
+        },
+        NewCall {
+            dedup: Some(DedupSpec::of("scope", "key", [1; 32])),
+            ..sent.clone()
+        },
+        NewCall {
+            quotas: vec![QuotaCheck::Concurrency {
+                name: "q".to_owned(),
+                key_hash: [2; 32],
+                max_in_flight: 1,
+            }],
+            ..sent.clone()
+        },
+    ];
+
+    for other in others {
+        assert!(!sent.is_the_same_call_as(&other), "{other:?}");
+    }
 }

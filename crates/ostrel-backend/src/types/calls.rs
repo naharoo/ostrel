@@ -35,6 +35,20 @@ pub struct NewCall {
     pub span_id: SpanId,
 }
 
+impl NewCall {
+    /// Whether `other` is a send of the same admission: everything but the span id, which a send again may draw
+    /// anew and a Backend ignores because the first send's id stands.
+    pub fn is_the_same_call_as(&self, other: &Self) -> bool {
+        self.call_id == other.call_id
+            && self.op == other.op
+            && self.record == other.record
+            && self.deadline == other.deadline
+            && self.dispatch_grace == other.dispatch_grace
+            && self.dedup == other.dedup
+            && self.quotas == other.quotas
+    }
+}
+
 /// SHA-256 hashes identifying a call's Dedup Record and the request it was admitted with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DedupSpec {
@@ -173,6 +187,17 @@ pub enum ClaimSpanIdsError {
 }
 
 impl ClaimRequest {
+    /// Whether `other` is a send of the same claim: everything but the span ids, which a send again may draw
+    /// anew and a Backend ignores because the first send's ids stand.
+    pub fn is_the_same_claim_as(&self, other: &Self) -> bool {
+        self.claim_id == other.claim_id
+            && self.reg_id == other.reg_id
+            && self.session_id == other.session_id
+            && self.node_id == other.node_id
+            && self.max == other.max
+            && self.lease_ttl == other.lease_ttl
+    }
+
     /// Whether the claim carries one span id for each invocation it may take and no id twice.
     pub fn check_span_ids(&self) -> Result<(), ClaimSpanIdsError> {
         if usize::try_from(self.max) != Ok(self.attempt_span_ids.len()) {

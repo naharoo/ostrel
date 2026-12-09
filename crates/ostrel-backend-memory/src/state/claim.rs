@@ -3,7 +3,8 @@ use std::time::Duration;
 
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{
-    AttemptRecord, CallState, ClaimRequest, ExpiryKind, Invocation, Registration,
+    AttemptRecord, CallState, ClaimRequest, ClaimSpanIdsError, ExpiryKind, Invocation,
+    Registration, SpanId,
 };
 use ostrel_proto::identifiers::{AttemptRef, Ts};
 
@@ -20,6 +21,8 @@ pub(crate) enum ClaimError {
     #[error("the attempt lease is unusable: {0}")]
     LeaseTtl(#[from] TtlError),
     #[error(transparent)]
+    SpanIds(#[from] ClaimSpanIdsError),
+    #[error(transparent)]
     Replay(#[from] ClaimReplayError),
 }
 
@@ -27,9 +30,11 @@ impl From<ClaimError> for BackendError {
     fn from(error: ClaimError) -> Self {
         match error {
             ClaimError::Replay(replay) => replay.into(),
-            ClaimError::NoInvocations | ClaimError::LeaseTtl(_) => Self::Invalid {
-                detail: error.to_string(),
-            },
+            ClaimError::NoInvocations | ClaimError::LeaseTtl(_) | ClaimError::SpanIds(_) => {
+                Self::Invalid {
+                    detail: error.to_string(),
+                }
+            }
         }
     }
 }
@@ -51,6 +56,7 @@ impl State {
         now: Ts,
     ) -> Result<Vec<Invocation>, ClaimError> {
         let max = NonZeroU32::new(request.max).ok_or(ClaimError::NoInvocations)?;
+        request.check_span_ids()?;
         let lease_expires_at = expires_at(now, request.lease_ttl)?;
         if let Some(invocations) = self.claim_replays.replay(&request, now)? {
             return Ok(invocations);
@@ -113,7 +119,8 @@ impl State {
                 break;
             }
             for queued in round {
-                started.push(self.start_attempt(claimer, queued));
+                let span_id = claimer.request.attempt_span_ids.get(started.len()).copied();
+                started.push(self.start_attempt(claimer, queued, span_id));
             }
         }
         started
@@ -123,7 +130,12 @@ impl State {
         clippy::expect_used,
         reason = "a queued invocation is always of the current attempt of its QUEUED call: every transition that changes either deletes the invocation"
     )]
-    fn start_attempt(&mut self, claimer: &Claimer<'_>, queued: QueuedInvocation) -> Invocation {
+    fn start_attempt(
+        &mut self,
+        claimer: &Claimer<'_>,
+        queued: QueuedInvocation,
+        span_id: Option<SpanId>,
+    ) -> Invocation {
         let attempt_ref = queued.attempt_ref;
         let attempt = AttemptRecord {
             attempt: attempt_ref.attempt,
@@ -138,6 +150,7 @@ impl State {
             stopping: None,
             outcome: None,
             ended_at: None,
+            span_id,
         };
         let started = self
             .calls

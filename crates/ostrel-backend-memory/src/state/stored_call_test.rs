@@ -50,6 +50,7 @@ fn claimed(node_id: NodeId) -> AttemptRecord {
         stopping: None,
         outcome: None,
         ended_at: None,
+        span_id: None,
     }
 }
 

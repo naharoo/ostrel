@@ -6,7 +6,7 @@ use ostrel_proto::identifiers::NodeId;
 
 use super::broadcast::{broadcast_call, broadcast_to};
 use super::dedup::{concurrently, idempotent};
-use super::retrying::{attempt_of, branch_of, dispatch_attempt, lost};
+use super::retrying::{SHORT_LEASE, attempt_of, branch_of, dispatch_attempt, lost};
 use super::samples::{
     claim_request, claim_span_ids, group, later, new_call, op, registration, session, span_id,
     unicast_attempt,
@@ -14,10 +14,12 @@ use super::samples::{
 use super::scenarios::{GROUP, ok_result, queue, queued_call, record_of, run};
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::types::{
-    Admission, CallState, ClaimRequest, Invocation, Made, NewCall, Next, SpanId, Transition,
+    Admission, CallState, ClaimRequest, Invocation, Made, NewCall, Next, Registration, SpanId,
+    Transition,
 };
 use crate::{Backend, BackendError};
 
+const LONG_LEASE: std::time::Duration = std::time::Duration::from_secs(600);
 const BACKOFF: std::time::Duration = std::time::Duration::from_secs(2);
 
 fn create() -> ostrel_proto::identifiers::OpId {
@@ -157,42 +159,56 @@ pub async fn f254_each_attempt_of_a_call_has_the_span_id_of_its_own_claim_across
 ) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
-    let running = run(&fixture, new_call(&create(), conformance_start())).await?;
-    let call_id = running.call_id();
-    let first_claim = format!("claim-of-{call_id}");
-    let first_id = claim_span_ids(&first_claim, 1)[0];
-    assert_eq!(running.invocation.attempt_span_id, Some(first_id));
-    assert_ne!(Some(running.call.span_id), Some(first_id));
+    let call = new_call(&create(), conformance_start());
+    let call_id = call.call_id;
+    let responder = Registration {
+        lease_ttl: LONG_LEASE,
+        ..registration(
+            &session("s1"),
+            NodeId::generate(),
+            &group(GROUP),
+            std::slice::from_ref(&create()),
+        )
+    };
+    backend.register(responder.clone()).await?;
+    queue(backend, &call).await?;
+    let first = claim_one_with(backend, &responder, "claim-of-the-first-attempt").await?;
+    let first_id = claim_span_ids("claim-of-the-first-attempt", 1)[0];
+    assert_eq!(first.attempt_span_id, Some(first_id));
+    assert_ne!(Some(call.span_id), Some(first_id));
 
-    let queue_expires_at = running.call.deadline;
+    fixture.clock().advance(SHORT_LEASE)?;
     let redelivered = backend
         .resolve(lost(
-            &running.attempt(),
-            Next::Redeliver { queue_expires_at },
+            &unicast_attempt(call_id, 1),
+            Next::Redeliver {
+                queue_expires_at: call.deadline,
+            },
         ))
         .await?;
     assert!(
         matches!(redelivered, Transition::Applied(_)),
         "{redelivered:?}"
     );
-    let second = claim_one_with(backend, &running, "claim-of-the-redelivery").await?;
+    let second = claim_one_with(backend, &responder, "claim-of-the-redelivery").await?;
     let second_id = claim_span_ids("claim-of-the-redelivery", 1)[0];
     assert_eq!(second.attempt_span_id, Some(second_id));
 
-    let retry_at = later(conformance_start(), BACKOFF);
+    fixture.clock().advance(SHORT_LEASE)?;
+    let retry_at = later(backend.now().await?, BACKOFF);
     let retried = backend
         .resolve(lost(&unicast_attempt(call_id, 2), Next::RetryAt(retry_at)))
         .await?;
     assert!(matches!(retried, Transition::Applied(_)), "{retried:?}");
     fixture.clock().set(retry_at)?;
     let dispatched = backend
-        .dispatch(&call_id, dispatch_attempt(3, running.call.deadline))
+        .dispatch(&call_id, dispatch_attempt(3, call.deadline))
         .await?;
     assert!(
         matches!(dispatched, Transition::Applied(_)),
         "{dispatched:?}"
     );
-    let third = claim_one_with(backend, &running, "claim-of-the-retry").await?;
+    let third = claim_one_with(backend, &responder, "claim-of-the-retry").await?;
     let third_id = claim_span_ids("claim-of-the-retry", 1)[0];
     assert_eq!(third.attempt_span_id, Some(third_id));
 
@@ -209,11 +225,7 @@ pub async fn f254_each_attempt_of_a_call_has_the_span_id_of_its_own_claim_across
             .len(),
         3
     );
-    assert_eq!(
-        record.span_id,
-        Some(running.call.span_id),
-        "the call keeps its own"
-    );
+    assert_eq!(record.span_id, Some(call.span_id), "the call keeps its own");
     assert_eq!(
         branch_of(backend, &call_id)
             .await?
@@ -229,11 +241,14 @@ pub async fn f254_each_attempt_of_a_call_has_the_span_id_of_its_own_claim_across
 
 async fn claim_one_with<B: Backend>(
     backend: &B,
-    running: &super::scenarios::Running,
+    responder: &Registration,
     claim_id: &str,
 ) -> Result<Invocation, ConformanceError> {
     backend
-        .claim_invocations(claim_request(&running.responder, claim_id, 1))
+        .claim_invocations(ClaimRequest {
+            lease_ttl: SHORT_LEASE,
+            ..claim_request(responder, claim_id, 1)
+        })
         .await?
         .pop()
         .ok_or(ConformanceError::Setup {
@@ -426,7 +441,11 @@ pub async fn f257_each_branch_attempt_of_a_broadcast_has_its_own_span_id<F: Back
     backend
         .dispatch(
             &call.call_id,
-            broadcast_to(&["eu", "us", "ap"], None, call.deadline),
+            broadcast_to(
+                &["eu", "us", "ap"],
+                Some(crate::types::CollectRule::All),
+                call.deadline,
+            ),
         )
         .await?;
     let mut given = Vec::new();
