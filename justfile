@@ -41,6 +41,11 @@ demo:
     cargo build --package ostrel-e2e --bins --locked
     cargo run --package ostrel-e2e --example m1_demo --locked
 
+# The second milestone's demo: a call that survives a killed Responder, and a throttle with its retry_after (needs Docker)
+demo-m2:
+    cargo build --package ostrel-e2e --bins --locked
+    cargo run --package ostrel-e2e --example m2_demo --locked
+
 # API docs, rustdoc warnings denied
 doc:
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --locked
@@ -63,4 +68,4 @@ bench:
 ready: fmt-check lint arch test doc deny
 
 # Everything CI runs
-ci: ready e2e demo
+ci: ready e2e demo demo-m2

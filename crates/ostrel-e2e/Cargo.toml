@@ -46,6 +46,10 @@ path = "src/bin/responder.rs"
 name = "m1_demo"
 path = "../../examples/m1/demo.rs"
 
+[[example]]
+name = "m2_demo"
+path = "../../examples/m2/demo.rs"
+
 [[test]]
 name = "e2e"
 path = "tests/e2e/main.rs"
