@@ -7,8 +7,8 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use futures_util::StreamExt;
-use futures_util::stream;
+use futures_util::stream::{self, Peekable};
+use futures_util::{FutureExt, StreamExt};
 use ostrel_backend::Clock;
 use ostrel_backend::types::{Channel, Event, EventStream, GroupInfo, Transition};
 use ostrel_proto::identifiers::{CallId, OpId, Ts};
@@ -283,7 +283,7 @@ impl<'a> Dispatcher<'a> {
                 biased;
                 () = pass_due(local, next_pass), if pass.is_none() => {
                     next_pass = instant_after(local.now(), self.recheck_interval);
-                    if notified && events.is_none() {
+                    if notified && events.as_mut().is_none_or(has_ended) {
                         events = self.subscribe_to_membership().await;
                     }
                     pass = Some(Box::pin(self.renew_waiters()));
@@ -298,9 +298,9 @@ impl<'a> Dispatcher<'a> {
         }
     }
 
-    async fn subscribe_to_membership(&self) -> Option<EventStream> {
+    async fn subscribe_to_membership(&self) -> Option<Peekable<EventStream>> {
         match self.backend.subscribe(&[Channel::Membership]).await {
-            Ok(events) => Some(events),
+            Ok(events) => Some(events.peekable()),
             Err(error) => {
                 tracing::warn!(%error, "the waiters could not subscribe to membership changes; their pass polls");
                 None
@@ -368,10 +368,16 @@ async fn running(pass: &mut Option<Pin<Box<dyn Future<Output = ()> + Send + '_>>
     }
 }
 
+/// Whether the subscription ended, which a pass finds out itself because the end may come together with the
+/// tick that starts the pass; an event waiting is left for the stream's own arm.
+fn has_ended(events: &mut Peekable<EventStream>) -> bool {
+    matches!(Pin::new(events).peek().now_or_never(), Some(None))
+}
+
 /// The next event, or `None` once the subscription ended; never ready while there is no subscription.
-async fn next_event(events: &mut Option<EventStream>) -> Option<Event> {
+async fn next_event(events: &mut Option<Peekable<EventStream>>) -> Option<Event> {
     match events {
-        Some(stream) => std::future::poll_fn(|context| stream.as_mut().poll_next(context)).await,
+        Some(stream) => stream.next().await,
         None => std::future::pending().await,
     }
 }
