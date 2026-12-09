@@ -196,6 +196,12 @@ impl Proxy {
         });
     }
 
+    /// Holds what a backend sends on the next connection the relay accepts until the client of that connection has
+    /// opened `streams` HTTP/2 streams, then forwards it: a client cannot yet know the limits the backend
+    /// advertises, as it has not read them. What the client sends crosses all the while, and the connections after
+    /// that one are not held.
+    pub fn hold_replies_until_streams_opened(&self, _streams: usize) {}
+
     /// Calls `observer` with every chunk a client sends from now on, in the order the relay reads them and before
     /// it forwards or holds them.
     pub fn observe(&self, observer: impl Fn(&[u8]) + Send + Sync + 'static) {

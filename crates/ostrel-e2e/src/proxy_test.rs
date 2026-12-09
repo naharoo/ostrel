@@ -638,3 +638,105 @@ async fn a_redis_commands_hold_from_a_command_second_in_its_chunk_lets_what_a_ba
     proxy.release();
     assert_eq!(read_exactly(&mut server, chunk.len()).await, chunk);
 }
+
+/// The bytes a client writes to open a connection and `streams` streams, with a setting and a window update
+/// among them that open none.
+fn client_bytes(streams: u32) -> Vec<u8> {
+    let mut bytes = crate::h2_streams::PREFACE.to_vec();
+    bytes.extend([0, 0, 0, 4, 0, 0, 0, 0, 0]);
+    bytes.extend([0, 0, 4, 8, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+    for stream in 0..streams {
+        bytes.extend([0, 0, 0, 1, 0]);
+        bytes.extend((stream * 2 + 1).to_be_bytes());
+    }
+    bytes
+}
+
+async fn until_replies_held(proxy: &Proxy, count: usize) {
+    until("the relay holding replies", GRACE, || async {
+        (proxy.held_replies() == count).then_some(())
+    })
+    .await
+    .expect("the relay holds exactly what the backend sent");
+}
+
+#[tokio::test]
+async fn what_a_backend_sends_is_held_until_the_client_has_opened_the_streams_asked_for() {
+    let backend = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port is free");
+    let proxy = Proxy::start(vec![backend.local_addr().expect("an address")])
+        .await
+        .expect("the proxy starts");
+    proxy.hold_replies_until_streams_opened(2);
+    let mut client = TcpStream::connect(proxy.address()).await.expect("accepted");
+    let mut node = accepted_by(&backend).await;
+    let first = client_bytes(1);
+
+    client
+        .write_all(&first)
+        .await
+        .expect("the relay takes bytes");
+    node.write_all(b"settings")
+        .await
+        .expect("the backend writes");
+    until_replies_held(&proxy, 1).await;
+
+    assert_eq!(
+        read_exactly(&mut node, first.len()).await,
+        first,
+        "what the client sends crosses while the replies are held"
+    );
+    assert!(would_block(&client), "a stream is missing");
+    client
+        .write_all(&[0, 0, 0, 1, 0, 0, 0, 0, 3])
+        .await
+        .expect("the relay takes bytes");
+    assert_eq!(read_exactly(&mut client, 8).await, b"settings");
+    until_replies_held(&proxy, 0).await;
+}
+
+#[tokio::test]
+async fn the_hold_of_the_next_connection_does_not_reach_the_connections_after_it() {
+    let backend = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port is free");
+    let proxy = Proxy::start(vec![backend.local_addr().expect("an address")])
+        .await
+        .expect("the proxy starts");
+    proxy.hold_replies_until_streams_opened(2);
+    let _held = TcpStream::connect(proxy.address()).await.expect("accepted");
+    let _held_node = accepted_by(&backend).await;
+    let mut second = TcpStream::connect(proxy.address()).await.expect("accepted");
+    let mut second_node = accepted_by(&backend).await;
+
+    second_node
+        .write_all(b"settings")
+        .await
+        .expect("the backend writes");
+
+    assert_eq!(read_exactly(&mut second, 8).await, b"settings");
+}
+
+#[tokio::test]
+async fn a_hold_for_more_streams_than_the_client_opens_releases_nothing() {
+    let backend = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port is free");
+    let proxy = Proxy::start(vec![backend.local_addr().expect("an address")])
+        .await
+        .expect("the proxy starts");
+    proxy.hold_replies_until_streams_opened(3);
+    let mut client = TcpStream::connect(proxy.address()).await.expect("accepted");
+    let mut node = accepted_by(&backend).await;
+    let two = client_bytes(2);
+
+    client.write_all(&two).await.expect("the relay takes bytes");
+    node.write_all(b"settings")
+        .await
+        .expect("the backend writes");
+    until_replies_held(&proxy, 1).await;
+
+    assert_eq!(read_exactly(&mut node, two.len()).await, two);
+    assert!(would_block(&client), "a third stream is missing");
+}

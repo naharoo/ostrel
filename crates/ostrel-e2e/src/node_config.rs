@@ -101,6 +101,9 @@ pub struct Extra {
     pub sections: Vec<String>,
     /// The labels the node's one data listener exposes; empty leaves the listener on its default label.
     pub listener_expose: Vec<String>,
+    /// How many streams one connection to the node's data listener may carry at once; unset leaves the listener's
+    /// default.
+    pub listener_max_concurrent_streams: Option<u32>,
     /// The `--log-level` the node starts with, where a scenario needs more than the default.
     pub log_level: Option<String>,
     /// How long a node waits for the answer of one Redis command; unset is `REDIS_COMMAND_TIMEOUT_NO_DELAY_REACHES`.
