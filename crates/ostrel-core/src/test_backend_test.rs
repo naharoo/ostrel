@@ -9,12 +9,12 @@ use bytes::Bytes;
 use ostrel_backend::types::{
     Admission, AppErrorBlob, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     BranchRecord, CallFilter, CallSelector, CallState, CallSummary, CancelRequest, CancelResult,
-    Capabilities, Channel, ClaimId, ClaimRequest, CollectRule, Completion, Cursor,
-    DedupRecordState, DedupSpec, DispatchSpec, Event, ExpiryKind, ExpirySubject, GroupInfo,
-    Invocation, LeaseState, Made, NewCall, Next, NodeInfo, Page, Paged, QuotaCheck, RegFilter,
-    RegRenewal, Registration, Resolve, ResolveReason, ResolveTarget, RevisionNumber, RevisionWrite,
-    Seq, SessionId, StateFilter, StreamItem, StreamRef, SweepKind, Target, Transition, WrappedDek,
-    quota_key_hash,
+    Capabilities, Channel, ClaimContinuation, ClaimId, ClaimRequest, Claimed, CollectRule,
+    Completion, Cursor, DedupRecordState, DedupSpec, DispatchSpec, Event, ExpiryKind,
+    ExpirySubject, GroupInfo, Invocation, LeaseState, Made, NewCall, Next, NodeInfo, Page, Paged,
+    QuotaCheck, RegFilter, RegRenewal, Registration, Resolve, ResolveReason, ResolveTarget,
+    RevisionNumber, RevisionWrite, Seq, SessionId, StateFilter, StreamItem, StreamRef, SweepKind,
+    Target, Transition, WrappedDek, quota_key_hash,
 };
 use ostrel_backend::{Backend, BackendError, Clock, ManualClock};
 use ostrel_proto::identifiers::{
@@ -6249,32 +6249,43 @@ async fn the_fake_passes_over_at_most_the_bound_of_a_queue_and_says_it_stopped()
             .unwrap();
 
         assert_eq!(
-            (claimed.len(), claimed.stopped_at_bound),
+            (claimed.invocations.len(), claimed.continuation.is_some()),
             expected,
             "{junk} entries passed over ahead of the claimable one"
         );
     }
 }
 
+fn continuing(registration: &Registration, claim_id: &str, after: &Claimed) -> ClaimRequest {
+    ClaimRequest {
+        continuation: after.continuation.clone(),
+        ..claim(registration.reg_id, &registration.session_id, claim_id, 4)
+    }
+}
+
 #[tokio::test]
-async fn the_fake_goes_on_from_the_cursor_and_ends_the_sweep_at_the_end_of_the_queue() {
+async fn the_fake_goes_on_from_the_continuation_and_a_claim_without_one_starts_at_the_head() {
     let clock = backend_clock();
     let backend = FakeBackend::new(Arc::clone(&clock));
     let (claimable, registration) = junk_ahead_of_one_claimable(&backend, &clock, 600).await;
-    let mut answers = Vec::new();
-    for number in 1..=3 {
-        let claimed = backend
-            .claim_invocations(claim(
-                registration.reg_id,
-                &registration.session_id,
-                &format!("c-{number}"),
-                4,
-            ))
-            .await
-            .unwrap();
-        answers.push((claimed.len(), claimed.stopped_at_bound));
-    }
-    let after = backend
+    let first = backend
+        .claim_invocations(claim(
+            registration.reg_id,
+            &registration.session_id,
+            "c-1",
+            4,
+        ))
+        .await
+        .unwrap();
+    let second = backend
+        .claim_invocations(continuing(&registration, "c-2", &first))
+        .await
+        .unwrap();
+    let third = backend
+        .claim_invocations(continuing(&registration, "c-3", &second))
+        .await
+        .unwrap();
+    let fresh = backend
         .claim_invocations(claim(
             registration.reg_id,
             &registration.session_id,
@@ -6284,16 +6295,19 @@ async fn the_fake_goes_on_from_the_cursor_and_ends_the_sweep_at_the_end_of_the_q
         .await
         .unwrap();
 
-    assert_eq!(answers, vec![(0, true), (0, true), (1, false)]);
+    let answers: Vec<_> = [&first, &second, &third, &fresh]
+        .iter()
+        .map(|claimed| (claimed.invocations.len(), claimed.continuation.is_some()))
+        .collect();
     assert_eq!(
-        after.invocations,
-        Vec::new(),
-        "the claimable call was taken once: {claimable:?}"
+        answers,
+        vec![(0, true), (0, true), (1, false), (0, true)],
+        "the chain reaches the claimable call in three claims and takes it once ({claimable:?}); a claim without a continuation passes the bound again from the head"
     );
 }
 
 #[tokio::test]
-async fn a_claim_the_fake_replays_returns_its_stopped_answer_and_moves_the_cursor_once() {
+async fn a_claim_the_fake_replays_returns_its_stopped_answer_with_its_continuation() {
     let clock = backend_clock();
     let backend = FakeBackend::new(Arc::clone(&clock));
     let (_, registration) = junk_ahead_of_one_claimable(&backend, &clock, 257).await;
@@ -6302,22 +6316,47 @@ async fn a_claim_the_fake_replays_returns_its_stopped_answer_and_moves_the_curso
     let first = backend.claim_invocations(request.clone()).await.unwrap();
     let again = backend.claim_invocations(request).await.unwrap();
     let next = backend
+        .claim_invocations(continuing(&registration, "c-2", &first))
+        .await
+        .unwrap();
+
+    assert!(first.continuation.is_some(), "the first claim stopped");
+    assert_eq!(again, first);
+    assert_eq!(
+        (next.invocations.len(), next.continuation.is_some()),
+        (1, false)
+    );
+}
+
+#[tokio::test]
+async fn the_fake_refuses_a_continuation_of_another_registration_or_a_garbled_one() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let (_, registration) = junk_ahead_of_one_claimable(&backend, &clock, 257).await;
+    let first = backend
         .claim_invocations(claim(
             registration.reg_id,
             &registration.session_id,
-            "c-2",
+            "c-1",
             4,
         ))
         .await
         .unwrap();
+    let foreign = ClaimRequest {
+        reg_id: RegId::generate(),
+        ..continuing(&registration, "c-2", &first)
+    };
+    let garbled = ClaimRequest {
+        continuation: Some(ClaimContinuation::try_from("garbled").unwrap()),
+        ..continuing(&registration, "c-3", &first)
+    };
 
-    assert_eq!(
-        (
-            first.stopped_at_bound,
-            again.stopped_at_bound,
-            next.len(),
-            next.stopped_at_bound
-        ),
-        (true, true, 1, false)
-    );
+    for request in [foreign, garbled] {
+        let refused = backend.claim_invocations(request).await.unwrap_err();
+
+        assert!(
+            matches!(&refused, BackendError::Invalid { detail } if detail.contains("is not a continuation handed out by a claim of registration")),
+            "{refused:?}"
+        );
+    }
 }

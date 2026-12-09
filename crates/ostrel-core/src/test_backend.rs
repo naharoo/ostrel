@@ -34,9 +34,9 @@ use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptRecord, AttemptResult, AttemptState,
     AuditEvent, AuditFilter, BranchRecord, CallFilter, CallMove, CallRecord, CallSelector,
     CallState, CallSummary, CancelMark, CancelReason, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimId, ClaimRequest, Claimed, CollectRule, Completion, ContractChange,
-    ContractChanges, Cursor, DecidedOutcome, DedupRecord, DedupRecordState, DedupTerms,
-    DispatchSpec, DispatchedAttempt, Event, EventStream, Expired, ExpiryId, ExpiryKind,
+    Channel, ClaimContinuation, ClaimId, ClaimRequest, Claimed, CollectRule, Completion,
+    ContractChange, ContractChanges, Cursor, DecidedOutcome, DedupRecord, DedupRecordState,
+    DedupTerms, DispatchSpec, DispatchedAttempt, Event, EventStream, Expired, ExpiryId, ExpiryKind,
     ExpirySubject, GroupInfo, Invocation, LeaseState, LedTo, Made, Moved, NewCall, Next, NodeInfo,
     Page, Paged, PutRevision, RecordEffect, RegFilter, RegRenewal, Registration, RegistrationInfo,
     ReportId, Resolve, ResolveReason, ResolveTarget, Revision, RevisionMeta, RevisionNumber,
@@ -604,8 +604,6 @@ struct FakeState {
     registrations: BTreeMap<RegId, StoredRegistration>,
     /// The invocations each claim handed out, so a replay by claim id returns them again.
     claim_replays: BTreeMap<ClaimId, Claimed>,
-    /// Where each registration's next claim goes on in its queue, as the last call it passed over or took.
-    claim_cursors: BTreeMap<RegId, CallId>,
     admit_replies: VecDeque<AdmitReply>,
     /// The gates the next `call` reads wait on, after they have read, one gate per read.
     call_holds: VecDeque<Arc<AdmitGate>>,
@@ -1379,6 +1377,11 @@ impl FakeBackend {
                 detail: "a claim needs a max of at least one invocation".to_owned(),
             });
         }
+        let after = request
+            .continuation
+            .as_ref()
+            .map(|continuation| continuation_position(continuation, &request.reg_id))
+            .transpose()?;
         let answer_lost = failing(&mut state, FailingMethod::ClaimAnswerLost);
         if let Some(replayed) = state.claim_replays.get(&request.claim_id) {
             if answer_lost {
@@ -1395,12 +1398,7 @@ impl FakeBackend {
             .map(|stored| stored.registration.clone());
         let claimed = match held {
             Some(registration) => {
-                let cursor = state.claim_cursors.get(&registration.reg_id).copied();
-                let scan = scan_queue(&state, &registration, now, request.max, cursor);
-                match scan.cursor {
-                    Some(at) => state.claim_cursors.insert(registration.reg_id, at),
-                    None => state.claim_cursors.remove(&registration.reg_id),
-                };
+                let scan = scan_queue(&state, &registration, now, request.max, after);
                 let invocations = scan
                     .taken
                     .into_iter()
@@ -1415,10 +1413,13 @@ impl FakeBackend {
                         )
                     })
                     .collect();
+                let continuation = scan
+                    .stopped_at
+                    .map(|last| continuation_after(&registration.reg_id, last));
                 Claimed {
                     invocations,
-                    stopped_at_bound: scan.stopped_at_bound,
-                    continuation: None,
+                    stopped_at_bound: continuation.is_some(),
+                    continuation,
                 }
             }
             None => Claimed::default(),
@@ -3095,38 +3096,56 @@ fn invalid_registration(registration: &Registration) -> Option<String> {
         })
 }
 
-/// What a claim read of the registration's queue: what it takes, whether it stopped at the bound, and where its
-/// next claim goes on.
+/// What a claim read of the registration's queue: what it takes, and where it stopped if it stopped at the bound.
 struct QueueScan {
     taken: Vec<(CallId, Branch)>,
-    stopped_at_bound: bool,
-    cursor: Option<CallId>,
+    stopped_at: Option<CallId>,
 }
 
-/// Reads the registration's queue, oldest call id first, forward from `cursor`, as the adapters read a queue: it
-/// takes at most `max` of the invocations the registration may claim, passes over the ones it may not (a queue
-/// expiry that has come) and stops at `CLAIM_PASS_BOUND` of them. A scan that reaches the end of the queue leaves
-/// no cursor; one that stopped at the bound, or began at a cursor and filled its max, leaves the last entry it
-/// passed over or took.
+/// The continuation of a claim of `reg_id` that stopped after the call `last`.
+#[expect(
+    clippy::expect_used,
+    reason = "a continuation starts with a registration id, which is never empty"
+)]
+fn continuation_after(reg_id: &RegId, last: CallId) -> ClaimContinuation {
+    ClaimContinuation::try_from(format!("{reg_id};{last}"))
+        .expect("a continuation starts with a registration id")
+}
+
+/// The call a continuation handed out for `reg_id` says its claim stopped after.
+fn continuation_position(continuation: &ClaimContinuation, reg_id: &RegId) -> Result<CallId> {
+    continuation
+        .as_str()
+        .split_once(';')
+        .filter(|(handed_out, _)| *handed_out == reg_id.to_string())
+        .and_then(|(_, last)| last.parse().ok())
+        .ok_or_else(|| BackendError::Invalid {
+            detail: format!(
+                "{continuation:?} is not a continuation handed out by a claim of registration {reg_id}"
+            ),
+        })
+}
+
+/// Reads the registration's queue, oldest call id first, after the call `after` if the claim goes on from a
+/// continuation, as the adapters read a queue: it takes at most `max` of the invocations the registration may
+/// claim, passes over the ones it may not (a queue expiry that has come) and stops at `CLAIM_PASS_BOUND` of them.
 fn scan_queue(
     state: &FakeState,
     registration: &Registration,
     now: Ts,
     max: u32,
-    cursor: Option<CallId>,
+    after: Option<CallId>,
 ) -> QueueScan {
     let limit = usize::try_from(max).unwrap_or(usize::MAX);
     let bound = usize::try_from(CLAIM_PASS_BOUND).unwrap_or(usize::MAX);
     let mut scan = QueueScan {
         taken: Vec::new(),
-        stopped_at_bound: false,
-        cursor: None,
+        stopped_at: None,
     };
     let mut passed = 0;
-    let mut last = None;
-    let mut reached_the_end = true;
+    let mut last = after;
     for (call_id, stored) in &state.admitted {
-        if cursor.is_some_and(|at| *call_id <= at) || !registration.ops.contains(&stored.call.op) {
+        if after.is_some_and(|at| *call_id <= at) || !registration.ops.contains(&stored.call.op) {
             continue;
         }
         let queued = stored
@@ -3148,21 +3167,16 @@ fn scan_queue(
         if expires_at > now {
             scan.taken.push((*call_id, branch));
             if scan.taken.len() == limit {
-                last = Some(*call_id);
-                reached_the_end = false;
                 break;
             }
         } else if passed == bound {
-            scan.stopped_at_bound = true;
-            reached_the_end = false;
+            scan.stopped_at = last;
             break;
         } else {
             passed += 1;
         }
         last = Some(*call_id);
     }
-    let continues = scan.stopped_at_bound || (cursor.is_some() && !reached_the_end);
-    scan.cursor = if continues { last.or(cursor) } else { None };
     scan
 }
 

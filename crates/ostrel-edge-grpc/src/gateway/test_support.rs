@@ -1056,7 +1056,7 @@ impl FakeNode {
                 node.asked().given_up.extend(given_up);
                 let claim = session
                     .registrations
-                    .pending_claim(&session.instance.session_id, &reg_id)
+                    .pending_claim(&session.instance.session_id, &reg_id, None)
                     .ok()
                     .flatten();
                 node.asked().claimed.push(reg_id);
@@ -1312,7 +1312,7 @@ fn claimed(
 ) -> (Session, Result<Vec<Invocation>, RegistrationError>) {
     let allowed = session
         .registrations
-        .pending_claim(&session.instance.session_id, &reg_id)
+        .pending_claim(&session.instance.session_id, &reg_id, None)
         .ok()
         .flatten()
         .map_or(0, |pending| pending.max.get());
@@ -1336,7 +1336,7 @@ fn claimed(
         Err(RegistrationError::Backend(error)) => {
             let repeated = session
                 .registrations
-                .claim_failed(&reg_id, &error, now)
+                .claim_failed(&reg_id, &error, now, None)
                 .expect("the registration a claim failed for is held");
             if repeated {
                 Ok(Vec::new())

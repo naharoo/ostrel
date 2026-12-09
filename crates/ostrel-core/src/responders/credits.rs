@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::ops::Bound;
 
-use ostrel_backend::types::{Channel, ClaimId, RegRenewal, SessionId};
+use ostrel_backend::types::{Channel, ClaimContinuation, ClaimId, RegRenewal, SessionId};
 use ostrel_backend::{BackendError, CLAIM_REPLAY_WINDOW};
 use ostrel_proto::identifiers::{AttemptRef, RegId};
 use tokio::time::Instant;
@@ -47,9 +47,11 @@ struct HeldRegistration {
 }
 
 /// A claim the Backend did not answer in a way that says what it took.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct UnansweredClaim {
     max: NonZeroU32,
+    /// The continuation the claim carried, which its repeat carries too: it is the same claim.
+    continuation: Option<ClaimContinuation>,
     /// The monotonic time when the claim was first tried, from which its replay window runs. The Backend's
     /// window is a duration it keeps the claim for, so it is counted on a clock a step of the node's wall
     /// clock cannot move, and the node's window ends no later than the Backend's. A repeat sent just inside the
@@ -66,11 +68,13 @@ pub struct GivenUpClaim {
 }
 
 /// The next claim of a registration: a new one while it has credits, or the repeat of one whose answer is
-/// unknown, which asks for the invocations it first asked for whatever the credits are now.
+/// unknown, which asks for the invocations it first asked for, and carries the continuation it first carried,
+/// whatever the credits are now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingClaim {
     pub claim_id: ClaimId,
     pub max: NonZeroU32,
+    pub continuation: Option<ClaimContinuation>,
 }
 
 /// What a grant of credits did to a registration.
@@ -239,24 +243,29 @@ impl SessionRegistrations {
     }
 
     /// The claim the registration makes next: the repeat of one whose answer is unknown, else a new one with
-    /// as many invocations as it has credits; none while it has neither.
+    /// as many invocations as it has credits that goes on from `continuing`, the continuation of the claim
+    /// before it in the same loop, or starts at the head of each queue without one; none while it has neither
+    /// a claim to repeat nor credits.
     pub fn pending_claim(
         &self,
         session_id: &SessionId,
         reg_id: &RegId,
+        continuing: Option<ClaimContinuation>,
     ) -> Result<Option<PendingClaim>, UnknownRegistration> {
         let held = self.claim_entry(reg_id)?;
-        Ok(held
-            .unanswered
-            .map(|unanswered| unanswered.max)
-            .or_else(|| NonZeroU32::new(held.credits))
-            .map(|max| PendingClaim {
-                claim_id: claim_id_of(session_id, reg_id, held.claims),
-                max,
-            }))
+        let (max, continuation) = match &held.unanswered {
+            Some(unanswered) => (Some(unanswered.max), unanswered.continuation.clone()),
+            None => (NonZeroU32::new(held.credits), continuing),
+        };
+        Ok(max.map(|max| PendingClaim {
+            claim_id: claim_id_of(session_id, reg_id, held.claims),
+            max,
+            continuation,
+        }))
     }
 
-    /// Notes that the Backend failed a claim of the registration, tried at the monotonic time `now`. Only
+    /// Notes that the Backend failed a claim of the registration that carried `continuation`, tried at the
+    /// monotonic time `now`. Only
     /// an error that says the claim was not applied says it took nothing. A lost answer, and an internal
     /// failure, which the Redis adapter reports for a script that failed after it wrote and which a script
     /// does not roll back, leave the answer unknown, from the first try of the claim on. Whether the claim was
@@ -266,6 +275,7 @@ impl SessionRegistrations {
         reg_id: &RegId,
         error: &BackendError,
         now: Instant,
+        continuation: Option<ClaimContinuation>,
     ) -> Result<bool, UnknownRegistration> {
         let held = self.claim_entry_mut(reg_id)?;
         let was_unanswered = held.unanswered.is_some();
@@ -274,6 +284,7 @@ impl SessionRegistrations {
                 if held.unanswered.is_none() {
                     held.unanswered = NonZeroU32::new(held.credits).map(|max| UnansweredClaim {
                         max,
+                        continuation,
                         first_tried: now,
                     });
                 }
@@ -298,6 +309,7 @@ impl SessionRegistrations {
             .iter()
             .filter(|(_, held)| {
                 held.unanswered
+                    .as_ref()
                     .is_some_and(|unanswered| window_has_passed(unanswered.first_tried, now))
             })
             .map(|(reg_id, _)| *reg_id)

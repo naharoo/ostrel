@@ -561,31 +561,32 @@ impl<'a> ResponderSessions<'a> {
             );
         }
         let Some(pending) = held
-            .pending_claim(&instance.session_id, reg_id)
+            .pending_claim(&instance.session_id, reg_id, None)
             .map_err(RegistrationError::UnknownRegistration)?
         else {
             return Ok(Vec::new());
         };
-        let claimed = self.claim_once(instance, held, reg_id, pending).await?;
-        let Some(mut claimed) = claimed else {
+        let Some(first) = self.claim_once(instance, held, reg_id, pending).await? else {
             return Ok(Vec::new());
         };
-        let mut invocations = std::mem::take(&mut claimed.invocations);
-        let mut stopped_at_bound = claimed.stopped_at_bound;
-        while stopped_at_bound {
-            let Ok(Some(pending)) = held.pending_claim(&instance.session_id, reg_id) else {
+        let mut invocations = first.invocations;
+        let mut continuation = first.continuation;
+        while let Some(carried) = continuation.take() {
+            let Ok(Some(pending)) = held.pending_claim(&instance.session_id, reg_id, Some(carried))
+            else {
                 break;
             };
-            let more = match self.claim_once(instance, held, reg_id, pending).await {
-                Ok(Some(more)) => more,
+            match self.claim_once(instance, held, reg_id, pending).await {
+                Ok(Some(more)) => {
+                    continuation = more.continuation;
+                    invocations.extend(more.invocations);
+                }
                 Ok(None) => break,
                 Err(error) => {
                     tracing::warn!(reason = %error, %reg_id, "a claim made again after one that stopped at the bound failed; what the earlier claims took is delivered");
                     break;
                 }
-            };
-            stopped_at_bound = more.stopped_at_bound;
-            invocations.extend(more.invocations);
+            }
         }
         Ok(invocations)
     }
@@ -609,14 +610,14 @@ impl<'a> ResponderSessions<'a> {
                 node_id: self.node_id,
                 max: pending.max.get(),
                 lease_ttl: self.lease_ttl(),
-                continuation: None,
+                continuation: pending.continuation.clone(),
             })
             .await;
         let claimed = match answered {
             Ok(claimed) => claimed,
             Err(error) => {
                 let repeated = held
-                    .claim_failed(reg_id, &error, now)
+                    .claim_failed(reg_id, &error, now, pending.continuation)
                     .map_err(RegistrationError::UnknownRegistration)?;
                 if repeated {
                     tracing::debug!(reason = %error, %reg_id, "the repeat of a claim whose answer is unknown failed again");
@@ -628,6 +629,7 @@ impl<'a> ResponderSessions<'a> {
         held.claimed(
             reg_id,
             claimed
+                .invocations
                 .iter()
                 .map(|invocation| invocation.attempt_ref.clone()),
         )
