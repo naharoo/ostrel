@@ -3198,6 +3198,86 @@ async fn a_duplicate_whose_kept_result_is_gone_is_counted_expired() {
     );
 }
 
+/// A keyed request, and the call that holds its key as `first`.
+async fn keyed_duplicate_fixture() -> (Fixture, CallId) {
+    let mut fixture = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+    (fixture, original())
+}
+
+/// The Backend answers the request with a duplicate of `first` whose kept result is gone.
+fn answer_kept_result_gone(fixture: &Fixture, first: CallId) {
+    script_admission(
+        fixture,
+        Admission::Attached {
+            call_id: first,
+            record_state: DedupRecordState::Completed { cached: false },
+            made: Made::New,
+        },
+    );
+}
+
+/// The duplicate has no call of its own, so its caller's `INTERNAL` is its only count in `ostrel_calls_total`, once,
+/// beside its count in `ostrel_dedup_total`.
+async fn counted_internal_once_beside_expired(fixture: &Fixture) {
+    let metrics = metrics_of(fixture);
+    let refused = pipeline(fixture)
+        .measured_by(Arc::clone(&metrics))
+        .admit(fixture.request.clone())
+        .await;
+    assert!(refused.is_err(), "the duplicate is refused: {refused:?}");
+
+    assert_eq!(
+        refusals_of_op(&metrics, &fixture.request.op, "INTERNAL"),
+        Some(1.0)
+    );
+    assert_eq!(dedup_results(fixture, &metrics), counted_once_as("expired"));
+}
+
+#[tokio::test]
+async fn a_duplicate_whose_kept_result_is_gone_and_whose_call_the_backend_cannot_read_is_counted_internal()
+ {
+    let (fixture, first) = keyed_duplicate_fixture().await;
+    answer_kept_result_gone(&fixture, first);
+    fixture.backend.fail(FailingMethod::Call, 1);
+
+    counted_internal_once_beside_expired(&fixture).await;
+}
+
+#[tokio::test]
+async fn a_duplicate_whose_kept_result_is_gone_and_whose_call_has_no_record_is_counted_internal() {
+    let (fixture, first) = keyed_duplicate_fixture().await;
+    answer_kept_result_gone(&fixture, first);
+
+    counted_internal_once_beside_expired(&fixture).await;
+}
+
+#[tokio::test]
+async fn a_duplicate_whose_kept_result_is_gone_and_whose_call_has_no_outcome_is_counted_internal() {
+    let (fixture, first) = keyed_duplicate_fixture().await;
+    fixture
+        .backend
+        .set_members(&op(&keyed_op("Stamp")), vec![group("eu", 2, 4)]);
+    let stored = pipeline(&fixture)
+        .admit(AdmissionRequest {
+            options: CallOptions::default(),
+            ..fixture.request.clone()
+        })
+        .await
+        .unwrap();
+    let record = fixture
+        .backend
+        .call(&stored.call_id)
+        .await
+        .unwrap()
+        .expect("the call has a record");
+    assert_eq!(record.outcome, None);
+    fixture.backend.set_record(first, record);
+    answer_kept_result_gone(&fixture, first);
+
+    counted_internal_once_beside_expired(&fixture).await;
+}
+
 #[tokio::test]
 async fn a_key_held_for_another_request_is_counted_conflict_once_whether_or_not_the_answer_is_a_replay()
  {
