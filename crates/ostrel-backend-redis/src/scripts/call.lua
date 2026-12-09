@@ -1,6 +1,6 @@
 local call = keys.call(ARGV[1])
 local stored = redis.call('HMGET', call, 'init', 'admitted_at', 'deadline', 'state', 'cancel', 'progress',
-  'expires_at', 'dedup', 'wait_until')
+  'expires_at', 'dedup', 'wait_until', 'span')
 if not stored[1] or has_expired(stored[7], backend_now()) then
   return {'absent'}
 end
@@ -22,7 +22,7 @@ local function attempt_row(number, attempt)
   local stopping = optional(attempt.stopping, function(mark) return {mark.reason, tonumber(mark.since)} end)
   local ended_at = optional(attempt.ended_at, function(at) return {tonumber(at)} end)
   return {number, attempt.group, attempt.reg_id, attempt.session, attempt.node, labels, tonumber(attempt.claimed_at),
-    tonumber(attempt.lease_expires_at), stopping, outcome_row(attempt.outcome), ended_at, attempt.client or ''}
+    tonumber(attempt.lease_expires_at), stopping, outcome_row(attempt.outcome), ended_at, attempt.client or '', attempt.span or ''}
 end
 
 -- The row of the branch `name`: its state, current attempt, retries, redeliveries, outcome, attempts, pending outcome
@@ -72,4 +72,4 @@ local dedup = optional(stored[8], function(name)
   return {scope_hash, key_hash}
 end)
 return {'call', stored[1], tonumber(stored[2]), tonumber(stored[3]), stored[4], outcome, branch_rows, cancel, progress,
-  dedup, expires_at, wait_until, rule, decided}
+  dedup, expires_at, wait_until, rule, decided, stored[10] or ''}

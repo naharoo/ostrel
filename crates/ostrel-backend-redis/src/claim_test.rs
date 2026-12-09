@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use bytes::Bytes;
-use ostrel_backend::types::{ClaimId, RevisionNumber, SessionId};
+use ostrel_backend::types::{ClaimId, RevisionNumber, SessionId, SpanId};
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
@@ -11,6 +11,7 @@ use super::*;
 use crate::error::RedisBackendError;
 use crate::test_support::{create, sample_call, ts};
 
+const SPAN: &str = "00f067aa0ba902b7";
 const REG: &str = "r_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
 const NODE: &str = "n_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
 
@@ -26,7 +27,12 @@ fn request() -> ClaimRequest {
         node_id: NODE.parse().unwrap(),
         max: 3,
         lease_ttl: Duration::from_secs(30),
+        attempt_span_ids: vec![span(1), span(2), span(3)],
     }
+}
+
+fn span(last_byte: u8) -> SpanId {
+    SpanId::try_from([0, 0, 0, 0, 0, 0, 0, last_byte]).unwrap()
 }
 
 fn detail(error: BackendError) -> String {
@@ -53,6 +59,7 @@ fn claimed_row(record: &CallRecordInit, attempt: i64) -> Value {
         Value::Int(attempt),
         Value::Int(61_000_000),
         Value::BulkString(record.encode_to_vec()),
+        text(SPAN),
     ])
 }
 
@@ -85,6 +92,9 @@ fn claim_sends_the_request_and_the_replay_window_in_microseconds() {
             .text(3)
             .text(30_000_000)
             .text(60_000_000)
+            .text("0000000000000001")
+            .text("0000000000000002")
+            .text("0000000000000003")
     );
 }
 
@@ -157,6 +167,7 @@ fn a_claimed_invocation_carries_its_call_and_the_claims_lease() {
             declared_errors: Vec::new(),
             progress_interval: None,
             attempt_deadline: None,
+            attempt_span_id: Some(SPAN.parse().unwrap()),
         }]
     );
 }
@@ -368,4 +379,64 @@ fn an_invocation_that_is_not_a_row_is_unexpected() {
             found: "int(1)".to_owned(),
         }
     );
+}
+
+#[test]
+fn a_claimed_row_without_a_span_id_reads_none() {
+    let call = sample_call();
+    let Value::Array(mut row) = claimed_row(&call.record, 1) else {
+        unreachable!("a claimed row is an array");
+    };
+    row.pop();
+    row.push(text(""));
+
+    let claimed = invocations(claimed(vec![Value::Array(row)])).unwrap();
+
+    assert_eq!(claimed[0].attempt_span_id, None);
+}
+
+#[test]
+fn a_claimed_row_whose_span_id_is_not_a_span_id_is_unexpected() {
+    let call = sample_call();
+    for bad in ["0000000000000000", "not-a-span-id!!!", "00F067AA0BA902B7"] {
+        let Value::Array(mut row) = claimed_row(&call.record, 1) else {
+            unreachable!("a claimed row is an array");
+        };
+        row.pop();
+        row.push(text(bad));
+
+        let error = invocations(claimed(vec![Value::Array(row)])).unwrap_err();
+
+        assert_eq!(
+            internal(&error),
+            &RedisBackendError::UnexpectedReply {
+                script: "claim",
+                expected: "a span id",
+                found: format!("bulk-string('\"{bad}\"')"),
+            },
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn a_claim_whose_span_ids_do_not_match_its_max_is_invalid_before_anything_is_sent() {
+    for span_ids in [vec![span(1)], vec![span(1), span(2), span(3), span(4)]] {
+        let request = ClaimRequest {
+            attempt_span_ids: span_ids,
+            ..request()
+        };
+
+        let error = Claiming::new(&request).unwrap_err();
+
+        assert!(matches!(error, BackendError::Invalid { .. }), "{error:?}");
+    }
+    let repeated = ClaimRequest {
+        attempt_span_ids: vec![span(1), span(2), span(1)],
+        ..request()
+    };
+    assert!(matches!(
+        Claiming::new(&repeated).unwrap_err(),
+        BackendError::Invalid { .. }
+    ));
 }

@@ -919,6 +919,16 @@ fn claim_of(r: &Registration, claim_id: &str, max: u32) -> ClaimRequest {
         node_id: r.node_id,
         max,
         lease_ttl: Duration::from_secs(30),
+        attempt_span_ids: (1..=max)
+            .map(|index| {
+                let mut bytes = [0_u8; 8];
+                bytes[0] = u8::try_from(index).unwrap();
+                for (slot, byte) in bytes[1..].iter_mut().zip(claim_id.bytes()) {
+                    *slot = byte;
+                }
+                ostrel_backend::types::SpanId::try_from(bytes).unwrap()
+            })
+            .collect(),
     }
 }
 
@@ -1172,6 +1182,7 @@ async fn admit_stores_the_call_its_watchdog_and_deadline_entries_and_lists_it_ac
             "pattern",
             "result_retention",
             "scope",
+            "span",
             "state",
             "tenant",
         ]
@@ -3495,4 +3506,58 @@ mod injected_time_of_several_clocks {
             burst: 1,
         }
     }
+}
+
+#[tokio::test]
+async fn a_call_and_an_attempt_stored_without_span_ids_read_none_and_a_replayed_claim_invents_none()
+{
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let call = sample_call();
+    let r = registration("default");
+    backend.register(r.clone()).await.unwrap();
+    backend.admit(call.clone()).await.unwrap();
+    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+    backend
+        .dispatch(&call.call_id, to_default(queue_expires_at))
+        .await
+        .unwrap();
+    let claim = claim_of(&r, "claim-of-the-call", 1);
+    let claimed = backend.claim_invocations(claim.clone()).await.unwrap();
+    assert_eq!(claimed[0].attempt_span_id, Some(claim.attempt_span_ids[0]));
+    let stored = backend.call(&call.call_id).await.unwrap().unwrap();
+    assert_eq!(stored.span_id, Some(call.span_id));
+    assert_eq!(
+        stored.branches[0].attempts[0].span_id,
+        Some(claim.attempt_span_ids[0])
+    );
+
+    let key = format!("test:call:{}", call.call_id);
+    let json = hash_field(&redis, &key, "att::1").await.unwrap();
+    let mut record: serde_json::Value = serde_json::from_str(&json).unwrap();
+    record.as_object_mut().unwrap().remove("span").unwrap();
+    let mut admin = redis.admin().await;
+    let _: () = admin
+        .hset(&key, "att::1", record.to_string())
+        .await
+        .unwrap();
+    let removed: i64 = admin.hdel(&key, "span").await.unwrap();
+    assert_eq!(removed, 1);
+
+    let before_span_ids = backend.call(&call.call_id).await.unwrap().unwrap();
+    let replay = backend
+        .claim_invocations(ostrel_backend::types::ClaimRequest {
+            attempt_span_ids: vec![ostrel_backend::types::SpanId::try_from([9; 8]).unwrap()],
+            ..claim
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(before_span_ids.span_id, None);
+    assert_eq!(before_span_ids.branches[0].attempts[0].span_id, None);
+    assert_eq!(
+        replay.iter().map(|i| i.attempt_span_id).collect::<Vec<_>>(),
+        vec![None],
+        "a replay reads the stored attempt, which has no id, and takes none from the repeat"
+    );
 }

@@ -44,6 +44,7 @@ impl<'r> Claiming<'r> {
         if request.max == 0 {
             return Err(ClaimError::NoInvocations.into());
         }
+        request.check_span_ids()?;
         Ok(Self {
             request,
             lease_ttl: crate::ttl::ttl(request.lease_ttl)?,
@@ -52,14 +53,17 @@ impl<'r> Claiming<'r> {
 
     pub(crate) fn args(&self) -> ScriptArgs {
         let r = self.request;
-        ScriptArgs::new()
+        let args = ScriptArgs::new()
             .text(&r.claim_id)
             .text(r.reg_id)
             .text(&r.session_id)
             .text(r.node_id)
             .text(r.max)
             .text(self.lease_ttl.micros())
-            .text(ostrel_backend::CLAIM_REPLAY_WINDOW.as_micros())
+            .text(ostrel_backend::CLAIM_REPLAY_WINDOW.as_micros());
+        r.attempt_span_ids
+            .iter()
+            .fold(args, |args, span_id| args.text(span_id))
     }
 
     /// The claimed invocations in the order claimed, each built from the record its call was admitted with.
@@ -98,6 +102,7 @@ fn invocation(mut row: Fields, lease_expires_at: Ts, lease_ttl: Duration) -> Res
     };
     let deadline = row.ts()?;
     let record = row.call_record_init()?;
+    let attempt_span_id = row.optional_span_id()?;
     let op: OpId = record
         .op_id
         .parse()
@@ -138,6 +143,7 @@ fn invocation(mut row: Fields, lease_expires_at: Ts, lease_ttl: Duration) -> Res
             .and_then(|policy| policy.progress_interval_ms)
             .map(Duration::from_millis),
         attempt_deadline,
+        attempt_span_id,
     })
 }
 

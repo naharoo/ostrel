@@ -1,5 +1,6 @@
 local claim_id, reg_id, session, node_id = ARGV[1], ARGV[2], ARGV[3], ARGV[4]
 local max, lease_ttl, replay_window = tonumber(ARGV[5]), tonumber(ARGV[6]), tonumber(ARGV[7])
+-- The ids of the attempt spans the claim may create, one for each of its `max` invocations, from ARGV[8] on.
 -- How many queued invocations a claim reads from a queue at a time while looking for a claimable one.
 local SCAN_WINDOW = 32
 -- How long, in microseconds, an invocation that avoids a Session is kept from it.
@@ -11,10 +12,15 @@ if not lease_expires_at then
   return {'beyond_time_range', now}
 end
 
--- `call_id, branch, attempt, deadline, record` of a claimed attempt; the record is false if the call is gone.
+-- `call_id, branch, attempt, deadline, record, span id` of a claimed attempt; the record is false if the call is
+-- gone, and the span id is empty for an attempt stored without one.
 local function invocation_row(call_id, branch, attempt)
-  local call = redis.call('HMGET', keys.call(call_id), 'deadline', 'init')
-  return {call_id, branch, attempt, tonumber(call[1]), call[2]}
+  local call = redis.call('HMGET', keys.call(call_id), 'deadline', 'init', attempt_field(branch, attempt))
+  local span = ''
+  if call[3] then
+    span = cjson.decode(call[3]).span or ''
+  end
+  return {call_id, branch, attempt, tonumber(call[1]), call[2], span}
 end
 
 local claim_key = keys.claim(claim_id)
@@ -149,7 +155,7 @@ local function start_attempt(head, group, labels)
   redis.call('ZREM', keys.expiry('Queue'), id)
   local timers = redis.call('HMGET', call, 'attempt_timeout', 'progress_interval')
   local attempt = cjson.encode({group = group, reg_id = reg_id, client = registration[6] or '', session = session, node = node_id, labels = labels,
-    claimed_at = digits(now), lease_expires_at = digits(lease_expires_at)})
+    claimed_at = digits(now), lease_expires_at = digits(lease_expires_at), span = ARGV[7 + #rows + 1]})
   redis.call('HSET', call, 'state', 'RUNNING', branch_field(head.branch, 'state'), 'RUNNING',
     attempt_field(head.branch, head.attempt), attempt)
   redis.call('HDEL', call, branch_field(head.branch, 'inv'), branch_field(head.branch, 'group'))
