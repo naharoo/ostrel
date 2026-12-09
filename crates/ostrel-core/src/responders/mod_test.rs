@@ -3636,6 +3636,48 @@ mod queue_wakes {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn the_lines_a_queue_watch_logs_name_the_registration_they_are_about() {
+        let fixture = notifying_fixture().await;
+        fixture.backend.fail(FailingMethod::Subscribe, 2);
+        let log = LogBuffer::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(log.clone())
+            .with_ansi(false)
+            .finish();
+        let _installed = crate::test_support::set_logger(subscriber);
+        let mut held = SessionRegistrations::default();
+
+        register_all(
+            &fixture,
+            &mut held,
+            &[(FIRST, "eu", &[CREATE]), (SECOND, "eu", &[CREATE])],
+        )
+        .await;
+        reopen_once(&fixture, &mut held).await;
+
+        let text = log.text();
+        let lines_of = |level: &str, reg_id: &str| {
+            text.lines()
+                .filter(|line| {
+                    line.contains(level)
+                        && line.contains("queue watch")
+                        && line.contains(&format!("reg_id={reg_id}"))
+                })
+                .count()
+        };
+        assert_eq!(
+            (
+                lines_of("WARN", FIRST),
+                lines_of("WARN", SECOND),
+                lines_of("INFO", FIRST),
+                lines_of("INFO", SECOND),
+            ),
+            (1, 1, 1, 1),
+            "{text}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_subscription_that_ended_is_said_once_and_its_registration_is_woken_again_by_the_next_reopen()
      {
         let fixture = notifying_fixture().await;
