@@ -573,10 +573,7 @@ impl<'a> ResponderSessions<'a> {
         let mut invocations = std::mem::take(&mut claimed.invocations);
         let mut stopped_at_bound = claimed.stopped_at_bound;
         while stopped_at_bound {
-            let Some(pending) = held
-                .pending_claim(&instance.session_id, reg_id)
-                .map_err(RegistrationError::UnknownRegistration)?
-            else {
+            let Ok(Some(pending)) = held.pending_claim(&instance.session_id, reg_id) else {
                 break;
             };
             let more = match self.claim_once(instance, held, reg_id, pending).await {
