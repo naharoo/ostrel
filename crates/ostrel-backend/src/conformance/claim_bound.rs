@@ -699,7 +699,12 @@ pub async fn f287_a_continuation_whose_entry_left_the_queue_goes_on_after_its_pl
         "the group is full: the claim passes over the bound and stops"
     );
     finish(backend, &first_attempt(&holder)).await?;
-    let at_the_point = &waiting[bound() - 1];
+    let nth = |index: usize| {
+        waiting.get(index).ok_or(ConformanceError::Setup {
+            what: "the call waiting at this place was queued",
+        })
+    };
+    let (oldest, at_the_point, after_the_point) = (nth(0)?, nth(bound() - 1)?, nth(bound())?);
     let cancelled = backend
         .cancel(
             CallSelector::CallId(at_the_point.call_id),
@@ -721,14 +726,14 @@ pub async fn f287_a_continuation_whose_entry_left_the_queue_goes_on_after_its_pl
     .await?;
     assert_eq!(
         answered(&continued),
-        (vec![first_attempt(&waiting[bound()])], false),
+        (vec![first_attempt(after_the_point)], false),
         "the continuation is placed by the order of the entry that left: the claim takes the entry after it, not the older ones ahead that the freed place now admits"
     );
-    finish(backend, &first_attempt(&waiting[bound()])).await?;
+    finish(backend, &first_attempt(after_the_point)).await?;
     let fresh = claim_of(backend, &responder, "claim-3", 1).await?;
     assert_eq!(
         answered(&fresh),
-        (vec![first_attempt(&waiting[0])], false),
+        (vec![first_attempt(oldest)], false),
         "and the older entries were takeable all along: a claim that starts at the head takes the oldest"
     );
     Ok(())

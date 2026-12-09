@@ -5,8 +5,8 @@ use bytes::Bytes;
 use ostrel_backend::conformance::call_every_method;
 use ostrel_backend::types::{
     Admission, AppErrorBlob, AttemptProgress, AttemptState, CallFilter, CallSelector, CallState,
-    CallSummary, CancelRequest, CancelResult, Capabilities, Claimed, Made, NewCall, Page,
-    Paged, ResolveReason, ResolveTarget, StateFilter, Transition,
+    CallSummary, CancelRequest, CancelResult, Capabilities, Claimed, Made, NewCall, Page, Paged,
+    ResolveReason, ResolveTarget, StateFilter, Transition,
 };
 use ostrel_backend::{BackendError, LAYOUT_VERSION, LayoutCheckError, check_layout};
 use ostrel_proto::identifiers::{AttemptNumber, CallId, GroupName, NodeId};

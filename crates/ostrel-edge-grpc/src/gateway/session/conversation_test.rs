@@ -182,12 +182,12 @@ async fn a_registration_with_no_credits_is_sent_no_invocation() {
 
 #[tokio::test(start_paused = true)]
 async fn a_claim_that_stopped_at_the_bound_is_gone_on_from_at_once_without_a_wake_or_a_tick() {
-    let node = FakeNode::new().claiming_every(Duration::from_secs(86_400));
+    let node = FakeNode::new().claiming_every(Duration::from_hours(24));
     let attempt = attempt_of(CallId::generate());
     node.will_claim_stopping_at(Vec::new(), "left-here")
         .will_claim(Ok(vec![claimed(attempt.clone())]));
     let mut session = registered_session(&node).await;
-    let before = tokio::time::Instant::now();
+    let before = Instant::now();
 
     session.send(grant(1)).await;
 
@@ -196,7 +196,7 @@ async fn a_claim_that_stopped_at_the_bound_is_gone_on_from_at_once_without_a_wak
     };
     assert_eq!(invocation.r#ref, Some(wire_attempt(&attempt)));
     assert_eq!(
-        tokio::time::Instant::now(),
+        Instant::now(),
         before,
         "no time passed on the paused clock: neither the claim tick nor a wake made the second claim"
     );

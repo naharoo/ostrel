@@ -1812,7 +1812,7 @@ async fn a_report_whose_progress_call_may_have_been_applied_is_sent_again_with_i
     clock
         .advance(Duration::from_secs(1))
         .expect("test time stays in range");
-    let states = beat(&mut running, &[silent.clone()])
+    let states = beat(&mut running, std::slice::from_ref(&silent))
         .await
         .expect("the next pass is answered");
     let again = beat(&mut running, &[silent])
@@ -4202,9 +4202,12 @@ fn claim_requests(fixture: &Fixture) -> Vec<ostrel_backend::types::ClaimRequest>
         .backend
         .take_calls()
         .into_iter()
-        .filter_map(|call| match call {
-            FakeCall::ClaimInvocations(request) => Some(request),
-            _ => None,
+        .filter_map(|call| {
+            if let FakeCall::ClaimInvocations(request) = call {
+                Some(request)
+            } else {
+                None
+            }
         })
         .collect()
 }

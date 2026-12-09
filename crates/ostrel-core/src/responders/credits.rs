@@ -24,7 +24,7 @@ pub struct SessionRegistrations {
     rebound: Vec<AttemptRef>,
     /// The progress reports of the last heartbeat pass the Backend did not answer, which may have applied them:
     /// the next pass sends them again with their ids unless the attempt reports newer progress or ends.
-    unanswered_reports: Vec<(AttemptRef, ProgressReport)>,
+    unanswered_reports: Box<[(AttemptRef, ProgressReport)]>,
     /// Whether the responder said it takes no more invocations: no registration holds a credit from then on.
     credits_stopped: bool,
     /// The registration `next_wake` woke last, after which the next one is looked for, so that a registration
@@ -442,7 +442,7 @@ impl SessionRegistrations {
     /// failed pass left unanswered, and otherwise that report again. A report of an attempt the pass does not
     /// name is dropped.
     pub fn entries_of_pass(&mut self, reported: &[AttemptHeartbeat]) -> Vec<AttemptHeartbeat> {
-        let mut unanswered = std::mem::take(&mut self.unanswered_reports);
+        let mut unanswered = std::mem::take(&mut self.unanswered_reports).into_vec();
         reported
             .iter()
             .map(|entry| {
@@ -470,8 +470,17 @@ impl SessionRegistrations {
     /// Frees the capacity an ended attempt held, without returning its credit: a responder grants again as
     /// its handlers finish. Whether the Session was holding the attempt.
     pub fn ended(&mut self, attempt: &AttemptRef) -> bool {
-        self.unanswered_reports
-            .retain(|(unanswered, _report)| unanswered != attempt);
+        if self
+            .unanswered_reports
+            .iter()
+            .any(|(unanswered, _report)| unanswered == attempt)
+        {
+            self.unanswered_reports = std::mem::take(&mut self.unanswered_reports)
+                .into_vec()
+                .into_iter()
+                .filter(|(unanswered, _report)| unanswered != attempt)
+                .collect();
+        }
         if let Some(index) = self.rebound.iter().position(|running| running == attempt) {
             self.rebound.remove(index);
             return true;

@@ -100,6 +100,14 @@ async fn write(
     Step::Go(session)
 }
 
+/// Ready at once for the registration that has a claim to go on with, and never otherwise.
+async fn when_continuing(reg_id: Option<RegId>) -> RegId {
+    match reg_id {
+        Some(reg_id) => reg_id,
+        None => std::future::pending().await,
+    }
+}
+
 /// What woke a Session that was waiting.
 enum Woke {
     Drained,
@@ -150,10 +158,7 @@ async fn exchange(
         let continuing = session.registrations.continuing_claims().first().copied();
         let woke = tokio::select! {
             () = drain.drained() => Woke::Drained,
-            reg_id = async { match continuing {
-                Some(reg_id) => reg_id,
-                None => std::future::pending().await,
-            } } => Woke::Continuing(reg_id),
+            reg_id = when_continuing(continuing) => Woke::Continuing(reg_id),
             _ = claims.tick() => Woke::ClaimDue,
             reg_id = session.registrations.next_wake() => Woke::Queued(reg_id),
             Some(joined) = reopens.join_next_with_id() => Woke::Reopened(settled(&mut reopening, joined)),
@@ -184,8 +189,9 @@ async fn exchange(
                 }
             }
             Woke::Queued(_) | Woke::Continuing(_) if draining_responder => Step::Go(session),
-            Woke::Continuing(reg_id) => claim(service, session, reg_id, sink).await,
-            Woke::Queued(reg_id) => claim(service, session, reg_id, sink).await,
+            Woke::Queued(reg_id) | Woke::Continuing(reg_id) => {
+                claim(service, session, reg_id, sink).await
+            }
             Woke::Asked(None) => return,
             Woke::Asked(Some(Err(status))) => {
                 tracing::debug!(%status, "the stream of a responder's session broke");
