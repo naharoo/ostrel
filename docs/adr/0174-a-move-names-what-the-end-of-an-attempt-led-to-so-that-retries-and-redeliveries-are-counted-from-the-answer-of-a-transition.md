@@ -9,13 +9,13 @@
 
 ## Decision
 
-The maintainer's decision of ADR 0172 stands: the answer carries what a node counts from. `CallMove` carries `continuation`, which names what the end of an attempt led to in this transition, at most one per transition:
+The maintainer's decision of ADR 0172 stands: the answer carries what a node counts from. `CallMove` carries `led_to`, which names what the end of an attempt led to in this transition, at most one per transition:
 
 - `Nothing`: no further attempt was scheduled.
 - `Retry { outcome }`: the branch backs off for another attempt (`Next::RetryAt`, `Next::StopAndRetryAt`); `outcome` is the outcome of the attempt retried, which is the attempt's own outcome when it ended, the outcome a failing party decided when no responder claimed it, and for an attempt stopped for a retry the outcome of its timer (`DEADLINE_EXCEEDED` for the attempt timeout, `RESPONDER_FAILED` for the progress timeout).
 - `Redelivery { group }`: the invocation was queued again (`Next::Redeliver`) in `group`, the group the attempt was claimed in.
 
-The adapters fill it from the continuation they applied, in the same atomic step, and decide nothing: the memory adapter records the latest retry or redelivery of a call and names it when the step moved the count of retries or of redeliveries; the Redis scripts set it where they count them and reply with it as the ninth field of a move. An answer to a `complete` sent again names the continuation of the first answer, which the adapters keep with the accepted result; every other replay names `Nothing`, and a node counts nothing from a replay. The late result of an attempt that was stopped for a retry names `Nothing`: its own end led to nothing.
+The adapters fill it from the continuation they applied, in the same atomic step, and decide nothing: the memory adapter records the latest retry or redelivery of a call and names it when the step moved the count of retries or of redeliveries; the Redis scripts set it where they count them and reply with it as the ninth field of a move. An answer to a `complete` sent again names what the first answer named, which the adapters keep with the accepted result; every other replay names `Nothing`, and a node counts nothing from a replay. The late result of an attempt that was stopped for a retry names `Nothing`: its own end led to nothing.
 
 §28.3 leaves two labels open, read as [SD]: the `outcome` of `ostrel_retries_total` is the outcome code of the attempt retried, and the `group` of `ostrel_redeliveries_total` is the group the redelivered attempt was claimed in.
 
@@ -25,7 +25,7 @@ Conformance F250 (unicast) and F251 (a branch of a Broadcast) pin it on the memo
 
 A node counts retries and redeliveries from the answer alone. The Redis reply of every move gains a field; the scripts and the adapter that decodes them are one build, and a node runs only the scripts of its own build, so nodes of consecutive builds on one Backend each read their own replies. The layout version does not change: what the build writes beside the earlier state is additive, and the earlier build reads none of it.
 
-State written by an earlier build is never refused. A result accepted by it carries no continuation, and its replay names `Nothing`: a node counts nothing from it, an under-count of one retry or redelivery at most, never an error. A call or attempt it wrote and this build moves has its continuation worked out by the transition, which reads only fields the earlier build wrote.
+State written by an earlier build is never refused. A result accepted by it keeps no `led_to`, and its replay names `Nothing`: a node counts nothing from it, an under-count of one retry or redelivery at most, never an error. A call or attempt it wrote and this build moves has what it led to worked out by the transition, which reads only fields the earlier build wrote.
 
 ## Alternatives considered
 

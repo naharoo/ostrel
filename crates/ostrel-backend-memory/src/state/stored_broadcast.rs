@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use ostrel_backend::types::{
     AttemptRecord, CallMove, CallRecord, CallState, CallSummary, CancelMark, CancelResult,
-    CollectRule, Completion, Continuation, DecidedOutcome, DedupTerms, Made, Moved, NewCall, Next,
+    CollectRule, Completion, DecidedOutcome, DedupTerms, LedTo, Made, Moved, NewCall, Next,
     QueueGroup, RecordEffect, StoredResult,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, OpId, Ts};
@@ -605,7 +605,7 @@ impl Dispatched {
     /// A move of this Broadcast from `left` to `entered`, which names whose call it is.
     fn call_move(&self, left: CallState, entered: CallState, outcome: Option<Outcome>) -> CallMove {
         CallMove {
-            continuation: Continuation::Nothing,
+            led_to: LedTo::Nothing,
             op: self.op.clone(),
             exchange_pattern: self.exchange_pattern,
             admitted_at: self.admitted_at,
@@ -635,16 +635,16 @@ impl Dispatched {
             .zip(observed)
             .map(|(stored, before)| stored.moved_since(before))
             .collect();
-        let continuation = branch_moves
+        let led_to = branch_moves
             .iter()
-            .map(|moved| &moved.call.continuation)
-            .find(|continuation| **continuation != Continuation::Nothing)
+            .map(|moved| &moved.call.led_to)
+            .find(|led_to| **led_to != LedTo::Nothing)
             .cloned()
-            .unwrap_or(Continuation::Nothing);
+            .unwrap_or(LedTo::Nothing);
         Moved {
             made: Made::New,
             call: CallMove {
-                continuation,
+                led_to,
                 ..self.call_move(left, self.state(), self.outcome())
             },
             attempts: branch_moves
@@ -714,7 +714,7 @@ impl Dispatched {
             let moved = Moved {
                 attempts: moved.attempts,
                 call: CallMove {
-                    continuation: moved.call.continuation,
+                    led_to: moved.call.led_to,
                     ..standing.call
                 },
                 ..standing

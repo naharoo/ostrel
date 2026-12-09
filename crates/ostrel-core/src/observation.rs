@@ -9,8 +9,8 @@
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    AttemptMove, AttemptPhase, CallMove, CallState, CancelResult, Completion, Continuation, Made,
-    Moved, Transition,
+    AttemptMove, AttemptPhase, CallMove, CallState, CancelResult, Completion, LedTo, Made, Moved,
+    Transition,
 };
 use ostrel_proto::identifiers::{CallId, GroupName, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
@@ -115,9 +115,9 @@ pub fn measure_moved(moved: &Moved, finished_at: Result<Ts, BackendTimeOutOfRang
     if moved.made == Made::Replay {
         return measured;
     }
-    match &moved.call.continuation {
-        Continuation::Nothing => {}
-        Continuation::Retry { outcome } => match retried_outcome(outcome.code) {
+    match &moved.call.led_to {
+        LedTo::Nothing => {}
+        LedTo::Retry { outcome } => match retried_outcome(outcome.code) {
             Ok(code) => {
                 measured.retried = Some(Retried {
                     op: moved.call.op.clone(),
@@ -126,7 +126,7 @@ pub fn measure_moved(moved: &Moved, finished_at: Result<Ts, BackendTimeOutOfRang
             }
             Err(error) => measured.unmeasured.push(Unmeasured::Record(error)),
         },
-        Continuation::Redelivery { group } => {
+        LedTo::Redelivery { group } => {
             measured.redelivered = Some(Redelivered {
                 op: moved.call.op.clone(),
                 group: group.clone(),

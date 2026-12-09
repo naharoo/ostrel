@@ -1,7 +1,7 @@
 //! What a move says the end of an attempt led to, so that an observer counts a retry or a redelivery from the
 //! answer alone: a Broadcast branch's call state stays `RUNNING` through both, so the state cannot tell them.
 //! Every scenario compares the first answer with the answer to the same request sent again, which names the
-//! same continuation.
+//! same led_to.
 
 use std::time::Duration;
 
@@ -16,19 +16,19 @@ use super::samples::{ATTEMPT_LEASE_TTL, dispatch_to, group, later, unicast_attem
 use super::scenarios::{app_error, ok_result};
 use super::{BackendFactory, ConformanceError, ConformanceFixture};
 use crate::Backend;
-use crate::types::{CallState, CollectRule, Continuation, Moved, Next};
+use crate::types::{CallState, CollectRule, LedTo, Moved, Next};
 
 const QUEUE_FOR: Duration = Duration::from_secs(5);
 
-fn assert_continues(what: &str, moved: &Moved, expected: &Continuation) {
-    assert_eq!(&moved.call.continuation, expected, "{what}");
+fn assert_led_to(what: &str, moved: &Moved, expected: &LedTo) {
+    assert_eq!(&moved.call.led_to, expected, "{what}");
 }
 
 /// The code of the outcome of the attempt a move says is retried, if it says one is.
 fn retried_after(moved: &Moved) -> Option<OutcomeCode> {
-    match &moved.call.continuation {
-        Continuation::Retry { outcome } => Some(outcome.code()),
-        Continuation::Nothing | Continuation::Redelivery { .. } => None,
+    match &moved.call.led_to {
+        LedTo::Retry { outcome } => Some(outcome.code()),
+        LedTo::Nothing | LedTo::Redelivery { .. } => None,
     }
 }
 
@@ -43,8 +43,8 @@ fn outcome_of_the_attempt(what: &'static str, moved: &Moved) -> Result<Outcome, 
     }
 }
 
-fn redelivery_in(name: &str) -> Continuation {
-    Continuation::Redelivery { group: group(name) }
+fn redelivery_in(name: &str) -> LedTo {
+    LedTo::Redelivery { group: group(name) }
 }
 
 pub async fn f250_a_move_says_whether_the_end_of_an_attempt_led_to_a_retry_or_a_redelivery<
@@ -71,7 +71,7 @@ async fn a_result_says_what_it_led_to_and_its_replay_says_the_same<F: BackendFac
             .complete(&attempt, ok_result("done"), Next::Final)
             .await?,
     )?;
-    assert_continues("a final result", &ended, &Continuation::Nothing);
+    assert_led_to("a final result", &ended, &LedTo::Nothing);
 
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
@@ -89,10 +89,10 @@ async fn a_result_says_what_it_led_to_and_its_replay_says_the_same<F: BackendFac
         (CallState::Running, CallState::Backoff)
     );
     let retried = outcome_of_the_attempt("the retried attempt has its outcome", &first)?;
-    assert_continues(
+    assert_led_to(
         "a retryable error",
         &first,
-        &Continuation::Retry {
+        &LedTo::Retry {
             outcome: retried.clone(),
         },
     );
@@ -102,10 +102,10 @@ async fn a_result_says_what_it_led_to_and_its_replay_says_the_same<F: BackendFac
             .complete(&attempt, app_error(true), Next::RetryAt(retry_at))
             .await?,
     )?;
-    assert_continues(
+    assert_led_to(
         "the same error sent again",
         &again,
-        &Continuation::Retry { outcome: retried },
+        &LedTo::Retry { outcome: retried },
     );
 
     let fixture = ConformanceFixture::new(factory).await?;
@@ -127,7 +127,7 @@ async fn a_result_says_what_it_led_to_and_its_replay_says_the_same<F: BackendFac
         (first.call.left, first.call.entered),
         (CallState::Running, CallState::Queued)
     );
-    assert_continues("a redelivered result", &first, &redelivery_in(BILLING));
+    assert_led_to("a redelivered result", &first, &redelivery_in(BILLING));
     time.on(&fixture).await?;
     let again = accepted(
         backend
@@ -138,7 +138,7 @@ async fn a_result_says_what_it_led_to_and_its_replay_says_the_same<F: BackendFac
             )
             .await?,
     )?;
-    assert_continues(
+    assert_led_to(
         "the same result sent again",
         &again,
         &redelivery_in(BILLING),
@@ -171,12 +171,12 @@ async fn an_attempt_lost_says_what_it_led_to<F: BackendFactory>(
             Some(false) => {
                 let retried = outcome_of_the_attempt(what, &moved)?;
                 assert_eq!(retried.code(), OutcomeCode::ResponderLost, "{what}");
-                Continuation::Retry { outcome: retried }
+                LedTo::Retry { outcome: retried }
             }
             Some(true) => redelivery_in(BILLING),
-            None => Continuation::Nothing,
+            None => LedTo::Nothing,
         };
-        assert_continues(what, &moved, &expected);
+        assert_led_to(what, &moved, &expected);
     }
     Ok(())
 }
@@ -217,7 +217,7 @@ async fn a_queue_expiry_no_responder_claimed_says_what_it_led_to<F: BackendFacto
                 "a queue expiry with a retry"
             );
         } else {
-            assert_continues("a queue expiry", &moved, &Continuation::Nothing);
+            assert_led_to("a queue expiry", &moved, &LedTo::Nothing);
         }
     }
     Ok(())
@@ -254,10 +254,10 @@ async fn an_attempt_stopped_for_a_retry_says_it_and_its_late_result_says_nothing
             .complete(&attempt, ok_result("late"), Next::Final)
             .await?,
     )?;
-    assert_continues(
+    assert_led_to(
         "the late result of the stopped attempt",
         &late,
-        &Continuation::Nothing,
+        &LedTo::Nothing,
     );
     time.on(&fixture).await?;
     let late_again = accepted(
@@ -265,11 +265,7 @@ async fn an_attempt_stopped_for_a_retry_says_it_and_its_late_result_says_nothing
             .complete(&attempt, ok_result("late"), Next::Final)
             .await?,
     )?;
-    assert_continues(
-        "the late result sent again",
-        &late_again,
-        &Continuation::Nothing,
-    );
+    assert_led_to("the late result sent again", &late_again, &LedTo::Nothing);
     Ok(())
 }
 
@@ -305,10 +301,10 @@ async fn a_branch_that_retries_says_so_and_its_sibling_that_ends_says_nothing<F:
         "the call keeps running through the retry of one branch"
     );
     let outcome = outcome_of_the_attempt("the retried branch has its outcome", &retried)?;
-    assert_continues(
+    assert_led_to(
         "a retryable error of the eu branch",
         &retried,
-        &Continuation::Retry {
+        &LedTo::Retry {
             outcome: outcome.clone(),
         },
     );
@@ -318,19 +314,15 @@ async fn a_branch_that_retries_says_so_and_its_sibling_that_ends_says_nothing<F:
             .complete(&eu, app_error(true), Next::RetryAt(retry_at))
             .await?,
     )?;
-    assert_continues(
+    assert_led_to(
         "the same error sent again",
         &retried_again,
-        &Continuation::Retry { outcome },
+        &LedTo::Retry { outcome },
     );
 
     time.on(&fixture).await?;
     let ended = accepted(backend.complete(&us, ok_result("us"), Next::Final).await?)?;
-    assert_continues(
-        "a final result of the us branch",
-        &ended,
-        &Continuation::Nothing,
-    );
+    assert_led_to("a final result of the us branch", &ended, &LedTo::Nothing);
     Ok(())
 }
 
@@ -355,7 +347,7 @@ async fn a_branch_that_is_redelivered_says_so_in_its_own_group<F: BackendFactory
         (CallState::Running, CallState::Running),
         "the call keeps running through the redelivery of one branch"
     );
-    assert_continues(
+    assert_led_to(
         "a redelivered result of the us branch",
         &redelivered,
         &redelivery_in("us"),
@@ -366,7 +358,7 @@ async fn a_branch_that_is_redelivered_says_so_in_its_own_group<F: BackendFactory
             .complete(&us, app_error(true), Next::Redeliver { queue_expires_at })
             .await?,
     )?;
-    assert_continues(
+    assert_led_to(
         "the same result sent again",
         &redelivered_again,
         &redelivery_in("us"),

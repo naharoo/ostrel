@@ -38,13 +38,13 @@ pub struct CallMove {
     /// The call's final outcome, once it is terminal.
     pub outcome: Option<Outcome>,
     /// What the end of an attempt led to, which a Broadcast branch's call state does not show.
-    pub continuation: Continuation,
+    pub led_to: LedTo,
 }
 
 /// What the end of an attempt led to: a transition leads to at most one of them. A replay names what the first
 /// answer named.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Continuation {
+pub enum LedTo {
     /// The transition scheduled no further attempt.
     Nothing,
     /// The attempt's branch backs off for another attempt, after the attempt that `outcome` is of: an attempt

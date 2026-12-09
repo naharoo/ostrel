@@ -1,8 +1,6 @@
 use std::num::NonZeroU32;
 
-use ostrel_backend::types::{
-    CallMove, CallState, CollectRule, Continuation, Made, Moved, SessionId,
-};
+use ostrel_backend::types::{CallMove, CallState, CollectRule, LedTo, Made, Moved, SessionId};
 use ostrel_proto::identifiers::{AttemptNumber, Branch};
 
 use super::*;
@@ -391,7 +389,7 @@ fn a_dispatch_is_applied_or_stale() {
         Transition::Applied(Moved {
             made: Made::New,
             call: CallMove {
-                continuation: Continuation::Nothing,
+                led_to: LedTo::Nothing,
                 op: create(),
                 exchange_pattern: ExchangePattern::RequestResponse,
                 admitted_at: ts(MOVED_ADMITTED_AT),

@@ -34,14 +34,14 @@ use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptRecord, AttemptResult, AttemptState,
     AuditEvent, AuditFilter, BranchRecord, CallFilter, CallMove, CallRecord, CallSelector,
     CallState, CallSummary, CancelMark, CancelReason, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimId, ClaimRequest, CollectRule, Completion, Continuation, ContractChange,
-    ContractChanges, Cursor, DecidedOutcome, DedupRecord, DedupRecordState, DedupTerms,
-    DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo,
-    Invocation, LeaseState, Made, Moved, NewCall, Next, NodeInfo, Page, Paged, PutRevision,
-    RecordEffect, RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve, ResolveReason,
-    ResolveTarget, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq, SessionId,
-    StoppingMark, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Target, Transition,
-    WrappedDek, dedup_hash, expires_at,
+    Channel, ClaimId, ClaimRequest, CollectRule, Completion, ContractChange, ContractChanges,
+    Cursor, DecidedOutcome, DedupRecord, DedupRecordState, DedupTerms, DispatchSpec, Event,
+    EventStream, Expired, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState,
+    LedTo, Made, Moved, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RecordEffect, RegFilter,
+    RegRenewal, Registration, RegistrationInfo, Resolve, ResolveReason, ResolveTarget, Revision,
+    RevisionMeta, RevisionNumber, RevisionWrite, Seq, SessionId, StoppingMark, StoredResult,
+    StreamItem, StreamRef, StreamState, SweepKind, Target, Transition, WrappedDek, dedup_hash,
+    expires_at,
 };
 use ostrel_backend::{Backend, BackendError, Clock, ManualClock, Result};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -4033,7 +4033,7 @@ fn moved(left: CallState, entered: CallState, outcome: Option<Outcome>) -> Moved
     Moved {
         made: Made::New,
         call: CallMove {
-            continuation: Continuation::Nothing,
+            led_to: LedTo::Nothing,
             op: "acme.fake.v1.Fake/Do"
                 .parse()
                 .expect("the fake's op is an op id"),

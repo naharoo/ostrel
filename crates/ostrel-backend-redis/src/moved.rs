@@ -3,7 +3,7 @@
 //! transition, so it never costs a second read.
 
 use ostrel_backend::Result;
-use ostrel_backend::types::{AttemptMove, AttemptPhase, CallMove, Continuation, Made, Moved};
+use ostrel_backend::types::{AttemptMove, AttemptPhase, CallMove, LedTo, Made, Moved};
 use ostrel_proto::identifiers::{AttemptRef, CallId};
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use redis::Value;
@@ -13,7 +13,7 @@ use crate::outcomes::{call_outcome, read_outcome};
 use crate::reply::Fields;
 
 /// Reads the next field of `reply` as `made, op, exchange pattern (or the call's stored record), admitted at, left, entered, [call outcome],
-/// [[branch, attempt, op, group, left, entered, [outcome]]…], continuation`, an empty array being an outcome the call or attempt
+/// [[branch, attempt, op, group, left, entered, [outcome]]…], led_to`, an empty array being an outcome the call or attempt
 /// does not have yet.
 pub(crate) fn moved(reply: &mut Fields, call_id: CallId) -> Result<Moved> {
     let mut row = reply.nested()?;
@@ -30,12 +30,12 @@ pub(crate) fn moved(reply: &mut Fields, call_id: CallId) -> Result<Moved> {
         .into_iter()
         .map(|attempt| attempt_move(attempt, call_id))
         .collect::<Result<Vec<_>>>()?;
-    let continuation = continuation(row.nested()?)?;
+    let led_to = led_to(row.nested()?)?;
     row.finish()?;
     Ok(Moved {
         made,
         call: CallMove {
-            continuation,
+            led_to,
             op,
             exchange_pattern,
             admitted_at,
@@ -48,25 +48,25 @@ pub(crate) fn moved(reply: &mut Fields, call_id: CallId) -> Result<Moved> {
 }
 
 /// Reads `nothing`, `retry, [outcome]` or `redelivery, group`: what the end of an attempt led to.
-fn continuation(mut row: Fields) -> Result<Continuation> {
+fn led_to(mut row: Fields) -> Result<LedTo> {
     let tag = row.text()?;
-    let continuation = match tag.as_str() {
-        "nothing" => Continuation::Nothing,
+    let led_to = match tag.as_str() {
+        "nothing" => LedTo::Nothing,
         "retry" => {
             let outcome = read_outcome(row.nested()?)?;
-            Continuation::Retry {
+            LedTo::Retry {
                 outcome: outcome.ok_or_else(|| {
                     row.unexpected("the outcome of the attempt retried", &Value::Nil)
                 })?,
             }
         }
-        "redelivery" => Continuation::Redelivery {
+        "redelivery" => LedTo::Redelivery {
             group: row.parse()?,
         },
         _ => return Err(row.unknown_tag(&tag)),
     };
     row.finish()?;
-    Ok(continuation)
+    Ok(led_to)
 }
 
 /// A call admitted by a build that did not write the number of its exchange pattern comes as its stored record.

@@ -1,5 +1,5 @@
 use ostrel_backend::BackendError;
-use ostrel_backend::types::{CallMove, CallState, Continuation, Made, Moved, Transition};
+use ostrel_backend::types::{CallMove, CallState, LedTo, Made, Moved, Transition};
 use ostrel_proto::identifiers::CallId;
 use redis::Value;
 
@@ -151,7 +151,7 @@ fn reads_what_the_script_made_or_that_the_call_has_moved_on() {
             Transition::Applied(Moved {
                 made,
                 call: CallMove {
-                    continuation: Continuation::Nothing,
+                    led_to: LedTo::Nothing,
                     op: create(),
                     exchange_pattern: ExchangePattern::RequestResponse,
                     admitted_at: ts(MOVED_ADMITTED_AT),

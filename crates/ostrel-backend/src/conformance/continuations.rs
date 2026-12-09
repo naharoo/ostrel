@@ -7,8 +7,8 @@ use ostrel_proto::identifiers::Ts;
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::retrying::{
-    SHORT_LEASE, accepted, attempt_moved, branch_of, claim_one, claimed_of, continued,
-    dispatch_attempt, fail, lost, made_again, of_attempt, of_call, plain_call, queue_expired,
+    SHORT_LEASE, accepted, attempt_moved, branch_of, claim_one, claimed_of, dispatch_attempt, fail,
+    led_to_by, lost, made_again, of_attempt, of_call, plain_call, queue_expired,
     register_responder, retry_due_of, run_leased, standing, timed_out, wait_expired,
 };
 use super::samples::{ATTEMPT_LEASE_TTL, dispatch_to, group, later, unicast_attempt};
@@ -16,7 +16,7 @@ use super::scenarios::Running;
 use super::scenarios::{GROUP, app_error, attempt_outcome, record_of, with_declared_error};
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::types::{
-    AttemptPhase, CallState, Completion, Continuation, ExpiryKind, Next, Resolve, ResolveReason,
+    AttemptPhase, CallState, Completion, ExpiryKind, LedTo, Next, Resolve, ResolveReason,
     Transition,
 };
 use crate::{Backend, BackendError};
@@ -63,7 +63,7 @@ async fn a_retry_sent_again<F: BackendFactory>(factory: &F) -> Result<(), Confor
             .await?,
         accepted(
             false,
-            continued(
+            led_to_by(
                 made_again(
                     CallState::Backoff,
                     None,
@@ -74,7 +74,7 @@ async fn a_retry_sent_again<F: BackendFactory>(factory: &F) -> Result<(), Confor
                         Some(retryable_error_ended())
                     )]
                 ),
-                Continuation::Retry {
+                LedTo::Retry {
                     outcome: retryable_error_ended()
                 }
             )
@@ -112,7 +112,7 @@ async fn a_redelivery_sent_again<F: BackendFactory>(factory: &F) -> Result<(), C
             .await?,
         accepted(
             false,
-            continued(
+            led_to_by(
                 made_again(
                     CallState::Queued,
                     None,
@@ -123,7 +123,7 @@ async fn a_redelivery_sent_again<F: BackendFactory>(factory: &F) -> Result<(), C
                         Some(retryable_error_ended())
                     )]
                 ),
-                Continuation::Redelivery {
+                LedTo::Redelivery {
                     group: group(GROUP)
                 }
             )

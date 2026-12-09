@@ -11,7 +11,7 @@ use super::events::next_event;
 use super::quotas::{admit_under, slots, throttled};
 use super::retrying::{
     ONE_MICROSECOND, TimedOut, accepted, applied, attempt_moved, attempt_of, branch_of, by_id,
-    call_moved, cancel_request, claim_one, claimed_of, continuing, create, deadline_of, lost,
+    call_moved, cancel_request, claim_one, claimed_of, create, deadline_of, leading_to, lost,
     made_new, plain_call, retry_due_of, retrying_after, standing, timed_out_for_retry,
 };
 use super::samples::{ATTEMPT_LEASE_TTL, earlier, later, session};
@@ -87,7 +87,7 @@ async fn f97_entries<F: BackendFactory>(factory: &F) -> Result<(), ConformanceEr
     assert_eq!(
         stopped.answer,
         applied(
-            continuing(
+            leading_to(
                 call_moved(CallState::Running, CallState::Backoff, None),
                 retrying_after(OutcomeCode::DeadlineExceeded)
             ),
@@ -1110,7 +1110,7 @@ async fn f162_with_the_stopping_attempt_untouched<F: BackendFactory>(
             ))
             .await?,
         applied(
-            continuing(
+            leading_to(
                 call_moved(CallState::Backoff, CallState::Backoff, None),
                 retrying_after(OutcomeCode::NoResponders)
             ),

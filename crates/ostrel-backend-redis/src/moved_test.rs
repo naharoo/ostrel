@@ -1,5 +1,5 @@
 use ostrel_backend::BackendError;
-use ostrel_backend::types::{AttemptMove, AttemptPhase, CallMove, CallState, Continuation, Made};
+use ostrel_backend::types::{AttemptMove, AttemptPhase, CallMove, CallState, LedTo, Made};
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, Outcome, OutcomeCode};
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
@@ -83,7 +83,7 @@ fn attempt_ref() -> AttemptRef {
     }
 }
 
-fn row_continuing(continuation: Value) -> Value {
+fn row_leading_to(led_to: Value) -> Value {
     row(vec![
         text("new"),
         text(OP),
@@ -93,13 +93,13 @@ fn row_continuing(continuation: Value) -> Value {
         text("BACKOFF"),
         row(Vec::new()),
         row(Vec::new()),
-        continuation,
+        led_to,
     ])
 }
 
 #[test]
 fn a_move_that_led_to_a_retry_names_the_outcome_of_the_attempt_retried() {
-    let mut reply = reply_of(row_continuing(row(vec![
+    let mut reply = reply_of(row_leading_to(row(vec![
         text("retry"),
         outcome_row("RESPONDER_LOST", "UNKNOWN", 3),
     ])));
@@ -107,8 +107,8 @@ fn a_move_that_led_to_a_retry_names_the_outcome_of_the_attempt_retried() {
     let moved = moved(&mut reply, call_id()).unwrap();
 
     assert_eq!(
-        moved.call.continuation,
-        Continuation::Retry {
+        moved.call.led_to,
+        LedTo::Retry {
             outcome: Outcome {
                 code: OutcomeCode::ResponderLost.into(),
                 executed: Executed::Unknown.into(),
@@ -122,28 +122,25 @@ fn a_move_that_led_to_a_retry_names_the_outcome_of_the_attempt_retried() {
 
 #[test]
 fn a_move_that_led_to_a_redelivery_names_its_group() {
-    let mut reply = reply_of(row_continuing(row(vec![text("redelivery"), text(GROUP)])));
+    let mut reply = reply_of(row_leading_to(row(vec![text("redelivery"), text(GROUP)])));
 
     let moved = moved(&mut reply, call_id()).unwrap();
 
-    assert_eq!(
-        moved.call.continuation,
-        Continuation::Redelivery { group: group() }
-    );
+    assert_eq!(moved.call.led_to, LedTo::Redelivery { group: group() });
 }
 
 #[test]
 fn a_move_that_led_to_nothing_names_nothing() {
-    let mut reply = reply_of(row_continuing(nothing_row()));
+    let mut reply = reply_of(row_leading_to(nothing_row()));
 
     let moved = moved(&mut reply, call_id()).unwrap();
 
-    assert_eq!(moved.call.continuation, Continuation::Nothing);
+    assert_eq!(moved.call.led_to, LedTo::Nothing);
 }
 
 #[test]
 fn a_retry_that_names_no_outcome_is_unexpected() {
-    let mut reply = reply_of(row_continuing(row(vec![text("retry"), row(Vec::new())])));
+    let mut reply = reply_of(row_leading_to(row(vec![text("retry"), row(Vec::new())])));
 
     let error = moved(&mut reply, call_id()).unwrap_err();
 
@@ -158,8 +155,8 @@ fn a_retry_that_names_no_outcome_is_unexpected() {
 }
 
 #[test]
-fn a_continuation_that_is_not_known_is_unexpected() {
-    let mut reply = reply_of(row_continuing(row(vec![text("abandon")])));
+fn a_tag_of_what_the_attempt_led_to_that_is_not_known_is_unexpected() {
+    let mut reply = reply_of(row_leading_to(row(vec![text("abandon")])));
 
     let error = moved(&mut reply, call_id()).unwrap_err();
 
@@ -175,7 +172,7 @@ fn a_continuation_that_is_not_known_is_unexpected() {
 
 #[test]
 fn a_redelivery_that_names_no_group_is_unexpected() {
-    let mut reply = reply_of(row_continuing(row(vec![text("redelivery")])));
+    let mut reply = reply_of(row_leading_to(row(vec![text("redelivery")])));
 
     let error = moved(&mut reply, call_id()).unwrap_err();
 
@@ -214,7 +211,7 @@ fn a_move_that_ended_a_call_and_its_attempt_names_both_outcomes() {
         Moved {
             made: Made::New,
             call: CallMove {
-                continuation: Continuation::Nothing,
+                led_to: LedTo::Nothing,
                 op: op(),
                 exchange_pattern: ExchangePattern::RequestStream,
                 admitted_at: admitted_at(),

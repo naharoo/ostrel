@@ -32,8 +32,8 @@ mod group_concurrency;
 mod invocation_fields;
 mod membership;
 mod meta;
-mod move_continuation;
 mod move_identity;
+mod move_led_to;
 mod moves;
 mod nodes;
 mod notifications;
@@ -227,13 +227,13 @@ pub use membership::{
 pub use meta::{
     f1_now_is_monotonic_non_decreasing, f114_migrate_sets_the_layout_version_idempotently,
 };
-pub use move_continuation::{
-    f250_a_move_says_whether_the_end_of_an_attempt_led_to_a_retry_or_a_redelivery,
-    f251_a_move_of_a_broadcast_branch_says_what_the_end_of_its_attempt_led_to,
-};
 pub use move_identity::{
     f245_a_move_names_the_op_pattern_and_admission_of_its_call_and_the_op_and_group_of_its_attempts,
     f246_a_move_of_a_broadcast_names_the_group_of_the_branch_whose_attempt_it_names,
+};
+pub use move_led_to::{
+    f250_a_move_says_whether_the_end_of_an_attempt_led_to_a_retry_or_a_redelivery,
+    f251_a_move_of_a_broadcast_branch_says_what_the_end_of_its_attempt_led_to,
 };
 pub use moves::{
     f132_admit_says_whether_it_made_the_call_or_replayed_its_admission,

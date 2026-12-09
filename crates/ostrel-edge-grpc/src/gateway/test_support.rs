@@ -22,7 +22,7 @@ use ostrel_core::attachments::{
     Waiting,
 };
 use ostrel_core::cancellation::{
-    CallMove, CancelReason, CancelResult, Continuation, KeyCancelRefused, Made, Moved,
+    CallMove, CancelReason, CancelResult, KeyCancelRefused, LedTo, Made, Moved,
 };
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_core::responders::{
@@ -500,7 +500,7 @@ fn cancel_moved(state: CallState, outcome: Option<Outcome>) -> Moved {
     Moved {
         made: Made::Replay,
         call: CallMove {
-            continuation: Continuation::Nothing,
+            led_to: LedTo::Nothing,
             op: "acme.orders.v1.Orders/Create"
                 .parse()
                 .expect("the sample op is an op id"),

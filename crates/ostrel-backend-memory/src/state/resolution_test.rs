@@ -1,6 +1,6 @@
 use ostrel_backend::types::{
-    AttemptMove, AttemptPhase, CallMove, CallState, Channel, Continuation, Event, ExpiryKind,
-    ExpirySubject, Made, Moved, NewCall,
+    AttemptMove, AttemptPhase, CallMove, CallState, Channel, Event, ExpiryKind, ExpirySubject,
+    LedTo, Made, Moved, NewCall,
 };
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId};
 use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
@@ -740,7 +740,7 @@ fn a_lost_attempt_reports_the_attempt_and_call_it_ended() {
         Transition::Applied(Moved {
             made: Made::New,
             call: CallMove {
-                continuation: Continuation::Nothing,
+                led_to: LedTo::Nothing,
                 op: create(),
                 exchange_pattern:
                     ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
@@ -799,7 +799,7 @@ fn a_wait_expiry_completes_the_waiting_call_no_responders_executed_no_and_remove
         Transition::Applied(Moved {
             made: Made::New,
             call: CallMove {
-                continuation: Continuation::Nothing,
+                led_to: LedTo::Nothing,
                 op: create(),
                 exchange_pattern:
                     ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,

@@ -23,8 +23,8 @@ use super::{
 use crate::Backend;
 use crate::types::{
     AttemptMove, AttemptPhase, AttemptRecord, BranchRecord, CallMove, CallSelector, CallState,
-    CancelRequest, CancelResult, Channel, Completion, Continuation, DispatchSpec, Event,
-    ExpiryKind, ExpirySubject, Invocation, Made, Moved, NewCall, Next, QueueGroup, Registration,
+    CancelRequest, CancelResult, Channel, Completion, DispatchSpec, Event, ExpiryKind,
+    ExpirySubject, Invocation, LedTo, Made, Moved, NewCall, Next, QueueGroup, Registration,
     Resolve, ResolveReason, ResolveTarget, Transition,
 };
 
@@ -128,25 +128,22 @@ pub(super) fn call_moved(
     call_of_moved(create(), conformance_start(), left, entered, outcome)
 }
 
-/// `call` with the continuation its transition led to.
-pub(super) fn continuing(call: CallMove, continuation: Continuation) -> CallMove {
-    CallMove {
-        continuation,
-        ..call
-    }
+/// `call` with the led_to its transition led to.
+pub(super) fn leading_to(call: CallMove, led_to: LedTo) -> CallMove {
+    CallMove { led_to, ..call }
 }
 
 /// The retry of an attempt that ended with the outcome a failing party decided with `code`.
-pub(super) fn retrying_after(code: OutcomeCode) -> Continuation {
-    Continuation::Retry {
+pub(super) fn retrying_after(code: OutcomeCode) -> LedTo {
+    LedTo::Retry {
         outcome: decided(code, ""),
     }
 }
 
-/// `moved` with the continuation its transition led to.
-pub(super) fn continued(moved: Moved, continuation: Continuation) -> Moved {
+/// `moved` with the led_to its transition led to.
+pub(super) fn led_to_by(moved: Moved, led_to: LedTo) -> Moved {
     Moved {
-        call: continuing(moved.call, continuation),
+        call: leading_to(moved.call, led_to),
         ..moved
     }
 }
@@ -160,7 +157,7 @@ pub(super) fn call_of_moved(
     outcome: Option<Outcome>,
 ) -> CallMove {
     CallMove {
-        continuation: Continuation::Nothing,
+        led_to: LedTo::Nothing,
         op,
         exchange_pattern: ExchangePattern::RequestResponse,
         admitted_at,
@@ -477,9 +474,9 @@ pub async fn f37_a_retry_ends_the_attempt_and_the_call_waits_in_backoff_until_on
         accepted(
             false,
             made_new(
-                continuing(
+                leading_to(
                     call_moved(CallState::Running, CallState::Backoff, None),
-                    Continuation::Retry {
+                    LedTo::Retry {
                         outcome: ended.clone()
                     }
                 ),
@@ -666,7 +663,7 @@ pub async fn f84_a_pre_claim_no_responders_or_overloaded_with_a_retry_goes_to_ba
                 ))
                 .await?,
             applied(
-                continuing(
+                leading_to(
                     call_moved(CallState::Queued, CallState::Backoff, None),
                     retrying_after(code)
                 ),
@@ -700,7 +697,7 @@ pub async fn f84_a_pre_claim_no_responders_or_overloaded_with_a_retry_goes_to_ba
             .resolve(wait_expired(call.call_id, Next::RetryAt(retry_at)))
             .await?,
         applied(
-            continuing(
+            leading_to(
                 call_moved(CallState::Waiting, CallState::Backoff, None),
                 retrying_after(OutcomeCode::NoResponders)
             ),
@@ -725,7 +722,7 @@ pub async fn f84_a_pre_claim_no_responders_or_overloaded_with_a_retry_goes_to_ba
             ))
             .await?,
         applied(
-            continuing(
+            leading_to(
                 call_moved(CallState::Admitted, CallState::Backoff, None),
                 retrying_after(OutcomeCode::NoResponders)
             ),
@@ -770,7 +767,7 @@ pub async fn f85_a_retry_due_with_no_usable_group_retries_again_or_ends_the_call
             ))
             .await?,
         applied(
-            continuing(
+            leading_to(
                 call_moved(CallState::Backoff, CallState::Backoff, None),
                 retrying_after(OutcomeCode::NoResponders)
             ),
@@ -868,9 +865,9 @@ pub async fn f38_a_redelivery_returns_the_call_to_the_queue_of_its_group_as_the_
             .resolve(lost(&running.attempt(), redeliver.clone()))
             .await?,
         applied(
-            continuing(
+            leading_to(
                 call_moved(CallState::Running, CallState::Queued, None),
-                Continuation::Redelivery {
+                LedTo::Redelivery {
                     group: group(GROUP)
                 }
             ),

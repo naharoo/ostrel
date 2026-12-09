@@ -208,7 +208,7 @@ fn admission_counters(
 }
 
 /// The counters of what the end of an attempt led to: a redelivery and a retry.
-fn continuation_counters(
+fn led_to_counters(
     registry: &mut Registry,
 ) -> (
     Family<RedeliveryLabels, Counter>,
@@ -263,7 +263,7 @@ impl Metrics {
         let admission_duration =
             Family::new_with_constructor(request_duration_histogram as fn() -> Histogram);
         let attempts = Family::default();
-        let (redeliveries, retries) = continuation_counters(&mut registry);
+        let (redeliveries, retries) = led_to_counters(&mut registry);
         let deprecated_calls = counters(
             &mut registry,
             "ostrel_deprecated_calls",

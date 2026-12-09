@@ -1,9 +1,8 @@
 use bytes::Bytes;
 use ostrel_backend::types::{
     AttemptMove, AttemptPhase, AttemptRecord, AttemptResult, AttemptState, BranchRecord, CallMove,
-    CallRecord, CallState, CallSummary, CancelMark, CancelResult, Completion, Continuation,
-    DedupRef, Made, Moved, NewCall, Next, QueueGroup, RecordEffect, SessionId, StoppingMark,
-    StoredResult,
+    CallRecord, CallState, CallSummary, CancelMark, CancelResult, Completion, DedupRef, LedTo,
+    Made, Moved, NewCall, Next, QueueGroup, RecordEffect, SessionId, StoppingMark, StoredResult,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, GroupName, NodeId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, Progress};
@@ -57,7 +56,7 @@ pub(crate) struct StoredCall {
     /// When the call's next attempt is due while it backs off.
     retry_due: Option<Ts>,
     /// What the latest retry or redelivery the call made was, for the move of the transition that made it.
-    latest_continuation: Continuation,
+    latest_led_to: LedTo,
 }
 
 /// When a waiting call stops waiting, and when its `Wait` entry is due.
@@ -100,7 +99,7 @@ struct StoredAttempt {
 struct AcceptedResult {
     result: AttemptResult,
     is_final: bool,
-    continuation: Continuation,
+    led_to: LedTo,
 }
 
 /// Where a call and its attempts were before a transition, to tell what the transition moved.
@@ -283,7 +282,7 @@ impl StoredCall {
             result_size: 0,
             begun: 0,
             retry_due: None,
-            latest_continuation: Continuation::Nothing,
+            latest_led_to: LedTo::Nothing,
         }
     }
 
@@ -438,7 +437,7 @@ impl StoredCall {
         Moved {
             made: Made::New,
             call: CallMove {
-                continuation: self.continuation_since(before),
+                led_to: self.led_to_since(before),
                 ..self.call_move(before.state, self.branch.state, self.branch.outcome.clone())
             },
             attempts,
@@ -446,11 +445,11 @@ impl StoredCall {
     }
 
     /// What the transition since `before` led to: the retry or redelivery it made, if it made one.
-    fn continuation_since(&self, before: &Observed) -> Continuation {
+    fn led_to_since(&self, before: &Observed) -> LedTo {
         if self.branch.retries > before.retries || self.branch.redeliveries > before.redeliveries {
-            self.latest_continuation.clone()
+            self.latest_led_to.clone()
         } else {
-            Continuation::Nothing
+            LedTo::Nothing
         }
     }
 
@@ -483,7 +482,7 @@ impl StoredCall {
         outcome: Option<Outcome>,
     ) -> CallMove {
         CallMove {
-            continuation: Continuation::Nothing,
+            led_to: LedTo::Nothing,
             op: self.admitted.op.clone(),
             exchange_pattern: self.snapshot.exchange_pattern,
             admitted_at: self.record.admitted_at,
@@ -685,7 +684,7 @@ impl StoredCall {
     /// Sends the call to `BACKOFF` with its next attempt due at `at`: the attempt that ended, or never started,
     /// is followed by the next number.
     fn back_off(&mut self, at: Ts, retried_after: Outcome, effects: &mut CallEffects) {
-        self.latest_continuation = Continuation::Retry {
+        self.latest_led_to = LedTo::Retry {
             outcome: retried_after,
         };
         self.waiting = None;
@@ -706,7 +705,7 @@ impl StoredCall {
         effects: &mut CallEffects,
     ) {
         let attempt = following(self.branch.current_attempt);
-        self.latest_continuation = Continuation::Redelivery {
+        self.latest_led_to = LedTo::Redelivery {
             group: group.clone(),
         };
         self.branch.redeliveries += 1;
@@ -842,10 +841,10 @@ impl StoredCall {
             .get(index)
             .and_then(|attempt| attempt.accepted.as_ref())
             .filter(|accepted| &accepted.result == reported.result())
-            .map(|accepted| (accepted.is_final, accepted.continuation.clone()));
-        if let Some((is_final, continuation)) = replayed {
+            .map(|accepted| (accepted.is_final, accepted.led_to.clone()));
+        if let Some((is_final, led_to)) = replayed {
             let mut moved = self.replayed(|attempt| attempt.record.attempt == attempt_ref.attempt);
-            moved.call.continuation = continuation;
+            moved.call.led_to = led_to;
             return unchanged(Completion::Accepted { is_final, moved });
         }
         if self.branch.outcome.is_some() {
@@ -870,7 +869,7 @@ impl StoredCall {
         attempt.accepted = Some(AcceptedResult {
             result,
             is_final: false,
-            continuation: Continuation::Nothing,
+            led_to: LedTo::Nothing,
         });
         let effects = self.after_attempt_end(attempt_ref, &group, &outcome, decider, next, now);
         let is_final = self.branch.outcome.is_some();
@@ -881,7 +880,7 @@ impl StoredCall {
             .and_then(|attempt| attempt.accepted.as_mut())
         {
             accepted.is_final = is_final;
-            accepted.continuation = moved.call.continuation.clone();
+            accepted.led_to = moved.call.led_to.clone();
         }
         let completion = Completion::Accepted { is_final, moved };
         (completion, effects)
