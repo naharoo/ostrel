@@ -55,4 +55,7 @@ for _, id in ipairs(entries) do
 end
 redis.call('HSET', record, 'batch', digits(batch), 'ttl', digits(claim_ttl), 'until', digits(hidden_until))
 redis.call('ZADD', claims, hidden_until, claim_id)
+-- Both records end with the hold, so a claim nobody claims after leaves nothing behind.
+set_native_expiry(record, hidden_until)
+set_native_expiry(ids_key, hidden_until)
 return {'claimed', entries}
