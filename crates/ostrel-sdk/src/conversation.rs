@@ -23,7 +23,7 @@ use crate::rpc_code::RpcCode;
 
 /// How often a gateway carries a `Keepalive` on an open call stream
 /// (`housekeeping.invoke_keepalive_interval`).
-pub const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
+pub(crate) const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
 /// The shortest keepalive interval a caller believes: a node that names less is read as naming this, so no
 /// caller spins on a silence of no time.
 const SHORTEST_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(1);
@@ -31,13 +31,14 @@ const SHORTEST_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(1);
 /// caller waits days on a stream whose node is gone.
 const LONGEST_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(3_600);
 /// How many keepalives in a row may be missed before the stream counts as broken.
-pub const MISSED_KEEPALIVES: u32 = 3;
+pub(crate) const MISSED_KEEPALIVES: u32 = 3;
 /// How long a detaching caller waits for the gateway to close the stream after the detach.
 const DETACH_GRACE: Duration = Duration::from_secs(5);
 
 /// The server frames of one call stream. `Invoke` and `Attach` answer with the same frames, so a caller
 /// reads both the same way.
-pub type ServerFrames = Pin<Box<dyn Stream<Item = Result<InvokeServerFrame, Status>> + Send>>;
+pub(crate) type ServerFrames =
+    Pin<Box<dyn Stream<Item = Result<InvokeServerFrame, Status>> + Send>>;
 
 /// One call stream, with the detach that tells the gateway this caller stops reading it.
 pub(crate) struct Conversation {
