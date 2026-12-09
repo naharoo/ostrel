@@ -187,6 +187,46 @@ where
     family
 }
 
+/// The counters of what an admission answered: a dedup result and a refusing quota.
+fn admission_counters(
+    registry: &mut Registry,
+) -> (
+    Family<DedupLabels, Counter>,
+    Family<ThrottleLabels, Counter>,
+) {
+    let dedup = counters(
+        registry,
+        "ostrel_dedup",
+        "Calls that claimed an idempotency key, by what the Backend answered",
+    );
+    let throttled = counters(
+        registry,
+        "ostrel_throttled",
+        "Admission tries a quota refused",
+    );
+    (dedup, throttled)
+}
+
+/// The counters of what the end of an attempt led to: a redelivery and a retry.
+fn continuation_counters(
+    registry: &mut Registry,
+) -> (
+    Family<RedeliveryLabels, Counter>,
+    Family<RetryLabels, Counter>,
+) {
+    let redeliveries = counters(
+        registry,
+        "ostrel_redeliveries",
+        "Attempts queued again after the attempt that held them ended without an answer",
+    );
+    let retries = counters(
+        registry,
+        "ostrel_retries",
+        "Attempts scheduled after the attempt retried ended or was stopped",
+    );
+    (redeliveries, retries)
+}
+
 /// Every metric a node exposes. A node holds one, shared by everything that measures.
 #[derive(Debug)]
 pub struct Metrics {
@@ -217,31 +257,13 @@ impl Metrics {
             [(Cow::Borrowed("node"), Cow::Owned(node.to_string()))].into_iter(),
         );
         let calls = Family::default();
-        let dedup = counters(
-            &mut registry,
-            "ostrel_dedup",
-            "Calls that claimed an idempotency key, by what the Backend answered",
-        );
-        let throttled = counters(
-            &mut registry,
-            "ostrel_throttled",
-            "Admission tries a quota refused",
-        );
+        let (dedup, throttled) = admission_counters(&mut registry);
         let call_duration =
             Family::new_with_constructor(call_duration_histogram as fn() -> Histogram);
         let admission_duration =
             Family::new_with_constructor(request_duration_histogram as fn() -> Histogram);
         let attempts = Family::default();
-        let redeliveries = counters(
-            &mut registry,
-            "ostrel_redeliveries",
-            "Attempts queued again after the attempt that held them ended without an answer",
-        );
-        let retries = counters(
-            &mut registry,
-            "ostrel_retries",
-            "Attempts scheduled after the attempt retried ended or was stopped",
-        );
+        let (redeliveries, retries) = continuation_counters(&mut registry);
         let deprecated_calls = counters(
             &mut registry,
             "ostrel_deprecated_calls",
