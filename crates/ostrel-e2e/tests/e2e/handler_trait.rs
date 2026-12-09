@@ -249,9 +249,10 @@ async fn a_cancellation_returned_by_the_second_attempt_of_a_redelivered_call_end
     let call_id = handle.call_id();
     lost.event("the first attempt starting", &started, GRACE)
         .await?;
+    let session = cluster.session_serving(Orders::CREATE, "warehouse").await?;
     let standby = cluster.responder(0, "warehouse", 1)?;
     standby.until_ready(GRACE).await?;
-    let killed = cluster.kill_responder(&mut lost, None).await?;
+    let killed = cluster.kill_responder(&mut lost, None, &session).await?;
     let call = call_id.to_string();
     cluster
         .advance_clock_past_the_lease(Orders::CREATE, 1, &[Dead::new(&killed, &call)])

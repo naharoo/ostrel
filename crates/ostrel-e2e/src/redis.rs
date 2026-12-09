@@ -225,9 +225,21 @@ impl Redis {
         &self,
         op: &str,
     ) -> Result<BTreeSet<String>, RedisUnavailable> {
+        self.registered_sessions_of(op, |_group| true).await
+    }
+
+    /// As [`Redis::registered_sessions`], of the registrations of the groups `in_group` accepts.
+    pub async fn registered_sessions_of(
+        &self,
+        op: &str,
+        in_group: impl Fn(&str) -> bool + Send,
+    ) -> Result<BTreeSet<String>, RedisUnavailable> {
         let mut sessions = BTreeSet::new();
         for members_key in self.keys(&format!("*members:{op}")).await? {
             for entry in self.zset_entries(&members_key).await? {
+                if !crate::registration_credits::registration_group(&entry).is_some_and(&in_group) {
+                    continue;
+                }
                 let Some(key) = registration_key(&members_key, op, &entry) else {
                     continue;
                 };

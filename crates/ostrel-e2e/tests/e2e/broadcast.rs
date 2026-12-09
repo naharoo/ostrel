@@ -791,6 +791,7 @@ async fn a_branch_whose_responder_is_killed_is_redelivered_alone_and_the_other_b
             .event("the branch starting", &started, GRACE)
             .await?;
     }
+    let session = cluster.session_serving(Notices::REPLICATE, "south").await?;
     let mut standby = cluster.broadcast_responder(3, "south", 2)?;
     standby.until_ready(GRACE).await?;
     for group in ["east", "north"] {
@@ -800,7 +801,7 @@ async fn a_branch_whose_responder_is_killed_is_redelivered_alone_and_the_other_b
         })
         .await?;
     }
-    let killed = cluster.kill_responder(&mut lost, None).await?;
+    let killed = cluster.kill_responder(&mut lost, None, &session).await?;
     let called = call.call_id.to_string();
     cluster
         .advance_clock_past_the_lease(Notices::REPLICATE, 3, &[Dead::new(&killed, &called)])

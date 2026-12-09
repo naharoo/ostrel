@@ -51,23 +51,35 @@ pub fn ended_sessions(lines: &[String]) -> BTreeSet<String> {
     lines
         .iter()
         .filter(|line| line.contains(SESSION_ENDED))
-        .count();
-    BTreeSet::new()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter_map(|line| {
+            line.get("session_id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+        .collect()
 }
 
 /// Whether the node whose log is `lines` has ended the Session `session`, and not another one.
 #[must_use]
-pub fn has_ended(lines: &[String], _session: &str) -> bool {
-    lines.iter().any(|line| line.contains(SESSION_ENDED))
+pub fn has_ended(lines: &[String], session: &str) -> bool {
+    ended_sessions(lines).contains(session)
 }
 
 /// The one Session of `registered` that has not ended, or the live Sessions when they are not exactly one.
+///
+/// # Errors
+///
+/// The ids of the live Sessions, which are none or several.
 pub fn the_one_live_session(
     registered: &BTreeSet<String>,
     ended: &BTreeSet<String>,
 ) -> Result<LiveSession, Vec<String>> {
-    let _live = registered.difference(ended);
-    Err(Vec::new())
+    let live: Vec<String> = registered.difference(ended).cloned().collect();
+    match <[String; 1]>::try_from(live) {
+        Ok([only]) => Ok(LiveSession(only)),
+        Err(live) => Err(live),
+    }
 }
 
 /// The ends of the attempt leases of `call_id` in a listing of the attempt lease set with scores, which

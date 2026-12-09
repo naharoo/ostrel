@@ -37,9 +37,10 @@ async fn a_killed_responders_at_least_once_call_is_redelivered_at_once_and_ends_
     let started = format!("started {order}");
     lost.event("the first attempt starting", &started, GRACE)
         .await?;
+    let session = cluster.session_serving(Orders::CREATE, "warehouse").await?;
     let mut standby = cluster.responder(0, "warehouse", 1)?;
     standby.until_ready(GRACE).await?;
-    let killed = cluster.kill_responder(&mut lost, None).await?;
+    let killed = cluster.kill_responder(&mut lost, None, &session).await?;
     let call = call_id.to_string();
     cluster
         .advance_clock_past_the_lease(Orders::CREATE, 1, &[Dead::new(&killed, &call)])
@@ -92,6 +93,7 @@ async fn a_frame_of_the_killed_responder_handled_after_the_first_jump_does_not_k
     let started = format!("started {order}");
     lost.event("the first attempt starting", &started, GRACE)
         .await?;
+    let session = cluster.session_serving(Orders::CREATE, "warehouse").await?;
     let mut standby = cluster.responder(0, "warehouse", 1)?;
     standby.until_ready(GRACE).await?;
     let call = handle.call_id().to_string().into_bytes();
@@ -102,7 +104,9 @@ async fn a_frame_of_the_killed_responder_handled_after_the_first_jump_does_not_k
         front.until_holding(),
     )
     .await?;
-    let killed = cluster.kill_responder(&mut lost, Some(&front)).await?;
+    let killed = cluster
+        .kill_responder(&mut lost, Some(&front), &session)
+        .await?;
     let step = LEASE_TTL / 3 * 2;
     let running_call = handle.call_id().to_string();
     let dead = [Dead::new(&killed, &running_call)];

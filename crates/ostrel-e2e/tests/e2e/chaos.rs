@@ -425,6 +425,10 @@ mod no_call_is_lost {
                     Ok(())
                 }
                 Fault::ResponderKill => {
+                    let session = self
+                        .cluster
+                        .session_serving(Orders::CREATE, "warehouse")
+                        .await?;
                     let mut standby = self.cluster.responder_at(
                         &self.responder_front.endpoint(),
                         "warehouse",
@@ -433,7 +437,7 @@ mod no_call_is_lost {
                     standby.until_ready(GRACE).await?;
                     let killed = self
                         .cluster
-                        .kill_responder(&mut self.responder, None)
+                        .kill_responder(&mut self.responder, None, &session)
                         .await?;
                     let (call_a, call_b) = (a.call_id().to_string(), b.call_id().to_string());
                     self.cluster
@@ -955,13 +959,17 @@ mod no_second_execution {
             self.responder
                 .event("the first call starting", &self.started, GRACE)
                 .await?;
+            let session = self
+                .cluster
+                .session_serving(Orders::CREATE, "warehouse")
+                .await?;
             let mut standby =
                 self.cluster
                     .responder_at(&self.responder_front.endpoint(), "warehouse", 4)?;
             standby.until_ready(GRACE).await?;
             let killed = self
                 .cluster
-                .kill_responder(&mut self.responder, None)
+                .kill_responder(&mut self.responder, None, &session)
                 .await?;
             let duplicate = accepted(&self.duplicator, self.call()?).await?;
             assert_eq!(duplicate.call_id(), first.call_id());
