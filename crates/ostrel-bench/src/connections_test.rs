@@ -1,9 +1,8 @@
-use ostrel_proto::ostrel::gateway::v1::{CallState, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
 
 use crate::connections::{
-    Bound, FactsError, Held, Lost, OpenFiles, Standing, StreamLook, capacity_line, classify,
-    open_files_of_limits, resident_bytes_of_status, responder_capacities, standing_of, steps,
-    tally,
+    Bound, FactsError, Held, Lost, OpenFiles, StreamRead, Tally, Verdict, capacity_line, classify,
+    open_files_of_limits, resident_bytes_of_status, responder_capacities, steps, tally, verdict_of,
 };
 use crate::refusal::Refused;
 
@@ -266,6 +265,7 @@ fn held(held: usize, resident_mib: u64, bound: Option<Bound>) -> Held {
         opened: held,
         held,
         lost: Vec::new(),
+        unconfirmed: 0,
         resident_bytes: resident_mib * MIB,
         bound,
     }
@@ -325,114 +325,123 @@ fn a_run_that_lost_one_call_says_so_in_the_same_words() {
 }
 
 #[test]
-fn a_call_the_node_still_runs_with_a_quiet_stream_is_open() {
-    for state in [
-        CallState::Admitted,
-        CallState::Waiting,
-        CallState::Queued,
-        CallState::Running,
-        CallState::Backoff,
+fn a_stream_that_delivers_the_ok_result_after_the_release_was_held() {
+    assert_eq!(
+        verdict_of(&StreamRead::Final(OutcomeCode::Ok)),
+        Verdict::Held
+    );
+}
+
+#[test]
+fn a_stream_that_delivers_any_other_outcome_lost_its_call_with_that_outcome() {
+    for (code, name) in [
+        (OutcomeCode::Overloaded, "OVERLOADED"),
+        (OutcomeCode::DeadlineExceeded, "DEADLINE_EXCEEDED"),
+        (OutcomeCode::ResponderLost, "RESPONDER_LOST"),
+        (OutcomeCode::AppError, "APP_ERROR"),
+        (OutcomeCode::Unspecified, "OUTCOME_CODE_UNSPECIFIED"),
     ] {
         assert_eq!(
-            standing_of(state, OutcomeCode::Unspecified, &StreamLook::Open),
-            Standing::Open,
-            "{state:?}"
+            verdict_of(&StreamRead::Final(code)),
+            Verdict::Lost(name.to_owned()),
+            "{name}"
         );
     }
 }
 
 #[test]
-fn a_call_the_node_completed_ended_with_its_outcome_even_if_the_stream_is_quiet() {
+fn a_stream_that_ended_without_a_result_lost_its_call_with_a_closed_stream() {
     assert_eq!(
-        standing_of(
-            CallState::Completed,
-            OutcomeCode::Overloaded,
-            &StreamLook::Open
-        ),
-        Standing::Ended("OVERLOADED".to_owned())
+        verdict_of(&StreamRead::Closed),
+        Verdict::Lost("stream closed before its result".to_owned())
     );
 }
 
 #[test]
-fn what_the_node_says_of_the_call_wins_over_what_the_stream_shows() {
+fn a_stream_that_failed_lost_its_call_with_what_the_stream_said() {
     assert_eq!(
-        standing_of(
-            CallState::Completed,
-            OutcomeCode::Overloaded,
-            &StreamLook::Final("OK".to_owned())
-        ),
-        Standing::Ended("OVERLOADED".to_owned())
+        verdict_of(&StreamRead::Failed(
+            "the gateway answered unavailable".to_owned()
+        )),
+        Verdict::Lost("stream failed: the gateway answered unavailable".to_owned())
     );
 }
 
 #[test]
-fn a_running_call_whose_stream_delivered_its_final_frame_ended_with_that_outcome() {
-    assert_eq!(
-        standing_of(
-            CallState::Running,
-            OutcomeCode::Unspecified,
-            &StreamLook::Final("RESPONDER_LOST".to_owned())
-        ),
-        Standing::Ended("RESPONDER_LOST".to_owned())
-    );
+fn a_stream_that_said_nothing_within_the_bound_is_unconfirmed_and_not_lost() {
+    assert_eq!(verdict_of(&StreamRead::Silent), Verdict::Unconfirmed);
 }
 
 #[test]
-fn a_running_call_whose_stream_closed_ended_with_a_closed_stream() {
-    assert_eq!(
-        standing_of(
-            CallState::Running,
-            OutcomeCode::Unspecified,
-            &StreamLook::Closed
-        ),
-        Standing::Ended("stream closed".to_owned())
-    );
-}
-
-#[test]
-fn a_running_call_whose_stream_failed_ended_with_what_the_stream_said() {
-    assert_eq!(
-        standing_of(
-            CallState::Running,
-            OutcomeCode::Unspecified,
-            &StreamLook::Failed("the gateway answered unavailable".to_owned())
-        ),
-        Standing::Ended("stream failed: the gateway answered unavailable".to_owned())
-    );
-}
-
-#[test]
-fn a_call_the_node_gave_no_state_is_not_counted_as_open() {
-    assert_eq!(
-        standing_of(
-            CallState::Unspecified,
-            OutcomeCode::Unspecified,
-            &StreamLook::Open
-        ),
-        Standing::Ended("the node reported no state".to_owned())
-    );
-}
-
-#[test]
-fn the_calls_still_open_are_counted_and_the_others_are_told_by_reason_in_order() {
-    let standings = [
-        Standing::Open,
-        Standing::Ended("stream closed".to_owned()),
-        Standing::Ended("OVERLOADED".to_owned()),
-        Standing::Open,
-        Standing::Ended("stream closed".to_owned()),
-        Standing::Ended("stream closed".to_owned()),
+fn the_verdicts_are_counted_with_the_lost_told_by_reason_in_order_and_the_unconfirmed_apart() {
+    let verdicts = [
+        Verdict::Held,
+        Verdict::Lost("stream closed before its result".to_owned()),
+        Verdict::Unconfirmed,
+        Verdict::Lost("OVERLOADED".to_owned()),
+        Verdict::Held,
+        Verdict::Lost("stream closed before its result".to_owned()),
+        Verdict::Unconfirmed,
+        Verdict::Lost("stream closed before its result".to_owned()),
     ];
 
     assert_eq!(
-        tally(&standings),
-        (2, vec![lost("OVERLOADED", 1), lost("stream closed", 3)])
+        tally(&verdicts),
+        Tally {
+            held: 2,
+            lost: vec![
+                lost("OVERLOADED", 1),
+                lost("stream closed before its result", 3)
+            ],
+            unconfirmed: 2,
+        }
     );
 }
 
 #[test]
-fn no_call_is_no_open_call_and_nothing_lost() {
-    assert_eq!(tally(&[]), (0, Vec::new()));
+fn no_stream_is_nothing_held_lost_or_unconfirmed() {
+    assert_eq!(
+        tally(&[]),
+        Tally {
+            held: 0,
+            lost: Vec::new(),
+            unconfirmed: 0
+        }
+    );
+}
+
+#[test]
+fn a_run_with_unconfirmed_calls_tells_them_apart_from_the_lost() {
+    let run = Held {
+        opened: 20_000,
+        held: 19_985,
+        lost: vec![
+            lost("OVERLOADED", 7),
+            lost("stream closed before its result", 3),
+        ],
+        unconfirmed: 5,
+        ..held(0, 810, None)
+    };
+
+    assert_eq!(
+        capacity_line(&run),
+        "connections: asked 20000, held 19985 of 20000 opened (10 lost: OVERLOADED 7, stream closed before its result 3; 5 unconfirmed), node resident 810.0 MiB at that count; measured once, as a capacity and not a latency, so it has no spread; stopped by: nothing refused an open: 20000 of 20000 were opened and 19985 stayed live"
+    );
+}
+
+#[test]
+fn a_run_with_only_unconfirmed_calls_says_only_that() {
+    let run = Held {
+        opened: 3,
+        held: 2,
+        unconfirmed: 1,
+        ..held(0, 5, Some(Bound::HarnessToken))
+    };
+
+    assert_eq!(
+        capacity_line(&run),
+        "connections: asked 20000, held 2 of 3 opened (1 unconfirmed), node resident 5.0 MiB at that count; measured once, as a capacity and not a latency, so it has no spread; stopped by: the node answered UNAUTHENTICATED to the access token the harness presented: the harness's own token, not a refusal of the node"
+    );
 }
 
 #[test]
