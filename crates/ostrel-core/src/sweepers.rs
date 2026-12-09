@@ -4,7 +4,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use ostrel_backend::types::{Capabilities, SweepKind};
-use ostrel_backend::{Backend, BackendError};
+use ostrel_backend::{Backend, BackendError, Clock};
 use ostrel_config::HousekeepingConfig;
 
 use crate::jitter::{IntervalJitter, jittered};
@@ -63,6 +63,7 @@ pub struct Sweepers<'a> {
 impl<'a> Sweepers<'a> {
     pub fn new(
         backend: &'a dyn Backend,
+        _clock: &'a dyn Clock,
         housekeeping: &HousekeepingConfig,
         jitter: IntervalJitter<'a>,
     ) -> Self {

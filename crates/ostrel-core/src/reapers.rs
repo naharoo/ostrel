@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ostrel_backend::types::{Expired, ExpiryKind, ExpirySubject};
-use ostrel_backend::{Backend, BackendError};
+use ostrel_backend::{Backend, BackendError, Clock};
 use ostrel_config::HousekeepingConfig;
 use tracing::{Instrument as _, Span};
 
@@ -101,6 +101,7 @@ impl<'a> Reapers<'a> {
 
     pub fn new(
         backend: &'a dyn Backend,
+        _clock: &'a dyn Clock,
         dispatcher: Dispatcher<'a>,
         housekeeping: &HousekeepingConfig,
         jitter: IntervalJitter<'a>,
