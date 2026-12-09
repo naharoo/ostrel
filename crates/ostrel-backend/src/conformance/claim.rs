@@ -14,7 +14,7 @@ use super::scenarios::queued_call;
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::types::{
     AttemptRecord, CallState, Channel, ClaimRequest, Event, ExpiryKind, ExpirySubject, Invocation,
-    NewCall, Next, Registration, Resolve, ResolveReason, ResolveTarget,
+    NewCall, Next, Registration, Resolve, ResolveReason, ResolveTarget, SpanId,
 };
 use crate::{Backend, BackendError};
 
@@ -546,6 +546,7 @@ fn claimed_attempt(
     r: &Registration,
     node_id: NodeId,
     (claimed_at, lease_expires_at): (Ts, Ts),
+    span_id: SpanId,
 ) -> AttemptRecord {
     AttemptRecord {
         client_id: r.client_id.clone(),
@@ -560,6 +561,7 @@ fn claimed_attempt(
         stopping: None,
         outcome: None,
         ended_at: None,
+        span_id: Some(span_id),
     }
 }
 
@@ -607,6 +609,7 @@ pub async fn f118_a_claimed_invocation_carries_the_call_and_records_its_attempt_
             declared_errors: Vec::new(),
             progress_interval: None,
             attempt_deadline: None,
+            attempt_span_id: Some(claim.attempt_span_ids[0]),
         }],
         "the invocation carries the call's snapshot, request and identity"
     );
@@ -629,7 +632,8 @@ pub async fn f118_a_claimed_invocation_carries_the_call_and_records_its_attempt_
                 call.call_id,
                 &r,
                 claim.node_id,
-                (claimed_at, lease_expires_at)
+                (claimed_at, lease_expires_at),
+                claim.attempt_span_ids[0],
             )],
         )]),
         "the branch is RUNNING with the claimed attempt, on the claiming node"

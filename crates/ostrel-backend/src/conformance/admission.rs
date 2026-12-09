@@ -45,6 +45,7 @@ fn admitted_record(call: &NewCall, admitted_at: Ts) -> CallRecord {
         progress: None,
         outcome: None,
         expires_at: None,
+        span_id: Some(call.span_id),
     }
 }
 

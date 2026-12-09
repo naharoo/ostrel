@@ -7,7 +7,7 @@ use ostrel_proto::identifiers::{NodeId, RegId, Ts};
 use super::*;
 use crate::conformance::recording_backend::{RECORDING_CAPABILITIES, RecordingBackend};
 use crate::conformance::{Hold, call_every_method};
-use crate::types::{ClaimId, ClaimRequest, ExpiryKind, SessionId};
+use crate::types::{ClaimId, ClaimRequest, ExpiryKind, SessionId, SpanId};
 use crate::{Clock, ManualClock};
 
 fn faulty() -> FaultyBackend<RecordingBackend> {
@@ -39,6 +39,7 @@ fn claim_request() -> ClaimRequest {
         node_id: NodeId::generate(),
         max: 1,
         lease_ttl: Duration::from_secs(30),
+        attempt_span_ids: vec![SpanId::try_from([1; 8]).unwrap()],
     }
 }
 

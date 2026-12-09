@@ -7,6 +7,7 @@ use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 
 use super::*;
 use crate::BackendError;
+use crate::types::SpanId;
 use ostrel_proto::ostrel::internal::v1::policy_snapshot;
 
 use std::num::NonZeroU32;
@@ -45,6 +46,7 @@ fn call() -> NewCall {
         dispatch_grace: Duration::from_secs(5),
         dedup: None,
         quotas: Vec::new(),
+        span_id: SpanId::try_from([1; 8]).unwrap(),
     }
 }
 

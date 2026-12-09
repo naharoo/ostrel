@@ -9,6 +9,7 @@ use ostrel_proto::identifiers::{
 };
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
 
+use super::samples::span_id;
 use crate::types::{
     AttemptProgress, AttemptResult, AuditEvent, AuditFilter, CallFilter, CallSelector,
     CancelRequest, Channel, ClaimId, ClaimRequest, CollectRule, DispatchSpec, Event, ExpiryId,
@@ -285,6 +286,7 @@ impl Samples {
             dispatch_grace: self.ttl,
             dedup: None,
             quotas: Vec::new(),
+            span_id: span_id("every method"),
         }
     }
 
@@ -309,6 +311,7 @@ impl Samples {
             node_id: self.node_id,
             max: 1,
             lease_ttl: self.ttl,
+            attempt_span_ids: vec![span_id("every method attempt")],
         }
     }
 

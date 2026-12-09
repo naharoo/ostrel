@@ -24,10 +24,11 @@ pub use admission::{
 pub use calls::{
     Admission, AppErrorBlob, AppErrorBlobError, AttemptProgress, AttemptRecord, AttemptResult,
     AttemptState, BeyondTimeRange, BranchRecord, CallFilter, CallRecord, CallSelector, CallState,
-    CallSummary, CancelMark, CancelRequest, CancelResult, ClaimRequest, CollectRule, Completion,
-    DecidedOutcome, DedupRecord, DedupRecordState, DedupRef, DedupSpec, DispatchSpec, Invocation,
-    MAX_BACKEND_TIME_MICROS, NewCall, Next, NextError, QuotaCheck, Resolve, ResolveReason,
-    ResolveTarget, StateFilter, StoppingMark, Target, Transition, check_time_range,
+    CallSummary, CancelMark, CancelRequest, CancelResult, ClaimRequest, ClaimSpanIdsError,
+    CollectRule, Completion, DecidedOutcome, DedupRecord, DedupRecordState, DedupRef, DedupSpec,
+    DispatchSpec, Invocation, MAX_BACKEND_TIME_MICROS, NewCall, Next, NextError, QuotaCheck,
+    Resolve, ResolveReason, ResolveTarget, StateFilter, StoppingMark, Target, Transition,
+    check_time_range,
 };
 pub use capabilities::Capabilities;
 pub use contracts::{
@@ -47,4 +48,5 @@ pub use notifications::{Channel, Event, EventStream, INBOX_CAPACITY, QueueGroup}
 pub use opaque_id::{ClaimId, Cursor, ExpiryId, OpaqueIdError, SessionId};
 pub use ostrel_proto::ostrel::internal::v1::{AuditEvent, StoredResult, WrappedDek};
 pub use quota::{QuotaTerms, QuotaTermsError, RateDecision, RateTerms, quota_key_hash};
+pub use span_id::{SpanId, SpanIdError};
 pub use streams::{AppendResult, StreamDirection, StreamItem, StreamRef, StreamState};

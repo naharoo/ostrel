@@ -15,6 +15,7 @@ use prost::Message as _;
 use super::contracts::RevisionNumber;
 use super::moved::{Made, Moved};
 use super::opaque_id::{ClaimId, SessionId};
+use super::span_id::SpanId;
 
 /// Everything `admit` needs to create a call atomically.
 #[derive(Debug, Clone, PartialEq)]
@@ -29,6 +30,9 @@ pub struct NewCall {
     pub dedup: Option<DedupSpec>,
     /// The EXACT-mode quotas that apply to the call.
     pub quotas: Vec<QuotaCheck>,
+    /// The id of the call's span, drawn by the node. A call that is admitted again, or joined by a duplicate,
+    /// keeps the id stored first.
+    pub span_id: SpanId,
 }
 
 /// SHA-256 hashes identifying a call's Dedup Record and the request it was admitted with.
@@ -153,6 +157,46 @@ pub struct ClaimRequest {
     pub node_id: NodeId,
     pub max: u32,
     pub lease_ttl: Duration,
+    /// The ids of the attempt spans the claim may create, one for each of the `max` invocations it may take and
+    /// all different, drawn by the node: the attempts the claim creates take them in order and the ones left are
+    /// dropped. A claim sent again returns the attempts, and so the ids, of its first send whatever it carries.
+    pub attempt_span_ids: Vec<SpanId>,
+}
+
+/// Why the span ids of a claim do not fit the invocations it may take.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ClaimSpanIdsError {
+    #[error("a claim of up to {max} invocations carries {given} span ids, one for each")]
+    Count { max: u32, given: usize },
+    #[error("a claim carries span id {span_id} for more than one attempt")]
+    Repeated { span_id: SpanId },
+}
+
+impl ClaimRequest {
+    /// Whether the claim carries one span id for each invocation it may take and no id twice.
+    pub fn check_span_ids(&self) -> Result<(), ClaimSpanIdsError> {
+        if usize::try_from(self.max) != Ok(self.attempt_span_ids.len()) {
+            return Err(ClaimSpanIdsError::Count {
+                max: self.max,
+                given: self.attempt_span_ids.len(),
+            });
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for span_id in &self.attempt_span_ids {
+            if !seen.insert(span_id) {
+                return Err(ClaimSpanIdsError::Repeated { span_id: *span_id });
+            }
+        }
+        Ok(())
+    }
+}
+
+impl From<ClaimSpanIdsError> for crate::BackendError {
+    fn from(error: ClaimSpanIdsError) -> Self {
+        Self::Invalid {
+            detail: error.to_string(),
+        }
+    }
 }
 
 /// One claimed delivery of an attempt to a responder. The `payload`, `metadata` (an encoded `CallMetadata`) and
@@ -179,6 +223,8 @@ pub struct Invocation {
     /// When the attempt times out: its own claim plus the attempt timeout, so a redelivery counts from its claim;
     /// absent without an attempt timeout.
     pub attempt_deadline: Option<Ts>,
+    /// The id of the attempt's span, the one its claim carried. Absent for an attempt stored before span ids.
+    pub attempt_span_id: Option<SpanId>,
 }
 
 /// What a responder reported for an attempt.
@@ -485,6 +531,8 @@ pub struct CallRecord {
     /// Set once the call is terminal.
     pub outcome: Option<Outcome>,
     pub expires_at: Option<Ts>,
+    /// The id of the call's span, the one its admission carried. Absent for a call stored before span ids.
+    pub span_id: Option<SpanId>,
 }
 
 /// The `op` is the call's own.
@@ -535,6 +583,8 @@ pub struct AttemptRecord {
     /// Set once the attempt ended, together with `ended_at`.
     pub outcome: Option<Outcome>,
     pub ended_at: Option<Ts>,
+    /// The id of the attempt's span, the one its claim carried. Absent for an attempt stored before span ids.
+    pub span_id: Option<SpanId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
