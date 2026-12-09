@@ -121,7 +121,10 @@ fn a_running_process_is_limited_to_a_cpu_and_reads_back_as_limited() {
 
     pin(sleeper.pid(), &[first]).unwrap();
 
-    assert_eq!(allowed(sleeper.pid()).unwrap(), [(sleeper.pid(), vec![first])]);
+    assert_eq!(
+        allowed(sleeper.pid()).unwrap(),
+        [(sleeper.pid(), vec![first])]
+    );
     assert_eq!(confirm(sleeper.pid(), &[first]), Ok(()));
 }
 

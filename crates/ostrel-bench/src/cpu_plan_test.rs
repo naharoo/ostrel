@@ -19,8 +19,13 @@ fn a_list_that_is_empty_is_refused() {
 
 #[test]
 fn a_piece_that_is_not_a_cpu_is_refused_with_the_piece_and_the_list() {
-    for (list, piece) in [("a", "a"), ("1-", "1-"), ("0,,1", ""), ("-2", "-2"), ("1-2-3", "1-2-3")]
-    {
+    for (list, piece) in [
+        ("a", "a"),
+        ("1-", "1-"),
+        ("0,,1", ""),
+        ("-2", "-2"),
+        ("1-2-3", "1-2-3"),
+    ] {
         assert_eq!(
             parse_cpu_list(list),
             Err(CpuListError::Malformed {
