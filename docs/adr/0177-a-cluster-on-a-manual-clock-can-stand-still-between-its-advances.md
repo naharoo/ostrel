@@ -27,6 +27,13 @@ and reads its injected clock for those durations; the harness needs a clock that
   queued, then advances past it), the window of Backend time between two progress frames of a stream, the wait of a
   throttle at admission, the backoff of a retry. The access tokens of a scenario that moves the clock live longer
   than the sum of its advances, or the scenario is about the tokens and says so.
+- A due entry that a reaper claims and does not handle (the handler failed, or the pass had no time left in its
+  handling window) stays hidden for the claim ttl of Backend time, which a standing clock passes only when a scenario
+  advances it. Nothing then moves the call, and the scenario stalls. Each such entry is logged at warn, a failure by
+  its own line and a deferral by one line of the pass naming the kind and the entries, and the message of every
+  stalled wait of the harness (`Stalled`) appends the latest ten warn and error lines the nodes of the scenario
+  printed, so that the stall names the entry. A scenario whose stall names one asks what made the handler fail or
+  the pass run out of time; it does not advance the clock to get past it.
 
 ## Consequences
 
