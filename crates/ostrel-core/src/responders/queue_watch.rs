@@ -50,7 +50,10 @@ impl QueueWatch {
             return None;
         }
         match tokio::time::timeout(Self::OPEN_BOUND, backend.subscribe(&channels)).await {
-            Ok(Ok(events)) => Some(Self::from_events(group.clone(), ops.to_vec(), events)),
+            Ok(Ok(events)) => {
+                tracing::debug!(%group, "a registration's queue watch is open");
+                Some(Self::from_events(group.clone(), ops.to_vec(), events))
+            }
             Ok(Err(error)) => {
                 tracing::debug!(%error, %group, "no notifications for the queues of a registration; it polls");
                 None
