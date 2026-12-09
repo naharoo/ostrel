@@ -2,6 +2,9 @@ local claim_id, reg_id, session, node_id = ARGV[1], ARGV[2], ARGV[3], ARGV[4]
 local max, lease_ttl, replay_window = tonumber(ARGV[5]), tonumber(ARGV[6]), tonumber(ARGV[7])
 -- How many entries of one queue a claim passes over, skipped or deleted as stale, before it stops and says so.
 local PASS_BOUND = tonumber(ARGV[8])
+-- Where the claim before this one of the same chain left each queue (a JSON object, empty for none); a claim that
+-- stops at the bound hands it out, updated, for the next.
+local continuation = ARGV[9]
 -- How many queued invocations a claim reads from a queue at a time while looking for a claimable one.
 local SCAN_WINDOW = 32
 -- How long, in microseconds, an invocation that avoids a Session is kept from it.
@@ -25,7 +28,7 @@ local function invocation_row(call_id, branch, attempt)
 end
 
 local claim_key = keys.claim(claim_id)
-local request = cjson.encode({reg_id, session, node_id, ARGV[5], ARGV[6]})
+local request = cjson.encode({reg_id, session, node_id, ARGV[5], ARGV[6], continuation})
 local earlier = redis.call('GET', claim_key)
 if earlier then
   local claim = cjson.decode(earlier)
@@ -37,11 +40,12 @@ if earlier then
     for _, attempt in ipairs(claim.attempts) do
       table.insert(rows, invocation_row(attempt[1], attempt[2], tonumber(attempt[3])))
     end
-    return {'claimed', tonumber(claim.lease_expires_at), rows, claim.stopped and 1 or 0}
+    return {'claimed', tonumber(claim.lease_expires_at), rows, claim.continuation}
   end
 end
 
-local rows, claimed, stopped = {}, {}, false
+local rows, claimed, next_continuation = {}, {}, ''
+
 
 -- An invocation is stale once its branch is no longer queued at its attempt; it is deleted where it is found.
 local function is_stale(invocation)
@@ -69,8 +73,7 @@ end
 
 -- The registration this claim is for, and how many attempts of each op already run in its group, counted when a
 -- limit first asks and kept up to date as this claim starts attempts.
-local registration = redis.call('HMGET', keys.reg(reg_id), 'session', 'expires_at', 'group', 'ops', 'labels', 'client',
-  'claim_cursors')
+local registration = redis.call('HMGET', keys.reg(reg_id), 'session', 'expires_at', 'group', 'ops', 'labels', 'client')
 local claimer_group = registration[3]
 local running = {}
 
@@ -111,14 +114,14 @@ local function is_allowed(allowed_groups)
   return false
 end
 
--- Where this registration's claims go on in each queue they read to the bound, as `{score, member}` of the last
--- entry passed over or taken. A queue without one is read from its head.
-local cursors = {}
-if registration[7] then
-  cursors = cjson.decode(registration[7])
+-- Where each queue is left by the claim before: `{score, member}` of the last entry it passed over or took, or 'e'
+-- for a queue it read to its end. A queue without one is read from its head.
+local positions = {}
+if continuation ~= '' then
+  positions = cjson.decode(continuation).q
 end
 
--- How each queue is read by this claim: once, forward from its cursor, passing over at most PASS_BOUND entries.
+-- How each queue is read by this claim: once, forward from its position, passing over at most PASS_BOUND entries.
 local scans = {}
 
 -- Whether `a` sorts before `b` or is equal, byte by byte as the queue orders members of one score.
@@ -152,9 +155,11 @@ end
 local function scan_of(queue)
   local scan = scans[queue]
   if not scan then
-    scan = {buffer = {}, next = 1, pos = 0, passed = 0, reading = 'open', began_at_cursor = cursors[queue] ~= nil}
-    if cursors[queue] then
-      scan.pos = rank_after(queue, cursors[queue])
+    scan = {buffer = {}, next = 1, pos = 0, passed = 0, reading = 'open'}
+    if positions[queue] == 'e' then
+      scan.reading = 'ended'
+    elseif positions[queue] then
+      scan.pos = rank_after(queue, positions[queue])
     end
     scans[queue] = scan
   end
@@ -309,29 +314,29 @@ if registration[1] == session and tonumber(registration[2]) > now then
     end
   end
 
-  -- A queue read to its end starts from its head next time; one left at the bound, or one a claim that began at
-  -- its cursor left unfinished, goes on from where this claim ended; a queue this claim did not read keeps its
-  -- cursor.
-  for queue, scan in pairs(scans) do
+  local stopped = false
+  for _, scan in pairs(scans) do
     if scan.reading == 'bound' then
       stopped = true
     end
-    if scan.reading == 'bound' or (scan.reading == 'open' and scan.began_at_cursor) then
-      if scan.last then
-        cursors[queue] = scan.last
-      end
-    else
-      cursors[queue] = nil
-    end
   end
-  if next(cursors) then
-    redis.call('HSET', keys.reg(reg_id), 'claim_cursors', cjson.encode(cursors))
-  else
-    redis.call('HDEL', keys.reg(reg_id), 'claim_cursors')
+  if stopped then
+    local left = {}
+    for queue, position in pairs(positions) do
+      left[queue] = position
+    end
+    for queue, scan in pairs(scans) do
+      if scan.reading == 'ended' then
+        left[queue] = 'e'
+      elseif scan.last then
+        left[queue] = scan.last
+      end
+    end
+    next_continuation = cjson.encode({r = reg_id, q = left})
   end
 end
 
 redis.call('SET', claim_key, cjson.encode({request = request, claimed_at = digits(now),
-  lease_expires_at = digits(lease_expires_at), attempts = claimed, stopped = stopped}))
+  lease_expires_at = digits(lease_expires_at), attempts = claimed, continuation = next_continuation}))
 set_native_expiry(claim_key, now + replay_window)
-return {'claimed', lease_expires_at, rows, stopped and 1 or 0}
+return {'claimed', lease_expires_at, rows, next_continuation}

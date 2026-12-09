@@ -3276,23 +3276,26 @@ async fn stale_entries_count_against_the_bound_and_are_deleted_where_the_claim_p
         .unwrap();
     let left_after_first = scored(&redis, QUEUE).await.len();
     let second = backend
-        .claim_invocations(claim_of(&r, "claim-2", 1))
+        .claim_invocations(ClaimRequest {
+            continuation: first.continuation.clone(),
+            ..claim_of(&r, "claim-2", 1)
+        })
         .await
         .unwrap();
 
     assert_eq!(
         (
             first.invocations.len(),
-            first.stopped_at_bound,
+            first.continuation.is_some(),
             left_after_first
         ),
         (0, true, 45),
         "256 stale entries are deleted and the claim stops; 44 and the real invocation are left"
     );
     assert_eq!(
-        (second.invocations.len(), second.stopped_at_bound),
+        (second.invocations.len(), second.continuation.is_some()),
         (1, false),
-        "the next claim deletes the 44 left and takes the invocation"
+        "the claim that carries the continuation deletes the 44 left and takes the invocation"
     );
     assert_eq!(scored(&redis, QUEUE).await.len(), 0);
 }
