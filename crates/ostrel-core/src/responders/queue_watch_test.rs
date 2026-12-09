@@ -74,7 +74,7 @@ fn only_a_call_queued_for_an_op_and_group_of_the_registration_wakes_it() {
 
     assert_eq!(
         (first, second, third),
-        (Poll::Ready(()), Poll::Ready(()), Poll::Pending)
+        (Poll::Ready(()), Poll::Pending, Poll::Pending)
     );
 }
 

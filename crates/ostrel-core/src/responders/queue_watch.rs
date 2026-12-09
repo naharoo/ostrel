@@ -72,19 +72,28 @@ impl QueueWatch {
         }
     }
 
-    /// Ready once a call was queued for the registration; pending while nothing was and once the subscription
-    /// has ended.
+    /// Ready once a call was queued for the registration, having read every notification that waits, so that a
+    /// burst of calls wakes it once and one claim takes them all; pending while nothing was and once the
+    /// subscription has ended.
     pub fn poll_enqueued(&mut self, context: &mut Context<'_>) -> Poll<()> {
+        let mut queued = false;
         loop {
             let Some(events) = self.events.as_mut() else {
-                return Poll::Pending;
+                return Self::readiness(queued);
             };
             match events.as_mut().poll_next(context) {
-                Poll::Ready(Some(event)) if self.queues_for_it(&event) => return Poll::Ready(()),
-                Poll::Ready(Some(_other)) => {}
+                Poll::Ready(Some(event)) => queued |= self.queues_for_it(&event),
                 Poll::Ready(None) => self.events = None,
-                Poll::Pending => return Poll::Pending,
+                Poll::Pending => return Self::readiness(queued),
             }
+        }
+    }
+
+    fn readiness(queued: bool) -> Poll<()> {
+        if queued {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
         }
     }
 
