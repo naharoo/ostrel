@@ -89,7 +89,7 @@ F252 a call keeps the span id its admission was given, read back in every state 
 F253 an admission that replays a call (the same call id with another span id, or delivered twice) or joins one (a dedup attach or conflict) leaves the span id stored first, and the joining call has no record
 F255 a claim of several invocations gives each the span id of its own dispatch, whatever the claim's max, and stores it on its attempt
 F256 a claim sent again returns the invocations and the span ids of its first send, also after the answer to the first send was lost, and a claim id used for another claim is still refused
-F259 fifty parallel claimers leave every attempt exactly one span id, the one its dispatch carried, and no id on two attempts
+F259 fifty parallel claimers leave every attempt exactly one span id, the one its own dispatch carried
 F260 a progress report is stamped with the time the Backend records it and no other (the time its entry carried is replaced), and a heartbeat that carries no report leaves the report and its time where they were
 F261 two reports of equal content that the node gave two ids are two reports: the second replaces the first and carries the later time
 F262 an entry sent again (the id and attempt of the report its branch recorded last) keeps the time of its first recording, renews the lease and re-arms no progress entry; an entry whose report another report replaced since is recorded anew

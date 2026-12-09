@@ -360,7 +360,7 @@ pub use span_ids::{
     f253_an_admission_that_replays_or_joins_a_call_leaves_the_span_id_stored_first,
     f255_a_claim_of_several_invocations_gives_each_the_span_id_of_its_own_dispatch,
     f256_a_claim_sent_again_returns_the_attempts_and_span_ids_of_its_first_send,
-    f259_fifty_parallel_claimers_leave_every_attempt_the_id_of_its_dispatch_and_no_id_on_two_attempts,
+    f259_fifty_parallel_claimers_leave_every_attempt_the_id_of_its_own_dispatch,
 };
 pub use stale_continuations::f190_a_continuation_decided_on_a_stale_read_ends_the_attempt_alone;
 pub use superseding::{
@@ -666,7 +666,7 @@ macro_rules! run_conformance {
             f253_an_admission_that_replays_or_joins_a_call_leaves_the_span_id_stored_first,
                     f255_a_claim_of_several_invocations_gives_each_the_span_id_of_its_own_dispatch,
             f256_a_claim_sent_again_returns_the_attempts_and_span_ids_of_its_first_send,
-                            f259_fifty_parallel_claimers_leave_every_attempt_the_id_of_its_dispatch_and_no_id_on_two_attempts,
+                            f259_fifty_parallel_claimers_leave_every_attempt_the_id_of_its_own_dispatch,
             f260_a_progress_report_is_stamped_with_the_time_the_backend_records_it_and_no_other,
             f261_two_reports_of_equal_content_are_two_reports_and_the_later_has_the_later_time,
             f262_a_progress_entry_sent_again_keeps_the_time_of_its_first_recording,

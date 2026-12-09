@@ -332,7 +332,7 @@ pub async fn f256_a_claim_sent_again_returns_the_attempts_and_span_ids_of_its_fi
     Ok(())
 }
 
-pub async fn f259_fifty_parallel_claimers_leave_every_attempt_the_id_of_its_dispatch_and_no_id_on_two_attempts<
+pub async fn f259_fifty_parallel_claimers_leave_every_attempt_the_id_of_its_own_dispatch<
     F: BackendFactory,
 >(
     factory: &F,
