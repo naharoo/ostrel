@@ -921,6 +921,67 @@ async fn a_wake_of_a_unicast_call_carries_the_report_its_record_holds_with_the_t
 }
 
 #[tokio::test]
+async fn a_caller_that_joined_a_call_has_the_kind_of_the_call_read_once_for_all_its_polls() {
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let node = Node::of(&fixture.backend).await;
+    let joined = Attachment::joined(fixture.call_id, fixture.deadline);
+    let later_poll_of_the_party = joined.clone();
+    fixture.backend.take_calls();
+
+    for attachment in [&joined, &later_poll_of_the_party] {
+        attachments(&node, &fixture.backend, &fixture.latest)
+            .poll_with_branches(attachment, &given(&[]))
+            .await
+            .expect("a unicast call answers");
+    }
+
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![
+            FakeCall::Call {
+                call_id: fixture.call_id
+            };
+            3
+        ],
+        "the first poll reads the call for its kind and for its answer, the second only for its answer"
+    );
+}
+
+#[tokio::test]
+async fn a_caller_that_joined_a_broadcast_has_its_branches_read_by_every_poll_and_the_kind_read_once()
+ {
+    let fleet = BroadcastFixture::running(CallSettings::default(), |_policy| {}).await;
+    answer(&fleet, "eu", b"e").await;
+    let node = Node::of(&fleet.backend).await;
+    let joined = Attachment::joined(fleet.call_id, fleet.deadline);
+    let later_poll_of_the_party = joined.clone();
+    fleet.backend.take_calls();
+
+    let first = attachments(&node, &fleet.backend, &fleet.latest)
+        .poll_with_branches(&joined, &given(&[]))
+        .await
+        .expect("the call answers");
+    let second = attachments(&node, &fleet.backend, &fleet.latest)
+        .poll_with_branches(&later_poll_of_the_party, &given(&[]))
+        .await
+        .expect("the call answers");
+
+    let reads_of_the_call = the_calls(&fleet)
+        .into_iter()
+        .filter(|call| matches!(call, FakeCall::Call { .. }))
+        .count();
+    assert_eq!(
+        (
+            first.branches.len(),
+            second.branches.len(),
+            reads_of_the_call
+        ),
+        (1, 1, 3),
+        "the first poll reads the call for its kind and for its answer, the second only for its answer"
+    );
+}
+
+#[tokio::test]
 async fn a_wake_carries_no_report_for_a_call_that_reported_none_or_whose_heartbeats_carried_none() {
     let fixture = CallFixture::running(CallSettings::default()).await;
     let node = Node::of(&fixture.backend).await;
