@@ -379,6 +379,7 @@ async fn starting(
                 node_id,
             )
             .measured_by(Arc::clone(&metrics))
+            .backing_off_by(BackoffDraw::UNIFORM)
             .holding_waiters(waiters),
         ));
         let waiting = Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM)
