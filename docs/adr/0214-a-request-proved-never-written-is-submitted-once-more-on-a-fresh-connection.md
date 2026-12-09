@@ -25,9 +25,16 @@ A failure of the `Invoke` rpc qualifies when its chain holds:
 `Gateway::invoke` is the one place of the rule. A qualifying failure is followed by one more submission, on a
 connection made for it alone (`Link::Fresh`, so never the connection that refused), with the same header
 except that its timeout is cut to what the call's own timeout has left. No submission is made when none is
-left: the call ends with the first failure. A second failure, qualifying or not, ends the call as it is
-(`UNAVAILABLE`, `executed: UNKNOWN` for a transport failure): a request is never submitted again twice.
+left: the call ends with the first failure. A second failure, qualifying or not, ends the submission as it is
+(`UNAVAILABLE`, `executed: UNKNOWN` for a transport failure): a submission is never sent a third time.
 Every other failure ends as before.
+
+A request proved never written is not a submission a node could have read, so its second sending does not
+count toward the four submissions of a keyed call, and it is allowed in every delivery mode, `AT_MOST_ONCE`
+included, which the rule that an `AT_MOST_ONCE` call is never submitted again does not touch. Each submission
+of a keyed call may be sent once more, so the call reaches the network at most eight times, of which at most
+four could have been read; the outcome of a submission is the outcome of its last sending, and the 60 s window
+of resubmission bounds every sending of a resubmission.
 
 ## Consequences
 

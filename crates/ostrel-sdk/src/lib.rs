@@ -28,6 +28,9 @@
 //! as one the node can recognise by its key (the generated client marks the calls of an `AT_LEAST_ONCE` op that
 //! has a key source), at most four submissions in all. Any other call is never submitted again: the node may
 //! have admitted it, so the failure reports `UNAVAILABLE` with an execution of `UNKNOWN` and the caller decides.
+//! The one exception is a request the sdk proved never written (the connection could not be made, or the node
+//! reset its stream `REFUSED_STREAM`): no node could have read it, so it is sent once more on a connection of
+//! its own, whatever the call is, and that sending counts toward no submission of the four.
 
 pub mod backoff;
 pub mod call;

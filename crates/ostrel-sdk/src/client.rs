@@ -202,10 +202,11 @@ impl Client {
     /// A call whose stream closed before Ostrel accepted it, or that a draining node moved, is submitted again
     /// with the same key if the contract marks it as keyed (naming a key does not), so the node attaches the
     /// submission to the call it may have admitted: at most `SUBMISSIONS` submissions in all, and only while
-    /// the caller's timeout leaves room. Any other call is **never submitted again**: a second submission
-    /// could run the caller's op twice. The failure says `UNAVAILABLE` with an execution of `UNKNOWN`, and the
+    /// the caller's timeout leaves room. Any other call is **never submitted again** (a request proved never
+    /// written, below, is not a submission): a second submission could run the caller's op twice. The failure says `UNAVAILABLE` with an execution of `UNKNOWN`, and the
     /// caller decides. A request proved never written (the connection could not be made, or the node reset its
-    /// stream `REFUSED_STREAM`) is submitted once more on a connection of its own whatever the call is.
+    /// stream `REFUSED_STREAM`) is sent once more on a connection of its own whatever the call is, and that sending
+    /// counts toward none of the `SUBMISSIONS`: a keyed call reaches the network at most twice that many times.
     pub async fn start(&self, call: Call) -> Result<Attachment, Failure> {
         self.start_following(call, Following::Result).await
     }
