@@ -16,7 +16,8 @@ use crate::attempt_timeout::{TimedOutAttempt, stop_timed_out_attempt};
 use crate::call_deadline::reach_deadline;
 use crate::test_backend::{FailingMethod, FakeCall, TransitionReply};
 use crate::test_support::{
-    BroadcastFixture, CallFixture, CallSettings, UNTOUCHED_BRANCH, at_least_once, retrying,
+    A_QUARTER_SECOND, BroadcastFixture, CallFixture, CallSettings, UNTOUCHED_BRANCH,
+    a_quarter_second_after, at_least_once, jittered_fully, retrying,
 };
 use ostrel_proto::ostrel::RetryOn;
 
@@ -532,6 +533,45 @@ async fn a_lost_lease_with_no_redelivery_left_is_retried_by_the_rule_of_the_poli
     assert_eq!(
         retry_entry(&fixture).map(|(_, due_at)| due_at),
         Some(retry_at)
+    );
+}
+
+#[tokio::test]
+async fn a_lost_lease_is_retried_at_the_time_the_injected_draw_gives() {
+    let fixture = CallFixture::running_with(OUTLIVES_THE_LEASE, |policy| {
+        at_least_once(0)(policy);
+        retrying(2, &[RetryOn::ResponderLost])(policy);
+        jittered_fully(policy);
+    })
+    .await;
+    fixture
+        .clock
+        .advance(PAST_THE_LEASE)
+        .expect("the test clock stays in range");
+    let retry_at = a_quarter_second_after(fixture.clock.now());
+    let (entry, _) = fixture
+        .attempt_entry(ExpiryKind::AttemptLease)
+        .expect("a claimed attempt has a lease");
+
+    let ended = lease_lost(
+        &fixture.backend,
+        &entry,
+        &fixture.attempt,
+        &A_QUARTER_SECOND,
+    )
+    .await
+    .expect("the lost lease ends the attempt");
+
+    assert_eq!(ended, AttemptLeaseEnded::Retried);
+    assert!(
+        fixture
+            .backend
+            .take_calls()
+            .contains(&FakeCall::Resolve(Resolve {
+                reason: ResolveReason::AttemptLost,
+                target: ResolveTarget::Attempt(fixture.attempt.clone()),
+                next: Next::RetryAt(retry_at),
+            }))
     );
 }
 

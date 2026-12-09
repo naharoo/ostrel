@@ -572,6 +572,50 @@ async fn an_unclaimed_invocation_the_policy_retries_sends_its_call_to_backoff() 
 }
 
 #[tokio::test]
+async fn an_unclaimed_invocation_is_retried_at_the_time_the_injected_draw_gives() {
+    use crate::test_support::{
+        A_QUARTER_SECOND, CallFixture, a_quarter_second_after, jittered_fully, retrying,
+    };
+    use ostrel_proto::ostrel::RetryOn;
+
+    let fixture = CallFixture::queued_with(long_call(), |policy| {
+        retrying(2, &[RetryOn::Overloaded])(policy);
+        jittered_fully(policy);
+    })
+    .await;
+    fixture
+        .backend
+        .set_members(&crate::test_support::op(CREATE), vec![group("eu", 2, 4)]);
+    let (entry, _) = fixture
+        .attempt_entry(ExpiryKind::Queue)
+        .expect("a queued invocation has a Queue entry");
+    let retry_at = a_quarter_second_after(fixture.clock.now());
+
+    let expired = expire_unclaimed(
+        &fixture.backend,
+        &entry,
+        &fixture.attempt,
+        &A_QUARTER_SECOND,
+    )
+    .await
+    .expect("the expiry is handled");
+
+    assert_eq!(expired, QueueExpiry::Retried(PreClaimOutcome::Overloaded));
+    assert!(
+        fixture
+            .backend
+            .take_calls()
+            .contains(&FakeCall::Resolve(Resolve {
+                reason: ResolveReason::QueueExpired {
+                    outcome: PreClaimOutcome::Overloaded.outcome(),
+                },
+                target: ResolveTarget::Attempt(fixture.attempt.clone()),
+                next: Next::RetryAt(retry_at),
+            }))
+    );
+}
+
+#[tokio::test]
 async fn an_unclaimed_invocation_the_policy_does_not_retry_ends_its_call() {
     use crate::test_support::{CallFixture, retrying};
     use ostrel_proto::ostrel::RetryOn;

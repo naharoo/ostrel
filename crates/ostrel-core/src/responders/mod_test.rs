@@ -774,6 +774,14 @@ async fn running() -> Running {
 }
 
 async fn running_on(fixture: Fixture) -> Running {
+    running_with(fixture, |_policy| {}).await
+}
+
+/// Like `running_on`, for a call whose policy snapshot `adjust` changes.
+async fn running_with(
+    fixture: Fixture,
+    adjust: impl FnOnce(&mut ostrel_proto::ostrel::internal::v1::PolicySnapshot),
+) -> Running {
     let mut held = SessionRegistrations::default();
     let registered = with_sessions!(&fixture, |sessions| {
         sessions
@@ -783,7 +791,7 @@ async fn running_on(fixture: Fixture) -> Running {
     });
     held.grant_more(&registered.reg_id, 4)
         .expect("the Session holds it");
-    let call_id = queued_call(&fixture).await;
+    let call_id = queued_call_with(&fixture, adjust).await;
     let invocations = with_sessions!(&fixture, |sessions| {
         sessions
             .claim(&fixture.instance, &mut held, &registered.reg_id)
@@ -806,6 +814,14 @@ async fn running_on(fixture: Fixture) -> Running {
 
 /// Admits and dispatches one call of `Create` to the `eu` queue, as the admission and the dispatch do.
 async fn queued_call(fixture: &Fixture) -> CallId {
+    queued_call_with(fixture, |_policy| {}).await
+}
+
+/// Like `queued_call`, for a call whose policy snapshot `adjust` changes.
+async fn queued_call_with(
+    fixture: &Fixture,
+    adjust: impl FnOnce(&mut ostrel_proto::ostrel::internal::v1::PolicySnapshot),
+) -> CallId {
     use ostrel_backend::types::{DispatchSpec, NewCall, Target};
     use ostrel_proto::ostrel::Dispatch;
     use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
@@ -814,6 +830,12 @@ async fn queued_call(fixture: &Fixture) -> CallId {
     let call_id = CallId::generate();
     let deadline =
         Ts::try_from(LOCAL_START_MICROS + 3_600_000_000).expect("the test deadline is valid");
+    let mut policy = PolicySnapshot {
+        dispatch: Dispatch::Unicast.into(),
+        max_response_bytes: 1024,
+        ..PolicySnapshot::default()
+    };
+    adjust(&mut policy);
     fixture
         .backend
         .admit(NewCall {
@@ -825,11 +847,7 @@ async fn queued_call(fixture: &Fixture) -> CallId {
                 contract: "acme.orders.v1".to_owned(),
                 revision: 1,
                 exchange_pattern: ExchangePattern::RequestResponse.into(),
-                policy: Some(PolicySnapshot {
-                    dispatch: Dispatch::Unicast.into(),
-                    max_response_bytes: 1024,
-                    ..PolicySnapshot::default()
-                }),
+                policy: Some(policy),
                 ..CallRecordInit::default()
             },
             deadline,
@@ -1983,6 +2001,52 @@ async fn a_lease_that_would_end_beyond_backend_time_refuses_the_registration() {
         );
     }
     assert_eq!(held.count(), 0);
+}
+
+#[tokio::test]
+async fn a_result_the_node_records_is_retried_at_the_time_the_draw_of_the_node_gives() {
+    use crate::test_backend::FakeCall;
+    use crate::test_support::{
+        A_QUARTER_SECOND, a_quarter_second_after, at_least_once, jittered_fully, retrying,
+    };
+    use ostrel_backend::types::Next;
+    use ostrel_proto::ostrel::RetryOn;
+
+    let mut running = running_with(fixture().await, |policy| {
+        at_least_once(0)(policy);
+        retrying(2, &[RetryOn::ResponderFailed])(policy);
+        jittered_fully(policy);
+    })
+    .await;
+    let retry_at = a_quarter_second_after(
+        Ts::try_from(running.fixture.backend.now_micros()).expect("the test instant is valid"),
+    );
+    running.fixture.backend.take_calls();
+    let cel = cel_compiler();
+    let defaults = authz_defaults();
+    let sessions = sessions(&running.fixture, &cel, &defaults).backing_off_by(A_QUARTER_SECOND);
+
+    sessions
+        .complete(
+            &running.fixture.instance,
+            &mut running.held,
+            &running.attempt,
+            ReportedResult::Cancelled,
+        )
+        .await
+        .expect("the result is recorded");
+
+    assert!(
+        running
+            .fixture
+            .backend
+            .take_calls()
+            .iter()
+            .any(|call| matches!(
+                call,
+                FakeCall::Complete { next, .. } if *next == Next::RetryAt(retry_at)
+            ))
+    );
 }
 
 #[tokio::test]

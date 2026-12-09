@@ -1146,6 +1146,31 @@ pub(crate) fn retrying(
     }
 }
 
+/// The policy of an op whose backoff is fully jittered, so that the draw alone decides each retry's delay.
+pub(crate) fn jittered_fully(policy: &mut PolicySnapshot) {
+    let backoff = policy
+        .retry
+        .as_mut()
+        .and_then(|retry| retry.backoff.as_mut())
+        .expect("the test policy retries with a backoff");
+    backoff.jitter = Jitter::Full.into();
+}
+
+/// The delay the draw `A_QUARTER_SECOND` gives the first retry of a fully jittered backoff.
+const QUARTER_SECOND_MICROS: u64 = 250_000;
+
+/// A backoff draw that always answers a quarter of a second, which no production draw answers twice.
+pub(crate) const A_QUARTER_SECOND: crate::retry_decision::BackoffDraw<'static> =
+    crate::retry_decision::BackoffDraw {
+        below: &|_bound| QUARTER_SECOND_MICROS,
+    };
+
+/// The retry time of the first retry of an attempt that ended at `ended_at`, under `A_QUARTER_SECOND`.
+pub(crate) fn a_quarter_second_after(ended_at: Ts) -> Ts {
+    let delay = i64::try_from(QUARTER_SECOND_MICROS).expect("a quarter of a second fits");
+    Ts::try_from(ended_at.unix_micros() + delay).expect("the test instant is valid")
+}
+
 /// The one group the lifecycle fixtures serve `Create` from.
 pub(crate) fn group() -> GroupName {
     "eu".parse().expect("the test group name is valid")

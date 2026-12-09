@@ -16,7 +16,8 @@ use crate::responders::completion::complete_attempt;
 use crate::responders::result::ReportedResult;
 use crate::test_backend::{FailingMethod, FakeCall, TransitionReply};
 use crate::test_support::{
-    BroadcastFixture, CallFixture, CallSettings, UNTOUCHED_BRANCH, at_least_once, retrying,
+    A_QUARTER_SECOND, BroadcastFixture, CallFixture, CallSettings, UNTOUCHED_BRANCH,
+    a_quarter_second_after, at_least_once, jittered_fully, retrying,
 };
 
 const LONG_CALL: CallSettings = CallSettings {
@@ -135,6 +136,35 @@ async fn an_attempt_that_reported_no_progress_the_policy_retries_stops_and_its_c
             .any(|(channel, event)| matches!(channel, Channel::Node(_))
                 && matches!(event, Event::CancelAttempt { reason, .. } if reason == "PROGRESS_TIMEOUT")),
         "the responder is told to stop"
+    );
+}
+
+#[tokio::test]
+async fn a_silent_attempt_is_retried_at_the_time_the_injected_draw_gives() {
+    let fixture = CallFixture::running_with(LONG_CALL, |policy| {
+        retries_the_silence(policy);
+        jittered_fully(policy);
+    })
+    .await;
+    let entry = progress_entry(&fixture);
+    past_the_interval(&fixture);
+    let retry_at = a_quarter_second_after(fixture.clock.now());
+
+    let ended = stop_silent_attempt(
+        &fixture.backend,
+        &entry,
+        &fixture.attempt,
+        &A_QUARTER_SECOND,
+    )
+    .await
+    .expect("the attempt was silent");
+
+    assert_eq!(ended, SilentAttempt::StoppedForRetry);
+    assert!(
+        fixture
+            .backend
+            .take_calls()
+            .contains(&missed_by(&fixture, Next::StopAndRetryAt(retry_at)))
     );
 }
 

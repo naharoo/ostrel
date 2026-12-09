@@ -19,8 +19,9 @@ use ostrel_backend::{BackendError, ManualClock};
 use super::*;
 use crate::test_backend::{CompleteReply, FailingMethod, FakeBackend, FakeCall};
 use crate::test_support::{
-    BroadcastFixture, CallSettings, LOCAL_START_MICROS, SERVED_CONTRACT, UNTOUCHED_BRANCH,
-    backend_clock, orders_revision, synced_revisions,
+    A_QUARTER_SECOND, BroadcastFixture, CallSettings, LOCAL_START_MICROS, SERVED_CONTRACT,
+    UNTOUCHED_BRANCH, a_quarter_second_after, backend_clock, jittered_fully, orders_revision,
+    synced_revisions,
 };
 use ostrel_backend::types::CallState;
 use ostrel_proto::detail_code::{INVALID_RESPONSE, UNDECLARED_ERROR};
@@ -789,6 +790,42 @@ fn retry_one_second_from_now(fixture: &Fixture) -> Next {
     Next::RetryAt(
         Ts::try_from(fixture.backend.now_micros() + 1_000_000).expect("the test instant is valid"),
     )
+}
+
+#[tokio::test]
+async fn a_reported_retryable_error_is_retried_at_the_time_the_injected_draw_gives() {
+    let mut call = retrying_call(2, Delivery::AtMostOnce, &[RetryOn::AppErrorRetryable]);
+    jittered_fully(
+        call.record
+            .policy
+            .as_mut()
+            .expect("the test call has a policy"),
+    );
+    let fixture = fixture_of(call).await;
+    let retry_at = a_quarter_second_after(
+        Ts::try_from(fixture.backend.now_micros()).expect("the test instant is valid"),
+    );
+
+    let accepted = complete_attempt(
+        &fixture.backend,
+        &fixture.latest,
+        &fixture.session,
+        &fixture.attempt,
+        ReportedResult::AppError {
+            r#type: OUT_OF_STOCK.to_owned(),
+            payload: encoded(OUT_OF_STOCK, "sku", "A-1"),
+            retryable: true,
+            message: String::new(),
+        },
+        &A_QUARTER_SECOND,
+    )
+    .await;
+
+    assert_eq!(accepted, Ok(()));
+    assert_eq!(
+        sent_with(&fixture, &fixture.attempt),
+        vec![Next::RetryAt(retry_at)]
+    );
 }
 
 #[tokio::test]

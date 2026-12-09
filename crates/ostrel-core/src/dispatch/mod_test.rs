@@ -1283,7 +1283,10 @@ mod retries {
     use ostrel_proto::ostrel::internal::v1::PolicySnapshot;
 
     use super::*;
-    use crate::test_support::{CallFixture, CallSettings, at_least_once, retrying};
+    use crate::test_support::{
+        A_QUARTER_SECOND, CallFixture, CallSettings, a_quarter_second_after, at_least_once,
+        jittered_fully, retrying,
+    };
 
     const LONG: CallSettings = CallSettings {
         timeout: Duration::from_secs(120),
@@ -1374,6 +1377,95 @@ mod retries {
         assert_eq!(
             node.retry_entry().map(|(_, due_at)| due_at),
             Some(one_second_after(now))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pre_claim_failure_is_retried_at_the_time_the_injected_draw_gives() {
+        let fixture = CallFixture::admitted_with(LONG, |policy| {
+            retrying(2, &[RetryOn::NoResponders])(policy);
+            jittered_fully(policy);
+        })
+        .await;
+        fixture.backend.set_members(&create(), Vec::new());
+        let node = node(&fixture).await;
+        let retry_at = a_quarter_second_after(fixture.clock.now());
+
+        let dispatched = node
+            .dispatcher()
+            .backing_off_by(A_QUARTER_SECOND)
+            .dispatch(&node.call().await)
+            .await
+            .expect("the attempt is ended");
+
+        assert_eq!(
+            dispatched,
+            Dispatched::Retried(PreClaimOutcome::NoResponders)
+        );
+        assert!(
+            fixture
+                .backend
+                .take_calls()
+                .contains(&FakeCall::Resolve(Resolve {
+                    reason: ResolveReason::Fail {
+                        outcome: PreClaimOutcome::NoResponders.outcome(),
+                    },
+                    target: ResolveTarget::Unclaimed {
+                        call_id: fixture.call_id,
+                        attempt: AttemptNumber::FIRST,
+                    },
+                    next: Next::RetryAt(retry_at),
+                }))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_wait_that_ends_is_retried_at_the_time_the_injected_draw_gives() {
+        let fixture = CallFixture::admitted_with(LONG, |policy| {
+            asking_to_wait(policy);
+            retrying(2, &[RetryOn::NoResponders])(policy);
+            jittered_fully(policy);
+        })
+        .await;
+        fixture.backend.set_members(&create(), Vec::new());
+        let node = node(&fixture).await;
+        let waiting = node
+            .dispatcher()
+            .dispatch(&node.call().await)
+            .await
+            .expect("the call waits for a responder");
+        assert!(matches!(waiting, Dispatched::Waiting { .. }), "{waiting:?}");
+        let (entry, _) = fixture
+            .backend
+            .expiry_entry(ExpiryKind::Wait, &ExpirySubject::Call(fixture.call_id))
+            .expect("a waiting call has a Wait entry");
+        fixture
+            .clock
+            .advance(Duration::from_secs(6))
+            .expect("the test clock stays in range");
+        let retry_at = a_quarter_second_after(fixture.clock.now());
+        fixture.backend.take_calls();
+
+        let dispatched = node
+            .dispatcher()
+            .backing_off_by(A_QUARTER_SECOND)
+            .wait_due(&entry, fixture.call_id)
+            .await
+            .expect("the wait ends");
+
+        assert_eq!(
+            dispatched,
+            Dispatched::Retried(PreClaimOutcome::NoResponders)
+        );
+        assert!(
+            fixture
+                .backend
+                .take_calls()
+                .contains(&FakeCall::Resolve(Resolve {
+                    reason: ResolveReason::WaitExpired,
+                    target: ResolveTarget::Call(fixture.call_id),
+                    next: Next::RetryAt(retry_at),
+                }))
         );
     }
 

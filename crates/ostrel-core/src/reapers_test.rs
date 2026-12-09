@@ -4,11 +4,12 @@ use std::time::Duration;
 use ostrel_auth::authz::AuthzDefaultRules;
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::types::{
-    CallSelector, CallState, CancelRequest, Expired, ExpiryId, ExpirySubject, NodeInfo,
+    CallSelector, CallState, CancelRequest, Expired, ExpiryId, ExpirySubject, GroupInfo, NodeInfo,
 };
 use ostrel_backend::{Clock, ManualClock};
 use ostrel_config::HousekeepingConfig;
-use ostrel_proto::identifiers::{CallId, NodeId, Ts};
+use ostrel_proto::identifiers::{Branch, CallId, NodeId, Ts};
+use ostrel_proto::ostrel::RetryOn;
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::*;
@@ -21,8 +22,12 @@ use crate::node_lease::{LEASE_TTL, NodeLease};
 use crate::subscriptions::Subscriptions;
 use crate::test_backend::{FailingMethod, FakeCall, TransitionReply};
 use crate::test_support::{
-    CallFixture, CallSettings, authz_defaults, cel_compiler, config, local_clock, logging, new_call,
+    A_QUARTER_SECOND, CallFixture, CallSettings, a_quarter_second_after, at_least_once,
+    authz_defaults, cel_compiler, config, jittered_fully, local_clock, logging, new_call, op,
+    retrying,
 };
+
+const CREATE: &str = "acme.orders.v1.Orders/Create";
 
 /// The dispatch grace of the fixture's call, after which its watchdog is due.
 const DISPATCH_GRACE: Duration = Duration::from_secs(5);
@@ -114,6 +119,22 @@ impl Node {
 
     fn reapers(&self) -> Reapers<'_> {
         self.reaping(&housekeeping(), shortest())
+    }
+
+    /// Reapers of a node whose backoff draw always answers a quarter of a second.
+    fn reapers_backing_off_a_quarter_second(&self) -> Reapers<'_> {
+        Reapers::new(
+            &self.fixture.backend,
+            Dispatcher::new(
+                &self.fixture.backend,
+                &self.clock,
+                &housekeeping(),
+                first_group(),
+            )
+            .backing_off_by(A_QUARTER_SECOND),
+            &housekeeping(),
+            shortest(),
+        )
     }
 
     fn reaping<'a>(
@@ -491,6 +512,140 @@ async fn the_progress_reaper_stops_an_attempt_that_reported_no_progress_within_i
         Some((OutcomeCode::ResponderFailed, "PROGRESS_TIMEOUT".to_owned()))
     );
     assert_eq!(node.fixture.attempt_entry(ExpiryKind::Progress), None);
+}
+
+/// The retry time the call waits for, as its `RetryDue` entry holds it.
+fn retry_time_of(node: &Node) -> Option<Ts> {
+    node.fixture
+        .backend
+        .expiry_entry(
+            ExpiryKind::RetryDue,
+            &ExpirySubject::Branch {
+                call_id: node.call_id(),
+                branch: Branch::Unicast,
+            },
+        )
+        .map(|(_, due_at)| due_at)
+}
+
+#[tokio::test]
+async fn the_attempt_lease_reaper_retries_at_the_time_the_draw_of_its_node_gives() {
+    let node = Node::of(
+        CallFixture::running_with(OUTLIVES_THE_LEASE, |policy| {
+            at_least_once(0)(policy);
+            retrying(2, &[RetryOn::ResponderLost])(policy);
+            jittered_fully(policy);
+        })
+        .await,
+    )
+    .await;
+    node.advance(PAST_THE_LEASE);
+
+    let pass = node
+        .reapers_backing_off_a_quarter_second()
+        .pass(ExpiryKind::AttemptLease)
+        .await
+        .expect("the reaper claims the due lease");
+
+    assert_eq!((pass.claimed, pass.failed), (1, 0));
+    assert_eq!(
+        retry_time_of(&node),
+        Some(a_quarter_second_after(node.fixture.clock.now()))
+    );
+}
+
+#[tokio::test]
+async fn the_attempt_timeout_reaper_retries_at_the_time_the_draw_of_its_node_gives() {
+    let node = Node::of(
+        CallFixture::running_with(OUTLIVES_THE_LEASE, |policy| {
+            policy.attempt_timeout_ms = Some(20_000);
+            at_least_once(0)(policy);
+            retrying(2, &[RetryOn::AttemptTimeout])(policy);
+            jittered_fully(policy);
+        })
+        .await,
+    )
+    .await;
+    node.advance(Duration::from_secs(21));
+
+    let pass = node
+        .reapers_backing_off_a_quarter_second()
+        .pass(ExpiryKind::AttemptTimeout)
+        .await
+        .expect("the reaper claims the due attempt timeout");
+
+    assert_eq!((pass.claimed, pass.failed), (1, 0));
+    assert_eq!(
+        retry_time_of(&node),
+        Some(a_quarter_second_after(node.fixture.clock.now()))
+    );
+}
+
+#[tokio::test]
+async fn the_progress_reaper_retries_at_the_time_the_draw_of_its_node_gives() {
+    let node = Node::of(
+        CallFixture::running_with(OUTLIVES_THE_LEASE, |policy| {
+            policy.progress_interval_ms = Some(10_000);
+            at_least_once(0)(policy);
+            retrying(2, &[RetryOn::ResponderFailed])(policy);
+            jittered_fully(policy);
+        })
+        .await,
+    )
+    .await;
+    node.advance(Duration::from_secs(10));
+
+    let pass = node
+        .reapers_backing_off_a_quarter_second()
+        .pass(ExpiryKind::Progress)
+        .await
+        .expect("the reaper claims the due progress entry");
+
+    assert_eq!((pass.claimed, pass.failed), (1, 0));
+    assert_eq!(
+        retry_time_of(&node),
+        Some(a_quarter_second_after(node.fixture.clock.now()))
+    );
+}
+
+#[tokio::test]
+async fn the_queue_reaper_retries_at_the_time_the_draw_of_its_node_gives() {
+    let node = Node::of(
+        CallFixture::queued_with(
+            CallSettings {
+                timeout: Duration::from_secs(120),
+                ..CallSettings::default()
+            },
+            |policy| {
+                retrying(2, &[RetryOn::Overloaded])(policy);
+                jittered_fully(policy);
+            },
+        )
+        .await,
+    )
+    .await;
+    node.fixture.backend.set_members(
+        &op(CREATE),
+        vec![GroupInfo {
+            group: "eu".parse().expect("the test group name is valid"),
+            live_registrations: 2,
+            advertised_credits: 4,
+            running_attempts: 0,
+        }],
+    );
+    node.advance(CLAIM_GRACE);
+
+    let pass = node
+        .reapers_backing_off_a_quarter_second()
+        .pass(ExpiryKind::Queue)
+        .await
+        .expect("the reaper claims the due queue expiry");
+
+    assert_eq!((pass.claimed, pass.failed), (1, 0));
+    assert_eq!(
+        retry_time_of(&node),
+        Some(a_quarter_second_after(node.fixture.clock.now()))
+    );
 }
 
 #[tokio::test]
