@@ -3010,10 +3010,12 @@ async fn a_keyed_call_the_backend_attaches_to_another_sent_its_exact_rate_and_ho
             1,
         )),
     ];
+    let held = original();
+    hold_unicast_call(&fixture, held);
     script_admission(
         &fixture,
         Admission::Attached {
-            call_id: original(),
+            call_id: held,
             record_state: DedupRecordState::InFlight,
             made: Made::New,
         },
@@ -3026,12 +3028,17 @@ async fn a_keyed_call_the_backend_attaches_to_another_sent_its_exact_rate_and_ho
 
     assert_eq!((attached.attached, next.attached), (true, false));
     let calls = fixture.backend.take_calls();
-    assert!(
-        !calls
-            .iter()
-            .any(|call| matches!(call, FakeCall::Call { .. })),
-        "the attach held no slot, so the next call found the quota below its limit and read no record"
+    let reads: Vec<_> = calls
+        .iter()
+        .filter(|call| matches!(call, FakeCall::Call { .. }))
+        .collect();
+    assert_eq!(
+        reads.len(),
+        1,
+        "the attach reads the joined call alone for its dispatch; it held no slot, so the next call found \
+         the quota below its limit and read no record: {calls:?}"
     );
+    assert!(matches!(reads[0], FakeCall::Call { call_id } if *call_id == held));
     let sent: Vec<_> = calls
         .into_iter()
         .filter_map(|call| {

@@ -347,7 +347,7 @@ impl<'a> AdmissionPipeline<'a> {
             Err(failure) => return Err(refused_admission(failure, call_id)),
         };
         self.dedup_observed(&op.id, answer, claim.is_some());
-        let (call_id, attached) = self.joined(answer, call_id).await?;
+        let (call_id, attached, plan) = self.joined(answer, (call_id, plan)).await?;
         Ok(AdmittedCall {
             call_id,
             op: op.id.clone(),
@@ -377,15 +377,17 @@ impl<'a> AdmissionPipeline<'a> {
         Ok(Duration::from_micros(u64::try_from(left).unwrap_or(0)))
     }
 
-    /// The call the caller waits on and whether it joined it: its own, or the one that holds its key. A key
-    /// held by another request, or by a call whose result the record did not keep, ends the call instead.
+    /// The call the caller waits on, whether it joined it, and its dispatch: its own, or the one that holds its
+    /// key, which was admitted under the policy of its own revision and so may dispatch otherwise than the op
+    /// does now. A key held by another request, or by a call whose result the record did not keep, ends the
+    /// call instead.
     async fn joined(
         &self,
         answer: AdmitAnswer,
-        own: CallId,
-    ) -> Result<(CallId, bool), AdmissionError> {
+        own: (CallId, DispatchPlan),
+    ) -> Result<(CallId, bool, DispatchPlan), AdmissionError> {
         match answer {
-            AdmitAnswer::New => Ok((own, false)),
+            AdmitAnswer::New => Ok((own.0, false, own.1)),
             AdmitAnswer::Attached {
                 call_id,
                 record_state,
@@ -394,13 +396,30 @@ impl<'a> AdmissionPipeline<'a> {
                     Err(self.result_expired(call_id).await)
                 }
                 DedupRecordState::InFlight | DedupRecordState::Completed { cached: true } => {
-                    Ok((call_id, true))
+                    let plan = self.plan_of_held(call_id).await?;
+                    Ok((call_id, true, plan))
                 }
             },
             AdmitAnswer::Conflict { call_id } => {
                 Err(AdmissionError::IdempotencyConflict { call_id })
             }
         }
+    }
+
+    /// The dispatch the call `held` was admitted with, from its own policy snapshot. A record the Backend does
+    /// not hold, or that describes no call the core can wait on, contradicts the Dedup Record that named it.
+    async fn plan_of_held(&self, held: CallId) -> Result<DispatchPlan, AdmissionError> {
+        let record = match self.backend.call(&held).await {
+            Ok(Some(record)) => record,
+            Ok(None) => return Err(AdmissionError::BackendContradicted { call_id: held }),
+            Err(_unreadable) => return Err(AdmissionError::BackendAmbiguous { call_id: held }),
+        };
+        record
+            .init
+            .policy
+            .as_ref()
+            .and_then(|snapshot| DispatchPlan::of_snapshot(held, snapshot).ok())
+            .ok_or(AdmissionError::BackendContradicted { call_id: held })
     }
 
     /// How the call that holds the key ended, for the duplicate that finds its result gone.
