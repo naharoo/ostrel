@@ -222,6 +222,42 @@ fn the_attachment_of_a_caller_knows_from_the_admission_that_its_call_is_a_broadc
         Attachment::of_broadcast(broadcast.call_id, broadcast.deadline),
         "the kind of the call is part of what an attachment is"
     );
-    assert!(Attachment::of_broadcast(broadcast.call_id, broadcast.deadline).is_broadcast());
-    assert!(!Attachment::new(unicast.call_id, unicast.deadline).is_broadcast());
+    assert_eq!(
+        Attachment::of_broadcast(broadcast.call_id, broadcast.deadline).broadcast_known(),
+        Some(true)
+    );
+    assert_eq!(
+        Attachment::new(unicast.call_id, unicast.deadline).broadcast_known(),
+        Some(false)
+    );
+}
+
+#[test]
+fn the_attachment_of_a_caller_that_joined_a_call_leaves_the_kind_of_the_call_to_its_own_first_read() {
+    let mut joined = admitted_with(DispatchPlan::Unicast);
+    joined.attached = true;
+    let mut joined_broadcast = admitted_with(DispatchPlan::Broadcast(
+        ostrel_backend::types::CollectRule::All,
+    ));
+    joined_broadcast.attached = true;
+
+    for admitted in [&joined, &joined_broadcast] {
+        assert_eq!(
+            Attachment::of_caller(admitted),
+            Attachment::joined(admitted.call_id, admitted.deadline),
+            "the plan of the op as it is now says nothing of the call that was joined"
+        );
+    }
+    assert_eq!(
+        Attachment::joined(joined.call_id, joined.deadline).broadcast_known(),
+        None
+    );
+    assert_ne!(
+        Attachment::joined(joined.call_id, joined.deadline),
+        Attachment::new(joined.call_id, joined.deadline)
+    );
+    assert_ne!(
+        Attachment::joined(joined.call_id, joined.deadline),
+        Attachment::of_broadcast(joined.call_id, joined.deadline)
+    );
 }

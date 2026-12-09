@@ -2173,6 +2173,47 @@ async fn a_joined_call_whose_record_names_no_dispatch_the_core_knows_is_a_backen
 }
 
 #[tokio::test]
+async fn a_duplicate_joins_the_call_that_holds_its_key_whatever_the_backend_can_read_of_that_call() {
+    for record_state in [
+        DedupRecordState::InFlight,
+        DedupRecordState::Completed { cached: true },
+    ] {
+        let mut fixture = keyed_fixture("Stamp", stamped()).await;
+        header_key(&mut fixture, "stamp-1");
+        let first = original();
+        script_admission(
+            &fixture,
+            Admission::Attached {
+                call_id: first,
+                record_state,
+                made: Made::New,
+            },
+        );
+        fixture.backend.fail(FailingMethod::Call, 1);
+        fixture.backend.take_calls();
+
+        let joined = pipeline(&fixture)
+            .admit(fixture.request.clone())
+            .await
+            .unwrap_or_else(|error| panic!("{record_state:?}: {error:?}"));
+
+        assert_eq!(
+            (joined.attached, joined.call_id),
+            (true, first),
+            "{record_state:?}"
+        );
+        assert!(
+            !fixture
+                .backend
+                .take_calls()
+                .iter()
+                .any(|call| matches!(call, FakeCall::Call { .. })),
+            "{record_state:?}: the admission of a duplicate reads no call record"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_call_the_backend_admitted_anew_is_not_an_attachment() {
     let mut fixture = keyed_fixture("Stamp", stamped()).await;
     header_key(&mut fixture, "stamp-1");
@@ -3029,17 +3070,13 @@ async fn a_keyed_call_the_backend_attaches_to_another_sent_its_exact_rate_and_ho
 
     assert_eq!((attached.attached, next.attached), (true, false));
     let calls = fixture.backend.take_calls();
-    let reads: Vec<_> = calls
-        .iter()
-        .filter(|call| matches!(call, FakeCall::Call { .. }))
-        .collect();
-    assert_eq!(
-        reads.len(),
-        1,
-        "the attach reads the joined call alone for its dispatch; it held no slot, so the next call found \
-         the quota below its limit and read no record: {calls:?}"
+    assert!(
+        !calls
+            .iter()
+            .any(|call| matches!(call, FakeCall::Call { .. })),
+        "an attach reads no call record, and it held no slot, so the next call found the quota below its \
+         limit and read none either: {calls:?}"
     );
-    assert!(matches!(reads[0], FakeCall::Call { call_id } if *call_id == held));
     let sent: Vec<_> = calls
         .into_iter()
         .filter_map(|call| {
