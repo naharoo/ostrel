@@ -38,6 +38,11 @@ pub struct Launch {
     pub extra: Extra,
 }
 
+/// The directory whose arm files the node honours, or none where the scenario arms nothing.
+pub(crate) fn chaos_dir_of(launch: &Launch) -> Option<&Path> {
+    Some(&launch.dir)
+}
+
 /// Why a node did not start.
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
@@ -211,11 +216,13 @@ impl Node {
             .arg("serve")
             .env(REDIS_URL_VAR, &redis_url)
             .env(SIGNING_KEYS_VAR, launch.extra.options.signing_keys_json())
-            .env(CHAOS_DIR_VAR, &launch.dir)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        if let Some(dir) = chaos_dir_of(launch) {
+            command.env(CHAOS_DIR_VAR, dir);
+        }
         if launch.extra.options.manual_clock {
             command.env(CLOCK_FILE_VAR, launch.dir.join(CLOCK_FILE_NAME));
         }

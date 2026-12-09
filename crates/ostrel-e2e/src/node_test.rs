@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use tokio::io::AsyncWriteExt as _;
@@ -393,4 +393,33 @@ async fn a_status_read_that_is_answered_within_its_bound_reads_the_status() {
 #[tokio::test]
 async fn every_http_read_of_a_node_is_given_the_failure_bound_of_the_suite() {
     assert_eq!(HTTP_READ_BOUND, GRACE);
+}
+
+fn launch_with(interference: bool) -> Launch {
+    Launch {
+        binary: PathBuf::from("ostrel"),
+        dir: PathBuf::from("/the/dir/of/the/cluster"),
+        cluster_name: "e2e-test".to_owned(),
+        redis_url: "redis://127.0.0.1:1".to_owned(),
+        control_issuer: "http://127.0.0.1:1".to_owned(),
+        control_jwks_uri: "http://127.0.0.1:1/jwks".to_owned(),
+        timing: Timing::default(),
+        extra: Extra {
+            interference,
+            ..Extra::default()
+        },
+    }
+}
+
+#[test]
+fn a_node_honours_the_arm_files_of_its_cluster_only_where_the_scenario_asks() {
+    assert_eq!(
+        chaos_dir_of(&launch_with(true)),
+        Some(Path::new("/the/dir/of/the/cluster"))
+    );
+}
+
+#[test]
+fn a_node_of_a_scenario_that_arms_nothing_is_told_of_no_directory() {
+    assert_eq!(chaos_dir_of(&launch_with(false)), None);
 }
