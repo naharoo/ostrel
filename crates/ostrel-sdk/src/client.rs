@@ -233,8 +233,7 @@ impl Client {
     }
 
     async fn open(&self, call: Call, following: Following) -> Result<Conversation, Failure> {
-        self.gateway
-            .invoke(call.header(), following)
+        Box::pin(self.gateway.invoke(call.header(), following))
             .await
             .map_err(|failed| Failure::interrupted(failed.before_accepted()))
     }
