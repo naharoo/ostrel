@@ -9,8 +9,8 @@
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    AttemptMove, AttemptPhase, CallMove, CallState, CancelResult, Completion, Made, Moved,
-    Transition,
+    AttemptMove, AttemptPhase, CallMove, CallState, CancelResult, Completion, Continuation, Made,
+    Moved, Transition,
 };
 use ostrel_proto::identifiers::{CallId, GroupName, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
@@ -34,6 +34,20 @@ pub struct AttemptEnded {
     pub outcome: OutcomeCode,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Retried {
+    pub op: OpId,
+    /// The outcome of the attempt that is retried.
+    pub outcome: OutcomeCode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Redelivered {
+    pub op: OpId,
+    /// The group the redelivered attempt was claimed in.
+    pub group: GroupName,
+}
+
 /// Why a move cannot be measured. Each is an answer no Backend of this release gives, so the measurement is
 /// skipped and the cause logged.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -44,6 +58,8 @@ pub enum Unobservable {
     CompletedWithoutOutcome,
     #[error("attempt {attempt} ended and its move names no outcome")]
     AttemptEndedWithoutOutcome { attempt: u32 },
+    #[error("the attempt retried has outcome code {code}, which no outcome carries")]
+    UnreadableRetriedOutcome { code: i32 },
 }
 
 /// What a node measured of the ends a transition made, and what it could not measure.
@@ -51,6 +67,8 @@ pub enum Unobservable {
 pub struct Measured {
     pub attempts: Vec<AttemptEnded>,
     pub call: Option<CallFinished>,
+    pub retried: Option<Retried>,
+    pub redelivered: Option<Redelivered>,
     pub unmeasured: Vec<Unmeasured>,
 }
 
@@ -97,6 +115,24 @@ pub fn measure_moved(moved: &Moved, finished_at: Result<Ts, BackendTimeOutOfRang
     if moved.made == Made::Replay {
         return measured;
     }
+    match &moved.call.continuation {
+        Continuation::Nothing => {}
+        Continuation::Retry { outcome } => match retried_outcome(outcome.code) {
+            Ok(code) => {
+                measured.retried = Some(Retried {
+                    op: moved.call.op.clone(),
+                    outcome: code,
+                });
+            }
+            Err(error) => measured.unmeasured.push(Unmeasured::Record(error)),
+        },
+        Continuation::Redelivery { group } => {
+            measured.redelivered = Some(Redelivered {
+                op: moved.call.op.clone(),
+                group: group.clone(),
+            });
+        }
+    }
     for attempt in &moved.attempts {
         if attempt.entered != AttemptPhase::Ended || attempt.left == AttemptPhase::Ended {
             continue;
@@ -134,6 +170,13 @@ fn call_finished(call: &CallMove, finished_at: Ts) -> Result<CallFinished, Unobs
         )
         .map_or(Duration::ZERO, Duration::from_micros),
     })
+}
+
+fn retried_outcome(code: i32) -> Result<OutcomeCode, Unobservable> {
+    OutcomeCode::try_from(code)
+        .ok()
+        .filter(|known| *known != OutcomeCode::Unspecified)
+        .ok_or(Unobservable::UnreadableRetriedOutcome { code })
 }
 
 fn attempt_ended(attempt: &AttemptMove) -> Result<AttemptEnded, Unobservable> {

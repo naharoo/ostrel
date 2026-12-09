@@ -1,6 +1,6 @@
 use ostrel_backend::types::{
-    AttemptMove, AttemptPhase, CallMove, CallState, CancelResult, Completion, Made, Moved,
-    Transition,
+    AttemptMove, AttemptPhase, CallMove, CallState, CancelResult, Completion, Continuation, Made,
+    Moved, Transition,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId};
 use ostrel_proto::ostrel::gateway::v1::Outcome;
@@ -31,6 +31,7 @@ fn group(name: &str) -> GroupName {
 
 fn call_move(left: CallState, entered: CallState, ended: Option<Outcome>) -> CallMove {
     CallMove {
+        continuation: Continuation::Nothing,
         op: op(),
         exchange_pattern: ExchangePattern::RequestStream,
         admitted_at: ts(ADMITTED_MICROS),
@@ -430,4 +431,115 @@ fn only_a_move_a_transition_made_is_read_and_each_answer_that_made_none_has_none
     };
     assert_eq!(moved_by_cancel(&finished), Some((&call_id, &moved)));
     assert_eq!(moved_by_cancel(&CancelResult::NotFound), None);
+}
+
+fn continuing(continuation: Continuation, made: Made) -> Moved {
+    Moved {
+        made,
+        call: CallMove {
+            continuation,
+            ..call_move(CallState::Running, CallState::Running, None)
+        },
+        attempts: vec![attempt_move(
+            "payments",
+            AttemptPhase::Running,
+            AttemptPhase::Ended,
+            Some(outcome(OutcomeCode::ResponderLost)),
+        )],
+    }
+}
+
+#[test]
+fn a_retry_a_move_names_is_measured_with_the_op_and_the_outcome_of_the_attempt_retried() {
+    let moved = continuing(
+        Continuation::Retry {
+            outcome: outcome(OutcomeCode::ResponderLost),
+        },
+        Made::New,
+    );
+
+    let measured = measure_moved(&moved, Ok(ts(ADMITTED_MICROS)));
+
+    assert_eq!(
+        measured.retried,
+        Some(Retried {
+            op: op(),
+            outcome: OutcomeCode::ResponderLost
+        })
+    );
+    assert_eq!(measured.redelivered, None);
+    assert_eq!(reasons(&measured), Vec::<String>::new());
+}
+
+#[test]
+fn a_redelivery_a_move_names_is_measured_with_the_op_and_the_group() {
+    let moved = continuing(
+        Continuation::Redelivery {
+            group: group("payments"),
+        },
+        Made::New,
+    );
+
+    let measured = measure_moved(&moved, Ok(ts(ADMITTED_MICROS)));
+
+    assert_eq!(
+        measured.redelivered,
+        Some(Redelivered {
+            op: op(),
+            group: group("payments")
+        })
+    );
+    assert_eq!(measured.retried, None);
+    assert_eq!(reasons(&measured), Vec::<String>::new());
+}
+
+#[test]
+fn a_move_that_led_to_nothing_measures_neither_a_retry_nor_a_redelivery() {
+    let measured = measure_moved(
+        &continuing(Continuation::Nothing, Made::New),
+        Ok(ts(ADMITTED_MICROS)),
+    );
+
+    assert_eq!((measured.retried, measured.redelivered), (None, None));
+}
+
+#[test]
+fn a_replay_that_names_a_retry_or_a_redelivery_measures_neither() {
+    for continuation in [
+        Continuation::Retry {
+            outcome: outcome(OutcomeCode::ResponderLost),
+        },
+        Continuation::Redelivery {
+            group: group("payments"),
+        },
+    ] {
+        let measured = measure_moved(
+            &continuing(continuation, Made::Replay),
+            Ok(ts(ADMITTED_MICROS)),
+        );
+
+        assert_eq!((measured.retried, measured.redelivered), (None, None));
+    }
+}
+
+#[test]
+fn a_retry_whose_outcome_no_code_names_is_refused_without_losing_the_attempt_that_ended() {
+    let moved = continuing(
+        Continuation::Retry {
+            outcome: Outcome {
+                code: 999,
+                ..Outcome::default()
+            },
+        },
+        Made::New,
+    );
+
+    let measured = measure_moved(&moved, Ok(ts(ADMITTED_MICROS)));
+
+    assert_eq!(measured.retried, None);
+    assert_eq!(
+        reasons(&measured),
+        vec!["the attempt retried has outcome code 999, which no outcome carries".to_owned()]
+    );
+    assert_eq!(measured.attempts.len(), 1);
 }

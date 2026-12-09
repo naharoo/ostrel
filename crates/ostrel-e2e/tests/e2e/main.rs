@@ -24,6 +24,7 @@ mod deregistered_stop;
 mod dev_node;
 mod dispatch;
 mod drain;
+mod exact_counters;
 mod finished_attach;
 mod handler_errors;
 mod handler_trait;

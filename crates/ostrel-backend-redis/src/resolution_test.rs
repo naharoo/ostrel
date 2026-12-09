@@ -1,4 +1,6 @@
-use ostrel_backend::types::{AttemptMove, AttemptPhase, CallMove, CallState, Made, Moved};
+use ostrel_backend::types::{
+    AttemptMove, AttemptPhase, CallMove, CallState, Continuation, Made, Moved,
+};
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
@@ -693,6 +695,7 @@ fn a_resolution_is_applied_with_what_it_moved_or_stale() {
                     text(""),
                 ]),
             ])]),
+            Value::Array(vec![text("nothing")]),
         ]),
     ]);
 
@@ -701,6 +704,7 @@ fn a_resolution_is_applied_with_what_it_moved_or_stale() {
         Transition::Applied(Moved {
             made: Made::New,
             call: CallMove {
+                continuation: Continuation::Nothing,
                 op: create(),
                 exchange_pattern: ExchangePattern::RequestResponse,
                 admitted_at: ts(MOVED_ADMITTED_AT),

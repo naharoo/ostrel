@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use ostrel_backend::types::{
     AttemptRecord, CallMove, CallRecord, CallState, CallSummary, CancelMark, CancelResult,
-    CollectRule, Completion, DecidedOutcome, DedupTerms, Made, Moved, NewCall, Next, QueueGroup,
-    RecordEffect, StoredResult,
+    CollectRule, Completion, Continuation, DecidedOutcome, DedupTerms, Made, Moved, NewCall, Next,
+    QueueGroup, RecordEffect, StoredResult,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -605,6 +605,7 @@ impl Dispatched {
     /// A move of this Broadcast from `left` to `entered`, which names whose call it is.
     fn call_move(&self, left: CallState, entered: CallState, outcome: Option<Outcome>) -> CallMove {
         CallMove {
+            continuation: Continuation::Nothing,
             op: self.op.clone(),
             exchange_pattern: self.exchange_pattern,
             admitted_at: self.admitted_at,
@@ -628,14 +629,27 @@ impl Dispatched {
             Seen::One(observed) => (observed.state(), &[][..]),
             Seen::Many { state, branches } => (*state, branches.as_slice()),
         };
+        let branch_moves: Vec<Moved> = self
+            .branches
+            .iter()
+            .zip(observed)
+            .map(|(stored, before)| stored.moved_since(before))
+            .collect();
+        let continuation = branch_moves
+            .iter()
+            .map(|moved| &moved.call.continuation)
+            .find(|continuation| **continuation != Continuation::Nothing)
+            .cloned()
+            .unwrap_or(Continuation::Nothing);
         Moved {
             made: Made::New,
-            call: self.call_move(left, self.state(), self.outcome()),
-            attempts: self
-                .branches
-                .iter()
-                .zip(observed)
-                .flat_map(|(stored, before)| stored.moved_since(before).attempts)
+            call: CallMove {
+                continuation,
+                ..self.call_move(left, self.state(), self.outcome())
+            },
+            attempts: branch_moves
+                .into_iter()
+                .flat_map(|moved| moved.attempts)
                 .collect(),
         }
     }
@@ -699,6 +713,10 @@ impl Dispatched {
             let standing = self.standing_move();
             let moved = Moved {
                 attempts: moved.attempts,
+                call: CallMove {
+                    continuation: moved.call.continuation,
+                    ..standing.call
+                },
                 ..standing
             };
             return (Completion::Accepted { is_final, moved }, effects);

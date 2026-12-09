@@ -1,6 +1,6 @@
 # 0172. A move names whose call it was, so that metrics are counted from the answer of a transition
 
-- Status: Accepted. Amends [0097](0097-a-transition-says-what-it-made-and-a-registration-names-its-owner.md)
+- Status: Accepted. Amends [0097](0097-a-transition-says-what-it-made-and-a-registration-names-its-owner.md). Amended by [0174](0174-a-move-names-what-the-end-of-an-attempt-led-to-so-that-retries-and-redeliveries-are-counted-from-the-answer-of-a-transition.md)
 - Date: 2026-12-08
 
 ## Context

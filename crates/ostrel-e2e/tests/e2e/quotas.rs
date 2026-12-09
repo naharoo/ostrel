@@ -23,13 +23,13 @@ use crate::support::{
     failed, move_call, options, route_call, summed, written,
 };
 
-const MOVE: &str = "acme.orders.v1.Orders/Move";
+pub(crate) const MOVE: &str = "acme.orders.v1.Orders/Move";
 const CREATE: &str = "acme.orders.v1.Orders/Create";
 const OTHER_CLIENT: &str = "e2e-other";
 pub(crate) const CALL_TIMEOUT: Duration = Duration::from_mins(30);
 /// A rate so slow that what the real time of a scenario refills of it is nothing: a token takes this long.
 const TOKEN: Duration = Duration::from_secs(1000);
-const SLOW_RATE: f64 = 0.001;
+pub(crate) const SLOW_RATE: f64 = 0.001;
 pub(crate) const WHOLE: Duration = TOKEN;
 /// How far the clock goes to leave a throttled call a hundred seconds to wait, and what is left of the token.
 pub(crate) const EARLY: Duration = Duration::from_mins(15);
@@ -51,11 +51,17 @@ fn dispatch_call(parcel_id: &str, timeout: Duration) -> Result<Call, Box<dyn std
     crate::support::dispatch_call(parcel_id, timeout)
 }
 
-fn quotas_section(quotas: &str) -> String {
+pub(crate) fn quotas_section(quotas: &str) -> String {
     format!("quotas:\n{quotas}")
 }
 
-fn rate_quota(name: &str, op: &str, rate_per_second: f64, burst: u32, mode: &str) -> String {
+pub(crate) fn rate_quota(
+    name: &str,
+    op: &str,
+    rate_per_second: f64,
+    burst: u32,
+    mode: &str,
+) -> String {
     format!(
         "  - name: {name}\n    ops: [\"{op}\"]\n    kind: rate\n    key: \"client.id\"\n    \
          rate_per_second: {rate_per_second}\n    burst: {burst}\n    mode: {mode}\n"
@@ -95,7 +101,7 @@ fn quota_options(nodes: usize, quotas: &str, config: ConfigOptions) -> ClusterOp
     }
 }
 
-fn moved(tag: &str) -> Result<Call, Box<dyn std::error::Error>> {
+pub(crate) fn moved(tag: &str) -> Result<Call, Box<dyn std::error::Error>> {
     move_call(&Behaviour::Answer, tag, CALL_TIMEOUT)
 }
 

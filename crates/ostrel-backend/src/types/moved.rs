@@ -37,6 +37,21 @@ pub struct CallMove {
     pub entered: CallState,
     /// The call's final outcome, once it is terminal.
     pub outcome: Option<Outcome>,
+    /// What the end of an attempt led to, which a Broadcast branch's call state does not show.
+    pub continuation: Continuation,
+}
+
+/// What the end of an attempt led to: a transition leads to at most one of them. A replay names what the first
+/// answer named.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Continuation {
+    /// The transition scheduled no further attempt.
+    Nothing,
+    /// The attempt's branch backs off for another attempt, after the attempt that `outcome` is of: an attempt
+    /// that ended, or one that stopped for it, or one no responder claimed.
+    Retry { outcome: Outcome },
+    /// The attempt's invocation was queued again in `group`, the group the attempt was claimed in.
+    Redelivery { group: GroupName },
 }
 
 /// The phase an attempt left and the phase it entered.

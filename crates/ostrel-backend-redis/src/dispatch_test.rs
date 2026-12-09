@@ -1,6 +1,8 @@
 use std::num::NonZeroU32;
 
-use ostrel_backend::types::{CallMove, CallState, CollectRule, Made, Moved, SessionId};
+use ostrel_backend::types::{
+    CallMove, CallState, CollectRule, Continuation, Made, Moved, SessionId,
+};
 use ostrel_proto::identifiers::{AttemptNumber, Branch};
 
 use super::*;
@@ -382,12 +384,14 @@ fn a_dispatch_is_applied_or_stale() {
                     text("QUEUED"),
                     Value::Array(Vec::new()),
                     Value::Array(Vec::new()),
+                    Value::Array(vec![text("nothing")]),
                 ]),
             ]))
             .unwrap(),
         Transition::Applied(Moved {
             made: Made::New,
             call: CallMove {
+                continuation: Continuation::Nothing,
                 op: create(),
                 exchange_pattern: ExchangePattern::RequestResponse,
                 admitted_at: ts(MOVED_ADMITTED_AT),

@@ -1,4 +1,6 @@
-use ostrel_backend::types::{AttemptMove, AttemptPhase, CallMove, CallState, Made, Moved};
+use ostrel_backend::types::{
+    AttemptMove, AttemptPhase, CallMove, CallState, Continuation, Made, Moved,
+};
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
@@ -146,6 +148,7 @@ fn moved_row(made: &str, left: &str, entered: &str, outcome: Value, attempts: Ve
         text(entered),
         outcome,
         Value::Array(attempts),
+        Value::Array(vec![text("nothing")]),
     ])
 }
 
@@ -170,6 +173,7 @@ fn moved(
     Moved {
         made,
         call: CallMove {
+            continuation: Continuation::Nothing,
             op: create(),
             exchange_pattern: ExchangePattern::RequestResponse,
             admitted_at: ts(MOVED_ADMITTED_AT),
@@ -277,6 +281,7 @@ fn a_finished_call_returns_its_outcome_naming_the_call() {
             moved: Moved {
                 made: Made::New,
                 call: CallMove {
+                    continuation: Continuation::Nothing,
                     op: create(),
                     exchange_pattern: ExchangePattern::RequestResponse,
                     admitted_at: ts(MOVED_ADMITTED_AT),

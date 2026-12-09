@@ -1,6 +1,7 @@
 use bytes::Bytes;
 use ostrel_backend::types::{
-    AppErrorBlob, AttemptMove, AttemptPhase, CallMove, CallState, Made, Moved, NextError,
+    AppErrorBlob, AttemptMove, AttemptPhase, CallMove, CallState, Continuation, Made, Moved,
+    NextError,
 };
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
@@ -169,6 +170,7 @@ fn moved_row(made: &str, left: &str, entered: &str) -> Value {
             text("ENDED"),
             Value::Array(vec![text("OK"), text("YES"), Value::Int(0), text("")]),
         ])]),
+        Value::Array(vec![text("nothing")]),
     ])
 }
 
@@ -189,6 +191,7 @@ fn every_completion_has_its_reply() {
             moved: Moved {
                 made: Made::New,
                 call: CallMove {
+                    continuation: Continuation::Nothing,
                     op: create(),
                     exchange_pattern: ExchangePattern::RequestResponse,
                     admitted_at: ts(MOVED_ADMITTED_AT),

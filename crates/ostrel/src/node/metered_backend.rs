@@ -75,6 +75,12 @@ impl MeteredBackend {
         if let Some(finished) = &measured.call {
             self.metrics.call_finished(finished);
         }
+        if let Some(retried) = &measured.retried {
+            self.metrics.retried(retried);
+        }
+        if let Some(redelivered) = &measured.redelivered {
+            self.metrics.redelivered(redelivered);
+        }
         for why in &measured.unmeasured {
             tracing::warn!(%why, %call_id, "the end of a call was not measured");
         }

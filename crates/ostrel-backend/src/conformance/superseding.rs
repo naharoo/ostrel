@@ -11,8 +11,8 @@ use super::events::next_event;
 use super::quotas::{admit_under, slots, throttled};
 use super::retrying::{
     ONE_MICROSECOND, TimedOut, accepted, applied, attempt_moved, attempt_of, branch_of, by_id,
-    call_moved, cancel_request, claim_one, claimed_of, create, deadline_of, lost, made_new,
-    plain_call, retry_due_of, standing, timed_out_for_retry,
+    call_moved, cancel_request, claim_one, claimed_of, continuing, create, deadline_of, lost,
+    made_new, plain_call, retry_due_of, retrying_after, standing, timed_out_for_retry,
 };
 use super::samples::{ATTEMPT_LEASE_TTL, earlier, later, session};
 use super::scenarios::{
@@ -87,7 +87,10 @@ async fn f97_entries<F: BackendFactory>(factory: &F) -> Result<(), ConformanceEr
     assert_eq!(
         stopped.answer,
         applied(
-            call_moved(CallState::Running, CallState::Backoff, None),
+            continuing(
+                call_moved(CallState::Running, CallState::Backoff, None),
+                retrying_after(OutcomeCode::DeadlineExceeded)
+            ),
             vec![attempt_moved(
                 &stopped.first(),
                 AttemptPhase::Running,
@@ -1107,7 +1110,10 @@ async fn f162_with_the_stopping_attempt_untouched<F: BackendFactory>(
             ))
             .await?,
         applied(
-            call_moved(CallState::Backoff, CallState::Backoff, None),
+            continuing(
+                call_moved(CallState::Backoff, CallState::Backoff, None),
+                retrying_after(OutcomeCode::NoResponders)
+            ),
             Vec::new()
         ),
         "a RetryDue that finds no usable group retries again while attempt 1 is still stopping"

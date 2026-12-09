@@ -23,9 +23,9 @@ use super::{
 use crate::Backend;
 use crate::types::{
     AttemptMove, AttemptPhase, AttemptRecord, BranchRecord, CallMove, CallSelector, CallState,
-    CancelRequest, CancelResult, Channel, Completion, DispatchSpec, Event, ExpiryKind,
-    ExpirySubject, Invocation, Made, Moved, NewCall, Next, QueueGroup, Registration, Resolve,
-    ResolveReason, ResolveTarget, Transition,
+    CancelRequest, CancelResult, Channel, Completion, Continuation, DispatchSpec, Event,
+    ExpiryKind, ExpirySubject, Invocation, Made, Moved, NewCall, Next, QueueGroup, Registration,
+    Resolve, ResolveReason, ResolveTarget, Transition,
 };
 
 pub(super) const BACKOFF: Duration = Duration::from_secs(2);
@@ -128,6 +128,29 @@ pub(super) fn call_moved(
     call_of_moved(create(), conformance_start(), left, entered, outcome)
 }
 
+/// `call` with the continuation its transition led to.
+pub(super) fn continuing(call: CallMove, continuation: Continuation) -> CallMove {
+    CallMove {
+        continuation,
+        ..call
+    }
+}
+
+/// The retry of an attempt that ended with the outcome a failing party decided with `code`.
+pub(super) fn retrying_after(code: OutcomeCode) -> Continuation {
+    Continuation::Retry {
+        outcome: decided(code, ""),
+    }
+}
+
+/// `moved` with the continuation its transition led to.
+pub(super) fn continued(moved: Moved, continuation: Continuation) -> Moved {
+    Moved {
+        call: continuing(moved.call, continuation),
+        ..moved
+    }
+}
+
 /// A move of a request-response call of `op` admitted at `admitted_at`.
 pub(super) fn call_of_moved(
     op: OpId,
@@ -137,6 +160,7 @@ pub(super) fn call_of_moved(
     outcome: Option<Outcome>,
 ) -> CallMove {
     CallMove {
+        continuation: Continuation::Nothing,
         op,
         exchange_pattern: ExchangePattern::RequestResponse,
         admitted_at,
@@ -453,7 +477,12 @@ pub async fn f37_a_retry_ends_the_attempt_and_the_call_waits_in_backoff_until_on
         accepted(
             false,
             made_new(
-                call_moved(CallState::Running, CallState::Backoff, None),
+                continuing(
+                    call_moved(CallState::Running, CallState::Backoff, None),
+                    Continuation::Retry {
+                        outcome: ended.clone()
+                    }
+                ),
                 vec![attempt_moved(
                     &running.attempt(),
                     AttemptPhase::Running,
@@ -637,7 +666,10 @@ pub async fn f84_a_pre_claim_no_responders_or_overloaded_with_a_retry_goes_to_ba
                 ))
                 .await?,
             applied(
-                call_moved(CallState::Queued, CallState::Backoff, None),
+                continuing(
+                    call_moved(CallState::Queued, CallState::Backoff, None),
+                    retrying_after(code)
+                ),
                 Vec::new()
             ),
             "a queue expiry with {code:?} and a retry sends the queued call to BACKOFF"
@@ -668,7 +700,10 @@ pub async fn f84_a_pre_claim_no_responders_or_overloaded_with_a_retry_goes_to_ba
             .resolve(wait_expired(call.call_id, Next::RetryAt(retry_at)))
             .await?,
         applied(
-            call_moved(CallState::Waiting, CallState::Backoff, None),
+            continuing(
+                call_moved(CallState::Waiting, CallState::Backoff, None),
+                retrying_after(OutcomeCode::NoResponders)
+            ),
             Vec::new()
         ),
         "a wait expiry with a retry sends the waiting call to BACKOFF"
@@ -690,7 +725,10 @@ pub async fn f84_a_pre_claim_no_responders_or_overloaded_with_a_retry_goes_to_ba
             ))
             .await?,
         applied(
-            call_moved(CallState::Admitted, CallState::Backoff, None),
+            continuing(
+                call_moved(CallState::Admitted, CallState::Backoff, None),
+                retrying_after(OutcomeCode::NoResponders)
+            ),
             Vec::new()
         ),
         "a pre-claim failure of an admitted call with a retry sends it to BACKOFF"
@@ -732,7 +770,10 @@ pub async fn f85_a_retry_due_with_no_usable_group_retries_again_or_ends_the_call
             ))
             .await?,
         applied(
-            call_moved(CallState::Backoff, CallState::Backoff, None),
+            continuing(
+                call_moved(CallState::Backoff, CallState::Backoff, None),
+                retrying_after(OutcomeCode::NoResponders)
+            ),
             Vec::new()
         ),
         "attempt 2 found no usable group and is retried: the call stays in BACKOFF"
@@ -827,7 +868,12 @@ pub async fn f38_a_redelivery_returns_the_call_to_the_queue_of_its_group_as_the_
             .resolve(lost(&running.attempt(), redeliver.clone()))
             .await?,
         applied(
-            call_moved(CallState::Running, CallState::Queued, None),
+            continuing(
+                call_moved(CallState::Running, CallState::Queued, None),
+                Continuation::Redelivery {
+                    group: group(GROUP)
+                }
+            ),
             vec![attempt_moved(
                 &running.attempt(),
                 AttemptPhase::Running,

@@ -83,3 +83,5 @@ F241 a stopping attempt and a branch the decision of a Broadcast stopped still r
 F242 a read of a Broadcast's branches leaves out the groups it names, ignores a group the call lacks, keeps the order of the rest, and the excluded groups added back make the decided snapshot
 F243 one `progress` call announces a call once however many of its branches reported, and one that reports nothing announces nothing
 F244 the events of a channel are delivered in the order of the calls that published them, and a `notify` made after those calls returned comes after every event they published
+F250 a move says what the end of an attempt led to: a retry with the outcome of the attempt retried (an error, a loss, a timeout that stopped the attempt for it, a queue expiry no responder claimed), a redelivery in the group the attempt was claimed in, or nothing; the answer to a result sent again names the same, and the late result of an attempt stopped for a retry names nothing
+F251 the move of a Broadcast branch names a retry or a redelivery in its own group while its call stays `RUNNING`, a sibling branch that ends names nothing, and a result sent again names the same

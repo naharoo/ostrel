@@ -22,7 +22,7 @@ use prometheus_client::metrics::gauge::Gauge;
 use prometheus_client::metrics::histogram::{Histogram, exponential_buckets};
 use prometheus_client::registry::Registry;
 
-use crate::observation::{AttemptEnded, CallFinished};
+use crate::observation::{AttemptEnded, CallFinished, Redelivered, Retried};
 
 pub const CONTENT_TYPE: &str = prometheus_text::CONTENT_TYPE;
 
@@ -109,6 +109,29 @@ impl EncodeLabelSet for AttemptLabels {
     }
 }
 
+/// The labels of a redelivery, whose `group` is left out where the config turns it off, as an attempt's is.
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct RedeliveryLabels {
+    op: String,
+    group: Option<String>,
+}
+
+impl EncodeLabelSet for RedeliveryLabels {
+    fn encode(&self, encoder: &mut LabelSetEncoder<'_>) -> Result<(), fmt::Error> {
+        ("op", self.op.as_str()).encode(encoder.encode_label())?;
+        if let Some(group) = &self.group {
+            ("group", group.as_str()).encode(encoder.encode_label())?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct RetryLabels {
+    op: String,
+    outcome: &'static str,
+}
+
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct KindLabels {
     kind: &'static str,
@@ -164,6 +187,46 @@ where
     family
 }
 
+/// The counters of what an admission answered: a dedup result and a refusing quota.
+fn admission_counters(
+    registry: &mut Registry,
+) -> (
+    Family<DedupLabels, Counter>,
+    Family<ThrottleLabels, Counter>,
+) {
+    let dedup = counters(
+        registry,
+        "ostrel_dedup",
+        "Calls that claimed an idempotency key, by what the Backend answered",
+    );
+    let throttled = counters(
+        registry,
+        "ostrel_throttled",
+        "Admission tries a quota refused",
+    );
+    (dedup, throttled)
+}
+
+/// The counters of what the end of an attempt led to: a redelivery and a retry.
+fn continuation_counters(
+    registry: &mut Registry,
+) -> (
+    Family<RedeliveryLabels, Counter>,
+    Family<RetryLabels, Counter>,
+) {
+    let redeliveries = counters(
+        registry,
+        "ostrel_redeliveries",
+        "Attempts queued again after the attempt that held them ended without an answer",
+    );
+    let retries = counters(
+        registry,
+        "ostrel_retries",
+        "Attempts scheduled after the attempt retried ended or was stopped",
+    );
+    (redeliveries, retries)
+}
+
 /// Every metric a node exposes. A node holds one, shared by everything that measures.
 #[derive(Debug)]
 pub struct Metrics {
@@ -176,6 +239,8 @@ pub struct Metrics {
     throttled: Family<ThrottleLabels, Counter>,
     call_duration: HistogramFamily<CallOutcomeLabels>,
     attempts: Family<AttemptLabels, Counter>,
+    redeliveries: Family<RedeliveryLabels, Counter>,
+    retries: Family<RetryLabels, Counter>,
     reaper_claims: Family<KindLabels, Counter>,
     reaper_passes: Family<KindLabels, Counter>,
     sweeper_passes: Family<KindLabels, Counter>,
@@ -192,21 +257,13 @@ impl Metrics {
             [(Cow::Borrowed("node"), Cow::Owned(node.to_string()))].into_iter(),
         );
         let calls = Family::default();
-        let dedup = counters(
-            &mut registry,
-            "ostrel_dedup",
-            "Calls that claimed an idempotency key, by what the Backend answered",
-        );
-        let throttled = counters(
-            &mut registry,
-            "ostrel_throttled",
-            "Admission tries a quota refused",
-        );
+        let (dedup, throttled) = admission_counters(&mut registry);
         let call_duration =
             Family::new_with_constructor(call_duration_histogram as fn() -> Histogram);
         let admission_duration =
             Family::new_with_constructor(request_duration_histogram as fn() -> Histogram);
         let attempts = Family::default();
+        let (redeliveries, retries) = continuation_counters(&mut registry);
         let deprecated_calls = counters(
             &mut registry,
             "ostrel_deprecated_calls",
@@ -282,6 +339,8 @@ impl Metrics {
             throttled,
             call_duration,
             attempts,
+            redeliveries,
+            retries,
             reaper_claims,
             reaper_passes,
             sweeper_passes,
@@ -345,6 +404,24 @@ impl Metrics {
             .get_or_create(&ThrottleLabels {
                 op: op.to_string(),
                 quota: quota.to_owned(),
+            })
+            .inc();
+    }
+
+    pub fn retried(&self, retried: &Retried) {
+        self.retries
+            .get_or_create(&RetryLabels {
+                op: retried.op.to_string(),
+                outcome: retried.outcome.as_str_name(),
+            })
+            .inc();
+    }
+
+    pub fn redelivered(&self, redelivered: &Redelivered) {
+        self.redeliveries
+            .get_or_create(&RedeliveryLabels {
+                op: redelivered.op.to_string(),
+                group: self.group_label.then(|| redelivered.group.to_string()),
             })
             .inc();
     }

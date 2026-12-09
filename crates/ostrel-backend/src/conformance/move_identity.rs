@@ -28,23 +28,23 @@ use crate::types::{
 const ADMITTED_AFTER: Duration = Duration::from_secs(7);
 const QUEUE_FOR: Duration = Duration::from_secs(5);
 const WAIT_FOR: Duration = Duration::from_secs(10);
-const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(10);
+pub(super) const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(10);
 const STOP_GRACE: Duration = Duration::from_secs(30);
-const RETRY_AFTER: Duration = Duration::from_secs(2);
+pub(super) const RETRY_AFTER: Duration = Duration::from_secs(2);
 const ELSEWHERE: &str = "billing-us";
 
 /// Moves the injected clock forward by an amount no earlier step moved it by, before each transition, so that a
 /// Backend that names the time of the transition in place of the time of admission is told apart at every step.
-struct Passing {
+pub(super) struct Passing {
     steps: u64,
 }
 
 impl Passing {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self { steps: 0 }
     }
 
-    async fn on<B: Backend>(
+    pub(super) async fn on<B: Backend>(
         &mut self,
         fixture: &ConformanceFixture<B>,
     ) -> Result<(), ConformanceError> {
@@ -58,10 +58,10 @@ impl Passing {
 }
 
 /// What every move of one call must name.
-struct Whose {
+pub(super) struct Whose {
     op: OpId,
     exchange_pattern: ExchangePattern,
-    admitted_at: Ts,
+    pub(super) admitted_at: Ts,
     group: GroupName,
 }
 
@@ -125,7 +125,7 @@ impl Whose {
     }
 }
 
-fn applied(transition: Transition) -> Result<Moved, ConformanceError> {
+pub(super) fn applied(transition: Transition) -> Result<Moved, ConformanceError> {
     match transition {
         Transition::Applied(moved) => Ok(moved),
         Transition::Stale => Err(ConformanceError::Setup {
@@ -134,7 +134,7 @@ fn applied(transition: Transition) -> Result<Moved, ConformanceError> {
     }
 }
 
-fn accepted(completion: Completion) -> Result<Moved, ConformanceError> {
+pub(super) fn accepted(completion: Completion) -> Result<Moved, ConformanceError> {
     match completion {
         Completion::Accepted { moved, .. } => Ok(moved),
         Completion::AlreadyCompleted | Completion::Gone => Err(ConformanceError::Setup {
@@ -156,10 +156,10 @@ fn invoices() -> OpId {
     op("acme.billing.v1.Invoices/Issue")
 }
 
-const BILLING: &str = "billing-eu";
+pub(super) const BILLING: &str = "billing-eu";
 
 /// A call of [`invoices`] with the exchange pattern `pattern`, admitted at a time after the start.
-async fn admitted<B: Backend>(
+pub(super) async fn admitted<B: Backend>(
     fixture: &ConformanceFixture<B>,
     pattern: ExchangePattern,
     broadcast: bool,
@@ -185,7 +185,7 @@ async fn admitted<B: Backend>(
     Ok((call, whose))
 }
 
-async fn responder_in<B: Backend>(
+pub(super) async fn responder_in<B: Backend>(
     backend: &FaultyBackend<B>,
     name: &str,
     group_name: &str,
@@ -201,7 +201,7 @@ async fn responder_in<B: Backend>(
 }
 
 /// Admits a call, queues it in [`BILLING`] and has a responder claim its first attempt.
-async fn running<B: Backend>(
+pub(super) async fn running<B: Backend>(
     fixture: &ConformanceFixture<B>,
     pattern: ExchangePattern,
 ) -> Result<(NewCall, Whose, AttemptRef), ConformanceError> {
@@ -724,7 +724,7 @@ async fn a_retry_of_a_branch_names_the_call_it_dispatches_again<F: BackendFactor
 }
 
 /// A Broadcast with a running branch in `eu` and one in `us`.
-async fn broadcast_running<B: Backend>(
+pub(super) async fn broadcast_running<B: Backend>(
     fixture: &ConformanceFixture<B>,
     rule: CollectRule,
     time: &mut Passing,
@@ -819,7 +819,7 @@ async fn a_deadline_names_the_group_of_each_branch_it_stops<F: BackendFactory>(
     Ok(())
 }
 
-fn branch_attempt(call_id: ostrel_proto::identifiers::CallId, name: &str) -> AttemptRef {
+pub(super) fn branch_attempt(call_id: ostrel_proto::identifiers::CallId, name: &str) -> AttemptRef {
     AttemptRef {
         call_id,
         branch: Branch::Group(group(name)),
