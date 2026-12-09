@@ -140,6 +140,11 @@ impl JwksCache {
         }
     }
 
+    /// Fetches the key set now unless one is held, whatever the rate limit of tokens says.
+    pub async fn warm(&self, _now: SystemTime) -> Result<(), JwksFetchError> {
+        Ok(())
+    }
+
     /// The state is only ever replaced field by field, so a panic elsewhere cannot leave it inconsistent.
     fn lock(&self) -> MutexGuard<'_, CacheState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)

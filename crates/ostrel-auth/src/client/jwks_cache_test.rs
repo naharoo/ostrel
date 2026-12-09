@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use ostrel_config::JwksConfig;
@@ -165,6 +166,138 @@ async fn a_clock_that_went_back_does_not_trigger_a_refetch() {
         JwksCacheError::UnknownKey {
             kid: Some("b".to_owned())
         }
+    );
+    assert_eq!(fetcher.fetches(), 1);
+}
+
+// A fetch the test holds and releases.
+
+struct HeldFetch {
+    fetches: Arc<std::sync::atomic::AtomicUsize>,
+    release: Arc<tokio::sync::Semaphore>,
+    outcome: Result<KeySet, JwksFetchError>,
+}
+
+impl HeldFetch {
+    fn answering(outcome: Result<KeySet, JwksFetchError>) -> Self {
+        Self {
+            fetches: Arc::default(),
+            release: Arc::new(tokio::sync::Semaphore::new(0)),
+            outcome,
+        }
+    }
+
+    fn fetch_key_set(&self) -> FetchKeySet {
+        let (fetches, release, outcome) = (
+            Arc::clone(&self.fetches),
+            Arc::clone(&self.release),
+            self.outcome.clone(),
+        );
+        Arc::new(move || {
+            fetches.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let (release, outcome) = (Arc::clone(&release), outcome.clone());
+            Box::pin(async move {
+                release.acquire().await.unwrap().forget();
+                outcome
+            })
+        })
+    }
+
+    fn release(&self) {
+        self.release.add_permits(1);
+    }
+
+    fn fetches(&self) -> usize {
+        self.fetches.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+fn poll_once<F: std::future::Future>(future: std::pin::Pin<&mut F>) -> std::task::Poll<F::Output> {
+    future.poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+}
+
+#[tokio::test]
+async fn lookups_that_meet_a_held_fetch_share_it() {
+    let held = HeldFetch::answering(Ok(set("a")));
+    let cache = JwksCache::new(held.fetch_key_set(), policy());
+    let mut first = std::pin::pin!(cache.key_set(Some("a"), at(T0)));
+    let mut second = std::pin::pin!(cache.key_set(Some("a"), at(T0)));
+
+    assert!(poll_once(first.as_mut()).is_pending());
+    assert!(poll_once(second.as_mut()).is_pending());
+    held.release();
+
+    assert!(first.await.is_ok());
+    assert!(second.await.is_ok());
+    assert_eq!(held.fetches(), 1);
+}
+
+#[tokio::test]
+async fn lookups_that_meet_a_held_fetch_that_fails_get_no_fetch_of_their_own() {
+    let held = HeldFetch::answering(Err(not_found()));
+    let cache = JwksCache::new(held.fetch_key_set(), policy());
+    let mut first = std::pin::pin!(cache.key_set(Some("a"), at(T0)));
+    let mut second = std::pin::pin!(cache.key_set(Some("a"), at(T0)));
+
+    assert!(poll_once(first.as_mut()).is_pending());
+    assert!(poll_once(second.as_mut()).is_pending());
+    held.release();
+
+    assert_eq!(first.await.err(), Some(JwksCacheError::Fetch(not_found())));
+    assert_eq!(second.await.err(), Some(JwksCacheError::KeysUnavailable));
+    assert_eq!(held.fetches(), 1);
+}
+
+#[tokio::test]
+async fn a_warm_fetch_waits_for_a_lookup_fetch_in_flight_and_adds_none() {
+    let held = HeldFetch::answering(Ok(set("a")));
+    let cache = JwksCache::new(held.fetch_key_set(), policy());
+    let mut lookup = std::pin::pin!(cache.key_set(Some("a"), at(T0)));
+    let mut warm = std::pin::pin!(cache.warm(at(T0)));
+
+    assert!(poll_once(lookup.as_mut()).is_pending());
+    assert!(poll_once(warm.as_mut()).is_pending());
+    held.release();
+
+    assert!(lookup.await.is_ok());
+    assert_eq!(warm.await, Ok(()));
+    assert_eq!(held.fetches(), 1);
+}
+
+#[tokio::test]
+async fn warming_fetches_the_key_set_and_a_lookup_after_it_makes_no_fetch() {
+    let (cache, fetcher) = cache(vec![Ok(set("a"))]);
+    assert_eq!(cache.warm(at(T0)).await, Ok(()));
+    assert_eq!(fetcher.fetches(), 1);
+    assert!(cache.key_set(Some("a"), at(T0 + 1)).await.is_ok());
+    assert_eq!(fetcher.fetches(), 1);
+}
+
+#[tokio::test]
+async fn warming_a_cache_that_holds_keys_fetches_nothing() {
+    let (cache, fetcher) = cache(vec![Ok(set("a"))]);
+    assert!(cache.key_set(Some("a"), at(T0)).await.is_ok());
+    assert_eq!(cache.warm(at(T0 + 1)).await, Ok(()));
+    assert_eq!(fetcher.fetches(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_warm_fetch_is_reported_and_warming_again_is_not_held_to_the_refetch_interval() {
+    let (cache, fetcher) = cache(vec![Err(not_found()), Ok(set("a"))]);
+    assert_eq!(cache.warm(at(T0)).await, Err(not_found()));
+    assert_eq!(cache.warm(at(T0 + 1)).await, Ok(()));
+    assert_eq!(fetcher.fetches(), 2);
+    assert!(cache.key_set(Some("a"), at(T0 + 1)).await.is_ok());
+    assert_eq!(fetcher.fetches(), 2);
+}
+
+#[tokio::test]
+async fn a_lookup_soon_after_a_failed_warm_fetch_makes_no_fetch() {
+    let (cache, fetcher) = cache(vec![Err(not_found()), Ok(set("a"))]);
+    assert_eq!(cache.warm(at(T0)).await, Err(not_found()));
+    assert_eq!(
+        cache.key_set(Some("a"), at(T0 + 29)).await.err(),
+        Some(JwksCacheError::KeysUnavailable)
     );
     assert_eq!(fetcher.fetches(), 1);
 }

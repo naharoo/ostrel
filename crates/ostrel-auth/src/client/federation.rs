@@ -132,6 +132,11 @@ impl Federation {
         Ok(Self { entries: trusted })
     }
 
+    /// The key-set caches of every entry, named by the issuer, for a warm-up.
+    pub fn warmup_targets(&self) -> Vec<(String, std::sync::Arc<JwksCache>)> {
+        Vec::new()
+    }
+
     /// Verifies the assertion against the entry trusting its issuer, maps it to a client id and returns that Client
     /// if it is registered, enabled, lists the entry and equals the requested `client_id` when one was sent.
     pub async fn authenticate<'r>(

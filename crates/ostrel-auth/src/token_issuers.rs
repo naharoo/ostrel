@@ -117,6 +117,11 @@ impl TokenIssuers {
         Ok(Self { issuers: trusted })
     }
 
+    /// The key-set caches of every issuer, named by the issuer, for a warm-up.
+    pub fn warmup_targets(&self) -> Vec<(String, std::sync::Arc<JwksCache>)> {
+        Vec::new()
+    }
+
     /// Verifies `token` with the issuer its `iss` names and returns its attributes.
     pub async fn verify(
         &self,
