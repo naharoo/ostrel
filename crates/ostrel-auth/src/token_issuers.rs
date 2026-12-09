@@ -2,6 +2,7 @@
 //! a verified token's claims to Attributes.
 
 use std::fmt;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use ostrel_config::TokenIssuer;
@@ -34,7 +35,7 @@ struct TrustedTokenIssuer {
     clock_skew: Duration,
     attributes: Vec<(String, CompiledExpression<AttributeValue>)>,
     required_attributes: Vec<String>,
-    keys: JwksCache,
+    keys: Arc<JwksCache>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -118,8 +119,11 @@ impl TokenIssuers {
     }
 
     /// The key-set caches of every issuer, named by the issuer, for a warm-up.
-    pub fn warmup_targets(&self) -> Vec<(String, std::sync::Arc<JwksCache>)> {
-        Vec::new()
+    pub fn warmup_targets(&self) -> Vec<(String, Arc<JwksCache>)> {
+        self.issuers
+            .iter()
+            .map(|issuer| (issuer.issuer.clone(), Arc::clone(&issuer.keys)))
+            .collect()
     }
 
     /// Verifies `token` with the issuer its `iss` names and returns its attributes.
@@ -196,7 +200,7 @@ impl TrustedTokenIssuer {
             clock_skew: issuer.clock_skew.into(),
             attributes,
             required_attributes: issuer.required_attributes,
-            keys: JwksCache::new(fetch, refresh_policy),
+            keys: Arc::new(JwksCache::new(fetch, refresh_policy)),
         })
     }
 

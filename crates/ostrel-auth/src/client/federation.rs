@@ -1,4 +1,5 @@
 use std::fmt;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use ostrel_config::FederationEntry;
@@ -27,7 +28,7 @@ struct TrustedIssuer {
     clock_skew: Duration,
     condition: Option<CompiledExpression<bool>>,
     client_id: CompiledExpression<String>,
-    keys: JwksCache,
+    keys: Arc<JwksCache>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -126,15 +127,18 @@ impl Federation {
                 clock_skew: entry.clock_skew.into(),
                 condition,
                 client_id,
-                keys: JwksCache::new(fetch, refresh_policy),
+                keys: Arc::new(JwksCache::new(fetch, refresh_policy)),
             });
         }
         Ok(Self { entries: trusted })
     }
 
     /// The key-set caches of every entry, named by the issuer, for a warm-up.
-    pub fn warmup_targets(&self) -> Vec<(String, std::sync::Arc<JwksCache>)> {
-        Vec::new()
+    pub fn warmup_targets(&self) -> Vec<(String, Arc<JwksCache>)> {
+        self.entries
+            .iter()
+            .map(|entry| (entry.issuer.clone(), Arc::clone(&entry.keys)))
+            .collect()
     }
 
     /// Verifies the assertion against the entry trusting its issuer, maps it to a client id and returns that Client
