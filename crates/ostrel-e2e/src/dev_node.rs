@@ -41,8 +41,6 @@ listeners:
     bind: 127.0.0.1:{data}
 control:
   bind: 127.0.0.1:{control}
-  ui:
-    enabled: false
 ops:
   bind: 127.0.0.1:{ops}
 "

@@ -46,9 +46,6 @@ listeners:
   - name: internal
     kind: grpc
     bind: 127.0.0.1:7700
-control:
-  ui:
-    enabled: false
 ";
 
 fn listener() -> ostrel_config::ListenerConfig {
@@ -142,6 +139,7 @@ async fn node_with(client: Arc<ClientAuth>) -> Node {
         policy.clone(),
         cel(),
         config.listeners.clone(),
+        config.quotas.clone(),
     ))));
     let latest: &'static LatestRevisions =
         Box::leak(Box::new(LatestRevisions::new(Arc::clone(rules))));

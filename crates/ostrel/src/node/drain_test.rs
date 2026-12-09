@@ -91,6 +91,7 @@ impl Node {
             checked.policy,
             checked.cel,
             checked.config.listeners.clone(),
+            checked.config.quotas.clone(),
         ));
         let latest: &'static LatestRevisions =
             Box::leak(Box::new(LatestRevisions::new(Arc::clone(&rules))));

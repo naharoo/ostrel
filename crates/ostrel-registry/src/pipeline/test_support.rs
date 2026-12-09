@@ -53,6 +53,7 @@ pub(crate) fn rules_of(config: &ClusterConfig) -> Arc<ContractRules> {
         ClusterPolicy::from_config(config).expect("test cluster policy is valid"),
         cel_compiler(),
         config.listeners.clone(),
+        config.quotas.clone(),
     ))
 }
 

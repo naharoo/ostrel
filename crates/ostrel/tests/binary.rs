@@ -211,8 +211,6 @@ listeners:
     bind: 127.0.0.1:0
 control:
   bind: 127.0.0.1:0
-  ui:
-    enabled: false
 ops:
   bind: 127.0.0.1:0
 auth:
@@ -235,8 +233,6 @@ listeners:
     bind: 127.0.0.1:0
 control:
   bind: 127.0.0.1:0
-  ui:
-    enabled: false
 ops:
   bind: 127.0.0.1:0
 "

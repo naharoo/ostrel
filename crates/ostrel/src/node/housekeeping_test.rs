@@ -110,6 +110,62 @@ async fn a_repeated_warning_stops_with_the_node() {
     );
 }
 
+fn latest_revisions() -> LatestRevisions {
+    let config = ostrel_config::ClusterConfig::from_yaml(
+        "cluster:\n  name: test-cluster\nbackend:\n  kind: memory\nlisteners:\n  - name: internal\n    kind: grpc\n    bind: 127.0.0.1:7700\n",
+    )
+    .expect("the fixture's config parses");
+    let cel = ostrel_auth::cel::CelCompiler::new(
+        ostrel_auth::cel::CelLimits::new(4096, 100_000, Duration::from_hours(1))
+            .expect("the limits hold"),
+    );
+    LatestRevisions::new(Arc::new(ostrel_registry::ContractRules::new(
+        ostrel_registry::op_policy::ClusterPolicy::from_config(&config)
+            .expect("the default policy holds"),
+        cel,
+        config.listeners.clone(),
+        config.quotas.clone(),
+    )))
+}
+
+fn contracts_loaded(readiness: &Readiness) -> bool {
+    !readiness
+        .failing(Instant::now())
+        .contains(&ReadinessCheck::ContractsLoaded)
+}
+
+#[tokio::test]
+async fn a_node_is_not_ready_for_contracts_until_its_follower_has_taken_its_subscription() {
+    let backend = FaultyBackend::new(MemoryBackend::new(Arc::new(SystemClock)));
+    let hold = backend.faults().hold_calls();
+    let readiness = Readiness::starting();
+    let latest = latest_revisions();
+    let following = follow_contracts(&latest, &backend, Duration::from_hours(1), &readiness);
+    let watching = async {
+        hold.until_calls(1).await;
+        let while_held = contracts_loaded(&readiness);
+        hold.release();
+        for _ in 0..10_000 {
+            if contracts_loaded(&readiness) {
+                return (while_held, true);
+            }
+            tokio::task::yield_now().await;
+        }
+        (while_held, false)
+    };
+
+    let seen = tokio::select! {
+        () = following => unreachable!("a follower does not end"),
+        seen = watching => seen,
+    };
+
+    assert_eq!(
+        seen,
+        (false, true),
+        "not ready while the subscription is held, ready once it is released and the first sync ran"
+    );
+}
+
 #[test]
 fn the_in_memory_backend_is_warned_about_every_ten_minutes() {
     assert_eq!(SINGLE_REPLICA_WARNING_INTERVAL, Duration::from_mins(10));

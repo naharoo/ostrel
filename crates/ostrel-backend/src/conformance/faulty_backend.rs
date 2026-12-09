@@ -279,6 +279,9 @@ impl<B: Backend> Backend for FaultyBackend<B> {
     }
 
     async fn subscribe(&self, channels: &[Channel]) -> Result<EventStream> {
+        if let Some(hold) = self.faults.subscription_hold() {
+            hold.pass().await;
+        }
         let events = self.deliver(|| self.inner.subscribe(channels)).await?;
         Ok(Box::pin(DroppableEvents {
             events,

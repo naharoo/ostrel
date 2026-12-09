@@ -21,6 +21,49 @@ fn ready() -> (Readiness, Instant) {
     (readiness, now)
 }
 
+/// One poll of `waiting` that wakes nobody.
+fn polled_once(waiting: std::pin::Pin<&mut impl Future<Output = ()>>) -> std::task::Poll<()> {
+    waiting.poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+}
+
+#[tokio::test]
+async fn waiting_for_a_condition_does_not_end_while_it_does_not_hold() {
+    let readiness = Readiness::starting();
+    readiness.satisfy(ReadinessCheck::ConfigValid);
+    let mut waiting = std::pin::pin!(readiness.until_satisfied(ReadinessCheck::ContractsLoaded));
+
+    let polled = polled_once(waiting.as_mut());
+
+    assert_eq!(polled, std::task::Poll::Pending);
+}
+
+#[tokio::test(start_paused = true)]
+async fn waiting_for_a_condition_ends_once_it_holds() {
+    let readiness = Readiness::starting();
+    let mut waiting = std::pin::pin!(readiness.until_satisfied(ReadinessCheck::ContractsLoaded));
+    let before = polled_once(waiting.as_mut());
+
+    readiness.satisfy(ReadinessCheck::ContractsLoaded);
+    let after = tokio::time::timeout(Duration::from_hours(1), waiting).await;
+
+    assert_eq!(
+        (before, after),
+        (std::task::Poll::Pending, Ok(())),
+        "pending while the condition does not hold, done as soon as it does"
+    );
+}
+
+#[tokio::test]
+async fn waiting_for_a_condition_that_already_holds_ends_at_once() {
+    let readiness = Readiness::starting();
+    readiness.satisfy(ReadinessCheck::ContractsLoaded);
+    let mut waiting = std::pin::pin!(readiness.until_satisfied(ReadinessCheck::ContractsLoaded));
+
+    let polled = polled_once(waiting.as_mut());
+
+    assert_eq!(polled, std::task::Poll::Ready(()));
+}
+
 #[test]
 fn a_node_that_has_not_started_fails_every_check() {
     let readiness = Readiness::starting();

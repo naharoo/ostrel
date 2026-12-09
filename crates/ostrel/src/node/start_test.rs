@@ -50,9 +50,6 @@ listeners:
     kind: grpc
     bind: 127.0.0.1:7700
     require_client_auth: false
-control:
-  ui:
-    enabled: false
 ";
 
 #[test]

@@ -3,7 +3,9 @@ use crate::{AuthConfig, ClusterConfig, ViolationKind};
 
 fn with_auth(yaml: &str) -> ClusterConfig {
     let mut config = valid_config();
+    let client = config.auth.client.take();
     config.auth = parse_section::<AuthConfig>(yaml);
+    config.auth.client = config.auth.client.or(client);
     config
 }
 

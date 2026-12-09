@@ -334,3 +334,122 @@ fn rejects_empty_default_expose_label() {
         violation("defaults.op_policy.expose[0]", ViolationKind::Empty)
     );
 }
+
+fn without_client_auth(listeners: Vec<ListenerConfig>) -> ClusterConfig {
+    let mut config = config_with_listeners(listeners);
+    config.auth.client = None;
+    config
+}
+
+fn needs_client_auth_section(key: &str) -> (String, ViolationKind) {
+    (
+        key.to_owned(),
+        ViolationKind::NeedsSection {
+            section: "auth.client",
+        },
+    )
+}
+
+#[test]
+fn rejects_a_grpc_listener_that_requires_client_auth_without_the_auth_client_section() {
+    let config = without_client_auth(vec![listener("internal", "grpc", "0.0.0.0:7700")]);
+    assert_eq!(
+        violations(&config),
+        [needs_client_auth_section(
+            "listeners[0].require_client_auth"
+        )]
+    );
+}
+
+#[test]
+fn rejects_an_http_listener_that_requires_client_auth_without_the_auth_client_section() {
+    let config = without_client_auth(vec![listener("public", "http", "0.0.0.0:7710")]);
+    assert_eq!(
+        violations(&config),
+        [needs_client_auth_section(
+            "listeners[0].require_client_auth"
+        )]
+    );
+}
+
+#[test]
+fn rejects_a_listener_that_says_it_requires_client_auth_without_the_section() {
+    let mut internal = listener("internal", "grpc", "0.0.0.0:7700");
+    internal.require_client_auth = true;
+    assert_eq!(
+        violations(&without_client_auth(vec![internal])),
+        [needs_client_auth_section(
+            "listeners[0].require_client_auth"
+        )]
+    );
+}
+
+#[test]
+fn accepts_listeners_that_do_not_require_client_auth_without_the_section() {
+    for kind in ["grpc", "http"] {
+        let mut open = listener("open", kind, "0.0.0.0:7700");
+        open.require_client_auth = false;
+        assert_eq!(violations(&without_client_auth(vec![open])), [], "{kind}");
+    }
+}
+
+#[test]
+fn accepts_listeners_that_require_client_auth_when_the_section_is_there() {
+    let config = config_with_listeners(vec![
+        listener("internal", "grpc", "0.0.0.0:7700"),
+        listener("public", "http", "0.0.0.0:7710"),
+    ]);
+    assert!(config.auth.client.is_some());
+    assert_eq!(violations(&config), []);
+}
+
+#[test]
+fn reports_every_listener_that_requires_client_auth_in_listener_order() {
+    let mut open = listener("open", "grpc", "0.0.0.0:7710");
+    open.require_client_auth = false;
+    let config = without_client_auth(vec![
+        listener("first", "grpc", "0.0.0.0:7700"),
+        open,
+        listener("third", "http", "0.0.0.0:7720"),
+    ]);
+    assert_eq!(
+        violations(&config),
+        [
+            needs_client_auth_section("listeners[0].require_client_auth"),
+            needs_client_auth_section("listeners[2].require_client_auth"),
+        ]
+    );
+}
+
+#[test]
+fn reports_the_missing_section_beside_the_other_violations_of_the_listeners() {
+    let config = without_client_auth(vec![
+        listener("internal", "grpc", "0.0.0.0:7700"),
+        listener("internal", "http", "0.0.0.0:7710"),
+    ]);
+    assert_eq!(
+        violations(&config),
+        [
+            (
+                "listeners[1].name".to_owned(),
+                ViolationKind::Duplicate {
+                    first_key: "listeners[0].name".to_owned()
+                }
+            ),
+            needs_client_auth_section("listeners[0].require_client_auth"),
+            needs_client_auth_section("listeners[1].require_client_auth"),
+        ]
+    );
+}
+
+#[test]
+fn the_missing_section_is_described_with_its_key_and_the_listener_that_needs_it() {
+    let config = without_client_auth(vec![listener("internal", "grpc", "0.0.0.0:7700")]);
+    assert_eq!(
+        config
+            .validate()
+            .expect_err("the section is missing")
+            .to_string(),
+        "1 structural violations in the cluster config:\n  `listeners[0].require_client_auth`: needs the `auth.client` section, which the config does not have"
+    );
+}

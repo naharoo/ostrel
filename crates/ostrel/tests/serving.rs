@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 
 use clap::Parser as _;
 use ostrel::cli::Cli;
-use ostrel::node::{StartupAbort, serve, serve_decorated};
-use ostrel_backend::conformance::FaultyBackend;
+use ostrel::node::{DecorateBackend, StartupAbort, serve, serve_decorated};
+use ostrel_backend::Backend as _;
+use ostrel_backend::conformance::{FaultyBackend, Hold};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_config::SecretSource;
 
@@ -45,6 +46,7 @@ mod ports;
 mod waiting;
 
 use captured::Captured;
+use ports::says;
 use tracing::instrument::WithSubscriber as _;
 
 /// The ports one node of these tests serves, as the node logged them: every node binds port zero.
@@ -84,8 +86,6 @@ listeners:
     bind: 127.0.0.1:0
 control:
   bind: 127.0.0.1:0
-  ui:
-    enabled: false
 ops:
   bind: 127.0.0.1:0
 auth:
@@ -202,6 +202,129 @@ async fn a_node_serves_its_probes_and_its_ports_and_drains_with_a_zero_exit() ->
         "the control port answers, and refuses a request with no bearer token"
     );
     assert!(data_accepted, "the data listener accepts connections");
+    Ok(())
+}
+
+/// A migrated in-memory Backend for a node, whose subscriptions alone wait at the returned gate.
+async fn backend_holding_subscriptions()
+-> Result<(DecorateBackend, std::sync::Arc<Hold>), Box<dyn Error>> {
+    let memory = MemoryBackend::new(std::sync::Arc::new(ostrel_backend::SystemClock));
+    memory.migrate(ostrel_backend::LAYOUT_VERSION).await?;
+    let faulty = FaultyBackend::new(memory);
+    let hold = faulty.faults().hold_subscriptions();
+    let decorate: DecorateBackend = Box::new(move |_opened| Box::new(faulty));
+    Ok((decorate, hold))
+}
+
+/// Reads `/readyz` until the only condition it names as failing is `contracts_loaded`, which is every other
+/// startup step done; fails at `FAILURE_BOUND` saying what it last saw, and at once on a node that is ready.
+async fn until_only_contracts_are_missing(url: &str) -> Result<(), Box<dyn Error>> {
+    let deadline = Instant::now() + FAILURE_BOUND;
+    loop {
+        let last = answered(url).await?;
+        if last.0 == 200 {
+            return Err(
+                "the node was ready while its contracts follower had not subscribed".into(),
+            );
+        }
+        if last == (503, r#"{"failing":["contracts_loaded"]}"#.to_owned()) {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(
+                format!("{url} never named only contracts_loaded, and last said {last:?}").into(),
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_is_ready_only_once_its_contracts_follower_has_subscribed_and_then_answers_readyz_with_200_on_the_first_read()
+-> Ok {
+    let path = config_file("serving-ready-after-subscribed", &config())?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let logs = Captured::default();
+    let (decorate, hold) = backend_holding_subscriptions().await?;
+
+    let serving = serve_decorated(&cli, &secrets, decorate, async move {
+        let _asked = stopped.await;
+    })
+    .with_subscriber(logger_of(&logs));
+    let probing = async {
+        tokio::time::timeout(FAILURE_BOUND, hold.until_calls(1))
+            .await
+            .map_err(|_elapsed| "the contracts follower never subscribed")?;
+        logs.until_logged(BOUND).await?;
+        let ops = logs
+            .port("ops")
+            .ok_or("the node did not log its ops port")?;
+        let readyz = format!("http://127.0.0.1:{ops}/readyz");
+        until_only_contracts_are_missing(&readyz).await?;
+        let ready_while_held = logs
+            .lines()
+            .iter()
+            .any(|line| says(line, "this node is ready"));
+
+        hold.release();
+        let ports = Ports::of_the_ready_node(&logs).await?;
+        let first = answered(&format!("http://127.0.0.1:{}/readyz", ports.ops)).await?;
+        let _asked = stop.send(());
+        Ok::<_, Box<dyn Error>>((ready_while_held, first))
+    };
+
+    let (served, probed) = tokio::join!(Box::pin(serving), probing);
+
+    assert_eq!(probed?, (false, (200, "ok".to_owned())));
+    assert!(served.is_ok(), "a node that drained exits zero");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_whose_contracts_follower_can_never_subscribe_still_drains_on_a_stop_signal() -> Ok {
+    let path = config_file("serving-never-subscribed", &config())?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let logs = Captured::default();
+    let (decorate, hold) = backend_holding_subscriptions().await?;
+
+    let serving = tokio::time::timeout(
+        FAILURE_BOUND,
+        Box::pin(
+            serve_decorated(&cli, &secrets, decorate, async move {
+                let _asked = stopped.await;
+            })
+            .with_subscriber(logger_of(&logs)),
+        ),
+    );
+    let probing = async {
+        tokio::time::timeout(FAILURE_BOUND, hold.until_calls(1))
+            .await
+            .map_err(|_elapsed| "the contracts follower never subscribed")?;
+        logs.until_logged(BOUND).await?;
+        let ops = logs
+            .port("ops")
+            .ok_or("the node did not log its ops port")?;
+        until_only_contracts_are_missing(&format!("http://127.0.0.1:{ops}/readyz")).await?;
+        let _asked = stop.send(());
+        Ok::<_, Box<dyn Error>>(())
+    };
+
+    let (served, probed) = tokio::join!(serving, probing);
+
+    probed?;
+    let drained = served.map_err(|_elapsed| "the node did not drain while its follower waited")?;
+    assert!(drained.is_ok(), "a node that drained exits zero");
+    assert!(
+        !logs
+            .lines()
+            .iter()
+            .any(|line| says(line, "this node is ready")),
+        "the node said it was ready although it never subscribed"
+    );
     Ok(())
 }
 
@@ -407,9 +530,7 @@ listeners:
   - name: public
     kind: http
     bind: 127.0.0.1:0
-control:
-  ui:
-    enabled: false
+    require_client_auth: false
 ";
     let path = config_file("serving-http-listener", with_http)?;
     let cli = cli(&path)?;
@@ -432,7 +553,8 @@ control:
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_node_refuses_to_start_a_listener_that_needs_client_auth_the_config_has_not_got() -> Ok {
+async fn a_node_refuses_to_start_on_a_config_whose_client_auth_listener_has_no_auth_client_section()
+-> Ok {
     let without_client_auth = "\
 cluster:
   name: test-cluster
@@ -442,9 +564,6 @@ listeners:
   - name: internal
     kind: grpc
     bind: 127.0.0.1:0
-control:
-  ui:
-    enabled: false
 ";
     let path = config_file("serving-no-client-auth", without_client_auth)?;
     let cli = cli(&path)?;
@@ -452,13 +571,234 @@ control:
 
     let aborted = Box::pin(serve(&cli, &secrets, std::future::pending())).await;
 
+    assert!(
+        matches!(aborted, Err(StartupAbort::Config(_))),
+        "the config's validation is what refuses it"
+    );
     assert_eq!(
         aborted.err().map(|abort| abort.to_string()),
         Some(
-            "listener `internal` requires client auth, which needs the `auth.client` section the config has not got"
+            "`listeners[0].require_client_auth`: needs the `auth.client` section, which the config does not have"
                 .to_owned()
         )
     );
+    Ok(())
+}
+
+/// An issuer that accepts the connection of a fetch and then says nothing, for as long as the test holds it.
+struct SilentIssuer {
+    base: String,
+    connected: tokio::sync::mpsc::UnboundedReceiver<tokio::net::TcpStream>,
+}
+
+impl SilentIssuer {
+    async fn bind() -> Result<Self, Box<dyn Error>> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let (connections, connected) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((stream, _peer)) = listener.accept().await {
+                if connections.send(stream).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Self { base, connected })
+    }
+
+    /// The connection of the next fetch, which stays open and unanswered while the test keeps it.
+    async fn fetch_arrives(&mut self) -> Result<tokio::net::TcpStream, Box<dyn Error>> {
+        tokio::time::timeout(FAILURE_BOUND, self.connected.recv())
+            .await
+            .map_err(|_elapsed| "the node never fetched the keys of its issuer")?
+            .ok_or_else(|| "the issuer stopped listening".into())
+    }
+}
+
+/// The config of a node whose control issuer is `control`, with a federation entry at `federation` and a user
+/// issuer at `user` where given. Each is an address of an issuer double, so no node of these tests asks a real
+/// host for keys.
+fn config_trusting(
+    control: &SilentIssuer,
+    federation: Option<&SilentIssuer>,
+    user: Option<&SilentIssuer>,
+) -> String {
+    let mut yaml = config()
+        .replace("https://login.acme.com", &control.base)
+        .replace(
+            "        audiences: [ostrel]",
+            &format!(
+                "        jwks_uri: {}/keys\n        audiences: [ostrel]",
+                control.base
+            ),
+        );
+    if let Some(federation) = federation {
+        yaml = yaml.replace(
+            &format!("    signing_keys_env: {SIGNING_KEYS_VAR}\n"),
+            &format!(
+                "    signing_keys_env: {SIGNING_KEYS_VAR}\n    federation:\n      - name: workloads\n        issuer: {base}\n        jwks_uri: {base}/keys\n        audience: ostrel\n        client_id: claims.sub\n",
+                base = federation.base
+            ),
+        );
+    }
+    if let Some(user) = user {
+        yaml = format!(
+            "{yaml}  user:\n    issuers:\n      - name: people\n        issuer: {base}\n        jwks_uri: {base}/keys\n        audiences: [ostrel]\n",
+            base = user.base
+        );
+    }
+    yaml
+}
+
+/// Runs a node of `yaml` and `probing` it, then stops it and returns what the probe returned once the node
+/// drained with a zero exit.
+async fn served_while<T, Fut>(
+    name: &str,
+    yaml: &str,
+    probing: impl FnOnce(Captured) -> Fut,
+) -> Result<T, Box<dyn Error>>
+where
+    Fut: Future<Output = Result<T, Box<dyn Error>>>,
+{
+    let path = config_file(name, yaml)?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let logs = Captured::default();
+
+    let serving = serve(&cli, &secrets, async move {
+        let _asked = stopped.await;
+    })
+    .with_subscriber(logger_of(&logs));
+    let probing = async {
+        let probed = probing(logs.clone()).await;
+        let _asked = stop.send(());
+        probed
+    };
+
+    let (served, probed) = tokio::join!(Box::pin(serving), probing);
+
+    assert!(served.is_ok(), "a node that drained exits zero");
+    probed
+}
+
+/// Whether the connection a fetch made is still open and unanswered: the request it sent is read, and nothing
+/// more arrives and nothing closes it.
+async fn is_held_open(held: &tokio::net::TcpStream) -> Result<bool, Box<dyn Error>> {
+    held.readable().await?;
+    loop {
+        match held.try_read(&mut [0_u8; 1024]) {
+            Ok(0) => return Ok(false),
+            Ok(_request) => {}
+            Err(not_yet) if not_yet.kind() == io::ErrorKind::WouldBlock => return Ok(true),
+            Err(failed) => return Err(failed.into()),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_fetches_the_keys_of_its_issuers_at_startup_and_is_ready_while_the_fetch_is_held()
+-> Ok {
+    let mut issuer = SilentIssuer::bind().await?;
+    let yaml = config_trusting(&issuer, None, None);
+
+    let (ready, still_held) = served_while("serving-warm-jwks", &yaml, |logs| async move {
+        let held = issuer.fetch_arrives().await?;
+        let ports = Ports::of_the_ready_node(&logs).await?;
+        let ready = ready(&format!("http://127.0.0.1:{}/readyz", ports.ops)).await?;
+        Ok((ready, is_held_open(&held).await?))
+    })
+    .await?;
+
+    assert_eq!(ready, (200, "ok".to_owned()));
+    assert!(
+        still_held,
+        "the node was ready only after the fetch ended, not while the issuer still held it"
+    );
+    Ok(())
+}
+
+/// Reads what the node sent on `held` until it closes the connection; fails at `FAILURE_BOUND` if it never does.
+async fn until_closed(mut held: tokio::net::TcpStream) -> Result<(), Box<dyn Error>> {
+    use tokio::io::AsyncReadExt as _;
+    let mut buffer = [0_u8; 1024];
+    tokio::time::timeout(FAILURE_BOUND, async {
+        loop {
+            if held.read(&mut buffer).await? == 0 {
+                return Ok::<_, io::Error>(());
+            }
+        }
+    })
+    .await
+    .map_err(|_elapsed| "the node never closed the fetch its warm-up held")??;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_that_is_stopped_ends_the_fetch_its_warm_up_holds() -> Ok {
+    let mut issuer = SilentIssuer::bind().await?;
+    let yaml = config_trusting(&issuer, None, None);
+    let path = config_file("serving-stop-ends-warm-up", &yaml)?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let logs = Captured::default();
+
+    let serving = serve(&cli, &secrets, async move {
+        let _asked = stopped.await;
+    })
+    .with_subscriber(logger_of(&logs));
+    let probing = async {
+        let held = issuer.fetch_arrives().await?;
+        let _ports = Ports::of_the_ready_node(&logs).await?;
+        let _asked = stop.send(());
+        until_closed(held).await
+    };
+
+    let (served, probed) = tokio::join!(Box::pin(serving), probing);
+
+    probed?;
+    assert!(served.is_ok(), "a node that drained exits zero");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_fetches_the_keys_of_the_issuers_of_its_control_port() -> Ok {
+    let mut control = SilentIssuer::bind().await?;
+    let yaml = config_trusting(&control, None, None);
+
+    served_while("serving-warm-control", &yaml, |_logs| async move {
+        control.fetch_arrives().await.map(drop)
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_fetches_the_keys_of_its_federation_entries() -> Ok {
+    let control = SilentIssuer::bind().await?;
+    let mut federation = SilentIssuer::bind().await?;
+    let yaml = config_trusting(&control, Some(&federation), None);
+
+    served_while("serving-warm-federation", &yaml, |_logs| async move {
+        federation.fetch_arrives().await.map(drop)
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_does_not_fetch_the_keys_of_its_user_issuers_which_no_token_check_reads() -> Ok {
+    let mut control = SilentIssuer::bind().await?;
+    let mut user = SilentIssuer::bind().await?;
+    let yaml = config_trusting(&control, None, Some(&user));
+
+    let fetched = served_while("serving-warm-user", &yaml, |logs| async move {
+        let _warmed = control.fetch_arrives().await?;
+        let _ports = Ports::of_the_ready_node(&logs).await?;
+        Ok(user.connected.try_recv().is_ok())
+    })
+    .await?;
+
+    assert!(!fetched, "the node asked a user issuer for its keys");
     Ok(())
 }
 

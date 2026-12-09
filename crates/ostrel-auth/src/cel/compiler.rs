@@ -139,6 +139,46 @@ pub(super) fn dialect_runtime() -> Env {
     runtime
 }
 
+/// The variables that hold who calls: all of them are empty for a call nobody identified.
+const CALLER_VARIABLES: [&str; 3] = ["client", "user", "tenant"];
+
+/// The variables of a call that differ from call to call whoever calls.
+const CALL_VARIABLES: [&str; 3] = ["request", "op", "now"];
+
+/// How a quota key reads for a caller nobody identified, whose `client`, `user` and `tenant` are empty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnonymousCallerKey {
+    /// The key names none of `client`, `user` and `tenant`, so who calls does not change it.
+    ReadsNoCaller,
+    /// The key computes to the empty string, and a quota with an empty key is left out of the call.
+    LeftOut,
+    /// The key cannot be computed, and a call whose quota key cannot be computed is rejected.
+    Rejected,
+    /// The key computes to something, so the quota applies to all such callers together.
+    Applied,
+    /// The key also reads the request, the op or the time, so what it computes is known only per call.
+    Undetermined,
+}
+
+impl AnonymousCallerKey {
+    /// What a warning says of a quota with this key, after the quota's name; none where nothing is to be said:
+    /// the key does not read who calls, or computes to something for a caller nobody identified.
+    pub fn warning(self) -> Option<&'static str> {
+        match self {
+            Self::ReadsNoCaller | Self::Applied => None,
+            Self::LeftOut => Some(
+                "is keyed by who calls: its key is empty for a caller nobody identified, so the quota is left out of that caller's calls",
+            ),
+            Self::Rejected => Some(
+                "is keyed by who calls: its key cannot be computed for a caller nobody identified, so every call of that caller is rejected with `QUOTA_KEY_UNRESOLVED`",
+            ),
+            Self::Undetermined => Some(
+                "is keyed by who calls and by the call: for a caller nobody identified its key may be empty, so the quota is left out of the call, or may not be computable, so the call is rejected with `QUOTA_KEY_UNRESOLVED`, and which it is depends on the call",
+            ),
+        }
+    }
+}
+
 impl CelCompiler {
     pub fn new(limits: CelLimits) -> Self {
         let runtime = Arc::new(dialect_runtime());
@@ -146,6 +186,31 @@ impl CelCompiler {
             functions: FunctionCatalogue::new(Arc::clone(&runtime)),
             runtime,
             limits,
+        }
+    }
+
+    /// How the quota key `source` reads for a caller nobody identified, evaluated the way a call evaluates its
+    /// key. An expression that does not parse reads nobody.
+    pub fn anonymous_caller_key(&self, source: &str) -> AnonymousCallerKey {
+        let Ok(program) = self.runtime.compile(source) else {
+            return AnonymousCallerKey::ReadsNoCaller;
+        };
+        let references = program.references();
+        let reads = |variables: &[&str]| {
+            variables
+                .iter()
+                .any(|variable| references.has_variable(variable))
+        };
+        if !reads(&CALLER_VARIABLES) {
+            return AnonymousCallerKey::ReadsNoCaller;
+        }
+        if reads(&CALL_VARIABLES) {
+            return AnonymousCallerKey::Undetermined;
+        }
+        let environment = CelEnvironment::QuotaKey(RequestSchema::Unavailable);
+        match self.compile::<String>(environment, source) {
+            Ok(key) => key.for_nobody(),
+            Err(_unchecked) => AnonymousCallerKey::Undetermined,
         }
     }
 
@@ -372,6 +437,23 @@ impl<T: ExpressionResult> CompiledExpression<T> {
                 message: error.to_string(),
                 source: EvaluationFailure::execution(error),
             }),
+        }
+    }
+
+    /// Evaluates with the empty identities of a caller nobody identified, for a key that reads nothing else.
+    fn for_nobody(&self) -> AnonymousCallerKey
+    where
+        T: AsRef<str>,
+    {
+        let bindings = vec![
+            ("client", client_value(&ClientIdentity::default())),
+            ("user", attributes_value(&Attributes::default())),
+            ("tenant", Value::from("")),
+        ];
+        match self.execute(bindings) {
+            Ok(key) if key.as_ref().is_empty() => AnonymousCallerKey::LeftOut,
+            Ok(_) => AnonymousCallerKey::Applied,
+            Err(_) => AnonymousCallerKey::Rejected,
         }
     }
 

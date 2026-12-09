@@ -27,6 +27,8 @@ pub enum SemanticRule {
     QuotaDefinition,
     RedeliveriesAloOnly,
     TokenForward,
+    QuotaKeyAnonymous,
+    QuotaNameCluster,
 }
 
 /// Whether breaking a rule rejects the contract.
@@ -40,7 +42,7 @@ pub enum Severity {
 
 impl SemanticRule {
     /// Every rule, in the order of the rule table.
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 26] = [
         Self::AloRequiresUnary,
         Self::AloRequiresIdempotency,
         Self::IdempotencyRequiresUnary,
@@ -65,6 +67,8 @@ impl SemanticRule {
         Self::QuotaDefinition,
         Self::RedeliveriesAloOnly,
         Self::TokenForward,
+        Self::QuotaKeyAnonymous,
+        Self::QuotaNameCluster,
     ];
 
     /// The immutable code reported in error responses: never renamed, renumbered or reused.
@@ -94,14 +98,18 @@ impl SemanticRule {
             Self::QuotaDefinition => "QUOTA_DEFINITION",
             Self::RedeliveriesAloOnly => "REDELIVERIES_ALO_ONLY",
             Self::TokenForward => "TOKEN_FORWARD",
+            Self::QuotaKeyAnonymous => "QUOTA_KEY_ANONYMOUS",
+            Self::QuotaNameCluster => "QUOTA_NAME_CLUSTER",
         }
     }
 
     pub fn severity(self) -> Severity {
         match self {
-            Self::StreamOptionsStreamingOnly | Self::RedeliveriesAloOnly | Self::TokenForward => {
-                Severity::Warning
-            }
+            Self::StreamOptionsStreamingOnly
+            | Self::RedeliveriesAloOnly
+            | Self::TokenForward
+            | Self::QuotaKeyAnonymous
+            | Self::QuotaNameCluster => Severity::Warning,
             Self::AloRequiresUnary
             | Self::AloRequiresIdempotency
             | Self::IdempotencyRequiresUnary

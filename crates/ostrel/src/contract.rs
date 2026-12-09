@@ -258,6 +258,7 @@ pub async fn offline(
         checked.policy,
         checked.cel,
         checked.config.listeners.clone(),
+        checked.config.quotas.clone(),
     ));
     let pipeline = ContractPipeline::new(Arc::clone(&rules), &checked.config.registry.ownership)
         .map_err(ContractRefused::Ownership)?;

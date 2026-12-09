@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use ostrel_config::ControlRoles;
@@ -5,6 +6,7 @@ use ostrel_config::ControlRoles;
 use super::roles::{ControlRoleError, ControlRoleRules};
 use super::{ControlPrincipal, ControlRole};
 use crate::cel::{AttributeValue, Attributes, CelCompiler};
+use crate::client::JwksCache;
 use crate::token_issuers::{BearerToken, IssuedTokenError, TokenIssuers};
 
 /// The attribute naming a control principal.
@@ -57,6 +59,14 @@ impl ControlAuth {
     /// Nothing but a node that is meant to have no control auth may be given this.
     pub fn open_to_anyone() -> Self {
         Self { who: Who::Anyone }
+    }
+
+    /// The key-set caches of the control issuers, named by the issuer, for a warm-up.
+    pub fn warmup_targets(&self) -> Vec<(String, Arc<JwksCache>)> {
+        match &self.who {
+            Who::Issuers { issuers, .. } => issuers.warmup_targets(),
+            Who::Anyone => Vec::new(),
+        }
     }
 
     pub async fn authenticate(

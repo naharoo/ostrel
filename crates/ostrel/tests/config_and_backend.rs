@@ -29,9 +29,7 @@ listeners:
   - name: internal
     kind: grpc
     bind: 127.0.0.1:7700
-control:
-  ui:
-    enabled: false
+    require_client_auth: false
 ";
 
 /// A config whose every section is wrong in its own way, so one run reports all of them.
@@ -44,9 +42,6 @@ listeners:
   - name: internal
     kind: grpc
     bind: 127.0.0.1:7700
-control:
-  ui:
-    enabled: false
 caps:
   max_timeout: 1s
 defaults:
@@ -73,9 +68,7 @@ listeners:
   - name: internal
     kind: grpc
     bind: 127.0.0.1:7700
-control:
-  ui:
-    enabled: false
+    require_client_auth: false
 ";
 
 struct Ran {
@@ -136,6 +129,32 @@ async fn config_check_accepts_the_smallest_config_that_holds() -> Ok {
     assert_eq!(
         ran.out,
         format!("the cluster config at {} holds\n", path.display())
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn config_check_accepts_a_quota_that_skips_anonymous_callers_and_says_so_on_the_error_stream()
+-> Ok {
+    let yaml = format!(
+        "{MINIMAL}quotas:\n  - name: per-client\n    ops: [\"acme.*\"]\n    kind: rate\n    key: client.id\n    rate_per_second: 1\n    burst: 1\n"
+    );
+    let path = config_file("anonymous-quota", &yaml)?;
+
+    let ran = ostrel(
+        &["--config", &path.display().to_string(), "config", "check"],
+        &nothing_set,
+    )
+    .await?;
+
+    assert_eq!(ran.exit, Exit::Ok);
+    assert_eq!(
+        ran.out,
+        format!("the cluster config at {} holds\n", path.display())
+    );
+    assert_eq!(
+        ran.err,
+        "warning: quotas[0].key: QUOTA_KEY_ANONYMOUS: quota `per-client` is keyed by who calls: its key is empty for a caller nobody identified, so the quota is left out of that caller's calls; listener `internal` has `require_client_auth: false`\n"
     );
     Ok(())
 }

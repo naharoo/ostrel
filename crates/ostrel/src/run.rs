@@ -191,8 +191,14 @@ pub async fn run_decorated(cli: &Cli, io: &mut Io<'_>, decorate: DecorateBackend
             };
             let checked = config_check::check(&cli.config, secrets, reach, &io.secrets)
                 .await
-                .map(|()| format!("the cluster config at {} holds", cli.config.display()));
-            answered(io, checked)
+                .map(|warnings| ContractAnswer {
+                    line: format!("the cluster config at {} holds", cli.config.display()),
+                    warnings: warnings
+                        .iter()
+                        .map(|warning| format!("warning: {warning}"))
+                        .collect(),
+                });
+            contract_answered(io, checked)
         }
         Command::Contract { command } => {
             let (endpoint, contract, mode) = match command {

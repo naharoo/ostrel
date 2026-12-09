@@ -1052,3 +1052,107 @@ fn compiler_debug_shows_its_limits() {
         format!("CelCompiler {{ limits: {limits:?}, .. }}")
     );
 }
+
+fn key_for_nobody(source: &str) -> AnonymousCallerKey {
+    compiler().anonymous_caller_key(source)
+}
+
+#[test]
+fn a_key_that_computes_to_nothing_for_a_caller_nobody_identified_leaves_the_quota_out() {
+    for source in [
+        "client.id",
+        "tenant",
+        "client.id + tenant",
+        "has(user.subject) ? user.subject : client.id",
+        "has(client.labels.team) ? client.labels.team : ''",
+        "[1, 2].exists(n, tenant == 'a') ? 'x' : tenant",
+    ] {
+        assert_eq!(
+            key_for_nobody(source),
+            AnonymousCallerKey::LeftOut,
+            "`{source}`"
+        );
+    }
+}
+
+#[test]
+fn a_key_that_cannot_be_computed_for_a_caller_nobody_identified_rejects_the_call() {
+    for source in [
+        "user.subject",
+        "client.labels.team",
+        "client.id + '/' + user.subject",
+        "tenant + user.subject",
+    ] {
+        assert_eq!(
+            key_for_nobody(source),
+            AnonymousCallerKey::Rejected,
+            "`{source}`"
+        );
+    }
+}
+
+#[test]
+fn a_key_that_computes_to_something_for_a_caller_nobody_identified_applies_the_quota() {
+    for source in [
+        "has(user.subject) ? user.subject : 'anonymous'",
+        "client.id == '' ? 'anonymous' : client.id",
+        "client.id + '/' + tenant",
+    ] {
+        assert_eq!(
+            key_for_nobody(source),
+            AnonymousCallerKey::Applied,
+            "`{source}`"
+        );
+    }
+}
+
+#[test]
+fn a_key_that_reads_the_request_the_op_or_the_time_as_well_cannot_be_told_statically() {
+    for source in [
+        "client.id + request.order_id",
+        "tenant == '' ? request.order_id : tenant",
+        "user.subject + op.id",
+        "client.id + string(now)",
+    ] {
+        assert_eq!(
+            key_for_nobody(source),
+            AnonymousCallerKey::Undetermined,
+            "`{source}`"
+        );
+    }
+}
+
+#[test]
+fn a_key_that_names_the_caller_and_does_not_compile_cannot_be_told_statically() {
+    assert_eq!(
+        key_for_nobody("client.id + unknown_variable"),
+        AnonymousCallerKey::Undetermined
+    );
+}
+
+#[test]
+fn a_key_that_names_none_of_the_caller_variables_reads_nobody() {
+    for source in [
+        "'all'",
+        "'client'",
+        "request.order_id",
+        "op.id",
+        "string(now)",
+        "[1, 2].exists(client, client == 1)",
+    ] {
+        assert_eq!(
+            key_for_nobody(source),
+            AnonymousCallerKey::ReadsNoCaller,
+            "`{source}`"
+        );
+    }
+}
+
+#[test]
+fn a_key_that_does_not_parse_reads_nobody() {
+    assert_eq!(
+        key_for_nobody("client.id +"),
+        AnonymousCallerKey::ReadsNoCaller
+    );
+    assert_eq!(key_for_nobody(""), AnonymousCallerKey::ReadsNoCaller);
+}

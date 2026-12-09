@@ -99,8 +99,6 @@ listeners:
     bind: 127.0.0.1:0
 control:
   bind: 127.0.0.1:0
-  ui:
-    enabled: false
 ops:
   bind: 127.0.0.1:0
 auth:
@@ -550,8 +548,6 @@ listeners:
     bind: 127.0.0.1:0
 control:
   bind: 127.0.0.1:0
-  ui:
-    enabled: false
 ops:
   bind: 127.0.0.1:0
 auth:
@@ -636,7 +632,7 @@ async fn a_serve_config_cannot_ask_for_dev_mode() -> Ok {
         let message = aborted.err().map(|abort| abort.to_string());
         let expected = if name == "auth" {
             format!(
-                "invalid config file `{}`: line 16, column 3: unknown field `dev`, expected one of client, user, control, authz, cel",
+                "invalid config file `{}`: line 14, column 3: unknown field `dev`, expected one of client, user, control, authz, cel",
                 path.display()
             )
         } else {

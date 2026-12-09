@@ -46,6 +46,18 @@ pub struct JwksCache {
     fetch: FetchKeySet,
     policy: JwksRefreshPolicy,
     state: Mutex<CacheState>,
+    /// Held for the whole of a fetch: one fetch is in flight at a time, and whoever needs one meanwhile waits for it.
+    fetching: tokio::sync::Mutex<()>,
+}
+
+/// What a key-set cache can answer a lookup with before it fetches.
+enum Lookup {
+    Fresh(Arc<KeySet>),
+    /// Old, but fetching again is not yet allowed.
+    Stale(Arc<KeySet>),
+    Refused(JwksCacheError),
+    /// Fetching is allowed; the keys held for the `kid`, if any, are what a failed fetch falls back to.
+    MayFetch(Option<Arc<KeySet>>),
 }
 
 #[derive(Default)]
@@ -90,53 +102,82 @@ impl JwksCache {
             fetch,
             policy,
             state: Mutex::default(),
+            fetching: tokio::sync::Mutex::new(()),
         }
     }
 
     /// The key set to verify a token with `kid` (any key, without one) at `now`. A failed fetch keeps the keys
-    /// fetched before.
+    /// fetched before. A lookup whose `kid` the cache holds never waits for another lookup's fetch: it is served
+    /// from what the cache holds. A lookup that needs a fetch waits for the one in flight instead of making its own.
     pub async fn key_set(
         &self,
         kid: Option<&str>,
         now: SystemTime,
     ) -> Result<Arc<KeySet>, JwksCacheError> {
-        let known = {
-            let mut state = self.lock();
-            let known = state
-                .keys
-                .as_ref()
-                .filter(|keys| keys.contains_kid(kid))
-                .map(Arc::clone);
-            let fresh = state
-                .fetched_at
-                .is_some_and(|fetched_at| elapsed(fetched_at, now) < self.policy.refresh_interval);
-            let may_fetch = state.last_attempt.is_none_or(|attempted_at| {
-                elapsed(attempted_at, now) >= self.policy.min_refetch_interval
-            });
-            match (known, fresh, may_fetch) {
-                (Some(keys), true, _) | (Some(keys), false, false) => return Ok(keys),
-                (None, _, false) if state.keys.is_some() => {
-                    return Err(JwksCacheError::UnknownKey {
-                        kid: kid.map(str::to_owned),
-                    });
-                }
-                (None, _, false) => return Err(JwksCacheError::KeysUnavailable),
-                (known, _, true) => {
-                    state.last_attempt = Some(now);
-                    known
-                }
-            }
+        let held = match self.lookup(kid, now) {
+            Lookup::Fresh(keys) | Lookup::Stale(keys) => return Ok(keys),
+            Lookup::MayFetch(held) => held,
+            Lookup::Refused(_) => None,
         };
-        let fetched = (self.fetch)().await;
+        let _fetching = match (self.fetching.try_lock(), held) {
+            (Ok(fetching), _) => fetching,
+            (Err(_), Some(keys)) => return Ok(keys),
+            (Err(_), None) => self.fetching.lock().await,
+        };
+        let known = match self.lookup(kid, now) {
+            Lookup::Fresh(keys) | Lookup::Stale(keys) => return Ok(keys),
+            Lookup::Refused(error) => return Err(error),
+            Lookup::MayFetch(known) => known,
+        };
+        self.lock().last_attempt = Some(now);
+        self.fetched(now)
+            .await
+            .or_else(|error| known.ok_or(JwksCacheError::Fetch(error)))
+    }
+
+    /// Fetches the key set now unless one is held, whatever the rate limit of tokens says: a fetch the node
+    /// chose to make is not a flood. Waits for a fetch in flight instead of making its own.
+    pub async fn warm(&self, now: SystemTime) -> Result<(), JwksFetchError> {
+        let _fetching = self.fetching.lock().await;
+        if self.lock().keys.is_some() {
+            return Ok(());
+        }
+        self.lock().last_attempt = Some(now);
+        self.fetched(now).await.map(|_keys| ())
+    }
+
+    /// Runs the fetch and keeps its keys. The caller holds the right to fetch.
+    async fn fetched(&self, now: SystemTime) -> Result<Arc<KeySet>, JwksFetchError> {
+        let keys = Arc::new((self.fetch)().await?);
         let mut state = self.lock();
-        match fetched {
-            Ok(keys) => {
-                let keys = Arc::new(keys);
-                state.keys = Some(Arc::clone(&keys));
-                state.fetched_at = Some(now);
-                Ok(keys)
+        state.keys = Some(Arc::clone(&keys));
+        state.fetched_at = Some(now);
+        Ok(keys)
+    }
+
+    fn lookup(&self, kid: Option<&str>, now: SystemTime) -> Lookup {
+        let state = self.lock();
+        let known = state
+            .keys
+            .as_ref()
+            .filter(|keys| keys.contains_kid(kid))
+            .map(Arc::clone);
+        let fresh = state
+            .fetched_at
+            .is_some_and(|fetched_at| elapsed(fetched_at, now) < self.policy.refresh_interval);
+        let may_fetch = state.last_attempt.is_none_or(|attempted_at| {
+            elapsed(attempted_at, now) >= self.policy.min_refetch_interval
+        });
+        match (known, fresh, may_fetch) {
+            (Some(keys), true, _) => Lookup::Fresh(keys),
+            (Some(keys), false, false) => Lookup::Stale(keys),
+            (None, _, false) if state.keys.is_some() => {
+                Lookup::Refused(JwksCacheError::UnknownKey {
+                    kid: kid.map(str::to_owned),
+                })
             }
-            Err(error) => known.ok_or(JwksCacheError::Fetch(error)),
+            (None, _, false) => Lookup::Refused(JwksCacheError::KeysUnavailable),
+            (known, _, true) => Lookup::MayFetch(known),
         }
     }
 

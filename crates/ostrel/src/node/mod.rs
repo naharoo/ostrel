@@ -21,7 +21,8 @@ use std::sync::Arc;
 
 use axum::Router;
 use ostrel_auth::cel::CelCompiler;
-use ostrel_auth::client::{AuthorizationServerMetadata, TrustedProxies};
+use ostrel_auth::client::{AuthorizationServerMetadata, JwksWarmup, TrustedProxies};
+use ostrel_auth::control::ControlAuth;
 use ostrel_backend::types::NodeInfo;
 use ostrel_backend::{Backend, BackendError, LayoutCheckError, check_layout};
 use ostrel_config::{BackendKind, ClientAuthConfig, ClusterConfig, ListenerConfig, SecretSource};
@@ -61,7 +62,7 @@ use self::serving::{BindFailed, Connections, ListenFailed, serve_port};
 use self::start::Start;
 pub use self::startup::StartStep;
 use self::startup::{Checkpoints, Started, Taken, ended};
-use self::wall_clock::wall_clock;
+use self::wall_clock::{wall_clock, warmup_clock};
 use crate::backend::BackendOpenError;
 use crate::cli::Cli;
 use crate::config_check::ConfigProblems;
@@ -80,12 +81,6 @@ pub enum StartupAbort {
     Listeners(Listeners),
     #[error("{0}")]
     ClientAuth(#[from] ClientAuthUnavailable),
-    /// A Listener needs client auth to tell its callers apart, and a cluster that configured none has no
-    /// signing keys to issue or validate an access token with.
-    #[error(
-        "listener `{name}` requires client auth, which needs the `auth.client` section the config has not got"
-    )]
-    ClientAuthMissing { name: String },
     #[error("{0}")]
     Backend(#[from] BackendOpenError),
     #[error("{0}")]
@@ -218,17 +213,20 @@ async fn starting(
 
     let checked = start.config(secrets)?;
     readiness.satisfy(ReadinessCheck::ConfigValid);
+    let warmup = JwksWarmup::new(
+        checked
+            .federation
+            .warmup_targets()
+            .into_iter()
+            .chain(checked.control.iter().flat_map(ControlAuth::warmup_targets))
+            .collect(),
+    );
     let config = checked.config;
     let served_listeners: Vec<ListenerConfig> = servable(&config.listeners)
         .map_err(|unsupported| StartupAbort::Listeners(Listeners(unsupported)))?
         .into_iter()
         .cloned()
         .collect();
-    if let Some(without_auth) = needs_client_auth(&config, &served_listeners) {
-        return Err(StartupAbort::ClientAuthMissing {
-            name: without_auth.name.clone(),
-        });
-    }
     unless_asked_to_stop!(checkpoints, StartStep::ClientAuth);
 
     let client = start.client_auth(&config, secrets, checked.federation)?;
@@ -277,6 +275,7 @@ async fn starting(
         checked.policy,
         checked.cel,
         config.listeners.clone(),
+        config.quotas.clone(),
     ))));
     let latest: &'static LatestRevisions =
         Box::leak(Box::new(LatestRevisions::new(Arc::clone(rules))));
@@ -284,7 +283,6 @@ async fn starting(
     for failed in &synced.failed {
         tracing::error!(%failed, "a contract revision this node holds no longer loads");
     }
-    readiness.satisfy(ReadinessCheck::ContractsLoaded);
     unless_asked_to_stop!(checkpoints, StartStep::Housekeeping);
 
     let cel: &'static CelCompiler = rules.cel();
@@ -296,6 +294,8 @@ async fn starting(
             authz_defaults.clone(),
         )
     });
+
+    let warming = warmup.start(warmup_clock(clock));
 
     let switch = Switch::new();
     let loops = housekeeping_loops(Loops {
@@ -501,10 +501,21 @@ async fn starting(
 
     taken.handed_to_drain();
     readiness.satisfy(ReadinessCheck::NotDraining);
-    start.ready();
-    tracing::info!(%node_id, "this node is ready");
-
-    housekeeping.alongside(checkpoints.into_shutdown()).await;
+    let mut shutdown = checkpoints.into_shutdown();
+    let stopped_before_ready = housekeeping
+        .alongside(async {
+            tokio::select! {
+                () = readiness.until_satisfied(ReadinessCheck::ContractsLoaded) => false,
+                () = shutdown.as_mut() => true,
+            }
+        })
+        .await;
+    if !stopped_before_ready {
+        start.ready();
+        tracing::info!(%node_id, "this node is ready");
+        housekeeping.alongside(shutdown).await;
+    }
+    warming.stop().await;
     let drain_timeout = config.node.drain_timeout.as_duration();
     let shutdown_grace = config.node.shutdown_grace.as_duration();
     let ends_by = tokio::time::Instant::now() + drain_timeout + shutdown_grace;
@@ -598,9 +609,11 @@ async fn housekeeping_loops(loops: Loops<'_>) {
         sweepers.run_until(stop.clone().signal()),
         lease.hold(stop.clone().signal()),
         stopped(
-            latest.follow(
+            housekeeping::follow_contracts(
+                latest,
                 backend,
-                config.housekeeping.contracts_poll_interval.as_duration()
+                config.housekeeping.contracts_poll_interval.as_duration(),
+                &readiness,
             ),
             stop.clone().signal()
         ),
@@ -658,17 +671,4 @@ fn data_listener(
         )
         .into_router(),
     )
-}
-
-/// The first Listener that requires client auth where the config configures none.
-fn needs_client_auth<'a>(
-    config: &ClusterConfig,
-    listeners: &'a [ListenerConfig],
-) -> Option<&'a ListenerConfig> {
-    if config.auth.client.is_some() {
-        return None;
-    }
-    listeners
-        .iter()
-        .find(|listener| listener.require_client_auth)
 }
