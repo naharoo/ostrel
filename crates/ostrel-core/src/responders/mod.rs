@@ -273,7 +273,7 @@ impl<'a> ResponderSessions<'a> {
             instance.token.client(),
             held,
             &self.rules(),
-            crate::node_clock::system_time(self.clock.local_now()),
+            crate::node_clock::system_time(self.clock.local_wall_now()),
         )
         .map_err(RegisterError::Refused)?;
         let lease_expires_at = self.lease_end()?;

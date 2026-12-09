@@ -288,7 +288,7 @@ impl<'a> AdmissionPipeline<'a> {
             .clock
             .backend_now()
             .map_err(|_out_of_range| Rejection::DeadlineUnrepresentable)?;
-        let now = system_time(self.clock.local_now());
+        let now = system_time(self.clock.local_wall_now());
         let caller = identify_caller(
             &request.listener,
             request.client_token.as_deref(),
