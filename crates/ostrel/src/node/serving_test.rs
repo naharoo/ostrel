@@ -659,3 +659,75 @@ async fn an_http2_client_that_never_answers_the_shutdown_ping_is_ended_by_the_cu
         .expect("serving returns once its connection is cut")
         .expect("serving does not panic");
 }
+
+mod nagle {
+    use std::io;
+    use std::net::SocketAddr;
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use super::warn_if_nagle_stays_on;
+
+    #[derive(Clone, Default)]
+    struct Logs(Arc<Mutex<Vec<u8>>>);
+
+    impl io::Write for Logs {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Logs {
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().unwrap_or_else(PoisonError::into_inner))
+                .into_owned()
+        }
+    }
+
+    fn logging() -> (Logs, tracing::subscriber::DefaultGuard) {
+        let logs = Logs::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(logs.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::TRACE)
+            .finish();
+        (logs, crate::test_support::set_logger(subscriber))
+    }
+
+    fn peer() -> SocketAddr {
+        "192.0.2.7:4433".parse().expect("an address")
+    }
+
+    #[test]
+    fn a_connection_that_kept_nagles_algorithm_on_is_logged_at_warn_with_its_peer() {
+        let (logs, _guard) = logging();
+
+        warn_if_nagle_stays_on(Err(io::Error::other("the socket refused")), &peer());
+
+        let text = logs.text();
+        assert_eq!(text.lines().count(), 1, "{text}");
+        assert!(text.contains("WARN"), "{text}");
+        assert!(
+            text.contains("an accepted connection kept Nagle's algorithm on"),
+            "{text}"
+        );
+        assert!(text.contains("the socket refused"), "{text}");
+        assert!(text.contains("192.0.2.7:4433"), "{text}");
+    }
+
+    #[test]
+    fn a_connection_whose_nagle_algorithm_was_switched_off_logs_nothing() {
+        let (logs, _guard) = logging();
+
+        warn_if_nagle_stays_on(Ok(()), &peer());
+
+        assert_eq!(logs.text(), "");
+    }
+}
