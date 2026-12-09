@@ -72,14 +72,9 @@ local decided = optional(decoded(extra[4]), function(decided)
   return {outcome_row(decided.outcome), results}
 end)
 local cancel = optional(decoded(stored[5]), function(mark) return {tonumber(mark.requested_at), mark.reason, mark.by} end)
--- The report as sent, then the Backend time it was recorded at. The stamp holds the digest of the report it stamps, so
--- a report written without it (before reports were stamped, or by a node that does not know the stamp) has no time.
+-- The report as sent, then the Backend time it was recorded at.
 local progress = optional(stored[6], function(report)
-  local digest, micros = string.match(stored[11] or '', '^(%x+):(%d+)$')
-  if digest == redis.sha1hex(report) then
-    return {report, tonumber(micros)}
-  end
-  return {report}
+  return {report, tonumber(stored[11])}
 end)
 local expires_at = optional(stored[7], function(at) return {tonumber(at)} end)
 local wait_until = optional(stored[9], function(at) return {tonumber(at)} end)

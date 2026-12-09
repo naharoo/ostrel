@@ -2160,24 +2160,6 @@ mod test_clock {
         assert_eq!(states, [AttemptState::Running]);
     }
 
-    /// The write of the previous layout's `progress` script, which knows no time of a report.
-    async fn report_as_the_previous_node(
-        redis: &TestRedis,
-        call: &NewCall,
-        report: &ostrel_proto::ostrel::gateway::v1::Progress,
-    ) {
-        let _: () = redis
-            .admin()
-            .await
-            .hset(
-                format!("test:call:{}", call.call_id),
-                "progress",
-                prost::Message::encode_to_vec(report),
-            )
-            .await
-            .unwrap();
-    }
-
     async fn read_progress(
         backend: &RedisBackend,
         call: &NewCall,
@@ -2196,14 +2178,17 @@ mod test_clock {
     }
 
     #[tokio::test]
-    async fn a_report_the_previous_layout_records_after_a_stamped_one_is_read_with_no_time() {
+    async fn a_report_is_stored_with_the_backend_time_of_its_recording_as_plain_microseconds() {
         let redis = TestRedis::start().await;
         let (backend, clock) = connect_at(&redis, 1_000_000).await;
         let call = sample_call();
         let attempt = run_call(&redis, &backend, &call).await;
-        let (first, second, third) = (report("first"), report("second"), report("third"));
+        let (first, second) = (report("first"), report("second"));
 
         report_as_this_node(&backend, &attempt, &first).await;
+        let key = format!("test:call:{}", call.call_id);
+        let stored: Option<String> = redis.admin().await.hget(&key, "progress_at").await.unwrap();
+        assert_eq!(stored.as_deref(), Some("1000000"));
         assert_eq!(
             read_progress(&backend, &call).await,
             ostrel_proto::ostrel::gateway::v1::Progress {
@@ -2211,55 +2196,15 @@ mod test_clock {
                 ..first
             }
         );
-        report_as_the_previous_node(&redis, &call, &second).await;
-        assert_eq!(
-            read_progress(&backend, &call).await,
-            second,
-            "the report the old node wrote is not read with the time of the report it replaced"
-        );
 
         clock.advance(Duration::from_secs(5)).unwrap();
-        report_as_this_node(&backend, &attempt, &third).await;
+        report_as_this_node(&backend, &attempt, &second).await;
         assert_eq!(
             read_progress(&backend, &call).await,
             ostrel_proto::ostrel::gateway::v1::Progress {
                 at: Some(at(6_000_000).into()),
-                ..third
-            },
-            "a node of this layout reporting again gives its report its own time"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_report_the_previous_layout_records_first_or_later_is_read_with_no_time_and_a_new_node_stamps_the_next()
-     {
-        let redis = TestRedis::start().await;
-        let (backend, clock) = connect_at(&redis, 1_000_000).await;
-        let call = sample_call();
-        let attempt = run_call(&redis, &backend, &call).await;
-        let (old, new, later_old) = (report("old"), report("new"), report("later old"));
-        let stamped = |report: &ostrel_proto::ostrel::gateway::v1::Progress, micros| {
-            ostrel_proto::ostrel::gateway::v1::Progress {
-                at: Some(at(micros).into()),
-                ..report.clone()
+                ..second
             }
-        };
-
-        report_as_the_previous_node(&redis, &call, &old).await;
-        assert_eq!(read_progress(&backend, &call).await, old);
-        clock.advance(Duration::from_secs(2)).unwrap();
-        report_as_this_node(&backend, &attempt, &new).await;
-        assert_eq!(
-            read_progress(&backend, &call).await,
-            stamped(&new, 3_000_000)
-        );
-        report_as_the_previous_node(&redis, &call, &later_old).await;
-        assert_eq!(read_progress(&backend, &call).await, later_old);
-        report_as_the_previous_node(&redis, &call, &new).await;
-        assert_eq!(
-            read_progress(&backend, &call).await,
-            stamped(&new, 3_000_000),
-            "the one residue: an old node writing a report byte for byte equal to the stamped one"
         );
     }
 
