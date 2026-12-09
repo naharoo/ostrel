@@ -703,7 +703,11 @@ async fn a_node_that_is_not_notified_polls_its_waiters_at_each_recheck_interval_
         until_sleeping(&fixture, 1).await;
         let waiting_after_the_first_pass =
             fixture.backend.state_of(&fixture.admitted.call_id) == Some(CallState::Waiting);
-        move_on(&fixture, &backend_time, interval() - ONE_MILLISECOND);
+        move_on(
+            &fixture,
+            &backend_time,
+            interval().saturating_sub(ONE_MILLISECOND),
+        );
         tokio::task::yield_now().await;
         let waiting_before_the_interval = fixture.backend.state_of(&fixture.admitted.call_id)
             == Some(CallState::Waiting)

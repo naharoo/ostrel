@@ -3,11 +3,11 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ostrel_backend::ManualClock;
 use ostrel_backend::types::{
     Channel, Event, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, NodeInfo, Registration,
     SessionId,
 };
-use ostrel_backend::{Clock as _, ManualClock};
 use ostrel_proto::identifiers::{OpId, RegId, Ts};
 use tokio::sync::oneshot;
 
@@ -220,7 +220,7 @@ async fn until_sleepers(clock: &ManualClock, sleepers: usize) {
 fn stopping() -> (oneshot::Sender<()>, impl Future<Output = ()>) {
     let (stop, stopped) = oneshot::channel::<()>();
     (stop, async move {
-        let _ = stopped.await;
+        drop(stopped.await);
     })
 }
 
@@ -239,7 +239,7 @@ async fn a_held_lease_is_renewed_every_heartbeat_interval() {
             "at once, so a node that just started is in the cluster"
         );
         clock
-            .advance(HEARTBEAT_INTERVAL - ONE_MILLISECOND)
+            .advance(HEARTBEAT_INTERVAL.saturating_sub(ONE_MILLISECOND))
             .expect("the test clock stays in range");
         tokio::task::yield_now().await;
         assert_eq!(
