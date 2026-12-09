@@ -257,6 +257,9 @@ impl axum::serve::Listener for Counting {
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         let (io, address) = axum::serve::Listener::accept(&mut self.listener).await;
+        if let Err(error) = io.set_nodelay(true) {
+            tracing::debug!(%error, %address, "an accepted connection kept Nagle's algorithm on");
+        }
         (self.connections.track(io), address)
     }
 
