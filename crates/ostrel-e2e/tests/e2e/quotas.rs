@@ -43,7 +43,7 @@ const SHORT_DEADLINE: Duration = Duration::from_secs(3);
 const ONE_TRY_SHORT_OF_THE_DEADLINE: Duration = Duration::from_millis(2_950);
 const PAST_THE_TOKEN: Duration = Duration::from_secs(120);
 /// How far the clock goes to pass the lease of a node, which is a quarter of a minute, with a margin.
-const PAST_THE_NODE_LEASE: Duration = Duration::from_secs(60);
+pub(crate) const PAST_THE_NODE_LEASE: Duration = Duration::from_secs(60);
 /// The interval of a node's share of the local quota: a rate of 0.01 a second between two nodes.
 const LOCAL_SHARE: Duration = Duration::from_secs(200);
 fn create_call(order_id: &str, timeout: Duration) -> Result<Call, Box<dyn std::error::Error>> {

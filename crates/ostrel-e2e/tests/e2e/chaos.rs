@@ -992,9 +992,11 @@ mod exact_quotas {
 
     use std::time::Duration;
 
+    use ostrel_backend::types::ExpiryKind;
     use ostrel_e2e::chaos::{Chaos, REPLAY_VAR, SEEDS, seed_of_case};
     use ostrel_e2e::cluster::Cluster;
     use ostrel_e2e::config_options::ConfigOptions;
+    use ostrel_e2e::metrics;
     use ostrel_e2e::retry_wait::Wait;
     use ostrel_e2e::wait::{GRACE, bounded, until};
     use ostrel_e2e::warehouse::Behaviour;
@@ -1005,10 +1007,10 @@ mod exact_quotas {
 
     use super::no_call_is_lost::{NODES, survivor_of};
     use crate::quotas::{
-        CALL_TIMEOUT, CREATE, MOVE, SLOW_RATE, WHOLE, ended_as, quota_options, rate_quota,
-        slots_quota,
+        CALL_TIMEOUT, CREATE, MOVE, PAST_THE_NODE_LEASE, SLOW_RATE, WHOLE, ended_as, quota_options,
+        rate_quota, slots_quota,
     };
-    use crate::support::{Test, cluster_with, move_call, recorded};
+    use crate::support::{Test, accepted, cluster_with, move_call, recorded};
 
     /// The exact budget of a quota, and what a storm sends at it.
     const BUDGET: usize = 4;
@@ -1024,12 +1026,37 @@ mod exact_quotas {
     pub(super) struct Schedule {
         pub victim: usize,
         pub when: When,
+        /// The node each of the `BUDGET` held calls of the concurrency family is admitted through, in the order
+        /// they are admitted; at least one is the victim.
+        pub admitting: [usize; BUDGET],
     }
+
+    const ADMITTING_NODE_OF: [&str; BUDGET] = [
+        "node admitting the first held call",
+        "node admitting the second held call",
+        "node admitting the third held call",
+        "node admitting the fourth held call",
+    ];
 
     pub(super) fn schedule_of(chaos: &mut Chaos) -> Schedule {
         let victim = chaos.which_of("victim", [0_usize, 1, 2]);
         let when = chaos.at_which_of("kill", [When::BeforeTheStorm, When::AfterTheStorm]);
-        Schedule { victim, when }
+        let through_the_victim =
+            chaos.which_of("held call admitted through the victim", [0_usize, 1, 2, 3]);
+        let mut admitting = [victim; BUDGET];
+        for (position, name) in ADMITTING_NODE_OF.iter().enumerate() {
+            let drawn = chaos.which_of(name, [0_usize, 1, 2]);
+            if let Some(node) = admitting.get_mut(position)
+                && position != through_the_victim
+            {
+                *node = drawn;
+            }
+        }
+        Schedule {
+            victim,
+            when,
+            admitting,
+        }
     }
 
     fn seeded(case: usize) -> Result<(Schedule, Chaos), Box<dyn std::error::Error>> {
@@ -1114,6 +1141,22 @@ mod exact_quotas {
             .map_err(|failed| format!("{failed}; {} => {schedule:?}", chaos.schedule()).into())
     }
 
+    /// What each node has admitted so far: the count of its admission timer.
+    async fn admitted_by_each_node(
+        cluster: &Cluster,
+    ) -> Result<Vec<f64>, Box<dyn std::error::Error>> {
+        let mut admitted = Vec::new();
+        for node in &cluster.nodes {
+            let samples = metrics::parse(&node.metrics().await?);
+            admitted.push(metrics::sum(
+                &samples,
+                "ostrel_admission_duration_seconds_count",
+                &[],
+            ));
+        }
+        Ok(admitted)
+    }
+
     async fn play_concurrency(schedule: Schedule) -> Test {
         let mut cluster = cluster_with(quota_options(
             NODES,
@@ -1122,34 +1165,86 @@ mod exact_quotas {
         ))
         .await?;
         let mut responder = cluster.responder(survivor_of(schedule.victim), "warehouse", 16)?;
-        let callers = live_callers(&cluster, schedule).await?;
-        let probe = callers.first().ok_or("no caller")?.clone();
+        let mut everyone = Vec::new();
+        for node in 0..NODES {
+            everyone.push(cluster.client(node).await?);
+        }
+        let probe = everyone.first().ok_or("no caller")?.clone();
         cluster.until_serving(&probe).await?;
+
+        let before = admitted_by_each_node(&cluster).await?;
+        let mut admitted = Vec::new();
+        for (position, node) in schedule.admitting.iter().enumerate() {
+            let caller = everyone.get(*node).ok_or("no caller of the node")?;
+            let tag = format!("slot-{position}");
+            admitted.push(accepted(caller, held_call(&tag)?).await?);
+            responder
+                .event(
+                    "a held call starting",
+                    &format!(
+                        "started {}",
+                        Behaviour::Gate("held".to_owned()).order_id(&tag)
+                    ),
+                    GRACE,
+                )
+                .await?;
+        }
+        let after = admitted_by_each_node(&cluster).await?;
+        let by_node: Vec<f64> = after
+            .iter()
+            .zip(&before)
+            .map(|(after, before)| after - before)
+            .collect();
+        let expected: Vec<f64> = (0..NODES)
+            .map(|node| {
+                schedule
+                    .admitting
+                    .iter()
+                    .filter(|admitting| **admitting == node)
+                    .count() as f64
+            })
+            .collect();
+        assert_eq!(by_node, expected, "the calls each node admitted");
+        assert!(
+            by_node
+                .get(schedule.victim)
+                .is_some_and(|count| *count >= 1.0),
+            "no held call was admitted through the victim"
+        );
+
         if schedule.when == When::BeforeTheStorm {
             kill(&mut cluster, schedule.victim).await?;
         }
-        let calls = (0..STORM)
+        let callers: Vec<Client> = everyone
+            .iter()
+            .enumerate()
+            .filter(|(node, _)| schedule.when == When::AfterTheStorm || *node != schedule.victim)
+            .map(|(_, caller)| caller.clone())
+            .collect();
+        let calls = (BUDGET..STORM)
             .map(|number| held_call(&format!("slot-{number}")))
             .collect::<Result<Vec<_>, _>>()?;
-
-        let answers = storm(&callers, calls).await?;
-        let mut admitted = Vec::new();
-        let mut refused = Vec::new();
-        for answer in answers {
-            match answer {
-                Answer::Admitted(handle) => admitted.push(handle),
-                Answer::Refused(refusal) => refused.push(refusal),
-            }
-        }
-        assert_eq!(admitted.len(), BUDGET, "the calls admitted");
+        let refused = storm(&callers, calls).await?;
+        let refused: Vec<_> = refused
+            .into_iter()
+            .map(|answer| match answer {
+                Answer::Admitted(_) => None,
+                Answer::Refused(refusal) => Some(refusal),
+            })
+            .collect();
         assert_eq!(
             refused,
-            vec![(OutcomeCode::Throttled, Executed::No, Some(Duration::ZERO)); STORM - BUDGET]
+            vec![
+                Some((OutcomeCode::Throttled, Executed::No, Some(Duration::ZERO)));
+                STORM - BUDGET
+            ]
         );
 
         if schedule.when == When::AfterTheStorm {
             kill(&mut cluster, schedule.victim).await?;
         }
+        cluster.advance_clock(PAST_THE_NODE_LEASE).await?;
+        cluster.until_reapers_passed(ExpiryKind::NodeLease).await?;
         let survivor = cluster.client(survivor_of(schedule.victim)).await?;
         let more = storm(
             std::slice::from_ref(&survivor),
@@ -1158,7 +1253,7 @@ mod exact_quotas {
         .await?;
         assert!(
             more.iter().all(|answer| matches!(answer, Answer::Refused(refusal) if *refusal == (OutcomeCode::Throttled, Executed::No, Some(Duration::ZERO)))),
-            "a call is admitted although every slot is held, even those of the killed node"
+            "a call is admitted although every slot is held, even those admitted through the lost node"
         );
 
         responder.release("held").await?;
