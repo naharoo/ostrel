@@ -104,6 +104,38 @@ fn a_held_method_is_held_and_acknowledged_and_another_method_is_not() {
 }
 
 #[test]
+fn a_reaper_claim_is_held_and_acknowledged_by_the_node_that_was_armed_for_it() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    scenario
+        .hold(LAUNCH, "claim_expired_repeatable")
+        .expect("armed");
+
+    assert!(node.holds("claim_expired_repeatable"));
+    assert!(!node.holds("dispatch"));
+    assert_eq!(
+        scenario.acknowledged(LAUNCH).expect("said"),
+        ["held claim_expired_repeatable"]
+    );
+}
+
+#[test]
+fn a_gate_that_is_opened_holds_no_reaper_claim_any_more() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    scenario
+        .hold(LAUNCH, "claim_expired_repeatable")
+        .expect("armed");
+    assert!(node.holds("claim_expired_repeatable"));
+
+    scenario.disarm(LAUNCH).expect("the gate opens");
+
+    assert!(!node.holds("claim_expired_repeatable"));
+}
+
+#[test]
 fn a_method_the_backend_never_holds_is_refused_loudly_and_arms_nothing() {
     let dir = Dir::new();
     let scenario = Interventions::in_dir(dir.0.clone());
@@ -115,7 +147,7 @@ fn a_method_the_backend_never_holds_is_refused_loudly_and_arms_nothing() {
     assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
     assert_eq!(
         refused.to_string(),
-        "the node holds no call of the Backend method `admit`; only `dispatch` can be held"
+        "the node holds no call of the Backend method `admit`; only `dispatch` and `claim_expired_repeatable` can be held"
     );
     assert!(!FileInterference::of_launch(dir.0.clone(), LAUNCH).holds("admit"));
 }

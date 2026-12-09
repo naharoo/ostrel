@@ -4,7 +4,10 @@ use futures_util::{FutureExt as _, StreamExt as _};
 use ostrel_backend::types::{
     CallState, Channel, DispatchSpec, Event, StreamDirection, StreamRef, Target,
 };
-use ostrel_backend::{Backend, ManualClock};
+use std::time::Duration;
+
+use ostrel_backend::types::{ClaimId, ExpiryKind};
+use ostrel_backend::{Backend, BackendError, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, GroupName, Ts};
 
@@ -146,7 +149,8 @@ async fn a_dispatch_the_interference_does_not_hold_answers_as_the_backend_does()
 }
 
 #[tokio::test]
-async fn only_a_dispatch_is_ever_asked_about_so_every_other_call_goes_through_whatever_is_held() {
+async fn only_a_dispatch_and_a_reaper_claim_are_ever_asked_about_so_every_other_call_goes_through_whatever_is_held()
+ {
     let scripted = Arc::new(Scripted {
         holds_everything: true,
         ..Scripted::default()
@@ -170,6 +174,68 @@ async fn only_a_dispatch_is_ever_asked_about_so_every_other_call_goes_through_wh
             .lock()
             .expect("the list is not poisoned")
             .is_empty()
+    );
+}
+
+fn claim_id() -> ClaimId {
+    ClaimId::try_from("reaper-claim").expect("a claim id")
+}
+
+const CLAIM_HOLD: Duration = Duration::from_secs(30);
+
+#[tokio::test]
+async fn a_reaper_claim_the_interference_holds_is_applied_and_its_answer_is_lost() {
+    let scripted = Arc::new(Scripted {
+        holds_everything: true,
+        ..Scripted::default()
+    });
+    let backend = ChaosBackend::new(
+        Box::new(memory()),
+        Arc::clone(&scripted) as Arc<dyn Interference>,
+    );
+
+    let held = backend
+        .claim_expired_repeatable(claim_id(), ExpiryKind::AttemptLease, 8, CLAIM_HOLD)
+        .now_or_never()
+        .expect("the held claim answered at once, as a lost answer does");
+
+    assert!(
+        matches!(held, Err(BackendError::Ambiguous { .. })),
+        "{held:?}"
+    );
+    assert_eq!(
+        scripted
+            .asked_to_hold
+            .lock()
+            .expect("the list is not poisoned")
+            .as_slice(),
+        ["claim_expired_repeatable"]
+    );
+    let repeated_with_another_batch = backend
+        .inner
+        .claim_expired_repeatable(claim_id(), ExpiryKind::AttemptLease, 9, CLAIM_HOLD)
+        .await;
+    assert!(
+        matches!(
+            repeated_with_another_batch,
+            Err(BackendError::Invalid { .. })
+        ),
+        "the Backend applied the held claim, so its id is taken: {repeated_with_another_batch:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_reaper_claim_the_interference_does_not_hold_answers_as_the_backend_does() {
+    let backend = ChaosBackend::new(Box::new(memory()), Arc::new(Scripted::default()));
+
+    let answered = backend
+        .claim_expired_repeatable(claim_id(), ExpiryKind::AttemptLease, 8, CLAIM_HOLD)
+        .now_or_never()
+        .expect("the claim answered at once");
+
+    assert!(
+        matches!(&answered, Ok(claimed) if claimed.is_empty()),
+        "{answered:?}"
     );
 }
 
