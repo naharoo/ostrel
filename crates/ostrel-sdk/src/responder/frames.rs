@@ -494,6 +494,13 @@ fn invoked(invocation: wire::Invocation) -> Served {
             None => return unreadable(Some(attempt), InvocationFault::DeadlineNotATime),
         }
     }
+    let time_left = match invocation.time_left.map(Duration::try_from) {
+        None => None,
+        Some(Ok(left)) => Some(left),
+        Some(Err(_negative)) => {
+            return unreadable(Some(attempt), InvocationFault::TimeLeftNegative);
+        }
+    };
     let Some(client) = invocation.client else {
         return unreadable(Some(attempt), InvocationFault::NoClient);
     };
@@ -502,7 +509,7 @@ fn invoked(invocation: wire::Invocation) -> Served {
         reg_id,
         op,
         payload: invocation.payload.unwrap_or_default(),
-        time_left: None,
+        time_left,
         details: CallDetails {
             attempt,
             deadline,

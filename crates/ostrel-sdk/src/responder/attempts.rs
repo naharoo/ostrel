@@ -171,13 +171,16 @@ impl Attempts {
             op: _,
             payload,
             details,
-            time_left: _,
+            time_left,
         } = invoked;
         let attempt = details.attempt.clone();
         if self.running.contains_key(&attempt) {
             return Err(AttemptsError::AlreadyRunning { attempt });
         }
-        let left = remaining(details.deadline, &now);
+        let left = match time_left {
+            Some(left) => Some(left).filter(|left| !left.is_zero()),
+            None => remaining(details.deadline, &now),
+        };
         let mut entry = self.entry(None, State::Running);
         let ctx = Ctx::of(details, entry.stop.subscribe(), Arc::clone(&entry.progress));
         let task = self.tasks.spawn(run_until_deadline(

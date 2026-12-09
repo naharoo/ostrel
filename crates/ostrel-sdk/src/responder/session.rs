@@ -29,6 +29,7 @@ use crate::token::{AccessToken, TokenError};
 const PROGRESS: &str = "progress";
 /// The capability a node lists when it answers a `Drain` with `Drained`.
 const DRAIN_ACK: &str = "drain_ack";
+const TIME_LEFT: &str = "time_left";
 /// The capability a node lists when it re-binds a reconnecting responder's registrations.
 const RESUME: &str = "resume";
 
@@ -552,7 +553,12 @@ impl Responder {
                 reason,
                 violations,
             } => Err(self.refused(live, &reg_ref, reason, violations)),
-            Served::Invocation(invoked) => self.invoked(*invoked),
+            Served::Invocation(mut invoked) => {
+                if !live.welcomed.lists(TIME_LEFT) {
+                    invoked.time_left = None;
+                }
+                self.invoked(*invoked)
+            }
             Served::UnreadableInvocation(unreadable) => self.unreadable(unreadable),
             Served::HeartbeatAck {
                 registrations,

@@ -980,10 +980,17 @@ async fn stopped_after_each(
             now(),
         )
         .expect("a new attempt");
+    tokio::task::yield_now().await;
     let mut told = Vec::new();
-    for span in spans {
+    for (index, span) in spans.iter().enumerate() {
         advance(*span).await;
         tokio::task::yield_now().await;
+        if index + 1 == spans.len() {
+            tokio::select! {
+                _finished = attempts.finish_next() => {}
+                () = sleep(Duration::from_secs(1)) => {}
+            }
+        }
         told.push(stopped.load(Ordering::SeqCst));
     }
     told
