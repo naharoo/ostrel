@@ -1,12 +1,15 @@
 //! The reapers of one node: the loops that claim due expiry entries and make the transition each calls for.
 
+use std::collections::BTreeMap;
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use ostrel_backend::types::{Expired, ExpiryKind, ExpirySubject};
+use ostrel_backend::types::{ClaimId, Expired, ExpiryKind, ExpirySubject};
 use ostrel_backend::{Backend, BackendError};
 use ostrel_config::HousekeepingConfig;
+use ostrel_proto::identifiers::NodeId;
 use tracing::{Instrument as _, Span};
 
 use crate::attempt_lease::{AttemptLeaseEnded, lease_lost};
@@ -82,6 +85,19 @@ pub struct Reapers<'a> {
     interval: Duration,
     jitter: IntervalJitter<'a>,
     metrics: Option<Arc<Metrics>>,
+    /// Names this node's claims among those of every node, with a count of its own.
+    claimer: NodeId,
+    claims_made: AtomicU64,
+    held: Mutex<BTreeMap<ExpiryKind, HeldClaim>>,
+}
+
+/// The claim of a kind that a reaper still has something to do with.
+#[derive(Debug, Clone)]
+struct HeldClaim {
+    id: ClaimId,
+    /// Whether the Backend may have applied the claim although its answer never arrived, so that the next pass
+    /// repeats it; otherwise the claim answered and some of its entries were left unhandled.
+    unanswered: bool,
 }
 
 impl<'a> Reapers<'a> {
@@ -112,6 +128,9 @@ impl<'a> Reapers<'a> {
             interval: housekeeping.reaper_interval.as_duration(),
             jitter,
             metrics: None,
+            claimer: NodeId::generate(),
+            claims_made: AtomicU64::new(0),
+            held: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -125,13 +144,18 @@ impl<'a> Reapers<'a> {
     /// Runs a pass of `kind` every jittered reaper interval until `stop` resolves.
     ///
     /// The first wait comes before the first pass, so that the reapers of a cluster whose nodes started
-    /// together spread out before they first claim. Stopping leaves the entries of the pass that already ran
-    /// exactly as the death of a node does: hidden until the claim ttl brings them back for another node.
+    /// together spread out before they first claim. Stopping releases the claim the reaper still holds: the one
+    /// whose answer it never read, and the one whose entries a pass left unhandled, so that they are due for
+    /// another node at once; where the release itself fails the claim ttl brings them back, as the death of a
+    /// node does.
     pub async fn run_until(&self, kind: ExpiryKind, stop: impl Future<Output = ()>) {
         let mut stop = std::pin::pin!(stop);
         loop {
             tokio::select! {
-                () = &mut stop => return,
+                () = &mut stop => {
+                    self.release_held(kind).await;
+                    return;
+                }
                 () = tokio::time::sleep(jittered(self.interval, &self.jitter)) => {}
             }
             match self.pass(kind).await {
@@ -146,11 +170,32 @@ impl<'a> Reapers<'a> {
     /// An entry whose handler fails is counted and left where it is, so that one entry can never keep the
     /// rest of a batch from being handled; it comes due again after the claim ttl. Only a claim that fails
     /// ends the pass, because there is nothing to handle then.
+    ///
+    /// A claim whose answer was lost is repeated by the next pass of its kind under the same id, which returns
+    /// the entries it took without the claim ttl passing.
     pub async fn pass(&self, kind: ExpiryKind) -> Result<ReaperPass, BackendError> {
-        let due = self
+        let unanswered = self.unanswered_claim(kind);
+        let repeating = unanswered.is_some();
+        let claim_id = unanswered.unwrap_or_else(|| self.new_claim_id(kind));
+        let due = match self
             .backend
-            .claim_expired(kind, self.batch, CLAIM_TTL)
-            .await?;
+            .claim_expired_repeatable(claim_id.clone(), kind, self.batch, CLAIM_TTL)
+            .await
+        {
+            Ok(due) => due,
+            Err(error) => {
+                if matches!(error, BackendError::Ambiguous { .. }) {
+                    self.hold(
+                        kind,
+                        HeldClaim {
+                            id: claim_id,
+                            unanswered: true,
+                        },
+                    );
+                }
+                return Err(error);
+            }
+        };
         let claimed_at = tokio::time::Instant::now();
         let mut failed = 0;
         let mut deferred = Vec::new();
@@ -170,6 +215,18 @@ impl<'a> Reapers<'a> {
             .await;
             failed += usize::from(not_handled);
         }
+        let unhandled = failed + deferred.len();
+        if unhandled > 0 {
+            self.hold(
+                kind,
+                HeldClaim {
+                    id: claim_id,
+                    unanswered: false,
+                },
+            );
+        } else if repeating || !due.is_empty() {
+            self.forget(kind);
+        }
         if deferred.is_empty() {
             if let Some(metrics) = &self.metrics {
                 metrics.reaper_pass_over(kind);
@@ -187,6 +244,44 @@ impl<'a> Reapers<'a> {
             deferred: deferred.len(),
             failed,
         })
+    }
+
+    fn new_claim_id(&self, kind: ExpiryKind) -> ClaimId {
+        let count = self.claims_made.fetch_add(1, Ordering::Relaxed);
+        #[expect(
+            clippy::expect_used,
+            reason = "the text starts with a node id, so it is never empty"
+        )]
+        ClaimId::try_from(format!("{}/{kind}/{count}", self.claimer))
+            .expect("a claim id is never empty")
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, BTreeMap<ExpiryKind, HeldClaim>> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn unanswered_claim(&self, kind: ExpiryKind) -> Option<ClaimId> {
+        self.held()
+            .get(&kind)
+            .filter(|held| held.unanswered)
+            .map(|held| held.id.clone())
+    }
+
+    fn hold(&self, kind: ExpiryKind, claim: HeldClaim) {
+        self.held().insert(kind, claim);
+    }
+
+    fn forget(&self, kind: ExpiryKind) {
+        self.held().remove(&kind);
+    }
+
+    async fn release_held(&self, kind: ExpiryKind) {
+        let Some(held) = self.held().remove(&kind) else {
+            return;
+        };
+        if let Err(error) = self.backend.release_expired(kind, &held.id).await {
+            tracing::warn!(%error, %kind, "a reaper could not release its claim; the claim ttl brings the entries back");
+        }
     }
 
     /// Makes the transition the due entry calls for. The handler of each kind owns that kind's rule; what is
