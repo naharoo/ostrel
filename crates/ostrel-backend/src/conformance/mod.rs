@@ -270,7 +270,7 @@ pub use progress::{
 pub use progress_time::{
     f260_a_progress_report_is_stamped_with_the_time_the_backend_records_it_and_no_other,
     f261_two_reports_of_equal_content_are_two_reports_and_the_later_has_the_later_time,
-    f262_a_progress_entry_sent_again_keeps_the_time_of_its_first_recording,
+    f262_a_progress_entry_delivered_twice_is_recorded_twice_the_second_with_the_later_time,
     f263_an_entry_delivered_twice_announces_and_stamps_once_and_a_report_of_an_ended_attempt_changes_nothing,
 };
 pub use quotas::{
@@ -655,7 +655,7 @@ macro_rules! run_conformance {
                             f259_fifty_parallel_claimers_leave_every_attempt_the_id_of_its_dispatch_and_no_id_on_two_attempts,
             f260_a_progress_report_is_stamped_with_the_time_the_backend_records_it_and_no_other,
             f261_two_reports_of_equal_content_are_two_reports_and_the_later_has_the_later_time,
-            f262_a_progress_entry_sent_again_keeps_the_time_of_its_first_recording,
+            f262_a_progress_entry_delivered_twice_is_recorded_twice_the_second_with_the_later_time,
             f263_an_entry_delivered_twice_announces_and_stamps_once_and_a_report_of_an_ended_attempt_changes_nothing,
             f264_a_first_dispatch_gives_its_attempt_the_id_it_carried_into_a_group_queue_and_the_unassigned_queue,
             f265_a_retry_and_every_redelivery_of_a_unicast_call_give_their_attempts_the_id_their_own_dispatch_carried,
