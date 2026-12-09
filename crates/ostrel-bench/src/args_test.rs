@@ -20,6 +20,7 @@ fn no_arguments_run_everything_on_both_backends_with_the_binaries_beside_the_har
             only: Vec::new(),
             calls: 2_000,
             poll_ms: None,
+            watch_connections: 20,
         }
     );
 }
@@ -41,6 +42,8 @@ fn every_flag_sets_its_option() {
         "50",
         "--poll-ms",
         "5",
+        "--watch-connections",
+        "1",
     ])
     .unwrap();
 
@@ -53,6 +56,7 @@ fn every_flag_sets_its_option() {
             only: vec!["unary".to_owned(), "retry".to_owned()],
             calls: 50,
             poll_ms: Some(5),
+            watch_connections: 1,
         }
     );
 }
@@ -123,4 +127,23 @@ fn a_poll_interval_that_is_not_a_number_is_refused() {
 #[test]
 fn a_poll_interval_of_zero_is_refused() {
     assert_eq!(parse(&["--poll-ms", "0"]), Err(ArgsError::NoPoll));
+}
+
+#[test]
+fn a_connection_count_that_is_not_a_number_is_refused() {
+    assert_eq!(
+        parse(&["--watch-connections", "many"]),
+        Err(ArgsError::NotANumber {
+            flag: "--watch-connections",
+            value: "many".to_owned()
+        })
+    );
+}
+
+#[test]
+fn a_connection_count_of_zero_is_refused() {
+    assert_eq!(
+        parse(&["--watch-connections", "0"]),
+        Err(ArgsError::NoConnections)
+    );
 }
