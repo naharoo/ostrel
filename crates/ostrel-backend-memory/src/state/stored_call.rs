@@ -261,6 +261,7 @@ impl StoredCall {
             span_id: Some(admitted.span_id),
         };
         let branch = BranchRecord {
+            dispatched: Vec::new(),
             branch: Branch::Unicast,
             state: CallState::Admitted,
             current_attempt: AttemptNumber::FIRST,

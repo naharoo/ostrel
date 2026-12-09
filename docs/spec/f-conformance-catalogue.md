@@ -97,3 +97,9 @@ F260 a progress report is stamped with the time the Backend records it and no ot
 F261 two reports of equal content that the node gave two ids are two reports: the second replaces the first and carries the later time
 F262 an entry sent again (the same report id as the report its branch recorded last) keeps the time of its first recording, re-arms no progress entry and still renews the lease; an entry whose report another report replaced since is recorded anew
 F263 an entry delivered twice announces the call and stamps the report once, and a report of an ended attempt changes neither the report nor its time
+F264 the first dispatch of a unicast call gives its attempt the span id the dispatch carried, into a group queue and into the unassigned queue, and the claim copies it into the attempt's record and the invocation
+F265 a retry's dispatch and every redelivery of a unicast call (after a lost attempt and after a completion) give their attempts the span id their own dispatch carried, and the earlier attempts keep theirs
+F266 each branch of a Broadcast has the span id its dispatch carried (one for each group), and so has each retry and each redelivery of a branch
+F267 an attempt that ends unclaimed (queue expiry, a cancel while queued, the deadline while queued, also of a redelivery) is read from the call with the span id its dispatch carried
+F268 a dispatch sent again with another span id, a unicast one or a Broadcast, is stale and leaves the id of the first
+F269 a redelivery sent again with another span id, from a resolve or from a completion, leaves the id of the first and makes no attempt

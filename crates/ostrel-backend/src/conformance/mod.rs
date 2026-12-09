@@ -19,6 +19,7 @@ mod continuations;
 mod contracts;
 mod dedup;
 mod dispatch;
+mod dispatch_span_ids;
 mod event_stream;
 mod events;
 mod every_method;
@@ -313,6 +314,14 @@ pub use admission_codes::{
 pub use continuations::{
     f159_a_continuation_whose_answer_was_lost_and_is_sent_again_takes_effect_once,
     f161_a_continuation_a_transition_does_not_take_is_invalid_or_stale,
+};
+pub use dispatch_span_ids::{
+    f264_a_first_dispatch_gives_its_attempt_the_id_it_carried_into_a_group_queue_and_the_unassigned_queue,
+    f265_a_retry_and_every_redelivery_of_a_unicast_call_give_their_attempts_the_id_their_own_dispatch_carried,
+    f266_each_branch_of_a_broadcast_and_each_retry_or_redelivery_of_a_branch_has_the_id_its_own_dispatch_carried,
+    f267_an_attempt_that_ends_unclaimed_is_read_with_the_id_of_its_dispatch,
+    f268_a_dispatch_sent_again_with_another_id_leaves_the_id_of_the_first,
+    f269_a_redelivery_sent_again_with_another_id_leaves_the_id_of_the_first,
 };
 pub use invocation_fields::{
     f206_an_invocation_carries_the_declared_errors_progress_interval_and_tenant_of_its_call,
@@ -654,6 +663,12 @@ macro_rules! run_conformance {
             f261_two_reports_of_equal_content_are_two_reports_and_the_later_has_the_later_time,
             f262_a_progress_entry_sent_again_keeps_the_time_of_its_first_recording,
             f263_an_entry_delivered_twice_announces_and_stamps_once_and_a_report_of_an_ended_attempt_changes_nothing,
+            f264_a_first_dispatch_gives_its_attempt_the_id_it_carried_into_a_group_queue_and_the_unassigned_queue,
+            f265_a_retry_and_every_redelivery_of_a_unicast_call_give_their_attempts_the_id_their_own_dispatch_carried,
+            f266_each_branch_of_a_broadcast_and_each_retry_or_redelivery_of_a_branch_has_the_id_its_own_dispatch_carried,
+            f267_an_attempt_that_ends_unclaimed_is_read_with_the_id_of_its_dispatch,
+            f268_a_dispatch_sent_again_with_another_id_leaves_the_id_of_the_first,
+            f269_a_redelivery_sent_again_with_another_id_leaves_the_id_of_the_first,
         );
     };
     ($factory:expr; $($test:ident),+ $(,)?) => {

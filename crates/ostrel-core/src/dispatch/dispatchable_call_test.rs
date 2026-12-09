@@ -74,6 +74,7 @@ fn record(call_id: CallId, policy: Option<PolicySnapshot>) -> CallRecord {
         cancel: None,
         collect: None,
         branches: vec![BranchRecord {
+            dispatched: Vec::new(),
             queued_group: None,
             branch: Branch::Unicast,
             state: CallState::Admitted,
@@ -485,6 +486,7 @@ fn a_first_attempt_has_no_session_to_avoid() {
 
 fn branch_on(group: &str, current: u32, attempts: Vec<AttemptRecord>) -> BranchRecord {
     BranchRecord {
+        dispatched: Vec::new(),
         queued_group: None,
         branch: Branch::Group(group.parse().expect("the test group name is valid")),
         state: CallState::Backoff,

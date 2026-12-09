@@ -185,6 +185,7 @@ fn record_of(record: &CallRecordInit, state: CallState, branch: BranchRecord) ->
 
 fn unicast_branch(state: CallState) -> BranchRecord {
     BranchRecord {
+        dispatched: Vec::new(),
         queued_group: None,
         branch: Branch::Unicast,
         state,

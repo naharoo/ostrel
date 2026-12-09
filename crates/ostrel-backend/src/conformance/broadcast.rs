@@ -724,6 +724,7 @@ pub async fn f172_a_broadcast_dispatch_makes_one_branch_per_group_each_claimed_i
         call_moved(CallState::Admitted, CallState::Queued, None)
     );
     let queued = |name: &str| BranchRecord {
+        dispatched: Vec::new(),
         branch: branch_of_group(name),
         state: CallState::Queued,
         current_attempt: number(1),

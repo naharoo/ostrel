@@ -31,6 +31,7 @@ fn admitted_record(call: &NewCall, admitted_at: Ts) -> CallRecord {
         cancel: None,
         collect: None,
         branches: vec![BranchRecord {
+            dispatched: Vec::new(),
             branch: Branch::Unicast,
             state: CallState::Admitted,
             current_attempt: AttemptNumber::FIRST,
@@ -261,6 +262,7 @@ pub async fn f74_call_deadline_completes_an_admitted_call_with_deadline_exceeded
             state: CallState::Completed,
             outcome: Some(deadline_exceeded.clone()),
             branches: vec![BranchRecord {
+                dispatched: Vec::new(),
                 branch: Branch::Unicast,
                 state: CallState::Completed,
                 current_attempt: AttemptNumber::FIRST,

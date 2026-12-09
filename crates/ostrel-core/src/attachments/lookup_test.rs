@@ -45,6 +45,7 @@ fn record(call_id: CallId, state: CallState) -> CallRecord {
         cancel: None,
         collect: None,
         branches: vec![BranchRecord {
+            dispatched: Vec::new(),
             queued_group: None,
             branch: Branch::Unicast,
             state,

@@ -196,6 +196,7 @@ fn branch(mut row: Fields, call_id: &str) -> Result<BranchRecord> {
     };
     row.finish()?;
     Ok(BranchRecord {
+        dispatched: Vec::new(),
         branch,
         state,
         current_attempt,

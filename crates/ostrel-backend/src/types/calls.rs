@@ -639,6 +639,27 @@ pub struct BranchRecord {
     /// The group whose queue holds the branch's invocation while it waits to be claimed. `None` once it is
     /// claimed or its queue expiry has ended it, and for an invocation in the op's unassigned queue.
     pub queued_group: Option<GroupName>,
+    /// The id of the span of every attempt a dispatch or a redelivery created for the branch, claimed or not, in
+    /// the order of the attempts. Empty for a branch whose attempts were dispatched before dispatches carried ids.
+    pub dispatched: Vec<DispatchedAttempt>,
+}
+
+impl BranchRecord {
+    /// The id of the span of attempt `attempt`: the one its dispatch carried, which an attempt that ended
+    /// unclaimed has only here.
+    pub fn span_id_of(&self, attempt: AttemptNumber) -> Option<SpanId> {
+        self.dispatched
+            .iter()
+            .find(|dispatched| dispatched.attempt == attempt)
+            .map(|dispatched| dispatched.span_id)
+    }
+}
+
+/// An attempt a dispatch or a redelivery created, with the id of its span.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DispatchedAttempt {
+    pub attempt: AttemptNumber,
+    pub span_id: SpanId,
 }
 
 /// A claimed attempt.
