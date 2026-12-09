@@ -48,6 +48,10 @@ struct HeldRegistration {
     released: bool,
     /// The notifications of the queues the registration claims from, where the Backend publishes them.
     queues: Option<QueueWatch>,
+    /// Where the registration's last answered claim stopped, which its next claim goes on from instead of
+    /// starting at the head of each queue, whether that claim is the next of the same turn or the first of the
+    /// following one. A claim that fails drops it, so a continuation the Backend refuses is tried once.
+    carried: Option<ClaimContinuation>,
 }
 
 /// A claim the Backend did not answer in a way that says what it took.
@@ -124,6 +128,7 @@ impl SessionRegistrations {
                 unanswered: None,
                 released: false,
                 queues: None,
+                carried: None,
             });
     }
 
@@ -247,19 +252,18 @@ impl SessionRegistrations {
     }
 
     /// The claim the registration makes next: the repeat of one whose answer is unknown, else a new one with
-    /// as many invocations as it has credits that goes on from `continuing`, the continuation of the claim
-    /// before it in the same loop, or starts at the head of each queue without one; none while it has neither
-    /// a claim to repeat nor credits.
+    /// as many invocations as it has credits that goes on from where the last answered claim stopped, or starts
+    /// at the head of each queue when that claim reached the end; none while it has neither a claim to repeat
+    /// nor credits.
     pub fn pending_claim(
         &self,
         session_id: &SessionId,
         reg_id: &RegId,
-        continuing: Option<ClaimContinuation>,
     ) -> Result<Option<PendingClaim>, UnknownRegistration> {
         let held = self.claim_entry(reg_id)?;
         let (max, continuation) = match &held.unanswered {
             Some(unanswered) => (Some(unanswered.max), unanswered.continuation.clone()),
-            None => (NonZeroU32::new(held.credits), continuing),
+            None => (NonZeroU32::new(held.credits), held.carried.clone()),
         };
         Ok(max.map(|max| PendingClaim {
             claim_id: claim_id_of(session_id, reg_id, held.claims),
@@ -283,6 +287,7 @@ impl SessionRegistrations {
     ) -> Result<bool, UnknownRegistration> {
         let held = self.claim_entry_mut(reg_id)?;
         let was_unanswered = held.unanswered.is_some();
+        held.carried = None;
         match error {
             BackendError::Ambiguous { .. } | BackendError::Internal { .. } => {
                 if held.unanswered.is_none() {
@@ -336,9 +341,33 @@ impl SessionRegistrations {
         given_up
     }
 
-    /// The registrations whose next claim goes on from where an earlier claim of the same turn stopped.
+    /// Notes where the claim the Backend just answered stopped: `None` when it reached the end of every queue.
+    pub fn continue_from(&mut self, reg_id: &RegId, continuation: Option<ClaimContinuation>) {
+        if let Some(held) = self.held.get_mut(reg_id) {
+            held.carried = continuation;
+        }
+    }
+
+    /// Whether the registration's next claim goes on from where an earlier one stopped.
+    pub fn is_continuing(&self, reg_id: &RegId) -> bool {
+        self.held
+            .get(reg_id)
+            .is_some_and(|held| held.carried.is_some())
+    }
+
+    /// The registrations whose next claim goes on from where an earlier one stopped and may be made now: they
+    /// have credits, are not given up and owe no repeat, which the claim tick makes.
     pub fn continuing_claims(&self) -> Vec<RegId> {
-        Vec::new()
+        self.held
+            .iter()
+            .filter(|(_, held)| {
+                held.carried.is_some()
+                    && held.unanswered.is_none()
+                    && held.credits > 0
+                    && !held.released
+            })
+            .map(|(reg_id, _)| *reg_id)
+            .collect()
     }
 
     /// The registrations whose last claim has no answer, which a repeat of it settles: also one the responder

@@ -57,7 +57,8 @@ use crate::subscriptions::Subscriptions;
 /// may not depend on `ostrel-backend` itself.
 pub use ostrel_backend::BackendError;
 pub use ostrel_backend::types::{
-    AttemptState, Invocation, LeaseState, ReportId, RevisionNumber, SessionId, SpanId,
+    AttemptState, ClaimContinuation, Invocation, LeaseState, ReportId, RevisionNumber, SessionId,
+    SpanId,
 };
 pub use ostrel_backend::types::{
     Channel as BackendChannel, Event as BackendEvent, QueueGroup as BackendQueueGroup,
@@ -145,6 +146,11 @@ pub struct Resumed {
 /// How many registrations' wake requests wait for the loop that serves them before further ones are left to the
 /// `Wait` reaper.
 const WAKE_QUEUE_LEN: usize = 64;
+
+/// The most claims one turn of a registration makes in a row: claims that each stopped at the bound of what the
+/// Backend passes over in a queue. A turn that reaches it returns what it took, so the Session handles its
+/// frames, a Drain and its token before the next turn goes on from the continuation.
+pub const CLAIM_CHAIN_BOUND: u32 = 4;
 
 /// What a registration asks the wake loop of its node: to dispatch the calls waiting for these ops.
 #[derive(Debug, Clone)]
@@ -565,28 +571,20 @@ impl<'a> ResponderSessions<'a> {
                 "a claim whose answer stayed unknown past its replay window was given up; the attempts it may have taken end with their leases"
             );
         }
-        let Some(pending) = held
-            .pending_claim(&instance.session_id, reg_id, None)
-            .map_err(RegistrationError::UnknownRegistration)?
-        else {
-            return Ok(Vec::new());
-        };
-        let Some(first) = self.claim_once(instance, held, reg_id, pending).await? else {
-            return Ok(Vec::new());
-        };
-        let mut invocations = first.invocations;
-        let mut continuation = first.continuation;
-        while let Some(carried) = continuation.take() {
-            let Ok(Some(pending)) = held.pending_claim(&instance.session_id, reg_id, Some(carried))
+        let mut invocations = Vec::new();
+        let mut made = 0_u32;
+        while made < CLAIM_CHAIN_BOUND && (made == 0 || held.is_continuing(reg_id)) {
+            let Some(pending) = held
+                .pending_claim(&instance.session_id, reg_id)
+                .map_err(RegistrationError::UnknownRegistration)?
             else {
                 break;
             };
+            made += 1;
             match self.claim_once(instance, held, reg_id, pending).await {
-                Ok(Some(more)) => {
-                    continuation = more.continuation;
-                    invocations.extend(more.invocations);
-                }
+                Ok(Some(more)) => invocations.extend(more.invocations),
                 Ok(None) => break,
+                Err(error) if made == 1 => return Err(error),
                 Err(error) => {
                     tracing::warn!(reason = %error, %reg_id, "a claim made again after one that stopped at the bound failed; what the earlier claims took is delivered");
                     break;
@@ -639,6 +637,7 @@ impl<'a> ResponderSessions<'a> {
                 .map(|invocation| invocation.attempt_ref.clone()),
         )
         .map_err(RegistrationError::UnknownRegistration)?;
+        held.continue_from(reg_id, claimed.continuation.clone());
         Ok(Some(claimed))
     }
 

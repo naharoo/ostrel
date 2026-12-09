@@ -4278,19 +4278,28 @@ async fn a_drain_read_between_the_turns_of_a_chain_stops_it() {
     let after = one_turn(&fixture, &mut held, &reg_id).await;
 
     assert_eq!(after.len(), 0);
-    assert_eq!(claim_requests(&fixture).len(), 0, "no claim is made after the Drain");
+    assert_eq!(
+        claim_requests(&fixture).len(),
+        0,
+        "no claim is made after the Drain"
+    );
     assert_eq!(held.continuing_claims(), Vec::<RegId>::new());
 }
 
 #[tokio::test]
-async fn a_chains_lost_claim_is_repeated_once_with_its_continuation_after_a_drain_and_nothing_is_owed_after() {
+async fn a_chains_lost_claim_is_repeated_once_with_its_continuation_after_a_drain_and_nothing_is_owed_after()
+ {
     let (fixture, mut held, reg_id) = registered_behind(600, 2).await;
     fixture
         .backend
         .fail_after(FailingMethod::ClaimAnswerLost, 1, 1);
     one_turn(&fixture, &mut held, &reg_id).await;
     let made = claim_requests(&fixture);
-    assert_eq!(made.len(), 2, "the second claim of the chain lost its answer");
+    assert_eq!(
+        made.len(),
+        2,
+        "the second claim of the chain lost its answer"
+    );
     assert_eq!(held.unanswered_claims(), vec![reg_id]);
 
     held.stop_credits();

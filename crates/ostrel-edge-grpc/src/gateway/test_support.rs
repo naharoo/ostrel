@@ -28,11 +28,11 @@ use ostrel_core::cancellation::{
 };
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_core::responders::{
-    AttemptHeartbeat, AttemptState, BackendError, Capacity, GivenUpClaim, InstanceLabelsError,
-    Invocation, InvocationTypes, LeaseState, PendingClaim, QueueWatch, RegisterError, Registered,
-    RegistrationError, RegistrationRequest, Reopened, ReportId, ReportedResult, ResponderInstance,
-    ResultRefused, ResumeRequest, Resumed, RevisionNumber, SessionId, SessionTerms, SessionToken,
-    SpanId, Unauthenticated,
+    AttemptHeartbeat, AttemptState, BackendError, Capacity, ClaimContinuation, GivenUpClaim,
+    InstanceLabelsError, Invocation, InvocationTypes, LeaseState, PendingClaim, QueueWatch,
+    RegisterError, Registered, RegistrationError, RegistrationRequest, Reopened, ReportId,
+    ReportedResult, ResponderInstance, ResultRefused, ResumeRequest, Resumed, RevisionNumber,
+    SessionId, SessionTerms, SessionToken, SpanId, Unauthenticated,
 };
 use ostrel_core::sdk_support::{SdkSupport, SupportWindow};
 use ostrel_core::stop_notices::StopNotices;
@@ -434,6 +434,8 @@ struct Programmed {
     renewals: VecDeque<Result<Vec<(RegId, LeaseState)>, BackendError>>,
     rebindings: VecDeque<Result<Vec<(AttemptRef, AttemptState)>, BackendError>>,
     claims: VecDeque<Result<Vec<Invocation>, RegistrationError>>,
+    /// Where each answer in `claims` stopped, in step with it.
+    claims_stopped_at: VecDeque<Option<ClaimContinuation>>,
     completions: VecDeque<Result<(), ResultRefused>>,
     type_names: BTreeMap<OpId, InvocationTypes>,
     stops: VecDeque<Result<Option<(AttemptRef, AttemptState)>, BackendError>>,
@@ -764,7 +766,32 @@ impl FakeNode {
     }
 
     pub(crate) fn will_claim(&self, answer: Result<Vec<Invocation>, RegistrationError>) -> &Self {
-        self.programmed().claims.push_back(answer);
+        let mut programmed = self.programmed();
+        programmed.claims.push_back(answer);
+        programmed.claims_stopped_at.push_back(None);
+        drop(programmed);
+        self
+    }
+
+    /// The next claim answers `invocations` and stops at the bound of what the Backend passes over, leaving
+    /// `continuation` to go on from.
+    pub(crate) fn will_claim_stopping_at(
+        &self,
+        invocations: Vec<Invocation>,
+        continuation: &str,
+    ) -> &Self {
+        let mut programmed = self.programmed();
+        programmed.claims.push_back(Ok(invocations));
+        programmed.claims_stopped_at.push_back(Some(
+            ClaimContinuation::try_from(continuation).expect("the test continuation is not empty"),
+        ));
+        drop(programmed);
+        self
+    }
+
+    /// A node whose claim tick is `interval`.
+    pub(crate) fn claiming_every(mut self, interval: Duration) -> Self {
+        self.claim_interval = interval;
         self
     }
 
@@ -1056,7 +1083,7 @@ impl FakeNode {
                 node.asked().given_up.extend(given_up);
                 let claim = session
                     .registrations
-                    .pending_claim(&session.instance.session_id, &reg_id, None)
+                    .pending_claim(&session.instance.session_id, &reg_id)
                     .ok()
                     .flatten();
                 node.asked().claimed.push(reg_id);
@@ -1065,12 +1092,23 @@ impl FakeNode {
                 if let Some(gate) = gate {
                     gate.acquire().await.expect("the gate stays open").forget();
                 }
-                let answer = node
-                    .programmed()
-                    .claims
-                    .pop_front()
-                    .unwrap_or_else(|| Ok(Vec::new()));
-                claimed(session, reg_id, answer, tokio::time::Instant::now())
+                let (answer, stopped_at) = {
+                    let mut programmed = node.programmed();
+                    (
+                        programmed
+                            .claims
+                            .pop_front()
+                            .unwrap_or_else(|| Ok(Vec::new())),
+                        programmed.claims_stopped_at.pop_front().flatten(),
+                    )
+                };
+                claimed(
+                    session,
+                    reg_id,
+                    answer,
+                    stopped_at,
+                    tokio::time::Instant::now(),
+                )
             })
         })
     }
@@ -1308,11 +1346,12 @@ fn claimed(
     mut session: Session,
     reg_id: RegId,
     answer: Result<Vec<Invocation>, RegistrationError>,
+    stopped_at: Option<ClaimContinuation>,
     now: tokio::time::Instant,
 ) -> (Session, Result<Vec<Invocation>, RegistrationError>) {
     let allowed = session
         .registrations
-        .pending_claim(&session.instance.session_id, &reg_id, None)
+        .pending_claim(&session.instance.session_id, &reg_id)
         .ok()
         .flatten()
         .map_or(0, |pending| pending.max.get());
@@ -1331,6 +1370,7 @@ fn claimed(
                         .map(|invocation| invocation.attempt_ref.clone()),
                 )
                 .expect("the registration a claim answered is held");
+            session.registrations.continue_from(&reg_id, stopped_at);
             Ok(claimed)
         }
         Err(RegistrationError::Backend(error)) => {
