@@ -2062,6 +2062,7 @@ dependencies = [
  "ostrel-sdk",
  "ostrel-testkit",
  "prost",
+ "prost-reflect",
  "prost-types",
  "reqwest",
  "ring",
