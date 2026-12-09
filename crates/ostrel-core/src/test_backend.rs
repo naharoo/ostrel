@@ -37,9 +37,9 @@ use ostrel_backend::types::{
     Channel, ClaimId, ClaimRequest, CollectRule, Completion, ContractChange, ContractChanges,
     Cursor, DecidedOutcome, DedupRecord, DedupRecordState, DedupTerms, DispatchSpec, Event,
     EventStream, Expired, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState,
-    LedTo, Made, Moved, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RecordEffect, RegFilter,
+    DispatchedAttempt, LedTo, Made, Moved, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RecordEffect, RegFilter,
     RegRenewal, Registration, RegistrationInfo, Resolve, ResolveReason, ResolveTarget,
-    Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq, SessionId, StoppingMark,
+    Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq, SessionId, SpanId, StoppingMark,
     StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Target, Transition, WrappedDek,
     dedup_hash, expires_at,
 };
@@ -308,7 +308,8 @@ struct StoredCall {
     decided: Option<DecidedOutcome>,
     /// The latest progress report of any attempt of the call.
     progress: Option<Progress>,
-    /// The id of the report `progress` holds.
+    /// The span id each attempt's dispatch or redelivery carried, set once per attempt, claimed or not.
+    dispatched: Vec<(Branch, DispatchedAttempt)>,
     /// The branches of a Broadcast, one per group of its membership snapshot; empty for a unicast call.
     branches: Branches,
 }
@@ -416,6 +417,29 @@ impl StoredAttempt {
 }
 
 impl StoredCall {
+    /// Keeps the span id the dispatch or redelivery of `attempt` carried; an id kept already stays.
+    fn keep_span_id(&mut self, branch: &Branch, attempt: AttemptNumber, span_id: SpanId) {
+        if self.span_id_of(branch, attempt).is_none() {
+            self.dispatched
+                .push((branch.clone(), DispatchedAttempt { attempt, span_id }));
+        }
+    }
+
+    fn span_id_of(&self, branch: &Branch, attempt: AttemptNumber) -> Option<SpanId> {
+        self.dispatched
+            .iter()
+            .find(|(kept, dispatched)| kept == branch && dispatched.attempt == attempt)
+            .map(|(_, dispatched)| dispatched.span_id)
+    }
+
+    fn dispatched_of(&self, branch: &Branch) -> Vec<DispatchedAttempt> {
+        self.dispatched
+            .iter()
+            .filter(|(kept, _)| kept == branch)
+            .map(|(_, dispatched)| dispatched.clone())
+            .collect()
+    }
+
     /// How many attempts the call made: up to the last one dispatched or redelivered, as an attempt that was
     /// dispatched but never claimed still ended with an outcome of its own, and a retry still waiting in
     /// backoff has not begun.
@@ -1068,6 +1092,7 @@ impl FakeBackend {
                 collect: None,
                 decided: None,
                 progress: None,
+                dispatched: Vec::new(),
                 branches: Branches::default(),
             },
         );
@@ -1537,6 +1562,9 @@ impl FakeBackend {
         stored.begun = spec.attempt.get();
         stored.wait_until = None;
         stored.queued_in = group.map(|group| (group, spec.queue_expires_at));
+        if let Target::Group { span_id, .. } | Target::Unassigned { span_id, .. } = &spec.target {
+            stored.keep_span_id(&Branch::Unicast, spec.attempt, *span_id);
+        }
         let attempt = attempt_ref(call_id, spec.attempt);
         state
             .expiry
@@ -1645,6 +1673,15 @@ impl FakeBackend {
         stored.begun = spec.attempt.get();
         stored.wait_until = None;
         stored.collect = spec.collect;
+        if let Target::Broadcast { branches } = &spec.target {
+            for target in branches {
+                stored.keep_span_id(
+                    &Branch::Group(target.group.clone()),
+                    spec.attempt,
+                    target.span_id,
+                );
+            }
+        }
         stored.branches = groups
             .iter()
             .map(|group| {
@@ -1717,6 +1754,9 @@ impl FakeBackend {
         };
         stored_branch.state = CallState::Queued;
         stored_branch.queued_until = Some(spec.queue_expires_at);
+        if let Target::Group { span_id, .. } = &spec.target {
+            stored.keep_span_id(&Branch::Group(branch.clone()), spec.attempt, *span_id);
+        }
         let left = stored.state;
         stored.state = derived_state(&stored.branches, left);
         stored.begun = stored.begun.max(spec.attempt.get());
@@ -1897,7 +1937,7 @@ impl FakeBackend {
             collect: stored.collect,
             branches: if stored.branches.is_empty() {
                 vec![BranchRecord {
-                    dispatched: Vec::new(),
+                    dispatched: stored.dispatched_of(&Branch::Unicast),
                     queued_group: stored.queued_in.as_ref().map(|(group, _)| group.clone()),
                     branch: Branch::Unicast,
                     state: stored.state,
@@ -1917,7 +1957,7 @@ impl FakeBackend {
                     .branches
                     .iter()
                     .map(|(group, branch)| BranchRecord {
-                        dispatched: Vec::new(),
+                        dispatched: stored.dispatched_of(&Branch::Group(group.clone())),
                         queued_group: branch.queued_until.map(|_| group.clone()),
                         branch: Branch::Group(group.clone()),
                         state: branch.state,
@@ -2233,10 +2273,12 @@ fn resolve_attempt_lost(
     match next {
         Next::RetryAt(retry_at) => Transition::Applied(back_off(state, call_id, *retry_at)),
         Next::Redeliver {
-            queue_expires_at, ..
+            queue_expires_at,
+            span_id,
         } => {
             let following = AttemptNumber::try_from(stored.current_attempt.get() + 1)
                 .expect("the number after an attempt is not zero");
+            stored.keep_span_id(&Branch::Unicast, following, *span_id);
             stored.redeliveries += 1;
             stored.current_attempt = following;
             stored.begun = following.get();
@@ -2446,10 +2488,14 @@ fn resolve_branch_attempt_lost(
         match next {
             Next::RetryAt(retry_at) => back_off_branch(state, call_id, group, *retry_at),
             Next::Redeliver {
-                queue_expires_at, ..
+                queue_expires_at,
+                span_id,
             } => {
                 let following = AttemptNumber::try_from(attempt.attempt.get() + 1)
                     .expect("the number after an attempt is not zero");
+                if let Some(stored) = state.admitted.get_mut(&call_id) {
+                    stored.keep_span_id(&Branch::Group(group.clone()), following, *span_id);
+                }
                 if let Some(branch) = branch_mut(state, call_id, group) {
                     branch.redeliveries += 1;
                     branch.current_attempt = following;
@@ -3063,6 +3109,7 @@ fn start_attempt(
         branch: branch.clone(),
         attempt: number,
     };
+    let span_id = stored.span_id_of(branch, number);
     let record = &stored.call.record;
     let attempt_timeout = record
         .policy
@@ -3090,7 +3137,7 @@ fn start_attempt(
             .map_or_default(|policy| policy.errors.clone()),
         progress_interval: progress_interval(record),
         attempt_deadline: attempt_timeout.and_then(|timeout| expires_at(claimed_at, timeout).ok()),
-        attempt_span_id: None,
+        attempt_span_id: span_id,
     };
     let made = StoredAttempt {
         record: AttemptRecord {
@@ -3106,7 +3153,7 @@ fn start_attempt(
             stopping: None,
             outcome: None,
             ended_at: None,
-            span_id: None,
+            span_id,
         },
         accepted: None,
         reported_at: None,
