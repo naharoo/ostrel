@@ -104,19 +104,25 @@ fn a_held_method_is_held_and_acknowledged_and_another_method_is_not() {
 }
 
 #[test]
-fn a_reaper_claim_is_held_and_acknowledged_by_the_node_that_was_armed_for_it() {
+fn the_claims_of_one_kind_are_held_and_acknowledged_with_their_entries_by_the_node_that_was_armed_for_them()
+ {
     let dir = Dir::new();
     let scenario = Interventions::in_dir(dir.0.clone());
     let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
     scenario
-        .hold(LAUNCH, "claim_expired_repeatable")
+        .hold_claims(LAUNCH, ExpiryKind::AttemptLease)
         .expect("armed");
 
-    assert!(node.holds("claim_expired_repeatable"));
+    assert!(node.holds_claims(ExpiryKind::AttemptLease));
+    assert!(
+        !node.holds_claims(ExpiryKind::Progress),
+        "the gate names the kind"
+    );
     assert!(!node.holds("dispatch"));
+    node.lost_claim(ExpiryKind::AttemptLease, 3);
     assert_eq!(
         scenario.acknowledged(LAUNCH).expect("said"),
-        ["held claim_expired_repeatable"]
+        ["held claim_expired_repeatable:AttemptLease 3"]
     );
 }
 
@@ -126,13 +132,13 @@ fn a_gate_that_is_opened_holds_no_reaper_claim_any_more() {
     let scenario = Interventions::in_dir(dir.0.clone());
     let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
     scenario
-        .hold(LAUNCH, "claim_expired_repeatable")
+        .hold_claims(LAUNCH, ExpiryKind::AttemptLease)
         .expect("armed");
-    assert!(node.holds("claim_expired_repeatable"));
+    assert!(node.holds_claims(ExpiryKind::AttemptLease));
 
     scenario.disarm(LAUNCH).expect("the gate opens");
 
-    assert!(!node.holds("claim_expired_repeatable"));
+    assert!(!node.holds_claims(ExpiryKind::AttemptLease));
 }
 
 #[test]
@@ -147,7 +153,7 @@ fn a_method_the_backend_never_holds_is_refused_loudly_and_arms_nothing() {
     assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
     assert_eq!(
         refused.to_string(),
-        "the node holds no call of the Backend method `admit`; only `dispatch` and `claim_expired_repeatable` can be held"
+        "the node holds no call of the Backend method `admit`; only `dispatch` can be held"
     );
     assert!(!FileInterference::of_launch(dir.0.clone(), LAUNCH).holds("admit"));
 }

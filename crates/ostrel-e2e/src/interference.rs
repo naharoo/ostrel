@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ostrel::node::DecorateBackend;
-use ostrel_backend::types::Event;
+use ostrel_backend::types::{Event, ExpiryKind};
 
 use crate::chaos_backend::{ChaosBackend, Interference};
 use crate::wait::{GRACE, Stalled, until};
@@ -28,7 +28,11 @@ pub const CHAOS_DIR_VAR: &str = "OSTREL_E2E_CHAOS_DIR";
 pub const LAUNCH_TOKEN_VAR: &str = "OSTREL_E2E_LAUNCH_TOKEN";
 
 /// The Backend methods the node asks the interference about, which is all a `hold` directive can act on.
-const HOLDABLE_METHODS: [&str; 2] = ["dispatch", "claim_expired_repeatable"];
+const HOLDABLE_METHODS: [&str; 1] = ["dispatch"];
+
+fn claim_subject(kind: ExpiryKind) -> String {
+    format!("claim_expired_repeatable:{kind}")
+}
 
 /// The name of a kind of notification, as a directive writes it.
 pub fn kind_of(event: &Event) -> &'static str {
@@ -142,6 +146,14 @@ impl Interference for FileInterference {
         }
         held
     }
+
+    fn holds_claims(&self, kind: ExpiryKind) -> bool {
+        self.armed("hold", &claim_subject(kind))
+    }
+
+    fn lost_claim(&self, kind: ExpiryKind, entries: usize) {
+        self.acknowledge("held", &format!("{} {entries}", claim_subject(kind)));
+    }
 }
 
 /// What a scenario writes and reads about the nodes of its cluster.
@@ -161,19 +173,26 @@ impl Interventions {
     }
 
     /// Has the node of the launch `launch` hold every call of the Backend method `method` from now on: a
-    /// `dispatch` never answers, a `claim_expired_repeatable` is applied by the Backend and its answer is lost.
-    /// [`Self::disarm`] opens the gate. A method the node never asks about would be armed and never applied, so it
-    /// is refused.
+    /// `dispatch` never answers. [`Self::disarm`] opens the gate. A method the node never asks about would be
+    /// armed and never applied, so it is refused.
     pub fn hold(&self, launch: &str, method: &str) -> std::io::Result<()> {
         if !HOLDABLE_METHODS.contains(&method) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 format!(
-                    "the node holds no call of the Backend method `{method}`; only `dispatch` and `claim_expired_repeatable` can be held"
+                    "the node holds no call of the Backend method `{method}`; only `dispatch` can be held"
                 ),
             ));
         }
         self.arm(launch, &format!("hold {method}"))
+    }
+
+    /// Has the node of the launch `launch` lose the answer of the first claim of every id of reaper claims of
+    /// `kind` that returns entries, once the Backend applied it, and hold back the repeats of that id, which
+    /// answer `NotExecuted`, until [`Self::disarm`]. The node says `held claim_expired_repeatable:<kind> <n>`
+    /// for each claim it lost, `n` being the entries it returned.
+    pub fn hold_claims(&self, launch: &str, kind: ExpiryKind) -> std::io::Result<()> {
+        self.arm(launch, &format!("hold {}", claim_subject(kind)))
     }
 
     /// Ends every interference of the node of the launch `launch`.

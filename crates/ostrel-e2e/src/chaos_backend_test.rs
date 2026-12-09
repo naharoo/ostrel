@@ -6,10 +6,10 @@ use ostrel_backend::types::{
 };
 use std::time::Duration;
 
-use ostrel_backend::types::{ClaimId, ExpiryKind};
+use ostrel_backend::types::{ClaimId, ExpiryKind, NodeInfo};
 use ostrel_backend::{Backend, BackendError, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
-use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, GroupName, Ts};
+use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, GroupName, NodeId, Ts};
 
 use super::*;
 
@@ -20,6 +20,9 @@ struct Scripted {
     drops_call_changed: bool,
     holds_everything: bool,
     asked_to_hold: Mutex<Vec<&'static str>>,
+    /// The kind whose claims the gate holds while it stands.
+    gated_claims: Mutex<Option<ExpiryKind>>,
+    lost_claims: Mutex<Vec<(ExpiryKind, usize)>>,
 }
 
 impl Interference for Scripted {
@@ -33,6 +36,17 @@ impl Interference for Scripted {
             .expect("the list is not poisoned")
             .push(method);
         self.holds_everything
+    }
+
+    fn holds_claims(&self, kind: ExpiryKind) -> bool {
+        *self.gated_claims.lock().expect("not poisoned") == Some(kind)
+    }
+
+    fn lost_claim(&self, kind: ExpiryKind, entries: usize) {
+        self.lost_claims
+            .lock()
+            .expect("not poisoned")
+            .push((kind, entries));
     }
 }
 
@@ -183,21 +197,46 @@ fn claim_id() -> ClaimId {
 
 const CLAIM_HOLD: Duration = Duration::from_secs(30);
 
-#[tokio::test]
-async fn a_reaper_claim_the_interference_holds_is_applied_and_its_answer_is_lost() {
-    let scripted = Arc::new(Scripted {
-        holds_everything: true,
+const LEASE: Duration = Duration::from_secs(15);
+
+/// A Backend with one node whose lease is due, so that a claim of `NodeLease` returns one entry.
+async fn with_a_due_node_lease() -> MemoryBackend {
+    let clock = Arc::new(ManualClock::new(
+        Ts::try_from(1_700_000_000_000_000_i64).expect("a time"),
+    ));
+    let backend = MemoryBackend::new(clock.clone() as Arc<dyn ostrel_backend::Clock>);
+    let node = NodeInfo {
+        node_id: NodeId::generate(),
+        version: "1.0.0".to_owned(),
+        started_at: Ts::try_from(1_700_000_000_000_000_i64).expect("a time"),
+    };
+    backend
+        .node_heartbeat(&node, LEASE)
+        .await
+        .expect("the node heartbeats");
+    clock.advance(LEASE).expect("the clock moves");
+    backend
+}
+
+fn gate_on(kind: ExpiryKind) -> Arc<Scripted> {
+    Arc::new(Scripted {
+        gated_claims: Mutex::new(Some(kind)),
         ..Scripted::default()
-    });
+    })
+}
+
+#[tokio::test]
+async fn the_first_claim_of_an_id_that_returns_entries_is_applied_and_its_answer_lost_under_the_gate()
+ {
+    let scripted = gate_on(ExpiryKind::NodeLease);
     let backend = ChaosBackend::new(
-        Box::new(memory()),
+        Box::new(with_a_due_node_lease().await),
         Arc::clone(&scripted) as Arc<dyn Interference>,
     );
 
     let held = backend
-        .claim_expired_repeatable(claim_id(), ExpiryKind::AttemptLease, 8, CLAIM_HOLD)
-        .now_or_never()
-        .expect("the held claim answered at once, as a lost answer does");
+        .claim_expired_repeatable(claim_id(), ExpiryKind::NodeLease, 8, CLAIM_HOLD)
+        .await;
 
     assert!(
         matches!(held, Err(BackendError::Ambiguous { .. })),
@@ -205,15 +244,15 @@ async fn a_reaper_claim_the_interference_holds_is_applied_and_its_answer_is_lost
     );
     assert_eq!(
         scripted
-            .asked_to_hold
+            .lost_claims
             .lock()
-            .expect("the list is not poisoned")
+            .expect("not poisoned")
             .as_slice(),
-        ["claim_expired_repeatable"]
+        [(ExpiryKind::NodeLease, 1)]
     );
     let repeated_with_another_batch = backend
         .inner
-        .claim_expired_repeatable(claim_id(), ExpiryKind::AttemptLease, 9, CLAIM_HOLD)
+        .claim_expired_repeatable(claim_id(), ExpiryKind::NodeLease, 9, CLAIM_HOLD)
         .await;
     assert!(
         matches!(
@@ -225,18 +264,89 @@ async fn a_reaper_claim_the_interference_holds_is_applied_and_its_answer_is_lost
 }
 
 #[tokio::test]
-async fn a_reaper_claim_the_interference_does_not_hold_answers_as_the_backend_does() {
-    let backend = ChaosBackend::new(Box::new(memory()), Arc::new(Scripted::default()));
+async fn the_repeat_of_a_claim_whose_answer_was_lost_never_reaches_the_backend_while_the_gate_stands()
+ {
+    let scripted = gate_on(ExpiryKind::NodeLease);
+    let backend = ChaosBackend::new(
+        Box::new(with_a_due_node_lease().await),
+        Arc::clone(&scripted) as Arc<dyn Interference>,
+    );
+    backend
+        .claim_expired_repeatable(claim_id(), ExpiryKind::NodeLease, 8, CLAIM_HOLD)
+        .await
+        .unwrap_err();
 
-    let answered = backend
-        .claim_expired_repeatable(claim_id(), ExpiryKind::AttemptLease, 8, CLAIM_HOLD)
-        .now_or_never()
-        .expect("the claim answered at once");
+    let repeated_with_another_batch = backend
+        .claim_expired_repeatable(claim_id(), ExpiryKind::NodeLease, 9, CLAIM_HOLD)
+        .await;
 
     assert!(
-        matches!(&answered, Ok(claimed) if claimed.is_empty()),
-        "{answered:?}"
+        matches!(
+            repeated_with_another_batch,
+            Err(BackendError::NotExecuted { .. })
+        ),
+        "a repeat the Backend never received, not the Backend's refusal of a reused id: {repeated_with_another_batch:?}"
     );
+    assert_eq!(
+        scripted.lost_claims.lock().expect("not poisoned").len(),
+        1,
+        "a held back repeat is not another lost claim"
+    );
+}
+
+#[tokio::test]
+async fn the_repeat_of_a_claim_whose_answer_was_lost_is_answered_by_the_backend_once_the_gate_opens()
+ {
+    let scripted = gate_on(ExpiryKind::NodeLease);
+    let backend = ChaosBackend::new(
+        Box::new(with_a_due_node_lease().await),
+        Arc::clone(&scripted) as Arc<dyn Interference>,
+    );
+    backend
+        .claim_expired_repeatable(claim_id(), ExpiryKind::NodeLease, 8, CLAIM_HOLD)
+        .await
+        .unwrap_err();
+    *scripted.gated_claims.lock().expect("not poisoned") = None;
+
+    let repeated = backend
+        .claim_expired_repeatable(claim_id(), ExpiryKind::NodeLease, 8, CLAIM_HOLD)
+        .await
+        .expect("the gate is open");
+
+    assert_eq!(repeated.len(), 1, "the entry the lost answer carried");
+}
+
+#[tokio::test]
+async fn a_claim_that_returns_nothing_or_is_of_another_kind_is_answered_as_the_backend_does() {
+    let scripted = gate_on(ExpiryKind::NodeLease);
+    let backend = ChaosBackend::new(
+        Box::new(with_a_due_node_lease().await),
+        Arc::clone(&scripted) as Arc<dyn Interference>,
+    );
+
+    let other_kind = backend
+        .claim_expired_repeatable(claim_id(), ExpiryKind::AttemptLease, 8, CLAIM_HOLD)
+        .await
+        .expect("another kind is not gated");
+
+    assert_eq!(other_kind, Vec::new());
+    assert_eq!(
+        scripted
+            .lost_claims
+            .lock()
+            .expect("not poisoned")
+            .as_slice(),
+        []
+    );
+    let ungated = ChaosBackend::new(
+        Box::new(with_a_due_node_lease().await),
+        Arc::new(Scripted::default()),
+    );
+    let answered = ungated
+        .claim_expired_repeatable(claim_id(), ExpiryKind::NodeLease, 8, CLAIM_HOLD)
+        .await
+        .expect("no gate stands");
+    assert_eq!(answered.len(), 1);
 }
 
 #[test]

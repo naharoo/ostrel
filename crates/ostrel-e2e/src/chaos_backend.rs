@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -32,16 +32,25 @@ pub trait Interference: Send + Sync {
     fn delivers(&self, event: &Event) -> bool;
 
     /// Whether the call of Backend method `method` is held before it reaches the Backend, so that it never
-    /// answers, or, for `claim_expired_repeatable`, the answer of the call is lost after the Backend applied it.
-    /// Only those two are ever asked about. A node whose dispatch is held is then killed by the scenario, as a
-    /// node dies mid-step; the claim of a reaper is repeated by the node once the scenario opens the gate.
+    /// answers. Only `dispatch` is ever asked about: a node whose dispatch is held is then killed by the
+    /// scenario, as a node dies mid-step.
     fn holds(&self, method: &'static str) -> bool;
+
+    /// Whether the gate on the reaper claims of `kind` stands: the answer of the first claim of an id that
+    /// returns entries is lost, and the repeats of that id never reach the Backend, until the scenario opens
+    /// the gate.
+    fn holds_claims(&self, kind: ExpiryKind) -> bool;
+
+    /// Says that a claim of `kind` that returned `entries` entries was applied and its answer lost.
+    fn lost_claim(&self, kind: ExpiryKind, entries: usize);
 }
 
 /// A Backend that interferes as its [`Interference`] says.
 pub struct ChaosBackend {
     inner: Box<dyn Backend>,
     interference: Arc<dyn Interference>,
+    /// The claims whose answer the gate lost, which it then holds the repeats of.
+    lost: Mutex<BTreeSet<(ExpiryKind, ClaimId)>>,
 }
 
 impl ChaosBackend {
@@ -49,7 +58,12 @@ impl ChaosBackend {
         Self {
             inner,
             interference,
+            lost: Mutex::new(BTreeSet::new()),
         }
+    }
+
+    fn lost_claims(&self) -> std::sync::MutexGuard<'_, BTreeSet<(ExpiryKind, ClaimId)>> {
+        self.lost.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -241,11 +255,23 @@ impl Backend for ChaosBackend {
         batch: u32,
         claim_ttl: Duration,
     ) -> Result<Vec<Expired>> {
+        let lost_before = self.lost_claims().contains(&(kind, claim_id.clone()));
+        if lost_before && self.interference.holds_claims(kind) {
+            return Err(BackendError::NotExecuted {
+                source: "the repeat of a claim whose answer was lost is held back".into(),
+            });
+        }
         let claimed = self
             .inner
-            .claim_expired_repeatable(claim_id, kind, batch, claim_ttl)
+            .claim_expired_repeatable(claim_id.clone(), kind, batch, claim_ttl)
             .await;
-        if self.interference.holds("claim_expired_repeatable") {
+        if !lost_before
+            && let Ok(entries) = &claimed
+            && !entries.is_empty()
+            && self.interference.holds_claims(kind)
+        {
+            self.interference.lost_claim(kind, entries.len());
+            self.lost_claims().insert((kind, claim_id));
             return Err(BackendError::Ambiguous {
                 source: "the answer of the claim was lost".into(),
             });
