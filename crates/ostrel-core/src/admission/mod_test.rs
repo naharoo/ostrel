@@ -2196,7 +2196,15 @@ service Keyed {
 /// A call of `Stamp` admitted under the first revision of its contract, and the Backend answering the next
 /// request for its key by attaching it to that call, after the second revision became the latest.
 async fn stamp_call_and_a_push() -> (Fixture, AdmittedCall) {
-    let mut fixture = keyed_fixture_of(STAMP_FIRST_REVISION, "Stamp", stamped()).await;
+    call_and_a_push("Stamp", STAMP_FIRST_REVISION, STAMP_SECOND_REVISION).await
+}
+
+async fn call_and_a_push(
+    name: &str,
+    first_revision: &str,
+    second_revision: &str,
+) -> (Fixture, AdmittedCall) {
+    let mut fixture = keyed_fixture_of(first_revision, name, stamped()).await;
     header_key(&mut fixture, "stamp-1");
     let first = pipeline(&fixture)
         .admit(fixture.request.clone())
@@ -2204,7 +2212,7 @@ async fn stamp_call_and_a_push() -> (Fixture, AdmittedCall) {
         .unwrap();
     fixture
         .backend
-        .store_revision(orders_revision(STAMP_SECOND_REVISION, 2));
+        .store_revision(orders_revision(second_revision, 2));
     fixture.latest.sync(&fixture.backend).await.unwrap();
     (fixture, first)
 }
@@ -2582,6 +2590,84 @@ async fn a_duplicate_whose_joined_call_names_revision_zero_is_refused_contradict
         AdmissionError::BackendContradicted { call_id: first }
     );
 }
+
+#[tokio::test]
+async fn a_duplicate_of_a_broadcast_is_told_the_values_of_the_call_it_joined_not_the_current_ones()
+{
+    let (fixture, first) = call_and_a_push(
+        "Announce",
+        &ANNOUNCE_REVISION.replace("ANNOUNCE_OPTIONS", ANNOUNCE_FIRST_OPTIONS),
+        &ANNOUNCE_REVISION.replace("ANNOUNCE_OPTIONS", ANNOUNCE_SECOND_OPTIONS),
+    )
+    .await;
+    script_attach_to_running(&fixture, first.call_id);
+
+    let joined = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        (
+            first.revision,
+            first.deprecated,
+            first.effective_timeout,
+            first.effective_max_attempts,
+        ),
+        (1, true, Duration::from_secs(10), 4),
+        "the call was admitted under the first revision"
+    );
+    assert_eq!(
+        (
+            joined.attached,
+            joined.call_id,
+            joined.revision,
+            joined.deprecated,
+            joined.effective_timeout,
+            joined.effective_max_attempts,
+            joined.effective_wait_for_responder,
+            joined.deadline,
+        ),
+        (
+            true,
+            first.call_id,
+            1,
+            true,
+            Duration::from_secs(10),
+            4,
+            Duration::from_secs(3),
+            first.deadline,
+        )
+    );
+}
+
+/// The `Announce` op, a Broadcast, as a revision of its contract: `ANNOUNCE_OPTIONS` stands for its options.
+const ANNOUNCE_REVISION: &str = r#"
+message Stamped { string sku = 1; }
+message Order { string id = 1; }
+service Keyed {
+  rpc Announce(Stamped) returns (Order) {
+    ANNOUNCE_OPTIONS
+  }
+}
+"#;
+
+const ANNOUNCE_FIRST_OPTIONS: &str = r#"option deprecated = true;
+    option (ostrel.op) = {
+      dispatch: BROADCAST, idempotency: { key_header: true }, timeout: "10s", wait_for_responder: "3s",
+      retry: {
+        max_attempts: 4, retry_on: [NO_RESPONDERS],
+        backoff: { initial: "1s", multiplier: 2.0, max: "30s", jitter: NONE }
+      }
+    };"#;
+
+const ANNOUNCE_SECOND_OPTIONS: &str = r#"option (ostrel.op) = {
+      dispatch: BROADCAST, idempotency: { key_header: true }, timeout: "40s", wait_for_responder: "7s",
+      retry: {
+        max_attempts: 2, retry_on: [NO_RESPONDERS],
+        backoff: { initial: "1s", multiplier: 2.0, max: "30s", jitter: NONE }
+      }
+    };"#;
 
 #[tokio::test]
 async fn a_call_the_backend_admitted_anew_is_not_an_attachment() {
