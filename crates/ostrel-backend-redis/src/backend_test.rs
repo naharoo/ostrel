@@ -2563,6 +2563,39 @@ mod test_clock {
     }
 
     #[tokio::test]
+    async fn sweeping_calls_removes_the_span_id_each_attempt_was_dispatched_with() {
+        let redis = TestRedis::start().await;
+        let (backend, clock) = connect_at(&redis, 1_000).await;
+        let mut call = sample_call();
+        call.record.policy.as_mut().unwrap().result_retention_ms = 900_000;
+        let attempt = run_call(&redis, &backend, &call).await;
+        let call_key = format!("test:call:{}", call.call_id);
+        assert!(
+            hash_field(&redis, &call_key, "dsp::1").await.is_some(),
+            "the dispatch stored the span id of its attempt"
+        );
+        backend
+            .complete(
+                &attempt,
+                AttemptResult::Ok {
+                    result: Bytes::from_static(b"done"),
+                },
+                Next::Final,
+            )
+            .await
+            .unwrap();
+        clock.set(Ts::try_from(EXPIRED).unwrap()).unwrap();
+
+        assert_eq!(backend.sweep(SweepKind::Calls, 10).await.unwrap(), 1);
+
+        assert_eq!(hash_field(&redis, &call_key, "dsp::1").await, None);
+        assert!(
+            !stored_keys(&redis).await.contains(&call_key),
+            "no field of the swept call is left"
+        );
+    }
+
+    #[tokio::test]
     async fn sweeping_results_deletes_only_the_stored_results_of_expired_calls() {
         let redis = TestRedis::start().await;
         let (backend, clock) = connect_at(&redis, 1_000).await;
