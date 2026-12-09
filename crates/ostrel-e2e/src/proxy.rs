@@ -12,6 +12,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{RwLock, watch};
 use tokio::task::JoinHandle;
 
+use crate::h2_streams::StreamsOpened;
+
 /// How long the relay gives a backend to accept before it tries the next.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 const CHUNK: usize = 16 * 1024;
@@ -34,6 +36,8 @@ struct State {
     /// Whether what a backend sends passes while the relay holds: the hold of a scenario that holds commands alone.
     replies_flowing: AtomicBool,
     observers: Mutex<Vec<Observer>>,
+    /// The streams the next connection's client must open before what a backend sends it is forwarded.
+    stream_gate: Mutex<Option<usize>>,
 }
 
 /// What a relay asks of a chunk a client sent.
@@ -90,6 +94,7 @@ impl Proxy {
             begin_hold_at: Mutex::new(None),
             replies_flowing: AtomicBool::new(false),
             observers: Mutex::new(Vec::new()),
+            stream_gate: Mutex::new(None),
         });
         let accepting = tokio::spawn(accept(listener, Arc::clone(&state)));
         Ok(Self {
@@ -200,7 +205,13 @@ impl Proxy {
     /// opened `streams` HTTP/2 streams, then forwards it: a client cannot yet know the limits the backend
     /// advertises, as it has not read them. What the client sends crosses all the while, and the connections after
     /// that one are not held.
-    pub fn hold_replies_until_streams_opened(&self, _streams: usize) {}
+    pub fn hold_replies_until_streams_opened(&self, streams: usize) {
+        *self
+            .state
+            .stream_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(streams);
+    }
 
     /// Calls `observer` with every chunk a client sends from now on, in the order the relay reads them and before
     /// it forwards or holds them.
@@ -257,11 +268,17 @@ impl Drop for Proxy {
 async fn accept(listener: TcpListener, state: Arc<State>) {
     while let Ok((client, _peer)) = listener.accept().await {
         state.accepted.fetch_add(1, Ordering::SeqCst);
-        tokio::spawn(relay(client, Arc::clone(&state)));
+        let gate = state
+            .stream_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .map(|wanted| Arc::new(StreamGate::new(wanted)));
+        tokio::spawn(relay(client, Arc::clone(&state), gate));
     }
 }
 
-async fn relay(client: TcpStream, state: Arc<State>) {
+async fn relay(client: TcpStream, state: Arc<State>, gate: Option<Arc<StreamGate>>) {
     let Some(backend) = connect_to_a_backend(&state).await else {
         return;
     };
@@ -269,8 +286,8 @@ async fn relay(client: TcpStream, state: Arc<State>) {
     let (from_backend, to_backend) = backend.into_split();
     let mut cut = state.cut.subscribe();
     tokio::select! {
-        () = pump(from_client, to_backend, Toward::Backend, Arc::clone(&state)) => {}
-        () = pump(from_backend, to_client, Toward::Client, Arc::clone(&state)) => {}
+        () = pump(from_client, to_backend, Toward::Backend, Arc::clone(&state), gate.clone()) => {}
+        () = pump(from_backend, to_client, Toward::Client, Arc::clone(&state), gate) => {}
         _changed = cut.changed() => {}
     }
 }
@@ -318,13 +335,49 @@ async fn connect(backend: SocketAddr) -> Result<TcpStream, Unreachable> {
     }
 }
 
+/// Holds what a backend sends a client until the client has opened the streams a scenario waits for.
+struct StreamGate {
+    wanted: usize,
+    streams: Mutex<StreamsOpened>,
+    open: watch::Sender<bool>,
+}
+
+impl StreamGate {
+    fn new(wanted: usize) -> Self {
+        Self {
+            wanted,
+            streams: Mutex::new(StreamsOpened::new()),
+            open: watch::channel(wanted == 0).0,
+        }
+    }
+
+    fn read(&self, chunk: &[u8]) {
+        let mut streams = self.streams.lock().unwrap_or_else(PoisonError::into_inner);
+        streams.feed(chunk);
+        if streams.opened() >= self.wanted {
+            self.open.send_replace(true);
+        }
+    }
+
+    async fn until_open(&self) {
+        let mut open = self.open.subscribe();
+        let _open = open.wait_for(|open| *open).await;
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Toward {
     Backend,
     Client,
 }
 
-async fn pump(mut from: OwnedReadHalf, mut to: OwnedWriteHalf, toward: Toward, state: Arc<State>) {
+async fn pump(
+    mut from: OwnedReadHalf,
+    mut to: OwnedWriteHalf,
+    toward: Toward,
+    state: Arc<State>,
+    gate: Option<Arc<StreamGate>>,
+) {
     let mut buffer = vec![0_u8; CHUNK];
     loop {
         let Ok(read) = from.read(&mut buffer).await else {
@@ -336,6 +389,13 @@ async fn pump(mut from: OwnedReadHalf, mut to: OwnedWriteHalf, toward: Toward, s
         if let (Toward::Backend, Some(chunk)) = (toward, buffer.get(..read)) {
             observe(&state, chunk);
             begin_the_hold_if_it_matches(&state, chunk);
+            if let Some(gate) = &gate {
+                gate.read(chunk);
+            }
+        }
+        if let (Toward::Client, Some(gate)) = (toward, &gate) {
+            let _held = Held::count(&state.held_replies);
+            gate.until_open().await;
         }
         let passing = loop {
             let passing = state.passing.read().await;
