@@ -5962,3 +5962,193 @@ async fn the_fake_replays_an_admission_whatever_span_id_the_repeat_carries_and_a
     );
     assert_eq!(repeat, first);
 }
+
+fn span_spec(group: &str, queue_expires_at: Ts, id: ostrel_backend::types::SpanId) -> DispatchSpec {
+    DispatchSpec {
+        target: Target::Group {
+            span_id: id,
+            branch: Branch::Unicast,
+            group: group.parse().unwrap(),
+        },
+        ..spec(group, queue_expires_at)
+    }
+}
+
+#[tokio::test]
+async fn the_fake_gives_the_attempt_the_span_id_its_dispatch_carried_in_the_claim_and_the_record() {
+    let backend = FakeBackend::new(backend_clock());
+    let registration = registration(RegId::generate(), &session_id(), "eu", vec![create()], 4);
+    backend.register(registration.clone()).await.unwrap();
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+    backend
+        .dispatch(&call.call_id, span_spec("eu", call.deadline, span(7)))
+        .await
+        .unwrap();
+
+    let claimed = backend
+        .claim_invocations(claim(
+            registration.reg_id,
+            &registration.session_id,
+            "c-1",
+            2,
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        claimed
+            .iter()
+            .map(|invocation| invocation.attempt_span_id)
+            .collect::<Vec<_>>(),
+        vec![Some(span(7))]
+    );
+    let record = backend.call(&call.call_id).await.unwrap().unwrap();
+    assert_eq!(
+        record.branches[0]
+            .attempts
+            .iter()
+            .map(|attempt| attempt.span_id)
+            .collect::<Vec<_>>(),
+        vec![Some(span(7))]
+    );
+    assert_eq!(
+        record.branches[0].dispatched,
+        vec![ostrel_backend::types::DispatchedAttempt {
+            attempt: AttemptNumber::FIRST,
+            span_id: span(7),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn the_fake_gives_each_branch_of_a_broadcast_the_span_id_its_own_dispatch_carried() {
+    let backend = FakeBackend::new(backend_clock());
+    let call = broadcast_call();
+    backend.admit(call.clone()).await.unwrap();
+    let spec = DispatchSpec {
+        target: Target::Broadcast {
+            branches: vec![
+                ostrel_backend::types::BranchTarget {
+                    group: eu(),
+                    span_id: span(1),
+                },
+                ostrel_backend::types::BranchTarget {
+                    group: us(),
+                    span_id: span(2),
+                },
+            ],
+        },
+        ..broadcast_spec(call.deadline)
+    };
+    backend.dispatch(&call.call_id, spec).await.unwrap();
+    let mut claimed = Vec::new();
+    for group in ["eu", "us"] {
+        let session = SessionId::try_from(format!("session-{group}")).unwrap();
+        let held = registration(RegId::generate(), &session, group, vec![create()], 4);
+        backend.register(held.clone()).await.unwrap();
+        let invocations = backend
+            .claim_invocations(claim(held.reg_id, &session, &format!("claim-{group}"), 4))
+            .await
+            .unwrap();
+        claimed.extend(
+            invocations
+                .into_iter()
+                .map(|invocation| (invocation.attempt_ref.branch, invocation.attempt_span_id)),
+        );
+    }
+
+    assert_eq!(
+        claimed,
+        vec![
+            (Branch::Group(eu()), Some(span(1))),
+            (Branch::Group(us()), Some(span(2)))
+        ]
+    );
+    let us_branch = branch_of(&backend, call.call_id, &us()).await;
+    assert_eq!(
+        (us_branch.dispatched, us_branch.attempts[0].span_id),
+        (
+            vec![ostrel_backend::types::DispatchedAttempt {
+                attempt: AttemptNumber::FIRST,
+                span_id: span(2),
+            }],
+            Some(span(2))
+        )
+    );
+}
+
+#[tokio::test]
+async fn the_fake_gives_a_redelivered_attempt_the_span_id_of_its_redelivery_and_keeps_the_first_of_a_repeat()
+ {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let registration = registration(RegId::generate(), &session_id(), "eu", vec![create()], 4);
+    backend.register(registration.clone()).await.unwrap();
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+    backend
+        .dispatch(&call.call_id, span_spec("eu", call.deadline, span(7)))
+        .await
+        .unwrap();
+    let first = backend
+        .claim_invocations(claim(
+            registration.reg_id,
+            &registration.session_id,
+            "c-1",
+            1,
+        ))
+        .await
+        .unwrap();
+    clock.advance(LEASE_TTL).unwrap();
+    let redeliver = |id| {
+        lost_lease(
+            &first[0].attempt_ref,
+            Next::Redeliver {
+                queue_expires_at: call.deadline,
+                span_id: id,
+            },
+        )
+    };
+
+    let redelivered = backend.resolve(redeliver(span(8))).await.unwrap();
+    let repeated = backend.resolve(redeliver(span(9))).await.unwrap();
+    let renewed = self::registration(
+        RegId::generate(),
+        &SessionId::try_from("session-2").unwrap(),
+        "eu",
+        vec![create()],
+        4,
+    );
+    backend.register(renewed.clone()).await.unwrap();
+    let second = backend
+        .claim_invocations(claim(renewed.reg_id, &renewed.session_id, "c-2", 1))
+        .await
+        .unwrap();
+
+    assert!(
+        matches!(redelivered, Transition::Applied(_)),
+        "{redelivered:?}"
+    );
+    assert_eq!(repeated, Transition::Stale);
+    assert_eq!(
+        second
+            .iter()
+            .map(|invocation| invocation.attempt_span_id)
+            .collect::<Vec<_>>(),
+        vec![Some(span(8))]
+    );
+    assert_eq!(
+        backend.call(&call.call_id).await.unwrap().unwrap().branches[0].dispatched,
+        vec![
+            ostrel_backend::types::DispatchedAttempt {
+                attempt: AttemptNumber::FIRST,
+                span_id: span(7),
+            },
+            ostrel_backend::types::DispatchedAttempt {
+                attempt: AttemptNumber::try_from(2).unwrap(),
+                span_id: span(8),
+            },
+        ]
+    );
+}
