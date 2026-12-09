@@ -734,6 +734,80 @@ async fn the_time_an_admission_spent_before_its_first_try_is_not_given_back_to_i
     );
 }
 
+/// A fixture whose clock reads `wall` as the outside world's time and `floored` as the node's own.
+async fn fixture_on_a_clock_stepped_back(floored: Ts, wall: Ts) -> Fixture {
+    let mut fixture = fixture().await;
+    let local = Arc::new(crate::test_support::SteppedBackClock { floored, wall });
+    fixture.clock = NodeClock::sync(local as Arc<dyn Clock>, &fixture.backend)
+        .await
+        .unwrap();
+    fixture
+}
+
+fn micros(unix_micros: i64) -> Ts {
+    Ts::try_from(unix_micros).unwrap()
+}
+
+#[tokio::test]
+async fn a_token_the_wall_clock_has_not_expired_is_admitted_after_the_wall_clock_stepped_back() {
+    let wall = micros(LOCAL_START_MICROS);
+    let fixture =
+        fixture_on_a_clock_stepped_back(micros(LOCAL_START_MICROS + 1_200_000_000), wall).await;
+    let mut request = fixture.request.clone();
+    request.client_token = Some(access_token("orders-app", system_time(wall)));
+
+    let admitted = pipeline(&fixture).admit(request).await;
+
+    assert!(admitted.is_ok(), "{admitted:?}");
+}
+
+#[tokio::test]
+async fn a_token_the_wall_clock_has_expired_is_refused_whatever_the_floored_clock_reads() {
+    let wall = micros(LOCAL_START_MICROS + 1_200_000_000);
+    let fixture = fixture_on_a_clock_stepped_back(micros(LOCAL_START_MICROS), wall).await;
+    let mut request = fixture.request.clone();
+    request.client_token = Some(access_token(
+        "orders-app",
+        system_time(micros(LOCAL_START_MICROS)),
+    ));
+
+    let refused = pipeline(&fixture)
+        .admit(request)
+        .await
+        .map_err(|error| error.outcome().reject_reason);
+
+    assert_eq!(
+        refused.unwrap_err(),
+        i32::from(RejectReason::Unauthenticated)
+    );
+}
+
+#[tokio::test]
+async fn the_now_of_a_call_rule_is_the_wall_time_of_the_clock() {
+    let wall = micros(LOCAL_START_MICROS);
+    let fixture =
+        fixture_on_a_clock_stepped_back(micros(LOCAL_START_MICROS + 60_000_000), wall).await;
+    let mut authz = config().auth.authz;
+    authz.default_call = CelExpression::new("now == timestamp('2027-01-15T08:00:00Z')");
+    let defaults = ostrel_auth::authz::AuthzDefaultRules::compile(&cel_compiler(), &authz)
+        .expect("the defaults compile");
+    let pipeline = AdmissionPipeline::new(
+        &fixture.backend,
+        &fixture.latest,
+        &fixture.clock,
+        &CallerAuth::new(client_auth(), tenant_expression(), defaults),
+        &fixture.cel,
+        &config().metadata,
+        &housekeeping(),
+        &cluster_quotas(),
+        fixture.request.node_id,
+    );
+
+    let admitted = pipeline.admit(fixture.request.clone()).await;
+
+    assert!(admitted.is_ok(), "{admitted:?}");
+}
+
 #[tokio::test]
 async fn a_targeted_op_pins_the_call_to_the_group_it_computes() {
     let mut fixture = fixture().await;

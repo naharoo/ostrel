@@ -1957,6 +1957,41 @@ async fn a_resume_the_backend_refuses_is_carried_out_for_nothing() {
 }
 
 #[tokio::test]
+async fn the_now_of_a_serve_rule_is_the_wall_time_of_the_clock() {
+    let backend = FakeBackend::new(backend_clock());
+    backend.store_revision(orders_revision(SERVED_CONTRACT, 1));
+    let latest = synced_revisions(&backend).await;
+    let local = Arc::new(crate::test_support::SteppedBackClock {
+        floored: Ts::try_from(LOCAL_START_MICROS + 60_000_000).expect("the test instant is valid"),
+        wall: Ts::try_from(LOCAL_START_MICROS).expect("the test instant is valid"),
+    });
+    let clock = NodeClock::sync(local as Arc<dyn Clock>, &backend)
+        .await
+        .expect("the fake Backend answers its time");
+    let fixture = Fixture {
+        backend,
+        latest,
+        clock,
+        node_id: NodeId::generate(),
+        instance: instance("session-1", "orders-app"),
+    };
+    let mut authz = config().auth.authz;
+    authz.default_serve =
+        ostrel_config::CelExpression::new("now == timestamp('2027-01-15T08:00:00Z')");
+    let defaults =
+        AuthzDefaultRules::compile(&cel_compiler(), &authz).expect("the test defaults compile");
+    let cel = cel_compiler();
+    let sessions = sessions(&fixture, &cel, &defaults);
+    let mut held = SessionRegistrations::default();
+
+    let registered = sessions
+        .register(&fixture.instance, &mut held, request(&[CREATE]))
+        .await;
+
+    assert!(registered.is_ok(), "{registered:?}");
+}
+
+#[tokio::test]
 async fn a_lease_that_would_end_beyond_backend_time_refuses_the_registration() {
     let backend = FakeBackend::new(Arc::new(ManualClock::new(
         Ts::try_from(i64::MAX).expect("the largest instant is valid"),

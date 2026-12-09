@@ -1271,6 +1271,27 @@ impl Clock for AutoClock {
     }
 }
 
+/// A clock whose wall time is behind its floored time, as a host's wall clock stepped back leaves it: it never
+/// moves and never wakes a sleeper.
+pub(crate) struct SteppedBackClock {
+    pub(crate) floored: Ts,
+    pub(crate) wall: Ts,
+}
+
+impl Clock for SteppedBackClock {
+    fn now(&self) -> Ts {
+        self.floored
+    }
+
+    fn wall_now(&self) -> Ts {
+        self.wall
+    }
+
+    fn sleep_until(&self, _until: Ts) -> ostrel_backend::Sleep<'_> {
+        Box::pin(std::future::pending())
+    }
+}
+
 pub(crate) fn auto_local_clock() -> Arc<AutoClock> {
     Arc::new(AutoClock::new(
         Ts::try_from(LOCAL_START_MICROS).expect("test time is valid"),
