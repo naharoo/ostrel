@@ -1,7 +1,7 @@
 local kind, call_id, branch, number = ARGV[1], ARGV[2], ARGV[3], tonumber(ARGV[4])
 local source = {code = ARGV[5], details = details_of(ARGV[6])}
 local attempt_executed, reason = ARGV[7], ARGV[8]
-local upon = next_of(ARGV[9], ARGV[10])
+local upon = next_of(ARGV[9], ARGV[10], ARGV[11])
 
 local now = backend_now()
 local call = load_call(call_id, now, branch)

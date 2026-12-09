@@ -420,6 +420,68 @@ async fn an_at_least_once_attempt_whose_lease_ends_is_redelivered_at_once_to_its
 }
 
 #[tokio::test]
+async fn a_redelivery_carries_the_id_the_draw_answers_and_an_end_without_one_draws_none() {
+    let redelivered = CallFixture::running_with(OUTLIVES_THE_LEASE, at_least_once(2)).await;
+    redelivered
+        .clock
+        .advance(PAST_THE_LEASE)
+        .expect("the test clock stays in range");
+    let entry = lease_of(&redelivered, 1);
+    let next = std::sync::atomic::AtomicU64::new(900);
+    let draw = SpanIdDraw {
+        below: &|_bound| next.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+    };
+
+    lease_lost(
+        &redelivered.backend,
+        &entry,
+        &redelivered.attempt,
+        &BackoffDraw::UNIFORM,
+        &draw,
+    )
+    .await
+    .expect("the lost lease is handled");
+
+    let span_id =
+        ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::new(901).unwrap());
+    assert_eq!(
+        resolved(&redelivered),
+        vec![Resolve {
+            next: Next::Redeliver {
+                queue_expires_at: redelivered.deadline,
+                span_id,
+            },
+            ..redeliver(&redelivered.attempt, redelivered.deadline)
+        }]
+    );
+    assert_eq!(next.load(std::sync::atomic::Ordering::SeqCst), 901);
+
+    let at_most_once = CallFixture::running_with(OUTLIVES_THE_LEASE, |policy| {
+        policy.max_redeliveries = 3;
+    })
+    .await;
+    at_most_once
+        .clock
+        .advance(PAST_THE_LEASE)
+        .expect("the test clock stays in range");
+    let entry = lease_of(&at_most_once, 1);
+    lease_lost(
+        &at_most_once.backend,
+        &entry,
+        &at_most_once.attempt,
+        &BackoffDraw::UNIFORM,
+        &draw,
+    )
+    .await
+    .expect("the lost lease is handled");
+    assert_eq!(
+        next.load(std::sync::atomic::Ordering::SeqCst),
+        901,
+        "an attempt that ends without a redelivery creates none, so draws no id"
+    );
+}
+
+#[tokio::test]
 async fn an_attempt_is_redelivered_until_max_redeliveries_and_then_ends_responder_lost() {
     let fixture = CallFixture::running_with(OUTLIVES_THE_LEASE, at_least_once(2)).await;
     let mut ended = Vec::new();

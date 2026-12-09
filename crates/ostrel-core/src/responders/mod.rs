@@ -222,7 +222,7 @@ impl<'a> ResponderSessions<'a> {
         Self { backoff, ..self }
     }
 
-    /// The span ids of the attempts a claim may create are drawn with `span_ids`.
+    /// The ids of the progress reports this node hands the Backend are drawn with `span_ids`.
     #[must_use]
     pub fn drawing_span_ids_by(self, span_ids: SpanIdDraw<'a>) -> Self {
         Self { span_ids, ..self }
@@ -571,7 +571,6 @@ impl<'a> ResponderSessions<'a> {
                 node_id: self.node_id,
                 max: pending.max.get(),
                 lease_ttl: self.lease_ttl(),
-                attempt_span_ids: self.span_ids.draw_many(pending.max.get()),
             })
             .await;
         let invocations = match claimed {

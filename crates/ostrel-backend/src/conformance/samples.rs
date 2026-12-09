@@ -212,25 +212,7 @@ pub(crate) fn claim_request(registration: &Registration, claim_id: &str, max: u3
         node_id: registration.node_id,
         max,
         lease_ttl: ATTEMPT_LEASE_TTL,
-        attempt_span_ids: claim_span_ids(claim_id, max),
     }
-}
-
-/// The span ids a sample claim carries: one for each invocation it may take, each its own for the claim.
-pub(crate) fn claim_span_ids(claim_id: &str, max: u32) -> Vec<SpanId> {
-    (0..max)
-        .map(|index| claim_span_id(claim_id, index))
-        .collect()
-}
-
-/// The span id the sample claim `claim_id` carries for the invocation at `index`.
-pub(crate) fn claim_span_id(claim_id: &str, index: u32) -> SpanId {
-    span_id(&format!("span {index} of claim {claim_id}"))
-}
-
-/// The first `N` span ids of the sample claim `claim_id`.
-pub(crate) fn claim_span_array<const N: usize>(claim_id: &str) -> [SpanId; N] {
-    std::array::from_fn(|index| claim_span_id(claim_id, u32::try_from(index).unwrap_or(u32::MAX)))
 }
 
 /// The report id whose number is `number`, which is not zero.
@@ -275,12 +257,17 @@ pub(crate) fn branches_to(groups: Vec<GroupName>) -> Vec<BranchTarget> {
     groups
         .into_iter()
         .map(|group| BranchTarget {
-            span_id: span_id(&format!(
-                "the span of the first attempt of the branch of {group}"
-            )),
+            span_id: first_branch_span_id(&group),
             group,
         })
         .collect()
+}
+
+/// The id `branches_to` gives the first attempt of the branch of `group`.
+pub(crate) fn first_branch_span_id(group: &GroupName) -> SpanId {
+    span_id(&format!(
+        "the span of the first attempt of the branch of {group}"
+    ))
 }
 
 /// A span id that is the same for the same `seed` and differs, as far as a test can tell, for another.

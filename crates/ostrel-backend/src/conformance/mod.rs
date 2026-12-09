@@ -344,12 +344,9 @@ pub use retrying::{
 pub use span_ids::{
     f252_a_call_keeps_the_span_id_its_admission_was_given_in_every_state,
     f253_an_admission_that_replays_or_joins_a_call_leaves_the_span_id_stored_first,
-    f254_each_attempt_of_a_call_has_the_span_id_of_its_own_claim_across_a_redelivery_and_a_retry,
-    f255_a_claim_of_several_invocations_gives_each_the_next_span_id_and_drops_the_ones_left,
+    f255_a_claim_of_several_invocations_gives_each_the_span_id_of_its_own_dispatch,
     f256_a_claim_sent_again_returns_the_attempts_and_span_ids_of_its_first_send,
-    f257_each_branch_attempt_of_a_broadcast_has_its_own_span_id,
-    f258_a_claim_whose_span_ids_do_not_match_what_it_may_take_is_refused_and_writes_nothing,
-    f259_fifty_parallel_claimers_leave_every_attempt_one_span_id_and_no_id_on_two_attempts,
+    f259_fifty_parallel_claimers_leave_every_attempt_the_id_of_its_dispatch_and_no_id_on_two_attempts,
 };
 pub use stale_continuations::f190_a_continuation_decided_on_a_stale_read_ends_the_attempt_alone;
 pub use superseding::{
@@ -653,12 +650,9 @@ macro_rules! run_conformance {
             f198_a_failure_of_an_unclaimed_attempt_is_stale_for_a_call_in_any_other_state,
             f252_a_call_keeps_the_span_id_its_admission_was_given_in_every_state,
             f253_an_admission_that_replays_or_joins_a_call_leaves_the_span_id_stored_first,
-            f254_each_attempt_of_a_call_has_the_span_id_of_its_own_claim_across_a_redelivery_and_a_retry,
-            f255_a_claim_of_several_invocations_gives_each_the_next_span_id_and_drops_the_ones_left,
+                    f255_a_claim_of_several_invocations_gives_each_the_span_id_of_its_own_dispatch,
             f256_a_claim_sent_again_returns_the_attempts_and_span_ids_of_its_first_send,
-            f257_each_branch_attempt_of_a_broadcast_has_its_own_span_id,
-            f258_a_claim_whose_span_ids_do_not_match_what_it_may_take_is_refused_and_writes_nothing,
-            f259_fifty_parallel_claimers_leave_every_attempt_one_span_id_and_no_id_on_two_attempts,
+                            f259_fifty_parallel_claimers_leave_every_attempt_the_id_of_its_dispatch_and_no_id_on_two_attempts,
             f260_a_progress_report_is_stamped_with_the_time_the_backend_records_it_and_no_other,
             f261_two_reports_of_equal_content_are_two_reports_and_the_later_has_the_later_time,
             f262_a_progress_entry_sent_again_keeps_the_time_of_its_first_recording,

@@ -1,4 +1,4 @@
-//! The ids of the spans a node stores on the calls it admits and on the attempts it claims, and of the progress
+//! The ids of the spans a node stores on the calls it admits and on the attempts it dispatches, and of the progress
 //! reports it hands the Backend.
 
 use std::num::NonZeroU64;
@@ -35,11 +35,6 @@ impl SpanIdDraw<'_> {
         let bound = NonZeroU64::MAX;
         let number = (self.below)(bound) % bound;
         NonZeroU64::MIN.saturating_add(number)
-    }
-
-    /// `count` ids, in the order they were drawn.
-    pub fn draw_many(&self, count: u32) -> Vec<SpanId> {
-        (0..count).map(|_| self.draw()).collect()
     }
 }
 

@@ -134,11 +134,6 @@ async fn fixture_of(call: NewCall) -> Fixture {
             node_id: NodeId::generate(),
             max: 4,
             lease_ttl: LEASE_TTL,
-            attempt_span_ids: (1..=4_u32)
-                .map(|n| {
-                    ostrel_backend::types::SpanId::try_from([u8::try_from(n).unwrap(); 8]).unwrap()
-                })
-                .collect(),
         })
         .await
         .expect("the test claim is answered");

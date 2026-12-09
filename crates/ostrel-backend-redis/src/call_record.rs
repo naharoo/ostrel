@@ -4,7 +4,7 @@ use std::num::NonZeroU32;
 
 use ostrel_backend::types::{
     AttemptRecord, BranchRecord, CallRecord, CallState, CancelMark, CollectRule, DecidedOutcome,
-    DedupRef, SessionId, StoppingMark,
+    DedupRef, DispatchedAttempt, SessionId, StoppingMark,
 };
 use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::Ts;
@@ -171,7 +171,7 @@ pub(crate) fn state(fields: &mut Fields) -> Result<CallState> {
 }
 
 /// Reads `branch, state, current_attempt, retries, redeliveries, [outcome], [attempt…], [pending outcome],
-/// [queued group]`.
+/// [queued group], [dispatched attempt…]`.
 fn branch(mut row: Fields, call_id: &str) -> Result<BranchRecord> {
     let branch = row.parse()?;
     let state = state(&mut row)?;
@@ -194,9 +194,15 @@ fn branch(mut row: Fields, call_id: &str) -> Result<BranchRecord> {
         group_field.finish()?;
         Some(group)
     };
+    let dispatched = row
+        .nested()?
+        .rows()?
+        .into_iter()
+        .map(dispatched_attempt)
+        .collect::<Result<_>>()?;
     row.finish()?;
     Ok(BranchRecord {
-        dispatched: Vec::new(),
+        dispatched,
         branch,
         state,
         current_attempt,
@@ -207,6 +213,17 @@ fn branch(mut row: Fields, call_id: &str) -> Result<BranchRecord> {
         attempts,
         queued_group,
     })
+}
+
+/// Reads `attempt, span id` of an attempt a dispatch or a redelivery created.
+fn dispatched_attempt(mut row: Fields) -> Result<DispatchedAttempt> {
+    let attempt = row.attempt_number()?;
+    let text = row.text()?;
+    let span_id = text
+        .parse()
+        .map_err(|_malformed| row.unexpected("a span id", &text_value(&text)))?;
+    row.finish()?;
+    Ok(DispatchedAttempt { attempt, span_id })
 }
 
 /// Reads `attempt, group, reg_id, session, node, [label, value, …], claimed_at, lease_expires_at, [stopping],

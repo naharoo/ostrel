@@ -31,10 +31,13 @@ fn every_next_maps_to_its_continuation() {
     );
     assert_eq!(
         Continuation::of(&Next::Redeliver {
-            span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
+            span_id: SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             queue_expires_at: at
         }),
-        Ok(Continuation::Redeliver(at))
+        Ok(Continuation::Redeliver(
+            at,
+            SpanId::from_nonzero(std::num::NonZeroU64::MIN)
+        ))
     );
     assert_eq!(
         Continuation::of(&Next::StopAndRetryAt(at)),
@@ -43,10 +46,17 @@ fn every_next_maps_to_its_continuation() {
 }
 
 #[test]
-fn a_continuation_is_sent_as_its_kind_and_time() {
-    assert_eq!(args(Continuation::Final), ["final", ""]);
-    assert_eq!(args(Continuation::Stop), ["stop", ""]);
-    assert_eq!(args(Continuation::Retry(ts(7))), ["retry", "7"]);
-    assert_eq!(args(Continuation::Redeliver(ts(8))), ["redeliver", "8"]);
-    assert_eq!(args(Continuation::StopAndRetry(ts(9))), ["stop_retry", "9"]);
+fn a_continuation_is_sent_as_its_kind_its_time_and_the_span_id_of_a_redelivered_attempt() {
+    let span_id = SpanId::from_nonzero(std::num::NonZeroU64::MIN);
+    assert_eq!(args(Continuation::Final), ["final", "", ""]);
+    assert_eq!(args(Continuation::Stop), ["stop", "", ""]);
+    assert_eq!(args(Continuation::Retry(ts(7))), ["retry", "7", ""]);
+    assert_eq!(
+        args(Continuation::Redeliver(ts(8), span_id)),
+        ["redeliver", "8", "0000000000000001"]
+    );
+    assert_eq!(
+        args(Continuation::StopAndRetry(ts(9))),
+        ["stop_retry", "9", ""]
+    );
 }

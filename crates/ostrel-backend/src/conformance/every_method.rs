@@ -313,7 +313,6 @@ impl Samples {
             node_id: self.node_id,
             max: 1,
             lease_ttl: self.ttl,
-            attempt_span_ids: vec![span_id("every method attempt")],
         }
     }
 

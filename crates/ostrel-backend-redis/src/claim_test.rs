@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use bytes::Bytes;
-use ostrel_backend::types::{ClaimId, RevisionNumber, SessionId, SpanId};
+use ostrel_backend::types::{ClaimId, RevisionNumber, SessionId};
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
@@ -27,12 +27,7 @@ fn request() -> ClaimRequest {
         node_id: NODE.parse().unwrap(),
         max: 3,
         lease_ttl: Duration::from_secs(30),
-        attempt_span_ids: vec![span(1), span(2), span(3)],
     }
-}
-
-fn span(last_byte: u8) -> SpanId {
-    SpanId::try_from([0, 0, 0, 0, 0, 0, 0, last_byte]).unwrap()
 }
 
 fn detail(error: BackendError) -> String {
@@ -92,9 +87,6 @@ fn claim_sends_the_request_and_the_replay_window_in_microseconds() {
             .text(3)
             .text(30_000_000)
             .text(60_000_000)
-            .text("0000000000000001")
-            .text("0000000000000002")
-            .text("0000000000000003")
     );
 }
 
@@ -417,26 +409,4 @@ fn a_claimed_row_whose_span_id_is_not_a_span_id_is_unexpected() {
             "{bad}"
         );
     }
-}
-
-#[test]
-fn a_claim_whose_span_ids_do_not_match_its_max_is_invalid_before_anything_is_sent() {
-    for span_ids in [vec![span(1)], vec![span(1), span(2), span(3), span(4)]] {
-        let request = ClaimRequest {
-            attempt_span_ids: span_ids,
-            ..request()
-        };
-
-        let error = Claiming::new(&request).unwrap_err();
-
-        assert!(matches!(error, BackendError::Invalid { .. }), "{error:?}");
-    }
-    let repeated = ClaimRequest {
-        attempt_span_ids: vec![span(1), span(2), span(1)],
-        ..request()
-    };
-    assert!(matches!(
-        Claiming::new(&repeated).unwrap_err(),
-        BackendError::Invalid { .. }
-    ));
 }

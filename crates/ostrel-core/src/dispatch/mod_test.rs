@@ -219,6 +219,49 @@ async fn a_dispatched_call_queues_its_invocation_in_the_group_that_was_selected(
 }
 
 #[tokio::test]
+async fn a_dispatch_gives_its_attempt_the_id_its_draw_answers_and_draws_exactly_once() {
+    let fixture = fixture(CREATE).await;
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, vec![group("eu", 2, 4)]);
+    let next = std::sync::atomic::AtomicU64::new(500);
+    let draw = SpanIdDraw {
+        below: &|_bound| next.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+    };
+
+    dispatcher(&fixture, first())
+        .drawing_span_ids_by(draw)
+        .dispatch(&dispatchable(&fixture))
+        .await
+        .expect("the call is dispatched");
+
+    let sent: Vec<_> = fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            FakeCall::Dispatch { spec, .. } => Some(spec.target),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        vec![Target::Group {
+            span_id: ostrel_backend::types::SpanId::from_nonzero(
+                std::num::NonZeroU64::new(501).unwrap()
+            ),
+            branch: Branch::Unicast,
+            group: "eu".parse().expect("the test group name is valid"),
+        }]
+    );
+    assert_eq!(
+        next.load(std::sync::atomic::Ordering::SeqCst),
+        501,
+        "one attempt was created, so one id was drawn"
+    );
+}
+
+#[tokio::test]
 async fn the_queue_expiry_of_a_dispatch_carries_the_claim_grace_from_backend_time() {
     let fixture = fixture(CREATE).await;
     fixture

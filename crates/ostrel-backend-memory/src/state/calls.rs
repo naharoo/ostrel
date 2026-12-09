@@ -6,9 +6,9 @@ use std::time::Duration;
 use bytes::Bytes;
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{
-    AttemptRecord, CallFilter, CallRecord, CallState, CallSummary, CollectRule, Cursor,
-    DispatchSpec, Invocation, Moved, NewCall, Page, Paged, QueueGroup, StoredResult, Target,
-    check_time_range,
+    AttemptRecord, BranchTarget, CallFilter, CallRecord, CallState, CallSummary, CollectRule,
+    Cursor, DispatchSpec, Invocation, Moved, NewCall, Page, Paged, QueueGroup, SpanId,
+    StoredResult, Target, check_time_range,
 };
 use ostrel_proto::identifiers::{AttemptRef, Branch, CallId, GroupName, Ts};
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, OutcomeCode};
@@ -336,17 +336,24 @@ impl CallsState {
         };
         let plan = plan(stored, *call_id, spec)?;
         Ok(match (stored, plan) {
-            (Stored::Unicast(stored), Plan::One(group)) => stored
+            (Stored::Unicast(stored), Plan::One { group, span_id }) => stored
                 .accepts_dispatch_of(spec.attempt)
-                .then(|| vec![stored.queue(spec.attempt, group, spec.queue_expires_at)]),
-            (Stored::Broadcast(stored), Plan::Every { groups, rule }) => stored
+                .then(|| vec![stored.queue(spec.attempt, group, spec.queue_expires_at, span_id)]),
+            (Stored::Broadcast(stored), Plan::Every { branches, rule }) => stored
                 .accepts_dispatch_of(spec.attempt)
-                .then(|| stored.dispatch(&groups, rule, spec.attempt, spec.queue_expires_at)),
-            (Stored::Broadcast(stored), Plan::Branch { branch, group }) => stored
-                .dispatch_branch(&branch, spec.attempt, group, spec.queue_expires_at)
+                .then(|| stored.dispatch(&branches, rule, spec.attempt, spec.queue_expires_at)),
+            (
+                Stored::Broadcast(stored),
+                Plan::Branch {
+                    branch,
+                    group,
+                    span_id,
+                },
+            ) => stored
+                .dispatch_branch(&branch, spec.attempt, group, spec.queue_expires_at, span_id)
                 .map(|invocation| vec![invocation]),
             (Stored::Unicast(_), Plan::Every { .. } | Plan::Branch { .. })
-            | (Stored::Broadcast(_), Plan::One(_)) => None,
+            | (Stored::Broadcast(_), Plan::One { .. }) => None,
         })
     }
 
@@ -363,6 +370,10 @@ impl CallsState {
             .engine_mut(&attempt_ref.branch)
             .filter(|branch| branch.state() == CallState::Queued)
             .filter(|branch| branch.current_attempt() == *attempt_ref)?;
+        let attempt = AttemptRecord {
+            span_id: branch.span_id_of(attempt_ref.attempt).or(attempt.span_id),
+            ..attempt
+        };
         let invocation = invocation(branch, attempt_ref, &attempt);
         branch.start(attempt);
         Some(StartedAttempt {
@@ -440,32 +451,34 @@ fn cursor_after(call_id: CallId) -> Cursor {
 
 /// What a dispatch asks of a call, once its target and Collect Policy are checked against the call.
 enum Plan {
-    One(QueueGroup),
+    One {
+        group: QueueGroup,
+        span_id: SpanId,
+    },
     Every {
-        groups: Vec<GroupName>,
+        branches: Vec<BranchTarget>,
         rule: CollectRule,
     },
     Branch {
         branch: Branch,
         group: GroupName,
+        span_id: SpanId,
     },
 }
 
 fn plan(stored: &Stored, call_id: CallId, spec: &DispatchSpec) -> Result<Plan, QueueCallError> {
     match stored {
-        Stored::Unicast(_) => unicast_group(call_id, spec).map(Plan::One),
+        Stored::Unicast(_) => {
+            unicast_group(call_id, spec).map(|(group, span_id)| Plan::One { group, span_id })
+        }
         Stored::Broadcast(broadcast) => {
             check_expiry(call_id, spec)?;
             match &spec.target {
-                Target::Broadcast { branches } => {
-                    let groups: Vec<GroupName> =
-                        branches.iter().map(|branch| branch.group.clone()).collect();
-                    every_group(call_id, &groups, spec.collect)
-                }
+                Target::Broadcast { branches } => every_branch(call_id, branches, spec.collect),
                 Target::Group {
                     branch: Branch::Group(named),
                     group,
-                    ..
+                    span_id,
                 } => {
                     let branch = Branch::Group(named.clone());
                     if spec.collect.is_some() {
@@ -484,6 +497,7 @@ fn plan(stored: &Stored, call_id: CallId, spec: &DispatchSpec) -> Result<Plan, Q
                     Ok(Plan::Branch {
                         branch,
                         group: group.clone(),
+                        span_id: *span_id,
                     })
                 }
                 Target::Group {
@@ -496,37 +510,37 @@ fn plan(stored: &Stored, call_id: CallId, spec: &DispatchSpec) -> Result<Plan, Q
     }
 }
 
-fn every_group(
+fn every_branch(
     call_id: CallId,
-    groups: &[GroupName],
+    branches: &[BranchTarget],
     collect: Option<CollectRule>,
 ) -> Result<Plan, QueueCallError> {
     let rule = collect.ok_or(QueueCallError::NoCollect { call_id })?;
-    if groups.is_empty() {
+    if branches.is_empty() {
         return Err(QueueCallError::NoGroups { call_id });
     }
-    for (index, group) in groups.iter().enumerate() {
-        if groups
+    for (index, branch) in branches.iter().enumerate() {
+        if branches
             .get(..index)
-            .is_some_and(|earlier| earlier.contains(group))
+            .is_some_and(|earlier| earlier.iter().any(|other| other.group == branch.group))
         {
             return Err(QueueCallError::RepeatedGroup {
                 call_id,
-                group: group.clone(),
+                group: branch.group.clone(),
             });
         }
     }
     if let CollectRule::Quorum(quorum) = rule
-        && usize::try_from(quorum.get()).map_or(true, |quorum| quorum > groups.len())
+        && usize::try_from(quorum.get()).map_or(true, |quorum| quorum > branches.len())
     {
         return Err(QueueCallError::QuorumAboveBranches {
             call_id,
             quorum: quorum.get(),
-            branches: groups.len(),
+            branches: branches.len(),
         });
     }
     Ok(Plan::Every {
-        groups: groups.to_vec(),
+        branches: branches.to_vec(),
         rule,
     })
 }
@@ -541,7 +555,10 @@ fn check_expiry(call_id: CallId, spec: &DispatchSpec) -> Result<(), QueueCallErr
 }
 
 /// The queue a dispatch puts a unicast call in, or why the dispatch cannot apply to one.
-fn unicast_group(call_id: CallId, spec: &DispatchSpec) -> Result<QueueGroup, QueueCallError> {
+fn unicast_group(
+    call_id: CallId,
+    spec: &DispatchSpec,
+) -> Result<(QueueGroup, SpanId), QueueCallError> {
     if spec.collect.is_some() {
         return Err(QueueCallError::Collect { call_id });
     }
@@ -550,14 +567,14 @@ fn unicast_group(call_id: CallId, spec: &DispatchSpec) -> Result<QueueGroup, Que
         Target::Group {
             branch: Branch::Unicast,
             group,
-            ..
-        } => Ok(QueueGroup::Group(group.clone())),
+            span_id,
+        } => Ok((QueueGroup::Group(group.clone()), *span_id)),
         Target::Group { branch, .. } => Err(QueueCallError::BroadcastBranch {
             call_id,
             branch: branch.clone(),
         }),
         Target::Broadcast { .. } => Err(QueueCallError::BroadcastTarget { call_id }),
-        Target::Unassigned { .. } => Ok(QueueGroup::Unassigned),
+        Target::Unassigned { span_id, .. } => Ok((QueueGroup::Unassigned, *span_id)),
     }
 }
 

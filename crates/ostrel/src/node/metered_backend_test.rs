@@ -232,11 +232,6 @@ async fn running(world: &World) -> AttemptRef {
             node_id: registration.node_id,
             max: 1,
             lease_ttl: Duration::from_secs(30),
-            attempt_span_ids: (1..=1_u32)
-                .map(|n| {
-                    ostrel_backend::types::SpanId::try_from([u8::try_from(n).unwrap(); 8]).unwrap()
-                })
-                .collect(),
         })
         .await
         .expect("the invocation is claimed");
@@ -795,11 +790,6 @@ async fn claimed_in(world: &World, group: GroupName, session: &str) -> AttemptRe
             node_id: registration.node_id,
             max: 1,
             lease_ttl: Duration::from_secs(30),
-            attempt_span_ids: (1..=1_u32)
-                .map(|n| {
-                    ostrel_backend::types::SpanId::try_from([u8::try_from(n).unwrap(); 8]).unwrap()
-                })
-                .collect(),
         })
         .await
         .expect("the invocation is claimed");

@@ -101,6 +101,7 @@ fn expected_args(
             },
         )
         .text("")
+        .text("")
 }
 
 #[test]

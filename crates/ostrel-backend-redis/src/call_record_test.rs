@@ -3,7 +3,8 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
 use ostrel_backend::types::{
-    AttemptRecord, BranchRecord, CancelMark, CollectRule, DedupRef, SessionId, StoppingMark,
+    AttemptRecord, BranchRecord, CancelMark, CollectRule, DedupRef, DispatchedAttempt, SessionId,
+    StoppingMark,
 };
 use ostrel_proto::identifiers::{AttemptNumber, Branch};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, Progress};
@@ -96,6 +97,7 @@ fn branch_row_pending(state: &str, outcome: Value, attempts: Vec<Value>, pending
         Value::Array(attempts),
         pending,
         no_outcome(),
+        Value::Array(Vec::new()),
     ])
 }
 
@@ -104,7 +106,9 @@ fn queued_branch_row(group: &str) -> Value {
         unreachable!("a branch row is an array")
     };
     fields.pop();
+    fields.pop();
     fields.push(texts(&[group]));
+    fields.push(Value::Array(Vec::new()));
     Value::Array(fields)
 }
 
@@ -1121,5 +1125,40 @@ fn a_report_that_has_a_time_but_no_text_is_a_report_with_that_time() {
             at: Some(ts(7).into()),
             ..Progress::default()
         })
+    );
+}
+
+#[test]
+fn reads_the_span_id_of_each_attempt_a_dispatch_created_claimed_or_not() {
+    let Value::Array(mut fields) = branch_row("QUEUED", no_outcome(), Vec::new()) else {
+        unreachable!("a branch row is an array")
+    };
+    fields.pop();
+    fields.push(Value::Array(vec![
+        Value::Array(vec![Value::Int(1), text("00f067aa0ba902b7")]),
+        Value::Array(vec![Value::Int(2), text("0000000000000001")]),
+    ]));
+
+    let record = stored_call(call_reply(
+        &sample_call().record,
+        "QUEUED",
+        no_outcome(),
+        Value::Array(fields),
+    ))
+    .unwrap()
+    .unwrap();
+
+    assert_eq!(
+        record.branches[0].dispatched,
+        vec![
+            DispatchedAttempt {
+                attempt: AttemptNumber::try_from(1).unwrap(),
+                span_id: "00f067aa0ba902b7".parse().unwrap(),
+            },
+            DispatchedAttempt {
+                attempt: AttemptNumber::try_from(2).unwrap(),
+                span_id: "0000000000000001".parse().unwrap(),
+            },
+        ]
     );
 }

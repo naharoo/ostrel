@@ -7,8 +7,8 @@ use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 
 use super::events::next_event;
 use super::samples::{
-    ATTEMPT_LEASE_TTL, LEASE_TTL, claim_request, claim_span_id, dispatch_to, earlier, group, later,
-    new_call, op, registration, rev, session, subjects, unicast_attempt,
+    ATTEMPT_LEASE_TTL, LEASE_TTL, attempt_span_id, claim_request, dispatch_to, earlier, group,
+    later, new_call, op, registration, rev, session, subjects, unicast_attempt,
 };
 use super::scenarios::queued_call;
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
@@ -609,7 +609,7 @@ pub async fn f118_a_claimed_invocation_carries_the_call_and_records_its_attempt_
             declared_errors: Vec::new(),
             progress_interval: None,
             attempt_deadline: None,
-            attempt_span_id: Some(claim_span_id("claim-1", 0)),
+            attempt_span_id: Some(attempt_span_id()),
         }],
         "the invocation carries the call's snapshot, request and identity"
     );
@@ -633,7 +633,7 @@ pub async fn f118_a_claimed_invocation_carries_the_call_and_records_its_attempt_
                 &r,
                 claim.node_id,
                 (claimed_at, lease_expires_at),
-                claim_span_id("claim-1", 0),
+                attempt_span_id(),
             )],
         )]),
         "the branch is RUNNING with the claimed attempt, on the claiming node"

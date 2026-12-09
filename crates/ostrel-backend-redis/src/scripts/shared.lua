@@ -70,6 +70,11 @@ local function attempt_field(branch, attempt)
   return 'att:' .. branch .. ':' .. digits(attempt)
 end
 
+-- The call hash field holding the id of the span of an attempt as its dispatch or redelivery gave it, claimed or not.
+local function dispatched_field(branch, attempt)
+  return 'dsp:' .. branch .. ':' .. digits(attempt)
+end
+
 -- When something living for `ttl` from `now` ends, or nil if that is beyond the times scripts hold exactly.
 local function lease_end(now, ttl)
   local ends = now + ttl
@@ -740,7 +745,10 @@ end
 -- Queues the invocation of `attempt` in the group's queue until `queue_expires_at`, as the call's current attempt;
 -- the group `*` is the op's unassigned queue, which only the registrations of `allowed_groups` (a JSON list, if
 -- any) may claim from. A session to avoid may not claim it for a second.
-local function enqueue_invocation(call, group, attempt, queue_expires_at, now, avoid, allowed_groups)
+local function enqueue_invocation(call, group, attempt, queue_expires_at, now, avoid, allowed_groups, span)
+  if span and span ~= '' then
+    redis.call('HSETNX', call.key, dispatched_field(call.branch, attempt), span)
+  end
   -- Fixed-width ids sort as they were issued, so invocations enqueued at the same time are taken in order.
   local inv_id = string.format('%016.0f', redis.call('INCR', keys.invs_seq()))
   redis.call('HSET', keys.inv(inv_id), 'call_id', call.id, 'branch', call.branch, 'attempt', digits(attempt),
@@ -760,18 +768,18 @@ local function enqueue_invocation(call, group, attempt, queue_expires_at, now, a
 end
 
 -- Queues the next attempt at once in `group` until `queue_expires_at`.
-local function redeliver(call, group, queue_expires_at, now)
+local function redeliver(call, group, queue_expires_at, now, span)
   led_to = {'redelivery', group}
   local redeliveries = call.redeliveries + 1
   redis.call('HSET', call.key, branch_field(call.branch, 'redeliveries'), digits(redeliveries))
   call.redeliveries = redeliveries
-  enqueue_invocation(call, group, call.current_attempt + 1, queue_expires_at, now)
+  enqueue_invocation(call, group, call.current_attempt + 1, queue_expires_at, now, nil, nil, span)
 end
 
 -- What follows the end of an attempt, as the adapter sends it: `final`, `retry` at a time, or `redeliver` until a
 -- queue expiry.
-local function next_of(kind, at)
-  return {kind = kind, at = tonumber(at)}
+local function next_of(kind, at, span)
+  return {kind = kind, at = tonumber(at), span = span}
 end
 
 -- Ends the call with `source` as the outcome of its attempt that has no claim: at once if no attempt is live, else as
@@ -812,7 +820,7 @@ local function end_attempt_and_call(call, attempts, attempt, ended, source, won,
   if upon.kind == 'retry' then
     back_off(call, upon.at, attempt.record.outcome)
   elseif upon.kind == 'redeliver' then
-    redeliver(call, attempt.record.group, digits(upon.at), now)
+    redeliver(call, attempt.record.group, digits(upon.at), now, upon.span)
   else
     end_call_by(call, attempts, source, now)
   end

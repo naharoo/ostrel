@@ -44,7 +44,6 @@ impl<'r> Claiming<'r> {
         if request.max == 0 {
             return Err(ClaimError::NoInvocations.into());
         }
-        request.check_span_ids()?;
         Ok(Self {
             request,
             lease_ttl: crate::ttl::ttl(request.lease_ttl)?,
@@ -53,15 +52,14 @@ impl<'r> Claiming<'r> {
 
     pub(crate) fn args(&self) -> ScriptArgs {
         let r = self.request;
-        let args = ScriptArgs::new()
+        ScriptArgs::new()
             .text(&r.claim_id)
             .text(r.reg_id)
             .text(&r.session_id)
             .text(r.node_id)
             .text(r.max)
             .text(self.lease_ttl.micros())
-            .text(ostrel_backend::CLAIM_REPLAY_WINDOW.as_micros());
-        r.attempt_span_ids.iter().fold(args, ScriptArgs::text)
+            .text(ostrel_backend::CLAIM_REPLAY_WINDOW.as_micros())
     }
 
     /// The claimed invocations in the order claimed, each built from the record its call was admitted with.

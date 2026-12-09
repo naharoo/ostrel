@@ -164,11 +164,6 @@ pub(crate) fn claim_request(r: &Registration, claim_id: &str, max: u32) -> Claim
         node_id: r.node_id,
         max,
         lease_ttl: LEASE_TTL,
-        attempt_span_ids: (1..=max)
-            .map(|index| {
-                ostrel_backend::types::SpanId::try_from(u64::from(index).to_be_bytes()).unwrap()
-            })
-            .collect(),
     }
 }
 
@@ -307,4 +302,8 @@ impl QueuesState {
         }
         claimed
     }
+}
+
+pub(crate) fn span() -> ostrel_backend::types::SpanId {
+    ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN)
 }

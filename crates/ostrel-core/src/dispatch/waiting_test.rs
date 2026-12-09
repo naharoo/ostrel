@@ -144,6 +144,43 @@ async fn an_at_least_once_call_with_no_usable_group_is_queued_for_any_group_unti
 }
 
 #[tokio::test]
+async fn a_dispatch_into_the_unassigned_queue_draws_one_id_for_its_attempt() {
+    let (fixture, _) = patient(PATIENT_DURABLE).await;
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, Vec::new());
+    let next = std::sync::atomic::AtomicU64::new(40);
+    let draw = crate::span_id_draw::SpanIdDraw {
+        below: &|_bound| next.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+    };
+
+    dispatcher(&fixture, first())
+        .drawing_span_ids_by(draw)
+        .dispatch(&dispatchable(&fixture))
+        .await
+        .expect("the call waits");
+
+    let sent = fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .find_map(|call| match call {
+            FakeCall::Dispatch { spec, .. } => Some(spec.target),
+            _ => None,
+        });
+    assert_eq!(
+        sent,
+        Some(Target::Unassigned {
+            span_id: ostrel_backend::types::SpanId::from_nonzero(
+                std::num::NonZeroU64::new(41).unwrap()
+            ),
+            allowed_groups: None,
+        })
+    );
+    assert_eq!(next.load(std::sync::atomic::Ordering::SeqCst), 41);
+}
+
+#[tokio::test]
 async fn a_wait_that_a_group_ends_dispatches_the_call_and_removes_the_wait() {
     let (fixture, _) = patient(PATIENT).await;
     waiting(&fixture).await;

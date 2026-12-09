@@ -5,7 +5,7 @@ local when_running = {code = ARGV[6], executed = ARGV[7], details = details_of(A
 local when_stopping = {code = ARGV[9], executed = ARGV[10], details = details_of(ARGV[11])}
 local payload = ARGV[12]
 local result_size = tonumber(ARGV[13])
-local upon = next_of(ARGV[14], ARGV[15])
+local upon = next_of(ARGV[14], ARGV[15], ARGV[16])
 
 local now = backend_now()
 local call = load_call(call_id, now, branch)

@@ -177,7 +177,6 @@ fn a_sample_claim_is_by_the_registrations_own_session_and_node() {
             node_id: r.node_id,
             max: 3,
             lease_ttl: ATTEMPT_LEASE_TTL,
-            attempt_span_ids: claim_span_ids("claim-1", 3),
         }
     );
 }
@@ -223,19 +222,6 @@ fn earlier_moves_a_time_back_by_whole_microseconds() {
 fn a_sample_span_id_is_the_same_for_a_seed_and_differs_for_another() {
     assert_eq!(span_id("one"), span_id("one"));
     assert_ne!(span_id("one"), span_id("two"));
-}
-
-#[test]
-fn a_sample_claim_carries_one_distinct_span_id_for_each_invocation_it_may_take() {
-    let ids = claim_span_ids("claim-1", 3);
-
-    assert_eq!(ids.len(), 3);
-    assert_eq!(
-        ids.iter().collect::<std::collections::BTreeSet<_>>().len(),
-        3
-    );
-    assert_ne!(ids, claim_span_ids("claim-2", 3));
-    assert_eq!(claim_span_ids("claim-1", 0), Vec::new());
 }
 
 #[test]

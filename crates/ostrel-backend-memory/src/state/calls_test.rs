@@ -241,11 +241,9 @@ fn a_dispatch_a_unicast_call_cannot_take_is_rejected_before_anything_changes() {
         (
             DispatchSpec {
                 target: Target::Broadcast {
-                    branches: vec![ostrel_backend::types::BranchTarget {
+                    branches: vec![BranchTarget {
                         group: group("default"),
-                        span_id: ostrel_backend::types::SpanId::from_nonzero(
-                            std::num::NonZeroU64::MIN,
-                        ),
+                        span_id: SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                     }],
                 },
                 ..to_default.clone()
@@ -256,7 +254,7 @@ fn a_dispatch_a_unicast_call_cannot_take_is_rejected_before_anything_changes() {
         (
             DispatchSpec {
                 target: Target::Group {
-                    span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
+                    span_id: crate::state::test_support::span(),
                     branch: Branch::Group(group("default")),
                     group: group("default"),
                 },
@@ -299,7 +297,7 @@ fn a_dispatch_to_the_unassigned_queue_queues_the_call_there() {
     let call = admitted(&mut calls, ts(500));
     let spec = DispatchSpec {
         target: Target::Unassigned {
-            span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
+            span_id: crate::state::test_support::span(),
             allowed_groups: None,
         },
         ..dispatch_to("default", ts(300))
@@ -397,7 +395,7 @@ fn starting_the_queued_attempt_runs_the_call_and_builds_its_invocation() {
                 declared_errors: Vec::new(),
                 progress_interval: Some(Duration::from_millis(10)),
                 attempt_deadline: Some(ts(20_040)),
-                attempt_span_id: None,
+                attempt_span_id: Some(crate::state::test_support::span()),
             },
             attempt_timeout: Some(Duration::from_millis(20)),
             progress_interval: Some(Duration::from_millis(10)),
@@ -411,7 +409,13 @@ fn starting_the_queued_attempt_runs_the_call_and_builds_its_invocation() {
             .iter()
             .map(|branch| (branch.state, branch.attempts.clone()))
             .collect::<Vec<_>>(),
-        vec![(CallState::Running, vec![running])]
+        vec![(
+            CallState::Running,
+            vec![AttemptRecord {
+                span_id: Some(crate::state::test_support::span()),
+                ..running
+            }]
+        )]
     );
 }
 

@@ -122,7 +122,6 @@ pub(crate) fn claim_of(
         node_id: registration.node_id,
         max: 1,
         lease_ttl: LEASE_TTL,
-        attempt_span_ids: vec![SpanId::try_from([1; 8])?],
     })
 }
 

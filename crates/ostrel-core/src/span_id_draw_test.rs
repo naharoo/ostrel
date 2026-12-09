@@ -45,14 +45,16 @@ fn the_source_is_asked_for_a_number_below_the_largest_number_an_id_can_hold() {
 }
 
 #[test]
-fn many_draws_give_the_ids_in_the_order_they_were_drawn() {
+fn successive_draws_give_the_ids_in_the_order_they_were_drawn() {
     let next = AtomicU64::new(10);
     let draw = SpanIdDraw {
         below: &|_bound| next.fetch_add(1, Ordering::SeqCst),
     };
 
-    assert_eq!(draw.draw_many(3), vec![id(11), id(12), id(13)]);
-    assert_eq!(draw.draw_many(0), Vec::new());
+    assert_eq!(
+        vec![draw.draw(), draw.draw(), draw.draw()],
+        vec![id(11), id(12), id(13)]
+    );
     assert_eq!(draw.draw(), id(14));
 }
 

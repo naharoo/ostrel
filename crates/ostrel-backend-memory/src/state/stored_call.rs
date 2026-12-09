@@ -1,9 +1,9 @@
 use bytes::Bytes;
 use ostrel_backend::types::{
     AttemptMove, AttemptPhase, AttemptRecord, AttemptResult, AttemptState, BranchRecord, CallMove,
-    CallRecord, CallState, CallSummary, CancelMark, CancelResult, Completion, DedupRef, LedTo,
-    Made, Moved, NewCall, Next, QueueGroup, RecordEffect, ReportId, ReportedProgress, SessionId,
-    StoppingMark, StoredResult,
+    CallRecord, CallState, CallSummary, CancelMark, CancelResult, Completion, DedupRef,
+    DispatchedAttempt, LedTo, Made, Moved, NewCall, Next, QueueGroup, RecordEffect, ReportId,
+    ReportedProgress, SessionId, SpanId, StoppingMark, StoredResult,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, GroupName, NodeId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, Progress};
@@ -550,7 +550,13 @@ impl StoredCall {
         attempt: AttemptNumber,
         group: QueueGroup,
         expires_at: Ts,
+        span_id: SpanId,
     ) -> QueuedInvocation {
+        if self.branch.span_id_of(attempt).is_none() {
+            self.branch
+                .dispatched
+                .push(DispatchedAttempt { attempt, span_id });
+        }
         self.waiting = None;
         self.retry_due = None;
         self.branch.current_attempt = attempt;
@@ -568,6 +574,11 @@ impl StoredCall {
     }
 
     /// Whether the call backs off for a retry that is not due at `now`.
+    /// The id of the span of `attempt`, the one its dispatch carried.
+    pub(crate) fn span_id_of(&self, attempt: AttemptNumber) -> Option<SpanId> {
+        self.branch.span_id_of(attempt)
+    }
+
     pub(crate) fn retry_is_pending(&self, now: Ts) -> bool {
         self.branch.state == CallState::Backoff && self.retry_due.is_some_and(|due| due > now)
     }
@@ -707,6 +718,7 @@ impl StoredCall {
         &mut self,
         group: GroupName,
         queue_expires_at: Ts,
+        span_id: SpanId,
         now: Ts,
         effects: &mut CallEffects,
     ) {
@@ -715,7 +727,7 @@ impl StoredCall {
             group: group.clone(),
         };
         self.branch.redeliveries += 1;
-        let invocation = self.queue(attempt, QueueGroup::Group(group), queue_expires_at);
+        let invocation = self.queue(attempt, QueueGroup::Group(group), queue_expires_at, span_id);
         effects.enqueue = Some(Enqueue {
             invocation,
             expires_at: queue_expires_at,
@@ -928,9 +940,16 @@ impl StoredCall {
                 self.back_off(*at, retried_after, &mut effects);
             }
             Next::Redeliver {
-                queue_expires_at, ..
+                queue_expires_at,
+                span_id,
             } => {
-                self.redeliver(group.clone(), *queue_expires_at, now, &mut effects);
+                self.redeliver(
+                    group.clone(),
+                    *queue_expires_at,
+                    *span_id,
+                    now,
+                    &mut effects,
+                );
             }
             Next::Final | Next::Stop { .. } | Next::StopAndRetryAt(_) => {
                 if self.has_live_attempt() {

@@ -1,6 +1,5 @@
 local claim_id, reg_id, session, node_id = ARGV[1], ARGV[2], ARGV[3], ARGV[4]
 local max, lease_ttl, replay_window = tonumber(ARGV[5]), tonumber(ARGV[6]), tonumber(ARGV[7])
--- The ids of the attempt spans the claim may create, one for each of its `max` invocations, from ARGV[8] on.
 -- How many queued invocations a claim reads from a queue at a time while looking for a claimable one.
 local SCAN_WINDOW = 32
 -- How long, in microseconds, an invocation that avoids a Session is kept from it.
@@ -155,7 +154,8 @@ local function start_attempt(head, group, labels)
   redis.call('ZREM', keys.expiry('Queue'), id)
   local timers = redis.call('HMGET', call, 'attempt_timeout', 'progress_interval')
   local attempt = cjson.encode({group = group, reg_id = reg_id, client = registration[6] or '', session = session, node = node_id, labels = labels,
-    claimed_at = digits(now), lease_expires_at = digits(lease_expires_at), span = ARGV[7 + #rows + 1]})
+    claimed_at = digits(now), lease_expires_at = digits(lease_expires_at),
+    span = redis.call('HGET', call, dispatched_field(head.branch, head.attempt)) or nil})
   redis.call('HSET', call, 'state', 'RUNNING', branch_field(head.branch, 'state'), 'RUNNING',
     attempt_field(head.branch, head.attempt), attempt)
   redis.call('HDEL', call, branch_field(head.branch, 'inv'), branch_field(head.branch, 'group'))

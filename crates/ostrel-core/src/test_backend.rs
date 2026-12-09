@@ -39,7 +39,7 @@ use ostrel_backend::types::{
     EventStream, Expired, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState,
     LedTo, Made, Moved, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RecordEffect, RegFilter,
     RegRenewal, Registration, RegistrationInfo, ReportId, Resolve, ResolveReason, ResolveTarget,
-    Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq, SessionId, SpanId, StoppingMark,
+    Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq, SessionId, StoppingMark,
     StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Target, Transition, WrappedDek,
     dedup_hash, expires_at,
 };
@@ -1324,7 +1324,6 @@ impl FakeBackend {
                 detail: "a claim needs a max of at least one invocation".to_owned(),
             });
         }
-        request.check_span_ids()?;
         let answer_lost = failing(&mut state, FailingMethod::ClaimAnswerLost);
         if let Some(replayed) = state.claim_replays.get(&request.claim_id) {
             if answer_lost {
@@ -1342,21 +1341,17 @@ impl FakeBackend {
         let invocations = match held {
             Some(registration) => {
                 let claimable = claimable_calls(&state, &registration, now, request.max);
-                let mut started = 0;
                 claimable
                     .into_iter()
                     .filter_map(|(call_id, branch)| {
-                        let span_id = request.attempt_span_ids.get(started).copied();
-                        let invocation = start_attempt(
+                        start_attempt(
                             &mut state,
                             call_id,
                             &branch,
                             &registration,
                             request,
-                            (now, lease_expires_at, span_id),
-                        );
-                        started += usize::from(invocation.is_some());
-                        invocation
+                            (now, lease_expires_at),
+                        )
                     })
                     .collect()
             }
@@ -3051,7 +3046,7 @@ fn start_attempt(
     branch: &Branch,
     registration: &Registration,
     request: &ClaimRequest,
-    (claimed_at, lease_expires_at, span_id): (Ts, Ts, Option<SpanId>),
+    (claimed_at, lease_expires_at): (Ts, Ts),
 ) -> Option<Invocation> {
     let stored = state.admitted.get_mut(&call_id)?;
     let (group, number) = match branch {
@@ -3097,7 +3092,7 @@ fn start_attempt(
             .map_or_default(|policy| policy.errors.clone()),
         progress_interval: progress_interval(record),
         attempt_deadline: attempt_timeout.and_then(|timeout| expires_at(claimed_at, timeout).ok()),
-        attempt_span_id: span_id,
+        attempt_span_id: None,
     };
     let made = StoredAttempt {
         record: AttemptRecord {
@@ -3113,7 +3108,7 @@ fn start_attempt(
             stopping: None,
             outcome: None,
             ended_at: None,
-            span_id,
+            span_id: None,
         },
         accepted: None,
         reported_at: None,

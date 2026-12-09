@@ -920,16 +920,6 @@ fn claim_of(r: &Registration, claim_id: &str, max: u32) -> ClaimRequest {
         node_id: r.node_id,
         max,
         lease_ttl: Duration::from_secs(30),
-        attempt_span_ids: (1..=max)
-            .map(|index| {
-                let mut bytes = [0_u8; 8];
-                bytes[0] = u8::try_from(index).unwrap();
-                for (slot, byte) in bytes[1..].iter_mut().zip(claim_id.bytes()) {
-                    *slot = byte;
-                }
-                ostrel_backend::types::SpanId::try_from(bytes).unwrap()
-            })
-            .collect(),
     }
 }
 
@@ -3535,13 +3525,11 @@ async fn a_call_and_an_attempt_stored_without_span_ids_read_none_and_a_replayed_
         .unwrap();
     let claim = claim_of(&r, "claim-of-the-call", 1);
     let claimed = backend.claim_invocations(claim.clone()).await.unwrap();
-    assert_eq!(claimed[0].attempt_span_id, Some(claim.attempt_span_ids[0]));
+    let dispatched = ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN);
+    assert_eq!(claimed[0].attempt_span_id, Some(dispatched));
     let stored = backend.call(&call.call_id).await.unwrap().unwrap();
     assert_eq!(stored.span_id, Some(call.span_id));
-    assert_eq!(
-        stored.branches[0].attempts[0].span_id,
-        Some(claim.attempt_span_ids[0])
-    );
+    assert_eq!(stored.branches[0].attempts[0].span_id, Some(dispatched));
 
     let key = format!("test:call:{}", call.call_id);
     let json = hash_field(&redis, &key, "att::1").await.unwrap();
@@ -3557,10 +3545,7 @@ async fn a_call_and_an_attempt_stored_without_span_ids_read_none_and_a_replayed_
 
     let before_span_ids = backend.call(&call.call_id).await.unwrap().unwrap();
     let replay = backend
-        .claim_invocations(ClaimRequest {
-            attempt_span_ids: vec![ostrel_backend::types::SpanId::try_from([9; 8]).unwrap()],
-            ..claim
-        })
+        .claim_invocations(ClaimRequest { ..claim })
         .await
         .unwrap();
 
@@ -3571,4 +3556,29 @@ async fn a_call_and_an_attempt_stored_without_span_ids_read_none_and_a_replayed_
         vec![None],
         "a replay reads the stored attempt, which has no id, and takes none from the repeat"
     );
+
+    let older = sample_call();
+    backend.admit(older.clone()).await.unwrap();
+    backend
+        .dispatch(&older.call_id, to_default(queue_expires_at))
+        .await
+        .unwrap();
+    let older_key = format!("test:call:{}", older.call_id);
+    let removed: i64 = admin.hdel(&older_key, "dsp::1").await.unwrap();
+    assert_eq!(removed, 1, "the dispatch stored the id of its attempt");
+
+    let queued = backend.call(&older.call_id).await.unwrap().unwrap();
+    let taken = backend
+        .claim_invocations(claim_of(&r, "claim-of-the-older-call", 1))
+        .await
+        .unwrap();
+    let started = backend.call(&older.call_id).await.unwrap().unwrap();
+
+    assert_eq!(queued.branches[0].dispatched, Vec::new());
+    assert_eq!(
+        taken.iter().map(|i| i.attempt_span_id).collect::<Vec<_>>(),
+        vec![None],
+        "an invocation stored without the id of its attempt is claimed without one"
+    );
+    assert_eq!(started.branches[0].attempts[0].span_id, None);
 }

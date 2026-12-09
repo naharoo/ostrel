@@ -1,7 +1,7 @@
 //! What follows the end or the stop of an attempt, as the scripts take it: the kind of continuation and, for the
 //! ones that wait for a time, the time.
 
-use ostrel_backend::types::{Next, NextError};
+use ostrel_backend::types::{Next, NextError, SpanId};
 use ostrel_proto::identifiers::Ts;
 
 use crate::scripts::ScriptArgs;
@@ -13,7 +13,7 @@ pub(crate) enum Continuation {
     /// The call backs off until the time.
     Retry(Ts),
     /// The next attempt is queued at once, until the time.
-    Redeliver(Ts),
+    Redeliver(Ts, SpanId),
     /// The attempt stays live and the call backs off until the time.
     StopAndRetry(Ts),
     Stop,
@@ -28,20 +28,22 @@ impl Continuation {
             Next::Stop { .. } => Self::Stop,
             Next::RetryAt(at) => Self::Retry(*at),
             Next::Redeliver {
-                queue_expires_at, ..
-            } => Self::Redeliver(*queue_expires_at),
+                queue_expires_at,
+                span_id,
+            } => Self::Redeliver(*queue_expires_at, *span_id),
             Next::StopAndRetryAt(at) => Self::StopAndRetry(*at),
         })
     }
 
-    /// Appends the kind and the time, empty for a kind that has none.
+    /// Appends the kind, the time and the span id of the attempt a redelivery creates, each empty for a kind that has
+    /// none.
     pub(crate) fn push_args(self, args: ScriptArgs) -> ScriptArgs {
         match self {
-            Self::Final => args.text("final").text(""),
-            Self::Stop => args.text("stop").text(""),
-            Self::Retry(at) => args.text("retry").text(at),
-            Self::Redeliver(at) => args.text("redeliver").text(at),
-            Self::StopAndRetry(at) => args.text("stop_retry").text(at),
+            Self::Final => args.text("final").text("").text(""),
+            Self::Stop => args.text("stop").text("").text(""),
+            Self::Retry(at) => args.text("retry").text(at).text(""),
+            Self::Redeliver(at, span_id) => args.text("redeliver").text(at).text(span_id),
+            Self::StopAndRetry(at) => args.text("stop_retry").text(at).text(""),
         }
     }
 }

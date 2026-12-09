@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, NodeId};
+use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, NodeId, OpId};
 use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
 
 use super::broadcast::{broadcast_call, broadcast_to};
@@ -27,7 +27,7 @@ use crate::types::{
 const LONG_LEASE: Duration = Duration::from_secs(600);
 const QUEUE_FOR: Duration = Duration::from_secs(30);
 
-fn create() -> ostrel_proto::identifiers::OpId {
+fn create() -> OpId {
     op("acme.orders.v1.Orders/Create")
 }
 
@@ -36,14 +36,14 @@ fn given(what: &str) -> SpanId {
     span_id(&format!("the dispatch of {what}"))
 }
 
-fn responder_in(name: &str, lease_ttl: Duration) -> Registration {
+fn responder_in(name: &str, lease_ttl: Duration, op: &OpId) -> Registration {
     Registration {
         lease_ttl,
         ..registration(
             &session(&format!("{name}-session")),
             NodeId::generate(),
             &group(name),
-            std::slice::from_ref(&create()),
+            std::slice::from_ref(op),
         )
     }
 }
@@ -158,7 +158,7 @@ pub async fn f264_a_first_dispatch_gives_its_attempt_the_id_it_carried_into_a_gr
 ) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
-    let responder = responder_in(GROUP, LONG_LEASE);
+    let responder = responder_in(GROUP, LONG_LEASE, &create());
     backend.register(responder.clone()).await?;
     let in_group = new_call(&create(), conformance_start());
     let in_unassigned = new_call(&create(), conformance_start());
@@ -228,7 +228,7 @@ pub async fn f265_a_retry_and_every_redelivery_of_a_unicast_call_give_their_atte
 ) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
-    let responder = responder_in(GROUP, LONG_LEASE);
+    let responder = responder_in(GROUP, LONG_LEASE, &create());
     backend.register(responder.clone()).await?;
     let call = new_call(&create(), conformance_start());
     let call_id = call.call_id;
@@ -321,7 +321,7 @@ pub async fn f266_each_branch_of_a_broadcast_and_each_retry_or_redelivery_of_a_b
     let names = ["eu", "us", "ap"];
     let mut responders = Vec::new();
     for name in names {
-        let responder = responder_in(name, LONG_LEASE);
+        let responder = responder_in(name, LONG_LEASE, &call.op);
         backend.register(responder.clone()).await?;
         responders.push(responder);
     }
@@ -408,6 +408,16 @@ pub async fn f266_each_branch_of_a_broadcast_and_each_retry_or_redelivery_of_a_b
         .await?;
     assert!(matches!(retry, Transition::Applied(_)), "{retry:?}");
 
+    second_attempts_of_branches(backend, call_id, &names, &responders, &firsts).await
+}
+
+async fn second_attempts_of_branches<B: Backend>(
+    backend: &FaultyBackend<B>,
+    call_id: CallId,
+    names: &[&'static str],
+    responders: &[Registration],
+    firsts: &[Invocation],
+) -> Result<(), ConformanceError> {
     let second_of = |name: &'static str| {
         names
             .iter()
@@ -457,9 +467,19 @@ pub async fn f267_an_attempt_that_ends_unclaimed_is_read_with_the_id_of_its_disp
 ) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
-    let responder = responder_in(GROUP, LONG_LEASE);
+    let responder = responder_in(GROUP, LONG_LEASE, &create());
     backend.register(responder.clone()).await?;
 
+    a_queue_expiry_ends_an_unclaimed_attempt(&fixture).await?;
+    a_cancel_while_queued_ends_an_unclaimed_attempt(&fixture).await?;
+    the_deadline_while_queued_ends_an_unclaimed_attempt(&fixture).await?;
+    the_deadline_ends_a_redelivery_nobody_claimed(&fixture, &responder).await
+}
+
+async fn a_queue_expiry_ends_an_unclaimed_attempt<B: Backend>(
+    fixture: &ConformanceFixture<B>,
+) -> Result<(), ConformanceError> {
+    let backend = fixture.backend();
     let expiring = new_call(&create(), conformance_start());
     let expiry = later(conformance_start(), QUEUE_FOR);
     backend.admit(expiring.clone()).await?;
@@ -486,7 +506,13 @@ pub async fn f267_an_attempt_that_ends_unclaimed_is_read_with_the_id_of_its_disp
         "its queue expiry",
     )
     .await?;
+    Ok(())
+}
 
+async fn a_cancel_while_queued_ends_an_unclaimed_attempt<B: Backend>(
+    fixture: &ConformanceFixture<B>,
+) -> Result<(), ConformanceError> {
+    let backend = fixture.backend();
     let cancelled = new_call(&create(), backend.now().await?);
     backend.admit(cancelled.clone()).await?;
     backend
@@ -516,7 +542,13 @@ pub async fn f267_an_attempt_that_ends_unclaimed_is_read_with_the_id_of_its_disp
         "a cancel while queued",
     )
     .await?;
+    Ok(())
+}
 
+async fn the_deadline_while_queued_ends_an_unclaimed_attempt<B: Backend>(
+    fixture: &ConformanceFixture<B>,
+) -> Result<(), ConformanceError> {
+    let backend = fixture.backend();
     let late = new_call(&create(), backend.now().await?);
     backend.admit(late.clone()).await?;
     backend
@@ -536,7 +568,14 @@ pub async fn f267_an_attempt_that_ends_unclaimed_is_read_with_the_id_of_its_disp
         "the deadline while queued",
     )
     .await?;
+    Ok(())
+}
 
+async fn the_deadline_ends_a_redelivery_nobody_claimed<B: Backend>(
+    fixture: &ConformanceFixture<B>,
+    responder: &Registration,
+) -> Result<(), ConformanceError> {
+    let backend = fixture.backend();
     let redelivered = new_call(&create(), backend.now().await?);
     backend.admit(redelivered.clone()).await?;
     backend
@@ -545,7 +584,7 @@ pub async fn f267_an_attempt_that_ends_unclaimed_is_read_with_the_id_of_its_disp
             unicast_to_group(1, redelivered.deadline, given("the redelivered call")),
         )
         .await?;
-    claim_next(backend, &responder, "claim-redelivered").await?;
+    claim_next(backend, responder, "claim-redelivered").await?;
     fixture.clock().advance(SHORT_LEASE)?;
     backend
         .resolve(of_attempt(
@@ -603,7 +642,7 @@ pub async fn f268_a_dispatch_sent_again_with_another_id_leaves_the_id_of_the_fir
 ) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
-    let responder = responder_in(GROUP, LONG_LEASE);
+    let responder = responder_in(GROUP, LONG_LEASE, &create());
     backend.register(responder.clone()).await?;
     let call = new_call(&create(), conformance_start());
     backend.admit(call.clone()).await?;
@@ -639,7 +678,7 @@ pub async fn f268_a_dispatch_sent_again_with_another_id_leaves_the_id_of_the_fir
 
     let broadcast = broadcast_call(conformance_start());
     backend.admit(broadcast.clone()).await?;
-    let eu = responder_in("eu", LONG_LEASE);
+    let eu = responder_in("eu", LONG_LEASE, &broadcast.op);
     backend.register(eu.clone()).await?;
     let spec = |seed: &str| DispatchSpec {
         target: Target::Broadcast {
@@ -680,7 +719,7 @@ pub async fn f269_a_redelivery_sent_again_with_another_id_leaves_the_id_of_the_f
 ) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
-    let responder = responder_in(GROUP, LONG_LEASE);
+    let responder = responder_in(GROUP, LONG_LEASE, &create());
     backend.register(responder.clone()).await?;
     let call = new_call(&create(), conformance_start());
     let call_id = call.call_id;

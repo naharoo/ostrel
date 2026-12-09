@@ -198,24 +198,10 @@ pub struct ClaimRequest {
     pub node_id: NodeId,
     pub max: u32,
     pub lease_ttl: Duration,
-    /// The ids of the attempt spans the claim may create, one for each of the `max` invocations it may take and
-    /// all different, drawn by the node: the attempts the claim creates take them in order and the ones left are
-    /// dropped. A claim sent again returns the attempts, and so the ids, of its first send whatever it carries.
-    pub attempt_span_ids: Vec<SpanId>,
-}
-
-/// Why the span ids of a claim do not fit the invocations it may take.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum ClaimSpanIdsError {
-    #[error("a claim of up to {max} invocations carries {given} span ids, one for each")]
-    Count { max: u32, given: usize },
-    #[error("a claim carries span id {span_id} for more than one attempt")]
-    Repeated { span_id: SpanId },
 }
 
 impl ClaimRequest {
-    /// Whether `other` is a send of the same claim: everything but the span ids, which a send again may draw
-    /// anew and a Backend ignores because the first send's ids stand.
+    /// Whether `other` is a send of the same claim.
     pub fn is_the_same_claim_as(&self, other: &Self) -> bool {
         let Self {
             claim_id,
@@ -224,7 +210,6 @@ impl ClaimRequest {
             node_id,
             max,
             lease_ttl,
-            attempt_span_ids: _,
         } = self;
         *claim_id == other.claim_id
             && *reg_id == other.reg_id
@@ -232,31 +217,6 @@ impl ClaimRequest {
             && *node_id == other.node_id
             && *max == other.max
             && *lease_ttl == other.lease_ttl
-    }
-
-    /// Whether the claim carries one span id for each invocation it may take and no id twice.
-    pub fn check_span_ids(&self) -> Result<(), ClaimSpanIdsError> {
-        if usize::try_from(self.max) != Ok(self.attempt_span_ids.len()) {
-            return Err(ClaimSpanIdsError::Count {
-                max: self.max,
-                given: self.attempt_span_ids.len(),
-            });
-        }
-        let mut seen = std::collections::BTreeSet::new();
-        for span_id in &self.attempt_span_ids {
-            if !seen.insert(span_id) {
-                return Err(ClaimSpanIdsError::Repeated { span_id: *span_id });
-            }
-        }
-        Ok(())
-    }
-}
-
-impl From<ClaimSpanIdsError> for crate::BackendError {
-    fn from(error: ClaimSpanIdsError) -> Self {
-        Self::Invalid {
-            detail: error.to_string(),
-        }
     }
 }
 
@@ -284,7 +244,8 @@ pub struct Invocation {
     /// When the attempt times out: its own claim plus the attempt timeout, so a redelivery counts from its claim;
     /// absent without an attempt timeout.
     pub attempt_deadline: Option<Ts>,
-    /// The id of the attempt's span, the one its claim carried. Absent for an attempt stored before span ids.
+    /// The id of the attempt's span, the one its dispatch carried. Absent for an attempt dispatched before
+    /// dispatches carried ids.
     pub attempt_span_id: Option<SpanId>,
 }
 
@@ -681,7 +642,8 @@ pub struct AttemptRecord {
     /// Set once the attempt ended, together with `ended_at`.
     pub outcome: Option<Outcome>,
     pub ended_at: Option<Ts>,
-    /// The id of the attempt's span, the one its claim carried. Absent for an attempt stored before span ids.
+    /// The id of the attempt's span, the one its dispatch carried. Absent for an attempt dispatched before
+    /// dispatches carried ids.
     pub span_id: Option<SpanId>,
 }
 
