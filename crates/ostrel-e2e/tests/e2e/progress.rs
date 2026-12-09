@@ -494,7 +494,10 @@ async fn a_responder_that_reports_no_progress_is_stopped_and_its_call_ends_progr
             GRACE,
         )
         .await?;
-    responder.kill().await?;
+    let session = cluster.session_serving(Orders::CREATE, "warehouse").await?;
+    cluster
+        .kill_responder(&mut responder, None, &session)
+        .await?;
     cluster
         .advance_clock(LEASE_TTL + Duration::from_secs(1))
         .await?;

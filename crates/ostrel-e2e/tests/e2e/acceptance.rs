@@ -10,6 +10,7 @@ use ostrel_e2e::proxy::Proxy;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use ostrel_sdk::{CancelReason, Completion, Executed, OutcomeCode};
+use ostrel_testkit::billing_contract::Invoices;
 use prost::Message as _;
 use prost_types::FileDescriptorSet;
 
@@ -110,7 +111,12 @@ async fn a_killed_responder_process_ends_its_call_responder_lost_within_a_lease_
         ..
     } = cluster.timing();
 
-    responder.kill().await?;
+    let session = cluster
+        .session_serving(Invoices::ISSUE, "warehouse")
+        .await?;
+    cluster
+        .kill_responder(&mut responder, None, &session)
+        .await?;
     let first_move = lease_ttl
         .checked_sub(SHORT_OF_THE_LEASE)
         .ok_or("the lease is shorter than the margin the clock stops short of it by")?;

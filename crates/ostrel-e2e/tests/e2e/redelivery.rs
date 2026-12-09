@@ -145,7 +145,10 @@ async fn a_call_whose_redeliveries_are_used_up_waits_in_backoff_before_its_next_
         .event("the first attempt starting", &started, GRACE)
         .await?;
 
-    first.kill().await?;
+    let first_session = cluster.session_serving(Orders::CREATE, "warehouse").await?;
+    cluster
+        .kill_responder(&mut first, None, &first_session)
+        .await?;
     cluster
         .advance_clock(LEASE_TTL + Duration::from_secs(1))
         .await?;
@@ -153,7 +156,12 @@ async fn a_call_whose_redeliveries_are_used_up_waits_in_backoff_before_its_next_
     second
         .event("the redelivered attempt starting", &started, GRACE)
         .await?;
-    second.kill().await?;
+    let second_session = cluster
+        .session_serving_besides(Orders::CREATE, "warehouse", &[&first_session])
+        .await?;
+    cluster
+        .kill_responder(&mut second, None, &second_session)
+        .await?;
     cluster
         .advance_clock(LEASE_TTL + Duration::from_secs(1))
         .await?;

@@ -282,11 +282,22 @@ impl Cluster {
         op: &str,
         group: &str,
     ) -> Result<LiveSession, ClusterError> {
+        self.session_serving_besides(op, group, &[]).await
+    }
+
+    /// As [`Cluster::session_serving`], for a responder started after those whose Sessions are `known`.
+    pub async fn session_serving_besides(
+        &self,
+        op: &str,
+        group: &str,
+        known: &[&LiveSession],
+    ) -> Result<LiveSession, ClusterError> {
         let registered = self
             .redis
             .registered_sessions_of(op, |registered_group| registered_group == group)
             .await?;
-        let ended = self.ended_sessions();
+        let mut ended = self.ended_sessions();
+        ended.extend(known.iter().map(|session| session.as_str().to_owned()));
         the_one_live_session(&registered, &ended).map_err(|live| ClusterError::SessionNotTold {
             op: op.to_owned(),
             group: group.to_owned(),
