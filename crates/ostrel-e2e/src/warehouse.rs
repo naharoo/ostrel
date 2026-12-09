@@ -71,6 +71,9 @@ pub enum Behaviour {
     AfterCancelledOnFirstAttempt(String),
     /// Answers once the named gate is released.
     Gate(String),
+    /// Answers once the named gate is released, or says `cancelled` and returns if the attempt is stopped:
+    /// a stop that came before the handler started is seen first, whatever state the gate is in.
+    GateUnlessStopped(String),
     /// Panics with the marker once the named gate is released.
     PanicAfterGate { gate: String, marker: String },
     /// Reports its progress once the `report` gate is released, then answers once the `finish` gate is released,
@@ -130,6 +133,7 @@ impl Behaviour {
                 format!("after-cancelled-first:{name}:{tag}")
             }
             Self::Gate(name) => format!("gate:{name}:{tag}"),
+            Self::GateUnlessStopped(name) => format!("gate-unless-stopped:{name}:{tag}"),
             Self::PanicAfterGate { gate, marker } => format!("panic-gate:{gate}:{marker}:{tag}"),
             Self::ReportsProgress { report, finish } => {
                 format!("reports:{report}:{finish}:{tag}")
@@ -165,6 +169,7 @@ impl Behaviour {
                 Self::AfterCancelledOnFirstAttempt(name.to_owned())
             }
             (Some("gate"), Some(name)) => Self::Gate(name.to_owned()),
+            (Some("gate-unless-stopped"), Some(name)) => Self::GateUnlessStopped(name.to_owned()),
             (Some("panic-gate"), Some(gate)) => Self::PanicAfterGate {
                 gate: gate.to_owned(),
                 marker: parts
@@ -249,6 +254,7 @@ impl Behaviour {
             | Self::AfterCancelled(_)
             | Self::AfterCancelledOnFirstAttempt(_)
             | Self::Gate(_)
+            | Self::GateUnlessStopped(_)
             | Self::ReportsProgress { .. }
             | Self::ReportsTwice { .. }
             | Self::DeclaredError
@@ -276,6 +282,7 @@ impl Behaviour {
             Self::Answer
             | Self::Hang
             | Self::Gate(_)
+            | Self::GateUnlessStopped(_)
             | Self::ReportsProgress { .. }
             | Self::ReportsTwice { .. }
             | Self::Panic(_)
@@ -340,6 +347,13 @@ impl Warehouse {
                 }
             }
             Behaviour::Gate(name) => self.gates.wait(&name).await,
+            Behaviour::GateUnlessStopped(name) => {
+                tokio::select! {
+                    biased;
+                    _stopped = ctx.cancelled() => (self.report)("cancelled", order_id),
+                    () = self.gates.wait(&name) => {}
+                }
+            }
             Behaviour::ReportsProgress { report, finish } => {
                 self.gates.wait(&report).await;
                 if ctx
@@ -447,6 +461,7 @@ fn create_failure<E>(
         | Behaviour::AfterCancelled(_)
         | Behaviour::AfterCancelledOnFirstAttempt(_)
         | Behaviour::Gate(_)
+        | Behaviour::GateUnlessStopped(_)
         | Behaviour::PanicAfterGate { .. }
         | Behaviour::ReportsProgress { .. }
         | Behaviour::ReportsTwice { .. }
@@ -501,6 +516,7 @@ pub fn shipping_reply(parcel_id: &str) -> Handled {
         | Behaviour::AfterCancelled(_)
         | Behaviour::AfterCancelledOnFirstAttempt(_)
         | Behaviour::Gate(_)
+        | Behaviour::GateUnlessStopped(_)
         | Behaviour::ReportsProgress { .. }
         | Behaviour::ReportsTwice { .. }
         | Behaviour::Panic(_)

@@ -714,7 +714,22 @@ impl Cluster {
     ) -> Result<ResponderProcess, ClusterError> {
         let mut args =
             Self::responder_args(&self.node(node).data_endpoint(), group, capacity, false);
-        args.clock_ahead_ms = u64::try_from(ahead.as_millis()).map_err(io_error)?;
+        args.clock_ahead_ms = i64::try_from(ahead.as_millis()).map_err(io_error)?;
+        Ok(ResponderProcess::start(&self.responder_binary, &args)?)
+    }
+
+    /// Starts a responder process whose clock runs `behind` the clock the nodes read, so that it reads the
+    /// deadline of every attempt it is given `behind` later than the nodes do.
+    pub fn responder_clock_behind(
+        &self,
+        node: usize,
+        group: &str,
+        capacity: u32,
+        behind: Duration,
+    ) -> Result<ResponderProcess, ClusterError> {
+        let mut args =
+            Self::responder_args(&self.node(node).data_endpoint(), group, capacity, false);
+        args.clock_ahead_ms = -i64::try_from(behind.as_millis()).map_err(io_error)?;
         Ok(ResponderProcess::start(&self.responder_binary, &args)?)
     }
 

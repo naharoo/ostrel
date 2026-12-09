@@ -986,11 +986,7 @@ async fn stopped_after_each(
         advance(*span).await;
         tokio::task::yield_now().await;
         if index + 1 == spans.len() {
-            within_real_time(
-                "the stopped handler to finish",
-                attempts.finish_next(),
-            )
-            .await;
+            within_real_time("the stopped handler to finish", attempts.finish_next()).await;
         }
         told.push(stopped.load(Ordering::SeqCst));
     }

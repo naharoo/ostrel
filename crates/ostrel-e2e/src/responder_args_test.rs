@@ -82,7 +82,10 @@ fn a_responder_reads_the_time_as_it_is_when_the_command_line_names_no_clock_offs
 fn a_clock_offset_of_zero_is_not_written_to_the_command_line() {
     let line = args().to_args();
 
-    assert_eq!(ResponderArgs::parse(line.clone()).map(|parsed| parsed.clock_ahead_ms), Ok(0));
+    assert_eq!(
+        ResponderArgs::parse(line.clone()).map(|parsed| parsed.clock_ahead_ms),
+        Ok(0)
+    );
     assert!(!line.contains(&"--clock-ahead-ms".to_owned()));
 }
 

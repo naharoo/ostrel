@@ -33,9 +33,9 @@ pub struct ResponderArgs {
     /// Where the responder asks for its tokens, when that is not the token endpoint its endpoint serves: a
     /// relay in front of the gateway does not serve one.
     pub token_endpoint: Option<String>,
-    /// How far the responder's clock runs ahead of the system clock, in milliseconds: the deadlines it reads of
-    /// its attempts are measured against it.
-    pub clock_ahead_ms: u64,
+    /// How far the responder's clock runs ahead of the system clock, in milliseconds, or behind it when negative:
+    /// the deadlines it reads of its attempts are measured against it.
+    pub clock_ahead_ms: i64,
     /// The group in which the responder serves the shipping contract in a registration of its own, beside the one
     /// `shipping` asks for: one op served in two registrations of one Session. A cluster that pushed the shipping
     /// contract accepts it; the orders contract has no op a caller can target at a group.
@@ -120,7 +120,7 @@ impl ResponderArgs {
         if let Some(token_endpoint) = &self.token_endpoint {
             args.extend(["--token-endpoint".to_owned(), token_endpoint.clone()]);
         }
-        if self.clock_ahead_ms > 0 {
+        if self.clock_ahead_ms != 0 {
             args.extend([
                 "--clock-ahead-ms".to_owned(),
                 self.clock_ahead_ms.to_string(),
