@@ -1148,3 +1148,39 @@ async fn a_pass_serves_no_more_waiters_at_once_than_its_bound() {
         "the bound's worth of reads start together, and the next one starts when one of them ends"
     );
 }
+
+#[tokio::test]
+async fn a_group_whose_notification_is_served_while_the_wait_is_in_flight_still_dispatches_the_call()
+ {
+    let (fixture, _) = patient().await;
+    let waiters = Waiters::new(ROOM);
+    let in_flight = fixture.backend.hold_next_wait();
+    let admitting_node = dispatcher(&fixture, first()).holding(&waiters);
+    let notified_node = dispatcher(&fixture, first()).holding(&waiters);
+
+    let (dispatched, ()) = tokio::join!(
+        async {
+            admitting_node
+                .dispatch(&dispatchable(&fixture))
+                .await
+                .expect("the call waits")
+        },
+        async {
+            in_flight.entered().await;
+            serve_group(&fixture);
+            notified_node.membership_changed(&fixture.admitted.op).await;
+            assert!(!waiters.holds(&fixture.admitted.call_id));
+            in_flight.release();
+        }
+    );
+
+    assert!(
+        matches!(&dispatched, Dispatched::Queued { group, .. } if group.to_string() == "eu"),
+        "{dispatched:?}"
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Queued)
+    );
+    assert!(!waiters.holds(&fixture.admitted.call_id));
+}
