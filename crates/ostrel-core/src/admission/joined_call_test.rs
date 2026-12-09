@@ -21,6 +21,22 @@ fn a_joiner_whose_time_ends_with_the_call_keeps_that_deadline() {
     assert_eq!(values(at(100)).deadline_of_joiner(at(100)), at(100));
 }
 
+#[test]
+fn a_joiner_one_microsecond_before_the_call_ends_keeps_its_own_deadline() {
+    let call = at(100);
+    let own = Ts::try_from(call.unix_micros() - 1).unwrap();
+
+    assert_eq!(values(call).deadline_of_joiner(own), own);
+}
+
+#[test]
+fn a_joiner_one_microsecond_after_the_call_ends_with_the_call() {
+    let call = at(100);
+    let own = Ts::try_from(call.unix_micros() + 1).unwrap();
+
+    assert_eq!(values(call).deadline_of_joiner(own), call);
+}
+
 fn values(call_deadline: Ts) -> JoinedValues {
     JoinedValues {
         revision: 1,
