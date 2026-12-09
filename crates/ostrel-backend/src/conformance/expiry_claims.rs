@@ -4,7 +4,7 @@ use ostrel_proto::identifiers::{OpId, Ts};
 
 use super::dedup::concurrently;
 use super::samples::{
-    DISPATCH_GRACE, dispatch_to, group, later, new_call, node, op, parse, subjects,
+    DISPATCH_GRACE, dispatch_to, earlier, group, later, new_call, node, op, parse, subjects,
 };
 use super::scenarios::{CLAIM_TTL, GROUP};
 use super::{
@@ -122,7 +122,7 @@ pub async fn f288_a_reaper_claim_whose_answer_was_lost_and_is_sent_again_returns
     Ok(())
 }
 
-pub async fn f289_a_repeated_claim_hides_its_entries_again_for_the_claim_ttl_from_the_repeat<
+pub async fn f289_a_repeated_claim_returns_its_entries_and_leaves_the_hold_where_the_first_claim_put_it<
     F: BackendFactory,
 >(
     factory: &F,
@@ -144,17 +144,50 @@ pub async fn f289_a_repeated_claim_hides_its_entries_again_for_the_claim_ttl_fro
 
     fixture
         .clock()
-        .set(later(claim_time(), Duration::from_secs(35)))?;
+        .set(later(claim_time(), Duration::from_secs(29)))?;
     assert_eq!(
         anonymous_claim(backend, KIND).await?,
         Vec::<String>::new(),
-        "the hold of the first claim has ended, and the entries are still hidden for the repeat's hold"
+        "the entries are still hidden before the hold of the first claim ends"
     );
-    fixture.clock().set(later(repeated_at, CLAIM_TTL))?;
+    fixture.clock().set(later(claim_time(), CLAIM_TTL))?;
     assert_eq!(
         anonymous_claim(backend, KIND).await?,
         named(&calls),
-        "the repeat's hold ends a claim ttl after the repeat and the entries are due again"
+        "the hold ended a claim ttl after the first claim: the repeat did not extend it"
+    );
+    Ok(())
+}
+
+pub async fn f307_a_claim_repeated_one_microsecond_before_its_hold_ends_leaves_the_entries_due_for_another_claim_at_that_instant<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let calls = admit_calls(backend, 2).await?;
+    fixture.clock().set(claim_time())?;
+    fixture.faults().drop_claims(1);
+    repeatable(backend, "reaper-a", KIND).await?;
+
+    let hold_ends = later(claim_time(), CLAIM_TTL);
+    fixture.clock().set(earlier(hold_ends, ONE_MICROSECOND))?;
+    assert_eq!(
+        claimed_calls(&repeatable(backend, "reaper-a", KIND).await?),
+        named(&calls),
+        "the repeat, one microsecond before the hold ends, returns the entries"
+    );
+    assert_eq!(
+        anonymous_claim(backend, KIND).await?,
+        Vec::<String>::new(),
+        "they are still hidden from another claim at that instant"
+    );
+    fixture.clock().set(hold_ends)?;
+    assert_eq!(
+        anonymous_claim(backend, KIND).await?,
+        named(&calls),
+        "one microsecond later the hold the first claim set has ended, whatever the repeat did"
     );
     Ok(())
 }

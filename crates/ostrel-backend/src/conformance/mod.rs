@@ -354,7 +354,7 @@ pub use dispatch_span_ids::{
 };
 pub use expiry_claims::{
     f288_a_reaper_claim_whose_answer_was_lost_and_is_sent_again_returns_the_same_entries,
-    f289_a_repeated_claim_hides_its_entries_again_for_the_claim_ttl_from_the_repeat,
+    f289_a_repeated_claim_returns_its_entries_and_leaves_the_hold_where_the_first_claim_put_it,
     f290_a_claim_sent_again_after_its_hold_lapsed_claims_the_due_entries_afresh,
     f291_a_claim_sent_again_does_not_return_entries_another_claim_took_after_its_hold_lapsed,
     f292_a_claim_id_sent_again_with_another_batch_or_ttl_is_invalid_and_writes_nothing,
@@ -367,6 +367,7 @@ pub use expiry_claims::{
     f304_an_entry_moved_back_to_due_and_claimed_by_another_claim_in_the_same_instant_is_that_claims_alone,
     f305_a_claim_whose_hold_lapsed_neither_releases_nor_repeats_the_entries_of_the_repeatable_claim_that_took_them,
     f306_an_entry_moved_after_the_claim_is_neither_returned_by_a_repeat_nor_made_due_by_a_release,
+    f307_a_claim_repeated_one_microsecond_before_its_hold_ends_leaves_the_entries_due_for_another_claim_at_that_instant,
 };
 pub use invocation_fields::{
     f206_an_invocation_carries_the_declared_errors_progress_interval_and_tenant_of_its_call,
@@ -723,7 +724,7 @@ macro_rules! run_conformance {
             f286_a_continuation_of_another_registration_or_a_garbled_one_is_invalid_and_writes_nothing,
             f287_a_continuation_whose_entry_left_the_queue_goes_on_after_its_place_and_not_from_the_head,
             f288_a_reaper_claim_whose_answer_was_lost_and_is_sent_again_returns_the_same_entries,
-            f289_a_repeated_claim_hides_its_entries_again_for_the_claim_ttl_from_the_repeat,
+            f289_a_repeated_claim_returns_its_entries_and_leaves_the_hold_where_the_first_claim_put_it,
             f290_a_claim_sent_again_after_its_hold_lapsed_claims_the_due_entries_afresh,
             f291_a_claim_sent_again_does_not_return_entries_another_claim_took_after_its_hold_lapsed,
             f292_a_claim_id_sent_again_with_another_batch_or_ttl_is_invalid_and_writes_nothing,
@@ -741,6 +742,7 @@ macro_rules! run_conformance {
             f304_an_entry_moved_back_to_due_and_claimed_by_another_claim_in_the_same_instant_is_that_claims_alone,
             f305_a_claim_whose_hold_lapsed_neither_releases_nor_repeats_the_entries_of_the_repeatable_claim_that_took_them,
             f306_an_entry_moved_after_the_claim_is_neither_returned_by_a_repeat_nor_made_due_by_a_release,
+            f307_a_claim_repeated_one_microsecond_before_its_hold_ends_leaves_the_entries_due_for_another_claim_at_that_instant,
             f279_a_report_id_of_one_attempt_is_a_new_report_on_the_next_attempt_of_the_branch,
             f280_the_branches_of_a_broadcast_that_report_with_one_id_make_two_reports,
             f281_a_retry_dispatched_while_the_attempt_it_stopped_still_stops_has_an_id_of_its_own,

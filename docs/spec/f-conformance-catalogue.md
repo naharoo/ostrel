@@ -119,7 +119,7 @@ F285 a claim id sent again with another continuation, or with none, or one made 
 F286 a continuation handed out for another registration, and a garbled one, are Invalid and write nothing: the claim id stays free and a continuation of the registration is accepted
 F287 a continuation whose entry left the queue is placed by its order (its score and then its member) and the claim that carries it takes the entry after it, not the older entries ahead that a freed place now admits
 F288 a reaper claim by id whose answer was lost and is sent again returns the same entries, still hidden from another reaper
-F289 a repeated claim hides its entries again for the claim ttl from the repeat, not from the first claim
+F289 a repeated claim returns the entries it still holds and leaves the hold where the first claim put it: another claim finds them due a claim ttl after the first claim
 F290 a claim sent again after its hold lapsed claims the due entries afresh
 F291 a claim sent again does not return entries another claim took after its hold lapsed, and does not extend that claim's hold
 F292 a claim id sent again with another batch or claim ttl is Invalid and writes nothing: the hold is not renewed
@@ -137,3 +137,4 @@ F303 a result the stopping attempt produces after the deadline wins over the end
 F304 an entry its own transition moved back to due, taken by another claim in the same instant with the same claim ttl, is that claim's alone: a repeat of the first claim does not return it and a release of the first claim does not make it due
 F305 a claim whose hold lapsed, after another repeatable claim took its entries, neither releases them nor repeats them: its release makes nothing due and the lapsed id claims afresh
 F306 an entry a transition moved after the claim (a node lease renewed by a heartbeat) is not returned by a repeat and is not made due by a release; it is due where the transition put it
+F307 a claim repeated one microsecond before its hold ends leaves the entries due for another claim at the hold's end
