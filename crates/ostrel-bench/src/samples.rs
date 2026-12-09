@@ -9,6 +9,52 @@ pub enum SummaryError {
     NoSamples,
     #[error("a rate was asked of a run that took no time")]
     NoTime,
+    #[error("`{first}` and `{other}` are not runs of one benchmark")]
+    DifferentBenchmarks { first: String, other: String },
+    #[error("runs of `{name}` took {first} and {other} samples")]
+    DifferentSamples {
+        name: String,
+        first: usize,
+        other: usize,
+    },
+    #[error("only some runs of `{name}` have a rate")]
+    RateInSomeRuns { name: String },
+}
+
+/// The median and the extremes of the runs of one number.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spread<T> {
+    pub median: T,
+    pub min: T,
+    pub max: T,
+}
+
+/// One benchmark over all its runs: the spread of each number its rows carry.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Aggregate {
+    pub name: String,
+    pub runs: usize,
+    /// The samples of each run.
+    pub n: usize,
+    pub p50: Spread<Duration>,
+    pub p99: Spread<Duration>,
+    pub max: Spread<Duration>,
+    pub rate: Option<Spread<f64>>,
+}
+
+/// The median (the mean of the two middle values for an even count) and the extremes of `values`.
+pub fn spread_of_durations(_values: &[Duration]) -> Result<Spread<Duration>, SummaryError> {
+    Err(SummaryError::NoTime)
+}
+
+/// The median (the mean of the two middle values for an even count) and the extremes of `values`.
+pub fn spread_of_rates(_values: &[f64]) -> Result<Spread<f64>, SummaryError> {
+    Err(SummaryError::NoTime)
+}
+
+/// The runs of one benchmark as one row of spreads.
+pub fn aggregate(_rows: &[Row]) -> Result<Aggregate, SummaryError> {
+    Err(SummaryError::NoTime)
 }
 
 /// One benchmark: its name, how many samples it took and what they say.

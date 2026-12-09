@@ -23,6 +23,10 @@ pub enum ArgsError {
     NoPoll,
     #[error("`--watch-connections` is zero: the parties of a watch need a connection")]
     NoConnections,
+    #[error("`--runs` is zero: a benchmark needs at least one run")]
+    NoRuns,
+    #[error("`--connections` is zero: the benchmark that opens connections needs at least one")]
+    NoConnectionsToOpen,
     #[error("`{0}` is not a Backend the harness runs on: redis, memory or both")]
     UnknownBackend(String),
 }
@@ -49,6 +53,10 @@ pub struct Options {
     pub poll_ms: Option<u64>,
     /// How many client connections the parties of the watch benchmark share.
     pub watch_connections: usize,
+    /// How many times each benchmark runs, each on a rig of its own.
+    pub runs: usize,
+    /// How many connections the connections benchmark tries to hold open on one node.
+    pub connections: usize,
 }
 
 impl Options {
@@ -65,6 +73,8 @@ impl Options {
             calls: DEFAULT_CALLS,
             poll_ms: None,
             watch_connections: DEFAULT_WATCH_CONNECTIONS,
+            runs: 0,
+            connections: 0,
         };
         let mut args = args.into_iter();
         while let Some(flag) = args.next() {

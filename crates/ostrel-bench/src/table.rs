@@ -2,7 +2,13 @@
 
 use std::time::Duration;
 
-use crate::samples::Row;
+use crate::samples::{Aggregate, Row};
+
+/// The table of benchmarks that ran several times: the lines of `notes` first, then a header, a rule and a line
+/// for each benchmark, every number as `median [min-max]` over its runs.
+pub fn render_runs(_notes: &[String], _rows: &[Aggregate]) -> String {
+    String::new()
+}
 
 const HEADER: [&str; 6] = ["name", "n", "p50 ms", "p99 ms", "max ms", "rate /s"];
 
