@@ -448,6 +448,7 @@ struct Programmed {
     reopen_gate: Option<Arc<tokio::sync::Semaphore>>,
     reopen_entered: Option<Arc<tokio::sync::Notify>>,
     reopen_panics: usize,
+    authentication_gate: Option<(Arc<tokio::sync::Semaphore>, Arc<tokio::sync::Notify>)>,
 }
 
 /// What the fake use cases were asked, in the order they were asked.
@@ -756,6 +757,15 @@ impl FakeNode {
         WatchGate(gate)
     }
 
+    /// Every authentication of a Session is held, once asked, until the returned gate lets one through: the
+    /// node has read the `Hello` and has not yet answered it.
+    pub(crate) fn will_hold_the_authentication(&self) -> AuthenticationGate {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let entered = Arc::new(tokio::sync::Notify::new());
+        self.programmed().authentication_gate = Some((Arc::clone(&gate), Arc::clone(&entered)));
+        AuthenticationGate { gate, entered }
+    }
+
     /// Every claim is held, once asked, until the returned gate lets one through.
     pub(crate) fn will_hold_the_claims(&self) -> ClaimGate {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
@@ -880,6 +890,14 @@ impl FakeNode {
         Arc::new(move |token| {
             let node = node.clone();
             Box::pin(async move {
+                let held = node.programmed().authentication_gate.clone();
+                if let Some((gate, entered)) = held {
+                    entered.notify_one();
+                    gate.acquire()
+                        .await
+                        .expect("the gate stays open for the life of the node")
+                        .forget();
+                }
                 node.asked().authenticated.push(token.unwrap_or_default());
                 node.programmed()
                     .authentications
@@ -1419,6 +1437,39 @@ pub(crate) async fn open_session(
     ResponderSession { client, server }
 }
 
+/// Opens a Session whose node has read the `Hello` and not yet opened the Session when `queued` is sent behind
+/// it: the order a real connection cannot be made to take, because the node reads its first frame before any
+/// other. The open is held until the frames are queued, and it has not ended before then.
+pub(crate) async fn open_session_with_frames_queued_during_the_open(
+    node: &FakeNode,
+    queued: &[SessionClientFrame],
+) -> ResponderSession {
+    let gate = node.will_hold_the_authentication();
+    let (client, frames) = frame_channel::<SessionClientFrame>();
+    client.send(hello()).await.expect("the conversation reads");
+    let service = node.service();
+    let caller = authenticated_client().await;
+    let opening = tokio::spawn(async move {
+        crate::gateway::session::serve(&service, caller, supported_sdk(), Box::pin(frames)).await
+    });
+    gate.entered().await;
+    assert!(
+        !opening.is_finished(),
+        "the open waits for the authentication the node was asked for"
+    );
+    for frame in queued {
+        client
+            .send(frame.clone())
+            .await
+            .expect("the conversation reads");
+    }
+    gate.open_one();
+    let server = within_real_time("the session to be opened or refused", opening)
+        .await
+        .expect("the open ran to its end");
+    ResponderSession { client, server }
+}
+
 /// Opens a Session whose stream breaks right behind its `Hello`, as a transport failure does.
 pub(crate) async fn open_broken_session(node: &FakeNode, status: Status) -> ResponderSession {
     let (client, frames) = frame_channel::<SessionClientFrame>();
@@ -1662,6 +1713,27 @@ pub(crate) struct ClaimGate(Arc<tokio::sync::Semaphore>);
 impl ClaimGate {
     pub(crate) fn open_one(&self) {
         self.0.add_permits(1);
+    }
+}
+
+/// Lets the authentications of a Session a test held open through one at a time, and says when one was asked.
+pub(crate) struct AuthenticationGate {
+    gate: Arc<tokio::sync::Semaphore>,
+    entered: Arc<tokio::sync::Notify>,
+}
+
+impl AuthenticationGate {
+    pub(crate) fn open_one(&self) {
+        self.gate.add_permits(1);
+    }
+
+    /// Ready once the node has read a `Hello` and asked to authenticate it.
+    pub(crate) async fn entered(&self) {
+        within_real_time(
+            "the node to ask for the authentication of the hello",
+            self.entered.notified(),
+        )
+        .await;
     }
 }
 

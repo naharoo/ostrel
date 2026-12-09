@@ -18,8 +18,8 @@ use super::*;
 use crate::gateway::session::frames::wire_attempt;
 use crate::gateway::test_support::{
     FakeNode, SESSION, attempt_of, hello, hello_resuming, node_id, open_broken_session,
-    open_session, refused, reg_id, register, registered as registration, session_frame,
-    session_token,
+    open_session, open_session_with_frames_queued_during_the_open, refused, reg_id, register,
+    registered as registration, session_frame, session_token,
 };
 
 /// Long enough for the claims of a Session to come due several times over.
@@ -118,6 +118,94 @@ async fn a_frame_a_responder_sent_before_its_welcome_is_refused() {
     assert!(
         node.asked().registered.is_empty(),
         "a frame sent too early is not carried out"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_frame_queued_while_the_node_opens_the_session_is_refused_by_the_rule_of_the_welcome() {
+    let node = FakeNode::new();
+    node.will_register(Ok(registration()));
+
+    let refusal = open_session_with_frames_queued_during_the_open(
+        &node,
+        &[session_frame(Client::Register(register()))],
+    )
+    .await
+    .refusal();
+
+    assert_eq!(
+        refused(&refusal),
+        (
+            Code::InvalidArgument,
+            "a session sends no frame before its welcome"
+        )
+    );
+    assert_eq!(
+        node.asked().authenticated.len(),
+        1,
+        "the node opened the session and read the queue after it"
+    );
+    assert!(
+        node.asked().registered.is_empty(),
+        "a frame sent too early is not carried out"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_hello_queued_while_the_node_opens_the_session_is_refused_as_a_frame_before_the_welcome()
+ {
+    let node = FakeNode::new();
+
+    let refusal = open_session_with_frames_queued_during_the_open(&node, &[hello()])
+        .await
+        .refusal();
+
+    assert_eq!(
+        refused(&refusal),
+        (
+            Code::InvalidArgument,
+            "a session sends no frame before its welcome"
+        )
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_frame_refused_before_the_welcome_is_carried_out_after_it() {
+    let node = FakeNode::new();
+    node.will_register(Ok(registration()));
+    let mut session = open_session_with_frames_queued_during_the_open(&node, &[]).await;
+    session.welcome().await;
+
+    session
+        .send(session_frame(Client::Register(register())))
+        .await;
+
+    assert_eq!(
+        session.next_frame().await.frame,
+        Some(Server::Registered(Registered {
+            reg_ref: "the-orders".to_owned(),
+            reg_id: reg_id().to_string(),
+            lease_expires_at: Some(Timestamp {
+                seconds: 1_800_000_030,
+                nanos: 0,
+            }),
+        }))
+    );
+    assert_eq!(node.asked().registered.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_hello_after_the_welcome_is_refused_as_a_second_hello() {
+    let node = FakeNode::new();
+    let mut session = open_session_with_frames_queued_during_the_open(&node, &[]).await;
+    session.welcome().await;
+
+    session.send(hello()).await;
+
+    let closed = session.closed().await;
+    assert_eq!(
+        refused(&closed),
+        (Code::InvalidArgument, "a session is opened by one hello")
     );
 }
 
