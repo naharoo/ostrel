@@ -75,10 +75,16 @@ pub enum RegistrationError {
     OpListedTwice { op: OpId },
     #[error(transparent)]
     Labels(#[from] InstanceLabelsError),
-    #[error("the contract `{contract}` is registered twice in the group `{group}`")]
+    #[error(
+        "the contract `{contract}` is registered twice in the group `{group}`, by registrations {first} and {second}"
+    )]
     RegistrationRepeated {
         contract: ContractPackage,
         group: GroupName,
+        /// The place of the earlier registration among those declared, counted from one.
+        first: usize,
+        /// The place of the later one.
+        second: usize,
     },
     #[error("the ops of one registration belong to two contracts, `{first}` and `{other}`")]
     OpsOfTwoContracts {

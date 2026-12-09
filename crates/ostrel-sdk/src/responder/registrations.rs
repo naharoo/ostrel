@@ -113,6 +113,8 @@ impl Registrations {
                 return Err(RegistrationError::RegistrationRepeated {
                     contract: registration.contract().clone(),
                     group: registration.group().clone(),
+                    first: 0,
+                    second: 0,
                 });
             }
             held.push(Held {

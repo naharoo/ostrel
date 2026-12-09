@@ -60,7 +60,13 @@ async fn a_responder_without_a_group_is_refused_before_it_reaches_the_node() {
 
     assert_eq!(
         ended,
-        Err(ServeError::Registration(RegistrationError::GroupMissing))
+        Err(ServeError::Registration(
+            RegistrationError::InRegistration {
+                position: 1,
+                group: None,
+                source: Box::new(RegistrationError::GroupMissing),
+            }
+        ))
     );
     assert_eq!(node.tokens(), Vec::<String>::new());
 }
@@ -77,9 +83,15 @@ async fn the_labels_of_a_responder_are_checked_against_the_bounds_before_it_reac
 
     assert_eq!(
         ended,
-        Err(ServeError::Registration(RegistrationError::Labels(
-            InstanceLabelsError::TooMany { count: 17 }
-        )))
+        Err(ServeError::Registration(
+            RegistrationError::InRegistration {
+                position: 1,
+                group: Some("billing".to_owned()),
+                source: Box::new(RegistrationError::Labels(InstanceLabelsError::TooMany {
+                    count: 17
+                })),
+            }
+        ))
     );
     assert_eq!(node.tokens(), Vec::<String>::new());
 }
@@ -94,9 +106,15 @@ async fn the_ops_a_responder_serves_are_checked_against_its_handlers_before_it_r
 
     assert_eq!(
         ended,
-        Err(ServeError::Registration(RegistrationError::OpNotHandled {
-            op: "acme.orders.v1.Orders/Cancel".parse().expect("an op id")
-        }))
+        Err(ServeError::Registration(
+            RegistrationError::InRegistration {
+                position: 1,
+                group: Some("billing".to_owned()),
+                source: Box::new(RegistrationError::OpNotHandled {
+                    op: "acme.orders.v1.Orders/Cancel".parse().expect("an op id")
+                }),
+            }
+        ))
     );
 }
 
@@ -772,6 +790,8 @@ async fn a_second_registration_of_one_contract_in_one_group_is_refused_before_it
             RegistrationError::RegistrationRepeated {
                 contract: "acme.orders.v1".parse().expect("a package"),
                 group: "billing".parse().expect("a group"),
+                first: 1,
+                second: 2,
             }
         ))
     );
@@ -958,7 +978,13 @@ async fn the_ready_signal_fails_with_the_build_refusal_of_a_responder_that_never
 
     let ended = serve.run().await;
 
-    let refused = Err(ServeError::Registration(RegistrationError::GroupMissing));
+    let refused = Err(ServeError::Registration(
+        RegistrationError::InRegistration {
+            position: 1,
+            group: None,
+            source: Box::new(RegistrationError::GroupMissing),
+        },
+    ));
     assert_eq!(ended, refused);
     assert_eq!(waiting.await, refused);
 }

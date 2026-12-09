@@ -119,11 +119,13 @@ fn a_second_registration_for_one_contract_in_one_group_is_refused() {
                 .parse::<ContractPackage>()
                 .expect("a package"),
             group: "orders-group".parse::<GroupName>().expect("a group"),
+            first: 1,
+            second: 2,
         }
     );
     assert_eq!(
         error.to_string(),
-        "the contract `acme.orders.v1` is registered twice in the group `orders-group`"
+        "the contract `acme.orders.v1` is registered twice in the group `orders-group`, by registrations 1 and 2"
     );
 }
 
@@ -321,7 +323,7 @@ fn of_two_registrations_at_fault_the_first_in_declaration_order_is_reported() {
 }
 
 #[test]
-fn the_only_registration_of_a_responder_is_refused_without_a_position() {
+fn the_only_registration_of_a_responder_is_refused_as_the_first() {
     let declared = vec![(
         Draft {
             capacity: Some(0),
@@ -332,7 +334,11 @@ fn the_only_registration_of_a_responder_is_refused_without_a_position() {
 
     assert_eq!(
         Registrations::of(declared).expect_err("a capacity of zero"),
-        RegistrationError::Capacity(CapacityError::Zero)
+        in_registration(
+            1,
+            Some("orders-group"),
+            RegistrationError::Capacity(CapacityError::Zero)
+        )
     );
 }
 
@@ -408,7 +414,11 @@ fn a_registration_that_declares_more_labels_than_an_instance_may_is_refused_when
 
     assert_eq!(
         Registrations::of(declared).expect_err("seventeen labels"),
-        RegistrationError::Labels(InstanceLabelsError::TooMany { count: 17 })
+        in_registration(
+            1,
+            Some("orders-group"),
+            RegistrationError::Labels(InstanceLabelsError::TooMany { count: 17 })
+        )
     );
 }
 
