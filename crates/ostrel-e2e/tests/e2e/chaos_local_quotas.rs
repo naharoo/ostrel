@@ -312,7 +312,7 @@ async fn rate_below_the_nodes(case: usize) -> Test {
 
 /// How long a token of a share of the rate takes when the share is read of `nodes` nodes.
 fn token_of_a_share(nodes: usize) -> Duration {
-    Duration::from_secs_f64(nodes as f64 / SLOW_RATE)
+    Duration::from_secs_f64(f64::from(u32::try_from(nodes).unwrap_or(u32::MAX)) / SLOW_RATE)
 }
 
 /// Every node reads three live nodes, the killed one still counted, so each node that ran the storm admits
