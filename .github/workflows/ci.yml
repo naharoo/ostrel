@@ -43,6 +43,10 @@ jobs:
   e2e:
     needs: ready
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v7
       - name: Free runner disk
@@ -52,12 +56,13 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: just,cargo-nextest
-      - run: just e2e
+      - run: just e2e --partition count:${{ matrix.shard }}/3
       - run: just demo
+        if: matrix.shard == 1
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: junit-e2e
+          name: junit-e2e-${{ matrix.shard }}
           path: target/nextest/ci/junit.xml
           if-no-files-found: ignore
 

@@ -203,12 +203,14 @@ File names are `NNNN-kebab-case-title.md`.
 | 0179 | Never assigned: the number was skipped, and numbers are never reused | n/a |
 | [0180](0180-a-node-s-shutdown-ends-within-the-drain-timeout-plus-the-shutdown-grace-and-what-is-still-open-then-is-cut.md) | A node's shutdown ends within `node.drain_timeout` plus `node.shutdown_grace`, and what is still open then is cut | Accepted |
 | 0181 | Never assigned: the number was skipped, and numbers are never reused | n/a |
-| [0182](0182-the-benchmark-harness-is-a-binary-that-drives-real-nodes-and-prints-a-table.md) | The benchmark harness is a binary that drives real nodes and prints a table | Accepted |
+| [0182](0182-the-benchmark-harness-is-a-binary-that-drives-real-nodes-and-prints-a-table.md) | The benchmark harness is a binary that drives real nodes and prints a table | Accepted; amended by [0188](0188-the-benchmark-harness-limits-each-node-to-two-cpus-repeats-every-benchmark-and-measures-connections.md) |
 | 0183 | Never assigned: the number was skipped, and numbers are never reused | n/a |
 | [0184](0184-a-seed-chooses-what-chaos-hits-and-at-which-observed-point-and-never-when.md) | A seed chooses what chaos hits and at which observed point, and never when | Accepted |
 | [0185](0185-a-node-sets-no-delay-on-every-connection-a-listener-accepts.md) | A node sets no-delay on every connection a listener accepts | Accepted |
 | [0186](0186-a-registration-is-woken-by-the-notifications-of-its-queues-and-polls-where-it-has-none.md) | A registration is woken by the notifications of its queues and polls where it has none | Accepted |
 | [0187](0187-the-backoff-draw-of-a-node-is-injected-into-everything-that-ends-an-attempt.md) | The backoff draw of a node is injected into everything that ends an attempt | Accepted |
+| [0188](0188-the-benchmark-harness-limits-each-node-to-two-cpus-repeats-every-benchmark-and-measures-connections.md) | The benchmark harness limits each node to two CPUs, repeats every benchmark and measures connections | Accepted |
+| [0189](0189-the-end-to-end-job-runs-in-three-shards-of-nextests-count-partition.md) | The end-to-end job runs in three shards of nextest's count partition | Accepted |
 | [0200](0200-the-control-ui-is-off-until-a-release-serves-one.md) | The control UI is off until a release serves one | Accepted |
 | [0201](0201-a-client-auth-listener-without-an-auth-client-section-is-a-structural-violation.md) | A client-auth listener without an `auth.client` section is a structural violation | Accepted; amends 0047 |
 | [0202](0202-the-keys-of-every-issuer-are-fetched-in-the-background-by-a-task-of-ostrel-auth.md) | The keys of every issuer are fetched in the background by a task of `ostrel-auth` | Accepted |

@@ -10,6 +10,7 @@ use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::{ConfigOptions, RetrySpec};
 use ostrel_e2e::dev_node::DevNode;
 use ostrel_e2e::node_config::Extra;
+use ostrel_e2e::raw_client::RawClient;
 use ostrel_e2e::redis::Limits;
 use ostrel_e2e::responder_args::ResponderArgs;
 use ostrel_e2e::responder_process::ResponderProcess;
@@ -18,6 +19,7 @@ use ostrel_sdk::{Client, ClientId, ClientSecret, Config, Credentials, Endpoint};
 use ostrel_testkit::{billing_contract, example_contract};
 use serde_json::json;
 
+use ostrel_bench::affinity;
 use ostrel_bench::args::Options;
 
 pub(crate) type BenchError = Box<dyn Error + Send + Sync>;
@@ -51,20 +53,68 @@ enum Node {
     Dev(Box<DevNode>),
 }
 
+/// What a benchmark asks of the node it runs on. A node on Redis takes all of it; a dev node on the memory
+/// Backend takes none of it from the harness.
+#[derive(Default)]
+pub(crate) struct Settings {
+    pub(crate) retry: Option<RetrySpec>,
+    /// The timeout of every op, which is also the longest a caller can give a call.
+    pub(crate) op_timeout: Option<std::time::Duration>,
+}
+
+/// The CPUs of a node: as many as the vCPUs of the Redis it runs against.
+pub(crate) const NODE_CPUS: usize = 2;
+
 pub(crate) struct Rig {
     node: Node,
+    node_cpus: Vec<usize>,
     pub(crate) client: Client,
     responder_binary: PathBuf,
 }
 
 impl Rig {
-    /// One node on `backend` with the orders and billing contracts pushed. Ops retry as `retry` says, which only a
+    /// One node on `backend` with the orders and billing contracts pushed, set up as `settings` says, which only a
     /// node on Redis can be told.
     pub(crate) async fn start(
         backend: Backend,
         options: &Options,
-        retry: Option<RetrySpec>,
+        settings: Settings,
+        node_cpus: &[usize],
     ) -> Result<Self, BenchError> {
+        let rig = Self::start_unlimited(backend, options, settings, node_cpus).await?;
+        rig.limit_node()?;
+        Ok(rig)
+    }
+
+    /// The process id of the node.
+    pub(crate) fn node_pid(&self) -> Result<u32, BenchError> {
+        let pid = match &self.node {
+            Node::Cluster(cluster) => cluster.node(0).pid(),
+            Node::Dev(dev) => dev.pid(),
+        };
+        pid.ok_or_else(|| "the node has exited: its limit cannot be confirmed".into())
+    }
+
+    /// Limits every thread of the node to its CPUs and reads the limit back from the running process.
+    fn limit_node(&self) -> Result<(), BenchError> {
+        let pid = self.node_pid()?;
+        affinity::pin(pid, &self.node_cpus)?;
+        self.confirm_limit()
+    }
+
+    /// Reads the limit of the node back from the running process: no number is printed for a node whose limit is
+    /// not what was applied.
+    pub(crate) fn confirm_limit(&self) -> Result<(), BenchError> {
+        Ok(affinity::confirm(self.node_pid()?, &self.node_cpus)?)
+    }
+
+    async fn start_unlimited(
+        backend: Backend,
+        options: &Options,
+        settings: Settings,
+        node_cpus: &[usize],
+    ) -> Result<Self, BenchError> {
+        let node_cpus = node_cpus.to_vec();
         match backend {
             Backend::Redis => {
                 let mut cluster_options = ClusterOptions::new(
@@ -77,7 +127,8 @@ impl Rig {
                 }
                 cluster_options.extra = Extra {
                     options: ConfigOptions {
-                        retry,
+                        retry: settings.retry,
+                        op_timeout: settings.op_timeout,
                         ..ConfigOptions::default()
                     },
                     ..Extra::default()
@@ -92,12 +143,13 @@ impl Rig {
                 let client = cluster.client(0).await?;
                 Ok(Self {
                     node: Node::Cluster(Box::new(cluster)),
+                    node_cpus,
                     client,
                     responder_binary: options.responder_binary.clone(),
                 })
             }
             Backend::Memory => {
-                if retry.is_some() {
+                if settings.retry.is_some() {
                     return Err(
                         "a node on the memory Backend takes no retry policy of its own".into(),
                     );
@@ -122,11 +174,30 @@ impl Rig {
                 let client = dev_client(&dev).await?;
                 Ok(Self {
                     node: Node::Dev(Box::new(dev)),
+                    node_cpus,
                     client,
                     responder_binary: options.responder_binary.clone(),
                 })
             }
         }
+    }
+
+    /// The data endpoint of the node and an access token for it, fetched once: the connections of the connections
+    /// benchmark present it, so that none of them asks the token endpoint for another.
+    pub(crate) async fn endpoint_and_token(&self) -> Result<(String, String), BenchError> {
+        Ok(match &self.node {
+            Node::Cluster(cluster) => (
+                cluster.node(0).data_endpoint(),
+                cluster.raw_client(0).await?.token().to_owned(),
+            ),
+            Node::Dev(dev) => (
+                dev.data_endpoint(),
+                RawClient::connect(&dev.data_endpoint(), "bench", "bench-secret")
+                    .await?
+                    .token()
+                    .to_owned(),
+            ),
+        })
     }
 
     /// `count` callers of the node, each on a connection of its own.
@@ -145,6 +216,14 @@ impl Rig {
     pub(crate) async fn redis_limits(&self) -> Result<Option<String>, BenchError> {
         match &self.node {
             Node::Cluster(cluster) => Ok(Some(cluster.redis.cgroup_limits().await?)),
+            Node::Dev(_) => Ok(None),
+        }
+    }
+
+    /// A section of the `INFO` report of the Redis, for a rig on Redis.
+    pub(crate) async fn redis_info(&self, section: &str) -> Result<Option<String>, BenchError> {
+        match &self.node {
+            Node::Cluster(cluster) => Ok(Some(cluster.redis.info(section).await?)),
             Node::Dev(_) => Ok(None),
         }
     }

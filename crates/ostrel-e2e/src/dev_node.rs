@@ -143,6 +143,11 @@ impl DevNode {
         DevNodeError::Exited { status, output }
     }
 
+    /// The process id of the node, until it has exited.
+    pub fn pid(&self) -> Option<u32> {
+        self.child.id()
+    }
+
     pub fn data_endpoint(&self) -> String {
         format!("http://127.0.0.1:{}", self.ports.data)
     }
