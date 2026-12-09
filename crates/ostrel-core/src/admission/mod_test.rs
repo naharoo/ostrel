@@ -2041,6 +2041,16 @@ fn original() -> CallId {
     CallId::generate()
 }
 
+/// A call of the fixture's request the Backend admitted earlier, with a record a duplicate can join.
+async fn original_call(fixture: &Fixture) -> CallId {
+    let first = pipeline(fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+    fixture.backend.take_calls();
+    first.call_id
+}
+
 fn script_admission(fixture: &Fixture, admission: Admission) {
     fixture
         .backend
@@ -2067,7 +2077,7 @@ async fn a_duplicate_of_a_call_in_flight_attaches_to_it_with_its_own_deadline_an
  {
     let mut fixture = keyed_fixture("Stamp", stamped()).await;
     header_key(&mut fixture, "stamp-1");
-    let first = original();
+    let first = original_call(&fixture).await;
     script_admission(
         &fixture,
         Admission::Attached {
@@ -2091,14 +2101,18 @@ async fn a_duplicate_of_a_call_in_flight_attaches_to_it_with_its_own_deadline_an
         "the attachment waits as long as a call of the op would"
     );
     nothing_else_was_done(&fixture);
-    assert_eq!(fixture.backend.admitted(), Vec::new());
+    assert_eq!(
+        fixture.backend.admitted().len(),
+        1,
+        "only the original call was admitted, none for the duplicate"
+    );
 }
 
 #[tokio::test]
 async fn a_duplicate_of_a_completed_call_whose_result_was_cached_attaches_to_it() {
     let mut fixture = keyed_fixture("Stamp", stamped()).await;
     header_key(&mut fixture, "stamp-1");
-    let first = original();
+    let first = original_call(&fixture).await;
     script_admission(
         &fixture,
         Admission::Attached {
@@ -2123,7 +2137,7 @@ async fn a_duplicate_of_a_completed_call_whose_result_was_cached_attaches_to_it(
 async fn an_attach_the_backend_answers_again_after_a_lost_reply_is_the_same_attachment() {
     let mut fixture = keyed_fixture("Stamp", stamped()).await;
     header_key(&mut fixture, "stamp-1");
-    let first = original();
+    let first = original_call(&fixture).await;
     script_admission(
         &fixture,
         Admission::Attached {
@@ -3268,7 +3282,7 @@ async fn a_keyed_call_the_backend_attaches_to_another_sent_its_exact_rate_and_ho
             1,
         )),
     ];
-    let held = original();
+    let held = original_call(&fixture).await;
     script_admission(
         &fixture,
         Admission::Attached {
@@ -3285,12 +3299,18 @@ async fn a_keyed_call_the_backend_attaches_to_another_sent_its_exact_rate_and_ho
 
     assert_eq!((attached.attached, next.attached), (true, false));
     let calls = fixture.backend.take_calls();
-    assert!(
-        !calls
-            .iter()
-            .any(|call| matches!(call, FakeCall::Call { .. })),
-        "an attach reads no call record, and it held no slot, so the next call found the quota below its \
-         limit and read none either: {calls:?}"
+    let read: Vec<_> = calls
+        .iter()
+        .filter_map(|call| match call {
+            FakeCall::Call { call_id } => Some(*call_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        read,
+        vec![held],
+        "the attach read the call it joined and nothing else, and held no slot, so the next call found the \
+         quota below its limit"
     );
     let sent: Vec<_> = calls
         .into_iter()
