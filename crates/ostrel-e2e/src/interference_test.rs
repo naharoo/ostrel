@@ -98,6 +98,23 @@ fn a_held_method_is_held_and_acknowledged_and_another_method_is_not() {
 }
 
 #[test]
+fn a_method_the_backend_never_holds_is_refused_loudly_and_arms_nothing() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+
+    let refused = scenario
+        .hold(7, "admit")
+        .expect_err("a hold the node would never apply is refused");
+
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(
+        refused.to_string(),
+        "the node holds no call of the Backend method `admit`; only `dispatch` can be held"
+    );
+    assert!(!FileInterference::of_process(dir.0.clone(), 7).holds("admit"));
+}
+
+#[test]
 fn a_hold_does_not_drop_and_a_drop_does_not_hold() {
     let dir = Dir::new();
     let scenario = Interventions::in_dir(dir.0.clone());
