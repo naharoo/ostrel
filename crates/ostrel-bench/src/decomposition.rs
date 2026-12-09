@@ -329,11 +329,17 @@ pub fn threads_of(pid: u32) -> Result<Vec<(u32, ThreadStat)>, ProcError> {
 
 /// The clock ticks a second the machine counts process time in.
 pub fn ticks_per_second() -> Result<u64, ProcError> {
-    let output = Command::new("getconf")
-        .arg("CLK_TCK")
-        .output()
-        .map_err(|error| ProcError::Ticks(format!("getconf did not run: {error}")))?;
-    let text = String::from_utf8_lossy(&output.stdout);
+    ticks_of(
+        Command::new("getconf")
+            .arg("CLK_TCK")
+            .output()
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned()),
+    )
+}
+
+/// The ticks a second from what `getconf CLK_TCK` answered, or why it did not.
+pub fn ticks_of(answer: std::io::Result<String>) -> Result<u64, ProcError> {
+    let text = answer.map_err(|error| ProcError::Ticks(format!("getconf did not run: {error}")))?;
     text.trim()
         .parse()
         .map_err(|_not_a_number| ProcError::Ticks(format!("getconf answered `{}`", text.trim())))
