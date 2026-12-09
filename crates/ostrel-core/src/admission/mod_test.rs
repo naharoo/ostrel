@@ -5,8 +5,8 @@ use std::time::Duration;
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Clock;
 use ostrel_backend::types::{
-    Admission, CallState, DedupRecordState, DedupSpec, DispatchSpec, ExpiryId, ExpiryKind,
-    ExpirySubject, GroupInfo, Made, NewCall, RevisionNumber, Target,
+    Admission, CallRecord, CallState, DedupRecordState, DedupSpec, DispatchSpec, ExpiryId,
+    ExpiryKind, ExpirySubject, GroupInfo, Made, NewCall, RevisionNumber, Target,
 };
 use ostrel_config::CelExpression;
 use ostrel_config::{QuotaConfig, QuotaKind, QuotaMode};
@@ -2440,6 +2440,146 @@ async fn a_duplicate_of_a_call_whose_revision_the_node_cannot_read_is_not_told_i
     assert_eq!(
         (joined.call_id, joined.revision, joined.deprecated),
         (first.call_id, 1, false)
+    );
+}
+
+#[tokio::test]
+async fn a_duplicate_of_a_call_whose_revision_the_backend_fails_to_read_joins_it_and_is_not_told_it_is_deprecated()
+ {
+    let (fixture, first) = stamp_call_and_a_push().await;
+    script_attach_to_running(&fixture, first.call_id);
+    fixture.backend.fail(FailingMethod::Revision, 1);
+
+    let joined = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        (
+            joined.attached,
+            joined.call_id,
+            joined.revision,
+            joined.deprecated
+        ),
+        (true, first.call_id, 1, false)
+    );
+}
+
+/// A keyed request, and the call `first` that holds its key: its record as `edit` leaves it, and the Backend
+/// answering the request by attaching it to that call while it runs.
+async fn joined_call_recorded_as(edit: impl FnOnce(&mut CallRecord)) -> (Fixture, CallId) {
+    let mut fixture = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+    let first = original_call(&fixture).await;
+    let mut record = fixture
+        .backend
+        .call(&first)
+        .await
+        .unwrap()
+        .expect("the call has a record");
+    edit(&mut record);
+    fixture.backend.set_record(first, record);
+    script_attach_to_running(&fixture, first);
+    (fixture, first)
+}
+
+/// The duplicate has no call of its own, so its caller's `INTERNAL` is its only count in `ostrel_calls_total`, once,
+/// beside its count attached in `ostrel_dedup_total`.
+async fn refused_and_counted_internal_once_beside_attached(
+    fixture: &Fixture,
+    expected: AdmissionError,
+) {
+    let metrics = metrics_of(fixture);
+
+    let refused = pipeline(fixture)
+        .measured_by(Arc::clone(&metrics))
+        .admit(fixture.request.clone())
+        .await;
+
+    assert_eq!(refused.unwrap_err(), expected);
+    assert_eq!(
+        refusals_of_op(&metrics, &fixture.request.op, "INTERNAL"),
+        Some(1.0)
+    );
+    assert_eq!(
+        dedup_results(fixture, &metrics),
+        counted_once_as("attached")
+    );
+}
+
+#[tokio::test]
+async fn a_duplicate_whose_joined_call_the_backend_cannot_read_is_counted_internal_once() {
+    let (fixture, first) = keyed_duplicate_fixture().await;
+    script_attach_to_running(&fixture, first);
+    fixture.backend.fail(FailingMethod::Call, 1);
+
+    refused_and_counted_internal_once_beside_attached(
+        &fixture,
+        AdmissionError::BackendAmbiguous { call_id: first },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_duplicate_whose_joined_call_has_no_record_is_counted_internal_once() {
+    let (fixture, first) = keyed_duplicate_fixture().await;
+    script_attach_to_running(&fixture, first);
+
+    refused_and_counted_internal_once_beside_attached(
+        &fixture,
+        AdmissionError::BackendContradicted { call_id: first },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_duplicate_whose_joined_call_holds_no_policy_is_refused_contradicted_and_counted_internal_once()
+ {
+    let (fixture, first) = joined_call_recorded_as(|record| record.init.policy = None).await;
+
+    refused_and_counted_internal_once_beside_attached(
+        &fixture,
+        AdmissionError::BackendContradicted { call_id: first },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_duplicate_whose_joined_call_holds_no_retry_rule_is_refused_contradicted() {
+    let (fixture, first) = joined_call_recorded_as(|record| {
+        record
+            .init
+            .policy
+            .as_mut()
+            .expect("a call admitted by a node holds its policy")
+            .retry = None;
+    })
+    .await;
+
+    let error = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        AdmissionError::BackendContradicted { call_id: first }
+    );
+}
+
+#[tokio::test]
+async fn a_duplicate_whose_joined_call_names_revision_zero_is_refused_contradicted() {
+    let (fixture, first) = joined_call_recorded_as(|record| record.init.revision = 0).await;
+
+    let error = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        AdmissionError::BackendContradicted { call_id: first }
     );
 }
 
