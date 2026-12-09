@@ -49,7 +49,7 @@ local function renew(entry)
   enter_group(call.op, record.group, id, entry.lease_expires_at)
   if entry.reported then
     record.progress_from = digits(now)
-    redis.call('HSET', call.key, 'progress', entry.report, 'progress_at', digits(now))
+    redis.call('HSET', call.key, 'progress', entry.report, 'progress_at', redis.sha1hex(entry.report) .. ':' .. digits(now))
     local due = call.progress_interval and lease_end(now, call.progress_interval)
     if due and not record.stopping then
       redis.call('ZADD', keys.expiry('Progress'), due, id)
