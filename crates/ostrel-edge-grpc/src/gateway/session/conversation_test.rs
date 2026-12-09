@@ -2024,3 +2024,56 @@ async fn a_repeat_after_an_internal_failure_that_the_backend_answers_empty_settl
         "one repeat, which settled the claim: the drain does not loop"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_call_queued_for_a_registration_of_a_draining_session_claims_nothing() {
+    let node = FakeNode::new();
+    node.will_claim(Ok(Vec::new()));
+    let wakes = node.will_watch_queues(reg_id());
+    let mut session = acknowledged_session(&node).await;
+    session.send(grant(1)).await;
+    session.send(drain()).await;
+    assert_eq!(session.next_frame().await, drained());
+
+    wakes.queue();
+    wakes.read().await;
+
+    assert_eq!(
+        node.asked().claimed,
+        vec![reg_id()],
+        "only the claim of the grant, made before the drain"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_queued_for_one_of_two_registrations_claims_for_that_one_alone() {
+    let node = FakeNode::new();
+    let other = RegId::generate();
+    let (first_wakes, other_wakes) = (
+        node.will_watch_queues(reg_id()),
+        node.will_watch_queues(other),
+    );
+    node.will_register(Ok(registration()))
+        .will_register(Ok(ostrel_core::responders::Registered {
+            reg_id: other,
+            ..registration()
+        }));
+    let mut session = open_session(&node, hello(), &[]).await;
+    session.welcome().await;
+    for _ in 0..2 {
+        session
+            .send(session_frame(Client::Register(register())))
+            .await;
+        assert!(matches!(
+            session.next_frame().await.frame,
+            Some(Server::Registered(_))
+        ));
+    }
+    node.will_claim(Ok(vec![claimed(attempt_of(CallId::generate()))]));
+
+    other_wakes.queue();
+    other_wakes.read().await;
+
+    assert_eq!(node.asked().claimed, vec![other]);
+    drop(first_wakes);
+}

@@ -27,14 +27,14 @@ use ostrel_core::cancellation::{
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_core::responders::{
     AttemptHeartbeat, AttemptState, BackendError, Capacity, GivenUpClaim, InstanceLabelsError,
-    Invocation, InvocationTypes, LeaseState, PendingClaim, RegisterError, Registered,
+    Invocation, InvocationTypes, LeaseState, PendingClaim, QueueWatch, RegisterError, Registered,
     RegistrationError, RegistrationRequest, ReportedResult, ResponderInstance, ResultRefused,
     ResumeRequest, Resumed, RevisionNumber, SessionId, SessionTerms, SessionToken, Unauthenticated,
 };
 use ostrel_core::sdk_support::{SdkSupport, SupportWindow};
 use ostrel_core::stop_notices::StopNotices;
 use ostrel_proto::identifiers::{
-    AttemptNumber, AttemptRef, Branch, CallId, NodeId, OpId, RegId, Ts,
+    AttemptNumber, AttemptRef, Branch, CallId, GroupName, NodeId, OpId, RegId, Ts,
 };
 use ostrel_proto::ostrel::gateway::v1 as wire;
 use ostrel_proto::ostrel::gateway::v1::{
@@ -436,6 +436,7 @@ struct Programmed {
     watches: VecDeque<CallWatch>,
     watch_gate: Option<Arc<tokio::sync::Semaphore>>,
     claim_gate: Option<Arc<tokio::sync::Semaphore>>,
+    queue_wakes: BTreeMap<RegId, QueueWatch>,
 }
 
 /// What the fake use cases were asked, in the order they were asked.
@@ -670,6 +671,29 @@ impl FakeNode {
         CallChanges(changes)
     }
 
+    /// The registration `reg_id`, once the node accepts it, is woken by the returned handle: each call to
+    /// [`QueueWakes::queue`] is a call queued for it.
+    pub(crate) fn will_watch_queues(&self, reg_id: RegId) -> QueueWakes {
+        let (queued, events) = tokio::sync::mpsc::unbounded_channel();
+        let read = Arc::new(tokio::sync::Notify::new());
+        let op: OpId = "acme.orders.v1.Orders/Create".parse().expect("an op id");
+        let group: GroupName = "orders".parse().expect("a group name");
+        self.programmed().queue_wakes.insert(
+            reg_id,
+            QueueWatch::from_events(
+                group.clone(),
+                vec![op.clone()],
+                Box::pin(QueuedCalls {
+                    events,
+                    read: Arc::clone(&read),
+                    op,
+                    group,
+                }),
+            ),
+        );
+        QueueWakes { queued, read }
+    }
+
     /// Every watch of a call is held unopened until the returned gate lets one through.
     pub(crate) fn will_hold_the_watch(&self) -> WatchGate {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
@@ -814,7 +838,15 @@ impl FakeNode {
                     .registers
                     .pop_front()
                     .expect("the test programmed a registration");
-                (held(session, &answer), answer)
+                let mut session = held(session, &answer);
+                if let Ok(registration) = &answer
+                    && let Some(queues) = node.programmed().queue_wakes.remove(&registration.reg_id)
+                {
+                    session
+                        .registrations
+                        .watch_queues(&registration.reg_id, queues);
+                }
+                (session, answer)
             })
         })
     }
@@ -1458,6 +1490,56 @@ impl futures_core::Stream for Announcements {
         context: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Self::Item>> {
         self.0.poll_recv(context)
+    }
+}
+
+/// The calls a test queues for one registration of a Session.
+pub(crate) struct QueueWakes {
+    queued: tokio::sync::mpsc::UnboundedSender<()>,
+    read: Arc<tokio::sync::Notify>,
+}
+
+impl QueueWakes {
+    /// A call was queued for the registration.
+    pub(crate) fn queue(&self) {
+        self.queued
+            .send(())
+            .expect("the registration is still watched");
+    }
+
+    /// Resolves once the Session has read a call queued, which it acts on before it does anything else: what it
+    /// claimed for it is already recorded.
+    pub(crate) async fn read(&self) {
+        tokio::time::timeout(Duration::from_secs(60), self.read.notified())
+            .await
+            .expect("the Session read the queued call");
+    }
+}
+
+struct QueuedCalls {
+    events: tokio::sync::mpsc::UnboundedReceiver<()>,
+    read: Arc<tokio::sync::Notify>,
+    op: OpId,
+    group: GroupName,
+}
+
+impl futures_core::Stream for QueuedCalls {
+    type Item = ostrel_core::responders::BackendEvent;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        let polled = self.events.poll_recv(context);
+        if matches!(polled, std::task::Poll::Ready(Some(()))) {
+            self.read.notify_one();
+        }
+        polled.map(|queued| {
+            queued.map(|()| ostrel_core::responders::BackendEvent::Enqueued {
+                op: self.op.clone(),
+                group: ostrel_core::responders::BackendQueueGroup::Group(self.group.clone()),
+            })
+        })
     }
 }
 
