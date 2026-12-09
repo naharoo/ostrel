@@ -30,7 +30,7 @@ Results for in-flight unary attempts are sent on the new Session as usual.
 
 ## 18.4 Responder settings (narrow only)
 
-Set in the SDK at `serve()` time ([§30.7](30-sdks-codegen.md)): `group`, which ops of a service to register (subset allowed), `capacity` (≤ `caps.max_capacity_per_session`), `drain_timeout` (SDK-local), `instance labels` (e.g. `version`, `zone`, `pod`; ≤ 16 labels, ≤ 256 B each [SD]). Validated at registration; they can only narrow what Ostrel sends (never change contract semantics). Labels are shown in the UI and stored on attempts; they are reserved for future zone-aware routing.
+Set in the SDK at `serve()` time ([§30.7](30-sdks-codegen.md)): `group`, which ops of a service to register (subset allowed), `capacity` (≤ `caps.max_capacity_per_session`), `drain_timeout` (SDK-local), `instance labels` (e.g. `version`, `zone`, `pod`; ≤ 16 labels, ≤ 256 B each [SD]). Validated at registration; they can only narrow what Ostrel sends (never change contract semantics). Labels are shown in the UI and stored on attempts; they are reserved for future zone-aware routing. A responder whose `Hello` lists `registration_labels` declares the labels of each registration in its `Register`, and a registration then has those and none of the `Hello`'s: two registrations of one Session may declare one key with different values, and one that breaks a bound is refused alone with `INVALID_ARGUMENT`; a node that does not list it reads the labels of the `Hello` only, which an SDK says as one set and refuses where two registrations repeat a key [SD].
 
 ## 18.5 Capacity and credits (pull model)
 
