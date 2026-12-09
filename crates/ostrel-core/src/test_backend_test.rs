@@ -6118,24 +6118,9 @@ async fn the_fake_replays_an_admission_whatever_span_id_the_repeat_carries_and_a
     };
 
     let replayed = backend.admit(again).await.unwrap();
-    let first = backend
-        .claim_invocations(claim(
-            registration.reg_id,
-            &registration.session_id,
-            "c-1",
-            2,
-        ))
-        .await
-        .unwrap();
-    let repeat = backend
-        .claim_invocations(claim(
-            registration.reg_id,
-            &registration.session_id,
-            "c-1",
-            2,
-        ))
-        .await
-        .unwrap();
+    let request = claim(registration.reg_id, &registration.session_id, "c-1", 2);
+    let first = backend.claim_invocations(request.clone()).await.unwrap();
+    let repeat = backend.claim_invocations(request).await.unwrap();
 
     assert_eq!(
         replayed,

@@ -625,7 +625,7 @@ struct FakeState {
     lost_records: BTreeSet<CallId>,
     registrations: BTreeMap<RegId, StoredRegistration>,
     /// The invocations each claim handed out, so a replay by claim id returns them again.
-    claim_replays: BTreeMap<ClaimId, Claimed>,
+    claim_replays: BTreeMap<ClaimId, (ClaimRequest, Claimed)>,
     admit_replies: VecDeque<AdmitReply>,
     /// The gates the next `call` reads wait on, after they have read, one gate per read.
     call_holds: VecDeque<Arc<AdmitGate>>,
@@ -1505,7 +1505,12 @@ impl FakeBackend {
             .transpose()?;
         let answer_lost = failing(&mut state, FailingMethod::ClaimAnswerLost);
         let internal = failing(&mut state, FailingMethod::ClaimInternal);
-        if let Some(replayed) = state.claim_replays.get(&request.claim_id) {
+        if let Some((first, replayed)) = state.claim_replays.get(&request.claim_id) {
+            if !first.is_the_same_claim_as(request) {
+                return Err(BackendError::Conflict {
+                    detail: "a claim id was sent again as another claim".to_owned(),
+                });
+            }
             if answer_lost {
                 return scripted(|source| BackendError::Ambiguous { source });
             }
@@ -1547,7 +1552,7 @@ impl FakeBackend {
         };
         state
             .claim_replays
-            .insert(request.claim_id.clone(), claimed.clone());
+            .insert(request.claim_id.clone(), (request.clone(), claimed.clone()));
         if answer_lost {
             return scripted(|source| BackendError::Ambiguous { source });
         }
