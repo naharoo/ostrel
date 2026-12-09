@@ -27,32 +27,34 @@ const _: () = ostrel_sdk::require_runtime(REQUIRED_RUNTIME);
 /// What a caller tightens on a call of this contract before awaiting it.
 #[derive(Debug, Default)]
 struct CallOptions {
-    on_behalf_of: Option<UserToken>,
-    timeout: Option<CallTimeout>,
+    on_behalf_of: Option<String>,
+    timeout: Option<std::time::Duration>,
     target_group: Option<GroupName>,
     idempotency_key: Option<String>,
-    metadata: Vec<(MetadataName, String)>,
+    metadata: Vec<(String, String)>,
 }
 
 impl CallOptions {
-    fn apply(self, call: Call) -> Call {
+    fn apply(self, call: Call) -> Result<Call, Interruption> {
         let mut call = call;
         if let Some(key) = self.idempotency_key {
             call = call.idempotency_key(key);
         }
-        if let Some(user) = self.on_behalf_of {
+        if let Some(user) = self.on_behalf_of.and_then(|user| user.parse::<UserToken>().ok()) {
             call = call.on_behalf_of(user);
         }
-        if let Some(timeout) = self.timeout {
+        if let Some(timeout) = self.timeout.and_then(|timeout| CallTimeout::try_from(timeout).ok()) {
             call = call.timeout(timeout);
         }
         if let Some(group) = self.target_group {
             call = call.target_group(group);
         }
         for (name, value) in self.metadata {
-            call = call.metadata(name, value);
+            if let Ok(name) = name.parse::<MetadataName>() {
+                call = call.metadata(name, value);
+            }
         }
-        call
+        Ok(call)
     }
 }
 
@@ -373,22 +375,22 @@ pub struct OrdersCreateCall {
 impl OrdersCreateCall {
     /// The end user the call is made for.
     #[must_use]
-    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
-        self.options.on_behalf_of = Some(user);
+    pub fn on_behalf_of(mut self, user: &str) -> Self {
+        self.options.on_behalf_of = Some(user.to_owned());
         self
     }
 
     /// How long the caller gives the call, which only tightens the op's own timeout.
     #[must_use]
-    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
         self.options.timeout = Some(timeout);
         self
     }
 
     /// One metadata entry the responder receives unchanged.
     #[must_use]
-    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
-        self.options.metadata.push((name, value));
+    pub fn metadata(mut self, name: &str, value: &str) -> Self {
+        self.options.metadata.push((name.to_owned(), value.to_owned()));
         self
     }
 
@@ -416,7 +418,10 @@ impl IntoFuture for OrdersCreateCall {
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.CreateOrderRequest".to_owned())
                 .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
-            let call = self.options.apply(call).keyed_by_its_request();
+            let call = match self.options.apply(call) {
+                Ok(call) => call.keyed_by_its_request(),
+                Err(interruption) => return Err(interrupted(interruption)),
+            };
             completed(
                 self.ostrel.call_reporting(call, progress.observer()).await,
                 orders_create_error,
@@ -526,22 +531,22 @@ pub struct OrdersAmendCall {
 impl OrdersAmendCall {
     /// The end user the call is made for.
     #[must_use]
-    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
-        self.options.on_behalf_of = Some(user);
+    pub fn on_behalf_of(mut self, user: &str) -> Self {
+        self.options.on_behalf_of = Some(user.to_owned());
         self
     }
 
     /// How long the caller gives the call, which only tightens the op's own timeout.
     #[must_use]
-    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
         self.options.timeout = Some(timeout);
         self
     }
 
     /// One metadata entry the responder receives unchanged.
     #[must_use]
-    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
-        self.options.metadata.push((name, value));
+    pub fn metadata(mut self, name: &str, value: &str) -> Self {
+        self.options.metadata.push((name.to_owned(), value.to_owned()));
         self
     }
 
@@ -569,7 +574,10 @@ impl IntoFuture for OrdersAmendCall {
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.CreateOrderRequest".to_owned())
                 .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
-            let call = self.options.apply(call).keyed_by_its_request();
+            let call = match self.options.apply(call) {
+                Ok(call) => call.keyed_by_its_request(),
+                Err(interruption) => return Err(interrupted(interruption)),
+            };
             completed(
                 self.ostrel.call_reporting(call, progress.observer()).await,
                 orders_amend_error,
@@ -676,22 +684,22 @@ pub struct OrdersRestockCall {
 impl OrdersRestockCall {
     /// The end user the call is made for.
     #[must_use]
-    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
-        self.options.on_behalf_of = Some(user);
+    pub fn on_behalf_of(mut self, user: &str) -> Self {
+        self.options.on_behalf_of = Some(user.to_owned());
         self
     }
 
     /// How long the caller gives the call, which only tightens the op's own timeout.
     #[must_use]
-    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
         self.options.timeout = Some(timeout);
         self
     }
 
     /// One metadata entry the responder receives unchanged.
     #[must_use]
-    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
-        self.options.metadata.push((name, value));
+    pub fn metadata(mut self, name: &str, value: &str) -> Self {
+        self.options.metadata.push((name.to_owned(), value.to_owned()));
         self
     }
 
@@ -719,7 +727,10 @@ impl IntoFuture for OrdersRestockCall {
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.CreateOrderRequest".to_owned())
                 .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
-            let call = self.options.apply(call).keyed_by_its_request();
+            let call = match self.options.apply(call) {
+                Ok(call) => call.keyed_by_its_request(),
+                Err(interruption) => return Err(interrupted(interruption)),
+            };
             completed(
                 self.ostrel.call_reporting(call, progress.observer()).await,
                 orders_restock_error,
@@ -805,22 +816,22 @@ pub struct OrdersCancelCall {
 impl OrdersCancelCall {
     /// The end user the call is made for.
     #[must_use]
-    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
-        self.options.on_behalf_of = Some(user);
+    pub fn on_behalf_of(mut self, user: &str) -> Self {
+        self.options.on_behalf_of = Some(user.to_owned());
         self
     }
 
     /// How long the caller gives the call, which only tightens the op's own timeout.
     #[must_use]
-    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
         self.options.timeout = Some(timeout);
         self
     }
 
     /// One metadata entry the responder receives unchanged.
     #[must_use]
-    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
-        self.options.metadata.push((name, value));
+    pub fn metadata(mut self, name: &str, value: &str) -> Self {
+        self.options.metadata.push((name.to_owned(), value.to_owned()));
         self
     }
 
@@ -845,7 +856,10 @@ impl IntoFuture for OrdersCancelCall {
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.CancelOrderRequest".to_owned())
                 .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
-            let call = self.options.apply(call);
+            let call = match self.options.apply(call) {
+                Ok(call) => call,
+                Err(interruption) => return Err(interrupted(interruption)),
+            };
             completed(
                 self.ostrel.call_reporting(call, progress.observer()).await,
                 orders_cancel_error,
@@ -930,22 +944,22 @@ pub struct OrdersReserveCall {
 impl OrdersReserveCall {
     /// The end user the call is made for.
     #[must_use]
-    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
-        self.options.on_behalf_of = Some(user);
+    pub fn on_behalf_of(mut self, user: &str) -> Self {
+        self.options.on_behalf_of = Some(user.to_owned());
         self
     }
 
     /// How long the caller gives the call, which only tightens the op's own timeout.
     #[must_use]
-    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
         self.options.timeout = Some(timeout);
         self
     }
 
     /// One metadata entry the responder receives unchanged.
     #[must_use]
-    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
-        self.options.metadata.push((name, value));
+    pub fn metadata(mut self, name: &str, value: &str) -> Self {
+        self.options.metadata.push((name.to_owned(), value.to_owned()));
         self
     }
 
@@ -973,7 +987,10 @@ impl IntoFuture for OrdersReserveCall {
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.ReserveRequest".to_owned())
                 .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
-            let call = self.options.apply(call);
+            let call = match self.options.apply(call) {
+                Ok(call) => call,
+                Err(interruption) => return Err(interrupted(interruption)),
+            };
             completed(
                 self.ostrel.call_reporting(call, progress.observer()).await,
                 orders_reserve_error,
@@ -1055,22 +1072,22 @@ pub struct OrdersTrackCall {
 impl OrdersTrackCall {
     /// The end user the call is made for.
     #[must_use]
-    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
-        self.options.on_behalf_of = Some(user);
+    pub fn on_behalf_of(mut self, user: &str) -> Self {
+        self.options.on_behalf_of = Some(user.to_owned());
         self
     }
 
     /// How long the caller gives the call, which only tightens the op's own timeout.
     #[must_use]
-    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
         self.options.timeout = Some(timeout);
         self
     }
 
     /// One metadata entry the responder receives unchanged.
     #[must_use]
-    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
-        self.options.metadata.push((name, value));
+    pub fn metadata(mut self, name: &str, value: &str) -> Self {
+        self.options.metadata.push((name.to_owned(), value.to_owned()));
         self
     }
 
@@ -1095,7 +1112,10 @@ impl IntoFuture for OrdersTrackCall {
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.TrackRequest".to_owned())
                 .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
-            let call = self.options.apply(call);
+            let call = match self.options.apply(call) {
+                Ok(call) => call,
+                Err(interruption) => return Err(interrupted(interruption)),
+            };
             completed(
                 self.ostrel.call_reporting(call, progress.observer()).await,
                 orders_track_error,
@@ -1177,22 +1197,22 @@ pub struct OrdersMoveCall {
 impl OrdersMoveCall {
     /// The end user the call is made for.
     #[must_use]
-    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
-        self.options.on_behalf_of = Some(user);
+    pub fn on_behalf_of(mut self, user: &str) -> Self {
+        self.options.on_behalf_of = Some(user.to_owned());
         self
     }
 
     /// How long the caller gives the call, which only tightens the op's own timeout.
     #[must_use]
-    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
         self.options.timeout = Some(timeout);
         self
     }
 
     /// One metadata entry the responder receives unchanged.
     #[must_use]
-    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
-        self.options.metadata.push((name, value));
+    pub fn metadata(mut self, name: &str, value: &str) -> Self {
+        self.options.metadata.push((name.to_owned(), value.to_owned()));
         self
     }
 
@@ -1217,7 +1237,10 @@ impl IntoFuture for OrdersMoveCall {
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.CancelOrderRequest".to_owned())
                 .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
-            let call = self.options.apply(call);
+            let call = match self.options.apply(call) {
+                Ok(call) => call,
+                Err(interruption) => return Err(interrupted(interruption)),
+            };
             completed(
                 self.ostrel.call_reporting(call, progress.observer()).await,
                 orders_move_error,
@@ -1405,14 +1428,14 @@ pub struct QuotesCreateCall {
 impl QuotesCreateCall {
     /// The end user the call is made for.
     #[must_use]
-    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
-        self.options.on_behalf_of = Some(user);
+    pub fn on_behalf_of(mut self, user: &str) -> Self {
+        self.options.on_behalf_of = Some(user.to_owned());
         self
     }
 
     /// How long the caller gives the call, which only tightens the op's own timeout.
     #[must_use]
-    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
         self.options.timeout = Some(timeout);
         self
     }
@@ -1426,8 +1449,8 @@ impl QuotesCreateCall {
 
     /// One metadata entry the responder receives unchanged.
     #[must_use]
-    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
-        self.options.metadata.push((name, value));
+    pub fn metadata(mut self, name: &str, value: &str) -> Self {
+        self.options.metadata.push((name.to_owned(), value.to_owned()));
         self
     }
 
@@ -1455,7 +1478,10 @@ impl IntoFuture for QuotesCreateCall {
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.Quote".to_owned())
                 .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
-            let call = self.options.apply(call);
+            let call = match self.options.apply(call) {
+                Ok(call) => call,
+                Err(interruption) => return Err(interrupted(interruption)),
+            };
             completed(
                 self.ostrel.call_reporting(call, progress.observer()).await,
                 quotes_create_error,
@@ -1559,14 +1585,14 @@ pub struct QuotesPriceCall {
 impl QuotesPriceCall {
     /// The end user the call is made for.
     #[must_use]
-    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
-        self.options.on_behalf_of = Some(user);
+    pub fn on_behalf_of(mut self, user: &str) -> Self {
+        self.options.on_behalf_of = Some(user.to_owned());
         self
     }
 
     /// How long the caller gives the call, which only tightens the op's own timeout.
     #[must_use]
-    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
         self.options.timeout = Some(timeout);
         self
     }
@@ -1580,8 +1606,8 @@ impl QuotesPriceCall {
 
     /// One metadata entry the responder receives unchanged.
     #[must_use]
-    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
-        self.options.metadata.push((name, value));
+    pub fn metadata(mut self, name: &str, value: &str) -> Self {
+        self.options.metadata.push((name.to_owned(), value.to_owned()));
         self
     }
 
@@ -1606,7 +1632,10 @@ impl IntoFuture for QuotesPriceCall {
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.Quote.Line".to_owned())
                 .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
-            let call = self.options.apply(call);
+            let call = match self.options.apply(call) {
+                Ok(call) => call,
+                Err(interruption) => return Err(interrupted(interruption)),
+            };
             completed(
                 self.ostrel.call_reporting(call, progress.observer()).await,
                 quotes_price_error,
@@ -1846,14 +1875,14 @@ pub struct LedgerPostCall {
 impl LedgerPostCall {
     /// The end user the call is made for.
     #[must_use]
-    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
-        self.options.on_behalf_of = Some(user);
+    pub fn on_behalf_of(mut self, user: &str) -> Self {
+        self.options.on_behalf_of = Some(user.to_owned());
         self
     }
 
     /// How long the caller gives the call, which only tightens the op's own timeout.
     #[must_use]
-    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
         self.options.timeout = Some(timeout);
         self
     }
@@ -1867,8 +1896,8 @@ impl LedgerPostCall {
 
     /// One metadata entry the responder receives unchanged.
     #[must_use]
-    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
-        self.options.metadata.push((name, value));
+    pub fn metadata(mut self, name: &str, value: &str) -> Self {
+        self.options.metadata.push((name.to_owned(), value.to_owned()));
         self
     }
 
@@ -1893,7 +1922,10 @@ impl IntoFuture for LedgerPostCall {
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.Total".to_owned())
                 .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
-            let call = self.options.apply(call).generating_a_missing_key();
+            let call = match self.options.apply(call) {
+                Ok(call) => call.generating_a_missing_key(),
+                Err(interruption) => return Err(interrupted(interruption)),
+            };
             completed(
                 self.ostrel.call_reporting(call, progress.observer()).await,
                 ledger_post_error,
@@ -1975,14 +2007,14 @@ pub struct LedgerNoteCall {
 impl LedgerNoteCall {
     /// The end user the call is made for.
     #[must_use]
-    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
-        self.options.on_behalf_of = Some(user);
+    pub fn on_behalf_of(mut self, user: &str) -> Self {
+        self.options.on_behalf_of = Some(user.to_owned());
         self
     }
 
     /// How long the caller gives the call, which only tightens the op's own timeout.
     #[must_use]
-    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
         self.options.timeout = Some(timeout);
         self
     }
@@ -1996,8 +2028,8 @@ impl LedgerNoteCall {
 
     /// One metadata entry the responder receives unchanged.
     #[must_use]
-    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
-        self.options.metadata.push((name, value));
+    pub fn metadata(mut self, name: &str, value: &str) -> Self {
+        self.options.metadata.push((name.to_owned(), value.to_owned()));
         self
     }
 
@@ -2022,7 +2054,10 @@ impl IntoFuture for LedgerNoteCall {
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.Total".to_owned())
                 .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
-            let call = self.options.apply(call);
+            let call = match self.options.apply(call) {
+                Ok(call) => call,
+                Err(interruption) => return Err(interrupted(interruption)),
+            };
             completed(
                 self.ostrel.call_reporting(call, progress.observer()).await,
                 ledger_note_error,
@@ -2107,22 +2142,22 @@ pub struct LedgerCountCall {
 impl LedgerCountCall {
     /// The end user the call is made for.
     #[must_use]
-    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
-        self.options.on_behalf_of = Some(user);
+    pub fn on_behalf_of(mut self, user: &str) -> Self {
+        self.options.on_behalf_of = Some(user.to_owned());
         self
     }
 
     /// How long the caller gives the call, which only tightens the op's own timeout.
     #[must_use]
-    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
         self.options.timeout = Some(timeout);
         self
     }
 
     /// One metadata entry the responder receives unchanged.
     #[must_use]
-    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
-        self.options.metadata.push((name, value));
+    pub fn metadata(mut self, name: &str, value: &str) -> Self {
+        self.options.metadata.push((name.to_owned(), value.to_owned()));
         self
     }
 
@@ -2150,7 +2185,10 @@ impl IntoFuture for LedgerCountCall {
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.Tally".to_owned())
                 .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
-            let call = self.options.apply(call);
+            let call = match self.options.apply(call) {
+                Ok(call) => call,
+                Err(interruption) => return Err(interrupted(interruption)),
+            };
             completed(
                 self.ostrel.call_reporting(call, progress.observer()).await,
                 ledger_count_error,
@@ -2235,22 +2273,22 @@ pub struct LedgerSettleCall {
 impl LedgerSettleCall {
     /// The end user the call is made for.
     #[must_use]
-    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
-        self.options.on_behalf_of = Some(user);
+    pub fn on_behalf_of(mut self, user: &str) -> Self {
+        self.options.on_behalf_of = Some(user.to_owned());
         self
     }
 
     /// How long the caller gives the call, which only tightens the op's own timeout.
     #[must_use]
-    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
         self.options.timeout = Some(timeout);
         self
     }
 
     /// One metadata entry the responder receives unchanged.
     #[must_use]
-    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
-        self.options.metadata.push((name, value));
+    pub fn metadata(mut self, name: &str, value: &str) -> Self {
+        self.options.metadata.push((name.to_owned(), value.to_owned()));
         self
     }
 
@@ -2278,7 +2316,10 @@ impl IntoFuture for LedgerSettleCall {
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.Receipt".to_owned())
                 .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
-            let call = self.options.apply(call);
+            let call = match self.options.apply(call) {
+                Ok(call) => call,
+                Err(interruption) => return Err(interrupted(interruption)),
+            };
             completed(
                 self.ostrel.call_reporting(call, progress.observer()).await,
                 ledger_settle_error,
@@ -2363,22 +2404,22 @@ pub struct LedgerCloseCall {
 impl LedgerCloseCall {
     /// The end user the call is made for.
     #[must_use]
-    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
-        self.options.on_behalf_of = Some(user);
+    pub fn on_behalf_of(mut self, user: &str) -> Self {
+        self.options.on_behalf_of = Some(user.to_owned());
         self
     }
 
     /// How long the caller gives the call, which only tightens the op's own timeout.
     #[must_use]
-    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
         self.options.timeout = Some(timeout);
         self
     }
 
     /// One metadata entry the responder receives unchanged.
     #[must_use]
-    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
-        self.options.metadata.push((name, value));
+    pub fn metadata(mut self, name: &str, value: &str) -> Self {
+        self.options.metadata.push((name.to_owned(), value.to_owned()));
         self
     }
 
@@ -2411,7 +2452,10 @@ impl IntoFuture for LedgerCloseCall {
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.Batch".to_owned())
                 .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
-            let call = self.options.apply(call);
+            let call = match self.options.apply(call) {
+                Ok(call) => call,
+                Err(interruption) => return Err(interrupted(interruption)),
+            };
             completed(
                 self.ostrel.call_reporting(call, progress.observer()).await,
                 ledger_close_error,
@@ -2578,22 +2622,22 @@ pub struct NoticesAnnounceCall {
 impl NoticesAnnounceCall {
     /// The end user the call is made for.
     #[must_use]
-    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
-        self.options.on_behalf_of = Some(user);
+    pub fn on_behalf_of(mut self, user: &str) -> Self {
+        self.options.on_behalf_of = Some(user.to_owned());
         self
     }
 
     /// How long the caller gives the call, which only tightens the op's own timeout.
     #[must_use]
-    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
         self.options.timeout = Some(timeout);
         self
     }
 
     /// One metadata entry the responder receives unchanged.
     #[must_use]
-    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
-        self.options.metadata.push((name, value));
+    pub fn metadata(mut self, name: &str, value: &str) -> Self {
+        self.options.metadata.push((name.to_owned(), value.to_owned()));
         self
     }
 
@@ -2614,7 +2658,10 @@ impl NoticesAnnounceCall {
         let call = Call::of(self.op, self.request.encode_to_vec())
             .request_type("acme.orders.v1.Total".to_owned())
             .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
-        let call = self.options.apply(call);
+        let call = match self.options.apply(call) {
+            Ok(call) => call,
+            Err(interruption) => return Err(interrupted(interruption)),
+        };
         match self.ostrel.start_broadcast(call).await {
             Ok(handle) => Ok(NoticesAnnounceBranches {
                 stream: handle.into_stream(self.progress),
@@ -2836,14 +2883,14 @@ pub struct NoticesConfirmCall {
 impl NoticesConfirmCall {
     /// The end user the call is made for.
     #[must_use]
-    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
-        self.options.on_behalf_of = Some(user);
+    pub fn on_behalf_of(mut self, user: &str) -> Self {
+        self.options.on_behalf_of = Some(user.to_owned());
         self
     }
 
     /// How long the caller gives the call, which only tightens the op's own timeout.
     #[must_use]
-    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
         self.options.timeout = Some(timeout);
         self
     }
@@ -2857,8 +2904,8 @@ impl NoticesConfirmCall {
 
     /// One metadata entry the responder receives unchanged.
     #[must_use]
-    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
-        self.options.metadata.push((name, value));
+    pub fn metadata(mut self, name: &str, value: &str) -> Self {
+        self.options.metadata.push((name.to_owned(), value.to_owned()));
         self
     }
 
@@ -2877,7 +2924,10 @@ impl NoticesConfirmCall {
         let call = Call::of(self.op, self.request.encode_to_vec())
             .request_type("acme.orders.v1.Total".to_owned())
             .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
-        let call = self.options.apply(call).generating_a_missing_key();
+        let call = match self.options.apply(call) {
+            Ok(call) => call.generating_a_missing_key(),
+            Err(interruption) => return Err(interrupted(interruption)),
+        };
         match self.ostrel.start_broadcast(call).await {
             Ok(handle) => Ok(NoticesConfirmBranches {
                 stream: handle.into_stream(self.progress),

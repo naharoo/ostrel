@@ -1249,7 +1249,7 @@ fn a_call_of_an_at_least_once_op_that_takes_its_key_from_the_header_generates_on
 
     let post = call_of(&stub, "LedgerPostCall", "fn ledger_post_reply");
     assert!(
-        post.contains("self.options.apply(call).generating_a_missing_key()"),
+        post.contains("Ok(call) => call.generating_a_missing_key(),"),
         "the call of Post generates no key: {post}"
     );
 }
@@ -1496,7 +1496,7 @@ service Orders {
 
     assert_declares(
         &stub,
-        "        let call = self.options.apply(call).generating_a_missing_key();",
+        "            Ok(call) => call.generating_a_missing_key(),",
     );
     assert_declares(
         &stub,
@@ -1530,7 +1530,7 @@ fn awaiting_a_call_hands_its_progress_to_the_sdk() {
             "            let mut progress = self.progress;\n            let call = Call::of(self.op, self.request.encode_to_vec())\n                \
              .request_type(\"acme.orders.v1.CreateOrderRequest\".to_owned())\n                \
              {};\n            \
-             let call = self.options.apply(call);\n            completed(\n                \
+             let call = match self.options.apply(call) {{\n                Ok(call) => call,\n                Err(interruption) => return Err(interrupted(interruption)),\n            }};\n            completed(\n                \
              self.ostrel.call_reporting(call, progress.observer()).await,\n                \
              orders_create_error,\n            )",
             compiled_from(ONE_OP)

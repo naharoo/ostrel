@@ -10,8 +10,7 @@ use ostrel_e2e::responder_process::ResponderProcess;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use ostrel_sdk::{
-    Attachment, CallError, CallTimeout, Client, Completion, Executed, Failure, Interruption,
-    OutcomeCode,
+    Attachment, CallError, Client, Completion, Executed, Failure, Interruption, OutcomeCode,
 };
 use ostrel_testkit::example_contract::{OrdersClient, OrdersCreateError, pb};
 
@@ -53,7 +52,7 @@ async fn create_that_lost_its_first_accepted(
     let caller = cluster.client_through(&cutter.endpoint(), 2).await?;
     relay.swallow_next(Rpc::Invoke, Direction::ToClient, "Accepted")?;
 
-    let timeout = CallTimeout::try_from(LONG_CALL)?;
+    let timeout = LONG_CALL;
     let call = async {
         OrdersClient::new(&caller)
             .create(create_request(order))
@@ -338,7 +337,7 @@ async fn an_unkeyed_call_of_a_generated_client_whose_connection_was_cut_before_a
 -> Test {
     let cluster = cluster_serving_contracts(3).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("unkeyed-cut");
-    let timeout = CallTimeout::try_from(LONG_CALL)?;
+    let timeout = LONG_CALL;
 
     let (failure, relay, responder) =
         failure_of_a_call_never_submitted_again(&cluster, &order, async |caller| {
@@ -370,7 +369,7 @@ async fn an_at_most_once_keyed_call_of_a_generated_client_cut_before_accepted_is
 -> Test {
     let cluster = cluster_serving_contracts(3).await?;
     let reservation = Behaviour::Gate("held".to_owned()).order_id("reserve-cut");
-    let timeout = CallTimeout::try_from(LONG_CALL)?;
+    let timeout = LONG_CALL;
 
     let (failure, relay, responder) =
         failure_of_a_call_never_submitted_again(&cluster, &reservation, async |caller| {

@@ -28,9 +28,9 @@ async fn caller(
     // request-response
     let res: Result<pb::CreateOrderResponse, CallError<OrdersCreateError>> = orders
         .create(request)
-        .on_behalf_of(user_jwt.parse()?)
-        .timeout(Duration::from_secs(10).try_into()?) // tighten only
-        .metadata("x-ostrel-meta-region".parse()?, "eu".to_owned())
+        .on_behalf_of(user_jwt)
+        .timeout(Duration::from_secs(10)) // tighten only
+        .metadata("x-ostrel-meta-region", "eu")
         .await;
     match res {
         Ok(response) => tracing::info!("created {}", response.order_id),

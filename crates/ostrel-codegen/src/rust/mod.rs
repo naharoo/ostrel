@@ -434,27 +434,27 @@ fn call_options(contract: &Contract) -> Vec<String> {
         "/// What a caller tightens on a call of this contract before awaiting it.".to_owned(),
         "#[derive(Debug, Default)]".to_owned(),
         "struct CallOptions {".to_owned(),
-        "    on_behalf_of: Option<UserToken>,".to_owned(),
-        "    timeout: Option<CallTimeout>,".to_owned(),
+        "    on_behalf_of: Option<String>,".to_owned(),
+        "    timeout: Option<std::time::Duration>,".to_owned(),
     ];
     if targets_group(contract) {
         lines.push("    target_group: Option<GroupName>,".to_owned());
     }
     lines.extend([
         "    idempotency_key: Option<String>,".to_owned(),
-        "    metadata: Vec<(MetadataName, String)>,".to_owned(),
+        "    metadata: Vec<(String, String)>,".to_owned(),
         "}".to_owned(),
         String::new(),
         "impl CallOptions {".to_owned(),
-        "    fn apply(self, call: Call) -> Call {".to_owned(),
+        "    fn apply(self, call: Call) -> Result<Call, Interruption> {".to_owned(),
         "        let mut call = call;".to_owned(),
         "        if let Some(key) = self.idempotency_key {".to_owned(),
         "            call = call.idempotency_key(key);".to_owned(),
         "        }".to_owned(),
-        "        if let Some(user) = self.on_behalf_of {".to_owned(),
+        "        if let Some(user) = self.on_behalf_of.and_then(|user| user.parse::<UserToken>().ok()) {".to_owned(),
         "            call = call.on_behalf_of(user);".to_owned(),
         "        }".to_owned(),
-        "        if let Some(timeout) = self.timeout {".to_owned(),
+        "        if let Some(timeout) = self.timeout.and_then(|timeout| CallTimeout::try_from(timeout).ok()) {".to_owned(),
         "            call = call.timeout(timeout);".to_owned(),
         "        }".to_owned(),
     ]);
@@ -467,9 +467,11 @@ fn call_options(contract: &Contract) -> Vec<String> {
     }
     lines.extend([
         "        for (name, value) in self.metadata {".to_owned(),
-        "            call = call.metadata(name, value);".to_owned(),
+        "            if let Ok(name) = name.parse::<MetadataName>() {".to_owned(),
+        "                call = call.metadata(name, value);".to_owned(),
+        "            }".to_owned(),
         "        }".to_owned(),
-        "        call".to_owned(),
+        "        Ok(call)".to_owned(),
         "    }".to_owned(),
         "}".to_owned(),
     ]);
@@ -940,8 +942,8 @@ fn call(contract: &Contract, service: &Service, op: &Op, messages: &MessagesPath
         format!("impl {call} {{"),
         "    /// The end user the call is made for.".to_owned(),
         "    #[must_use]".to_owned(),
-        "    pub fn on_behalf_of(mut self, user: UserToken) -> Self {".to_owned(),
-        "        self.options.on_behalf_of = Some(user);".to_owned(),
+        "    pub fn on_behalf_of(mut self, user: &str) -> Self {".to_owned(),
+        "        self.options.on_behalf_of = Some(user.to_owned());".to_owned(),
         "        self".to_owned(),
         "    }".to_owned(),
     ]);
@@ -976,10 +978,10 @@ fn call(contract: &Contract, service: &Service, op: &Op, messages: &MessagesPath
             op.request_type().full_name()
         ),
         format!("                {};", compiled_from(contract)),
-        format!(
-            "            let call = self.options.apply(call){};",
-            key_marking(op)
-        ),
+        "            let call = match self.options.apply(call) {".to_owned(),
+        format!("                Ok(call) => call{},", key_marking(op)),
+        "                Err(interruption) => return Err(interrupted(interruption)),".to_owned(),
+        "            };".to_owned(),
         "            completed(".to_owned(),
         "                self.ostrel.call_reporting(call, progress.observer()).await,".to_owned(),
         format!("                {},", decoder_of(service, op)),
@@ -998,7 +1000,7 @@ fn call_builders(op: &Op) -> Vec<String> {
         "    /// How long the caller gives the call, which only tightens the op's own timeout."
             .to_owned(),
         "    #[must_use]".to_owned(),
-        "    pub fn timeout(mut self, timeout: CallTimeout) -> Self {".to_owned(),
+        "    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {".to_owned(),
         "        self.options.timeout = Some(timeout);".to_owned(),
         "        self".to_owned(),
         "    }".to_owned(),
@@ -1021,8 +1023,8 @@ fn call_builders(op: &Op) -> Vec<String> {
         String::new(),
         "    /// One metadata entry the responder receives unchanged.".to_owned(),
         "    #[must_use]".to_owned(),
-        "    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {".to_owned(),
-        "        self.options.metadata.push((name, value));".to_owned(),
+        "    pub fn metadata(mut self, name: &str, value: &str) -> Self {".to_owned(),
+        "        self.options.metadata.push((name.to_owned(), value.to_owned()));".to_owned(),
         "        self".to_owned(),
         "    }".to_owned(),
         String::new(),
@@ -1067,10 +1069,10 @@ fn broadcast_methods(contract: &Contract, service: &Service, op: &Op) -> Vec<Str
             op.request_type().full_name()
         ),
         format!("            {};", compiled_from(contract)),
-        format!(
-            "        let call = self.options.apply(call){};",
-            key_marking(op)
-        ),
+        "        let call = match self.options.apply(call) {".to_owned(),
+        format!("            Ok(call) => call{},", key_marking(op)),
+        "            Err(interruption) => return Err(interrupted(interruption)),".to_owned(),
+        "        };".to_owned(),
         "        match self.ostrel.start_broadcast(call).await {".to_owned(),
         format!("            Ok(handle) => Ok({branches} {{"),
         "                stream: handle.into_stream(self.progress),".to_owned(),

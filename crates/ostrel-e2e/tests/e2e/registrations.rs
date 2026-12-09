@@ -14,7 +14,7 @@ use ostrel_e2e::responder_process::{ReadyError, ResponderProcess};
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, label_number};
 use ostrel_proto::ostrel::gateway::v1::CallState as WireState;
-use ostrel_sdk::{CallError, CallTimeout, CancelReason, Client, Completion};
+use ostrel_sdk::{CallError, CancelReason, Client, Completion};
 use ostrel_testkit::shipping_contract::{ShipmentsClient, ShipmentsRouteError, pb as shipping};
 
 use crate::support::{
@@ -72,7 +72,7 @@ async fn routed(caller: &Client, parcel: &str, group: &str) -> Result<Routed, Bo
             parcel_id: parcel.to_owned(),
         })
         .target_group(group.parse()?)
-        .timeout(CallTimeout::try_from(LONG_CALL)?);
+        .timeout(LONG_CALL);
     Ok(bounded("a routed call ending", GRACE, async { call.await })
         .await?
         .map(|label| label.number))

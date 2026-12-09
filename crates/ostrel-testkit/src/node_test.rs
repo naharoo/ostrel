@@ -12,7 +12,7 @@ use ostrel_backend::{Clock, ManualClock, SystemClock};
 use ostrel_proto::ostrel::gateway::v1::gateway_client::GatewayClient;
 use ostrel_proto::ostrel::gateway::v1::{GetCallRequest, RejectReason};
 use ostrel_sdk::{
-    CallError, CallTimeout, ClientId, Ctx, Executed, HandlerError, OutcomeCode, RegistrationError,
+    CallError, ClientId, Ctx, Executed, HandlerError, OutcomeCode, RegistrationError,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tonic::Code;
@@ -203,7 +203,7 @@ async fn an_attached_caller_of_a_running_call_is_answered_deadline_exceeded_when
             .r#move(pb::CancelOrderRequest {
                 order_id: "o-1".to_owned(),
             })
-            .timeout(CallTimeout::try_from(CALL_TIME)?)
+            .timeout(CALL_TIME)
             .into_future(),
     );
     advancing(

@@ -16,7 +16,7 @@ use ostrel_proto::ostrel::gateway::v1::{
     CallState as WireState, CancelRequest, Executed as WireExecuted, OutcomeCode as WireCode,
     cancel_request,
 };
-use ostrel_sdk::{CallError, CallTimeout, Completion, Executed, OutcomeCode, RejectReason};
+use ostrel_sdk::{CallError, Completion, Executed, OutcomeCode, RejectReason};
 use ostrel_testkit::example_contract::{LedgerClient, Orders, OrdersClient, OrdersCreateError, pb};
 use ostrel_testkit::shipping_contract::{ShipmentsClient, pb as shipping};
 use prost::Message as _;
@@ -119,7 +119,7 @@ async fn a_generated_client_reads_a_final_declared_errors_message_flag_and_execu
             sku: "A-1".to_owned(),
             quantity: 1,
         })
-        .timeout(CallTimeout::try_from(LONG_CALL)?)
+        .timeout(LONG_CALL)
         .await;
 
     let Err(error) = result else {
@@ -158,7 +158,7 @@ async fn a_generated_client_reads_a_retryable_declared_error_that_became_final_a
         .dispatch(shipping::Parcel {
             parcel_id: parcel.clone(),
         })
-        .timeout(CallTimeout::try_from(LONG_CALL)?)
+        .timeout(LONG_CALL)
         .await;
 
     let Err(error) = result else {
@@ -663,7 +663,7 @@ async fn a_generated_client_refuses_an_absent_key_of_every_shape_and_sends_a_pre
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
     let ledger = LedgerClient::new(&caller);
-    let timeout = CallTimeout::try_from(LONG_CALL)?;
+    let timeout = LONG_CALL;
 
     let optional_absent = ledger
         .count(pb::Tally { sequence: None })
