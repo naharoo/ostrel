@@ -110,10 +110,12 @@ pub trait Backend: Send + Sync + 'static {
         // script is bounded by the queues of the registration times 256 entries passed over [SD]. The Backend keeps no position
         // of a claim [SD]: a claim reads each queue from its head, or from where the continuation of its request left it, and a
         // continuation is the opaque text of the adapter naming the registration and the position of each queue read (an entry
-        // that left the queue still places it, by its order) [SD]. The node passes the continuation of an answer in the next claim
-        // of the same loop and in no other, so every wake, every claim after credits return and every poll starts at the head
-        // [SD]. A chain ends when a claim answers no continuation, fills the credits or fails; within one chain no entry is read
-        // twice. The continuation is part of the request's identity: a replay returns the same answer, continuation included, and
+        // that left the queue still places it, by its order) [SD]. The node keeps where the last answered claim of a registration
+        // stopped and passes that continuation in the registration's next claim, in the same turn or the next, so a wake or a poll does
+        // not restart at the head while a chain is unfinished; a claim made with none starts at the head [SD]. A chain ends when a
+        // claim answers no continuation or fills the credits; a claim that fails drops the continuation, and a claim whose answer is
+        // unknown is repeated with its own continuation and goes on from the one it then answers; a turn makes at most
+        // `CLAIM_CHAIN_BOUND` claims [SD]. Within one chain no entry is read twice. The continuation is part of the request's identity: a replay returns the same answer, continuation included, and
         // the same claim_id with another continuation, or none, is a conflict of the claim id; a continuation that is garbled, or
         // was handed out for another registration, is Invalid and nothing is written [SD].
         // pops eligible queued invocations of the registration's (op, group) queues and the ops' unassigned
