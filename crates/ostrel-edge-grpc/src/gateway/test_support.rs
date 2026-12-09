@@ -777,9 +777,12 @@ impl FakeNode {
     /// Resolves once the node has read the time `times` times to tell what an attempt has left.
     pub(crate) async fn until_the_time_was_read(&self, times: usize) {
         let mut read = self.times_read.subscribe();
-        tokio::time::timeout(
-            Duration::from_mins(5),
-            read.wait_for(|reads| *reads >= times),
+        within_real_time(
+            "the node reading the time often enough",
+            tokio::time::timeout(
+                Duration::from_mins(5),
+                read.wait_for(|reads| *reads >= times),
+            ),
         )
         .await
         .expect("the node read the time often enough")
@@ -1446,11 +1449,14 @@ impl ResponderSession {
 
     /// The next frame, which the node writes within the five minutes the paused clock lets pass.
     pub(crate) async fn next_frame(&mut self) -> SessionServerFrame {
-        tokio::time::timeout(Duration::from_mins(5), next_frame(self.stream()))
-            .await
-            .expect("the node wrote a frame")
-            .expect("a server frame")
-            .expect("a frame, not a status")
+        within_real_time(
+            "the next frame of the node",
+            tokio::time::timeout(Duration::from_mins(5), next_frame(self.stream())),
+        )
+        .await
+        .expect("the node wrote a frame")
+        .expect("a server frame")
+        .expect("a frame, not a status")
     }
 
     /// The `Welcome` every open Session reads first.
@@ -1503,6 +1509,27 @@ impl ResponderSession {
 
     pub(crate) fn refusal(self) -> Status {
         self.server.err().expect("the session was refused")
+    }
+}
+
+/// How long a wait lasts on real time before the test fails: the failure bound that holds also where a task
+/// never lets the paused clock move, which a `tokio::time::timeout` cannot end.
+const REAL_TIME_FAILURE_BOUND: Duration = Duration::from_secs(60);
+
+/// Waits for `wait`, and fails saying what it waited for if it takes longer than the failure bound of real time.
+pub(crate) async fn within_real_time<T>(what: &str, wait: impl Future<Output = T>) -> T {
+    within(REAL_TIME_FAILURE_BOUND, what, wait).await
+}
+
+async fn within<T>(bound: Duration, what: &str, wait: impl Future<Output = T>) -> T {
+    let (expired, reached) = tokio::sync::oneshot::channel::<()>();
+    std::thread::spawn(move || {
+        std::thread::sleep(bound);
+        let _delivered = expired.send(());
+    });
+    tokio::select! {
+        waited = wait => waited,
+        _bound_reached = reached => panic!("{what} did not end within {bound:?} of real time"),
     }
 }
 
