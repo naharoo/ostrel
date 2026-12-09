@@ -207,37 +207,37 @@ fn an_advance_on_a_file_that_is_gone_is_an_error() {
 }
 
 #[test]
-fn a_process_that_acknowledged_an_offset_is_read_back_with_it_and_no_other_is() {
+fn a_launch_that_acknowledged_an_offset_is_read_back_with_it_and_no_other_is() {
     let (_dir, path) = path();
     let file = ClockFile::create(path).expect("the file is made");
 
-    file.acknowledge(41, HALF_AN_HOUR)
+    file.acknowledge("launch-a", HALF_AN_HOUR)
         .expect("the acknowledgement is written");
 
-    assert_eq!(file.acknowledged(41), Some(HALF_AN_HOUR));
-    assert_eq!(file.acknowledged(42), None);
+    assert_eq!(file.acknowledged("launch-a"), Some(HALF_AN_HOUR));
+    assert_eq!(file.acknowledged("launch-b"), None);
 }
 
 #[test]
-fn a_later_acknowledgement_of_a_process_replaces_its_earlier_one() {
+fn a_later_acknowledgement_of_a_launch_replaces_its_earlier_one() {
     let (_dir, path) = path();
     let file = ClockFile::create(path).expect("the file is made");
-    file.acknowledge(41, HALF_AN_HOUR)
+    file.acknowledge("launch-a", HALF_AN_HOUR)
         .expect("the acknowledgement is written");
 
-    file.acknowledge(41, HALF_AN_HOUR * 2)
+    file.acknowledge("launch-a", HALF_AN_HOUR * 2)
         .expect("the acknowledgement is written");
 
-    assert_eq!(file.acknowledged(41), Some(HALF_AN_HOUR * 2));
+    assert_eq!(file.acknowledged("launch-a"), Some(HALF_AN_HOUR * 2));
 }
 
 #[test]
 fn an_acknowledgement_that_is_no_offset_is_read_as_none() {
     let (dir, path) = path();
     let file = ClockFile::create(path).expect("the file is made");
-    std::fs::write(dir.path().join("clock-ack-41"), "soon").expect("the file is written");
+    std::fs::write(dir.path().join("clock-ack-launch-a"), "soon").expect("the file is written");
 
-    assert_eq!(file.acknowledged(41), None);
+    assert_eq!(file.acknowledged("launch-a"), None);
 }
 
 #[test]
@@ -257,9 +257,65 @@ fn an_acknowledgement_beyond_the_largest_offset_is_refused() {
     let file = ClockFile::create(path).expect("the file is made");
 
     assert_eq!(
-        file.acknowledge(41, Duration::MAX),
+        file.acknowledge("launch-a", Duration::MAX),
         Err(ClockFileError::Overflow)
     );
+}
+
+mod stepping {
+    use std::cell::Cell;
+
+    use super::*;
+
+    #[test]
+    fn an_offset_is_acknowledged_under_the_launch_token_after_the_clocks_have_read_it() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path.clone()).expect("the file is made");
+        let clock = FileClock::new(path).expect("the clock is made");
+        let mut seen = None;
+        file.advance(HALF_AN_HOUR).expect("the file is written");
+        let acknowledged_when_refreshed = Cell::new(Some(Duration::MAX));
+
+        step(&file, &clock, "launch-a", &mut seen, || {
+            acknowledged_when_refreshed.set(file.acknowledged("launch-a"));
+        })
+        .expect("the step succeeds");
+
+        assert_eq!(acknowledged_when_refreshed.get(), None);
+        assert_eq!(file.acknowledged("launch-a"), Some(HALF_AN_HOUR));
+        assert_eq!(file.acknowledged("launch-b"), None);
+    }
+
+    #[test]
+    fn an_offset_already_seen_is_neither_refreshed_nor_acknowledged_again() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path.clone()).expect("the file is made");
+        let clock = FileClock::new(path).expect("the clock is made");
+        let mut seen = Some(Duration::ZERO);
+        let refreshes = Cell::new(0_u32);
+
+        step(&file, &clock, "launch-a", &mut seen, || {
+            refreshes.set(refreshes.get() + 1);
+        })
+        .expect("the step succeeds");
+
+        assert_eq!(refreshes.get(), 0);
+        assert_eq!(file.acknowledged("launch-a"), None);
+    }
+
+    #[test]
+    fn an_acknowledgement_that_cannot_be_written_is_a_failure_of_the_step() {
+        let (dir, path) = path();
+        let file = ClockFile::create(path.clone()).expect("the file is made");
+        let clock = FileClock::new(path).expect("the clock is made");
+        std::fs::create_dir(dir.path().join("clock-ack-launch-a"))
+            .expect("a directory stands where the acknowledgement should be");
+        file.advance(HALF_AN_HOUR).expect("the file is written");
+
+        let stepped = step(&file, &clock, "launch-a", &mut None, || {});
+
+        assert!(matches!(stepped, Err(ClockFileError::Io(_))), "{stepped:?}");
+    }
 }
 
 mod stands_still {
