@@ -306,6 +306,17 @@ async fn a_lease_told_to_stop_while_it_waits_is_not_renewed_again() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_heartbeat_whose_wait_would_end_past_the_largest_time_ends_after_its_first_renewal() {
+    let fixture = fixture();
+    let nearly_the_last = Ts::try_from(i64::MAX).expect("the largest time is valid");
+    let clock = ManualClock::new(nearly_the_last);
+
+    fixture.lease().hold(&clock, std::future::pending()).await;
+
+    assert_eq!((heartbeats(&fixture.backend), clock.sleepers()), (1, 0));
+}
+
 #[tokio::test]
 async fn the_lease_of_a_node_that_stopped_heartbeating_is_acknowledged() {
     let fixture = fixture();

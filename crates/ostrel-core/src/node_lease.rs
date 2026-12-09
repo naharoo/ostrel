@@ -7,6 +7,8 @@ use ostrel_backend::types::{ExpiryId, ExpiryKind, NodeInfo};
 use ostrel_backend::{Backend, BackendError, Clock};
 use ostrel_proto::identifiers::NodeId;
 
+use crate::node_clock::instant_after;
+
 /// How often a node renews its own lease.
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -35,20 +37,24 @@ impl<'a> NodeLease<'a> {
         self.backend.node_leave(&self.node.node_id).await
     }
 
-    /// Renews the lease at once and then every `HEARTBEAT_INTERVAL`, until `stop` resolves. Renewing at once
+    /// Renews the lease at once and then every `HEARTBEAT_INTERVAL` of `clock`, the node's local clock, until
+    /// `stop` resolves or an interval would end past the largest time there is. Renewing at once
     /// is what puts a node that has just started into the cluster before its first interval has passed.
     ///
     /// A renewal that fails is logged and left to the next one: the lease outlives two of them, and a node
     /// whose Backend stays unreachable is one the cluster is right to give up on.
-    pub async fn hold(&self, _clock: &dyn Clock, stop: impl Future<Output = ()>) {
+    pub async fn hold(&self, clock: &dyn Clock, stop: impl Future<Output = ()>) {
         let mut stop = std::pin::pin!(stop);
         loop {
             if let Err(error) = self.renew().await {
                 tracing::warn!(%error, node_id = %self.node.node_id, "a node could not renew its lease");
             }
+            let Some(renew_at) = instant_after(clock.now(), HEARTBEAT_INTERVAL) else {
+                return;
+            };
             tokio::select! {
                 () = &mut stop => return,
-                () = tokio::time::sleep(HEARTBEAT_INTERVAL) => {}
+                () = clock.sleep_until(renew_at) => {}
             }
         }
     }
