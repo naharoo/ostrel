@@ -150,3 +150,24 @@ fn a_stall_shows_the_latest_alarms_and_counts_the_earlier_ones() {
         )
     );
 }
+
+#[test]
+fn a_stall_printed_for_debugging_names_the_alarms_too_because_a_failed_scenario_prints_it_so() {
+    let alarms = Alarms::new();
+    let stalled = Stalled {
+        what: "the call ending",
+        within: Duration::from_secs(3),
+    };
+    let plain = stalled.debug_with(&alarms);
+    alarms.note(WARNED);
+
+    let alarmed = stalled.debug_with(&alarms);
+
+    assert_eq!(plain, r#"Stalled { what: "the call ending", within: 3s }"#);
+    assert_eq!(
+        alarmed,
+        format!(
+            "Stalled {{ what: \"the call ending\", within: 3s }}; the nodes warned or failed while the scenario ran:\n  {WARNED}"
+        )
+    );
+}
