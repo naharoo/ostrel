@@ -42,12 +42,12 @@ pub fn kind_of(event: &Event) -> &'static str {
     }
 }
 
-fn arm_file(dir: &Path, _launch: &str) -> PathBuf {
-    dir.join(format!("chaos-{}.arm", std::process::id()))
+fn arm_file(dir: &Path, launch: &str) -> PathBuf {
+    dir.join(format!("chaos-{launch}.arm"))
 }
 
-fn ack_file(dir: &Path, _launch: &str) -> PathBuf {
-    dir.join(format!("chaos-{}.ack", std::process::id()))
+fn ack_file(dir: &Path, launch: &str) -> PathBuf {
+    dir.join(format!("chaos-{launch}.ack"))
 }
 
 /// Why the environment of a node cannot say which files it interferes through.
