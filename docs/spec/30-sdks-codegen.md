@@ -93,7 +93,13 @@ let res = orders
 tracing::info!("{}", res.is_ok());
 ```
 
-Streaming ops (request-stream, stream-request and channel) have no Rust call yet: streaming calls arrive with the streaming milestone.
+The streaming calls of the caller API [SD]: the Rust SDK implements them with streaming (the next milestone), and the block is not compiled until then.
+```rust
+// request-stream
+let mut s = orders.watch(req).await?;              // impl Stream<Item = Result<OrderEvent, _>>; credits granted as consumed
+// stream-request / channel
+let (tx, rx) = orders.sync().open().await?;        // tx: Sink<Item>; rx: Stream / final response future
+```
 
 Java 21+: blocking API on virtual threads plus `CompletableFuture` variants (`createAsync`); streams as `Iterator`/`Stream` with blocking pulls; typed errors as sealed interfaces with records; `CallException` carrying the `Outcome`. No reactive framework dependency.
 
@@ -110,7 +116,7 @@ Generated clients build their op ids and content hashes with `ostrel_proto::op_i
 - **Idempotency**: for `key_field` ops, the stub validates the field is present/non-empty before sending (local `INVALID_ARGUMENT` otherwise). For `key_header` ops with `AT_LEAST_ONCE`, the stub requires either an explicit `.idempotency_key(..)` or auto-generates a UUIDv4 per logical call (reused on SDK resubmission).
 - `TARGETED` ops expose `.target_group(..)` (omitted when the op's policy defines `target`).
 - Deprecated ops are annotated (`#[deprecated]`, `@Deprecated`, JSDoc `@deprecated`, `warnings.warn`).
-- Each generated module embeds the canonical descriptor set and its hash ([§9.2](09-registry.md)) for responder registration, and declares its required runtime version range; the runtime checks it at load/startup and fails fast on mismatch.
+- Each generated module embeds the canonical descriptor set and its hash ([§9.2](09-registry.md)) for responder registration, and declares its required runtime version range; the build of the generated code checks it against the runtime it links and fails on mismatch.
 
 ## 30.7 Responder API
 
@@ -170,6 +176,15 @@ ostrel
     .label("zone", "eu-west-1a")
     .run()
     .await?;
+```
+
+
+The streaming handler of the responder API [SD]: the Rust SDK implements it with streaming (the next milestone), and the block is not compiled until then.
+```rust
+async fn watch(&self, ctx: Ctx, req: WatchRequest, out: Sender<OrderEvent>) -> Result<(), HandlerError<WatchError>> {
+    while let Some(ev) = feed.next().await { out.send(ev).await?; }    // send awaits credits
+    Ok(())
+}
 ```
 
 - Errors: returning a declared error → `APP_ERROR`; `.retryable()` on the error value marks it retryable and `.with_message(..)` carries a message the caller reads; panics/exceptions/undeclared errors → `RESPONDER_FAILED` (stack trace logged locally, sanitized detail sent).
