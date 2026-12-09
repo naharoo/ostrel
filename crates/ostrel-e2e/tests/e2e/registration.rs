@@ -3,6 +3,7 @@
 
 use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::config_options::{Authz, ClientSpec, ConfigOptions};
+use ostrel_e2e::interference::Interventions;
 use ostrel_e2e::node_config::{CLIENT_ID, Extra, Timing};
 use ostrel_proto::ostrel::gateway::v1::{
     GrantInvocations, Register, RejectReason as WireReason, session_client_frame,
@@ -254,5 +255,42 @@ async fn a_registration_right_after_a_contract_was_pushed_to_one_node_is_accepte
             refusal(answer)
         );
     }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_registration_right_after_a_push_is_accepted_by_the_node_that_took_it_when_no_notification_and_no_poll_reaches_it()
+-> Test {
+    let cluster = ostrel_e2e::cluster::Cluster::start(ClusterOptions {
+        timing: Timing {
+            contracts_poll_interval: std::time::Duration::from_hours(1),
+            ..Timing::default()
+        },
+        extra: Extra {
+            interference: true,
+            ..Extra::default()
+        },
+        ..options(1)
+    })
+    .await?;
+    let interventions = Interventions::in_dir(cluster.dir().to_path_buf());
+    let launch = cluster.nodes[0].launch_token().to_owned();
+    interventions.drop_notifications(&launch, "ContractsChanged")?;
+
+    let pushed = cluster
+        .push(0, BILLING_PACKAGE, billing_contract::DESCRIPTOR_SET)
+        .await?;
+    assert_eq!(pushed.status, 200, "{:?}", pushed.body);
+    interventions
+        .until_acknowledged(&launch, "dropped ContractsChanged")
+        .await?;
+    let mut session = open(&cluster.raw_client(0).await?).await?;
+    let answer = register(&mut session, billing_registration("fresh", "raw")).await?;
+
+    assert!(
+        matches!(answer, Answer::Registered(_)),
+        "the node that took the push refused a registration of the revision it wrote: {:?}",
+        refusal(answer)
+    );
     Ok(())
 }
