@@ -164,8 +164,7 @@ impl ExpiryState {
             return Ok(self
                 .indexes
                 .get(&kind)
-                .map(|index| index.held_by(&key.1))
-                .unwrap_or_default());
+                .map_or_default(|index| index.held_by(&key.1)));
         }
         let entries = match self.indexes.get_mut(&kind) {
             Some(index) => {

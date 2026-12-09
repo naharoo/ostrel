@@ -204,7 +204,7 @@ async fn with_a_due_node_lease() -> MemoryBackend {
     let clock = Arc::new(ManualClock::new(
         Ts::try_from(1_700_000_000_000_000_i64).expect("a time"),
     ));
-    let backend = MemoryBackend::new(clock.clone() as Arc<dyn ostrel_backend::Clock>);
+    let backend = MemoryBackend::new(Arc::<ManualClock>::clone(&clock));
     let node = NodeInfo {
         node_id: NodeId::generate(),
         version: "1.0.0".to_owned(),

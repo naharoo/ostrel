@@ -84,6 +84,6 @@ fn generated_claim_ids_are_not_empty_and_never_equal() {
     let first = ClaimId::generate();
     let second = ClaimId::generate();
 
-    assert!(!first.as_str().is_empty());
+    assert_ne!(first.as_str(), "");
     assert_ne!(first, second);
 }
