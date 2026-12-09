@@ -13,6 +13,7 @@ mod cancel_answers;
 mod cancel_reason;
 mod capacity;
 mod chaos;
+mod chaos_local_quotas;
 mod clock;
 mod cluster_deaths;
 mod contract_cli;
