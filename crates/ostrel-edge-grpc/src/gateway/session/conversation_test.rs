@@ -2158,11 +2158,10 @@ async fn a_subscription_the_backend_refuses_again_leaves_a_registration_one_clai
     session.hang_up();
 
     assert!(session.ended().await);
+    let reopens = node.asked().reopened.len();
+    let claims = node.asked().claimed.len() - claims_before;
     assert_eq!(
-        (
-            node.asked().reopened.len(),
-            node.asked().claimed.len() - claims_before
-        ),
+        (reopens, claims),
         (3, 3),
         "each tick asks to reopen and claims once; a refused reopen claims no more"
     );
