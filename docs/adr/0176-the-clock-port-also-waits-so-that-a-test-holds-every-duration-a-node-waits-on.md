@@ -54,7 +54,21 @@ tests and an end-to-end run (nothing about them is decided: they were not reache
 - the heartbeat of a node's lease (`node_lease.rs`): moving it was tried, and with it on the clock the end-to-end
   scenario "the deadline reaches the handler on another node long before its next heartbeat" stalls in a run of its
   module and of the whole suite (the handler is never told to stop) and passes with the heartbeat on the runtime's
-  timer; its cause is not found, so it was reverted;
+  timer; its cause is not found, so it was reverted. The move was applied again, locally and never committed, and the
+  module run with the nodes' logs at debug: the scenario stalled on "the handler told to stop" in each of two runs (the
+  module, and the scenario alone), where the tree without the move passed with the same logging. In the stalled runs
+  no reaper pass of any of the ten kinds on any of the three nodes claimed an entry in the twenty seconds after the
+  advance (every pass said `claimed: 0`, about 590 of them), every reaper loop kept passing, and no node logged a warn
+  or an error other than the unencrypted-Redis notice, so the stall is not an entry claimed and left unhandled, and no
+  pass was stuck. The call-deadline entry was simply never claimed, where the tree without the move claimed it in the
+  first pass after the advance. The responder's Session ended in both trees at the advance ("the Session's access
+  token has expired"), so that is not what differs. Without the move the node leases lapse at the advance and are
+  claimed a third of a second later; with it they never lapse, so the stop is not delivered by a lapsed node lease
+  (the tree without the move delivered it before the lease claim). Ruled out by those logs: a pass that claimed and
+  did not finish, a handler failure, a deferral. Not found: why the call-deadline entry is not claimable with the
+  heartbeat on the clock; a lost wake-up of the manual clock is not shown by them either way, because they hold no
+  line of a sleeper being woken or not. The next attempt starts from the node's lease entry and the call-deadline
+  entry as the Backend holds them after the advance;
 - the attachment poll (`attachments/mod.rs`, whose `wait` only tests call, and the gateway's stream in
   `accepted_call.rs`, which sleeps the poll itself);
 - the tick of the reapers and sweepers and the claim time of a reaper (`reapers.rs`, `sweepers.rs`): moving the
