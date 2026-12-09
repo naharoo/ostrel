@@ -41,7 +41,7 @@ fn create_call(order_id: &str, sku: &str) -> Result<Call, Box<dyn std::error::Er
     create_call_within(order_id, sku, LONG_CALL)
 }
 
-fn create_call_within(
+pub(crate) fn create_call_within(
     order_id: &str,
     sku: &str,
     timeout: Duration,
