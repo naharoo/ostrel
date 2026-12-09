@@ -120,9 +120,11 @@ pub(crate) async fn unary(client: &Client, calls: usize) -> Result<Vec<Row>, Ben
 }
 
 /// Parties waiting on one call that a Responder holds at a gate: how long each took to attach, and how long
-/// after the gate was released each was answered.
+/// after the gate was released each was answered. The parties share `callers` between them, one connection each
+/// in turn, as an HTTP/2 connection carries a bounded number of concurrent streams.
 pub(crate) async fn watches(
     client: &Client,
+    callers: &[Client],
     responder: &mut ostrel_e2e::responder_process::ResponderProcess,
     parties: &[usize],
     rows: &mut Vec<Row>,
@@ -146,8 +148,8 @@ pub(crate) async fn watches(
         let call_id = first.call_id();
 
         let mut opening = JoinSet::new();
-        for _ in 0..party_count {
-            let client = client.clone();
+        for party in 0..party_count {
+            let client = callers[party % callers.len()].clone();
             opening.spawn(async move {
                 let began = Instant::now();
                 let attached = client.attach(call_id, None).await;

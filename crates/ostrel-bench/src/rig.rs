@@ -118,17 +118,7 @@ impl Rig {
                         return Err(format!("{package} was refused: {}", pushed.status()).into());
                     }
                 }
-                let endpoint: Endpoint = dev.data_endpoint().parse()?;
-                let client = Client::connect(&Config {
-                    token_endpoint: endpoint.serving_tokens(),
-                    endpoint,
-                    credentials: Credentials::ClientSecret {
-                        client_id: "bench".parse::<ClientId>()?,
-                        secret: ClientSecret::try_from("bench-secret".to_owned())?,
-                    },
-                    certificate_authority: None,
-                })
-                .await?;
+                let client = dev_client(&dev).await?;
                 Ok(Self {
                     node: Node::Dev(Box::new(dev)),
                     client,
@@ -136,6 +126,18 @@ impl Rig {
                 })
             }
         }
+    }
+
+    /// `count` callers of the node, each on a connection of its own.
+    pub(crate) async fn callers(&self, count: usize) -> Result<Vec<Client>, BenchError> {
+        let mut callers = Vec::with_capacity(count);
+        for _ in 0..count {
+            callers.push(match &self.node {
+                Node::Cluster(cluster) => cluster.client(0).await?,
+                Node::Dev(dev) => dev_client(dev).await?,
+            });
+        }
+        Ok(callers)
     }
 
     /// What the Redis container may use by its cgroup, for a rig on Redis.
@@ -176,6 +178,20 @@ impl Rig {
         responder.until_ready(GRACE * 3).await?;
         Ok(responder)
     }
+}
+
+async fn dev_client(dev: &DevNode) -> Result<Client, BenchError> {
+    let endpoint: Endpoint = dev.data_endpoint().parse()?;
+    Ok(Client::connect(&Config {
+        token_endpoint: endpoint.serving_tokens(),
+        endpoint,
+        credentials: Credentials::ClientSecret {
+            client_id: "bench".parse::<ClientId>()?,
+            secret: ClientSecret::try_from("bench-secret".to_owned())?,
+        },
+        certificate_authority: None,
+    })
+    .await?)
 }
 
 fn contracts() -> [(&'static str, &'static [u8]); 2] {
