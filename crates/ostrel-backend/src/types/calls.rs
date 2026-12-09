@@ -40,13 +40,23 @@ impl NewCall {
     /// Whether `other` is a send of the same admission: everything but the span id, which a send again may draw
     /// anew and a Backend ignores because the first send's id stands.
     pub fn is_the_same_call_as(&self, other: &Self) -> bool {
-        self.call_id == other.call_id
-            && self.op == other.op
-            && self.record == other.record
-            && self.deadline == other.deadline
-            && self.dispatch_grace == other.dispatch_grace
-            && self.dedup == other.dedup
-            && self.quotas == other.quotas
+        let Self {
+            call_id,
+            op,
+            record,
+            deadline,
+            dispatch_grace,
+            dedup,
+            quotas,
+            span_id: _,
+        } = self;
+        *call_id == other.call_id
+            && *op == other.op
+            && *record == other.record
+            && *deadline == other.deadline
+            && *dispatch_grace == other.dispatch_grace
+            && *dedup == other.dedup
+            && *quotas == other.quotas
     }
 }
 
@@ -191,12 +201,21 @@ impl ClaimRequest {
     /// Whether `other` is a send of the same claim: everything but the span ids, which a send again may draw
     /// anew and a Backend ignores because the first send's ids stand.
     pub fn is_the_same_claim_as(&self, other: &Self) -> bool {
-        self.claim_id == other.claim_id
-            && self.reg_id == other.reg_id
-            && self.session_id == other.session_id
-            && self.node_id == other.node_id
-            && self.max == other.max
-            && self.lease_ttl == other.lease_ttl
+        let Self {
+            claim_id,
+            reg_id,
+            session_id,
+            node_id,
+            max,
+            lease_ttl,
+            attempt_span_ids: _,
+        } = self;
+        *claim_id == other.claim_id
+            && *reg_id == other.reg_id
+            && *session_id == other.session_id
+            && *node_id == other.node_id
+            && *max == other.max
+            && *lease_ttl == other.lease_ttl
     }
 
     /// Whether the claim carries one span id for each invocation it may take and no id twice.
