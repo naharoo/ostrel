@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use super::{
     CpuError, CpuMicros, CpuTicks, RedisCpuError, StatError, ThreadStat, Window, WindowError,
-    cpu_by_thread_name, micros_of_ticks, parse_redis_cpu, thread_report, threads_in, threads_of,
+    cpu_by_thread_name, micros_of_ticks, parse_redis_cpu, parse_redis_reads, reads_line, thread_report, threads_in, threads_of,
     ticks_per_second,
 };
 use crate::command_stats::CommandStats;
@@ -368,6 +368,43 @@ fn threads_of_a_window_without_calls_or_time_are_refused() {
         thread_report(&threads, 1, Duration::ZERO),
         Err(WindowError::NoTime)
     );
+}
+
+#[test]
+fn the_network_reads_of_redis_are_read_from_its_stats() {
+    let parsed = parse_redis_reads("# Stats\r\ntotal_reads_processed:1234\r\ntotal_writes_processed:99\r\n");
+    assert_eq!(parsed, Ok(1_234));
+}
+
+#[test]
+fn stats_without_the_reads_are_refused() {
+    let refused = parse_redis_reads("# Stats\r\ntotal_writes_processed:99\r\n");
+    assert_eq!(refused, Err(RedisCpuError::Missing("total_reads_processed")));
+}
+
+#[test]
+fn reads_that_are_not_a_count_are_refused() {
+    let refused = parse_redis_reads("total_reads_processed:-5\r\n");
+    assert_eq!(
+        refused,
+        Err(RedisCpuError::NotACount {
+            key: "total_reads_processed",
+            text: "-5".to_owned()
+        })
+    );
+}
+
+#[test]
+fn the_reads_of_a_window_are_told_per_call() {
+    assert_eq!(
+        reads_line(15_000, 2_000).as_deref(),
+        Ok("redis network reads per call: 7.50 (a read takes in one command or several the node sent together)")
+    );
+}
+
+#[test]
+fn the_reads_of_a_window_without_calls_are_refused() {
+    assert_eq!(reads_line(15_000, 0), Err(WindowError::NoCalls));
 }
 
 struct Sleeper(Child);
