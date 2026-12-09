@@ -684,6 +684,14 @@ mod nagle {
         }
     }
 
+    impl tracing_subscriber::fmt::MakeWriter<'_> for Logs {
+        type Writer = Self;
+
+        fn make_writer(&self) -> Self {
+            self.clone()
+        }
+    }
+
     impl Logs {
         fn text(&self) -> String {
             String::from_utf8_lossy(&self.0.lock().unwrap_or_else(PoisonError::into_inner))
