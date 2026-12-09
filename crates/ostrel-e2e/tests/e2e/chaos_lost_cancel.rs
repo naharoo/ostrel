@@ -9,24 +9,22 @@
 //! branch of one group is on the node that drops, the others being told by their notices; every handler reads the
 //! cancel's reason.
 
-use ostrel_e2e::chaos::{Chaos, REPLAY_VAR, seed_of_case};
+use ostrel_e2e::chaos::Chaos;
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::interference::Interventions;
 use ostrel_e2e::node::Node;
 use ostrel_e2e::responder_process::ResponderProcess;
-use ostrel_e2e::wait::{GRACE, bounded, until};
+use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::Behaviour;
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{
-    CallState as WireState, Executed as WireExecuted, OutcomeCode as WireCode,
-};
+use ostrel_proto::ostrel::gateway::v1::{Executed as WireExecuted, OutcomeCode as WireCode};
 use ostrel_sdk::{CancelReason, Completion, OutcomeCode};
 use ostrel_testkit::broadcast_contract::Notices;
 
 use crate::broadcast::notice_header;
+use crate::chaos_support::{committed_seed, until_completed};
 use crate::support::{
     LONGEST_CALL, Test, accepted, accepted_frame, broadcast_final_of, cancel_frame,
-    cluster_serving_broadcast_with, cluster_with, create_call, on_a_manual_clock, recorded, triple,
+    cluster_serving_broadcast_with, cluster_with, create_call, on_a_manual_clock, triple,
     until_groups_serve, with_tokens_out_of_reach_of_the_clock,
 };
 
@@ -44,15 +42,6 @@ const CANCEL_REASON: &str = "no longer wanted";
 /// why, so a node that answered the heartbeat with `GONE` instead of `CANCEL_REQUESTED` shows in it.
 fn stopped_line(order: &str) -> String {
     format!("stopped {order}: the call was cancelled: {CANCEL_REASON}")
-}
-
-async fn until_completed(cluster: &Cluster, node: usize, call_id: CallId) -> Test {
-    until("the call completed in the Backend", GRACE, || async {
-        let status = recorded(cluster, node, call_id).await.ok()?;
-        (status.state() == WireState::Completed).then_some(())
-    })
-    .await?;
-    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,13 +84,7 @@ fn pid_of(cluster: &Cluster, node: usize) -> Result<u32, Box<dyn std::error::Err
 }
 
 async fn run(case: usize) -> Test {
-    let replay = std::env::var(REPLAY_VAR).ok();
-    let seed = match replay.as_deref() {
-        Some(_) => seed_of_case(case, replay.as_deref())?,
-        None => *LOST_CANCEL_SEEDS
-            .get(case)
-            .ok_or("the case has no committed seed")?,
-    };
+    let seed = committed_seed(case, &LOST_CANCEL_SEEDS)?;
     let mut chaos = Chaos::seeded(seed);
     let schedule = schedule_of(&mut chaos);
     let played = match schedule.point {

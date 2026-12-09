@@ -9,25 +9,26 @@
 //! decides at once and cancels the branch of the dead group (`COLLECT_SATISFIED`); a policy that needs the dead
 //! group's branch decides when its lease ends.
 
-use ostrel_e2e::chaos::{Chaos, REPLAY_VAR, seed_of_case};
+use ostrel_e2e::chaos::Chaos;
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::raw_client::{RawClient, RawStream};
 use ostrel_e2e::responder_process::ResponderProcess;
 use ostrel_e2e::session_fence::Dead;
-use ostrel_e2e::wait::{GRACE, Stalled, bounded, until};
+use ostrel_e2e::wait::{GRACE, Stalled, bounded};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
-    BranchResult, CallState as WireState, Executed as WireExecuted, Final, InvokeClientFrame,
-    InvokeServerFrame, OutcomeCode as WireCode,
+    BranchResult, Executed as WireExecuted, Final, InvokeClientFrame, InvokeServerFrame,
+    OutcomeCode as WireCode,
 };
 use ostrel_testkit::broadcast_contract::Notices;
 
 use crate::broadcast::notice_header;
+use crate::chaos_support::{committed_seed, until_completed};
 use crate::support::{
     BROADCAST_FINAL_BOUND, LONGEST_CALL, Test, accepted_frame, branch_frames_of,
     broadcast_final_after, broadcast_final_of, broadcast_final_within,
-    cluster_serving_broadcast_with, on_a_manual_clock, recorded, triple, until_groups_serve,
+    cluster_serving_broadcast_with, on_a_manual_clock, triple, until_groups_serve,
     with_tokens_out_of_reach_of_the_clock,
 };
 
@@ -274,14 +275,7 @@ fn group_name(group: usize) -> &'static str {
 }
 
 fn seeded(case: usize) -> Result<(Schedule, Chaos), Box<dyn std::error::Error>> {
-    let replay = std::env::var(REPLAY_VAR).ok();
-    let seed = match replay.as_deref() {
-        Some(_) => seed_of_case(case, replay.as_deref())?,
-        None => *COLLECT_SEEDS
-            .get(case)
-            .ok_or("the case has no committed seed")?,
-    };
-    let mut chaos = Chaos::seeded(seed);
+    let mut chaos = Chaos::seeded(committed_seed(case, &COLLECT_SEEDS)?);
     Ok((schedule_of(&mut chaos), chaos))
 }
 
@@ -369,15 +363,6 @@ async fn the_final(
     stream: &mut RawStream<InvokeClientFrame, InvokeServerFrame>,
 ) -> Result<Final, Box<dyn std::error::Error>> {
     broadcast_final_of(stream).await
-}
-
-async fn until_completed(cluster: &Cluster, node: usize, call_id: CallId) -> Test {
-    until("the Broadcast completed in the Backend", GRACE, || async {
-        let status = recorded(cluster, node, call_id).await.ok()?;
-        (status.state() == WireState::Completed).then_some(())
-    })
-    .await?;
-    Ok(())
 }
 
 async fn play(schedule: Schedule, plan: Plan) -> Test {

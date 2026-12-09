@@ -545,7 +545,7 @@ mod no_second_execution {
     use std::time::Duration;
 
     use ostrel_backend::types::ExpiryKind;
-    use ostrel_e2e::chaos::{Chaos, REPLAY_VAR, SEEDS, seed_of_case};
+    use ostrel_e2e::chaos::{Chaos, SEEDS};
     use ostrel_e2e::cluster::Cluster;
     use ostrel_e2e::interference::Interventions;
     use ostrel_e2e::node::Node;
@@ -564,6 +564,7 @@ mod no_second_execution {
     use super::no_call_is_lost::{
         DISPATCH_GRACE, NODES, answered_ok, ended_ok, options, survivor_of,
     };
+    use crate::chaos_support::committed_seed;
     use crate::support::{
         LONGEST_CALL, Test, accepted, cluster_with, create_call, outcome_of, recorded, triple,
     };
@@ -631,14 +632,7 @@ mod no_second_execution {
     }
 
     async fn run(case: usize) -> Test {
-        let replay = std::env::var(REPLAY_VAR).ok();
-        let seed = match replay.as_deref() {
-            Some(_) => seed_of_case(case, replay.as_deref())?,
-            None => *PLAIN_SEEDS
-                .get(case)
-                .ok_or("the case has no committed seed")?,
-        };
-        let mut chaos = Chaos::seeded(seed);
+        let mut chaos = Chaos::seeded(committed_seed(case, &PLAIN_SEEDS)?);
         let schedule = schedule_of(&mut chaos);
         play(schedule)
             .await
@@ -1043,9 +1037,7 @@ mod no_second_execution {
     }
 
     async fn run_with_a_stop_grace(case: usize) -> Test {
-        let replay = std::env::var(REPLAY_VAR).ok();
-        let seed = seed_of_case(case, replay.as_deref())?;
-        let mut chaos = Chaos::seeded(seed);
+        let mut chaos = Chaos::seeded(committed_seed(case, &SEEDS)?);
         let schedule = grace_schedule_of(&mut chaos);
         play_with_a_stop_grace(schedule)
             .await
@@ -1153,7 +1145,7 @@ mod exact_quotas {
     use std::time::Duration;
 
     use ostrel_backend::types::ExpiryKind;
-    use ostrel_e2e::chaos::{Chaos, REPLAY_VAR, SEEDS, seed_of_case};
+    use ostrel_e2e::chaos::{Chaos, SEEDS};
     use ostrel_e2e::cluster::Cluster;
     use ostrel_e2e::config_options::ConfigOptions;
     use ostrel_e2e::interference::Interventions;
@@ -1169,6 +1161,7 @@ mod exact_quotas {
     use tokio::task::JoinSet;
 
     use super::no_call_is_lost::{DISPATCH_GRACE, NODES, survivor_of};
+    use crate::chaos_support::{committed_seed, held_call, kill_node};
     use crate::quotas::{
         CALL_TIMEOUT, CREATE, MOVE, PAST_THE_NODE_LEASE, SLOW_RATE, WHOLE, ended_as, quota_options,
         rate_quota, slots_quota,
@@ -1226,8 +1219,7 @@ mod exact_quotas {
     }
 
     fn seeded(case: usize) -> Result<(Schedule, Chaos), Box<dyn std::error::Error>> {
-        let replay = std::env::var(REPLAY_VAR).ok();
-        let mut chaos = Chaos::seeded(seed_of_case(case, replay.as_deref())?);
+        let mut chaos = Chaos::seeded(committed_seed(case, &SEEDS)?);
         Ok((schedule_of(&mut chaos), chaos))
     }
 
@@ -1243,16 +1235,6 @@ mod exact_quotas {
             }
         }
         Ok(callers)
-    }
-
-    async fn kill(cluster: &mut Cluster, victim: usize) -> Test {
-        cluster
-            .nodes
-            .get_mut(victim)
-            .ok_or("the victim is no node")?
-            .kill()
-            .await?;
-        Ok(())
     }
 
     /// What a call that was not admitted ended with.
@@ -1294,10 +1276,6 @@ mod exact_quotas {
             answers.push(answered?);
         }
         Ok(answers)
-    }
-
-    fn held_call(tag: &str) -> Result<Call, Box<dyn std::error::Error>> {
-        move_call(&Behaviour::Gate("held".to_owned()), tag, CALL_TIMEOUT)
     }
 
     async fn concurrency(case: usize) -> Test {
@@ -1507,7 +1485,7 @@ mod exact_quotas {
         let (known, held_by_the_victim, held_tags) =
             admit_in_order(&cluster, schedule, &everyone, &responder).await?;
         if schedule.when == When::Before {
-            kill(&mut cluster, schedule.victim).await?;
+            kill_node(&mut cluster, schedule.victim).await?;
         }
         let callers: Vec<Client> = everyone
             .iter()
@@ -1541,7 +1519,7 @@ mod exact_quotas {
         assert_eq!(admitted.len(), BUDGET, "the calls the Backend admitted");
 
         if schedule.when != When::Before {
-            kill(&mut cluster, schedule.victim).await?;
+            kill_node(&mut cluster, schedule.victim).await?;
         }
         unanswered_after_the_kill(held_by_the_victim, held_tags.len()).await?;
         cluster.advance_clock(PAST_THE_NODE_LEASE).await?;
@@ -1600,7 +1578,7 @@ mod exact_quotas {
         let probe = callers.first().ok_or("no caller")?.clone();
         cluster.until_serving(&probe).await?;
         if schedule.when == When::Before {
-            kill(&mut cluster, schedule.victim).await?;
+            kill_node(&mut cluster, schedule.victim).await?;
         }
         let known = recorded_calls(&cluster).await?;
         let (interventions, pid) = victim_of(&cluster, schedule).ok().unzip();
@@ -1661,7 +1639,7 @@ mod exact_quotas {
         assert_eq!(admitted, BUDGET, "the calls the Backend admitted");
 
         if schedule.when != When::Before {
-            kill(&mut cluster, schedule.victim).await?;
+            kill_node(&mut cluster, schedule.victim).await?;
         }
         unanswered_after_the_kill(held_by_the_victim, held).await?;
         let survivor = cluster.client(survivor_of(schedule.victim)).await?;

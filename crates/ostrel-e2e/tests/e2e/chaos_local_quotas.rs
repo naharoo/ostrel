@@ -8,7 +8,7 @@
 //! is the same for two nodes and for three (four slots: two each). A count that is too low, as nodes join or
 //! restart, is not drawn.
 
-use ostrel_e2e::chaos::{Chaos, REPLAY_VAR, seed_of_case};
+use ostrel_e2e::chaos::Chaos;
 use std::time::Duration;
 
 use ostrel_backend::types::SweepKind;
@@ -23,6 +23,7 @@ use ostrel_proto::ostrel::gateway::v1::CallState as WireState;
 use ostrel_sdk::{Attachment, Call, CallHandle, Client, Completion, Executed, OutcomeCode};
 use tokio::task::JoinSet;
 
+use crate::chaos_support::{committed_seed, held_call, kill_node};
 use crate::quotas::{
     CALL_TIMEOUT, Ended, MOVE, SLOW_RATE, ended_as, ok, quota_options, rate_quota, slots_quota,
     throttled,
@@ -77,14 +78,7 @@ impl Schedule {
 }
 
 fn seeded(case: usize) -> Result<(Schedule, Chaos), Box<dyn std::error::Error>> {
-    let replay = std::env::var(REPLAY_VAR).ok();
-    let seed = match replay.as_deref() {
-        Some(_) => seed_of_case(case, replay.as_deref())?,
-        None => *LOCAL_QUOTA_SEEDS
-            .get(case)
-            .ok_or("the case has no committed seed")?,
-    };
-    let mut chaos = Chaos::seeded(seed);
+    let mut chaos = Chaos::seeded(committed_seed(case, &LOCAL_QUOTA_SEEDS)?);
     Ok((schedule_of(&mut chaos), chaos))
 }
 
@@ -99,16 +93,6 @@ async fn live_callers(
         }
     }
     Ok(callers)
-}
-
-async fn kill(cluster: &mut Cluster, victim: usize) -> Test {
-    cluster
-        .nodes
-        .get_mut(victim)
-        .ok_or("the victim is no node")?
-        .kill()
-        .await?;
-    Ok(())
 }
 
 /// What a call that was not admitted ended with: code, what was executed, detail code and `retry_after`.
@@ -176,10 +160,6 @@ async fn storm(
     Ok(answers)
 }
 
-fn held_call(tag: &str) -> Result<Call, Box<dyn std::error::Error>> {
-    move_call(&Behaviour::Gate("held".to_owned()), tag, CALL_TIMEOUT)
-}
-
 fn local_slots(limit: usize) -> Result<String, Box<dyn std::error::Error>> {
     Ok(format!(
         "{}    mode: local\n",
@@ -210,7 +190,7 @@ async fn play_concurrency(schedule: Schedule) -> Test {
     let probe = callers.first().ok_or("no caller")?.clone();
     cluster.until_serving(&probe).await?;
     if schedule.when == When::BeforeTheStorm {
-        kill(&mut cluster, schedule.victim).await?;
+        kill_node(&mut cluster, schedule.victim).await?;
     }
     let calls = (0..STORM)
         .map(|number| held_call(&format!("slot-{number}")))
@@ -246,7 +226,7 @@ async fn play_concurrency(schedule: Schedule) -> Test {
     );
 
     if schedule.when == When::AfterTheStorm {
-        kill(&mut cluster, schedule.victim).await?;
+        kill_node(&mut cluster, schedule.victim).await?;
     }
     let survivor = cluster.client(schedule.survivor()).await?;
     let more = storm(
@@ -331,7 +311,7 @@ async fn play_rate(schedule: Schedule, burst: usize) -> Test {
     let probe = callers.first().ok_or("no caller")?.clone();
     cluster.until_serving(&probe).await?;
     if schedule.when == When::BeforeTheStorm {
-        kill(&mut cluster, schedule.victim).await?;
+        kill_node(&mut cluster, schedule.victim).await?;
     }
     let calls = (0..STORM)
         .map(|number| move_call(&Behaviour::Answer, &format!("rate-{number}"), CALL_TIMEOUT))
@@ -378,7 +358,7 @@ async fn play_rate(schedule: Schedule, burst: usize) -> Test {
     }
 
     if schedule.when == When::AfterTheStorm {
-        kill(&mut cluster, schedule.victim).await?;
+        kill_node(&mut cluster, schedule.victim).await?;
     }
     let mut survivors = Vec::new();
     for node in (0..NODES).filter(|node| *node != schedule.victim) {
