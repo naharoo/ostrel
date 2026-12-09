@@ -23,6 +23,7 @@ struct Admitted {
     stream: RawStream<InvokeClientFrame, InvokeServerFrame>,
     call_id: CallId,
     attached: bool,
+    revision: u32,
 }
 
 async fn admitted(
@@ -44,6 +45,7 @@ async fn admitted(
         stream,
         call_id: accepted.call_id.parse()?,
         attached: accepted.attached,
+        revision: accepted.revision,
     })
 }
 
@@ -97,6 +99,12 @@ async fn a_duplicate_joins_a_broadcast_as_a_broadcast_though_the_op_became_a_uni
     assert_eq!(
         (first.attached, second.attached, second.call_id),
         (false, true, first.call_id)
+    );
+    assert!(
+        second.revision > first.revision,
+        "the duplicate was admitted under the revision that made the op a unicast call: {} after {}",
+        second.revision,
+        first.revision
     );
     assert_eq!(second_final, first_final);
     let outcome = first_final.outcome.as_ref().ok_or("no outcome")?;
