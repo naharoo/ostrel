@@ -2149,6 +2149,26 @@ async fn a_registration_whose_subscription_was_reopened_claims_at_once_for_the_c
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_subscription_the_backend_refuses_again_leaves_a_registration_one_claim_per_tick() {
+    let node = FakeNode::new();
+    let mut session = session_with_a_closed_queue_watch(&node).await;
+    let claims_before = node.asked().claimed.len();
+
+    tokio::time::sleep(THREE_AND_A_HALF_CLAIM_INTERVALS).await;
+    session.hang_up();
+
+    assert!(session.ended().await);
+    assert_eq!(
+        (
+            node.asked().reopened.len(),
+            node.asked().claimed.len() - claims_before
+        ),
+        (3, 3),
+        "each tick asks to reopen and claims once; a refused reopen claims no more"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_session_that_drains_does_not_reopen_the_subscription_of_a_registration() {
     let node = FakeNode::new();
     let mut session = session_with_a_closed_queue_watch(&node).await;

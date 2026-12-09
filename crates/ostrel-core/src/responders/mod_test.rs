@@ -3649,6 +3649,19 @@ mod queue_wakes {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn the_answer_of_a_refused_reopen_leaves_the_watch_closed() {
+        let fixture = notifying_fixture().await;
+        fixture.backend.fail(FailingMethod::Subscribe, 2);
+        let mut held = SessionRegistrations::default();
+        register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
+
+        let refused = reopen_once(&fixture, &mut held).await;
+        let accepted = reopen_once(&fixture, &mut held).await;
+
+        assert_eq!((refused, accepted), (Vec::new(), vec![reg(FIRST)]));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_reopen_asked_for_and_not_answered_is_not_asked_for_again() {
         let fixture = notifying_fixture().await;
         fixture.backend.fail(FailingMethod::Subscribe, 1);
