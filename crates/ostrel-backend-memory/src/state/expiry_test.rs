@@ -371,7 +371,8 @@ fn expiring_node_lease(expiry: &mut ExpiryState) -> Expired {
 }
 
 #[test]
-fn a_repeatable_claim_sent_again_returns_its_entry_and_hides_it_until_the_new_instant() {
+fn a_repeatable_claim_sent_again_returns_its_entry_and_leaves_the_hold_where_the_first_claim_put_it()
+ {
     let mut expiry = ExpiryState::default();
     let entry = expiring_node_lease(&mut expiry);
     let ttl = Duration::from_micros(30);
@@ -396,11 +397,11 @@ fn a_repeatable_claim_sent_again_returns_its_entry_and_hides_it_until_the_new_in
     assert_eq!(first, Ok(vec![entry.clone()]));
     assert_eq!(again, Ok(vec![entry]));
     assert_eq!(
-        expiry.claim(ExpiryKind::NodeLease, ts(49), batch(5), ts(80)),
+        expiry.claim(ExpiryKind::NodeLease, ts(39), batch(5), ts(80)),
         Vec::new()
     );
     assert_eq!(
-        subjects(&expiry.claim(ExpiryKind::NodeLease, ts(50), batch(5), ts(80))).len(),
+        subjects(&expiry.claim(ExpiryKind::NodeLease, ts(40), batch(5), ts(80))).len(),
         1
     );
 }

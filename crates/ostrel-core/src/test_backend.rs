@@ -1221,7 +1221,8 @@ impl FakeBackend {
     /// earliest first, each re-scheduled to `claim_ttl` from now so that no other reaper sees it while this one
     /// handles it, and so that it comes due again if the reaper never finishes.
     /// `claim_expired_repeatable` as the port specifies it: while the claim is live a replay returns the entries
-    /// it still holds and hides them afresh; a lapsed claim is forgotten and the id claims afresh.
+    /// it still holds and changes nothing, so the hold stays where the first claim put it; a lapsed claim is
+    /// forgotten and the id claims afresh.
     fn apply_claim_expired_repeatable(
         &self,
         claim_id: ClaimId,
@@ -1255,6 +1256,7 @@ impl FakeBackend {
             Some(claim) => Some(held_by(&state, kind, claim)),
             None => None,
         };
+        let repeated = held.is_some();
         let entries = match held {
             Some(subjects) => {
                 let mut held: Vec<(ExpiryId, ExpirySubject)> = subjects
@@ -1269,27 +1271,29 @@ impl FakeBackend {
             }
             None => claim_due(&state, kind, now, batch),
         };
-        for (id, subject) in &entries {
-            let due_at = state
-                .holds
-                .get(&(kind, subject.clone()))
-                .map_or(now, |(due_at, _)| *due_at);
-            state
-                .expiry
-                .insert((kind, subject.clone()), (id.clone(), hidden_until));
-            state
-                .holds
-                .insert((kind, subject.clone()), (due_at, hidden_until));
+        if !repeated {
+            for (id, subject) in &entries {
+                let due_at = state
+                    .holds
+                    .get(&(kind, subject.clone()))
+                    .map_or(now, |(due_at, _)| *due_at);
+                state
+                    .expiry
+                    .insert((kind, subject.clone()), (id.clone(), hidden_until));
+                state
+                    .holds
+                    .insert((kind, subject.clone()), (due_at, hidden_until));
+            }
+            state.expiry_claims.insert(
+                key,
+                FakeExpiryClaim {
+                    batch,
+                    claim_ttl,
+                    hidden_until,
+                    subjects: entries.iter().map(|(_, subject)| subject.clone()).collect(),
+                },
+            );
         }
-        state.expiry_claims.insert(
-            key,
-            FakeExpiryClaim {
-                batch,
-                claim_ttl,
-                hidden_until,
-                subjects: entries.iter().map(|(_, subject)| subject.clone()).collect(),
-            },
-        );
         if failing(&mut state, FailingMethod::ClaimExpiredAnswerLost) {
             return scripted(|source| BackendError::Ambiguous { source });
         }

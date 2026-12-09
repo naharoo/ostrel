@@ -6502,7 +6502,8 @@ async fn fake_with_a_due_dispatch() -> (Arc<ManualClock>, FakeBackend, CallId) {
 }
 
 #[tokio::test]
-async fn the_fake_returns_the_same_entries_to_a_claim_sent_again_and_hides_them_afresh() {
+async fn the_fake_returns_the_same_entries_to_a_claim_sent_again_and_leaves_the_hold_where_the_first_claim_put_it()
+ {
     let (clock, backend, call_id) = fake_with_a_due_dispatch().await;
     let id = reaper_claim_id("reaper-a");
     let first = backend
@@ -6515,8 +6516,13 @@ async fn the_fake_returns_the_same_entries_to_a_claim_sent_again_and_hides_them_
         .claim_expired_repeatable(id, ExpiryKind::Dispatch, 10, CLAIM_TTL)
         .await
         .unwrap();
-    clock.advance(Duration::from_secs(25)).unwrap();
-    let other = backend
+    clock.advance(Duration::from_secs(19)).unwrap();
+    let before_the_hold_ends = backend
+        .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .await
+        .unwrap();
+    clock.advance(Duration::from_secs(1)).unwrap();
+    let at_the_hold_end = backend
         .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
         .await
         .unwrap();
@@ -6524,10 +6530,10 @@ async fn the_fake_returns_the_same_entries_to_a_claim_sent_again_and_hides_them_
     assert_eq!(first.len(), 1);
     assert_eq!(again, first);
     assert_eq!(first[0].subject(), &ExpirySubject::Call(call_id));
+    assert_eq!(before_the_hold_ends, Vec::new());
     assert_eq!(
-        other,
-        Vec::new(),
-        "the repeat hid the entry for a whole claim ttl"
+        at_the_hold_end, first,
+        "the repeat did not extend the hold of the first claim"
     );
 }
 

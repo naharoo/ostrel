@@ -161,8 +161,8 @@ impl ExpiryState {
     }
 
     /// [`claim`](Self::claim) that remembers itself under `claim_id` while its hold lasts. Sent again while
-    /// the hold lasts, it returns the entries it still holds and hides them afresh until `hidden_until`; once
-    /// the hold has lapsed it is a claim like any other.
+    /// the hold lasts, it returns the entries it still holds and changes nothing, so the hold stays where the
+    /// first claim put it; once the hold has lapsed it is a claim like any other.
     pub(crate) fn claim_repeatable(
         &mut self,
         claim_id: ClaimId,
@@ -174,20 +174,19 @@ impl ExpiryState {
     ) -> Result<Vec<Expired>, ClaimIdReused> {
         self.claims.retain(|_, live| live.hidden_until > now);
         let key = (kind, claim_id);
-        let live = self.claims.get(&key);
-        if let Some(live) = live
-            && (live.batch != batch || live.claim_ttl != claim_ttl)
-        {
-            return Err(ClaimIdReused);
+        if let Some(live) = self.claims.get(&key) {
+            if live.batch != batch || live.claim_ttl != claim_ttl {
+                return Err(ClaimIdReused);
+            }
+            return Ok(self
+                .indexes
+                .get(&kind)
+                .map(|index| index.held_by(&key.1))
+                .unwrap_or_default());
         }
-        let repeated = live.is_some();
         let entries = match self.indexes.get_mut(&kind) {
             Some(index) => {
-                let entries = if repeated {
-                    index.held_by(&key.1)
-                } else {
-                    index.due_at_most(now, batch)
-                };
+                let entries = index.due_at_most(now, batch);
                 for entry in &entries {
                     index.hide_until(entry.clone(), hidden_until, Some(key.1.clone()));
                 }

@@ -54,13 +54,10 @@ if stored[1] then
     end
   end
   table.sort(entries)
-  for _, id in ipairs(entries) do
-    redis.call('ZADD', index, hidden_until, id)
-    redis.call('ZADD', held, hidden_until, id)
-  end
-else
-  entries = claim_due()
+  -- A repeat changes nothing: the hold stays where the first claim put it.
+  return {'claimed', entries}
 end
+entries = claim_due()
 redis.call('DEL', ids_key)
 for _, id in ipairs(entries) do
   redis.call('SADD', ids_key, id)
