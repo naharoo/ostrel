@@ -15,6 +15,12 @@ pub type Sleep<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 pub trait Clock: Send + Sync {
     fn now(&self) -> Ts;
 
+    /// The time of the outside world's wall clock, for what is compared with times that clock made (a token's
+    /// expiry, a CEL `now`). A clock that does not follow a host's wall clock reads the same as [`Clock::now`].
+    fn wall_now(&self) -> Ts {
+        self.now()
+    }
+
     /// Completes once this clock reads `until` or later, and at once when it already does.
     fn sleep_until(&self, until: Ts) -> Sleep<'_>;
 }
@@ -100,6 +106,10 @@ impl<S: TimeSources> TrackedClock<S> {
         time
     }
 
+    fn wall(&self) -> Ts {
+        self.read()
+    }
+
     fn sleep_until(&self, until: Ts) -> Sleep<'_> {
         let remaining = until
             .unix_micros()
@@ -129,6 +139,10 @@ static HOST: LazyLock<TrackedClock<HostSources>> = LazyLock::new(|| {
 impl Clock for SystemClock {
     fn now(&self) -> Ts {
         HOST.read()
+    }
+
+    fn wall_now(&self) -> Ts {
+        HOST.wall()
     }
 
     /// Sleeps on the runtime's timer for the span from now to `until`, once: a runtime whose timer is paused

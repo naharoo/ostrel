@@ -172,6 +172,13 @@ fn system_time_beyond_the_largest_backend_time_is_rejected() {
 }
 
 #[test]
+fn a_clock_with_no_wall_clock_of_its_own_reads_the_same_wall_time_as_its_time() {
+    let clock = ManualClock::new(ts(7_000_000));
+
+    assert_eq!(clock.wall_now(), ts(7_000_000));
+}
+
+#[test]
 fn system_clock_reads_the_system_time() {
     let before = ts_from_system_time(SystemTime::now()).unwrap();
 
@@ -326,6 +333,39 @@ mod tracking {
 
         sources.set_monotonic(Duration::from_micros(160));
         assert_eq!(micros(&clock), 10_000_000_010);
+    }
+
+    #[test]
+    fn the_wall_reading_follows_a_wall_clock_stepped_back() {
+        let (sources, clock) = clock_at_start();
+        micros(&clock);
+        sources.pass(Duration::from_secs(2));
+        sources.set_wall(START - 3_600_000_000);
+
+        assert_eq!(clock.wall().unix_micros(), 6_400_000_000);
+        assert_eq!(micros(&clock), 10_002_000_000);
+    }
+
+    #[test]
+    fn the_wall_reading_follows_a_wall_clock_stepped_forward() {
+        let (sources, clock) = clock_at_start();
+        micros(&clock);
+        sources.pass(Duration::from_secs(2));
+        sources.set_wall(START + 3_600_000_000);
+
+        assert_eq!(clock.wall().unix_micros(), 13_600_000_000);
+    }
+
+    #[test]
+    fn the_wall_reading_does_not_move_the_floor_of_the_readings() {
+        let (sources, clock) = clock_at_start();
+        micros(&clock);
+        sources.pass(Duration::from_secs(2));
+        sources.set_wall(START + 3_600_000_000);
+        clock.wall();
+        sources.set_wall(START);
+
+        assert_eq!(micros(&clock), 10_002_000_000);
     }
 
     fn poll_once(sleep: &mut Sleep<'_>) -> Poll<()> {

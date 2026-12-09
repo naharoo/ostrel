@@ -71,6 +71,11 @@ impl NodeClock {
         self.local.now()
     }
 
+    /// The node's local time as the outside world's wall clock reads it.
+    pub fn local_wall_now(&self) -> Ts {
+        self.local.wall_now()
+    }
+
     /// The clock the node's local time is read from, and the node's waits are made on.
     pub fn local(&self) -> &dyn Clock {
         &*self.local
