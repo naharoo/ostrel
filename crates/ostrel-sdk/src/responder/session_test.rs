@@ -2662,12 +2662,13 @@ async fn a_held_cancellation_is_acknowledged_on_the_session_that_replaces_the_on
  {
     let (node, _running, first) = holding_its_only_attempt().await;
     let (mut second, _resume) = resumed_with(&node, first, welcome()).await;
-    let heartbeat = second.heartbeat().await;
+    let opening = second.heartbeat().await;
+    let periodic = second.heartbeat().await;
     assert_eq!(
-        second.written(),
-        Vec::new(),
-        "nothing is sent before the node asks, the first heartbeat of the Session ({heartbeat:?}) included"
+        periodic, opening,
+        "the next frame after the heartbeat that opens the Session is its periodic heartbeat, so nothing was sent before the node asked"
     );
+    assert_eq!(second.written(), Vec::new());
 
     second.send(cancel(CALL, 1, "the customer gave up")).await;
     let result = second.result().await;
@@ -2702,12 +2703,12 @@ async fn a_held_cancellation_the_welcome_of_the_replacing_session_says_is_gone_i
         1,
         "the credit of a gone attempt is free"
     );
-    settled().await;
     assert_eq!(
-        second.written(),
-        Vec::new(),
-        "nothing is sent for a gone attempt"
+        second.heartbeat().await,
+        wire::Heartbeat::default(),
+        "the next frame after the grant is the periodic heartbeat, which lists no attempt, so nothing was sent for a gone attempt"
     );
+    assert_eq!(second.written(), Vec::new());
 }
 
 #[tokio::test(start_paused = true)]
