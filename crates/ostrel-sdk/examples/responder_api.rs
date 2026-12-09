@@ -14,9 +14,9 @@ struct Prices {
 }
 
 impl Prices {
-    async fn available(&self) -> u32 {
+    async fn available(&self) -> Result<u32, std::io::Error> {
         tokio::task::yield_now().await;
-        self.stock
+        Ok(self.stock)
     }
 }
 
@@ -40,7 +40,7 @@ async fn serve(ostrel: Client) -> Result<(), Box<dyn Error>> {
             // ctx.client(), ctx.user(), ctx.tenant(), ctx.metadata(), ctx.forwarded_token(),
             // ctx.attempt_deadline(), ctx.declared_errors()
             tracing::info!("attempt {:?} of {}", ctx.attempt(), ctx.call_id());
-            let available = self.stock.available().await;
+            let available = self.stock.available().await?;
             if request.line.is_some_and(|line| line.quantity > available) {
                 return Err(
                     QuotesCreateError::InsufficientStock(pb::InsufficientStock::default()).into(),
@@ -59,7 +59,7 @@ async fn serve(ostrel: Client) -> Result<(), Box<dyn Error>> {
                     return Err(ctx.cancelled_error()); // reports CANCELLED when the node asked for the cancel
                 }
                 ctx.progress(Some(step * 10), "pricing"); // counts for progress_interval
-                self.stock.available().await;
+                self.stock.available().await?;
             }
             Ok(pb::QuoteResponse::default())
         }
@@ -70,7 +70,7 @@ async fn serve(ostrel: Client) -> Result<(), Box<dyn Error>> {
             MyQuotes {
                 stock: Prices { stock: 8 },
             }
-            .handlers()?,
+            .handlers(),
         )
         .group("billing")
         .only(&[Quotes::CREATE, Quotes::PRICE]) // optional subset

@@ -132,7 +132,7 @@ impl QuotesHandler for MyQuotes {
         // ctx.client(), ctx.user(), ctx.tenant(), ctx.metadata(), ctx.forwarded_token(),
         // ctx.attempt_deadline(), ctx.declared_errors()
         tracing::info!("attempt {:?} of {}", ctx.attempt(), ctx.call_id());
-        let available = self.stock.available().await;
+        let available = self.stock.available().await?;
         if request.line.is_some_and(|line| line.quantity > available) {
             return Err(
                 QuotesCreateError::InsufficientStock(pb::InsufficientStock::default()).into(),
@@ -151,7 +151,7 @@ impl QuotesHandler for MyQuotes {
                 return Err(ctx.cancelled_error()); // reports CANCELLED when the node asked for the cancel
             }
             ctx.progress(Some(step * 10), "pricing"); // counts for progress_interval
-            self.stock.available().await;
+            self.stock.available().await?;
         }
         Ok(pb::QuoteResponse::default())
     }
@@ -162,7 +162,7 @@ ostrel
         MyQuotes {
             stock: Prices { stock: 8 },
         }
-        .handlers()?,
+        .handlers(),
     )
     .group("billing")
     .only(&[Quotes::CREATE, Quotes::PRICE]) // optional subset
@@ -184,7 +184,7 @@ async fn watch(&self, ctx: Ctx, req: WatchRequest, out: Sender<OrderEvent>) -> R
 
 - Errors: returning a declared error → `APP_ERROR`; `.retryable()` on the error value marks it retryable and `.with_message(..)` carries a message the caller reads; panics/exceptions/undeclared errors → `RESPONDER_FAILED` (stack trace logged locally, sanitized detail sent).
 - Cancellation: `ctx.cancelled()` (future/token/`CancellationToken`/`AbortSignal`/`asyncio.Event`) fires on `CancelInvocation`, `StreamEnd`, deadline, or `GONE`. A handler that stops returns `ctx.cancelled_error()`: sent as a cancel ack when the node asked for the cancel (before or after the handler returned), held when only the runtime stopped the handler for the deadline (the attempt stays in flight, its lease renewed and its capacity slot kept, until the node asks it to stop, when the ack is sent, or says it is gone, when it is dropped; the node's own deadline ends the call `DEADLINE_EXCEEDED`), and sent as it is when nothing stopped the attempt (the node ends that call `RESPONDER_FAILED/UNREQUESTED_CANCEL`) [SD].
-- Heartbeats are automatic; `ctx.progress` is explicit.
+- Heartbeats are automatic; `ctx.progress` is explicit and has no result: a report the node would refuse (a percentage over 100, a message over 256 characters) is dropped, and the first of an invocation is logged. In Rust a handler returns with `?` on the errors of its own work, which end the call `RESPONDER_FAILED`; the op's declared error is built from a value of its union with `.into()` or `?`, and no other error becomes one. `ostrel.serve(MyQuotes { .. }.handlers())` takes the result of making the handlers, and `run` answers the error of the making.
 - A program that serves several contracts declares one registration per contract on the same builder (`.and_serve(handlers)`); the settings that follow narrow that registration, and all of them share the one Session [SD].
 - A responder routes an invocation by the `reg_id` it names, so one op may be served by two registrations of one program (two groups, or two capacities); an invocation whose `reg_id` the responder does not hold, or that is no id, fails that attempt `RESPONDER_FAILED` and leaves the Session open [SD].
 - `Serve::ready()` gives a signal the program awaits (`ready.wait().await`) while the responder runs: it completes once the node accepted every registration, and fails with the error that ended the responder when it ended first, among them the node's refusal of a registration [SD].
