@@ -3271,7 +3271,7 @@ struct QueueScan {
 }
 
 /// The continuation of a claim of `reg_id` that stopped after the call `last`.
-fn continuation_after(reg_id: &RegId, last: CallId) -> ClaimContinuation {
+pub(crate) fn continuation_after(reg_id: &RegId, last: CallId) -> ClaimContinuation {
     ClaimContinuation::try_from(format!("{reg_id};{last}"))
         .expect("a continuation starts with a registration id")
 }

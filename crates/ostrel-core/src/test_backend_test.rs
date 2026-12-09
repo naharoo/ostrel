@@ -28,6 +28,7 @@ use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 
 use super::{
     AdmitGate, AdmitReply, CompleteReply, FailingMethod, FakeBackend, FakeCall, TransitionReply,
+    continuation_after,
 };
 use crate::test_support::reported;
 use crate::test_support::{
@@ -2160,6 +2161,71 @@ async fn the_fake_replays_a_claim_by_its_claim_id() {
 
     assert_eq!(first.invocations.len(), 1);
     assert_eq!(replay, first);
+}
+
+#[tokio::test]
+async fn the_fake_answers_conflict_to_a_claim_id_sent_again_as_another_claim() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let (_, registration) = junk_ahead_of_one_claimable(&backend, &clock, 257).await;
+    let first = backend
+        .claim_invocations(claim(
+            registration.reg_id,
+            &registration.session_id,
+            "c-1",
+            2,
+        ))
+        .await
+        .unwrap();
+    let carried = first.continuation.clone().expect("the first claim stopped");
+    let sent = ClaimRequest {
+        continuation: Some(carried.clone()),
+        ..claim(registration.reg_id, &registration.session_id, "c-2", 2)
+    };
+    let answered = backend.claim_invocations(sent.clone()).await.unwrap();
+
+    let another = [
+        (
+            "no continuation",
+            ClaimRequest {
+                continuation: None,
+                ..sent.clone()
+            },
+        ),
+        (
+            "another continuation",
+            ClaimRequest {
+                continuation: Some(continuation_after(&registration.reg_id, CallId::generate())),
+                ..sent.clone()
+            },
+        ),
+        (
+            "another max",
+            ClaimRequest {
+                max: 3,
+                ..sent.clone()
+            },
+        ),
+        (
+            "another lease ttl",
+            ClaimRequest {
+                lease_ttl: LEASE_TTL + Duration::from_secs(1),
+                ..sent.clone()
+            },
+        ),
+    ];
+    for (what, request) in another {
+        let refused = backend.claim_invocations(request).await;
+        assert!(
+            matches!(refused, Err(BackendError::Conflict { .. })),
+            "{what}: {refused:?}"
+        );
+    }
+    assert_eq!(
+        backend.claim_invocations(sent).await.unwrap(),
+        answered,
+        "the claim itself is still replayed"
+    );
 }
 
 #[tokio::test]
