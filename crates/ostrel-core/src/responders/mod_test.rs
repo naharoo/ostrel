@@ -4552,18 +4552,18 @@ async fn a_session_that_ends_between_two_claims_of_a_chain_keeps_what_the_first_
 #[tokio::test]
 async fn a_chain_whose_second_claim_is_held_delivers_both_claims_once_it_is_released() {
     let (fixture, mut held, reg_id, taken) = a_chain_of_two_claims().await;
-    let later = queued_call(&fixture).await;
     let gate = fixture.backend.hold_claim_after(1);
 
-    let delivered = with_sessions!(&fixture, |sessions| {
+    let (delivered, later) = with_sessions!(&fixture, |sessions| {
         let claim = sessions.claim(&fixture.instance, &mut held, &reg_id);
         tokio::pin!(claim);
         tokio::select! {
             () = gate.entered() => {}
             _ = &mut claim => panic!("the second claim was never held"),
         }
+        let later = queued_call(&fixture).await;
         gate.release();
-        claim.await.expect("the chain is answered")
+        (claim.await.expect("the chain is answered"), later)
     });
 
     assert_eq!(
@@ -4572,7 +4572,7 @@ async fn a_chain_whose_second_claim_is_held_delivers_both_claims_once_it_is_rele
             .map(|invocation| invocation.attempt_ref.call_id)
             .collect::<Vec<_>>(),
         vec![taken, later],
-        "what the first claim took and what the second one found are both delivered, oldest first"
+        "what the first claim took and what the call queued while the second was held are both delivered, oldest first"
     );
 }
 
