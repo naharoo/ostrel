@@ -973,3 +973,329 @@ mod no_second_execution {
         }
     }
 }
+
+mod exact_quotas {
+    //! An exact quota admits exactly its budget through three nodes under a storm of three times that many calls
+    //! sent together, whichever node is killed before or after the storm: the rest are `THROTTLED` with a
+    //! `retry_after`, and the calls a killed node admitted keep their slots until they end.
+
+    use std::time::Duration;
+
+    use ostrel_e2e::chaos::{Chaos, REPLAY_VAR, SEEDS, seed_of_case};
+    use ostrel_e2e::cluster::Cluster;
+    use ostrel_e2e::config_options::ConfigOptions;
+    use ostrel_e2e::retry_wait::Wait;
+    use ostrel_e2e::wait::{GRACE, bounded, until};
+    use ostrel_e2e::warehouse::Behaviour;
+    use ostrel_proto::identifiers::CallId;
+    use ostrel_proto::ostrel::gateway::v1::CallState as WireState;
+    use ostrel_sdk::{Attachment, Call, CallHandle, Client, Completion, Executed, OutcomeCode};
+    use tokio::task::JoinSet;
+
+    use super::no_call_is_lost::{NODES, survivor_of};
+    use crate::quotas::{
+        CALL_TIMEOUT, CREATE, MOVE, SLOW_RATE, WHOLE, ended_as, quota_options, rate_quota,
+        slots_quota,
+    };
+    use crate::support::{Test, cluster_with, move_call, recorded};
+
+    /// The exact budget of a quota, and what a storm sends at it.
+    const BUDGET: usize = 4;
+    const STORM: usize = 3 * BUDGET;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum When {
+        BeforeTheStorm,
+        AfterTheStorm,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) struct Schedule {
+        pub victim: usize,
+        pub when: When,
+    }
+
+    pub(super) fn schedule_of(chaos: &mut Chaos) -> Schedule {
+        let victim = chaos.which_of("victim", [0_usize, 1, 2]);
+        let when = chaos.at_which_of("kill", [When::BeforeTheStorm, When::AfterTheStorm]);
+        Schedule { victim, when }
+    }
+
+    fn seeded(case: usize) -> Result<(Schedule, Chaos), Box<dyn std::error::Error>> {
+        let replay = std::env::var(REPLAY_VAR).ok();
+        let mut chaos = Chaos::seeded(seed_of_case(case, replay.as_deref())?);
+        Ok((schedule_of(&mut chaos), chaos))
+    }
+
+    /// The nodes that run during the storm, each with a caller connected to it.
+    async fn live_callers(
+        cluster: &Cluster,
+        schedule: Schedule,
+    ) -> Result<Vec<Client>, Box<dyn std::error::Error>> {
+        let mut callers = Vec::new();
+        for node in 0..NODES {
+            if schedule.when == When::AfterTheStorm || node != schedule.victim {
+                callers.push(cluster.client(node).await?);
+            }
+        }
+        Ok(callers)
+    }
+
+    async fn kill(cluster: &mut Cluster, victim: usize) -> Test {
+        cluster
+            .nodes
+            .get_mut(victim)
+            .ok_or("the victim is no node")?
+            .kill()
+            .await?;
+        Ok(())
+    }
+
+    /// What a call that was not admitted ended with.
+    type Refusal = (OutcomeCode, Executed, Option<Duration>);
+
+    enum Answer {
+        Admitted(CallHandle),
+        Refused(Refusal),
+    }
+
+    /// Sends every call at once, each through the caller at its position modulo the callers, and answers once
+    /// every one of them has an answer: admitted (accepted and running) or refused.
+    async fn storm(
+        callers: &[Client],
+        calls: Vec<Call>,
+    ) -> Result<Vec<Answer>, Box<dyn std::error::Error>> {
+        let mut sent = JoinSet::new();
+        for (position, call) in calls.into_iter().enumerate() {
+            let caller = callers
+                .get(position % callers.len())
+                .ok_or("no caller")?
+                .clone();
+            sent.spawn(async move {
+                match caller.start(call).await {
+                    Ok(Attachment::Running(handle)) => Answer::Admitted(handle),
+                    Ok(Attachment::Ended(Completion::Failed(failure))) | Err(failure) => {
+                        Answer::Refused((failure.code(), failure.executed(), failure.retry_after()))
+                    }
+                    Ok(Attachment::Ended(_)) => {
+                        Answer::Refused((OutcomeCode::Ok, Executed::Yes, None))
+                    }
+                }
+            });
+        }
+        let mut answers = Vec::new();
+        while let Some(answered) =
+            bounded("a call of the storm answering", GRACE * 3, sent.join_next()).await?
+        {
+            answers.push(answered?);
+        }
+        Ok(answers)
+    }
+
+    fn held_call(tag: &str) -> Result<Call, Box<dyn std::error::Error>> {
+        move_call(&Behaviour::Gate("held".to_owned()), tag, CALL_TIMEOUT)
+    }
+
+    async fn concurrency(case: usize) -> Test {
+        let (schedule, chaos) = seeded(case)?;
+        play_concurrency(schedule)
+            .await
+            .map_err(|failed| format!("{failed}; {} => {schedule:?}", chaos.schedule()).into())
+    }
+
+    async fn play_concurrency(schedule: Schedule) -> Test {
+        let mut cluster = cluster_with(quota_options(
+            NODES,
+            &slots_quota("move-slots", MOVE, u32::try_from(BUDGET)?),
+            ConfigOptions::default(),
+        ))
+        .await?;
+        let mut responder = cluster.responder(survivor_of(schedule.victim), "warehouse", 16)?;
+        let callers = live_callers(&cluster, schedule).await?;
+        let probe = callers.first().ok_or("no caller")?.clone();
+        cluster.until_serving(&probe).await?;
+        if schedule.when == When::BeforeTheStorm {
+            kill(&mut cluster, schedule.victim).await?;
+        }
+        let calls = (0..STORM)
+            .map(|number| held_call(&format!("slot-{number}")))
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let answers = storm(&callers, calls).await?;
+        let mut admitted = Vec::new();
+        let mut refused = Vec::new();
+        for answer in answers {
+            match answer {
+                Answer::Admitted(handle) => admitted.push(handle),
+                Answer::Refused(refusal) => refused.push(refusal),
+            }
+        }
+        assert_eq!(admitted.len(), BUDGET, "the calls admitted");
+        assert_eq!(
+            refused,
+            vec![(OutcomeCode::Throttled, Executed::No, Some(Duration::ZERO)); STORM - BUDGET]
+        );
+
+        if schedule.when == When::AfterTheStorm {
+            kill(&mut cluster, schedule.victim).await?;
+        }
+        let survivor = cluster.client(survivor_of(schedule.victim)).await?;
+        let more = storm(
+            std::slice::from_ref(&survivor),
+            vec![held_call("more-0")?, held_call("more-1")?],
+        )
+        .await?;
+        assert!(
+            more.iter().all(|answer| matches!(answer, Answer::Refused(refusal) if *refusal == (OutcomeCode::Throttled, Executed::No, Some(Duration::ZERO)))),
+            "a call is admitted although every slot is held, even those of the killed node"
+        );
+
+        responder.release("held").await?;
+        let ids: Vec<CallId> = admitted.iter().map(CallHandle::call_id).collect();
+        for id in ids {
+            until(
+                "an admitted call completed in the Backend",
+                GRACE * 3,
+                || async {
+                    let status = recorded(&cluster, survivor_of(schedule.victim), id)
+                        .await
+                        .ok()?;
+                    (status.state() == WireState::Completed).then_some(())
+                },
+            )
+            .await?;
+        }
+        let freed = storm(
+            std::slice::from_ref(&survivor),
+            vec![move_call(
+                &Behaviour::Answer,
+                "after-the-end",
+                CALL_TIMEOUT,
+            )?],
+        )
+        .await?;
+        assert!(
+            matches!(freed.as_slice(), [Answer::Admitted(_)]),
+            "the slot of an ended call is free"
+        );
+        Ok(())
+    }
+
+    async fn rate(case: usize) -> Test {
+        let (schedule, chaos) = seeded(case)?;
+        play_rate(schedule)
+            .await
+            .map_err(|failed| format!("{failed}; {} => {schedule:?}", chaos.schedule()).into())
+    }
+
+    async fn play_rate(schedule: Schedule) -> Test {
+        let mut cluster = cluster_with(quota_options(
+            NODES,
+            &rate_quota(
+                "create-rate",
+                CREATE,
+                SLOW_RATE,
+                u32::try_from(BUDGET)?,
+                "exact",
+            ),
+            ConfigOptions::default(),
+        ))
+        .await?;
+        let _responder = cluster.responder(survivor_of(schedule.victim), "warehouse", 16)?;
+        let callers = live_callers(&cluster, schedule).await?;
+        let probe = callers.first().ok_or("no caller")?.clone();
+        cluster.until_serving(&probe).await?;
+        if schedule.when == When::BeforeTheStorm {
+            kill(&mut cluster, schedule.victim).await?;
+        }
+        let mut sent = JoinSet::new();
+        for number in 0..STORM {
+            let caller = callers
+                .get(number % callers.len())
+                .ok_or("no caller")?
+                .clone();
+            let call = crate::support::create_call(
+                &Behaviour::Answer.order_id(&format!("rate-{number}")),
+                CALL_TIMEOUT,
+            )?;
+            sent.spawn(async move { caller.call(call).await });
+        }
+        let mut ended = Vec::new();
+        while let Some(done) =
+            bounded("a call of the storm ending", GRACE * 4, sent.join_next()).await?
+        {
+            ended.push(ended_as(&cluster, done?, WHOLE)?);
+        }
+        let ok = crate::quotas::ok();
+        let throttled = crate::quotas::throttled(Wait::Whole);
+        assert_eq!(
+            ended.iter().filter(|end| **end == ok).count(),
+            BUDGET,
+            "{ended:?}"
+        );
+        assert_eq!(
+            ended.iter().filter(|end| **end == throttled).count(),
+            STORM - BUDGET,
+            "{ended:?}"
+        );
+
+        if schedule.when == When::AfterTheStorm {
+            kill(&mut cluster, schedule.victim).await?;
+        }
+        let survivor = cluster.client(survivor_of(schedule.victim)).await?;
+        let later =
+            crate::support::create_call(&Behaviour::Answer.order_id("rate-later"), CALL_TIMEOUT)?;
+        let completion = bounded("the later call ending", GRACE * 4, survivor.call(later)).await?;
+        assert_eq!(ended_as(&cluster, completion, WHOLE)?, throttled);
+        Ok(())
+    }
+
+    macro_rules! cases {
+        ($module:ident, $run:ident) => {
+            mod $module {
+                use super::*;
+
+                macro_rules! case {
+                    ($name:ident, $index:expr, $seed:expr) => {
+                        const _: () =
+                            assert!(SEEDS[$index] == $seed, "the case is named after its seed");
+
+                        #[tokio::test(flavor = "multi_thread")]
+                        async fn $name() -> Test {
+                            $run($index).await
+                        }
+                    };
+                }
+
+                case!(seed_1, 0, 1);
+                case!(seed_2, 1, 2);
+                case!(seed_3, 2, 3);
+                case!(seed_4, 3, 4);
+                case!(seed_5, 4, 5);
+                case!(seed_6, 5, 6);
+                case!(seed_7, 6, 7);
+                case!(seed_23, 7, 23);
+            }
+        };
+    }
+
+    cases!(concurrency_slots, concurrency);
+    cases!(call_rate, rate);
+
+    #[test]
+    fn the_committed_seeds_kill_each_node_before_and_after_the_storm() {
+        let schedules: Vec<Schedule> = SEEDS
+            .iter()
+            .map(|seed| schedule_of(&mut Chaos::seeded(*seed)))
+            .collect();
+        for victim in 0..NODES {
+            assert!(
+                schedules.iter().any(|s| s.victim == victim),
+                "node {victim}"
+            );
+        }
+        for when in [When::BeforeTheStorm, When::AfterTheStorm] {
+            assert!(schedules.iter().any(|s| s.when == when), "{when:?}");
+        }
+    }
+}

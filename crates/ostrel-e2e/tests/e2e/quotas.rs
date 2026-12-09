@@ -23,13 +23,13 @@ use crate::support::{
     failed, move_call, options, route_call, summed, written,
 };
 
-const MOVE: &str = "acme.orders.v1.Orders/Move";
-const CREATE: &str = "acme.orders.v1.Orders/Create";
+pub(crate) const MOVE: &str = "acme.orders.v1.Orders/Move";
+pub(crate) const CREATE: &str = "acme.orders.v1.Orders/Create";
 const OTHER_CLIENT: &str = "e2e-other";
 pub(crate) const CALL_TIMEOUT: Duration = Duration::from_mins(30);
 /// A rate so slow that what the real time of a scenario refills of it is nothing: a token takes this long.
 const TOKEN: Duration = Duration::from_secs(1000);
-const SLOW_RATE: f64 = 0.001;
+pub(crate) const SLOW_RATE: f64 = 0.001;
 pub(crate) const WHOLE: Duration = TOKEN;
 /// How far the clock goes to leave a throttled call a hundred seconds to wait, and what is left of the token.
 pub(crate) const EARLY: Duration = Duration::from_mins(15);
@@ -58,14 +58,20 @@ fn quotas_section(quotas: &str) -> String {
     format!("quotas:\n{quotas}")
 }
 
-fn rate_quota(name: &str, op: &str, rate_per_second: f64, burst: u32, mode: &str) -> String {
+pub(crate) fn rate_quota(
+    name: &str,
+    op: &str,
+    rate_per_second: f64,
+    burst: u32,
+    mode: &str,
+) -> String {
     format!(
         "  - name: {name}\n    ops: [\"{op}\"]\n    kind: rate\n    key: \"client.id\"\n    \
          rate_per_second: {rate_per_second}\n    burst: {burst}\n    mode: {mode}\n"
     )
 }
 
-fn slots_quota(name: &str, op: &str, max_in_flight: u32) -> String {
+pub(crate) fn slots_quota(name: &str, op: &str, max_in_flight: u32) -> String {
     format!(
         "  - name: {name}\n    ops: [\"{op}\"]\n    kind: concurrency\n    key: \"client.id\"\n    \
          max_in_flight: {max_in_flight}\n"
@@ -76,7 +82,7 @@ fn local_slots_quota(name: &str, op: &str, max_in_flight: u32) -> String {
     format!("{}    mode: local\n", slots_quota(name, op, max_in_flight))
 }
 
-fn quota_options(nodes: usize, quotas: &str, config: ConfigOptions) -> ClusterOptions {
+pub(crate) fn quota_options(nodes: usize, quotas: &str, config: ConfigOptions) -> ClusterOptions {
     ClusterOptions {
         extra: Extra {
             options: ConfigOptions {
@@ -117,7 +123,7 @@ pub(crate) async fn ended(
 }
 
 /// How a call that ended with `completion` ended, as [`ended`] reads it.
-fn ended_as(
+pub(crate) fn ended_as(
     cluster: &Cluster,
     completion: Completion,
     whole: Duration,
