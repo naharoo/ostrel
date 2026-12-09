@@ -656,8 +656,8 @@ pub(crate) async fn until_attempts_ended(
 }
 
 /// The first backoff of the retries of a [`retrying`] cluster: with equal jitter, the first retry waits at
-/// least half of it and at most all of it. The nodes read the manual clock as an offset on their own time, which
-/// flows while a scenario runs, so a backoff is minutes: the seconds a scenario takes cannot cross its bounds.
+/// least half of it and at most all of it. The manual clock stands still between the jumps of a scenario, so a
+/// backoff ends only by a jump that passes it.
 pub(crate) const FIRST_BACKOFF: Duration = Duration::from_mins(10);
 /// How long an attempt lease of a [`retrying`] cluster lasts on its manual clock.
 pub(crate) const LEASE_TTL: Duration = Duration::from_mins(15);
