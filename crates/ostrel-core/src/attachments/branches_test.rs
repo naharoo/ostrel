@@ -649,6 +649,28 @@ async fn a_joined_caller_is_sent_the_branches_of_a_broadcast_it_learns_from_its_
         polled.branches,
         vec![the_branch(&fleet, "us", b"us-response").await]
     );
+}
+
+#[tokio::test]
+async fn a_wake_of_a_joined_caller_reads_the_call_to_learn_its_kind_before_the_branches_and_the_call() {
+    let fleet = BroadcastFixture::running(CallSettings::default(), |_policy| {}).await;
+
+    let polled = wake(
+        &fleet,
+        &Attachment::joined(fleet.call_id, fleet.deadline),
+        &given(&[]),
+    )
+    .await
+    .expect("the wake is answered");
+
+    assert_eq!(
+        polled,
+        Polled {
+            branches: Vec::new(),
+            waiting: polling_after_a_second(),
+            progress: None,
+        }
+    );
     assert_eq!(
         the_calls(&fleet),
         vec![
@@ -663,7 +685,7 @@ async fn a_joined_caller_is_sent_the_branches_of_a_broadcast_it_learns_from_its_
                 call_id: fleet.call_id
             },
         ],
-        "the record is read first to learn the kind of the call"
+        "one read of the call more than the wake of an attachment that knows its kind"
     );
 }
 
