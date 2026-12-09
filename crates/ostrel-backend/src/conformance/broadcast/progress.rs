@@ -1,5 +1,7 @@
 //! The progress report a Broadcast's record holds: the one most recently made by any of its branches.
 
+use std::time::Duration;
+
 use ostrel_proto::identifiers::Ts;
 use ostrel_proto::ostrel::gateway::v1::Progress;
 
@@ -80,35 +82,39 @@ pub async fn f239_the_progress_a_broadcast_records_is_the_latest_report_of_any_o
         "no branch has reported"
     );
 
+    let eu_first_at = fixture.clock().advance(Duration::from_secs(1))?;
     heartbeat_of(backend, &fleet, "eu", Some(report_of(10))).await?;
     assert_eq!(
         fleet.record(backend).await?.progress,
-        Some(recorded(10, conformance_start())),
-        "the first branch's report"
+        Some(recorded(10, eu_first_at)),
+        "the first branch's report, with the time of its own recording"
     );
+    let us_at = fixture.clock().advance(Duration::from_secs(2))?;
     heartbeat_of(backend, &fleet, "us", Some(report_of(20))).await?;
     assert_eq!(
         fleet.record(backend).await?.progress,
-        Some(recorded(20, conformance_start())),
-        "a report of another branch replaces it"
+        Some(recorded(20, us_at)),
+        "a report of another branch replaces it and carries its own time"
     );
+    let eu_next_at = fixture.clock().advance(Duration::from_secs(4))?;
     heartbeat_of(backend, &fleet, "eu", Some(report_of(30))).await?;
     assert_eq!(
         fleet.record(backend).await?.progress,
-        Some(recorded(30, conformance_start())),
+        Some(recorded(30, eu_next_at)),
         "and the first branch's next report replaces that, whichever branch made the one before"
     );
+    fixture.clock().advance(Duration::from_secs(8))?;
     heartbeat_of(backend, &fleet, "us", None).await?;
     assert_eq!(
         fleet.record(backend).await?.progress,
-        Some(recorded(30, conformance_start())),
-        "a heartbeat with no report leaves the latest report where it was"
+        Some(recorded(30, eu_next_at)),
+        "a heartbeat with no report leaves the latest report and its time where they were"
     );
 
     fleet.finish(backend, "eu", ok_result("e")).await?;
     assert_eq!(
         fleet.record(backend).await?.progress,
-        Some(recorded(30, conformance_start())),
+        Some(recorded(30, eu_next_at)),
         "the end of the branch that made the latest report keeps it on the call"
     );
     Ok(())
@@ -183,6 +189,7 @@ pub async fn f241_a_stopping_attempt_and_a_branch_the_decision_stopped_still_rep
     backend
         .cancel(by_id(fleet.call_id()), cancel_request())
         .await?;
+    let stopping_at = fixture.clock().advance(Duration::from_secs(3))?;
     let state = heartbeat_of_attempt(backend, &fleet, "eu", 1, Some(report_of(10))).await?;
     assert_eq!(
         state,
@@ -193,7 +200,7 @@ pub async fn f241_a_stopping_attempt_and_a_branch_the_decision_stopped_still_rep
     );
     assert_eq!(
         fleet.record(backend).await?.progress,
-        Some(recorded(10, conformance_start())),
+        Some(recorded(10, stopping_at)),
         "a stopping attempt still reports"
     );
 
@@ -202,6 +209,7 @@ pub async fn f241_a_stopping_attempt_and_a_branch_the_decision_stopped_still_rep
     let fleet = start(&fixture, &["eu", "us", "ap"], CollectRule::FirstOk).await?;
     fleet.claim_all(backend, &["eu", "us"]).await?;
     fleet.finish(backend, "eu", ok_result("e")).await?;
+    let stopped_at = fixture.clock().advance(Duration::from_secs(5))?;
     let state = heartbeat_of_attempt(backend, &fleet, "us", 1, Some(report_of(20))).await?;
     assert_eq!(
         state,
@@ -212,11 +220,12 @@ pub async fn f241_a_stopping_attempt_and_a_branch_the_decision_stopped_still_rep
     );
     assert_eq!(
         fleet.record(backend).await?.progress,
-        Some(recorded(20, conformance_start())),
+        Some(recorded(20, stopped_at)),
         "so does a branch the decision stopped, though the call is decided"
     );
 
     fleet.finish(backend, "us", ok_result("late")).await?;
+    fixture.clock().advance(Duration::from_secs(7))?;
     let state = heartbeat_of_attempt(backend, &fleet, "us", 1, Some(report_of(30))).await?;
     assert_eq!(
         state,
@@ -225,7 +234,7 @@ pub async fn f241_a_stopping_attempt_and_a_branch_the_decision_stopped_still_rep
     );
     assert_eq!(
         fleet.record(backend).await?.progress,
-        Some(recorded(20, conformance_start())),
+        Some(recorded(20, stopped_at)),
         "a report of an attempt whose branch ended is refused: the call keeps the one it had"
     );
     Ok(())
