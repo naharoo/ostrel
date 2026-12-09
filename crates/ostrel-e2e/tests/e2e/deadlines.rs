@@ -423,30 +423,35 @@ async fn a_responder_whose_wall_clock_is_an_hour_ahead_serves_a_call_to_its_end(
     Ok(())
 }
 
+/// A call timeout the responder counts down in real time. It is the awaited condition itself, not an ordering:
+/// the nodes' clock stands still until the scenario moves it, so only the responder counting the time its node
+/// said was left can stop the handler before then, and `GRACE` is the bound on that wait.
+const A_FEW_SECONDS: Duration = Duration::from_secs(3);
+
 #[tokio::test(flavor = "multi_thread")]
-async fn a_responder_whose_wall_clock_is_an_hour_behind_has_its_handler_stopped_at_the_deadline()
+async fn a_responder_whose_wall_clock_is_an_hour_behind_has_its_handler_stopped_when_its_time_left_has_passed()
 -> Test {
     let cluster = cluster_with(on_a_manual_clock(3, Duration::from_hours(3))).await?;
     let mut responder = cluster.responder_clock_behind(1, "warehouse", 2, AN_HOUR)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
     let order = Behaviour::AfterCancelled("never".to_owned()).order_id("hour-behind");
-    let handle = accepted(&caller, issue_call(&order, CALL_TIMEOUT)?).await?;
+    let handle = accepted(&caller, issue_call(&order, A_FEW_SECONDS)?).await?;
     responder
         .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
 
-    cluster
-        .advance_clock(CALL_TIMEOUT + Duration::from_secs(1))
-        .await?;
-    let completion = bounded("the deadline", GRACE + CLOCK_REFRESH, handle.result()).await?;
     responder
         .event(
-            "the handler told to stop",
+            "the handler told to stop by the time its node said was left",
             &format!("cancelled {order}"),
-            GRACE + CLOCK_REFRESH,
+            GRACE,
         )
         .await?;
+    cluster
+        .advance_clock(A_FEW_SECONDS + Duration::from_secs(1))
+        .await?;
+    let completion = bounded("the deadline", GRACE + CLOCK_REFRESH, handle.result()).await?;
 
     let failure = failed(completion)?;
     assert_eq!(
