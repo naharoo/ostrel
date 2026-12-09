@@ -394,15 +394,23 @@ impl StreamGate {
 
     /// Ready when the client has opened the streams, or when `bound` ends first; never both at once: a gate
     /// that is open is open whatever the bound says.
-    async fn until_open_before(&self, _bound: impl Future<Output = ()>) -> Result<(), GateStalled> {
+    async fn until_open_before(&self, bound: impl Future<Output = ()>) -> Result<(), GateStalled> {
         let mut open = self.open.subscribe();
-        let _open = open.wait_for(|open| *open).await;
-        Ok(())
+        tokio::select! {
+            biased;
+            _open = open.wait_for(|open| *open) => Ok(()),
+            () = bound => Err(self.stalled()),
+        }
     }
 
     fn stalled(&self) -> GateStalled {
+        let seen = self
+            .streams
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .opened();
         GateStalled {
-            seen: 0,
+            seen,
             wanted: self.wanted,
             bound: self.bound,
         }

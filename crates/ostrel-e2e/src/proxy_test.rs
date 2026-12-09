@@ -743,7 +743,7 @@ async fn a_hold_for_more_streams_than_the_client_opens_releases_nothing() {
 
 /// What a future answers on its first poll, which a gate whose bound has ended or whose streams are open
 /// answers without waiting for anything.
-fn on_first_poll<F: std::future::Future>(future: F) -> std::task::Poll<F::Output> {
+fn on_first_poll<F: Future>(future: F) -> std::task::Poll<F::Output> {
     let mut future = std::pin::pin!(future);
     let mut context = std::task::Context::from_waker(std::task::Waker::noop());
     future.as_mut().poll(&mut context)
