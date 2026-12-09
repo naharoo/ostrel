@@ -288,6 +288,8 @@ impl<'a> ResponderSessions<'a> {
             crate::node_clock::system_time(self.clock.local_wall_now()),
         )
         .map_err(RegisterError::Refused)?;
+        let labels = InstanceLabels::of_registration(&instance.labels, request.labels.as_ref())
+            .map_err(|error| RegisterError::Refused(RegisterRefused::Labels(error)))?;
         let lease_expires_at = self.lease_end()?;
         let queues = QueueWatch::of_registration(
             &self.subscriptions,
@@ -304,7 +306,7 @@ impl<'a> ResponderSessions<'a> {
                 group: accepted.group.clone(),
                 ops: accepted.ops.clone(),
                 capacity: accepted.capacity.get(),
-                labels: instance.labels.as_map().clone(),
+                labels: labels.as_map().clone(),
                 lease_ttl: self.lease_ttl(),
             })
             .await

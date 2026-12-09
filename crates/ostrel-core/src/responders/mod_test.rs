@@ -153,6 +153,7 @@ fn request(ops: &[&str]) -> RegistrationRequest {
         capacity: 4,
         descriptor_set: revision.descriptor_set.to_vec(),
         descriptor_hash: revision.meta.content_hash.to_string(),
+        labels: None,
     }
 }
 
@@ -489,7 +490,7 @@ async fn a_registration_whose_label_has_no_name_or_is_too_long_is_refused_with_t
             )
             .await
             .expect_err("a label has a name");
-        let value = "v".repeat(250);
+        let value = "v".repeat(253);
         let long = sessions
             .register(
                 &fixture.instance,
@@ -497,7 +498,7 @@ async fn a_registration_whose_label_has_no_name_or_is_too_long_is_refused_with_t
                 labelled(&[CREATE], &[("long", value.as_str())]),
             )
             .await
-            .expect_err("the label is 254 bytes");
+            .expect_err("the label is 257 bytes");
         (nameless, long)
     });
 
@@ -513,7 +514,7 @@ async fn a_registration_whose_label_has_no_name_or_is_too_long_is_refused_with_t
             &long,
             RegisterError::Refused(RegisterRefused::Labels(InstanceLabelsError::LabelTooLong {
                 name,
-                bytes: 254,
+                bytes: 257,
                 max: 256,
             })) if name == "long"
         ),
@@ -521,6 +522,29 @@ async fn a_registration_whose_label_has_no_name_or_is_too_long_is_refused_with_t
     );
     assert_eq!(fixture.backend.take_calls(), Vec::new());
     assert_eq!(held.count(), 0);
+}
+
+#[tokio::test]
+async fn a_label_of_exactly_the_longest_length_is_accepted() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    let value = "v".repeat(252);
+
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(
+                &fixture.instance,
+                &mut held,
+                labelled(&[CREATE], &[("long", value.as_str())]),
+            )
+            .await
+            .expect("the label is 256 bytes")
+    });
+
+    assert_eq!(
+        stored_labels(&fixture, &registered).await.get("long"),
+        Some(&value)
+    );
 }
 
 #[tokio::test]
