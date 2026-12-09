@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 
+use ostrel_backend::types::ExpiryKind;
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::metrics;
 use ostrel_e2e::wait::{GRACE, bounded, until};
@@ -198,7 +199,9 @@ async fn a_workload_with_known_numbers_is_counted_exactly_by_every_counter_over_
     let failing = Behaviour::PanicOnFirstAttempt("boom".to_owned()).order_id("failing");
     let retried = accepted(&first, create_call(&failing, LONGEST_CALL)?).await?;
     until_backing_off(&cluster, retried.call_id()).await?;
-    cluster.advance_clock(FIRST_BACKOFF).await?;
+    cluster
+        .advance_clock_renewing(FIRST_BACKOFF, Orders::CREATE, 1)
+        .await?;
     bounded("the retried call ending", GRACE, retried.result()).await?;
 
     // A responder killed while it holds the call loses its lease, and the call is queued again.
@@ -212,10 +215,13 @@ async fn a_workload_with_known_numbers_is_counted_exactly_by_every_counter_over_
     responder.kill().await?;
     cluster
         .advance_clock_renewing(
-            LEASE_TTL + std::time::Duration::from_secs(1),
+            LEASE_TTL - std::time::Duration::from_secs(1),
             Orders::CREATE,
             1,
         )
+        .await?;
+    cluster
+        .advance_clock_renewing(std::time::Duration::from_secs(2), Orders::CREATE, 1)
         .await?;
     standby
         .event("the redelivered attempt starting", &started, GRACE)
@@ -231,13 +237,23 @@ async fn a_workload_with_known_numbers_is_counted_exactly_by_every_counter_over_
         failed(conflicting)?.code(),
         OutcomeCode::IdempotencyConflict
     );
-    let counts = until("every call counted as ended", GRACE, || async {
-        let counts = added(&baseline, &counted(&cluster).await.ok()?);
-        (total(&counts, "ostrel_calls_total") >= 7.0
-            && total(&counts, "ostrel_attempts_total") >= 7.0)
-            .then_some(counts)
-    })
+    let wanted = expected();
+    until(
+        "every counter of the workload reaching its count",
+        GRACE,
+        || async {
+            let counts = added(&baseline, &counted(&cluster).await.ok()?);
+            COUNTERS
+                .iter()
+                .all(|name| total(&counts, name) >= total(&wanted, name))
+                .then_some(())
+        },
+    )
     .await?;
-    assert_eq!(counts, expected());
+    cluster
+        .until_reapers_passed(ExpiryKind::AttemptLease)
+        .await?;
+    cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
+    assert_eq!(added(&baseline, &counted(&cluster).await?), wanted);
     Ok(())
 }
