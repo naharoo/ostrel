@@ -1,5 +1,6 @@
 use ostrel_backend::types::{AttemptProgress, AttemptState};
 use ostrel_backend::{BackendError, Result};
+use ostrel_proto::ostrel::gateway::v1::Progress;
 use redis::Value;
 
 use crate::reply::Fields;
@@ -27,8 +28,9 @@ impl<'e> Renewing<'e> {
     }
 
     /// The number of entries, then per entry its attempt, the Session and node it moves to, its lease ttl in
-    /// microseconds, and whether it carries a progress report followed by the encoded report. A report of default
-    /// fields encodes to nothing, so its presence is sent apart.
+    /// microseconds, whether it carries a progress report, the encoded report without a time, and the report's
+    /// id (`0` for no report). A report of default fields encodes to nothing, so its presence is sent apart; the
+    /// time of the report is the script's own.
     pub(crate) fn args(&self) -> ScriptArgs {
         let counted = ScriptArgs::new().text(self.entries.len());
         self.entries
@@ -36,7 +38,16 @@ impl<'e> Renewing<'e> {
             .zip(&self.lease_ttls)
             .fold(counted, |args, (entry, lease_ttl)| {
                 let attempt = &entry.attempt_ref;
-                let report = entry.progress.as_ref().map(prost::Message::encode_to_vec);
+                let report = entry.progress.as_ref().map(|reported| {
+                    prost::Message::encode_to_vec(&Progress {
+                        at: None,
+                        ..reported.progress.clone()
+                    })
+                });
+                let report_id = entry
+                    .progress
+                    .as_ref()
+                    .map_or(0, |reported| reported.id.get());
                 args.text(attempt.call_id)
                     .text(&attempt.branch)
                     .text(attempt.attempt)
@@ -45,6 +56,7 @@ impl<'e> Renewing<'e> {
                     .text(lease_ttl.micros())
                     .text(if report.is_some() { "1" } else { "0" })
                     .bytes(&report.unwrap_or_default())
+                    .text(report_id)
             })
     }
 

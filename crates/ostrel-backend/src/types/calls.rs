@@ -15,6 +15,7 @@ use prost::Message as _;
 use super::contracts::RevisionNumber;
 use super::moved::{Made, Moved};
 use super::opaque_id::{ClaimId, SessionId};
+use super::report_id::ReportId;
 use super::span_id::SpanId;
 
 /// Everything `admit` needs to create a call atomically.
@@ -469,7 +470,17 @@ pub struct AttemptProgress {
     pub node_id: NodeId,
     pub lease_ttl: Duration,
     /// Present only for a progress report from the handler; automatic heartbeats carry none.
-    pub progress: Option<Progress>,
+    pub progress: Option<ReportedProgress>,
+}
+
+/// A progress report a heartbeat carries, with the id the node drew for it.
+///
+/// The Backend records the report with its own time in `at`, whatever time `progress` carries. An entry whose
+/// id is that of the report the call holds is the same report sent again, and keeps its first time.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReportedProgress {
+    pub id: ReportId,
+    pub progress: Progress,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

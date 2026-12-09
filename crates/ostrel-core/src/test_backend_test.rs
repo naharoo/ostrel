@@ -26,10 +26,10 @@ use ostrel_proto::ostrel::gateway::v1::{
 };
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 
-use crate::test_support::reported;
 use super::{
     AdmitGate, AdmitReply, CompleteReply, FailingMethod, FakeBackend, FakeCall, TransitionReply,
 };
+use crate::test_support::reported;
 use crate::test_support::{
     BACKEND_AHEAD, LOCAL_START_MICROS, ORDERS_CONTRACT, backend_clock, event_now, next_event,
     orders_revision,
@@ -4595,6 +4595,13 @@ fn branch_report(percent: u32) -> Progress {
     }
 }
 
+fn recorded_report(percent: u32, at: Ts) -> Progress {
+    Progress {
+        at: Some(at.into()),
+        ..branch_report(percent)
+    }
+}
+
 impl ClaimedBroadcast {
     async fn heartbeat_of(
         &self,
@@ -4658,10 +4665,10 @@ async fn the_fake_renews_a_branch_attempt_and_records_the_latest_report_of_any_b
         ],
         "a branch's attempt is renewed by its heartbeat"
     );
-    assert_eq!(eu_report, Some(branch_report(10)));
-    assert_eq!(us_report, Some(branch_report(20)));
-    assert_eq!(eu_again, Some(branch_report(30)));
-    assert_eq!(after_bare, Some(branch_report(30)));
+    assert_eq!(eu_report, Some(recorded_report(10, fleet.clock.now())));
+    assert_eq!(us_report, Some(recorded_report(20, fleet.clock.now())));
+    assert_eq!(eu_again, Some(recorded_report(30, fleet.clock.now())));
+    assert_eq!(after_bare, Some(recorded_report(30, fleet.clock.now())));
     let eu_attempt = &fleet.branch(&eu_group()).await.attempts[0];
     assert_eq!(
         (
@@ -5816,7 +5823,8 @@ async fn the_fake_keeps_the_latest_report_of_a_live_attempt_on_the_call_record_a
 }
 
 #[tokio::test]
-async fn the_fake_stamps_a_report_with_its_own_time_and_keeps_the_first_stamp_of_an_entry_sent_again() {
+async fn the_fake_stamps_a_report_with_its_own_time_and_keeps_the_first_stamp_of_an_entry_sent_again()
+ {
     use crate::test_support::{CallFixture, CallSettings};
     let fixture = CallFixture::running(CallSettings::default()).await;
     let entry = AttemptProgress {
@@ -5832,9 +5840,20 @@ async fn the_fake_stamps_a_report_with_its_own_time_and_keeps_the_first_stamp_of
     };
     let first_at = fixture.clock.now();
 
-    fixture.backend.progress(std::slice::from_ref(&entry)).await.expect("accepted");
-    fixture.clock.advance(Duration::from_secs(5)).expect("the clock advances");
-    fixture.backend.progress(std::slice::from_ref(&entry)).await.expect("accepted");
+    fixture
+        .backend
+        .progress(std::slice::from_ref(&entry))
+        .await
+        .expect("accepted");
+    fixture
+        .clock
+        .advance(Duration::from_secs(5))
+        .expect("the clock advances");
+    fixture
+        .backend
+        .progress(std::slice::from_ref(&entry))
+        .await
+        .expect("accepted");
 
     assert_eq!(
         fixture.record().await.progress,

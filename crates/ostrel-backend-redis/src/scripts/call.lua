@@ -1,6 +1,6 @@
 local call = keys.call(ARGV[1])
 local stored = redis.call('HMGET', call, 'init', 'admitted_at', 'deadline', 'state', 'cancel', 'progress',
-  'expires_at', 'dedup', 'wait_until', 'span')
+  'expires_at', 'dedup', 'wait_until', 'span', 'progress_at')
 if not stored[1] or has_expired(stored[7], backend_now()) then
   return {'absent'}
 end
@@ -64,7 +64,14 @@ local decided = optional(decoded(extra[4]), function(decided)
   return {outcome_row(decided.outcome), results}
 end)
 local cancel = optional(decoded(stored[5]), function(mark) return {tonumber(mark.requested_at), mark.reason, mark.by} end)
-local progress = optional(stored[6], function(report) return {report} end)
+-- The report as sent, then the Backend time it was recorded at; a report recorded before reports were stamped has
+-- no time.
+local progress = optional(stored[6], function(report)
+  if stored[11] then
+    return {report, tonumber(stored[11])}
+  end
+  return {report}
+end)
 local expires_at = optional(stored[7], function(at) return {tonumber(at)} end)
 local wait_until = optional(stored[9], function(at) return {tonumber(at)} end)
 local dedup = optional(stored[8], function(name)

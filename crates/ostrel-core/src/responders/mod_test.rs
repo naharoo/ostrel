@@ -1737,7 +1737,8 @@ async fn a_heartbeat_hands_the_report_of_an_attempt_to_the_backend_with_the_atte
 }
 
 #[tokio::test]
-async fn a_heartbeat_gives_each_report_the_next_id_its_draw_answers_and_an_entry_without_a_report_none() {
+async fn a_heartbeat_gives_each_report_the_next_id_its_draw_answers_and_an_entry_without_a_report_none()
+ {
     let mut running = running().await;
     running.fixture.backend.take_calls();
     let other = AttemptRef {
@@ -1817,7 +1818,10 @@ async fn a_heartbeat_entry_without_a_report_carries_none_beside_one_that_has_it(
             .map(|entry| {
                 (
                     entry.attempt_ref.clone(),
-                    entry.progress.as_ref().map(|reported| reported.progress.clone()),
+                    entry
+                        .progress
+                        .as_ref()
+                        .map(|reported| reported.progress.clone()),
                 )
             })
             .collect::<Vec<_>>(),

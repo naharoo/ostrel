@@ -246,7 +246,10 @@ pub(crate) fn report_id(number: u64) -> ReportId {
 
 /// The report as the call's record holds it once the Backend recorded it at `at`: its own time, whatever
 /// time the entry carried.
-pub(crate) fn stamped(report: &ReportedProgress, at: Ts) -> ostrel_proto::ostrel::gateway::v1::Progress {
+pub(crate) fn stamped(
+    report: &ReportedProgress,
+    at: Ts,
+) -> ostrel_proto::ostrel::gateway::v1::Progress {
     ostrel_proto::ostrel::gateway::v1::Progress {
         at: Some(at.into()),
         ..report.progress.clone()

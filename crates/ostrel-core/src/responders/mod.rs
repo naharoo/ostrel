@@ -25,7 +25,7 @@ use std::time::Duration;
 use ostrel_auth::authz::AuthzDefaultRules;
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Backend;
-use ostrel_backend::types::{AttemptProgress, Registration, expires_at};
+use ostrel_backend::types::{AttemptProgress, Registration, ReportedProgress, expires_at};
 use ostrel_config::{CapsConfig, HousekeepingConfig, RespondersConfig};
 use ostrel_proto::identifiers::{AttemptRef, GroupName, NodeId, OpId, RegId, Ts};
 use ostrel_proto::ostrel::gateway::v1::Progress;
@@ -463,7 +463,10 @@ impl<'a> ResponderSessions<'a> {
                 session_id: instance.session_id.clone(),
                 node_id: self.node_id,
                 lease_ttl: self.lease_ttl(),
-                progress: entry.progress.clone().map(Progress::from),
+                progress: entry.progress.clone().map(|report| ReportedProgress {
+                    id: self.span_ids.draw_report_id(),
+                    progress: Progress::from(report),
+                }),
             })
             .collect();
         let states: Vec<(AttemptRef, AttemptState)> = self

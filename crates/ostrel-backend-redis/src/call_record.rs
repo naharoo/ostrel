@@ -262,7 +262,8 @@ fn cancel_mark(mut fields: Fields) -> Result<Option<CancelMark>> {
     Ok(Some(mark))
 }
 
-/// Reads nothing, for no progress report, or the latest report encoded.
+/// Reads nothing, for no progress report, or the latest report encoded and the Backend time it was recorded at,
+/// which a report recorded before reports were stamped lacks.
 fn progress(mut fields: Fields) -> Result<Option<Progress>> {
     if fields.is_empty() {
         return Ok(None);
@@ -274,8 +275,16 @@ fn progress(mut fields: Fields) -> Result<Option<Progress>> {
             &Value::BulkString(encoded.to_vec()),
         )
     })?;
+    let recorded_at = if fields.is_empty() {
+        None
+    } else {
+        Some(fields.ts()?.into())
+    };
     fields.finish()?;
-    Ok(Some(report))
+    Ok(Some(Progress {
+        at: recorded_at,
+        ..report
+    }))
 }
 
 /// Reads nothing, for an attempt that is not stopping, or `reason, since`.

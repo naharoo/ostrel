@@ -610,8 +610,7 @@ async fn a_report_a_responder_makes_reaches_a_caller_that_lists_progress_and_sho
 async fn a_caller_that_lists_progress_reads_the_time_the_clock_had_when_each_report_was_recorded_and_an_equal_report_made_later_is_sent_again()
 -> Test {
     let cluster = cluster_with(asking_for_progress()).await?;
-    let (mut session, attempt, mut caller, _call_id) =
-        reported_call(&cluster, "progress").await?;
+    let (mut session, attempt, mut caller, _call_id) = reported_call(&cluster, "progress").await?;
 
     cluster.advance_clock(TWO_MINUTES).await?;
     let first_at = cluster.clock_now()?;

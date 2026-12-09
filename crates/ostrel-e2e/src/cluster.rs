@@ -36,6 +36,7 @@ use crate::shared_clock::{
     CLOCK_FILE_NAME, CLOCK_FILE_VAR, CLOCK_TOKEN_VAR, ClockFile, ClockFileError,
 };
 use crate::wait::{GRACE, Stalled, until};
+use ostrel_proto::identifiers::Ts;
 
 /// The environment variable the CLI reads its control token from.
 const CONTROL_TOKEN_VAR: &str = "OSTREL_CONTROL_TOKEN";
@@ -210,6 +211,18 @@ impl Cluster {
     pub async fn advance_clock(&self, by: Duration) -> Result<(), ClusterError> {
         let reached = self.move_clock(by)?;
         self.until_every_node_read_clock(reached).await
+    }
+
+    /// The time the Backend and every node read now: the time the clock started at, plus every advance since.
+    pub fn clock_now(&self) -> Result<Ts, ClusterError> {
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        let started = clock
+            .started_at()
+            .ok_or_else(|| ClockFileError::Io("the clock file records no start".to_owned()))?;
+        let offset = i64::try_from(clock.offset()?.as_micros())
+            .map_err(|_overflow| ClockFileError::Overflow)?;
+        Ts::try_from(started.unix_micros() + offset)
+            .map_err(|_before| ClusterError::Clock(ClockFileError::Overflow))
     }
 
     /// Moves the clock by `by` and answers with the offset it reached, without waiting for any node to read it:

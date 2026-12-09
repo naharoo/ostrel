@@ -20,7 +20,11 @@ use crate::{Backend, BackendError};
 
 const ONE_MICROSECOND: Duration = Duration::from_micros(1);
 
-pub(super) fn heartbeat(attempt: &AttemptRef, session_text: &str, node_id: NodeId) -> AttemptProgress {
+pub(super) fn heartbeat(
+    attempt: &AttemptRef,
+    session_text: &str,
+    node_id: NodeId,
+) -> AttemptProgress {
     AttemptProgress {
         attempt_ref: attempt.clone(),
         session_id: session(session_text),
@@ -40,7 +44,11 @@ fn report(heartbeat: AttemptProgress, percent: u32) -> AttemptProgress {
 }
 
 /// A report of `percent` that the node drew `number` for.
-pub(super) fn report_numbered(heartbeat: AttemptProgress, percent: u32, number: u64) -> AttemptProgress {
+pub(super) fn report_numbered(
+    heartbeat: AttemptProgress,
+    percent: u32,
+    number: u64,
+) -> AttemptProgress {
     AttemptProgress {
         progress: Some(ReportedProgress {
             id: report_id(number),
@@ -298,7 +306,10 @@ pub async fn f105_only_progress_reports_rearm_the_progress_entry<F: BackendFacto
     );
     assert_eq!(
         record_of(backend, &running.call_id()).await?.progress,
-        reported.progress.as_ref().map(|sent| stamped(sent, reported_at)),
+        reported
+            .progress
+            .as_ref()
+            .map(|sent| stamped(sent, reported_at)),
         "the report is recorded on the call, stamped with the Backend's time of its recording"
     );
     assert_eq!(

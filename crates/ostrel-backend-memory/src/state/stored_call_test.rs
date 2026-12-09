@@ -1144,7 +1144,10 @@ fn renewal(node_id: NodeId, lease_expires_at: i64, report: Option<Progress>) -> 
         session_id: session("s9"),
         node_id,
         lease_expires_at: ts(lease_expires_at),
-        report,
+        report: report.map(|progress| ReportedProgress {
+            id: ReportId::from_nonzero(std::num::NonZeroU64::MIN),
+            progress,
+        }),
     }
 }
 
@@ -1209,7 +1212,13 @@ fn a_progress_report_is_recorded_and_rearms_the_progress_interval() {
             reported: true,
         }
     );
-    assert_eq!(stored.record().progress, Some(report()));
+    assert_eq!(
+        stored.record().progress,
+        Some(Progress {
+            at: Some(ts(150).into()),
+            ..report()
+        })
+    );
 }
 
 #[test]

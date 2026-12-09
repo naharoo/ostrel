@@ -64,7 +64,9 @@ fn a_report_id_is_drawn_like_a_span_id_and_is_never_zero() {
 
         assert_eq!(
             draw.draw_report_id(),
-            ostrel_backend::types::ReportId::from_nonzero(std::num::NonZeroU64::new(drawn).unwrap()),
+            ostrel_backend::types::ReportId::from_nonzero(
+                std::num::NonZeroU64::new(drawn).unwrap()
+            ),
             "{answer}"
         );
     }

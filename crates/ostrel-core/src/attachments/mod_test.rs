@@ -37,6 +37,9 @@ struct Node {
     local: Arc<ManualClock>,
     cel: CelCompiler,
     defaults: AuthzDefaultRules,
+    /// The Backend time the node's report is made at: the clock stands still until a test moves it, and the
+    /// reports are made before any test does.
+    reported_at: Ts,
 }
 
 impl Node {
@@ -47,6 +50,7 @@ impl Node {
             .expect("the fake Backend answers its time");
         fixture.backend.take_calls();
         Self {
+            reported_at: fixture.clock.now(),
             fixture,
             clock,
             local,
@@ -1703,7 +1707,10 @@ impl Node {
 
     fn reported_now(&self) -> Reported {
         Reported {
-            report: half_done(),
+            report: ostrel_proto::ostrel::gateway::v1::Progress {
+                at: Some(self.reported_at.into()),
+                ..half_done()
+            },
             read_at: self.clock.backend_now().expect("backend time is in range"),
         }
     }

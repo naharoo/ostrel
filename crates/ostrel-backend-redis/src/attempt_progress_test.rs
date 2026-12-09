@@ -3,7 +3,7 @@ use std::time::Duration;
 use std::num::NonZeroU64;
 
 use ostrel_backend::types::{ReportId, ReportedProgress, SessionId};
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, NodeId};
+use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, NodeId, Ts};
 use ostrel_proto::ostrel::gateway::v1::Progress;
 use prost::Message as _;
 
@@ -226,10 +226,7 @@ fn a_reply_that_does_not_name_an_entry_or_has_another_count_of_states_is_unexpec
 #[test]
 fn a_report_is_sent_without_the_time_the_entry_carried() {
     let carried = Progress {
-        at: Some(prost_types::Timestamp {
-            seconds: 9,
-            nanos: 0,
-        }),
+        at: Some(Ts::try_from(9_000_000).unwrap().into()),
         ..report()
     };
     let entries = [AttemptProgress {

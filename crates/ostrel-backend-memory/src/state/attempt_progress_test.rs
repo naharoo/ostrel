@@ -49,7 +49,11 @@ fn stamped_at(micros: i64) -> Option<Progress> {
 }
 
 fn recorded(state: &State, call_id: CallId) -> Option<Progress> {
-    state.calls.record(&call_id, BEFORE_EXPIRY).unwrap().progress
+    state
+        .calls
+        .record(&call_id, BEFORE_EXPIRY)
+        .unwrap()
+        .progress
 }
 
 /// A call whose progress interval is 1 ms, a thousand microseconds of test time.
@@ -208,7 +212,9 @@ fn a_report_of_equal_content_and_another_id_is_stamped_again() {
     run(&mut state, &call);
     let beat = heartbeat(attempt(call.call_id, 1), Duration::from_micros(5_000));
 
-    state.progress(&[numbered(beat.clone(), 1)], ts(60)).unwrap();
+    state
+        .progress(&[numbered(beat.clone(), 1)], ts(60))
+        .unwrap();
     state.progress(&[numbered(beat, 2)], ts(70)).unwrap();
 
     assert_eq!(recorded(&state, call.call_id), stamped_at(70));
@@ -227,10 +233,14 @@ fn an_entry_sent_again_keeps_its_first_time_renews_the_lease_and_rearms_nothing(
         attempt(call.call_id, 1),
         Duration::from_micros(5_000),
     ));
-    state.progress(std::slice::from_ref(&entry), ts(60)).unwrap();
+    state
+        .progress(std::slice::from_ref(&entry), ts(60))
+        .unwrap();
     drain(&mut events);
 
-    state.progress(std::slice::from_ref(&entry), ts(70)).unwrap();
+    state
+        .progress(std::slice::from_ref(&entry), ts(70))
+        .unwrap();
 
     assert_eq!(recorded(&state, call.call_id), stamped_at(60));
     assert_eq!(due(&mut state, ExpiryKind::Progress, ts(1_059)), Vec::new());
@@ -248,8 +258,12 @@ fn an_entry_whose_report_another_replaced_is_recorded_as_a_new_report() {
     run(&mut state, &call);
     let beat = heartbeat(attempt(call.call_id, 1), Duration::from_micros(5_000));
 
-    state.progress(&[numbered(beat.clone(), 1)], ts(60)).unwrap();
-    state.progress(&[numbered(beat.clone(), 2)], ts(70)).unwrap();
+    state
+        .progress(&[numbered(beat.clone(), 1)], ts(60))
+        .unwrap();
+    state
+        .progress(&[numbered(beat.clone(), 2)], ts(70))
+        .unwrap();
     state.progress(&[numbered(beat, 1)], ts(80)).unwrap();
 
     assert_eq!(recorded(&state, call.call_id), stamped_at(80));

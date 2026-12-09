@@ -29,6 +29,19 @@ impl TryFrom<i64> for Ts {
     }
 }
 
+const MICROS_PER_SECOND: i64 = 1_000_000;
+const NANOS_PER_MICRO: i32 = 1_000;
+
+impl From<Ts> for prost_types::Timestamp {
+    fn from(ts: Ts) -> Self {
+        Self {
+            seconds: ts.0 / MICROS_PER_SECOND,
+            nanos: i32::try_from(ts.0 % MICROS_PER_SECOND)
+                .map_or(0, |micros| micros * NANOS_PER_MICRO),
+        }
+    }
+}
+
 impl fmt::Display for Ts {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)

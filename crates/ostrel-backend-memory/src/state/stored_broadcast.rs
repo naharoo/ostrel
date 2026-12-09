@@ -458,15 +458,19 @@ impl StoredBroadcast {
         let Phase::Dispatched(dispatched) = &mut self.phase else {
             return Renewed::Gone;
         };
-        let renewed = dispatched
+        let (renewed, recorded) = dispatched
             .branches
             .iter_mut()
             .find(|stored| stored.branch() == &attempt_ref.branch)
-            .map_or(Renewed::Gone, |stored| {
-                stored.renew(attempt_ref, renewal, holds, now)
+            .map_or((Renewed::Gone, None), |stored| {
+                let renewed = stored.renew(attempt_ref, renewal, holds, now);
+                let recorded = matches!(renewed, Renewed::Live { reported: true, .. })
+                    .then(|| stored.recorded_progress())
+                    .flatten();
+                (renewed, recorded)
             });
-        if let (Renewed::Live { reported: true, .. }, Some(report)) = (&renewed, &renewal.report) {
-            dispatched.progress = Some(report.clone());
+        if recorded.is_some() {
+            dispatched.progress = recorded;
         }
         renewed
     }

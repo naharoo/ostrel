@@ -1917,7 +1917,10 @@ async fn a_progress_report_of_any_text_is_read_back_as_reported() {
         .and_then(|record| record.progress)
         .unwrap();
     assert!(stored.at.is_some(), "the Backend stamps the report");
-    assert_eq!(ostrel_proto::ostrel::gateway::v1::Progress { at: None, ..stored }, report);
+    assert_eq!(
+        ostrel_proto::ostrel::gateway::v1::Progress { at: None, ..stored },
+        report
+    );
 }
 
 #[cfg(feature = "test-clock")]

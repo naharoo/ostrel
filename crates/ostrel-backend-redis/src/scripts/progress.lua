@@ -1,5 +1,5 @@
 -- Each heartbeat entry is sent as this many arguments, after the count of entries.
-local ENTRY_ARGS = 8
+local ENTRY_ARGS = 9
 local count = tonumber(ARGV[1])
 local now = backend_now()
 
@@ -12,7 +12,7 @@ for i = 1, count do
   end
   entries[i] = {call_id = ARGV[base + 1], branch = ARGV[base + 2], number = tonumber(ARGV[base + 3]),
     session = ARGV[base + 4], node = ARGV[base + 5], lease_expires_at = lease_expires_at,
-    reported = ARGV[base + 7] == '1', report = ARGV[base + 8]}
+    reported = ARGV[base + 7] == '1', report = ARGV[base + 8], report_id = ARGV[base + 9]}
 end
 
 -- A Session holds an attempt while it is the attempt's Session or holds the live registration the attempt was
@@ -47,9 +47,12 @@ local function renew(entry)
   record.lease_expires_at = digits(entry.lease_expires_at)
   redis.call('ZADD', keys.expiry('AttemptLease'), entry.lease_expires_at, id)
   enter_group(call.op, record.group, id, entry.lease_expires_at)
-  if entry.reported then
+  -- An entry whose report id is the one its branch recorded last is that report sent again: it keeps its first
+  -- time and re-arms nothing.
+  local id_field = branch_field(entry.branch, 'progress_id')
+  if entry.reported and redis.call('HGET', call.key, id_field) ~= entry.report_id then
     record.progress_from = digits(now)
-    redis.call('HSET', call.key, 'progress', entry.report)
+    redis.call('HSET', call.key, 'progress', entry.report, 'progress_at', digits(now), id_field, entry.report_id)
     local due = call.progress_interval and lease_end(now, call.progress_interval)
     if due and not record.stopping then
       redis.call('ZADD', keys.expiry('Progress'), due, id)
