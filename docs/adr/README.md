@@ -223,3 +223,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0213](0213-the-node-builds-its-own-http2-connections.md) | The node builds its own HTTP/2 connections | Accepted |
 | [0214](0214-a-request-proved-never-written-is-submitted-once-more-on-a-fresh-connection.md) | A request proved never written is submitted once more on a fresh connection | Accepted |
 | [0215](0215-a-resumed-session-heartbeats-as-it-opens.md) | A resumed Session heartbeats as it opens | Accepted |
+| [0216](0216-the-sdk-names-no-tonic-type-and-says-which-of-its-enums-may-grow.md) | The SDK names no tonic type and says which of its enums may grow | Accepted |
