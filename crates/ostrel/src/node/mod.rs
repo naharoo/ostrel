@@ -23,7 +23,6 @@ use axum::Router;
 use ostrel_auth::cel::CelCompiler;
 use ostrel_auth::client::{AuthorizationServerMetadata, JwksWarmup, TrustedProxies};
 use ostrel_auth::control::ControlAuth;
-use ostrel_auth::token_issuers::TokenIssuers;
 use ostrel_backend::types::NodeInfo;
 use ostrel_backend::{Backend, BackendError, LayoutCheckError, check_layout};
 use ostrel_config::{BackendKind, ClientAuthConfig, ClusterConfig, ListenerConfig, SecretSource};
@@ -219,12 +218,6 @@ async fn starting(
             .federation
             .warmup_targets()
             .into_iter()
-            .chain(
-                checked
-                    .user_tokens
-                    .iter()
-                    .flat_map(TokenIssuers::warmup_targets),
-            )
             .chain(checked.control.iter().flat_map(ControlAuth::warmup_targets))
             .collect(),
     );
