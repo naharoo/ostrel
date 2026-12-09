@@ -1,8 +1,6 @@
 use std::time::Duration;
 
-use ostrel_backend::types::{
-    CallState, Channel, Event, ExpiryKind, ExpirySubject, NewCall,
-};
+use ostrel_backend::types::{CallState, Channel, Event, ExpiryKind, ExpirySubject, NewCall};
 use ostrel_proto::identifiers::{AttemptRef, CallId, NodeId};
 use ostrel_proto::ostrel::gateway::v1::Progress;
 

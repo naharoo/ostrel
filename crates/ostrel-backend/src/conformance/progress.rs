@@ -13,8 +13,8 @@ use super::scenarios::{call_with_timers, entries_due_for, ok_result, record_of, 
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::types::{
     AttemptProgress, AttemptResult, AttemptState, CallSelector, CallState, CancelRequest, Channel,
-    Event, ExpiryKind, ExpirySubject, Next, Registration, Resolve, ResolveReason,
-    ResolveTarget, SessionId, Transition,
+    Event, ExpiryKind, ExpirySubject, Next, Registration, Resolve, ResolveReason, ResolveTarget,
+    SessionId, Transition,
 };
 use crate::{Backend, BackendError};
 

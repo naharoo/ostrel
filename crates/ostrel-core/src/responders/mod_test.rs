@@ -1724,8 +1724,7 @@ async fn a_heartbeat_hands_the_report_of_an_attempt_to_the_backend_with_the_atte
     assert_eq!(entries[0].node_id, running.fixture.node_id);
     assert_eq!(entries[0].lease_ttl, LEASE_TTL);
     assert_eq!(
-        entries[0]
-            .progress.clone(),
+        entries[0].progress.clone(),
         Some(Progress {
             percent: Some(40),
             message: "four tenths".to_owned(),
@@ -1763,13 +1762,7 @@ async fn a_heartbeat_entry_without_a_report_carries_none_beside_one_that_has_it(
     let sent = progress_entries(&running.fixture);
     assert_eq!(
         sent.iter()
-            .map(|entry| {
-                (
-                    entry.attempt_ref.clone(),
-                    entry
-                        .progress.clone(),
-                )
-            })
+            .map(|entry| { (entry.attempt_ref.clone(), entry.progress.clone(),) })
             .collect::<Vec<_>>(),
         vec![
             (other, None),

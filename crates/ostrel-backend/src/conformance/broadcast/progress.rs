@@ -16,8 +16,8 @@ use crate::conformance::samples::{ATTEMPT_LEASE_TTL, stamped};
 use crate::conformance::scenarios::ok_result;
 use crate::conformance::{BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend};
 use crate::types::{
-    AttemptProgress, AttemptState, CallState, Channel, CollectRule, Event, Next,
-    StreamDirection, StreamRef,
+    AttemptProgress, AttemptState, CallState, Channel, CollectRule, Event, Next, StreamDirection,
+    StreamRef,
 };
 
 fn report_of(percent: u32) -> Progress {
