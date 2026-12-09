@@ -127,9 +127,9 @@ impl QueuesState {
             .take(room)
             .filter_map(|head| {
                 let key = (head.op.clone(), head.place.clone());
-                let taken = self.take_at(head)?;
-                sweep.consumed(&key, taken.order);
-                Some(taken.invocation)
+                let removed = self.take_at(head)?;
+                sweep.consumed(&key, removed.order);
+                Some(removed.invocation)
             })
             .collect()
     }

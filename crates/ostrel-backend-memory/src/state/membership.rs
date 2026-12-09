@@ -167,8 +167,7 @@ impl MembershipState {
     pub(crate) fn claim_cursors(&self, reg_id: &RegId) -> ClaimCursors {
         self.registrations
             .get(reg_id)
-            .map(|lease| lease.claim_cursors.clone())
-            .unwrap_or_default()
+            .map_or_default(|lease| lease.claim_cursors.clone())
     }
 
     pub(crate) fn store_claim_cursors(&mut self, reg_id: &RegId, cursors: ClaimCursors) {

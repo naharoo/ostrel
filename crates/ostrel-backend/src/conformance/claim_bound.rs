@@ -362,13 +362,13 @@ pub async fn f278_a_claim_that_began_at_a_cursor_and_filled_its_max_leaves_the_s
     let second = claim_of(backend, &responder, "claim-2", 3).await?;
     assert_eq!(
         answered(&second),
-        (takeable[..3].to_vec(), false),
+        (takeable.iter().take(3).cloned().collect(), false),
         "the second passes the 44 left and fills its max with the oldest takeable, in order"
     );
     let third = claim_of(backend, &responder, "claim-3", 3).await?;
     assert_eq!(
         answered(&third),
-        (takeable[3..].to_vec(), false),
+        (takeable.iter().skip(3).cloned().collect(), false),
         "the third goes on where the second ended: it does not pass the first {} again",
         bound()
     );
