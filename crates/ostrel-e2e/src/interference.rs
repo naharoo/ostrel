@@ -28,7 +28,7 @@ pub const CHAOS_DIR_VAR: &str = "OSTREL_E2E_CHAOS_DIR";
 pub const LAUNCH_TOKEN_VAR: &str = "OSTREL_E2E_LAUNCH_TOKEN";
 
 /// The Backend methods the node asks the interference about, which is all a `hold` directive can act on.
-const HOLDABLE_METHODS: [&str; 1] = ["dispatch"];
+const HOLDABLE_METHODS: [&str; 2] = ["dispatch", "claim_expired_repeatable"];
 
 /// The name of a kind of notification, as a directive writes it.
 pub fn kind_of(event: &Event) -> &'static str {
@@ -160,14 +160,16 @@ impl Interventions {
         self.arm(launch, &format!("drop {kind}"))
     }
 
-    /// Has the node of the launch `launch` hold every call of the Backend method `method` from now on. A method the
-    /// node never asks about would be armed and never applied, so it is refused.
+    /// Has the node of the launch `launch` hold every call of the Backend method `method` from now on: a
+    /// `dispatch` never answers, a `claim_expired_repeatable` is applied by the Backend and its answer is lost.
+    /// [`Self::disarm`] opens the gate. A method the node never asks about would be armed and never applied, so it
+    /// is refused.
     pub fn hold(&self, launch: &str, method: &str) -> std::io::Result<()> {
         if !HOLDABLE_METHODS.contains(&method) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 format!(
-                    "the node holds no call of the Backend method `{method}`; only `dispatch` can be held"
+                    "the node holds no call of the Backend method `{method}`; only `dispatch` and `claim_expired_repeatable` can be held"
                 ),
             ));
         }

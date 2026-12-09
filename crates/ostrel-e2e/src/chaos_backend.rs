@@ -19,7 +19,7 @@ use ostrel_backend::types::{
     RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq,
     SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
 };
-use ostrel_backend::{Backend, Result};
+use ostrel_backend::{Backend, BackendError, Result};
 use ostrel_proto::identifiers::{
     AttemptRef, CallId, ContractPackage, DekId, NodeId, OpId, RegId, Ts,
 };
@@ -32,8 +32,9 @@ pub trait Interference: Send + Sync {
     fn delivers(&self, event: &Event) -> bool;
 
     /// Whether the call of Backend method `method` is held before it reaches the Backend, so that it never
-    /// answers. Only `dispatch` is ever asked about. The node it holds a call of is then killed by the
-    /// scenario, as a node dies mid-step.
+    /// answers, or, for `claim_expired_repeatable`, the answer of the call is lost after the Backend applied it.
+    /// Only those two are ever asked about. A node whose dispatch is held is then killed by the scenario, as a
+    /// node dies mid-step; the claim of a reaper is repeated by the node once the scenario opens the gate.
     fn holds(&self, method: &'static str) -> bool;
 }
 
@@ -240,9 +241,16 @@ impl Backend for ChaosBackend {
         batch: u32,
         claim_ttl: Duration,
     ) -> Result<Vec<Expired>> {
-        self.inner
+        let claimed = self
+            .inner
             .claim_expired_repeatable(claim_id, kind, batch, claim_ttl)
-            .await
+            .await;
+        if self.interference.holds("claim_expired_repeatable") {
+            return Err(BackendError::Ambiguous {
+                source: "the answer of the claim was lost".into(),
+            });
+        }
+        claimed
     }
 
     async fn release_expired(&self, kind: ExpiryKind, claim_id: &ClaimId) -> Result<()> {
