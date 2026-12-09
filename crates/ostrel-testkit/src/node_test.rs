@@ -713,7 +713,11 @@ async fn stopping_a_responder_that_could_not_register_answers_why_it_ended() -> 
     assert_eq!(
         stopped,
         Err(StopError::Serve(ServeError::Registration(
-            RegistrationError::GroupMissing
+            RegistrationError::InRegistration {
+                position: 1,
+                group: None,
+                source: Box::new(RegistrationError::GroupMissing),
+            }
         )))
     );
     node.shutdown().await?;
