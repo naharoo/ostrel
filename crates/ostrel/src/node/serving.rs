@@ -297,6 +297,11 @@ fn warn_if_nagle_stays_on(set: io::Result<()>, address: &SocketAddr) {
     }
 }
 
+/// The streams a connection to the control port or the ops port may have open at once. The ops port does
+/// not authenticate its clients, so a connection to it must not hold an unbounded number of streams; the
+/// control port is bound the same way.
+pub(super) const CONTROL_AND_OPS_STREAM_LIMIT: u32 = 100;
+
 /// Says in the log, from the node's own task, that `listener` starts to be served, and serves `router` on it as
 /// part of `switch`, its connections being counted in `connections`.
 pub(super) fn serve_port(
@@ -305,7 +310,7 @@ pub(super) fn serve_port(
     listener: tokio::net::TcpListener,
     connections: &Connections,
     router: Router,
-    max_concurrent_streams: Option<u32>,
+    max_concurrent_streams: u32,
 ) {
     if let Ok(address) = listener.local_addr() {
         tracing::info!(%address, "this node serves a port");
@@ -327,12 +332,12 @@ pub(super) fn serve_port(
 ///
 /// Every request carries the peer address of its connection as a `ConnectInfo<SocketAddr>`, because the Admin
 /// API's audit records and the token endpoint's rate limits both read it. `max_concurrent_streams` is the
-/// number of HTTP/2 streams a connection may have open at once; unset advertises no limit.
+/// number of HTTP/2 streams a connection may have open at once.
 pub(super) async fn serving(
     listener: tokio::net::TcpListener,
     connections: Connections,
     router: Router,
-    max_concurrent_streams: Option<u32>,
+    max_concurrent_streams: u32,
     stop: impl Future<Output = ()> + Send + 'static,
 ) {
     let mut listener = Counting {
@@ -342,7 +347,7 @@ pub(super) async fn serving(
     let mut builder = Builder::new(TokioExecutor::new());
     let _http2 = builder
         .http2()
-        .max_concurrent_streams(max_concurrent_streams);
+        .max_concurrent_streams(Some(max_concurrent_streams));
     let draining = GracefulShutdown::new();
     let mut stop = std::pin::pin!(stop);
     loop {

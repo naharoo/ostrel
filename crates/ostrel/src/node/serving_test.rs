@@ -108,7 +108,7 @@ async fn a_router_is_served_with_the_peer_address_attached() {
         listener,
         Connections::new(),
         peer_router(),
-        None,
+        CONTROL_AND_OPS_STREAM_LIMIT,
         async move {
             let _asked = stopped.await;
         },
@@ -150,7 +150,7 @@ async fn a_request_in_flight_when_serving_is_asked_to_stop_is_still_answered() {
         listener,
         Connections::new(),
         router,
-        None,
+        CONTROL_AND_OPS_STREAM_LIMIT,
         async move {
             let _asked = stopped.await;
         },
@@ -192,7 +192,7 @@ async fn a_connection_a_port_serves_is_counted_while_it_is_open_and_not_after_th
         listener,
         connections.clone(),
         peer_router(),
-        None,
+        CONTROL_AND_OPS_STREAM_LIMIT,
         async move {
             let _asked = stopped.await;
         },
@@ -222,7 +222,7 @@ async fn a_port_that_has_stopped_serving_refuses_new_connections() {
         listener,
         Connections::new(),
         peer_router(),
-        None,
+        CONTROL_AND_OPS_STREAM_LIMIT,
         async move {
             let _asked = stopped.await;
         },
@@ -416,7 +416,7 @@ async fn a_request_that_never_answers_ends_with_the_cut_and_serving_returns() {
         listener,
         connections.clone(),
         router,
-        None,
+        CONTROL_AND_OPS_STREAM_LIMIT,
         async move {
             let _asked = stopped.await;
         },
@@ -692,7 +692,7 @@ async fn an_http2_client_that_never_answers_the_shutdown_ping_is_ended_by_the_cu
         listener,
         connections.clone(),
         router,
-        None,
+        CONTROL_AND_OPS_STREAM_LIMIT,
         async move {
             let _asked = stopped.await;
         },
@@ -883,7 +883,7 @@ impl Limited {
             listener,
             Connections::new(),
             router,
-            Some(max_concurrent_streams),
+            max_concurrent_streams,
             async move {
                 let _asked = stopped.await;
             },

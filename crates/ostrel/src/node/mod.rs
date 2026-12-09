@@ -58,7 +58,9 @@ use self::embedding::Port;
 use self::listeners::{ListenerUnsupported, servable};
 use self::metered_backend::MeteredBackend;
 use self::readiness::{Readiness, ReadinessCheck};
-use self::serving::{BindFailed, Connections, ListenFailed, serve_port};
+use self::serving::{
+    BindFailed, CONTROL_AND_OPS_STREAM_LIMIT, Connections, ListenFailed, serve_port,
+};
 use self::start::Start;
 pub use self::startup::StartStep;
 use self::startup::{Checkpoints, Started, Taken, ended};
@@ -335,7 +337,7 @@ async fn starting(
                 invalid_ops: Arc::new(|| latest.invalid_op_count()),
             },
         ),
-        None,
+        CONTROL_AND_OPS_STREAM_LIMIT,
     );
 
     let control_port = if let (Some(_client), Some(control_auth)) =
@@ -499,7 +501,7 @@ async fn starting(
             control_listener,
             &served,
             admin_api,
-            None,
+            CONTROL_AND_OPS_STREAM_LIMIT,
         );
     }
     for (listener, router, max_concurrent_streams) in data_ports {
@@ -509,7 +511,7 @@ async fn starting(
             listener,
             &served,
             router,
-            Some(max_concurrent_streams),
+            max_concurrent_streams,
         );
     }
 

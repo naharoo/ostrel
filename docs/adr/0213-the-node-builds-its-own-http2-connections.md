@@ -11,7 +11,7 @@
 
 The node owns its accept loop. It accepts on the bound socket, sets no-delay, counts the connection, and serves it with the auto connection builder of `hyper-util` (`server-auto`), the same builder `axum::serve` uses, so HTTP/1 and HTTP/2 are served as before. Each request carries the peer address as a `ConnectInfo<SocketAddr>` extension, which the Admin API's audit records and the token endpoint's limits read. A stop makes the loop drop its listener, tell every connection to finish (`GracefulShutdown`) and wait for them; the node's cut of its connections at the end of the drain bound is unchanged. One implementation serves the data, control and ops ports.
 
-A data listener passes its `max_concurrent_streams_per_connection` to the builder, so the limit is in its SETTINGS and a stream past it is refused by the transport with `REFUSED_STREAM`, before any frame of it is read. The control and ops ports have no key and advertise none. `hyper` and `hyper-util` become direct dependencies, and `tower` for `Service::call` on the router.
+A data listener passes its `max_concurrent_streams_per_connection` to the builder, so the limit is in its SETTINGS and a stream past it is refused by the transport with `REFUSED_STREAM`, before any frame of it is read. The control and ops ports have no key and advertise a fixed limit of 100 concurrent streams per connection, a named constant: the ops port does not authenticate its clients, and a connection to it must not hold an unbounded number of streams. The value is a choice where the spec was silent. `hyper` and `hyper-util` become direct dependencies, and `tower` for `Service::call` on the router.
 
 ## Consequences
 
