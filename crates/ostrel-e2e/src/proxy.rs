@@ -13,10 +13,14 @@ use tokio::sync::{RwLock, watch};
 use tokio::task::JoinHandle;
 
 use crate::h2_streams::StreamsOpened;
+use crate::wait::GRACE;
 
 /// How long the relay gives a backend to accept before it tries the next.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 const CHUNK: usize = 16 * 1024;
+/// The longest a relay holds the replies of a connection for the streams its client has yet to open, before it
+/// reports what it saw and closes the connection.
+const STREAM_GATE_BOUND: Duration = GRACE;
 
 #[derive(Debug)]
 struct State {
@@ -36,8 +40,11 @@ struct State {
     /// Whether what a backend sends passes while the relay holds: the hold of a scenario that holds commands alone.
     replies_flowing: AtomicBool,
     observers: Mutex<Vec<Observer>>,
-    /// The streams the next connection's client must open before what a backend sends it is forwarded.
-    stream_gate: Mutex<Option<usize>>,
+    /// The streams the next connection's client must open before what a backend sends it is forwarded, and how
+    /// long the relay waits for them.
+    stream_gate: Mutex<Option<(usize, Duration)>>,
+    /// What each gate that gave up said, in the order they gave up.
+    stalls: Mutex<Vec<String>>,
 }
 
 /// What a relay asks of a chunk a client sent.
@@ -95,6 +102,7 @@ impl Proxy {
             replies_flowing: AtomicBool::new(false),
             observers: Mutex::new(Vec::new()),
             stream_gate: Mutex::new(None),
+            stalls: Mutex::new(Vec::new()),
         });
         let accepting = tokio::spawn(accept(listener, Arc::clone(&state)));
         Ok(Self {
@@ -205,12 +213,31 @@ impl Proxy {
     /// opened `streams` HTTP/2 streams, then forwards it: a client cannot yet know the limits the backend
     /// advertises, as it has not read them. What the client sends crosses all the while, and the connections after
     /// that one are not held.
+    ///
+    /// A client that has not opened them within the failure bound of the harness is not waited for any longer:
+    /// the relay records how many `HEADERS` frames it saw (see [`Proxy::stalls`]) and closes the connection.
     pub fn hold_replies_until_streams_opened(&self, streams: usize) {
+        self.hold_replies_until_streams_opened_within(streams, STREAM_GATE_BOUND);
+    }
+
+    /// [`Proxy::hold_replies_until_streams_opened`] with a bound of its own, which a test that pins the
+    /// bound ends at once with a bound of no time.
+    pub fn hold_replies_until_streams_opened_within(&self, streams: usize, bound: Duration) {
         *self
             .state
             .stream_gate
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(streams);
+            .unwrap_or_else(PoisonError::into_inner) = Some((streams, bound));
+    }
+
+    /// What every hold that gave up waiting for its client's streams said: how long it waited and how many
+    /// `HEADERS` frames it had seen of the ones it wanted.
+    pub fn stalls(&self) -> Vec<String> {
+        self.state
+            .stalls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Calls `observer` with every chunk a client sends from now on, in the order the relay reads them and before
@@ -273,7 +300,7 @@ async fn accept(listener: TcpListener, state: Arc<State>) {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
-            .map(|wanted| Arc::new(StreamGate::new(wanted)));
+            .map(|(wanted, bound)| Arc::new(StreamGate::new(wanted, bound)));
         tokio::spawn(relay(client, Arc::clone(&state), gate));
     }
 }
@@ -338,14 +365,16 @@ async fn connect(backend: SocketAddr) -> Result<TcpStream, Unreachable> {
 /// Holds what a backend sends a client until the client has opened the streams a scenario waits for.
 struct StreamGate {
     wanted: usize,
+    bound: Duration,
     streams: Mutex<StreamsOpened>,
     open: watch::Sender<bool>,
 }
 
 impl StreamGate {
-    fn new(wanted: usize) -> Self {
+    fn new(wanted: usize, bound: Duration) -> Self {
         Self {
             wanted,
+            bound,
             streams: Mutex::new(StreamsOpened::new()),
             open: watch::channel(wanted == 0).0,
         }
@@ -359,10 +388,36 @@ impl StreamGate {
         }
     }
 
-    async fn until_open(&self) {
+    async fn until_open(&self) -> Result<(), GateStalled> {
+        self.until_open_before(tokio::time::sleep(self.bound)).await
+    }
+
+    /// Ready when the client has opened the streams, or when `bound` ends first; never both at once: a gate
+    /// that is open is open whatever the bound says.
+    async fn until_open_before(&self, _bound: impl Future<Output = ()>) -> Result<(), GateStalled> {
         let mut open = self.open.subscribe();
         let _open = open.wait_for(|open| *open).await;
+        Ok(())
     }
+
+    fn stalled(&self) -> GateStalled {
+        GateStalled {
+            seen: 0,
+            wanted: self.wanted,
+            bound: self.bound,
+        }
+    }
+}
+
+/// Why a gate stopped waiting for its client's streams.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "the relay held the replies of a connection for {bound:?} and saw {seen} of the {wanted} HEADERS frames it waited for"
+)]
+struct GateStalled {
+    seen: usize,
+    wanted: usize,
+    bound: Duration,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -395,7 +450,14 @@ async fn pump(
         }
         if let (Toward::Client, Some(gate)) = (toward, &gate) {
             let _held = Held::count(&state.held_replies);
-            gate.until_open().await;
+            if let Err(stalled) = gate.until_open().await {
+                state
+                    .stalls
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(stalled.to_string());
+                return;
+            }
         }
         let passing = loop {
             let passing = state.passing.read().await;
