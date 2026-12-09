@@ -552,7 +552,7 @@ async fn housekeeping_loops(loops: Loops<'_>) {
     tokio::join!(
         reaping,
         sweepers.run_until(stop.clone().signal()),
-        lease.hold(clock.local(), stop.clone().signal()),
+        lease.hold(stop.clone().signal()),
         stopped(
             latest.follow(
                 backend,

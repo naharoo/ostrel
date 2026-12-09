@@ -41,12 +41,16 @@ timer would, never at once.
 
 Moved onto the port: the admission's reads, the bound of each try, the backoff and `retry_after` waits, the checks of a
 token's expiry, the resubscription wait of the stop-notice follower, the recheck interval of the in-memory waiters of a call
-(`dispatch/waiters.rs`) and the heartbeat of a node's lease (`node_lease.rs`). A wait that would end past the largest time
+(`dispatch/waiters.rs`). A wait that would end past the largest time
 there is counts as no wait: the admission ends as the rule's or the node's own refusal of that wait does.
 
 Still on the runtime's timer, by name, each a rule's duration that a later change moves with its own red and green
 tests and an end-to-end run (nothing about them is decided: they were not reached):
 
+- the heartbeat of a node's lease (`node_lease.rs`): moving it was tried, and with it on the clock the end-to-end
+  scenario "the deadline reaches the handler on another node long before its next heartbeat" stalls in a run of its
+  module and of the whole suite (the handler is never told to stop) and passes with the heartbeat on the runtime's
+  timer; its cause is not found, so it was reverted;
 - the attachment poll (`attachments/mod.rs`, whose `wait` only tests call, and the gateway's stream in
   `accepted_call.rs`, which sleeps the poll itself);
 - the tick of the reapers and sweepers and the claim time of a reaper (`reapers.rs`, `sweepers.rs`): moving the
