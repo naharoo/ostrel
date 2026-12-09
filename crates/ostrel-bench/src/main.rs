@@ -256,7 +256,7 @@ async fn measure(
         "unary" => Measured::Rows(benches::unary(&rig, options.calls).await?),
         "decomposition" => Measured::Told(decompose::decomposition(&rig, options.calls).await?),
         "connections" => {
-            Measured::Held(held_connections::connections(&rig, options.connections).await?)
+            Measured::Held(held_connections::connections(&rig, &mut responder, options.connections).await?)
         }
         "watch" => {
             let mut rows = Vec::new();

@@ -13,6 +13,7 @@ use ostrel_bench::connections::{
 };
 use ostrel_bench::refusal::{Refused, refusal_of};
 use ostrel_e2e::raw_client::{RawClient, RawError, RawStream};
+use ostrel_e2e::responder_process::ResponderProcess;
 use ostrel_e2e::wait::GRACE;
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::ostrel::gateway::v1::{
@@ -42,8 +43,13 @@ struct Holder {
 /// Connections to the node of `rig` up to `asked`, one held call on each, and what the node's process then holds.
 /// The Responders that serve the calls together give a credit to every one, so that no call ends for want of one.
 /// The memory of the node is read with every call held at the gate; then the gate is released, and a call counts as
-/// held exactly when its own stream delivers the `OK` result on the connection it was opened on.
-pub(crate) async fn connections(rig: &Rig, asked: usize) -> Result<Held, BenchError> {
+/// held exactly when its own stream delivers the `OK` result on the connection it was opened on. The Responder the
+/// rig started for every benchmark serves held calls too, so its gate is released with the others.
+pub(crate) async fn connections(
+    rig: &Rig,
+    rig_responder: &mut ResponderProcess,
+    asked: usize,
+) -> Result<Held, BenchError> {
     let pid = rig.node_pid()?;
     let harness_limits = open_files_of_limits(&std::fs::read_to_string("/proc/self/limits")?)?;
     let node_limits =
@@ -83,6 +89,7 @@ pub(crate) async fn connections(rig: &Rig, asked: usize) -> Result<Held, BenchEr
     }
     let resident_bytes = resident_of(pid)?;
     let opened = holders.len();
+    rig_responder.release(HELD_GATE).await?;
     for responder in &mut responders {
         responder.release(HELD_GATE).await?;
     }
