@@ -237,3 +237,36 @@ async fn a_scenario_that_the_node_never_answers_is_told_what_it_waited_for() {
         "{stalled}"
     );
 }
+
+#[test]
+fn a_directive_whose_line_is_not_ended_yet_is_not_armed() {
+    let dir = Dir::new();
+    let node = FileInterference::of_process(dir.0.clone(), 7);
+    std::fs::write(arm_file(&dir.0, 7), "hold dispatch").expect("a partial line is written");
+
+    assert!(!node.holds("dispatch"));
+
+    std::fs::write(arm_file(&dir.0, 7), "hold dispatch\n").expect("the line is ended");
+    assert!(node.holds("dispatch"));
+}
+
+#[test]
+fn arming_leaves_every_directive_in_the_arm_file_and_no_other_file() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    scenario.hold(7, "dispatch").expect("armed");
+    scenario
+        .drop_notifications(7, "CallChanged")
+        .expect("armed");
+
+    assert_eq!(
+        std::fs::read_to_string(arm_file(&dir.0, 7)).expect("the arm file"),
+        "hold dispatch\ndrop CallChanged\n"
+    );
+    let mut files: Vec<_> = std::fs::read_dir(&dir.0)
+        .expect("the directory")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    files.sort();
+    assert_eq!(files, [std::ffi::OsString::from("chaos-7.arm")]);
+}
