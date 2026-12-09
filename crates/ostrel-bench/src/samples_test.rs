@@ -283,15 +283,15 @@ fn named(name: &str) -> Row {
 
 #[test]
 fn the_rows_of_the_runs_are_grouped_by_name_in_the_order_they_first_appeared() {
-    let runs = [
-        vec![named("b"), named("a")],
-        vec![named("a"), named("b")],
-    ];
+    let runs = [vec![named("b"), named("a")], vec![named("a"), named("b")]];
 
     let grouped = by_name(&runs);
 
     assert_eq!(
-        grouped.iter().map(|(name, rows)| (name.as_str(), rows.len())).collect::<Vec<_>>(),
+        grouped
+            .iter()
+            .map(|(name, rows)| (name.as_str(), rows.len()))
+            .collect::<Vec<_>>(),
         [("b", 2), ("a", 2)]
     );
 }
@@ -303,7 +303,10 @@ fn a_row_only_a_later_run_has_is_grouped_with_that_run_alone() {
     let grouped = by_name(&runs);
 
     assert_eq!(
-        grouped.iter().map(|(name, rows)| (name.as_str(), rows.len())).collect::<Vec<_>>(),
+        grouped
+            .iter()
+            .map(|(name, rows)| (name.as_str(), rows.len()))
+            .collect::<Vec<_>>(),
         [("a", 2), ("late", 1)]
     );
 }

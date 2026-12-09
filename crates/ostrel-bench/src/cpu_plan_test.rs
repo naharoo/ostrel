@@ -199,7 +199,10 @@ fn the_header_says_when_the_nodes_share_cpus_with_each_other() {
 
 #[test]
 fn a_cpu_max_of_max_is_no_quota() {
-    assert_eq!(quota_reading_of(Some("max 100000\n")), Ok(QuotaReading::Unlimited));
+    assert_eq!(
+        quota_reading_of(Some("max 100000\n")),
+        Ok(QuotaReading::Unlimited)
+    );
 }
 
 #[test]
@@ -220,7 +223,9 @@ fn a_cpu_max_that_is_not_there_is_an_unreadable_quota() {
 
 #[test]
 fn a_cpu_max_that_is_not_a_quota_is_refused_with_its_text() {
-    for text in ["", "max", "x 100000", "200000 y", "0 100000", "200000 0", "1 2 3"] {
+    for text in [
+        "", "max", "x 100000", "200000 y", "0 100000", "200000 0", "1 2 3",
+    ] {
         assert_eq!(
             quota_reading_of(Some(text)),
             Err(QuotaError::Malformed(text.to_owned())),

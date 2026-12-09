@@ -81,7 +81,10 @@ fn the_notes_give_the_cpus_the_runs_and_say_the_connections_benchmark_runs_once(
 
 #[test]
 fn the_progress_line_of_a_benchmark_that_ran_five_times_counts_to_five() {
-    assert_eq!(progress_line("redis", "unary", 2, 5), "[redis] unary, run 2 of 5 ...");
+    assert_eq!(
+        progress_line("redis", "unary", 2, 5),
+        "[redis] unary, run 2 of 5 ..."
+    );
 }
 
 #[test]

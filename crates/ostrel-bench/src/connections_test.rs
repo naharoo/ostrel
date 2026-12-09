@@ -331,7 +331,11 @@ fn a_running_call_whose_stream_delivered_its_final_frame_ended_with_that_outcome
 #[test]
 fn a_running_call_whose_stream_closed_ended_with_a_closed_stream() {
     assert_eq!(
-        standing_of(CallState::Running, OutcomeCode::Unspecified, &StreamLook::Closed),
+        standing_of(
+            CallState::Running,
+            OutcomeCode::Unspecified,
+            &StreamLook::Closed
+        ),
         Standing::Ended("stream closed".to_owned())
     );
 }
@@ -400,7 +404,13 @@ fn the_responders_for_the_count_of_the_brief_hold_exactly_that_count() {
     assert_eq!(capacities.len(), 20);
     assert_eq!(capacities.first(), Some(&1_024));
     assert_eq!(capacities.last(), Some(&544));
-    assert_eq!(capacities.iter().map(|capacity| usize::try_from(*capacity).unwrap()).sum::<usize>(), 20_000);
+    assert_eq!(
+        capacities
+            .iter()
+            .map(|capacity| usize::try_from(*capacity).unwrap())
+            .sum::<usize>(),
+        20_000
+    );
 }
 
 #[test]
