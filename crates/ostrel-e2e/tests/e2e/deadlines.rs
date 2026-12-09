@@ -31,8 +31,8 @@ const CALL_TIMEOUT: Duration = Duration::from_mins(20);
 const FIVE_SECONDS_BEFORE_THE_DEADLINE: Duration = Duration::from_secs(20 * 60 - 5);
 /// The longest a call may last on these clusters, and so the longest a caller may give one.
 const LONGEST_CALL: Duration = Duration::from_mins(31);
-/// How much more than the node's refresh of its clock offset a wait on the clock is given: a node learns of a
-/// move of the manual clock when it next reads Backend time.
+/// What a wait that follows a move of the manual clock is given beyond `GRACE`. It only bounds how long a
+/// failure takes to be reported: a move is carried into the nodes before `advance_clock` returns.
 const CLOCK_REFRESH: Duration = Duration::from_secs(10);
 
 fn on_a_manual_clock(nodes: usize, lease_ttl: Duration) -> ClusterOptions {
