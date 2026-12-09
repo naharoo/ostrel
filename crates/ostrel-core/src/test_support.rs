@@ -1345,6 +1345,10 @@ impl tracing_subscriber::fmt::MakeWriter<'_> for Logs {
 
 impl Logs {
     pub(crate) fn line_with(&self, message: &str) -> Option<String> {
+        self.lines_with(message).into_iter().next()
+    }
+
+    pub(crate) fn lines_with(&self, message: &str) -> Vec<String> {
         let bytes = self
             .0
             .lock()
@@ -1352,8 +1356,9 @@ impl Logs {
             .clone();
         String::from_utf8_lossy(&bytes)
             .lines()
-            .find(|line| line.contains(message))
+            .filter(|line| line.contains(message))
             .map(str::to_owned)
+            .collect()
     }
 }
 

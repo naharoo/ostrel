@@ -13,7 +13,7 @@ use super::super::mod_test::{
 use super::super::{DispatchableCall, Dispatched, Waiters};
 use super::SERVING_CONCURRENCY;
 use crate::test_backend::{FailingMethod, FakeCall, TransitionReply};
-use crate::test_support::{backend_clock, local_clock};
+use crate::test_support::{backend_clock, local_clock, logging};
 
 const PATIENT: &str = "acme.orders.v1.Orders/Patient";
 const OTHER_PATIENT: &str = "acme.orders.v1.Orders/PatientRetrying";
@@ -1221,4 +1221,52 @@ async fn a_group_whose_notification_is_served_while_the_wait_is_in_flight_still_
         Some(CallState::Queued)
     );
     assert!(!waiters.holds(&fixture.admitted.call_id));
+}
+
+#[tokio::test(start_paused = true)]
+async fn passes_that_would_fall_past_the_largest_time_end_after_the_first_and_say_so_once() {
+    let (logs, _logger) = logging();
+    let (fixture, _) = patient().await;
+    let waiters = Waiters::new(ROOM);
+    hold(&fixture, &waiters).await;
+    fixture
+        .local
+        .set(Ts::try_from(i64::MAX).expect("the largest time is a time"))
+        .expect("the clock moves forward");
+    fixture.backend.take_calls();
+
+    let seen = serving(&fixture, &waiters, true, async {
+        let mut seen = Vec::new();
+        let renewal: fn(&FakeCall) -> bool = |call| matches!(call, FakeCall::Wait { .. });
+        let subscription: fn(&FakeCall) -> bool = |call| matches!(call, FakeCall::Subscribe(_));
+        if !until_asked(&fixture, &mut seen, renewal, 1).await
+            || !until_asked(&fixture, &mut seen, subscription, 1).await
+        {
+            return false;
+        }
+        fixture
+            .backend
+            .notify(
+                Channel::Membership,
+                Event::MembershipChanged {
+                    op: fixture.admitted.op.clone(),
+                },
+            )
+            .await
+            .expect("the fake carries the notification");
+        let memberships: fn(&FakeCall) -> bool = |call| matches!(call, FakeCall::Members { .. });
+        if !until_asked(&fixture, &mut seen, memberships, 2).await {
+            return false;
+        }
+        count(&seen, renewal) == 1 && fixture.local.sleepers() == 0
+    })
+    .await;
+
+    assert!(
+        seen,
+        "one pass ran, a notification was read after it, and no second pass was asked for or waited for"
+    );
+    let said = logs.lines_with("the waiters stopped their passes");
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("ERROR"), "{}", said[0]);
 }

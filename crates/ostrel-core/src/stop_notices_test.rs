@@ -8,7 +8,7 @@ use tokio::task::JoinHandle;
 
 use super::*;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
-use crate::test_support::{backend_clock, local_clock};
+use crate::test_support::{backend_clock, local_clock, logging};
 
 const RETRY_AFTER: Duration = Duration::from_secs(5);
 const YIELDS: usize = 1000;
@@ -268,6 +268,7 @@ async fn a_subscription_the_backend_refuses_is_tried_again_after_the_retry_delay
 
 #[tokio::test(start_paused = true)]
 async fn a_follower_whose_wait_would_end_past_the_largest_time_ends_after_its_one_attempt() {
+    let (logs, _logger) = logging();
     let backend: &'static FakeBackend = Box::leak(Box::new(FakeBackend::new(backend_clock())));
     backend.fail(FailingMethod::Subscribe, 1);
     let nearly_the_last = Ts::try_from(i64::MAX).unwrap();
@@ -287,6 +288,9 @@ async fn a_follower_whose_wait_would_end_past_the_largest_time_ends_after_its_on
 
     assert!(listener.is_finished(), "the follower never ended");
     assert_eq!((backend.take_calls().len(), clock.sleepers()), (1, 0));
+    let said = logs.lines_with("this node stopped following the cancels of its attempts");
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("ERROR"), "{}", said[0]);
 }
 
 async fn until_sleepers(clock: &ManualClock, sleepers: usize) {
