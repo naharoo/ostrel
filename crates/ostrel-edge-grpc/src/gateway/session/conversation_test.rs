@@ -2524,13 +2524,12 @@ async fn a_register_with_no_labels_of_a_session_that_lists_registration_labels_d
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_register_of_a_session_that_does_not_list_registration_labels_reaches_the_core_without_them()
- {
+async fn a_register_reaches_the_core_with_its_labels_whatever_its_hello_lists() {
     let node = FakeNode::new();
 
     assert_eq!(
         labels_the_core_was_asked_to_register(&node, &["resume"], red()).await,
-        vec![None]
+        vec![Some(the_color_red())]
     );
 }
 
@@ -2597,11 +2596,11 @@ async fn a_resume_of_a_session_that_lists_registration_labels_re_binds_each_regi
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_resume_of_a_session_that_does_not_list_registration_labels_re_binds_without_them() {
+async fn a_resume_re_binds_each_registration_with_its_labels_whatever_its_hello_lists() {
     let node = FakeNode::new();
 
     assert_eq!(
         labels_the_core_was_asked_to_resume(&node, &["resume"]).await,
-        vec![None]
+        vec![Some(the_color_red())]
     );
 }

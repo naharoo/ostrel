@@ -170,6 +170,12 @@ impl Serve {
         self
     }
 
+    /// One label every registration of the responder carries unless it declares the same name itself.
+    #[must_use]
+    pub fn responder_label(self, _name: &str, _value: &str) -> Self {
+        self
+    }
+
     /// A signal that completes once the node accepted every registration of the responder, which a program
     /// awaits before it relies on being served. It is the signal of the responder that runs: asking again
     /// replaces the one given before, which then fails as a responder that never ran does.

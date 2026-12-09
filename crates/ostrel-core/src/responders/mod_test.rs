@@ -321,7 +321,8 @@ fn zone(value: &str) -> (String, String) {
 }
 
 #[tokio::test]
-async fn a_registration_that_declares_no_labels_keeps_the_labels_of_the_sessions_hello() {
+async fn a_registration_that_declares_no_labels_has_none_though_its_session_names_an_instance_with_some()
+ {
     let fixture = fixture().await;
     let mut held = SessionRegistrations::default();
 
@@ -332,10 +333,7 @@ async fn a_registration_that_declares_no_labels_keeps_the_labels_of_the_sessions
             .expect("the registration is accepted")
     });
 
-    assert_eq!(
-        stored_labels(&fixture, &unlabelled),
-        BTreeMap::from([zone("eu-west-1a")])
-    );
+    assert_eq!(stored_labels(&fixture, &unlabelled), BTreeMap::new());
 }
 
 #[tokio::test]

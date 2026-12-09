@@ -3212,16 +3212,13 @@ fn serving_clashing_labels(node: &Arc<FakeNode>) -> Serve {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_node_that_lists_registration_labels_is_given_each_registration_with_its_own_labels_and_a_hello_that_says_none()
- {
+async fn a_node_is_given_each_registration_with_its_own_labels_and_a_hello_that_says_none() {
     let node = FakeNode::new();
     let _running = running(serving_clashing_labels(&node));
     let mut session = node.session().await;
 
     let hello = session.hello().await;
-    session
-        .send(server::Frame::Welcome(welcome_listing_registration_labels()))
-        .await;
+    session.send(server::Frame::Welcome(welcome())).await;
     let first = session.register().await;
     let second = session.register().await;
 
@@ -3264,8 +3261,7 @@ async fn a_node_that_lists_no_registration_labels_ends_a_responder_whose_labels_
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_node_that_lists_no_registration_labels_is_sent_the_registers_as_before_and_the_labels_in_the_hello()
- {
+async fn a_registration_of_a_single_registration_responder_carries_its_labels_and_the_hello_none() {
     let node = FakeNode::new();
     let _running = running(
         client_of(&node, issuing_tokens())
@@ -3280,9 +3276,106 @@ async fn a_node_that_lists_no_registration_labels_is_sent_the_registers_as_befor
     session.send(server::Frame::Welcome(welcome())).await;
     let register = session.register().await;
 
+    assert_eq!(hello.instance_labels, HashMap::new());
     assert_eq!(
-        hello.instance_labels,
-        [("zone".to_owned(), "eu-west-1a".to_owned())].into()
+        register,
+        wire::Register {
+            labels: [("zone".to_owned(), "eu-west-1a".to_owned())].into(),
+            ..orders_register("")
+        }
     );
-    assert_eq!(register, orders_register(""));
+}
+
+async fn registers_of_two_registrations(
+    node: &Arc<FakeNode>,
+    serve: Serve,
+) -> (wire::Register, wire::Register) {
+    let _running = running(serve);
+    let mut session = node.session().await;
+    session.hello().await;
+    session.send(server::Frame::Welcome(welcome())).await;
+    (session.register().await, session.register().await)
+}
+
+fn two_registrations(node: &Arc<FakeNode>) -> Serve {
+    client_of(node, issuing_tokens())
+        .serve(handlers(vec![echoing(CREATE)]))
+        .group("orders-group")
+        .capacity(2)
+        .and_serve(billing_handlers(vec![echoing(ISSUE)]))
+        .group("billing-group")
+        .capacity(1)
+}
+
+fn zone(value: &str) -> HashMap<String, String> {
+    [("zone".to_owned(), value.to_owned())].into()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_label_of_the_whole_responder_is_in_every_register() {
+    let node = FakeNode::new();
+
+    let (first, second) = registers_of_two_registrations(
+        &node,
+        two_registrations(&node).responder_label("zone", "eu-west-1a"),
+    )
+    .await;
+
+    assert_eq!(
+        (first.labels, second.labels),
+        (zone("eu-west-1a"), zone("eu-west-1a"))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_label_a_registration_declares_is_in_its_register_alone() {
+    let node = FakeNode::new();
+    let serve = client_of(&node, issuing_tokens())
+        .serve(handlers(vec![echoing(CREATE)]))
+        .group("orders-group")
+        .capacity(2)
+        .label("zone", "eu-west-1a")
+        .and_serve(billing_handlers(vec![echoing(ISSUE)]))
+        .group("billing-group")
+        .capacity(1);
+
+    let (first, second) = registers_of_two_registrations(&node, serve).await;
+
+    assert_eq!(
+        (first.labels, second.labels),
+        (zone("eu-west-1a"), HashMap::new())
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_registrations_own_value_of_a_label_wins_over_the_one_of_the_whole_responder() {
+    let node = FakeNode::new();
+    let serve = client_of(&node, issuing_tokens())
+        .serve(handlers(vec![echoing(CREATE)]))
+        .group("orders-group")
+        .capacity(2)
+        .label("zone", "eu-west-1b")
+        .and_serve(billing_handlers(vec![echoing(ISSUE)]))
+        .group("billing-group")
+        .capacity(1)
+        .responder_label("zone", "eu-west-1a")
+        .responder_label("pod", "p-7");
+
+    let (first, second) = registers_of_two_registrations(&node, serve).await;
+
+    assert_eq!(
+        (first.labels, second.labels),
+        (
+            [
+                ("zone".to_owned(), "eu-west-1b".to_owned()),
+                ("pod".to_owned(), "p-7".to_owned())
+            ]
+            .into(),
+            [
+                ("zone".to_owned(), "eu-west-1a".to_owned()),
+                ("pod".to_owned(), "p-7".to_owned())
+            ]
+            .into()
+        )
+    );
 }
