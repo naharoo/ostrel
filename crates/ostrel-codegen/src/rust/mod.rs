@@ -276,7 +276,7 @@ fn stub_source(contract: &Contract, messages: &MessagesPath) -> String {
         for op in service.ops() {
             blocks.push(declared_error(service, op, messages));
             blocks.push(decoder(service, op, messages));
-            blocks.push(call(service, op, messages));
+            blocks.push(call(contract, service, op, messages));
             if op.is_broadcast() {
                 blocks.extend(broadcast_items(service, op, messages));
             }
@@ -400,6 +400,14 @@ fn targets_group(contract: &Contract) -> bool {
         .any(Op::caller_targets_group)
 }
 
+/// The method call that says which descriptor set a call was compiled from.
+fn compiled_from(contract: &Contract) -> String {
+    format!(
+        ".compiled_from(ostrel_sdk::content_hash!({:?}))",
+        contract.descriptor_set().content_hash().as_str()
+    )
+}
+
 fn content_hash(contract: &Contract) -> Vec<String> {
     vec![
         "/// The content hash of `DESCRIPTOR_SET`, which a responder registers this contract by."
@@ -416,6 +424,8 @@ fn required_runtime() -> Vec<String> {
         "/// The versions of `ostrel-sdk` that read the gateway protocol the way this stub expects."
             .to_owned(),
         format!("pub const REQUIRED_RUNTIME: &str = {REQUIRED_RUNTIME:?};"),
+        String::new(),
+        "const _: () = ostrel_sdk::require_runtime(REQUIRED_RUNTIME);".to_owned(),
     ]
 }
 
@@ -900,7 +910,7 @@ fn key_marking(op: &Op) -> &'static str {
     }
 }
 
-fn call(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
+fn call(contract: &Contract, service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
     let call = call_of(service, op);
     let mut lines = vec![format!(
         "/// The call of `{}` a caller tightens before awaiting it.",
@@ -937,7 +947,7 @@ fn call(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
     ]);
     lines.extend(call_builders(op));
     if op.is_broadcast() {
-        lines.extend(broadcast_methods(service, op));
+        lines.extend(broadcast_methods(contract, service, op));
         lines.push("}".to_owned());
         return lines;
     }
@@ -962,9 +972,10 @@ fn call(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
         "            let mut progress = self.progress;".to_owned(),
         "            let call = Call::of(self.op, self.request.encode_to_vec())".to_owned(),
         format!(
-            "                .request_type({:?}.to_owned());",
+            "                .request_type({:?}.to_owned())",
             op.request_type().full_name()
         ),
+        format!("                {};", compiled_from(contract)),
         format!(
             "            let call = self.options.apply(call){};",
             key_marking(op)
@@ -1031,7 +1042,7 @@ fn call_builders(op: &Op) -> Vec<String> {
 
 /// The methods of the call of a Broadcast op that start it: one that hands over its branches as they end,
 /// and one that waits for the call to be decided.
-fn broadcast_methods(service: &Service, op: &Op) -> Vec<String> {
+fn broadcast_methods(contract: &Contract, service: &Service, op: &Op) -> Vec<String> {
     let error = error_of(service, op);
     let branches = branches_of(service, op);
     let collected = collected_of(service, op);
@@ -1052,9 +1063,10 @@ fn broadcast_methods(service: &Service, op: &Op) -> Vec<String> {
     lines.extend([
         "        let call = Call::of(self.op, self.request.encode_to_vec())".to_owned(),
         format!(
-            "            .request_type({:?}.to_owned());",
+            "            .request_type({:?}.to_owned())",
             op.request_type().full_name()
         ),
+        format!("            {};", compiled_from(contract)),
         format!(
             "        let call = self.options.apply(call){};",
             key_marking(op)

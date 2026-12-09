@@ -45,43 +45,45 @@ impl Version {
     }
 }
 
-/// The digits at `from`, and where they end; nothing when there is none or they do not fit.
-const fn number(text: &[u8], from: usize) -> Option<(u64, usize)> {
-    let mut at = from;
+/// The digits at the start of `text`, and what follows them; nothing when there is none or they do not fit.
+const fn number(text: &[u8]) -> Option<(u64, &[u8])> {
+    let mut rest = text;
     let mut value: u64 = 0;
-    while at < text.len() && text[at].is_ascii_digit() {
-        let digit = (text[at] - b'0') as u64;
+    let mut digits = 0;
+    while let [digit @ b'0'..=b'9', tail @ ..] = rest {
         value = match value.checked_mul(10) {
-            Some(shifted) => match shifted.checked_add(digit) {
+            Some(shifted) => match shifted.checked_add((*digit - b'0') as u64) {
                 Some(next) => next,
                 None => return None,
             },
             None => return None,
         };
-        at += 1;
+        rest = tail;
+        digits += 1;
     }
-    if at == from { None } else { Some((value, at)) }
+    if digits == 0 {
+        None
+    } else {
+        Some((value, rest))
+    }
 }
 
-/// `MAJOR.MINOR.PATCH` at `from`. A runtime may carry a pre-release or build suffix, which no range does.
-const fn version(text: &[u8], from: usize, suffix_allowed: bool) -> Option<Version> {
-    let Some((major, at)) = number(text, from) else {
+/// `MAJOR.MINOR.PATCH`. A runtime may carry a pre-release or build suffix, which no range does.
+const fn version(text: &[u8], suffix_allowed: bool) -> Option<Version> {
+    let Some((major, [b'.', rest @ ..])) = number(text) else {
         return None;
     };
-    if at >= text.len() || text[at] != b'.' {
-        return None;
-    }
-    let Some((minor, at)) = number(text, at + 1) else {
+    let Some((minor, [b'.', rest @ ..])) = number(rest) else {
         return None;
     };
-    if at >= text.len() || text[at] != b'.' {
-        return None;
-    }
-    let Some((patch, at)) = number(text, at + 1) else {
+    let Some((patch, rest)) = number(rest) else {
         return None;
     };
-    let rest_is_allowed =
-        at == text.len() || (suffix_allowed && (text[at] == b'-' || text[at] == b'+'));
+    let rest_is_allowed = match rest {
+        [] => true,
+        [b'-' | b'+', ..] => suffix_allowed,
+        _ => false,
+    };
     if !rest_is_allowed {
         return None;
     }
@@ -93,14 +95,13 @@ const fn version(text: &[u8], from: usize, suffix_allowed: bool) -> Option<Versi
 }
 
 pub(crate) const fn admission(required: &str, runtime: &str) -> Admission {
-    let range = required.as_bytes();
-    if range.is_empty() || range[0] != b'^' {
-        return Admission::MalformedRange;
-    }
-    let Some(lower) = version(range, 1, false) else {
+    let [b'^', range @ ..] = required.as_bytes() else {
         return Admission::MalformedRange;
     };
-    let Some(linked) = version(runtime.as_bytes(), 0, true) else {
+    let Some(lower) = version(range, false) else {
+        return Admission::MalformedRange;
+    };
+    let Some(linked) = version(runtime.as_bytes(), true) else {
         return Admission::MalformedRuntime;
     };
     if linked.in_range_from(lower) {
@@ -132,6 +133,10 @@ pub(crate) const fn admission(required: &str, runtime: &str) -> Admission {
 /// ```compile_fail,E0080
 /// const _: () = ostrel_sdk::require_runtime(">=0.1");
 /// ```
+#[expect(
+    clippy::panic,
+    reason = "evaluated at compile time, where a panic is the build error this function exists to raise"
+)]
 pub const fn require_runtime(required: &str) {
     match admission(required, SDK_VERSION) {
         Admission::Admitted => {}

@@ -82,6 +82,8 @@ pub use crate::token::TokenError;
 pub use crate::transport::ConnectError;
 pub use futures_core::Stream;
 
+/// The content hash of a contract's descriptor set, which a call names the revision it was compiled from by.
+pub use ostrel_proto::canonical_descriptor_set::ContentHash;
 /// Identifies the calls, ops and groups a caller names.
 pub use ostrel_proto::identifiers;
 /// The checked literals a generated stub builds its op ids with.

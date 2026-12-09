@@ -51,7 +51,7 @@ impl Gateway for Fake {
         self.0
             .headers
             .lock()
-            .expect("the test's own headers")
+            .map_err(|_poisoned| Status::internal("the headers are poisoned"))?
             .push((header.op, header.descriptor_hash));
         let deadline = std::time::SystemTime::now() + Duration::from_secs(60);
         let answer = [
@@ -71,7 +71,7 @@ impl Gateway for Fake {
                 branches: Vec::new(),
             }),
         ];
-        Ok(Response::new(Box::pin(futures_util_stream(answer))))
+        Ok(Response::new(Box::pin(answering(answer))))
     }
 
     async fn attach(
@@ -103,7 +103,7 @@ impl Gateway for Fake {
     }
 }
 
-fn futures_util_stream(frames: [invoke_server_frame::Frame; 2]) -> Frames<InvokeServerFrame> {
+fn answering(frames: [invoke_server_frame::Frame; 2]) -> Frames<InvokeServerFrame> {
     struct Answer(std::collections::VecDeque<InvokeServerFrame>);
     impl futures_core::Stream for Answer {
         type Item = Result<InvokeServerFrame, Status>;
@@ -122,11 +122,9 @@ fn futures_util_stream(frames: [invoke_server_frame::Frame; 2]) -> Frames<Invoke
     ))
 }
 
-async fn tokens() -> std::net::SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("the test's own port");
-    let address = listener.local_addr().expect("the test's own address");
+async fn tokens() -> std::io::Result<std::net::SocketAddr> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
     let endpoint = axum::Router::new().route(
         "/oauth2/token",
         axum::routing::post(|| async {
@@ -136,7 +134,7 @@ async fn tokens() -> std::net::SocketAddr {
     tokio::spawn(async move {
         let _served = axum::serve(listener, endpoint).await;
     });
-    address
+    Ok(address)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -152,7 +150,7 @@ async fn a_call_of_a_generated_client_carries_the_content_hash_of_its_descriptor
             .serve_with_incoming(TcpIncoming::from(listener))
             .await;
     });
-    let token_endpoint = tokens().await;
+    let token_endpoint = tokens().await?;
     let config = Config::new(
         format!("http://{gateway}").parse()?,
         Credentials::ClientSecret {
@@ -173,6 +171,8 @@ async fn a_call_of_a_generated_client_carries_the_content_hash_of_its_descriptor
     )
     .await??;
 
+    let compiled_from: ostrel_sdk::ContentHash = CONTENT_HASH.parse()?;
+    assert_eq!(compiled_from.as_str(), CONTENT_HASH);
     assert_eq!(
         *node.headers.lock().expect("the test's own headers"),
         [(

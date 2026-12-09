@@ -22,6 +22,8 @@ pub const CONTENT_HASH: &str = "sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87
 /// The versions of `ostrel-sdk` that read the gateway protocol the way this stub expects.
 pub const REQUIRED_RUNTIME: &str = "^0.1.0";
 
+const _: () = ostrel_sdk::require_runtime(REQUIRED_RUNTIME);
+
 /// What a caller tightens on a call of this contract before awaiting it.
 #[derive(Debug, Default)]
 struct CallOptions {
@@ -412,7 +414,8 @@ impl IntoFuture for OrdersCreateCall {
             }
             let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
-                .request_type("acme.orders.v1.CreateOrderRequest".to_owned());
+                .request_type("acme.orders.v1.CreateOrderRequest".to_owned())
+                .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
             let call = self.options.apply(call).keyed_by_its_request();
             completed(
                 self.ostrel.call_reporting(call, progress.observer()).await,
@@ -564,7 +567,8 @@ impl IntoFuture for OrdersAmendCall {
             }
             let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
-                .request_type("acme.orders.v1.CreateOrderRequest".to_owned());
+                .request_type("acme.orders.v1.CreateOrderRequest".to_owned())
+                .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
             let call = self.options.apply(call).keyed_by_its_request();
             completed(
                 self.ostrel.call_reporting(call, progress.observer()).await,
@@ -713,7 +717,8 @@ impl IntoFuture for OrdersRestockCall {
             }
             let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
-                .request_type("acme.orders.v1.CreateOrderRequest".to_owned());
+                .request_type("acme.orders.v1.CreateOrderRequest".to_owned())
+                .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
             let call = self.options.apply(call).keyed_by_its_request();
             completed(
                 self.ostrel.call_reporting(call, progress.observer()).await,
@@ -838,7 +843,8 @@ impl IntoFuture for OrdersCancelCall {
         Box::pin(async move {
             let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
-                .request_type("acme.orders.v1.CancelOrderRequest".to_owned());
+                .request_type("acme.orders.v1.CancelOrderRequest".to_owned())
+                .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
             let call = self.options.apply(call);
             completed(
                 self.ostrel.call_reporting(call, progress.observer()).await,
@@ -965,7 +971,8 @@ impl IntoFuture for OrdersReserveCall {
             }
             let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
-                .request_type("acme.orders.v1.ReserveRequest".to_owned());
+                .request_type("acme.orders.v1.ReserveRequest".to_owned())
+                .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
             let call = self.options.apply(call);
             completed(
                 self.ostrel.call_reporting(call, progress.observer()).await,
@@ -1086,7 +1093,8 @@ impl IntoFuture for OrdersTrackCall {
         Box::pin(async move {
             let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
-                .request_type("acme.orders.v1.TrackRequest".to_owned());
+                .request_type("acme.orders.v1.TrackRequest".to_owned())
+                .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
             let call = self.options.apply(call);
             completed(
                 self.ostrel.call_reporting(call, progress.observer()).await,
@@ -1207,7 +1215,8 @@ impl IntoFuture for OrdersMoveCall {
         Box::pin(async move {
             let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
-                .request_type("acme.orders.v1.CancelOrderRequest".to_owned());
+                .request_type("acme.orders.v1.CancelOrderRequest".to_owned())
+                .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
             let call = self.options.apply(call);
             completed(
                 self.ostrel.call_reporting(call, progress.observer()).await,
@@ -1444,7 +1453,8 @@ impl IntoFuture for QuotesCreateCall {
             }
             let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
-                .request_type("acme.orders.v1.Quote".to_owned());
+                .request_type("acme.orders.v1.Quote".to_owned())
+                .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
             let call = self.options.apply(call);
             completed(
                 self.ostrel.call_reporting(call, progress.observer()).await,
@@ -1594,7 +1604,8 @@ impl IntoFuture for QuotesPriceCall {
         Box::pin(async move {
             let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
-                .request_type("acme.orders.v1.Quote.Line".to_owned());
+                .request_type("acme.orders.v1.Quote.Line".to_owned())
+                .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
             let call = self.options.apply(call);
             completed(
                 self.ostrel.call_reporting(call, progress.observer()).await,
@@ -1880,7 +1891,8 @@ impl IntoFuture for LedgerPostCall {
         Box::pin(async move {
             let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
-                .request_type("acme.orders.v1.Total".to_owned());
+                .request_type("acme.orders.v1.Total".to_owned())
+                .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
             let call = self.options.apply(call).generating_a_missing_key();
             completed(
                 self.ostrel.call_reporting(call, progress.observer()).await,
@@ -2008,7 +2020,8 @@ impl IntoFuture for LedgerNoteCall {
         Box::pin(async move {
             let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
-                .request_type("acme.orders.v1.Total".to_owned());
+                .request_type("acme.orders.v1.Total".to_owned())
+                .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
             let call = self.options.apply(call);
             completed(
                 self.ostrel.call_reporting(call, progress.observer()).await,
@@ -2135,7 +2148,8 @@ impl IntoFuture for LedgerCountCall {
             }
             let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
-                .request_type("acme.orders.v1.Tally".to_owned());
+                .request_type("acme.orders.v1.Tally".to_owned())
+                .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
             let call = self.options.apply(call);
             completed(
                 self.ostrel.call_reporting(call, progress.observer()).await,
@@ -2262,7 +2276,8 @@ impl IntoFuture for LedgerSettleCall {
             }
             let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
-                .request_type("acme.orders.v1.Receipt".to_owned());
+                .request_type("acme.orders.v1.Receipt".to_owned())
+                .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
             let call = self.options.apply(call);
             completed(
                 self.ostrel.call_reporting(call, progress.observer()).await,
@@ -2394,7 +2409,8 @@ impl IntoFuture for LedgerCloseCall {
             }
             let mut progress = self.progress;
             let call = Call::of(self.op, self.request.encode_to_vec())
-                .request_type("acme.orders.v1.Batch".to_owned());
+                .request_type("acme.orders.v1.Batch".to_owned())
+                .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
             let call = self.options.apply(call);
             completed(
                 self.ostrel.call_reporting(call, progress.observer()).await,
@@ -2596,7 +2612,8 @@ impl NoticesAnnounceCall {
         self,
     ) -> Result<NoticesAnnounceBranches, CallError<NoticesAnnounceError>> {
         let call = Call::of(self.op, self.request.encode_to_vec())
-            .request_type("acme.orders.v1.Total".to_owned());
+            .request_type("acme.orders.v1.Total".to_owned())
+            .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
         let call = self.options.apply(call);
         match self.ostrel.start_broadcast(call).await {
             Ok(handle) => Ok(NoticesAnnounceBranches {
@@ -2858,7 +2875,8 @@ impl NoticesConfirmCall {
     /// Submits the call and answers once Ostrel accepted it, with the branches as they end.
     pub async fn branches(self) -> Result<NoticesConfirmBranches, CallError<NoticesConfirmError>> {
         let call = Call::of(self.op, self.request.encode_to_vec())
-            .request_type("acme.orders.v1.Total".to_owned());
+            .request_type("acme.orders.v1.Total".to_owned())
+            .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
         let call = self.options.apply(call).generating_a_missing_key();
         match self.ostrel.start_broadcast(call).await {
             Ok(handle) => Ok(NoticesConfirmBranches {
