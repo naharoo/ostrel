@@ -3133,9 +3133,9 @@ mod queue_wakes {
     const FIRST: &str = "r_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e01";
     const SECOND: &str = "r_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e02";
 
-    /// How long a test waits for a wake on paused time: the bound after which the assertion fails with what
-    /// it saw, never what a negative is concluded from.
-    const WAKE_BOUND: Duration = Duration::from_secs(60);
+    /// The bound after which a registration that never answers fails its test with what it saw, on paused
+    /// time: nothing waits on it, so it is only ever reached by a registration that hangs.
+    const REGISTER_BOUND: Duration = Duration::from_secs(60);
 
     async fn notifying_fixture() -> Fixture {
         let fixture = fixture().await;
@@ -3189,20 +3189,46 @@ mod queue_wakes {
         held: &mut SessionRegistrations,
         requests: &[(&str, &str, &[&str])],
     ) {
+        let registering = async {
+            with_sessions!(fixture, |sessions| {
+                for (reg_id, group, ops) in requests {
+                    sessions
+                        .register(&fixture.instance, held, named(reg_id, group, ops))
+                        .await
+                        .expect("the registration is accepted");
+                }
+            });
+        };
+        tokio::time::timeout(REGISTER_BOUND, registering)
+            .await
+            .expect("the registrations were answered within the bound");
+    }
+
+    /// The registration a notification already published wakes, or `None` when the notifications read so far
+    /// wake none. The fake delivers a notification to its subscribers before `notify` returns, so a wake that
+    /// was owed is ready at once and a negative is read only after the opposite had its chance.
+    async fn woken(held: &mut SessionRegistrations) -> Option<RegId> {
+        use futures_util::FutureExt as _;
+
+        held.next_wake().now_or_never()
+    }
+
+    async fn claim_once(fixture: &Fixture, held: &mut SessionRegistrations, reg_id: &str) {
         with_sessions!(fixture, |sessions| {
-            for (reg_id, group, ops) in requests {
-                sessions
-                    .register(&fixture.instance, held, named(reg_id, group, ops))
-                    .await
-                    .expect("the registration is accepted");
-            }
+            sessions
+                .claim(&fixture.instance, held, &reg(reg_id))
+                .await
+                .expect("the claim is answered");
         });
     }
 
-    async fn woken(held: &mut SessionRegistrations) -> Option<RegId> {
-        tokio::time::timeout(WAKE_BOUND, held.next_wake())
-            .await
-            .ok()
+    fn subscribes(fixture: &Fixture) -> usize {
+        fixture
+            .backend
+            .take_calls()
+            .into_iter()
+            .filter(|call| matches!(call, FakeCall::Subscribe(_)))
+            .count()
     }
 
     #[tokio::test(start_paused = true)]
@@ -3362,7 +3388,7 @@ mod queue_wakes {
         let mut held = SessionRegistrations::default();
 
         register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
-        let entered = tokio::time::timeout(WAKE_BOUND, gate.entered()).await;
+        let entered = tokio::time::timeout(REGISTER_BOUND, gate.entered()).await;
 
         assert!(entered.is_ok(), "the registration tried to subscribe");
         assert!(held.holds(&reg(FIRST)));
@@ -3414,5 +3440,121 @@ mod queue_wakes {
         });
 
         assert_eq!(fixture.backend.open_subscriptions(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_registration_whose_subscription_was_refused_is_subscribed_again_at_its_next_claim() {
+        let fixture = notifying_fixture().await;
+        fixture.backend.fail(FailingMethod::Subscribe, 1);
+        let mut held = SessionRegistrations::default();
+        register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
+        enqueue(&fixture, CREATE, eu()).await;
+        let before = woken(&mut held).await;
+
+        claim_once(&fixture, &mut held, FIRST).await;
+        enqueue(&fixture, CREATE, eu()).await;
+        let after = woken(&mut held).await;
+
+        assert_eq!(
+            (before, after, fixture.backend.open_subscriptions()),
+            (None, Some(reg(FIRST)), 1)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_registration_whose_subscription_timed_out_is_subscribed_again_at_its_next_claim() {
+        let fixture = notifying_fixture().await;
+        let gate = fixture.backend.hold_next_subscribe();
+        let mut held = SessionRegistrations::default();
+        register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
+        drop(gate);
+
+        claim_once(&fixture, &mut held, FIRST).await;
+        enqueue(&fixture, CREATE, eu()).await;
+
+        assert_eq!(woken(&mut held).await, Some(reg(FIRST)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_registration_with_an_open_subscription_does_not_subscribe_again_at_its_claims() {
+        let fixture = notifying_fixture().await;
+        let mut held = SessionRegistrations::default();
+        register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
+
+        claim_once(&fixture, &mut held, FIRST).await;
+        claim_once(&fixture, &mut held, FIRST).await;
+
+        assert_eq!(subscribes(&fixture), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_subscription_refused_again_at_a_claim_leaves_the_claim_made_and_the_next_claim_tries_again() {
+        let fixture = notifying_fixture().await;
+        fixture.backend.fail(FailingMethod::Subscribe, 2);
+        let mut held = SessionRegistrations::default();
+        register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
+        held.grant_more(&reg(FIRST), 1)
+            .expect("the Session holds it");
+        fixture.backend.take_calls();
+
+        claim_once(&fixture, &mut held, FIRST).await;
+        let after_the_refused_claim = fixture.backend.open_subscriptions();
+        claim_once(&fixture, &mut held, FIRST).await;
+
+        let calls = fixture.backend.take_calls();
+        let claims = calls
+            .iter()
+            .filter(|call| matches!(call, FakeCall::ClaimInvocations(_)))
+            .count();
+        let subscribed = calls
+            .iter()
+            .filter(|call| matches!(call, FakeCall::Subscribe(_)))
+            .count();
+        assert_eq!(
+            (after_the_refused_claim, claims, subscribed, fixture.backend.open_subscriptions()),
+            (0, 2, 2, 1)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_backend_that_publishes_nothing_is_not_subscribed_to_at_a_claim_either() {
+        let fixture = fixture().await;
+        let mut held = SessionRegistrations::default();
+        register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
+        claim_once(&fixture, &mut held, FIRST).await;
+
+        assert_eq!(subscribes(&fixture), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_registration_that_polls_says_so_once_in_a_warning_and_says_when_it_is_woken_again() {
+        let fixture = notifying_fixture().await;
+        fixture.backend.fail(FailingMethod::Subscribe, 3);
+        let log = LogBuffer::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(log.clone())
+            .with_ansi(false)
+            .finish();
+        let _installed = crate::test_support::set_logger(subscriber);
+        let mut held = SessionRegistrations::default();
+
+        register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
+        claim_once(&fixture, &mut held, FIRST).await;
+        claim_once(&fixture, &mut held, FIRST).await;
+        let while_closed = log.text();
+        claim_once(&fixture, &mut held, FIRST).await;
+        let once_open = log.text();
+
+        assert_eq!(
+            (
+                while_closed.matches("WARN").count(),
+                while_closed.contains("queue watch is open again"),
+                once_open.matches("WARN").count(),
+                once_open.matches("INFO").count(),
+                once_open.contains("queue watch is open again"),
+            ),
+            (1, false, 1, 1, true),
+            "{once_open}"
+        );
     }
 }
