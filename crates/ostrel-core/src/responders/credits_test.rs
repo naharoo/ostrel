@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use ostrel_config::CapsConfig;
-use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId};
+use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, OpId};
 
 use super::*;
 
@@ -866,4 +866,63 @@ fn the_unanswered_claim_of_a_registration_given_up_is_repeated_within_the_window
         "nothing is left of the registration, so nothing is repeated"
     );
     assert_eq!(held.claim_targets(), Vec::new());
+}
+
+fn always_woken(op: &str) -> QueueWatch {
+    let op: OpId = op.parse().expect("the test op is valid");
+    let event = ostrel_backend::types::Event::Enqueued {
+        op: op.clone(),
+        group: ostrel_backend::types::QueueGroup::Unassigned,
+    };
+    QueueWatch::from_events(
+        "eu".parse().expect("the test group is valid"),
+        vec![op],
+        Box::pin(futures_util::stream::repeat(event)),
+    )
+}
+
+const OP: &str = "acme.orders.v1.Orders/Create";
+
+#[test]
+fn registrations_that_always_have_a_call_queued_are_woken_in_turn() {
+    use futures_util::FutureExt as _;
+
+    let mut held = SessionRegistrations::default();
+    let (first, second) = (RegId::generate(), RegId::generate());
+    for reg_id in [first, second] {
+        held.hold(reg_id, capacity(1));
+        held.watch_queues(&reg_id, always_woken(OP));
+    }
+
+    let woken: Vec<RegId> = (0..4)
+        .map(|_| {
+            held.next_wake()
+                .now_or_never()
+                .expect("a call is always queued")
+        })
+        .collect();
+
+    assert_eq!(
+        (
+            woken[..2].contains(&first) && woken[..2].contains(&second),
+            woken[2] == woken[0],
+            woken[3] == woken[1],
+        ),
+        (true, true, true),
+        "{woken:?}"
+    );
+}
+
+#[test]
+fn a_registration_given_up_with_a_claim_unanswered_is_woken_by_no_queue() {
+    use futures_util::FutureExt as _;
+
+    let (mut held, reg_id) = holding(1);
+    held.watch_queues(&reg_id, always_woken(OP));
+    held.grant_more(&reg_id, 1).expect("the Session holds it");
+    held.claim_failed(&reg_id, &answer_lost(), first_try())
+        .expect("the Session holds it");
+    held.release(&reg_id).expect("the Session holds it");
+
+    assert_eq!(held.next_wake().now_or_never(), None);
 }
