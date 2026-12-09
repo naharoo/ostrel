@@ -9,6 +9,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use futures_util::StreamExt;
 use futures_util::stream;
+use ostrel_backend::Clock;
 use ostrel_backend::types::{Channel, Event, EventStream, GroupInfo, Transition};
 use ostrel_proto::identifiers::{CallId, OpId, Ts};
 
@@ -259,14 +260,15 @@ impl<'a> Dispatcher<'a> {
 
     /// Serves the waiters for as long as the future runs: dispatches the calls of an op whose membership changed
     /// as the notification arrives, and every recheck interval runs the pass that backs up a lost notification
-    /// and renews the leases. A subscription that ends or is refused is made again at the next pass.
+    /// and renews the leases, the interval waited on the node's local clock. A subscription that ends or is
+    /// refused is made again at the next pass.
     ///
     /// A pass runs beside the notifications instead of before them, so a notification is served while the pass
     /// is still reading. Both may reach the same call; only the first dispatches it, because the Backend's
     /// `dispatch` needs the call to be waiting and answers the second `Stale`, which releases the waiter.
     pub async fn serve(&self, notified: bool) {
-        let mut ticks = tokio::time::interval(self.recheck_interval);
-        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let local = self.clock.local();
+        let mut next_pass = Some(local.now());
         let mut events = if notified {
             self.subscribe_to_membership().await
         } else {
@@ -280,7 +282,8 @@ impl<'a> Dispatcher<'a> {
                     Some(_) => {}
                     None => events = None,
                 },
-                _ = ticks.tick(), if pass.is_none() => {
+                () = pass_due(local, next_pass), if pass.is_none() => {
+                    next_pass = instant_after(local.now(), self.recheck_interval);
                     if notified && events.is_none() {
                         events = self.subscribe_to_membership().await;
                     }
@@ -342,6 +345,14 @@ impl<'a> Dispatcher<'a> {
                 tracing::warn!(%call_id, %error, "a waiter did not renew its lease; the next pass does");
             }
         }
+    }
+}
+
+/// The time of the next pass on `clock`; never ready once the interval ran past the largest time there is.
+async fn pass_due(clock: &dyn Clock, next_pass: Option<Ts>) {
+    match next_pass {
+        Some(at) => clock.sleep_until(at).await,
+        None => std::future::pending().await,
     }
 }
 
