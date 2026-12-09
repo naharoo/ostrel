@@ -5,5 +5,6 @@ pub mod args;
 pub mod command_stats;
 pub mod connections;
 pub mod cpu_plan;
+pub mod decomposition;
 pub mod samples;
 pub mod table;
