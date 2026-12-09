@@ -3649,6 +3649,7 @@ mod queue_wakes {
 
         fixture.backend.end_subscriptions();
         let while_ended = woken(&mut held);
+        let warnings_once_ended = log.text().matches("WARN").count();
         fixture.backend.fail(FailingMethod::Subscribe, 1);
         reopen_once(&fixture, &mut held).await;
         let after_the_failed_reopen = log.text();
@@ -3658,12 +3659,13 @@ mod queue_wakes {
         assert_eq!(
             (
                 while_ended,
+                warnings_once_ended,
                 after_the_failed_reopen.matches("WARN").count(),
                 after_the_failed_reopen.matches("INFO").count(),
                 log.text().matches("INFO").count(),
                 woken(&mut held),
             ),
-            (None, 2, 1, 2, Some(reg(FIRST))),
+            (None, 2, 2, 1, 2, Some(reg(FIRST))),
             "{}",
             log.text()
         );
