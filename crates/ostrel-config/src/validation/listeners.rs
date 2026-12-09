@@ -14,6 +14,22 @@ pub(super) fn check_listeners(config: &ClusterConfig, report: &mut Report) {
     check_bind_conflicts(config, report);
 }
 
+pub(super) fn check_client_auth_section(config: &ClusterConfig, report: &mut Report) {
+    if config.auth.client.is_some() {
+        return;
+    }
+    for (index, listener) in config.listeners.iter().enumerate() {
+        if listener.require_client_auth {
+            report.push(
+                format!("listeners[{index}].require_client_auth"),
+                ViolationKind::NeedsSection {
+                    section: "auth.client",
+                },
+            );
+        }
+    }
+}
+
 fn check_listener(key: &str, listener: &ListenerConfig, report: &mut Report) {
     report.non_empty_list(format!("{key}.expose"), &listener.expose);
     for (index, label) in listener.expose.iter().enumerate() {

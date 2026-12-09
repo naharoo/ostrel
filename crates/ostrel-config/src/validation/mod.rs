@@ -97,6 +97,8 @@ pub enum ViolationKind {
     Required { when: Condition },
     #[error("not allowed when {when}")]
     NotAllowed { when: Condition },
+    #[error("needs the `{section}` section, which the config does not have")]
+    NeedsSection { section: &'static str },
     #[error("label `{label}` is served by no listener")]
     UnservedLabel { label: String },
     #[error("`{name}` names no entry of `{target}`")]
@@ -145,6 +147,7 @@ impl ClusterConfig {
         timing::check_node(&self.node, &mut report);
         backend::check(&self.backend, &mut report);
         listeners::check_listeners(self, &mut report);
+        listeners::check_client_auth_section(self, &mut report);
         control::check(&self.control, &mut report);
         timing::check_responders(&self.responders, &mut report);
         listeners::check_default_expose(self, &mut report);

@@ -87,7 +87,7 @@ listeners:                           # REQUIRED, ≥1 data listener
 control:
   bind: "host:port"                  # [SD] 0.0.0.0:7790
   public_url: url                    # REQUIRED if ui.enabled (OIDC redirect base)
-  ui: { enabled: bool }              # [SD] true
+  ui: { enabled: bool }              # [SD] false until a release serves a UI
   mcp: { enabled: bool, allow_writes: bool }   # [SD] true, false
   session: { cookie_key_env|cookie_key_file, ttl: duration }   # [SD] ttl 8h
 
