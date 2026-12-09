@@ -19,6 +19,7 @@ const PATIENT: &str = "acme.orders.v1.Orders/Patient";
 const OTHER_PATIENT: &str = "acme.orders.v1.Orders/PatientRetrying";
 const WAIT: Duration = Duration::from_secs(5);
 const ROOM: usize = 16;
+const ONE_MILLISECOND: Duration = Duration::from_millis(1);
 
 async fn patient() -> (Fixture, Arc<ManualClock>) {
     let backend_time = backend_clock();
@@ -599,6 +600,29 @@ async fn until_state(fixture: &Fixture, wanted: CallState) -> bool {
     false
 }
 
+/// Waits, for a bounded number of turns, until the node's clock has `sleepers` waiters: the serving loop is
+/// between two passes, waiting for the next one.
+async fn until_sleeping(fixture: &Fixture, sleepers: usize) {
+    for _ in 0..YIELDS_BEFORE_GIVING_UP {
+        if fixture.local.sleepers() == sleepers {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("the waiters never had {sleepers} sleepers on the node's clock");
+}
+
+/// Moves the node's clock and Backend time on together.
+fn move_on(fixture: &Fixture, backend_time: &ManualClock, by: Duration) {
+    fixture
+        .local
+        .advance(by)
+        .expect("the test clock stays in range");
+    backend_time
+        .advance(by)
+        .expect("the test clock stays in range");
+}
+
 async fn until_subscribed(fixture: &Fixture) -> bool {
     let mut seen = Vec::new();
     for _ in 0..YIELDS_BEFORE_GIVING_UP {
@@ -664,7 +688,7 @@ async fn until_asked(
 
 #[tokio::test(start_paused = true)]
 async fn a_node_that_is_not_notified_polls_its_waiters_at_each_recheck_interval_and_not_before() {
-    let (fixture, _) = patient().await;
+    let (fixture, backend_time) = patient().await;
     let waiters = Waiters::new(ROOM);
     hold(&fixture, &waiters).await;
     fixture.backend.take_calls();
@@ -676,11 +700,17 @@ async fn a_node_that_is_not_notified_polls_its_waiters_at_each_recheck_interval_
             return false;
         }
         serve_group(&fixture);
+        until_sleeping(&fixture, 1).await;
         let waiting_after_the_first_pass =
             fixture.backend.state_of(&fixture.admitted.call_id) == Some(CallState::Waiting);
-        tokio::time::advance(interval()).await;
+        move_on(&fixture, &backend_time, interval() - ONE_MILLISECOND);
+        tokio::task::yield_now().await;
+        let waiting_before_the_interval = fixture.backend.state_of(&fixture.admitted.call_id)
+            == Some(CallState::Waiting)
+            && fixture.local.sleepers() == 1;
+        move_on(&fixture, &backend_time, ONE_MILLISECOND);
         let queued_by_the_second_pass = until_state(&fixture, CallState::Queued).await;
-        waiting_after_the_first_pass && queued_by_the_second_pass
+        waiting_after_the_first_pass && waiting_before_the_interval && queued_by_the_second_pass
     })
     .await;
 
@@ -693,7 +723,7 @@ async fn a_node_that_is_not_notified_polls_its_waiters_at_each_recheck_interval_
 #[tokio::test(start_paused = true)]
 async fn a_node_that_is_not_notified_polls_again_at_the_next_interval_when_the_first_found_no_group()
  {
-    let (fixture, _) = patient().await;
+    let (fixture, backend_time) = patient().await;
     let waiters = Waiters::new(ROOM);
     hold(&fixture, &waiters).await;
     fixture.backend.take_calls();
@@ -704,14 +734,16 @@ async fn a_node_that_is_not_notified_polls_again_at_the_next_interval_when_the_f
         if !until_asked(&fixture, &mut seen, renewal, 1).await {
             return false;
         }
-        tokio::time::advance(interval()).await;
+        until_sleeping(&fixture, 1).await;
+        move_on(&fixture, &backend_time, interval());
         if !until_asked(&fixture, &mut seen, renewal, 2).await {
             return false;
         }
         let still_waiting =
             fixture.backend.state_of(&fixture.admitted.call_id) == Some(CallState::Waiting);
         serve_group(&fixture);
-        tokio::time::advance(interval()).await;
+        until_sleeping(&fixture, 1).await;
+        move_on(&fixture, &backend_time, interval());
         still_waiting && until_state(&fixture, CallState::Queued).await
     })
     .await;
@@ -724,7 +756,7 @@ async fn a_node_that_is_not_notified_polls_again_at_the_next_interval_when_the_f
 
 #[tokio::test(start_paused = true)]
 async fn a_subscription_the_backend_refused_is_made_again_at_the_next_pass() {
-    let (fixture, _) = patient().await;
+    let (fixture, backend_time) = patient().await;
     let waiters = Waiters::new(ROOM);
     hold(&fixture, &waiters).await;
     fixture.backend.fail(FailingMethod::Subscribe, 1);
@@ -736,7 +768,8 @@ async fn a_subscription_the_backend_refused_is_made_again_at_the_next_pass() {
         if !until_asked(&fixture, &mut seen, subscription, 1).await {
             return false;
         }
-        tokio::time::advance(interval()).await;
+        until_sleeping(&fixture, 1).await;
+        move_on(&fixture, &backend_time, interval());
         if !until_asked(&fixture, &mut seen, subscription, 2).await {
             return false;
         }
@@ -763,7 +796,7 @@ async fn a_subscription_the_backend_refused_is_made_again_at_the_next_pass() {
 
 #[tokio::test(start_paused = true)]
 async fn a_subscription_that_ended_is_made_again_at_the_next_pass() {
-    let (fixture, _) = patient().await;
+    let (fixture, backend_time) = patient().await;
     let waiters = Waiters::new(ROOM);
     hold(&fixture, &waiters).await;
     fixture.backend.take_calls();
@@ -778,7 +811,8 @@ async fn a_subscription_that_ended_is_made_again_at_the_next_pass() {
         // One turn of the runtime polls `serve`, whose only ready arm is the end of the stream, before the
         // clock moves: the end is seen before the tick that remakes the subscription.
         tokio::task::yield_now().await;
-        tokio::time::advance(interval()).await;
+        until_sleeping(&fixture, 1).await;
+        move_on(&fixture, &backend_time, interval());
         until_asked(&fixture, &mut seen, subscription, 2).await
     })
     .await;
