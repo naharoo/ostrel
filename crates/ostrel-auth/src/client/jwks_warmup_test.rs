@@ -1,6 +1,6 @@
 use std::future::Future;
-use std::sync::{Arc, Mutex};
 use std::pin::{Pin, pin};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
@@ -122,7 +122,11 @@ async fn a_failing_issuer_is_asked_again_at_its_wait_and_not_before() {
     let running = JwksWarmup::new(issuers.warmup_targets()).start(time.warmup_clock());
     let wait = |millis| Duration::from_millis(millis);
 
-    within("the first fetch of the early issuer", early.request_arrives()).await;
+    within(
+        "the first fetch of the early issuer",
+        early.request_arrives(),
+    )
+    .await;
     within("the first fetch of the late issuer", late.request_arrives()).await;
     unavailable(&early);
     within("the early issuer's wait", time.parked_until(wait(1000))).await;
@@ -137,7 +141,11 @@ async fn a_failing_issuer_is_asked_again_at_its_wait_and_not_before() {
 
     time.advance(wait(599));
     unavailable(&early);
-    within("the early issuer's second wait", time.parked_until(wait(3599))).await;
+    within(
+        "the early issuer's second wait",
+        time.parked_until(wait(3599)),
+    )
+    .await;
     assert_eq!(time.parked(), vec![wait(1600), wait(3599)]);
     assert_eq!((early.requests(), late.requests()), (2, 1));
 
@@ -318,7 +326,8 @@ fn answering_cache(fetcher: &FakeFetcher) -> Arc<JwksCache> {
 }
 
 #[tokio::test]
-async fn a_panic_in_one_issuers_warm_up_is_logged_once_and_holds_back_neither_the_others_nor_the_end() {
+async fn a_panic_in_one_issuers_warm_up_is_logged_once_and_holds_back_neither_the_others_nor_the_end()
+ {
     let errors = ErrorsLogged::default();
     let _logging = tracing::subscriber::set_default(errors.clone());
     let live = FakeFetcher::answering(vec![Ok(keys().key_set("k1"))]);

@@ -1,9 +1,10 @@
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use tokio::task::{JoinError, JoinHandle, JoinSet};
+use tokio::task::{JoinHandle, JoinSet};
 
 use super::jwks_cache::JwksCache;
 
@@ -46,11 +47,22 @@ impl JwksWarmup {
     pub fn start(self, clock: WarmupClock) -> RunningWarmup {
         let task = tokio::spawn(async move {
             let mut attempts = JoinSet::new();
+            let mut issuers = HashMap::new();
             for (issuer, cache) in self.targets {
-                attempts.spawn(warm_until_fetched(issuer, cache, clock.clone()));
+                let id = attempts
+                    .spawn(warm_until_fetched(issuer.clone(), cache, clock.clone()))
+                    .id();
+                issuers.insert(id, issuer);
             }
-            while let Some(ended) = attempts.join_next().await {
-                resume_panic(ended);
+            while let Some(ended) = attempts.join_next_with_id().await {
+                if let Err(failure) = ended
+                    && failure.is_panic()
+                {
+                    let issuer = issuers
+                        .get(&failure.id())
+                        .map_or("an issuer", String::as_str);
+                    tracing::error!(%issuer, "the warm-up of an issuer's keys panicked and was given up");
+                }
             }
         });
         RunningWarmup { task }
@@ -58,15 +70,23 @@ impl JwksWarmup {
 }
 
 impl RunningWarmup {
-    /// Completes when every issuer's keys are fetched.
+    /// Completes when every issuer's keys are fetched or its warm-up was given up.
     pub async fn finished(mut self) {
-        resume_panic((&mut self.task).await);
+        self.ended().await;
     }
 
     /// Ends the task, wherever it waits, and completes once it has ended.
     pub async fn stop(mut self) {
         self.task.abort();
-        resume_panic((&mut self.task).await);
+        self.ended().await;
+    }
+
+    async fn ended(&mut self) {
+        if let Err(failure) = (&mut self.task).await
+            && failure.is_panic()
+        {
+            tracing::error!("the warm-up of the issuers' keys panicked and was given up");
+        }
     }
 }
 
@@ -82,15 +102,6 @@ async fn warm_until_fetched(issuer: String, cache: Arc<JwksCache>, clock: Warmup
         tracing::warn!(%issuer, %error, ?wait, "the keys of an issuer could not be fetched; trying again");
         (clock.wait)(wait).await;
         wait = (wait * 2).min(MAX_WARMUP_WAIT);
-    }
-}
-
-/// A task that ended by being stopped is no failure; one that panicked is.
-fn resume_panic(ended: Result<(), JoinError>) {
-    if let Err(error) = ended
-        && error.is_panic()
-    {
-        std::panic::resume_unwind(error.into_panic());
     }
 }
 
