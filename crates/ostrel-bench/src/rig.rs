@@ -53,6 +53,15 @@ enum Node {
     Dev(Box<DevNode>),
 }
 
+/// What a benchmark asks of the node it runs on. A node on Redis takes all of it; a dev node on the memory
+/// Backend takes none of it from the harness.
+#[derive(Default)]
+pub(crate) struct Settings {
+    pub(crate) retry: Option<RetrySpec>,
+    /// The timeout of every op, which is also the longest a caller can give a call.
+    pub(crate) op_timeout: Option<std::time::Duration>,
+}
+
 /// The CPUs of a node: as many as the vCPUs of the Redis it runs against.
 pub(crate) const NODE_CPUS: usize = 2;
 
@@ -64,15 +73,15 @@ pub(crate) struct Rig {
 }
 
 impl Rig {
-    /// One node on `backend` with the orders and billing contracts pushed. Ops retry as `retry` says, which only a
+    /// One node on `backend` with the orders and billing contracts pushed, set up as `settings` says, which only a
     /// node on Redis can be told.
     pub(crate) async fn start(
         backend: Backend,
         options: &Options,
-        retry: Option<RetrySpec>,
+        settings: Settings,
         node_cpus: &[usize],
     ) -> Result<Self, BenchError> {
-        let rig = Self::start_unlimited(backend, options, retry, node_cpus).await?;
+        let rig = Self::start_unlimited(backend, options, settings, node_cpus).await?;
         rig.limit_node()?;
         Ok(rig)
     }
@@ -102,7 +111,7 @@ impl Rig {
     async fn start_unlimited(
         backend: Backend,
         options: &Options,
-        retry: Option<RetrySpec>,
+        settings: Settings,
         node_cpus: &[usize],
     ) -> Result<Self, BenchError> {
         let node_cpus = node_cpus.to_vec();
@@ -118,7 +127,8 @@ impl Rig {
                 }
                 cluster_options.extra = Extra {
                     options: ConfigOptions {
-                        retry,
+                        retry: settings.retry,
+                        op_timeout: settings.op_timeout,
                         ..ConfigOptions::default()
                     },
                     ..Extra::default()
@@ -139,7 +149,7 @@ impl Rig {
                 })
             }
             Backend::Memory => {
-                if retry.is_some() {
+                if settings.retry.is_some() {
                     return Err(
                         "a node on the memory Backend takes no retry policy of its own".into(),
                     );

@@ -248,9 +248,11 @@ pub const BATCH: NonZeroUsize = match NonZeroUsize::new(100) {
 /// How long the access token the harness holds is valid: the default `token_ttl` of a node.
 pub const TOKEN_LIFE: Duration = Duration::from_mins(15);
 
-/// The deadline of a held call. It is out of reach of a run (the longest the harness lets one take is an hour)
-/// and within the node's default cap on a call's timeout, so that no held call ends by its deadline.
-pub const HELD_CALL_TIMEOUT: Duration = Duration::from_hours(3);
+/// The deadline of a held call and the op timeout the harness gives a node on Redis, which is the longest a caller
+/// can give a call. A held call lives from its open to the release after the memory read, minutes into a run the
+/// harness ends within the hour. It cannot be longer: the contracts' idempotency window is an hour and a node
+/// refuses a contract whose window is shorter than the timeout.
+pub const HELD_CALL_TIMEOUT: Duration = Duration::from_hours(1);
 
 /// How close to its file limit a node counts as at it: its own listeners, the Backend connection and the logs
 /// hold files besides the connections.

@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use ostrel_bench::affinity;
 use ostrel_bench::args::{Backends, Options};
-use ostrel_bench::connections::{Held, capacity_line};
+use ostrel_bench::connections::{HELD_CALL_TIMEOUT, Held, capacity_line};
 use ostrel_bench::cpu_plan::{self, QuotaReading, Sharing, quota_reading_of};
 use ostrel_bench::samples::{Aggregate, Row, aggregate, by_name};
 use ostrel_bench::table::{progress_line, render_runs, run_notes};
@@ -18,7 +18,7 @@ mod herd;
 mod rig;
 mod waiter_pass;
 
-use rig::{Backend, BenchError, NODE_CPUS, Rig};
+use rig::{Backend, BenchError, NODE_CPUS, Rig, Settings};
 
 const WATCH_PARTIES: [usize; 3] = [1, 100, 1_000];
 
@@ -243,8 +243,17 @@ async fn measure(
         }?;
         return Ok(Measured::Rows(rows));
     }
-    let retry = (name == "retry").then(benches::retry_policy);
-    let rig = Rig::start(backend, options, retry, node_cpus).await?;
+    let settings = Settings {
+        retry: (name == "retry").then(benches::retry_policy),
+        op_timeout: (name == "connections").then_some(HELD_CALL_TIMEOUT),
+    };
+    let rig = Rig::start(backend, options, settings, node_cpus).await?;
+    if name == "connections" && backend == Backend::Memory {
+        writeln!(
+            std::io::stdout(),
+            "[memory] connections: a dev node takes no config from the harness, so a held call keeps the op timeout the node has by default and ends DEADLINE_EXCEEDED when it passes"
+        )?;
+    }
     if let (true, Some(limits)) = (first_run, rig.redis_limits().await?) {
         writeln!(
             std::io::stdout(),
@@ -255,9 +264,9 @@ async fn measure(
     let measured = match name {
         "unary" => Measured::Rows(benches::unary(&rig, options.calls).await?),
         "decomposition" => Measured::Told(decompose::decomposition(&rig, options.calls).await?),
-        "connections" => {
-            Measured::Held(held_connections::connections(&rig, &mut responder, options.connections).await?)
-        }
+        "connections" => Measured::Held(
+            held_connections::connections(&rig, &mut responder, options.connections).await?,
+        ),
         "watch" => {
             let mut rows = Vec::new();
             let callers = rig.callers(options.watch_connections).await?;
