@@ -369,7 +369,7 @@ mod no_call_is_lost {
             self.kill_victim().await?;
             repointed
                 .send(self.caller.clone())
-                .map_err(|_| "the caller was gone")?;
+                .map_err(|_unreceived| "the caller was gone")?;
             self.cluster
                 .advance_clock_renewing(DISPATCH_GRACE + Duration::from_secs(1), Orders::CREATE, 1)
                 .await?;
@@ -614,7 +614,6 @@ mod no_second_execution {
     use ostrel_e2e::chaos::{Chaos, SEEDS};
     use ostrel_e2e::cluster::Cluster;
     use ostrel_e2e::interference::Interventions;
-    use ostrel_e2e::node::Node;
     use ostrel_e2e::node_config::Timing;
     use ostrel_e2e::proxy::Proxy;
     use ostrel_e2e::responder_process::ResponderProcess;
@@ -843,7 +842,7 @@ mod no_second_execution {
             self.kill_admitting_node().await?;
             repointed
                 .send(self.caller.clone())
-                .map_err(|_| "the caller was gone")?;
+                .map_err(|_unreceived| "the caller was gone")?;
             self.cluster
                 .advance_clock_renewing(DISPATCH_GRACE + Duration::from_secs(1), Orders::CREATE, 1)
                 .await?;
@@ -1222,7 +1221,6 @@ mod exact_quotas {
     use ostrel_e2e::config_options::ConfigOptions;
     use ostrel_e2e::interference::Interventions;
     use ostrel_e2e::metrics;
-    use ostrel_e2e::node::Node;
     use ostrel_e2e::responder_process::ResponderProcess;
     use ostrel_e2e::retry_wait::Wait;
     use ostrel_e2e::wait::{GRACE, bounded, until};
