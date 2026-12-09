@@ -366,7 +366,7 @@ fn refusing() -> (tokio::net::TcpSocket, SocketAddr) {
 
 /// A file of this test's own, in a directory a test may write to.
 fn written(name: &str, contents: &[u8]) -> PathBuf {
-    let path = std::env::temp_dir().join(format!("{}-{name}", std::process::id()));
+    let path = std::env::temp_dir().join(format!("{}-{name}", uuid::Uuid::now_v7()));
     std::fs::write(&path, contents).expect("the test's own file");
     path
 }

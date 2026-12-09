@@ -64,7 +64,7 @@ impl Drop for Fixture {
 fn fixture_path(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!(
         "ostrel-dev-settings-{}-{name}.yaml",
-        std::process::id()
+        uuid::Uuid::now_v7()
     ))
 }
 
