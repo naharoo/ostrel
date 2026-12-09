@@ -15,6 +15,7 @@ mod capacity;
 mod chaos;
 mod chaos_collect_policies;
 mod chaos_local_quotas;
+mod chaos_lost_cancel;
 mod clock;
 mod cluster_deaths;
 mod contract_cli;
