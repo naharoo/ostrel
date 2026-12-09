@@ -71,3 +71,82 @@ fn a_stall_says_what_did_not_happen_and_for_how_long() {
         "the node getting ready did not happen within 3s"
     );
 }
+
+const WARNED: &str = r#"{"level":"WARN","msg":"a due entry was not handled; it comes due again","entry":"Dispatch"}"#;
+const FAILED: &str = r#"{"level":"ERROR","msg":"the waiters stopped their passes"}"#;
+const INFORMED: &str = r#"{"level":"INFO","msg":"this node is ready"}"#;
+
+#[test]
+fn only_the_warnings_and_errors_of_a_node_are_alarms() {
+    let alarms = Alarms::new();
+
+    for line in [
+        INFORMED,
+        WARNED,
+        r#"{"level":"DEBUG","msg":"a reaper handled what was due"}"#,
+        FAILED,
+        "thread 'main' panicked at src/main.rs:1:1",
+        "",
+    ] {
+        alarms.note(line);
+    }
+
+    assert_eq!(alarms.lines(), vec![WARNED.to_owned(), FAILED.to_owned()]);
+}
+
+#[test]
+fn a_stall_that_no_node_warned_about_is_the_plain_message() {
+    let stalled = Stalled {
+        what: "the node getting ready",
+        within: Duration::from_secs(3),
+    };
+
+    assert_eq!(
+        stalled.describe(&Alarms::new()),
+        "the node getting ready did not happen within 3s"
+    );
+}
+
+#[test]
+fn a_stall_names_the_warnings_and_errors_the_nodes_logged_oldest_first() {
+    let alarms = Alarms::new();
+    alarms.note(WARNED);
+    alarms.note(FAILED);
+    let stalled = Stalled {
+        what: "the call ending",
+        within: Duration::from_secs(3),
+    };
+
+    assert_eq!(
+        stalled.describe(&alarms),
+        format!(
+            "the call ending did not happen within 3s; the nodes warned or failed while the scenario ran:\n  {WARNED}\n  {FAILED}"
+        )
+    );
+}
+
+#[test]
+fn a_stall_shows_the_latest_alarms_and_counts_the_earlier_ones() {
+    let alarms = Alarms::new();
+    for number in 0..(SHOWN_ALARMS + 3) {
+        alarms.note(&format!(r#"{{"level":"WARN","msg":"warning {number}"}}"#));
+    }
+    let stalled = Stalled {
+        what: "the call ending",
+        within: Duration::from_secs(3),
+    };
+
+    let described = stalled.describe(&alarms);
+
+    let shown: Vec<&str> = described.lines().skip(1).collect();
+    assert_eq!(shown.len(), SHOWN_ALARMS + 1);
+    assert_eq!(shown[0], "  (3 earlier lines left out)");
+    assert_eq!(shown[1], r#"  {"level":"WARN","msg":"warning 3"}"#);
+    assert_eq!(
+        shown[SHOWN_ALARMS],
+        format!(
+            r#"  {{"level":"WARN","msg":"warning {}"}}"#,
+            SHOWN_ALARMS + 2
+        )
+    );
+}

@@ -5,7 +5,7 @@ use tokio::io::AsyncWriteExt as _;
 use tokio::process::{Child, Command};
 
 use super::*;
-use crate::wait::until;
+use crate::wait::{Alarms, until};
 
 #[tokio::test]
 async fn logs_hold_every_line_a_stream_wrote_in_order() {
@@ -394,4 +394,25 @@ async fn a_status_read_that_is_answered_within_its_bound_reads_the_status() {
 #[tokio::test]
 async fn every_http_read_of_a_node_is_given_the_failure_bound_of_the_suite() {
     assert_eq!(HTTP_READ_BOUND, GRACE);
+}
+
+#[tokio::test]
+async fn the_warnings_and_errors_a_node_prints_are_noted_as_alarms_and_the_rest_is_not() {
+    let alarms = Arc::new(Alarms::new());
+    let logs = Logs::noting_in(Arc::clone(&alarms));
+    let printed: &'static [u8] = br#"{"level":"INFO","msg":"this node is ready"}
+{"level":"WARN","msg":"a due entry was not handled; it comes due again"}
+"#;
+
+    logs.collect_from(printed);
+    logs.completed(GRACE).await.expect("the stream ends");
+
+    assert_eq!(
+        alarms.lines(),
+        vec![
+            r#"{"level":"WARN","msg":"a due entry was not handled; it comes due again"}"#
+                .to_owned()
+        ]
+    );
+    assert_eq!(logs.lines().len(), 2);
 }
