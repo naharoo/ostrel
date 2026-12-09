@@ -8,7 +8,7 @@
 //! is connected to, and the point: the cancel of a running unicast attempt, or the cancel of a Broadcast whose
 //! branch of one group is on the node that drops, the others being told by their notices at once.
 
-use ostrel_e2e::chaos::{Chaos, REPLAY_VAR, SEEDS, seed_of_case};
+use ostrel_e2e::chaos::{Chaos, REPLAY_VAR, seed_of_case};
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::interference::Interventions;
 use ostrel_e2e::node::Node;
@@ -30,6 +30,11 @@ use crate::support::{
 };
 
 const NODES: usize = 4;
+
+/// The shared seeds draw the unicast point with the caller on the dropping node in no case, and this family needs
+/// each point both with the caller on the node that drops and on another: these seeds reach every pair, every
+/// node that drops and every node of the caller.
+const LOST_CANCEL_SEEDS: [u64; 5] = [1, 2, 20, 7, 12];
 const GROUPS: [&str; 3] = ["east", "north", "south"];
 const DROPPED: &str = "dropped CancelAttempt";
 const CANCEL_REASON: &str = "no longer wanted";
@@ -90,7 +95,13 @@ fn pid_of(cluster: &Cluster, node: usize) -> Result<u32, Box<dyn std::error::Err
 
 async fn run(case: usize) -> Test {
     let replay = std::env::var(REPLAY_VAR).ok();
-    let mut chaos = Chaos::seeded(seed_of_case(case, replay.as_deref())?);
+    let seed = match replay.as_deref() {
+        Some(_) => seed_of_case(case, replay.as_deref())?,
+        None => *LOST_CANCEL_SEEDS
+            .get(case)
+            .ok_or("the case has no committed seed")?,
+    };
+    let mut chaos = Chaos::seeded(seed);
     let schedule = schedule_of(&mut chaos);
     let played = match schedule.point {
         Point::RunningUnicastAttempt => unicast(schedule).await,
@@ -213,7 +224,10 @@ async fn broadcast(schedule: Schedule) -> Test {
 
 macro_rules! case {
     ($name:ident, $index:expr, $seed:expr) => {
-        const _: () = assert!(SEEDS[$index] == $seed, "the case is named after its seed");
+        const _: () = assert!(
+            LOST_CANCEL_SEEDS[$index] == $seed,
+            "the case is named after its seed"
+        );
 
         #[tokio::test(flavor = "multi_thread")]
         async fn $name() -> Test {
@@ -224,19 +238,25 @@ macro_rules! case {
 
 case!(seed_1, 0, 1);
 case!(seed_2, 1, 2);
-case!(seed_3, 2, 3);
-case!(seed_4, 3, 4);
-case!(seed_5, 4, 5);
-case!(seed_6, 5, 6);
-case!(seed_7, 6, 7);
-case!(seed_23, 7, 23);
+case!(seed_20, 2, 20);
+case!(seed_7, 3, 7);
+case!(seed_12, 4, 12);
 
 #[test]
-fn the_committed_seeds_drop_at_every_node_connect_a_caller_to_every_node_and_reach_both_points() {
-    let schedules: Vec<Schedule> = SEEDS
+fn the_committed_seeds_reach_each_point_with_the_caller_on_the_dropping_node_and_not_on_it() {
+    let schedules: Vec<Schedule> = LOST_CANCEL_SEEDS
         .iter()
         .map(|seed| schedule_of(&mut Chaos::seeded(*seed)))
         .collect();
+    for point in POINTS {
+        for caller_on_the_dropping_node in [true, false] {
+            assert!(
+                schedules.iter().any(|s| s.point == point
+                    && (s.caller_node == s.dropping_node) == caller_on_the_dropping_node),
+                "{point:?} with the caller on the dropping node: {caller_on_the_dropping_node}"
+            );
+        }
+    }
     for node in 0..NODES {
         assert!(
             schedules.iter().any(|s| s.dropping_node == node),
@@ -246,8 +266,5 @@ fn the_committed_seeds_drop_at_every_node_connect_a_caller_to_every_node_and_rea
             schedules.iter().any(|s| s.caller_node == node),
             "caller on node {node}"
         );
-    }
-    for point in POINTS {
-        assert!(schedules.iter().any(|s| s.point == point), "{point:?}");
     }
 }
