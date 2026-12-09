@@ -13,7 +13,7 @@ use crate::node_config::{Extra, NodeConfig, REDIS_URL_VAR, SIGNING_KEYS_VAR, Tim
 use crate::ports::Ports;
 use crate::proxy::Proxy;
 use crate::shared_clock::{CLOCK_FILE_NAME, CLOCK_FILE_VAR, CLOCK_TOKEN_VAR};
-use crate::wait::{GRACE, POLL_INTERVAL, Stalled, bounded};
+use crate::wait::{Alarms, GRACE, POLL_INTERVAL, Stalled, bounded};
 
 /// How long any read of a node's ops port is given before it fails: the suite's own failure bound.
 pub const HTTP_READ_BOUND: Duration = GRACE;
@@ -57,13 +57,23 @@ pub enum StartError {
 pub struct Logs {
     lines: Arc<Mutex<Vec<String>>>,
     open_streams: Arc<watch::Sender<usize>>,
+    alarms: Arc<Alarms>,
 }
 
 impl Default for Logs {
+    /// Logs whose warnings and errors join those every stall reports.
     fn default() -> Self {
+        Self::noting_in(Arc::clone(Alarms::global()))
+    }
+}
+
+impl Logs {
+    /// Logs that note the warnings and errors of the streams collected from in `alarms`.
+    pub fn noting_in(alarms: Arc<Alarms>) -> Self {
         Self {
             lines: Arc::default(),
             open_streams: Arc::new(watch::Sender::new(0)),
+            alarms,
         }
     }
 }
@@ -141,6 +151,7 @@ impl Logs {
             let _ended = StreamEnded(Arc::clone(&logs.open_streams));
             let mut lines = BufReader::new(stream).lines();
             while let Ok(Some(line)) = lines.next_line().await {
+                logs.alarms.note(&line);
                 logs.push(line);
             }
         });

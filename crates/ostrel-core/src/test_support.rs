@@ -1370,7 +1370,7 @@ pub(crate) fn logging() -> (Logs, tracing::subscriber::DefaultGuard) {
         .with_ansi(false)
         .with_max_level(tracing::Level::TRACE)
         .finish();
-    (logs, crate::test_support::set_logger(subscriber))
+    (logs, set_logger(subscriber))
 }
 
 #[cfg(test)]

@@ -21,8 +21,7 @@ use crate::node_lease::{LEASE_TTL, NodeLease};
 use crate::subscriptions::Subscriptions;
 use crate::test_backend::{FailingMethod, FakeCall, TransitionReply};
 use crate::test_support::{
-    CallFixture, CallSettings, Logs, authz_defaults, cel_compiler, config, local_clock, logging,
-    new_call,
+    CallFixture, CallSettings, authz_defaults, cel_compiler, config, local_clock, logging, new_call,
 };
 
 /// The dispatch grace of the fixture's call, after which its watchdog is due.
