@@ -1,13 +1,14 @@
-use ostrel_auth::cel::{AnonymousCallerKey, CelCompiler};
+use ostrel_auth::cel::CelCompiler;
 use ostrel_config::ListenerConfig;
 
 use super::{ResolvedOp, SemanticRule, SemanticViolation};
 use crate::op_policy::PolicyField;
 
-/// `QUOTA_KEY_ANONYMOUS`: a warning for each quota of the op whose key reads the caller's identity, for each
-/// exposed label and Listener serving it without client authentication: a caller nobody identified has an empty
-/// key there, and a quota with an empty key is not applied to the call. Quotas in the op's order, then labels in
-/// `expose` order, then Listeners in config order.
+/// `QUOTA_KEY_ANONYMOUS`: a warning for each quota of the op keyed by who calls, for each exposed label and
+/// Listener serving it without client authentication, saying what happens to a caller nobody identified: the quota is
+/// left out of its calls, or every one of its calls is rejected, or one of the two depending on the call. A key that
+/// computes to something there is no warning. Quotas in the op's order, then labels in `expose` order, then
+/// Listeners in config order.
 pub(super) fn violations(
     op: &ResolvedOp<'_>,
     listeners: &[ListenerConfig],
@@ -16,10 +17,10 @@ pub(super) fn violations(
     let policy = op.policy();
     let quotas = &policy.quotas;
     let mut found = Vec::new();
-    for quota in quotas
+    for (quota, clause) in quotas
         .value
         .iter()
-        .filter(|quota| cel.anonymous_caller_key(&quota.key) != AnonymousCallerKey::ReadsNoCaller)
+        .filter_map(|quota| Some((quota, cel.anonymous_caller_key(&quota.key).warning()?)))
     {
         for label in &policy.expose.value {
             for listener in listeners
@@ -31,7 +32,7 @@ pub(super) fn violations(
                     PolicyField::Quotas.path(),
                     quotas.source,
                     format!(
-                        "quota `{}` reads the caller's identity, so its key is empty for a caller nobody identified and the quota is not applied to that caller; listener `{}` serves label `{label}` with `require_client_auth: false`",
+                        "quota `{}` {clause}; listener `{}` serves label `{label}` with `require_client_auth: false`",
                         quota.name, listener.name
                     ),
                 ));

@@ -161,9 +161,21 @@ pub enum AnonymousCallerKey {
 }
 
 impl AnonymousCallerKey {
-    /// What a warning says of a quota with this key, after the quota's name; stub.
+    /// What a warning says of a quota with this key, after the quota's name; none where nothing is to be said:
+    /// the key does not read who calls, or computes to something for a caller nobody identified.
     pub fn warning(self) -> Option<&'static str> {
-        None
+        match self {
+            Self::ReadsNoCaller | Self::Applied => None,
+            Self::LeftOut => Some(
+                "is keyed by who calls: its key is empty for a caller nobody identified, so the quota is left out of that caller's calls",
+            ),
+            Self::Rejected => Some(
+                "is keyed by who calls: its key cannot be computed for a caller nobody identified, so every call of that caller is rejected with `QUOTA_KEY_UNRESOLVED`",
+            ),
+            Self::Undetermined => Some(
+                "is keyed by who calls and by the call: for a caller nobody identified its key may be empty, so the quota is left out of the call, or may not be computable, so the call is rejected with `QUOTA_KEY_UNRESOLVED`, and which it is depends on the call",
+            ),
+        }
     }
 }
 

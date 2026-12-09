@@ -9,8 +9,7 @@ use std::path::Path;
 
 use ostrel_auth::authz::{AuthzDefaultRules, AuthzDefaultsError};
 use ostrel_auth::cel::{
-    AnonymousCallerKey, CelCompiler, CelEnvironment, CelLimits, CelLimitsError, CompileError,
-    RequestSchema,
+    CelCompiler, CelEnvironment, CelLimits, CelLimitsError, CompileError, RequestSchema,
 };
 use ostrel_auth::client::{
     Federation, FederationSetupError, HttpJwksFetcher, JwksFetcherBuildError, JwksRefreshPolicy,
@@ -124,10 +123,12 @@ impl std::error::Error for ConfigProblems {}
 /// What `config check` accepts and a person should still read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigWarning {
-    /// A cluster quota whose key reads the caller's identity, beside a Listener that takes callers nobody identified.
+    /// A cluster quota keyed by who calls, beside a Listener that takes callers nobody identified: what happens to
+    /// such a caller is the `clause`.
     QuotaKeyAnonymous {
         index: usize,
         quota: String,
+        clause: &'static str,
         listener: String,
     },
 }
@@ -138,10 +139,11 @@ impl fmt::Display for ConfigWarning {
             Self::QuotaKeyAnonymous {
                 index,
                 quota,
+                clause,
                 listener,
             } => write!(
                 f,
-                "quotas[{index}].key: QUOTA_KEY_ANONYMOUS: quota `{quota}` reads the caller's identity, so its key is empty for a caller nobody identified and the quota is not applied to that caller; listener `{listener}` has `require_client_auth: false`"
+                "quotas[{index}].key: QUOTA_KEY_ANONYMOUS: quota `{quota}` {clause}; listener `{listener}` has `require_client_auth: false`"
             ),
         }
     }
@@ -282,19 +284,20 @@ fn cluster_quota_problems(config: &ClusterConfig) -> Vec<ConfigProblem> {
         .collect()
 }
 
-/// A warning for each cluster quota whose key reads the caller's identity and each Listener that takes callers
-/// nobody identified: its quota is not applied to them. Quotas in config order, then Listeners in config order. A
-/// cluster quota applies by op glob, and which labels an op is exposed on is known only from its contract, so every
-/// such Listener counts.
+/// A warning for each cluster quota keyed by who calls and each Listener that takes callers nobody identified,
+/// saying what happens to such a caller; none for a key that computes to something there. Quotas in config order,
+/// then Listeners in config order. A cluster quota applies by op glob, and which labels an op is exposed on is known
+/// only from its contract, so every such Listener counts.
 fn cluster_quota_warnings(config: &ClusterConfig, cel: &CelCompiler) -> Vec<ConfigWarning> {
     config
         .quotas
         .iter()
         .enumerate()
-        .filter(|(_, quota)| {
-            cel.anonymous_caller_key(quota.key.as_str()) != AnonymousCallerKey::ReadsNoCaller
+        .filter_map(|(index, quota)| {
+            let clause = cel.anonymous_caller_key(quota.key.as_str()).warning()?;
+            Some((index, quota, clause))
         })
-        .flat_map(|(index, quota)| {
+        .flat_map(|(index, quota, clause)| {
             config
                 .listeners
                 .iter()
@@ -302,6 +305,7 @@ fn cluster_quota_warnings(config: &ClusterConfig, cel: &CelCompiler) -> Vec<Conf
                 .map(move |listener| ConfigWarning::QuotaKeyAnonymous {
                     index,
                     quota: quota.name.clone(),
+                    clause,
                     listener: listener.name.clone(),
                 })
         })

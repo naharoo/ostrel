@@ -20,7 +20,7 @@ quotas:
     max_in_flight: 5
 ```
 
-A quota whose key can be empty for a caller nobody identified (it names `client`, `user` or `tenant`) is not applied to such a caller. A contract push and check warn, for an op's own quotas, where a Listener that has `require_client_auth: false` serves the op, and `ostrel config check` warns, for the cluster's, where the config has such a Listener; the call itself is unchanged [SD] ([ADR 0203](../adr/0203-a-quota-keyed-by-who-calls-warns-where-a-listener-takes-callers-nobody-identified.md)).
+For a caller nobody identified `client`, `user` and `tenant` are empty, with the default `tenancy.tenant`, so what happens to a quota whose key names them depends on the key: one that computes to `""` (`client.id`, `tenant`) is left out of the call, and one that cannot be computed (`user.subject`, `client.labels.team`) rejects every call of such a caller with `QUOTA_KEY_UNRESOLVED`. A contract push and check warn, for an op's own quotas, where a Listener that has `require_client_auth: false` serves the op, and `ostrel config check` warns, for the cluster's, where the config has such a Listener; the warning says which of the two happens, or, for a key that also reads the request, the op or the time, that it depends on the call, and a key that computes to something for such a caller is no warning; the call itself is unchanged [SD] ([ADR 0203](../adr/0203-a-quota-keyed-by-who-calls-warns-where-a-listener-takes-callers-nobody-identified.md)).
 
 ## 26.2 Semantics
 
