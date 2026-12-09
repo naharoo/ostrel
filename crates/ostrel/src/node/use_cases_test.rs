@@ -9,7 +9,8 @@ use ostrel_auth::client::{
     SigningKeySet,
 };
 use ostrel_auth::tenancy::TenantExpression;
-use ostrel_backend::SystemClock;
+use ostrel_backend::types::{Invocation, RevisionNumber};
+use ostrel_backend::{Clock, ManualClock, SystemClock};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_config::{
     AuthzDefaults, ClientAuthConfig, ClusterConfig, ConfigDuration, SecretRef, SecretSource,
@@ -25,8 +26,8 @@ use ostrel_core::cancellation::CancelReason;
 use ostrel_core::cancellation::CancelResult;
 use ostrel_core::node_clock::NodeClock;
 use ostrel_core::responders::{SessionRegistrations, SessionToken};
-use ostrel_proto::identifiers::{CallId, NodeId};
-use ostrel_proto::ostrel::gateway::v1::TraceContext;
+use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, NodeId, Ts};
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
 use ostrel_registry::ContractRules;
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::op_policy::ClusterPolicy;
@@ -126,11 +127,16 @@ async fn node() -> Node {
 }
 
 async fn node_with(client: Arc<ClientAuth>) -> Node {
+    node_reading(client, Arc::new(SystemClock)).await
+}
+
+/// A node whose Backend and local time are both read from `time`.
+async fn node_reading(client: Arc<ClientAuth>, time: Arc<dyn Clock>) -> Node {
     let config = config();
     let backend: &'static dyn ostrel_backend::Backend =
-        Box::leak(Box::new(MemoryBackend::new(Arc::new(SystemClock))));
+        Box::leak(Box::new(MemoryBackend::new(Arc::clone(&time))));
     let clock: &'static NodeClock = Box::leak(Box::new(
-        NodeClock::sync(Arc::new(SystemClock), backend)
+        NodeClock::sync(time, backend)
             .await
             .expect("the in-memory backend answers"),
     ));
@@ -372,4 +378,67 @@ async fn a_session_that_carries_a_token_no_client_issued_is_not_authenticated_un
     let authenticated = (node.responders.authenticate)(Some("not-a-token".to_owned())).await;
 
     assert_eq!(authenticated, Err(Rejection::ClientTokenInvalid(reason)));
+}
+
+/// A claimed invocation whose deadlines are the given instants, which only the time left reads.
+fn claimed_ending(deadline: Ts, attempt_deadline: Option<Ts>) -> Invocation {
+    Invocation {
+        attempt_ref: AttemptRef {
+            call_id: CallId::generate(),
+            branch: Branch::Unicast,
+            attempt: AttemptNumber::FIRST,
+        },
+        op: "acme.orders.v1.Orders/Create"
+            .parse()
+            .expect("the test op id is valid"),
+        revision: RevisionNumber::try_from(1).expect("a test revision number"),
+        exchange_pattern: ExchangePattern::RequestResponse,
+        deadline,
+        idempotency_key: None,
+        payload: bytes::Bytes::new(),
+        metadata: bytes::Bytes::new(),
+        forward: bytes::Bytes::new(),
+        trace: TraceContext::default(),
+        lease_expires_at: deadline,
+        tenant: String::new(),
+        declared_errors: Vec::new(),
+        progress_interval: None,
+        attempt_deadline,
+    }
+}
+
+fn seconds_after(now: Ts, seconds: i64) -> Ts {
+    Ts::try_from(now.unix_micros() + seconds * 1_000_000).expect("the test instant is valid")
+}
+
+#[tokio::test]
+async fn the_time_left_of_a_claimed_invocation_is_what_the_node_reads_of_its_deadlines() {
+    let time = Arc::new(ManualClock::new(
+        Ts::try_from(1_800_000_000_000_000).expect("the test instant is valid"),
+    ));
+    let node = node_reading(client_auth(), Arc::clone(&time) as Arc<dyn Clock>).await;
+    let now = time.now();
+
+    let nearer_attempt = (node.responders.time_left)(&claimed_ending(
+        seconds_after(now, 90),
+        Some(seconds_after(now, 25)),
+    ));
+    let nearer_call = (node.responders.time_left)(&claimed_ending(
+        seconds_after(now, 12),
+        Some(seconds_after(now, 25)),
+    ));
+    time.advance(Duration::from_secs(5))
+        .expect("the test clock stays in range");
+    let later = (node.responders.time_left)(&claimed_ending(seconds_after(now, 90), None));
+    let at_the_deadline = (node.responders.time_left)(&claimed_ending(seconds_after(now, 5), None));
+
+    assert_eq!(
+        (nearer_attempt, nearer_call, later, at_the_deadline),
+        (
+            Some(Duration::from_secs(25)),
+            Some(Duration::from_secs(12)),
+            Some(Duration::from_secs(85)),
+            Some(Duration::ZERO)
+        )
+    );
 }
