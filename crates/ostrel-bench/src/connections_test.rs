@@ -1,40 +1,113 @@
+use std::num::NonZeroUsize;
+use std::ops::Range;
+use std::time::Duration;
+
+use ostrel_config::CapsConfig;
 use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
 
 use crate::connections::{
-    Bound, FactsError, Held, Lost, OpenFiles, StreamRead, Tally, Verdict, capacity_line, classify,
-    open_files_of_limits, resident_bytes_of_status, responder_capacities, steps, tally, verdict_of,
+    BATCH, Bound, FactsError, HELD_CALL_TIMEOUT, Held, Lost, OpenFiles, StreamRead, Tally, Verdict,
+    batches, capacity_line, classify, open_files_of_limits, resident_bytes_of_status,
+    responder_capacities, tally, token_refresh_due, verdict_of,
 };
 use crate::refusal::Refused;
 
 const MIB: u64 = 1024 * 1024;
 
-#[test]
-fn the_steps_go_up_by_a_thousand_and_end_at_the_count_asked() {
-    assert_eq!(steps(2_500), [1_000, 2_000, 2_500]);
-    assert_eq!(steps(20_000).len(), 20);
-    assert_eq!(steps(20_000).last(), Some(&20_000));
+fn size(count: usize) -> NonZeroUsize {
+    NonZeroUsize::new(count).unwrap()
 }
 
 #[test]
-fn a_count_asked_at_a_step_boundary_has_no_extra_step() {
-    assert_eq!(steps(1_000), [1_000]);
-    assert_eq!(steps(2_000), [1_000, 2_000]);
+fn the_opens_are_split_into_batches_of_a_fixed_size_ending_at_the_count_asked() {
+    assert_eq!(batches(250, size(100)), [0..100, 100..200, 200..250]);
 }
 
 #[test]
-fn a_count_one_over_a_step_boundary_has_a_step_of_one() {
-    assert_eq!(steps(1_001), [1_000, 1_001]);
+fn a_count_asked_at_a_batch_boundary_has_no_extra_batch() {
+    assert_eq!(batches(200, size(100)), [0..100, 100..200]);
 }
 
 #[test]
-fn a_count_under_a_step_is_one_step() {
-    assert_eq!(steps(1), [1]);
-    assert_eq!(steps(999), [999]);
+fn a_count_one_over_a_batch_boundary_has_a_batch_of_one() {
+    assert_eq!(batches(201, size(100)), [0..100, 100..200, 200..201]);
 }
 
 #[test]
-fn no_count_has_no_step() {
-    assert_eq!(steps(0), Vec::<usize>::new());
+fn a_count_under_a_batch_is_one_batch() {
+    assert_eq!(batches(1, size(100)), [0..1]);
+    assert_eq!(batches(99, size(100)), [0..99]);
+}
+
+#[test]
+fn no_count_has_no_batch() {
+    assert_eq!(batches(0, size(100)), Vec::<Range<usize>>::new());
+}
+
+#[test]
+fn a_batch_of_one_opens_one_connection_at_a_time() {
+    assert_eq!(batches(3, size(1)), [0..1, 1..2, 2..3]);
+}
+
+#[test]
+fn the_batches_of_the_count_of_the_brief_cover_it_once_without_a_gap() {
+    let all = batches(20_000, BATCH);
+
+    assert_eq!(all.first().map(|batch| batch.start), Some(0));
+    assert_eq!(all.last().map(|batch| batch.end), Some(20_000));
+    assert!(all.windows(2).all(|pair| pair[0].end == pair[1].start));
+    assert!(all.iter().all(|batch| batch.len() <= BATCH.get()));
+}
+
+const LIFE: Duration = Duration::from_mins(15);
+
+#[test]
+fn a_token_just_under_half_its_life_is_not_refreshed() {
+    assert!(!token_refresh_due(
+        Duration::from_secs(450) - Duration::from_nanos(1),
+        LIFE
+    ));
+}
+
+#[test]
+fn a_token_at_half_its_life_is_refreshed() {
+    assert!(token_refresh_due(Duration::from_secs(450), LIFE));
+}
+
+#[test]
+fn a_token_past_half_its_life_is_refreshed() {
+    assert!(token_refresh_due(
+        Duration::from_secs(450) + Duration::from_nanos(1),
+        LIFE
+    ));
+    assert!(token_refresh_due(LIFE, LIFE));
+}
+
+#[test]
+fn a_new_token_is_not_refreshed() {
+    assert!(!token_refresh_due(Duration::ZERO, LIFE));
+}
+
+#[test]
+fn half_of_an_odd_life_is_not_rounded_down() {
+    let life = Duration::from_nanos(3);
+
+    assert!(!token_refresh_due(Duration::from_nanos(1), life));
+    assert!(token_refresh_due(Duration::from_nanos(2), life));
+}
+
+#[test]
+fn an_age_too_long_to_double_is_refreshed() {
+    assert!(token_refresh_due(Duration::MAX, LIFE));
+}
+
+#[test]
+fn the_deadline_of_a_held_call_is_out_of_reach_of_the_longest_run_and_within_the_node_s_cap() {
+    let longest_run = Duration::from_hours(1);
+    let cap = Duration::from(CapsConfig::default().max_timeout);
+
+    assert!(HELD_CALL_TIMEOUT >= longest_run * 3);
+    assert!(HELD_CALL_TIMEOUT <= cap);
 }
 
 #[test]
