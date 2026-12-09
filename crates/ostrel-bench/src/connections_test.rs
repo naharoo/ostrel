@@ -106,12 +106,17 @@ fn an_age_too_long_to_double_is_refreshed() {
 }
 
 #[test]
-fn the_deadline_of_a_held_call_is_out_of_reach_of_the_longest_run_and_within_the_node_s_cap() {
+fn the_deadline_of_a_held_call_is_not_under_the_longest_run_and_within_the_node_s_cap() {
     let longest_run = Duration::from_hours(1);
     let cap = Duration::from(CapsConfig::default().max_timeout);
 
-    assert!(HELD_CALL_TIMEOUT >= longest_run * 3);
+    assert!(HELD_CALL_TIMEOUT >= longest_run);
     assert!(HELD_CALL_TIMEOUT <= cap);
+}
+
+#[test]
+fn the_deadline_of_a_held_call_is_the_longest_the_dedup_window_of_the_contracts_allows() {
+    assert_eq!(HELD_CALL_TIMEOUT, Duration::from_hours(1));
 }
 
 #[test]
