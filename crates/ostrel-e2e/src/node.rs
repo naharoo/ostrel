@@ -12,7 +12,7 @@ use tokio::sync::watch;
 use crate::node_config::{Extra, NodeConfig, REDIS_URL_VAR, SIGNING_KEYS_VAR, Timing};
 use crate::ports::Ports;
 use crate::proxy::Proxy;
-use crate::shared_clock::{CLOCK_FILE_NAME, CLOCK_FILE_VAR};
+use crate::shared_clock::{CLOCK_FILE_NAME, CLOCK_FILE_VAR, CLOCK_TOKEN_VAR};
 use crate::wait::{GRACE, POLL_INTERVAL, Stalled, bounded};
 
 /// How long any read of a node's ops port is given before it fails: the suite's own failure bound.
@@ -164,6 +164,7 @@ pub struct Node {
     config_path: PathBuf,
     http: reqwest::Client,
     redis_relay: Option<Proxy>,
+    clock_token: String,
 }
 
 impl Node {
@@ -200,6 +201,7 @@ impl Node {
             .dir
             .join(format!("node-{}.yaml", uuid::Uuid::now_v7()));
         std::fs::write(&config_path, config.render()).map_err(StartError::Config)?;
+        let clock_token = uuid::Uuid::now_v7().to_string();
         let mut command = Command::new(&launch.binary);
         if let Some(level) = &launch.extra.log_level {
             command.arg("--log-level").arg(level);
@@ -215,7 +217,9 @@ impl Node {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         if launch.extra.options.manual_clock {
-            command.env(CLOCK_FILE_VAR, launch.dir.join(CLOCK_FILE_NAME));
+            command
+                .env(CLOCK_FILE_VAR, launch.dir.join(CLOCK_FILE_NAME))
+                .env(CLOCK_TOKEN_VAR, &clock_token);
         }
         let mut child = command.spawn().map_err(StartError::Spawn)?;
         let logs = Logs::default();
@@ -232,6 +236,7 @@ impl Node {
             config_path,
             http: reqwest::Client::new(),
             redis_relay,
+            clock_token,
         };
         node.until_ready().await?;
         Ok(node)
@@ -387,6 +392,11 @@ impl Node {
             within,
         })?;
         Ok(self.logs.completed_after_exit(status, GRACE).await?)
+    }
+
+    /// The name under which this launch of the node acknowledges the moves of the manual clock.
+    pub fn clock_token(&self) -> &str {
+        &self.clock_token
     }
 
     /// The process id of the node, until it has exited: a process that exited and was not yet waited for has

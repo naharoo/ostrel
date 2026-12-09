@@ -9,11 +9,17 @@ use std::sync::Arc;
 
 use ostrel_backend::Clock;
 
-use ostrel_e2e::shared_clock::{CLOCK_FILE_VAR, FileClock, follow_advances};
+use ostrel_e2e::shared_clock::{CLOCK_FILE_VAR, CLOCK_TOKEN_VAR, FileClock, follow_advances};
 
 fn main() -> std::process::ExitCode {
     if let Some(path) = std::env::var_os(CLOCK_FILE_VAR) {
         let path = std::path::PathBuf::from(path);
+        let Some(token) = std::env::var(CLOCK_TOKEN_VAR)
+            .ok()
+            .filter(|t| !t.is_empty())
+        else {
+            return failed(&format_args!("{CLOCK_TOKEN_VAR} names no launch"));
+        };
         let clock = match FileClock::new(path.clone()) {
             Ok(clock) => Arc::new(clock),
             Err(error) => return failed(&error),
@@ -22,7 +28,7 @@ fn main() -> std::process::ExitCode {
         ostrel_core::node_clock::forced_refresh::install_local_clock(
             Arc::clone(&clock) as Arc<dyn Clock>
         );
-        follow_advances(path, clock);
+        follow_advances(path, token, clock);
     }
     ostrel::entry::start()
 }

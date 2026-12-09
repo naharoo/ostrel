@@ -13,6 +13,9 @@ use ostrel_proto::identifiers::Ts;
 
 /// The environment variable that names the offset file a node reads its clock from.
 pub const CLOCK_FILE_VAR: &str = "OSTREL_E2E_CLOCK_FILE";
+/// The environment variable that names one launch of a node process, under which it acknowledges the moves of the
+/// clock. A process id is no name for it: a node that starts later may be given the id of one that ended.
+pub const CLOCK_TOKEN_VAR: &str = "OSTREL_E2E_CLOCK_TOKEN";
 /// The name of the offset file in the directory of a cluster.
 pub const CLOCK_FILE_NAME: &str = "clock-offset";
 
@@ -59,24 +62,24 @@ impl ClockFile {
         &self.path
     }
 
-    /// Says that the process `pid` has read Backend time again with the clock at `offset`, so that its own
+    /// Says that the launch `token` has read Backend time again with the clock at `offset`, so that its own
     /// timestamps are in the new time.
-    pub fn acknowledge(&self, pid: u32, offset: Duration) -> Result<(), ClockFileError> {
+    pub fn acknowledge(&self, token: &str, offset: Duration) -> Result<(), ClockFileError> {
         let micros =
             i64::try_from(offset.as_micros()).map_err(|_overflow| ClockFileError::Overflow)?;
-        write_whole(&self.acknowledgement_path(pid), micros)
+        write_whole(&self.acknowledgement_path(token), micros)
     }
 
-    /// The offset the process `pid` last said it had read, if it said so.
-    pub fn acknowledged(&self, pid: u32) -> Option<Duration> {
-        let content = std::fs::read_to_string(self.acknowledgement_path(pid)).ok()?;
+    /// The offset the launch `token` last said it had read, if it said so.
+    pub fn acknowledged(&self, token: &str) -> Option<Duration> {
+        let content = std::fs::read_to_string(self.acknowledgement_path(token)).ok()?;
         let micros = u64::try_from(parse(&content)?).ok()?;
         Some(Duration::from_micros(micros))
     }
 
-    fn acknowledgement_path(&self, pid: u32) -> PathBuf {
+    fn acknowledgement_path(&self, token: &str) -> PathBuf {
         self.path
-            .with_file_name(format!("{ACKNOWLEDGEMENT_PREFIX}{pid}"))
+            .with_file_name(format!("{ACKNOWLEDGEMENT_PREFIX}{token}"))
     }
 
     /// How far the clock is ahead of the system clock.
@@ -137,23 +140,37 @@ const LOOK_INTERVAL: Duration = Duration::from_millis(5);
 ///
 /// A file the process cannot read, or a move it cannot carry into its clock, ends the process: a node that
 /// went on with a clock that stopped following the scenario would fail the scenario in some other way.
-pub fn follow_advances(path: PathBuf, clock: Arc<FileClock>) {
+pub fn follow_advances(path: PathBuf, token: String, clock: Arc<FileClock>) {
     let file = ClockFile::at(path);
-    let pid = std::process::id();
     std::thread::spawn(move || {
         let mut seen = None;
         loop {
-            let looked = look(&file, &clock, &mut seen).unwrap_or_else(|error| stop(&error));
-            if let Some(offset) = looked {
+            step(&file, &clock, &token, &mut seen, || {
                 let request = ostrel_core::node_clock::forced_refresh::request();
                 while ostrel_core::node_clock::forced_refresh::refreshed() < request {
                     std::thread::sleep(LOOK_INTERVAL);
                 }
-                drop(file.acknowledge(pid, offset));
-            }
+            })
+            .unwrap_or_else(|error| stop(&error));
             std::thread::sleep(LOOK_INTERVAL);
         }
     });
+}
+
+/// One look at the offset file: a new offset is carried into the clock, `until_refreshed` returns once the
+/// node's clocks have read Backend time again, and only then is the offset acknowledged under `token`.
+fn step(
+    file: &ClockFile,
+    clock: &FileClock,
+    token: &str,
+    seen: &mut Option<Duration>,
+    until_refreshed: impl FnOnce(),
+) -> Result<(), ClockFileError> {
+    let Some(offset) = look(file, clock, seen)? else {
+        return Ok(());
+    };
+    until_refreshed();
+    file.acknowledge(token, offset)
 }
 
 #[expect(

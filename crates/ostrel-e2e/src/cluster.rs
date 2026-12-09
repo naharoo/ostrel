@@ -29,7 +29,9 @@ use crate::redis::{Redis, RedisUnavailable, Server};
 use crate::registration_credits::{renewed, served};
 use crate::responder_args::ResponderArgs;
 use crate::responder_process::ResponderProcess;
-use crate::shared_clock::{CLOCK_FILE_NAME, CLOCK_FILE_VAR, ClockFile, ClockFileError};
+use crate::shared_clock::{
+    CLOCK_FILE_NAME, CLOCK_FILE_VAR, CLOCK_TOKEN_VAR, ClockFile, ClockFileError,
+};
 use crate::wait::{GRACE, Stalled, until};
 
 /// The environment variable the CLI reads its control token from.
@@ -191,7 +193,7 @@ impl Cluster {
         for node in &self.nodes {
             until("a node reading the advanced clock", GRACE, || async move {
                 match node.pid() {
-                    Some(pid) => (clock.acknowledged(pid)? >= reached).then_some(()),
+                    Some(_) => (clock.acknowledged(node.clock_token())? >= reached).then_some(()),
                     None => Some(()),
                 }
             })
@@ -896,7 +898,9 @@ async fn migrate(launch: &Launch) -> Result<(), ClusterError> {
         .env(REDIS_URL_VAR, &launch.redis_url)
         .env(SIGNING_KEYS_VAR, launch.extra.options.signing_keys_json());
     if launch.extra.options.manual_clock {
-        migrating.env(CLOCK_FILE_VAR, launch.dir.join(CLOCK_FILE_NAME));
+        migrating
+            .env(CLOCK_FILE_VAR, launch.dir.join(CLOCK_FILE_NAME))
+            .env(CLOCK_TOKEN_VAR, uuid::Uuid::now_v7().to_string());
     }
     let ran = migrating.stdin(Stdio::null()).output().await?;
     if ran.status.success() {
