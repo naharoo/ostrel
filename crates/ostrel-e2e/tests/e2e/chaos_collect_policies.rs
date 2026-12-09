@@ -9,7 +9,7 @@
 //! decides at once and cancels the branch of the dead group (`COLLECT_SATISFIED`); a policy that needs the dead
 //! group's branch decides when its lease ends.
 
-use ostrel_e2e::chaos::{Chaos, REPLAY_VAR, SEEDS, seed_of_case};
+use ostrel_e2e::chaos::{Chaos, REPLAY_VAR, seed_of_case};
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::raw_client::{RawClient, RawStream};
 use ostrel_e2e::responder_process::ResponderProcess;
@@ -31,6 +31,11 @@ use crate::support::{
 
 const GROUPS: [&str; 3] = ["east", "north", "south"];
 const NODES: usize = 4;
+
+/// The shared seeds leave a combination of the family unreached: these four reach every group that dies, every
+/// node it is hit through, a caller on the node of the dead group, on a node of a surviving group and on a node
+/// with no responder, and a standby on another node than the dead responder's.
+const COLLECT_SEEDS: [u64; 4] = [1, 3, 32, 9];
 /// A branch as an assertion reads it: group, code, what was executed, detail code and attempts.
 type Seen = (String, WireCode, WireExecuted, String, u32);
 
@@ -43,6 +48,8 @@ struct Schedule {
     /// The node the responders of the first group reach the cluster through; the others follow in order.
     first_group_node: usize,
     caller_node: usize,
+    /// The node the standby of the dead group reaches the cluster through, where a branch is redelivered.
+    standby_node: usize,
 }
 
 fn schedule_of(chaos: &mut Chaos) -> Schedule {
@@ -50,6 +57,7 @@ fn schedule_of(chaos: &mut Chaos) -> Schedule {
         killed: chaos.which_of("group killed", [0_usize, 1, 2]),
         caller_node: chaos.which_of("caller node", [0_usize, 1, 2, 3]),
         first_group_node: chaos.which_of("node of the first group", [0_usize, 1, 2, 3]),
+        standby_node: chaos.which_of("node of the standby", [0_usize, 1, 2, 3]),
     }
 }
 
@@ -243,7 +251,13 @@ fn group_name(group: usize) -> &'static str {
 
 fn seeded(case: usize) -> Result<(Schedule, Chaos), Box<dyn std::error::Error>> {
     let replay = std::env::var(REPLAY_VAR).ok();
-    let mut chaos = Chaos::seeded(seed_of_case(case, replay.as_deref())?);
+    let seed = match replay.as_deref() {
+        Some(_) => seed_of_case(case, replay.as_deref())?,
+        None => *COLLECT_SEEDS
+            .get(case)
+            .ok_or("the case has no committed seed")?,
+    };
+    let mut chaos = Chaos::seeded(seed);
     Ok((schedule_of(&mut chaos), chaos))
 }
 
@@ -460,7 +474,7 @@ async fn play_redelivery(schedule: Schedule) -> Test {
             .await?;
     }
     let mut standby = cluster.broadcast_responder(
-        schedule.node_hit(),
+        schedule.standby_node,
         GROUPS.get(schedule.killed).ok_or("no such group")?,
         2,
     )?;
@@ -519,7 +533,7 @@ async fn play_redelivery(schedule: Schedule) -> Test {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_broadcast_nothing_decides_fails_the_wait_for_its_final_frame_at_the_bound_of_the_wait()
 -> Test {
-    let schedule = schedule_of(&mut Chaos::seeded(SEEDS[0]));
+    let schedule = schedule_of(&mut Chaos::seeded(COLLECT_SEEDS[0]));
     let plan = all();
     let (cluster, responders) = serving_groups(schedule, plan.op).await?;
     let [killed_script, first_script, second_script] = &plan.scripts;
@@ -564,8 +578,10 @@ macro_rules! cases {
 
             macro_rules! case {
                 ($name:ident, $index:expr, $seed:expr) => {
-                    const _: () =
-                        assert!(SEEDS[$index] == $seed, "the case is named after its seed");
+                    const _: () = assert!(
+                        COLLECT_SEEDS[$index] == $seed,
+                        "the case is named after its seed"
+                    );
 
                     #[tokio::test(flavor = "multi_thread")]
                     async fn $name() -> Test {
@@ -575,13 +591,9 @@ macro_rules! cases {
             }
 
             case!(seed_1, 0, 1);
-            case!(seed_2, 1, 2);
-            case!(seed_3, 2, 3);
-            case!(seed_4, 3, 4);
-            case!(seed_5, 4, 5);
-            case!(seed_6, 5, 6);
-            case!(seed_7, 6, 7);
-            case!(seed_23, 7, 23);
+            case!(seed_3, 1, 3);
+            case!(seed_32, 2, 32);
+            case!(seed_9, 3, 9);
         }
     };
 }
@@ -629,8 +641,9 @@ cases!(
 cases!(all_at_least_once_redelivers_the_dead_branch, redelivered);
 
 #[test]
-fn the_committed_seeds_kill_every_group_hit_every_node_and_connect_a_caller_to_every_node() {
-    let schedules: Vec<Schedule> = SEEDS
+fn the_committed_seeds_cover_every_group_every_node_hit_every_caller_position_and_a_standby_elsewhere()
+ {
+    let schedules: Vec<Schedule> = COLLECT_SEEDS
         .iter()
         .map(|seed| schedule_of(&mut Chaos::seeded(*seed)))
         .collect();
@@ -647,4 +660,25 @@ fn the_committed_seeds_kill_every_group_hit_every_node_and_connect_a_caller_to_e
             "caller on node {node}"
         );
     }
+    assert!(
+        schedules.iter().any(|s| s.caller_node == s.node_hit()),
+        "a caller on the node of the dead group"
+    );
+    assert!(
+        schedules.iter().any(|s| {
+            s.caller_node != s.node_hit()
+                && (0..GROUPS.len()).any(|group| s.node_of_group(group) == s.caller_node)
+        }),
+        "a caller on the node of a surviving group"
+    );
+    assert!(
+        schedules
+            .iter()
+            .any(|s| (0..GROUPS.len()).all(|group| s.node_of_group(group) != s.caller_node)),
+        "a caller on a node with no responder"
+    );
+    assert!(
+        schedules.iter().any(|s| s.standby_node != s.node_hit()),
+        "a standby on another node than the dead responder's"
+    );
 }
