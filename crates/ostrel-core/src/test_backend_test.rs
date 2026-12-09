@@ -6436,3 +6436,147 @@ async fn the_fake_refuses_a_continuation_of_another_registration_or_a_garbled_on
         );
     }
 }
+
+fn reaper_claim_id(text: &str) -> ClaimId {
+    ClaimId::try_from(text).expect("a test claim id is not empty")
+}
+
+async fn fake_with_a_due_dispatch() -> (Arc<ManualClock>, FakeBackend, CallId) {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+    clock.advance(Duration::from_secs(5)).unwrap();
+    (clock, backend, call.call_id)
+}
+
+#[tokio::test]
+async fn the_fake_returns_the_same_entries_to_a_claim_sent_again_and_hides_them_afresh() {
+    let (clock, backend, call_id) = fake_with_a_due_dispatch().await;
+    let id = reaper_claim_id("reaper-a");
+    let first = backend
+        .claim_expired_repeatable(id.clone(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .await
+        .unwrap();
+    clock.advance(Duration::from_secs(10)).unwrap();
+
+    let again = backend
+        .claim_expired_repeatable(id, ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .await
+        .unwrap();
+    clock.advance(Duration::from_secs(25)).unwrap();
+    let other = backend
+        .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .await
+        .unwrap();
+
+    assert_eq!(first.len(), 1);
+    assert_eq!(again, first);
+    assert_eq!(first[0].subject(), &ExpirySubject::Call(call_id));
+    assert_eq!(
+        other,
+        Vec::new(),
+        "the repeat hid the entry for a whole claim ttl"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_refuses_a_claim_id_sent_again_with_another_batch() {
+    let (_clock, backend, _call_id) = fake_with_a_due_dispatch().await;
+    let id = reaper_claim_id("reaper-a");
+    backend
+        .claim_expired_repeatable(id.clone(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .await
+        .unwrap();
+
+    let reused = backend
+        .claim_expired_repeatable(id, ExpiryKind::Dispatch, 5, CLAIM_TTL)
+        .await;
+
+    assert!(
+        matches!(reused, Err(BackendError::Invalid { .. })),
+        "{reused:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_makes_the_entries_of_a_released_claim_due_at_once_and_forgets_the_claim() {
+    let (_clock, backend, _call_id) = fake_with_a_due_dispatch().await;
+    let id = reaper_claim_id("reaper-a");
+    let claimed = backend
+        .claim_expired_repeatable(id.clone(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .await
+        .unwrap();
+
+    backend
+        .release_expired(ExpiryKind::Dispatch, &id)
+        .await
+        .unwrap();
+    backend
+        .release_expired(ExpiryKind::Dispatch, &id)
+        .await
+        .unwrap();
+    let other = backend
+        .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .await
+        .unwrap();
+    let released_again = backend
+        .claim_expired_repeatable(id, ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .await
+        .unwrap();
+
+    assert_eq!(other, claimed);
+    assert_eq!(
+        released_again,
+        Vec::new(),
+        "the other claim holds the entry now"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_does_not_return_what_another_claim_took_after_the_hold_lapsed() {
+    let (clock, backend, _call_id) = fake_with_a_due_dispatch().await;
+    let id = reaper_claim_id("reaper-a");
+    backend
+        .claim_expired_repeatable(id.clone(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .await
+        .unwrap();
+    clock.advance(CLAIM_TTL).unwrap();
+    let taken = backend
+        .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .await
+        .unwrap();
+
+    let repeated = backend
+        .claim_expired_repeatable(id, ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .await
+        .unwrap();
+
+    assert_eq!(taken.len(), 1);
+    assert_eq!(repeated, Vec::new());
+}
+
+#[tokio::test]
+async fn the_fake_applies_a_claim_by_id_whose_answer_the_test_loses() {
+    let (_clock, backend, _call_id) = fake_with_a_due_dispatch().await;
+    let id = reaper_claim_id("reaper-a");
+    backend.fail(FailingMethod::ClaimExpiredAnswerLost, 1);
+
+    let lost = backend
+        .claim_expired_repeatable(id.clone(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .await;
+    let repeated = backend
+        .claim_expired_repeatable(id, ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .await
+        .unwrap();
+
+    assert!(
+        matches!(lost, Err(BackendError::Ambiguous { .. })),
+        "{lost:?}"
+    );
+    assert_eq!(
+        repeated.len(),
+        1,
+        "the lost claim was applied and the repeat returns it"
+    );
+}

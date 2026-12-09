@@ -143,9 +143,15 @@ pub(crate) enum FakeCall {
         excluded: BTreeSet<String>,
     },
     ClaimExpired {
+        /// The id of a claim a reaper may repeat or release; none for an anonymous claim.
+        claim_id: Option<ClaimId>,
         kind: ExpiryKind,
         batch: u32,
         claim_ttl: Duration,
+    },
+    ReleaseExpired {
+        kind: ExpiryKind,
+        claim_id: ClaimId,
     },
     AckExpired {
         kind: ExpiryKind,
@@ -188,6 +194,9 @@ pub(crate) enum FailingMethod {
     BranchResults,
     Calls,
     ClaimExpired,
+    /// The claim by id is made and its answer is lost: the call answers `Ambiguous`.
+    ClaimExpiredAnswerLost,
+    ReleaseExpired,
     AckExpired,
     Sweep,
     Now,
@@ -588,6 +597,14 @@ struct StoredRegistration {
     expires_at: Ts,
 }
 
+/// A claim made by id: what it was asked and which entries it hid.
+struct FakeExpiryClaim {
+    batch: u32,
+    claim_ttl: Duration,
+    hidden_until: Ts,
+    subjects: Vec<ExpirySubject>,
+}
+
 #[derive(Default)]
 struct FakeState {
     calls: Vec<FakeCall>,
@@ -635,6 +652,8 @@ struct FakeState {
     /// For each entry a claim hides, when it was due before the claim and until when the claim hides it. An
     /// entry whose time is no longer the hold was moved or created again since, and an acknowledgement leaves it.
     holds: HashMap<(ExpiryKind, ExpirySubject), (Ts, Ts)>,
+    /// The live claims reapers may repeat or release, by kind and claim id.
+    expiry_claims: BTreeMap<(ExpiryKind, ClaimId), FakeExpiryClaim>,
     /// What the transitions published, in order, on the channels that carry it.
     published: Vec<(Channel, Event)>,
     /// The open subscriptions: the channels each holds, and where its events go.
@@ -1199,6 +1218,88 @@ impl FakeBackend {
     /// `claim_expired` as the port specifies it: up to `batch` entries of `kind` that are due by Backend time,
     /// earliest first, each re-scheduled to `claim_ttl` from now so that no other reaper sees it while this one
     /// handles it, and so that it comes due again if the reaper never finishes.
+    /// `claim_expired_repeatable` as the port specifies it: while the claim is live a replay returns the entries
+    /// it still holds and hides them afresh; a lapsed claim is forgotten and the id claims afresh.
+    fn apply_claim_expired_repeatable(
+        &self,
+        claim_id: ClaimId,
+        kind: ExpiryKind,
+        batch: u32,
+        claim_ttl: Duration,
+    ) -> Result<Vec<Expired>> {
+        let now = self.clock.now();
+        let mut state = self.state();
+        if failing(&mut state, FailingMethod::ClaimExpired) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
+        if batch == 0 {
+            return Err(BackendError::Invalid {
+                detail: "a claim of expired entries needs a batch of at least one entry".to_owned(),
+            });
+        }
+        let hidden_until = expires_at(now, claim_ttl).map_err(|error| BackendError::Invalid {
+            detail: error.to_string(),
+        })?;
+        state
+            .expiry_claims
+            .retain(|_, claim| claim.hidden_until > now);
+        let key = (kind, claim_id);
+        let held = match state.expiry_claims.get(&key) {
+            Some(claim) if claim.batch != batch || claim.claim_ttl != claim_ttl => {
+                return Err(BackendError::Invalid {
+                    detail: "a claim id was sent again with another batch or claim ttl".to_owned(),
+                });
+            }
+            Some(claim) => Some(held_by(&state, kind, claim)),
+            None => None,
+        };
+        let entries = match held {
+            Some(subjects) => {
+                let mut held: Vec<(ExpiryId, ExpirySubject)> = subjects
+                    .into_iter()
+                    .map(|subject| {
+                        let (id, _) = state.expiry[&(kind, subject.clone())].clone();
+                        (id, subject)
+                    })
+                    .collect();
+                held.sort_by(|left, right| left.0.cmp(&right.0));
+                held
+            }
+            None => claim_due(&state, kind, now, batch),
+        };
+        for (id, subject) in &entries {
+            let due_at = state
+                .holds
+                .get(&(kind, subject.clone()))
+                .map_or(now, |(due_at, _)| *due_at);
+            state
+                .expiry
+                .insert((kind, subject.clone()), (id.clone(), hidden_until));
+            state
+                .holds
+                .insert((kind, subject.clone()), (due_at, hidden_until));
+        }
+        state.expiry_claims.insert(
+            key,
+            FakeExpiryClaim {
+                batch,
+                claim_ttl,
+                hidden_until,
+                subjects: entries.iter().map(|(_, subject)| subject.clone()).collect(),
+            },
+        );
+        if failing(&mut state, FailingMethod::ClaimExpiredAnswerLost) {
+            return scripted(|source| BackendError::Ambiguous { source });
+        }
+        Ok(entries
+            .into_iter()
+            .map(|(id, subject)| {
+                Expired::new(id, kind, subject)
+                    .expect("the index pairs a kind with its own subject")
+            })
+            .collect())
+    }
+
     fn apply_claim_expired(
         &self,
         kind: ExpiryKind,
@@ -3059,6 +3160,46 @@ fn attempt_ref(call_id: CallId, attempt: AttemptNumber) -> AttemptRef {
     }
 }
 
+/// The subjects `claim` still holds: not acknowledged, moved or claimed again since it hid them.
+fn held_by(state: &FakeState, kind: ExpiryKind, claim: &FakeExpiryClaim) -> Vec<ExpirySubject> {
+    claim
+        .subjects
+        .iter()
+        .filter(|subject| {
+            let key = (kind, (*subject).clone());
+            state
+                .expiry
+                .get(&key)
+                .is_some_and(|(_, due_at)| *due_at == claim.hidden_until)
+                && state
+                    .holds
+                    .get(&key)
+                    .is_some_and(|(_, hold)| *hold == claim.hidden_until)
+        })
+        .cloned()
+        .collect()
+}
+
+/// The ids and subjects of up to `batch` entries of `kind` due at `now`, earliest due first.
+fn claim_due(
+    state: &FakeState,
+    kind: ExpiryKind,
+    now: Ts,
+    batch: u32,
+) -> Vec<(ExpiryId, ExpirySubject)> {
+    let mut due: Vec<(Ts, ExpiryId, ExpirySubject)> = state
+        .expiry
+        .iter()
+        .filter(|((entry_kind, _), (_, due_at))| *entry_kind == kind && *due_at <= now)
+        .map(|((_, subject), (id, due_at))| (*due_at, id.clone(), subject.clone()))
+        .collect();
+    due.sort_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)));
+    due.truncate(usize::try_from(batch).unwrap_or(usize::MAX));
+    due.into_iter()
+        .map(|(_, id, subject)| (id, subject))
+        .collect()
+}
+
 /// Whether this call of `method` is one a test made fail, counting it off.
 fn failing(state: &mut FakeState, method: FailingMethod) -> bool {
     if let Some(passing) = state.passing.get_mut(&method)
@@ -4155,6 +4296,7 @@ impl Backend for FakeBackend {
         claim_ttl: Duration,
     ) -> Result<Vec<Expired>> {
         self.record(FakeCall::ClaimExpired {
+            claim_id: None,
             kind,
             batch,
             claim_ttl,
@@ -4164,15 +4306,41 @@ impl Backend for FakeBackend {
 
     async fn claim_expired_repeatable(
         &self,
-        _claim_id: ClaimId,
+        claim_id: ClaimId,
         kind: ExpiryKind,
         batch: u32,
         claim_ttl: Duration,
     ) -> Result<Vec<Expired>> {
-        self.claim_expired(kind, batch, claim_ttl).await
+        self.record(FakeCall::ClaimExpired {
+            claim_id: Some(claim_id.clone()),
+            kind,
+            batch,
+            claim_ttl,
+        });
+        self.apply_claim_expired_repeatable(claim_id, kind, batch, claim_ttl)
     }
 
-    async fn release_expired(&self, _kind: ExpiryKind, _claim_id: &ClaimId) -> Result<()> {
+    async fn release_expired(&self, kind: ExpiryKind, claim_id: &ClaimId) -> Result<()> {
+        self.record(FakeCall::ReleaseExpired {
+            kind,
+            claim_id: claim_id.clone(),
+        });
+        let now = self.clock.now();
+        let mut state = self.state();
+        if failing(&mut state, FailingMethod::ReleaseExpired) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
+        let Some(claim) = state.expiry_claims.remove(&(kind, claim_id.clone())) else {
+            return Ok(());
+        };
+        if claim.hidden_until <= now {
+            return Ok(());
+        }
+        for subject in held_by(&state, kind, &claim) {
+            if let Some((_, due_at)) = state.expiry.get_mut(&(kind, subject)) {
+                *due_at = now;
+            }
+        }
         Ok(())
     }
 
