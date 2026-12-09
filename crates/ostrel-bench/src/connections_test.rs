@@ -7,7 +7,7 @@ use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
 
 use crate::connections::{
     BATCH, Bound, FactsError, HELD_CALL_TIMEOUT, Held, Lost, OpenFiles, StreamRead, Tally, Verdict,
-    batches, capacity_line, classify, open_files_of_limits, resident_bytes_of_status,
+    batches, capacity_line, classify, limits_line, open_files_of_limits, resident_bytes_of_status,
     responder_capacities, tally, token_refresh_due, verdict_of,
 };
 use crate::refusal::Refused;
@@ -343,6 +343,7 @@ fn held(held: usize, resident_mib: u64, bound: Option<Bound>) -> Held {
         held,
         lost: Vec::new(),
         unconfirmed: 0,
+        resident_before_bytes: 0,
         resident_bytes: resident_mib * MIB,
         bound,
     }
@@ -359,7 +360,7 @@ fn lost(reason: &str, count: usize) -> Lost {
 fn a_run_that_held_the_count_asked_says_nothing_stopped_it() {
     assert_eq!(
         capacity_line(&held(20_000, 810, None)),
-        "connections: asked 20000, held 20000, node resident 810.0 MiB at that count; measured once, as a capacity and not a latency, so it has no spread; stopped by: nothing, the count asked was held"
+        "connections: asked 20000, held 20000, node resident 0.0 MiB before the first open, 810.0 MiB at the memory read, a difference of +810.0 MiB, +41.5 KiB per held connection; measured once, as a capacity and not a latency, so it has no spread; stopped by: nothing, the count asked was held"
     );
 }
 
@@ -367,7 +368,7 @@ fn a_run_that_held_the_count_asked_says_nothing_stopped_it() {
 fn a_run_that_stopped_says_what_bounded_it() {
     assert_eq!(
         capacity_line(&held(11_000, 450, Some(Bound::HarnessPorts))),
-        "connections: asked 20000, held 11000, node resident 450.0 MiB at that count; measured once, as a capacity and not a latency, so it has no spread; stopped by: the harness ran out of local ports to connect from: a limit of the machine, not of the node"
+        "connections: asked 20000, held 11000, node resident 0.0 MiB before the first open, 450.0 MiB at the memory read, a difference of +450.0 MiB, +41.9 KiB per held connection; measured once, as a capacity and not a latency, so it has no spread; stopped by: the harness ran out of local ports to connect from: a limit of the machine, not of the node"
     );
 }
 
@@ -382,7 +383,7 @@ fn a_run_that_lost_calls_before_the_memory_was_read_tells_how_many_and_with_what
 
     assert_eq!(
         capacity_line(&run),
-        "connections: asked 20000, held 19990 of 20000 opened (10 lost: OVERLOADED 7, stream closed 3), node resident 810.0 MiB at that count; measured once, as a capacity and not a latency, so it has no spread; stopped by: nothing refused an open: 20000 of 20000 were opened and 19990 stayed live"
+        "connections: asked 20000, held 19990 of 20000 opened (10 lost: OVERLOADED 7, stream closed 3), node resident 0.0 MiB before the first open, 810.0 MiB at the memory read, a difference of +810.0 MiB, +41.5 KiB per held connection; measured once, as a capacity and not a latency, so it has no spread; stopped by: nothing refused an open: 20000 of 20000 were opened and 19990 stayed live"
     );
 }
 
@@ -397,7 +398,7 @@ fn a_run_that_lost_one_call_says_so_in_the_same_words() {
 
     assert_eq!(
         capacity_line(&run),
-        "connections: asked 20000, held 10 of 11 opened (1 lost: OVERLOADED 1), node resident 5.0 MiB at that count; measured once, as a capacity and not a latency, so it has no spread; stopped by: the node refused: x"
+        "connections: asked 20000, held 10 of 11 opened (1 lost: OVERLOADED 1), node resident 0.0 MiB before the first open, 5.0 MiB at the memory read, a difference of +5.0 MiB, +512.0 KiB per held connection; measured once, as a capacity and not a latency, so it has no spread; stopped by: the node refused: x"
     );
 }
 
@@ -502,7 +503,7 @@ fn a_run_with_unconfirmed_calls_tells_them_apart_from_the_lost() {
 
     assert_eq!(
         capacity_line(&run),
-        "connections: asked 20000, held 19985 of 20000 opened (10 lost: OVERLOADED 7, stream closed before its result 3; 5 unconfirmed), node resident 810.0 MiB at that count; measured once, as a capacity and not a latency, so it has no spread; stopped by: nothing refused an open: 20000 of 20000 were opened and 19985 stayed live"
+        "connections: asked 20000, held 19985 of 20000 opened (10 lost: OVERLOADED 7, stream closed before its result 3; 5 unconfirmed), node resident 0.0 MiB before the first open, 810.0 MiB at the memory read, a difference of +810.0 MiB, +41.5 KiB per held connection; measured once, as a capacity and not a latency, so it has no spread; stopped by: nothing refused an open: 20000 of 20000 were opened and 19985 stayed live"
     );
 }
 
@@ -517,7 +518,7 @@ fn a_run_with_only_unconfirmed_calls_says_only_that() {
 
     assert_eq!(
         capacity_line(&run),
-        "connections: asked 20000, held 2 of 3 opened (1 unconfirmed), node resident 5.0 MiB at that count; measured once, as a capacity and not a latency, so it has no spread; stopped by: the node answered UNAUTHENTICATED to the access token the harness presented: the harness's own token, not a refusal of the node"
+        "connections: asked 20000, held 2 of 3 opened (1 unconfirmed), node resident 0.0 MiB before the first open, 5.0 MiB at the memory read, a difference of +5.0 MiB, +2560.0 KiB per held connection; measured once, as a capacity and not a latency, so it has no spread; stopped by: the node answered UNAUTHENTICATED to the access token the harness presented: the harness's own token, not a refusal of the node"
     );
 }
 
@@ -564,6 +565,70 @@ fn a_run_with_no_bound_that_held_fewer_than_asked_does_not_say_the_count_was_hel
 
     assert_eq!(
         capacity_line(&run),
-        "connections: asked 20000, held 1140 of 20000 opened (18860 lost: DEADLINE_EXCEEDED 18860), node resident 911.0 MiB at that count; measured once, as a capacity and not a latency, so it has no spread; stopped by: nothing refused an open: 20000 of 20000 were opened and 1140 stayed live"
+        "connections: asked 20000, held 1140 of 20000 opened (18860 lost: DEADLINE_EXCEEDED 18860), node resident 0.0 MiB before the first open, 911.0 MiB at the memory read, a difference of +911.0 MiB, +818.3 KiB per held connection; measured once, as a capacity and not a latency, so it has no spread; stopped by: nothing refused an open: 20000 of 20000 were opened and 1140 stayed live"
+    );
+}
+
+fn resident(before_mib: u64, after_mib: u64, held_count: usize) -> Held {
+    Held {
+        resident_before_bytes: before_mib * MIB,
+        ..held(held_count, after_mib, None)
+    }
+}
+
+fn asked_line(run: &Held) -> String {
+    let line = capacity_line(run);
+    let start = line.find("node resident").unwrap();
+    let end = line.find("; measured once").unwrap();
+    line[start..end].to_owned()
+}
+
+#[test]
+fn the_resident_memory_is_told_before_the_first_open_and_at_the_read_with_the_difference_per_held_connection()
+ {
+    assert_eq!(
+        asked_line(&resident(100, 910, 20_000)),
+        "node resident 100.0 MiB before the first open, 910.0 MiB at the memory read, a difference of +810.0 MiB, +41.5 KiB per held connection"
+    );
+}
+
+#[test]
+fn the_difference_per_held_connection_is_in_kib_of_the_held_and_not_of_the_asked() {
+    assert_eq!(
+        asked_line(&resident(50, 70, 2_000)),
+        "node resident 50.0 MiB before the first open, 70.0 MiB at the memory read, a difference of +20.0 MiB, +10.2 KiB per held connection"
+    );
+}
+
+#[test]
+fn a_node_that_read_smaller_after_the_opens_tells_a_negative_difference() {
+    assert_eq!(
+        asked_line(&resident(100, 90, 10)),
+        "node resident 100.0 MiB before the first open, 90.0 MiB at the memory read, a difference of -10.0 MiB, -1024.0 KiB per held connection"
+    );
+}
+
+#[test]
+fn a_run_that_held_nothing_has_no_difference_to_divide() {
+    assert_eq!(
+        asked_line(&resident(100, 130, 0)),
+        "node resident 100.0 MiB before the first open, 130.0 MiB at the memory read, a difference of +30.0 MiB, none held to divide it by"
+    );
+}
+
+#[test]
+fn the_descriptor_limits_of_the_harness_and_of_the_node_are_told_with_where_they_were_read() {
+    let harness = OpenFiles {
+        soft: Some(20_480),
+        hard: Some(1_048_576),
+    };
+    let node = OpenFiles {
+        soft: None,
+        hard: Some(4_096),
+    };
+
+    assert_eq!(
+        limits_line(harness, node, 4_242),
+        "open files limits, soft/hard: harness 20480/1048576 (read from /proc/self/limits), node unlimited/4096 (read from /proc/4242/limits)"
     );
 }
