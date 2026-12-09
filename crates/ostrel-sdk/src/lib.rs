@@ -72,9 +72,9 @@ pub use crate::outcome::{
 };
 pub use crate::responder::ctx::{Cancelled, Ctx, ForwardedToken, Identity, ProgressError};
 pub use crate::responder::frames::SessionViolation;
-pub use crate::responder::handler_error::{HandlerError, UndeclaredResult};
+pub use crate::responder::handler_error::HandlerError;
 pub use crate::responder::handlers::{
-    DeclaredReply, Handled, Handler, HandlerFuture, Handlers, HandlersError,
+    DeclaredReply, Handled, Handler, HandlerFuture, Handlers, HandlersError, IntoHandlers,
 };
 pub use crate::responder::labels::{InstanceLabels, InstanceLabelsError};
 pub use crate::responder::registration::RegistrationError;

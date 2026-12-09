@@ -5,8 +5,8 @@ use crate::responder::handlers::{DeclaredReply, Handled};
 
 /// The error a handler returns. A value of the op's error union becomes one with `.into()` or `?`, and
 /// `.retryable()` and `.with_message(..)` on the union do the same while setting what they name. Any other
-/// error is reported with `HandlerError::undeclared` or, on a `Result`, `.undeclared()?`: a blanket `From` for
-/// every error cannot exist beside the `From` of the op's own union, which Rust's coherence rules refuse.
+/// error, such as the error of a database, becomes an undeclared one with `?`: the generated union is no
+/// `std::error::Error`, so no declared error is converted that way by accident.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HandlerError<E> {
     reason: Reason<E>,
@@ -26,6 +26,19 @@ enum Reason<E> {
 }
 
 impl<E> HandlerError<E> {
+    /// An error the op declares, which no other conversion produces: a value of the op's error union becomes
+    /// one with `.into()` or `?`, which the generated union writes with this.
+    #[must_use]
+    pub fn declared(error: E) -> Self {
+        Self {
+            reason: Reason::Declared {
+                error,
+                retryable: false,
+                message: String::new(),
+            },
+        }
+    }
+
     /// An error the op does not declare, such as a database that refused a connection. The call ends
     /// `RESPONDER_FAILED`, and the caller and the node are told only that the handler failed with an error the
     /// op does not declare: the error and its causes go to the responder's own log.
@@ -93,31 +106,12 @@ impl<E> HandlerError<E> {
     }
 }
 
-/// Reads a failed `Result` of the handler's own work, whose error the op does not declare, as the handler's
-/// undeclared error, so that `fallible().await.undeclared()?` ends the handler with it.
-pub trait UndeclaredResult<T> {
-    /// The value, or the error as an undeclared one of the op `E`.
-    fn undeclared<E>(self) -> Result<T, HandlerError<E>>;
-}
-
-impl<T, S> UndeclaredResult<T> for Result<T, S>
+impl<D, S> From<S> for HandlerError<D>
 where
     S: std::error::Error + Send + Sync + 'static,
 {
-    fn undeclared<E>(self) -> Result<T, HandlerError<E>> {
-        self.map_err(HandlerError::undeclared)
-    }
-}
-
-impl<E> From<E> for HandlerError<E> {
-    fn from(error: E) -> Self {
-        Self {
-            reason: Reason::Declared {
-                error,
-                retryable: false,
-                message: String::new(),
-            },
-        }
+    fn from(_error: S) -> Self {
+        Self::cancelled()
     }
 }
 

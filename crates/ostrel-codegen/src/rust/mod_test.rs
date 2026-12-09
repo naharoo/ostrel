@@ -198,7 +198,12 @@ service Orders {
         "pub enum OrdersCreateError {\n    InsufficientStock(crate::pb::InsufficientStock),\n    \
          OrderAlreadyExists(crate::pb::OrderAlreadyExists),\n}",
     );
-    assert_declares(&stub, "impl std::error::Error for OrdersCreateError {}");
+    assert_does_not_declare(&stub, "impl std::error::Error for OrdersCreateError");
+    assert_declares(
+        &stub,
+        "impl From<OrdersCreateError> for HandlerError<OrdersCreateError> {\n    \
+         fn from(error: OrdersCreateError) -> Self {\n        HandlerError::declared(error)\n    }\n}",
+    );
     assert_declares(
         &stub,
         "        \"acme.orders.v1.InsufficientStock\" => {\n            \

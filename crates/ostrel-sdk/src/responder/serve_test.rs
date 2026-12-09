@@ -1060,3 +1060,79 @@ async fn a_responder_that_ends_for_another_reason_before_it_was_ready_fails_the_
     assert_eq!(ended, refused);
     assert_eq!(waiting.await, refused);
 }
+
+fn handled_twice() -> HandlersError {
+    HandlersError::OpHandledTwice {
+        op: CREATE.parse().expect("the test's own op id"),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn handlers_that_could_not_be_made_end_the_responder_with_that_error_before_it_reaches_the_node()
+ {
+    let node = FakeNode::new();
+    let serve = client_of(&node, issuing_tokens())
+        .serve(Err::<Handlers, _>(handled_twice()))
+        .group("billing")
+        .capacity(2);
+
+    let ended = serve.run().await;
+
+    assert_eq!(ended, Err(ServeError::Handlers(handled_twice())));
+    assert_eq!(node.tokens(), Vec::<String>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_handlers_of_a_second_registration_that_could_not_be_made_end_the_responder_before_it_reaches_the_node()
+ {
+    let node = FakeNode::new();
+    let serve = client_of(&node, issuing_tokens())
+        .serve(Ok::<_, HandlersError>(handlers(vec![echoing(CREATE)])))
+        .group("billing")
+        .capacity(2)
+        .and_serve(Err::<Handlers, _>(handled_twice()))
+        .group("billing")
+        .capacity(2);
+
+    let ended = serve.run().await;
+
+    assert_eq!(ended, Err(ServeError::Handlers(handled_twice())));
+    assert_eq!(node.tokens(), Vec::<String>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn handlers_that_could_not_be_made_are_the_error_the_waiter_for_readiness_hears() {
+    let node = FakeNode::new();
+    let mut serve = client_of(&node, issuing_tokens())
+        .serve(Err::<Handlers, _>(handled_twice()))
+        .group("billing")
+        .capacity(2);
+    let ready = serve.ready();
+
+    let ended = serve.run().await;
+    let waited = ready.wait().await;
+
+    assert_eq!(ended, Err(ServeError::Handlers(handled_twice())));
+    assert_eq!(waited, Err(ServeError::Handlers(handled_twice())));
+}
+
+#[tokio::test(start_paused = true)]
+async fn handlers_that_were_made_are_served_as_the_handlers_themselves_are() {
+    let node = FakeNode::new();
+    let serve = client_of(&node, issuing_tokens())
+        .serve(Ok::<_, HandlersError>(handlers(vec![echoing(CREATE)])))
+        .capacity(2);
+
+    let ended = serve.run().await;
+
+    assert_eq!(
+        ended,
+        Err(ServeError::Registration(
+            RegistrationError::InRegistration {
+                position: 1,
+                group: None,
+                source: Box::new(RegistrationError::GroupMissing),
+            }
+        ))
+    );
+}

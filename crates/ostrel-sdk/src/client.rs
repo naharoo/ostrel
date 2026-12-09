@@ -22,7 +22,7 @@ use crate::handle::{BroadcastHandle, CallHandle, Collected, decided};
 use crate::outcome::{
     Completion, Failure, Interruption, ProtocolViolation, ServerFrameKind, StreamBroken,
 };
-use crate::responder::handlers::Handlers;
+use crate::responder::handlers::IntoHandlers;
 use crate::responder::serve::Serve;
 use crate::rpc_code::RpcCode;
 use crate::snapshot::CallSnapshot;
@@ -193,7 +193,7 @@ impl Client {
 
     /// A responder of `handlers`, which serves them once it is told how and runs. It needs a group and a
     /// capacity; everything else narrows what a node sends it.
-    pub fn serve(&self, handlers: Handlers) -> Serve {
+    pub fn serve(&self, handlers: impl IntoHandlers) -> Serve {
         Serve::new(Arc::clone(&self.gateway), handlers)
     }
 

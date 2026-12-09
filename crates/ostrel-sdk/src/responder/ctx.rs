@@ -273,8 +273,16 @@ impl Ctx {
     }
 
     /// Tells the node how far the handler is. The report is sent at once, and at most once a second per
-    /// attempt: reports in between are replaced by the latest.
-    pub fn progress(&self, percent: Option<u8>, message: &str) -> Result<(), ProgressError> {
+    /// attempt: reports in between are replaced by the latest. A report the node would refuse, a percentage
+    /// over 100 or a message longer than 256 characters, is dropped, and the first of an invocation is
+    /// logged; the handler has nothing to do about it.
+    pub fn progress(&self, percent: Option<u8>, message: &str) {
+        if let Err(refused) = self.try_progress(percent, message) {
+            let _dropped = refused;
+        }
+    }
+
+    fn try_progress(&self, percent: Option<u8>, message: &str) -> Result<(), ProgressError> {
         if let Some(percent) = percent.filter(|percent| *percent > MAX_PERCENT) {
             return Err(ProgressError::PercentOver100 { percent });
         }

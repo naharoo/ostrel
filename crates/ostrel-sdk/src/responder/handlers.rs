@@ -100,6 +100,24 @@ impl std::fmt::Debug for Handler {
     }
 }
 
+/// What a responder is made of: the handlers of a contract, or the reason they could not be made, which the
+/// responder answers when it runs.
+pub trait IntoHandlers {
+    fn into_handlers(self) -> Result<Handlers, HandlersError>;
+}
+
+impl IntoHandlers for Handlers {
+    fn into_handlers(self) -> Result<Handlers, HandlersError> {
+        Ok(self)
+    }
+}
+
+impl IntoHandlers for Result<Handlers, HandlersError> {
+    fn into_handlers(self) -> Result<Handlers, HandlersError> {
+        self.map_err(|_unread| HandlersError::NoHandlers)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum HandlersError {

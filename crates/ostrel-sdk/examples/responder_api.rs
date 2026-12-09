@@ -58,8 +58,7 @@ async fn serve(ostrel: Client) -> Result<(), Box<dyn Error>> {
                 if ctx.is_cancelled() {
                     return Err(ctx.cancelled_error()); // reports CANCELLED when the node asked for the cancel
                 }
-                ctx.progress(Some(step * 10), "pricing")
-                    .map_err(HandlerError::undeclared)?; // counts for progress_interval
+                ctx.progress(Some(step * 10), "pricing"); // counts for progress_interval
                 self.stock.available().await;
             }
             Ok(pb::QuoteResponse::default())

@@ -1,4 +1,4 @@
-//! A handler that ends with `HandlerError::undeclared`, through `.undeclared()?` on the error of its own work:
+//! A handler that ends with `HandlerError::undeclared`, through `?` on the error of its own work:
 //! what the caller is told of it, what the cluster records, and that the responder serves on.
 
 use ostrel_e2e::wait::{GRACE, bounded};

@@ -6,10 +6,7 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use ostrel_sdk::{
-    Ctx, DeclaredReply, Handled, Handler, HandlerError, Handlers, HandlersError,
-    UndeclaredResult as _,
-};
+use ostrel_sdk::{Ctx, DeclaredReply, Handled, Handler, HandlerError, Handlers, HandlersError};
 use ostrel_testkit::billing_contract::{InvoicesHandler, InvoicesIssueError, pb as billing};
 use ostrel_testkit::example_contract::{
     NoticesAnnounceError, NoticesConfirmError, NoticesHandler, OrdersAmendError, OrdersCancelError,
@@ -103,7 +100,7 @@ pub enum Behaviour {
     /// Fails with an error the handler cannot name as one of the op's declared errors, as a handler does
     /// that hit a database error. Only the shipping ops can fail this way.
     Fail,
-    /// Ends `Invoices/Issue` with `HandlerError::undeclared`, through `.undeclared()?` on the error of its own work. Any
+    /// Ends `Invoices/Issue` with `HandlerError::undeclared`, through `?` on the error of its own work. Any
     /// other op answers.
     FailsUndeclared,
     /// Fails the first attempt with the declared error of `Orders/Create` marked retryable, and answers every
@@ -356,12 +353,7 @@ impl Warehouse {
             }
             Behaviour::ReportsProgress { report, finish } => {
                 self.gates.wait(&report).await;
-                if ctx
-                    .progress(Some(50), &reported_message(order_id, &self.group))
-                    .is_err()
-                {
-                    (self.report)("progress refused", order_id);
-                }
+                ctx.progress(Some(50), &reported_message(order_id, &self.group));
                 tokio::select! {
                     () = self.gates.wait(&finish) => {}
                     _stopped = ctx.cancelled() => (self.report)("cancelled", order_id),
@@ -377,9 +369,7 @@ impl Warehouse {
                     (&second, SECOND_PERCENT, SECOND_REPORT),
                 ] {
                     self.gates.wait(gate).await;
-                    if ctx.progress(Some(percent), message).is_err() {
-                        (self.report)("progress refused", order_id);
-                    }
+                    ctx.progress(Some(percent), message);
                 }
                 tokio::select! {
                     () = self.gates.wait(&finish) => {}
@@ -442,7 +432,7 @@ fn create_failure<E>(
     stock: fn(pb::InsufficientStock) -> E,
 ) -> Option<HandlerError<E>> {
     let out_of_stock = || {
-        HandlerError::from(stock(pb::InsufficientStock {
+        HandlerError::declared(stock(pb::InsufficientStock {
             sku: "A-1".to_owned(),
             available: 0,
         }))
@@ -647,7 +637,7 @@ impl InvoicesHandler for Warehouse {
     ) -> Result<billing::Invoice, HandlerError<InvoicesIssueError>> {
         self.behave(&ctx, &request.order_id).await;
         if Behaviour::of(&request.order_id) == Behaviour::FailsUndeclared {
-            storage_unavailable(&request.order_id).undeclared::<InvoicesIssueError>()?;
+            storage_unavailable(&request.order_id)?;
         }
         Ok(billing::Invoice {
             number: invoice_number(&request.order_id),

@@ -12,7 +12,7 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::gateway::{Gateway, RpcFailed};
 use crate::responder::frames::SessionViolation;
-use crate::responder::handlers::Handlers;
+use crate::responder::handlers::{Handlers, HandlersError, IntoHandlers};
 use crate::responder::registration::{Draft, RegistrationError};
 use crate::responder::registrations::Registrations;
 use crate::responder::session::{Broken, Ended, Opening, Responder, Shutdown};
@@ -27,6 +27,8 @@ const RENEWED_TOKEN_HELD: Duration = Duration::from_secs(60);
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ServeError {
+    #[error(transparent)]
+    Handlers(#[from] HandlersError),
     #[error(transparent)]
     Registration(#[from] RegistrationError),
     #[error("the responder has no access token: {0}")]
@@ -99,14 +101,14 @@ fn with_responder_labels(
 
 /// One registration the program declared: the handlers it serves, and the settings that narrow it.
 struct Declared {
-    handlers: Handlers,
+    handlers: Result<Handlers, HandlersError>,
     draft: Draft,
 }
 
 impl Declared {
-    fn of(handlers: Handlers) -> Self {
+    fn of(handlers: impl IntoHandlers) -> Self {
         Self {
-            handlers,
+            handlers: handlers.into_handlers(),
             draft: Draft::default(),
         }
     }
@@ -126,7 +128,7 @@ pub struct Serve {
 }
 
 impl Serve {
-    pub(crate) fn new(gateway: Arc<Gateway>, handlers: Handlers) -> Self {
+    pub(crate) fn new(gateway: Arc<Gateway>, handlers: impl IntoHandlers) -> Self {
         Self {
             gateway,
             first: Declared::of(handlers),
@@ -140,7 +142,7 @@ impl Serve {
     /// narrow instead of the one before. It needs a group and a capacity of its own, and shares the one
     /// Session of the others.
     #[must_use]
-    pub fn and_serve(mut self, handlers: Handlers) -> Self {
+    pub fn and_serve(mut self, handlers: impl IntoHandlers) -> Self {
         self.later.push(Declared::of(handlers));
         self
     }
@@ -230,13 +232,14 @@ impl Serve {
             .map(|declared| {
                 let mut draft = declared.draft;
                 draft.labels = with_responder_labels(&responder_labels, draft.labels);
-                (draft, declared.handlers)
+                declared.handlers.map(|handlers| (draft, handlers))
             })
-            .collect();
-        let registrations = match Registrations::of(declared) {
+            .collect::<Result<Vec<_>, HandlersError>>()
+            .map_err(ServeError::from)
+            .and_then(|declared| Registrations::of(declared).map_err(ServeError::from));
+        let registrations = match declared {
             Ok(registrations) => registrations,
             Err(error) => {
-                let error = ServeError::from(error);
                 if let Some(ready) = ready {
                     drop(ready.send(Err(error.clone())));
                 }

@@ -765,7 +765,7 @@ async fn a_result_the_node_refuses_for_good_ends_the_attempt_and_frees_its_credi
 async fn the_first_progress_of_an_attempt_is_sent_at_once_as_a_heartbeat_of_that_attempt_alone() {
     let node = FakeNode::new();
     let progressing = handler(CREATE, |ctx, _payload| async move {
-        ctx.progress(Some(40), "exporting").expect("within bounds");
+        ctx.progress(Some(40), "exporting");
         std::future::pending().await
     });
     let _running = running(serving(&node, handlers(vec![progressing])));
@@ -796,11 +796,11 @@ async fn the_first_progress_of_an_attempt_is_sent_at_once_as_a_heartbeat_of_that
 async fn progress_is_sent_at_most_once_a_second_per_attempt_and_the_latest_is_the_one_sent() {
     let node = FakeNode::new();
     let progressing = handler(CREATE, |ctx, _payload| async move {
-        ctx.progress(Some(10), "one").expect("within bounds");
+        ctx.progress(Some(10), "one");
         tokio::time::sleep(Duration::from_millis(100)).await;
-        ctx.progress(Some(20), "two").expect("within bounds");
+        ctx.progress(Some(20), "two");
         tokio::time::sleep(Duration::from_millis(100)).await;
-        ctx.progress(Some(30), "three").expect("within bounds");
+        ctx.progress(Some(30), "three");
         std::future::pending().await
     });
     let _running = running(serving(&node, handlers(vec![progressing])));
@@ -833,7 +833,7 @@ async fn progress_is_sent_at_most_once_a_second_per_attempt_and_the_latest_is_th
 async fn progress_is_not_sent_to_a_node_that_does_not_list_the_progress_capability() {
     let node = FakeNode::new();
     let progressing = handler(CREATE, |ctx, _payload| async move {
-        ctx.progress(Some(40), "exporting").expect("within bounds");
+        ctx.progress(Some(40), "exporting");
         std::future::pending().await
     });
     let _running = running(serving(&node, handlers(vec![progressing])));
@@ -1498,7 +1498,7 @@ async fn progress_waiting_for_a_registration_the_node_never_confirms_does_not_ke
                 .await
                 .expect("the gate stays open")
                 .forget();
-            ctx.progress(Some(50), "half").expect("within bounds");
+            ctx.progress(Some(50), "half");
             std::future::pending().await
         }
     });
@@ -2739,9 +2739,9 @@ async fn a_held_attempt_sends_no_progress_its_handler_reported_after_the_first()
             let gate = Arc::clone(&gate);
             async move {
                 gate.acquire().await.expect("the gate stays open").forget();
-                ctx.progress(Some(40), "exporting").expect("within bounds");
+                ctx.progress(Some(40), "exporting");
                 ctx.cancelled().await;
-                ctx.progress(Some(60), "almost").expect("within bounds");
+                ctx.progress(Some(60), "almost");
                 Handled::Cancelled
             }
         })

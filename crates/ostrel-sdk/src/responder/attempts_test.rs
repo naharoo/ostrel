@@ -764,8 +764,7 @@ fn reporting(held: &Arc<Mutex<Option<Ctx>>>, percent: u8, message: &str) {
         .expect("the test's own cell")
         .as_ref()
         .expect("the handler holds its context")
-        .progress(Some(percent), message)
-        .expect("within bounds");
+        .progress(Some(percent), message);
 }
 
 #[tokio::test(start_paused = true)]
