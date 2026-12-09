@@ -216,3 +216,30 @@ fn earlier_moves_a_time_back_by_whole_microseconds() {
         Ts::try_from(10).unwrap()
     );
 }
+
+#[test]
+fn a_sample_span_id_is_the_same_for_a_seed_and_differs_for_another() {
+    assert_eq!(span_id("one"), span_id("one"));
+    assert_ne!(span_id("one"), span_id("two"));
+}
+
+#[test]
+fn a_sample_claim_carries_one_distinct_span_id_for_each_invocation_it_may_take() {
+    let ids = claim_span_ids("claim-1", 3);
+
+    assert_eq!(ids.len(), 3);
+    assert_eq!(
+        ids.iter().collect::<std::collections::BTreeSet<_>>().len(),
+        3
+    );
+    assert_ne!(ids, claim_span_ids("claim-2", 3));
+    assert_eq!(claim_span_ids("claim-1", 0), Vec::new());
+}
+
+#[test]
+fn every_sample_call_has_its_own_span_id() {
+    let at = conformance_start();
+    let create = op("acme.orders.v1.Orders/Create");
+
+    assert_ne!(new_call(&create, at).span_id, new_call(&create, at).span_id);
+}

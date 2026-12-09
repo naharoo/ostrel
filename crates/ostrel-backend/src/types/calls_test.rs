@@ -276,3 +276,61 @@ fn a_time_is_in_the_range_up_to_its_end_and_not_after() {
         format!("the time {beyond} is beyond the backend time range")
     );
 }
+
+fn span(last_byte: u8) -> SpanId {
+    SpanId::try_from([0, 0, 0, 0, 0, 0, 0, last_byte]).unwrap()
+}
+
+fn claiming(max: u32, attempt_span_ids: Vec<SpanId>) -> ClaimRequest {
+    ClaimRequest {
+        claim_id: ClaimId::try_from("claim-1").unwrap(),
+        reg_id: ostrel_proto::identifiers::RegId::generate(),
+        session_id: SessionId::try_from("session-1").unwrap(),
+        node_id: ostrel_proto::identifiers::NodeId::generate(),
+        max,
+        lease_ttl: std::time::Duration::from_secs(30),
+        attempt_span_ids,
+    }
+}
+
+#[test]
+fn a_claim_with_one_span_id_per_invocation_it_may_take_is_accepted() {
+    assert_eq!(
+        claiming(3, vec![span(1), span(2), span(3)]).check_span_ids(),
+        Ok(())
+    );
+}
+
+#[test]
+fn a_claim_with_fewer_span_ids_than_invocations_it_may_take_is_refused() {
+    assert_eq!(
+        claiming(3, vec![span(1), span(2)]).check_span_ids(),
+        Err(ClaimSpanIdsError::Count { max: 3, given: 2 })
+    );
+}
+
+#[test]
+fn a_claim_with_more_span_ids_than_invocations_it_may_take_is_refused() {
+    assert_eq!(
+        claiming(1, vec![span(1), span(2)]).check_span_ids(),
+        Err(ClaimSpanIdsError::Count { max: 1, given: 2 })
+    );
+}
+
+#[test]
+fn a_claim_that_gives_one_span_id_to_two_attempts_is_refused() {
+    assert_eq!(
+        claiming(3, vec![span(1), span(2), span(1)]).check_span_ids(),
+        Err(ClaimSpanIdsError::Repeated { span_id: span(1) })
+    );
+}
+
+#[test]
+fn a_claim_span_id_error_becomes_an_invalid_backend_error() {
+    let error = crate::BackendError::from(ClaimSpanIdsError::Count { max: 3, given: 2 });
+
+    assert!(
+        matches!(&error, crate::BackendError::Invalid { detail } if detail == "a claim of up to 3 invocations carries 2 span ids, one for each"),
+        "{error:?}"
+    );
+}

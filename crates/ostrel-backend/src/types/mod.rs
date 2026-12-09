@@ -14,6 +14,7 @@ mod nodes;
 mod notifications;
 mod opaque_id;
 mod quota;
+mod span_id;
 mod streams;
 
 pub use admission::{

@@ -85,3 +85,11 @@ F243 one `progress` call announces a call once however many of its branches repo
 F244 the events of a channel are delivered in the order of the calls that published them, and a `notify` made after those calls returned comes after every event they published
 F250 a move says what the end of an attempt led to: a retry with the outcome of the attempt retried (an error, a loss, a timeout that stopped the attempt for it (`DEADLINE_EXCEEDED` for the attempt timeout, `RESPONDER_FAILED` for a missed progress report), a queue expiry no responder claimed), a redelivery in the group the attempt was claimed in, or nothing; the answer to a result sent again names the same, and the late result of an attempt stopped for a retry names nothing
 F251 the move of a Broadcast branch names a retry or a redelivery in its own group while its call stays `RUNNING`, a sibling branch that ends names nothing, a lost attempt of a branch names a retry or a redelivery the same way, and a result sent again names the same
+F252 a call keeps the span id its admission was given, read back in every state it passes through (admitted, running, completed), and two calls keep their own
+F253 an admission that replays a call (the same call id with another span id, or delivered twice) or joins one (a dedup attach or conflict) leaves the span id stored first, and the joining call has no record
+F254 each attempt of a call has the span id of the claim that created it, so the first attempt, a redelivery and a retry have three different ids, the earlier ones do not change, and the invocation carries the id its attempt holds
+F255 a claim of several invocations gives each the next span id in the order of the claim and drops the ids it did not use, so a later claim never takes one
+F256 a claim sent again with other span ids returns the invocations and the ids of its first send, also after the answer to the first send was lost, and a claim id used for another claim is still refused
+F257 each branch attempt of a Broadcast has its own span id, which differs from the call's
+F258 a claim whose span ids are fewer or more than the invocations it may take, or repeat one, is refused as invalid, takes nothing and leaves its claim id unused
+F259 fifty parallel claimers leave every attempt exactly one span id, the one its claim carried, and no id on two attempts

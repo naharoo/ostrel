@@ -11,11 +11,12 @@ use ostrel_proto::identifiers::{
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 use ostrel_proto::ostrel::{Delivery, Dispatch};
+use sha2::{Digest as _, Sha256};
 
 use super::conformance_start;
 use crate::types::{
     ClaimId, ClaimRequest, Cursor, DispatchSpec, Expired, ExpiryKind, ExpirySubject, NewCall,
-    NodeInfo, Page, Registration, RevisionNumber, RevisionWrite, Seq, SessionId, Target,
+    NodeInfo, Page, Registration, RevisionNumber, RevisionWrite, Seq, SessionId, SpanId, Target,
 };
 
 /// The lease every sample registration asks for.
@@ -179,6 +180,7 @@ pub(crate) fn new_call(op: &OpId, admitted_at: Ts) -> NewCall {
         dispatch_grace: DISPATCH_GRACE,
         dedup: None,
         quotas: Vec::new(),
+        span_id: span_id(&format!("span of call {call_id}")),
     }
 }
 
@@ -208,7 +210,29 @@ pub(crate) fn claim_request(registration: &Registration, claim_id: &str, max: u3
         node_id: registration.node_id,
         max,
         lease_ttl: ATTEMPT_LEASE_TTL,
+        attempt_span_ids: claim_span_ids(claim_id, max),
     }
+}
+
+/// The span ids a sample claim carries: one for each invocation it may take, each its own for the claim.
+pub(crate) fn claim_span_ids(claim_id: &str, max: u32) -> Vec<SpanId> {
+    (0..max)
+        .map(|index| span_id(&format!("span {index} of claim {claim_id}")))
+        .collect()
+}
+
+/// A span id that is the same for the same `seed` and differs, as far as a test can tell, for another.
+#[expect(
+    clippy::expect_used,
+    reason = "eight bytes of a digest are all zero for no seed a conformance test uses"
+)]
+pub(crate) fn span_id(seed: &str) -> SpanId {
+    let digest = Sha256::digest(seed.as_bytes());
+    let bytes: [u8; 8] = digest
+        .first_chunk::<8>()
+        .copied()
+        .expect("a digest has at least eight bytes");
+    SpanId::try_from(bytes).expect("the digest of a sample seed is not all zero")
 }
 
 /// Attempt `attempt` of a unicast call.

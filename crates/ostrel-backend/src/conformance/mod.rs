@@ -46,6 +46,7 @@ mod results;
 mod retrying;
 mod samples;
 mod scenarios;
+mod span_ids;
 mod stale_continuations;
 mod superseding;
 mod unclaimed_failures;
@@ -323,6 +324,16 @@ pub use retrying::{
     f210_an_acknowledgement_leaves_a_retry_entry_a_later_backoff_created_after_its_claim,
     f211_a_dispatch_from_backoff_is_stale_until_the_retry_is_due,
     f212_a_dispatch_at_or_after_the_deadline_is_stale,
+};
+pub use span_ids::{
+    f252_a_call_keeps_the_span_id_its_admission_was_given_in_every_state,
+    f253_an_admission_that_replays_or_joins_a_call_leaves_the_span_id_stored_first,
+    f254_each_attempt_of_a_call_has_the_span_id_of_its_own_claim_across_a_redelivery_and_a_retry,
+    f255_a_claim_of_several_invocations_gives_each_the_next_span_id_and_drops_the_ones_left,
+    f256_a_claim_sent_again_returns_the_attempts_and_span_ids_of_its_first_send,
+    f257_each_branch_attempt_of_a_broadcast_has_its_own_span_id,
+    f258_a_claim_whose_span_ids_do_not_match_what_it_may_take_is_refused_and_writes_nothing,
+    f259_fifty_parallel_claimers_leave_every_attempt_one_span_id_and_no_id_on_two_attempts,
 };
 pub use stale_continuations::f190_a_continuation_decided_on_a_stale_read_ends_the_attempt_alone;
 pub use superseding::{
@@ -624,6 +635,14 @@ macro_rules! run_conformance {
             f196_a_duplicate_of_a_call_in_backoff_or_waiting_for_a_responder_attaches_and_starts_nothing,
             f197_a_failure_of_a_waiting_call_is_stale_until_its_wait_has_ended,
             f198_a_failure_of_an_unclaimed_attempt_is_stale_for_a_call_in_any_other_state,
+            f252_a_call_keeps_the_span_id_its_admission_was_given_in_every_state,
+            f253_an_admission_that_replays_or_joins_a_call_leaves_the_span_id_stored_first,
+            f254_each_attempt_of_a_call_has_the_span_id_of_its_own_claim_across_a_redelivery_and_a_retry,
+            f255_a_claim_of_several_invocations_gives_each_the_next_span_id_and_drops_the_ones_left,
+            f256_a_claim_sent_again_returns_the_attempts_and_span_ids_of_its_first_send,
+            f257_each_branch_attempt_of_a_broadcast_has_its_own_span_id,
+            f258_a_claim_whose_span_ids_do_not_match_what_it_may_take_is_refused_and_writes_nothing,
+            f259_fifty_parallel_claimers_leave_every_attempt_one_span_id_and_no_id_on_two_attempts,
         );
     };
     ($factory:expr; $($test:ident),+ $(,)?) => {
