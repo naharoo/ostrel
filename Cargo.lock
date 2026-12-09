@@ -2176,7 +2176,6 @@ dependencies = [
  "futures-core",
  "h2",
  "http",
- "hyper",
  "ostrel-proto",
  "ostrel-testkit",
  "proptest",
