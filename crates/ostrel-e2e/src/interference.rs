@@ -77,14 +77,17 @@ impl FileInterference {
         let Ok(armed) = std::fs::read_to_string(arm_file(&self.dir, self.pid)) else {
             return false;
         };
-        armed.lines().any(|line| {
-            let (verb, what) = line.split_once(' ').unwrap_or((line, ""));
-            assert!(
-                matches!(verb, "drop" | "hold") && !what.is_empty(),
-                "the chaos arm file holds `{line}`, which is no directive"
-            );
-            verb == directive && what == subject
-        })
+        armed
+            .split_inclusive('\n')
+            .filter_map(|line| line.strip_suffix('\n'))
+            .any(|line| {
+                let (verb, what) = line.split_once(' ').unwrap_or((line, ""));
+                assert!(
+                    matches!(verb, "drop" | "hold") && !what.is_empty(),
+                    "the chaos arm file holds `{line}`, which is no directive"
+                );
+                verb == directive && what == subject
+            })
     }
 
     fn acknowledge(&self, what: &str, subject: &str) {
@@ -157,12 +160,20 @@ impl Interventions {
         }
     }
 
+    /// Adds `directive` to the arm file of `pid` by writing the whole file under another name and renaming it, so
+    /// that a node reading the file never sees half a line.
     fn arm(&self, pid: u32, directive: &str) -> std::io::Result<()> {
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(arm_file(&self.dir, pid))?;
-        writeln!(file, "{directive}")
+        let armed = arm_file(&self.dir, pid);
+        let mut directives = match std::fs::read_to_string(&armed) {
+            Ok(directives) => directives,
+            Err(absent) if absent.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(unreadable) => return Err(unreadable),
+        };
+        directives.push_str(directive);
+        directives.push('\n');
+        let writing = armed.with_extension("arm.writing");
+        std::fs::write(&writing, directives)?;
+        std::fs::rename(writing, armed)
     }
 
     /// What the node of process `pid` has said it did, in order, one line each.
