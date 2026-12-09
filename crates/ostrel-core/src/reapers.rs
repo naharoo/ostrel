@@ -98,6 +98,10 @@ struct HeldClaim {
     /// Whether the Backend may have applied the claim although its answer never arrived, so that the next pass
     /// repeats it; otherwise the claim answered and some of its entries were left unhandled.
     unanswered: bool,
+    /// When the claim was first sent, by the node's monotonic clock: the Backend's hold on its entries cannot
+    /// have begun before, so handling that starts within `HANDLING_WINDOW` of it ends inside the hold, whether
+    /// the claim was answered at once or repeated after a lost answer.
+    sent_at: tokio::time::Instant,
 }
 
 impl<'a> Reapers<'a> {
@@ -172,11 +176,17 @@ impl<'a> Reapers<'a> {
     /// ends the pass, because there is nothing to handle then.
     ///
     /// A claim whose answer was lost is repeated by the next pass of its kind under the same id, which returns
-    /// the entries it took without the claim ttl passing.
+    /// the entries it took without the claim ttl passing. A repeat never extends the hold, so a repeat whose
+    /// answer is lost again is released by its id and not repeated further, and a repeat whose entries cannot
+    /// all be started within the handling window of the first send is released as well: either way the next
+    /// pass claims under a new id.
     pub async fn pass(&self, kind: ExpiryKind) -> Result<ReaperPass, BackendError> {
         let unanswered = self.unanswered_claim(kind);
         let repeating = unanswered.is_some();
-        let claim_id = unanswered.unwrap_or_else(|| self.new_claim_id(kind));
+        let (claim_id, sent_at) = match unanswered {
+            Some(held) => (held.id, held.sent_at),
+            None => (self.new_claim_id(kind), tokio::time::Instant::now()),
+        };
         let due = match self
             .backend
             .claim_expired_repeatable(claim_id.clone(), kind, self.batch, CLAIM_TTL)
@@ -185,22 +195,27 @@ impl<'a> Reapers<'a> {
             Ok(due) => due,
             Err(error) => {
                 if matches!(error, BackendError::Ambiguous { .. }) {
-                    self.hold(
-                        kind,
-                        HeldClaim {
-                            id: claim_id,
-                            unanswered: true,
-                        },
-                    );
+                    if repeating {
+                        self.forget(kind);
+                        self.release_claim(kind, &claim_id).await;
+                    } else {
+                        self.hold(
+                            kind,
+                            HeldClaim {
+                                id: claim_id,
+                                unanswered: true,
+                                sent_at,
+                            },
+                        );
+                    }
                 }
                 return Err(error);
             }
         };
-        let claimed_at = tokio::time::Instant::now();
         let mut failed = 0;
         let mut deferred = Vec::new();
         for entry in &due {
-            if claimed_at.elapsed() >= HANDLING_WINDOW {
+            if sent_at.elapsed() >= HANDLING_WINDOW {
                 deferred.push(entry);
                 continue;
             }
@@ -216,12 +231,16 @@ impl<'a> Reapers<'a> {
             failed += usize::from(not_handled);
         }
         let unhandled = failed + deferred.len();
-        if unhandled > 0 {
+        if repeating && !deferred.is_empty() {
+            self.forget(kind);
+            self.release_claim(kind, &claim_id).await;
+        } else if unhandled > 0 {
             self.hold(
                 kind,
                 HeldClaim {
                     id: claim_id,
                     unanswered: false,
+                    sent_at,
                 },
             );
         } else if repeating || !due.is_empty() {
@@ -260,11 +279,11 @@ impl<'a> Reapers<'a> {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn unanswered_claim(&self, kind: ExpiryKind) -> Option<ClaimId> {
+    fn unanswered_claim(&self, kind: ExpiryKind) -> Option<HeldClaim> {
         self.held()
             .get(&kind)
             .filter(|held| held.unanswered)
-            .map(|held| held.id.clone())
+            .cloned()
     }
 
     fn hold(&self, kind: ExpiryKind, claim: HeldClaim) {
@@ -279,7 +298,11 @@ impl<'a> Reapers<'a> {
         let Some(held) = self.held().remove(&kind) else {
             return;
         };
-        if let Err(error) = self.backend.release_expired(kind, &held.id).await {
+        self.release_claim(kind, &held.id).await;
+    }
+
+    async fn release_claim(&self, kind: ExpiryKind, claim_id: &ClaimId) {
+        if let Err(error) = self.backend.release_expired(kind, claim_id).await {
             tracing::warn!(%error, %kind, "a reaper could not release its claim; the claim ttl brings the entries back");
         }
     }
