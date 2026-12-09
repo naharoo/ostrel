@@ -405,6 +405,139 @@ async fn a_notification_the_node_has_already_seen_is_ignored() {
     follower.abort();
 }
 
+// Announcing that the node follows.
+
+/// What the backend had seen when the announcement was made, and how often it was made.
+#[derive(Default)]
+struct Announcements {
+    made: std::sync::atomic::AtomicU32,
+    contracts_calls_at_the_first: std::sync::atomic::AtomicU32,
+    subscribe_calls_at_the_first: std::sync::atomic::AtomicU32,
+}
+
+fn announcing_follower(
+    backend: &Arc<FakeBackend>,
+    revisions: &Arc<LatestRevisions>,
+    announcements: &Arc<Announcements>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn({
+        let (backend, revisions, announcements) = (
+            Arc::clone(backend),
+            Arc::clone(revisions),
+            Arc::clone(announcements),
+        );
+        async move {
+            let seen = Arc::clone(&backend);
+            revisions
+                .follow_announcing(backend.as_ref(), POLL, move || {
+                    let before = announcements
+                        .made
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if before == 0 {
+                        announcements
+                            .contracts_calls_at_the_first
+                            .store(seen.contracts_calls(), std::sync::atomic::Ordering::SeqCst);
+                        announcements
+                            .subscribe_calls_at_the_first
+                            .store(seen.subscribe_calls(), std::sync::atomic::Ordering::SeqCst);
+                    }
+                })
+                .await;
+        }
+    })
+}
+
+fn announced(announcements: &Announcements) -> u32 {
+    announcements.made.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_follower_announces_itself_only_once_its_subscription_is_taken() {
+    let backend = Arc::new(FakeBackend::new());
+    let subscription = backend.hold_subscriptions();
+    let revisions = Arc::new(LatestRevisions::new(rules()));
+    let announcements = Arc::new(Announcements::default());
+    let follower = announcing_follower(&backend, &revisions, &announcements);
+    until(|| backend.subscribe_calls() == 1).await;
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    let while_held = announced(&announcements);
+
+    subscription.add_permits(1);
+    until(|| announced(&announcements) == 1).await;
+    backend.store(revision_write(&package(), &orders_set(V1)));
+
+    until(|| revisions.contract(&package()).is_some()).await;
+    assert_eq!(
+        (
+            while_held,
+            announcements
+                .subscribe_calls_at_the_first
+                .load(std::sync::atomic::Ordering::SeqCst)
+        ),
+        (0, 1),
+        "nothing is announced while the subscription is held, and a write after the announcement is delivered"
+    );
+    follower.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_follower_announces_itself_only_once_its_first_sync_ran() {
+    let backend = Arc::new(FakeBackend::new());
+    let revisions = Arc::new(LatestRevisions::new(rules()));
+    let announcements = Arc::new(Announcements::default());
+    let follower = announcing_follower(&backend, &revisions, &announcements);
+
+    until(|| announced(&announcements) == 1).await;
+
+    assert_eq!(
+        announcements
+            .contracts_calls_at_the_first
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the first sync of the follower had read the Backend when it announced itself"
+    );
+    follower.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_follower_without_a_subscription_announces_itself_after_its_first_sync() {
+    let backend = Arc::new(FakeBackend::new());
+    backend.refuse_subscriptions();
+    let revisions = Arc::new(LatestRevisions::new(rules()));
+    let announcements = Arc::new(Announcements::default());
+    let follower = announcing_follower(&backend, &revisions, &announcements);
+
+    until(|| announced(&announcements) == 1).await;
+
+    assert_eq!(
+        announcements
+            .contracts_calls_at_the_first
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    follower.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_follower_announces_itself_once_however_many_syncs_follow() {
+    let backend = Arc::new(FakeBackend::new());
+    backend.drop_notifications();
+    let revisions = Arc::new(LatestRevisions::new(rules()));
+    let announcements = Arc::new(Announcements::default());
+    let follower = announcing_follower(&backend, &revisions, &announcements);
+    until(|| announced(&announcements) == 1).await;
+
+    tokio::time::advance(POLL).await;
+    until(|| backend.contracts_calls() == 2).await;
+    tokio::time::advance(POLL).await;
+    until(|| backend.contracts_calls() == 3).await;
+
+    assert_eq!(announced(&announcements), 1);
+    follower.abort();
+}
+
 // The revision a call snapshotted.
 
 #[tokio::test]

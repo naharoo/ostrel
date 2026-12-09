@@ -607,9 +607,11 @@ async fn housekeeping_loops(loops: Loops<'_>) {
         sweepers.run_until(stop.clone().signal()),
         lease.hold(stop.clone().signal()),
         stopped(
-            latest.follow(
+            housekeeping::follow_contracts(
+                latest,
                 backend,
-                config.housekeeping.contracts_poll_interval.as_duration()
+                config.housekeeping.contracts_poll_interval.as_duration(),
+                &readiness,
             ),
             stop.clone().signal()
         ),

@@ -105,6 +105,16 @@ impl LatestRevisions {
     /// `ContractsChanged` notification ahead of the node and every `poll_interval`. A failed sync is logged and
     /// retried at the next poll; without notifications, polling alone keeps the node up to date.
     pub async fn follow(&self, backend: &dyn Backend, poll_interval: Duration) {
+        self.follow_announcing(backend, poll_interval, || {}).await;
+    }
+
+    pub async fn follow_announcing(
+        &self,
+        backend: &dyn Backend,
+        poll_interval: Duration,
+        announce: impl FnOnce(),
+    ) {
+        let _unannounced = announce;
         let mut notifications = backend
             .subscribe(&[Channel::Contracts])
             .await

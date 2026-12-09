@@ -81,6 +81,9 @@ struct FakeState {
     /// What a read of a revision waits for before it answers, which a test holds closed to deliver another
     /// event between the read and its answer.
     revision_gate: Option<Arc<Semaphore>>,
+    /// What a subscription waits for before it is taken, which a test holds closed.
+    subscription_gate: Option<Arc<Semaphore>>,
+    subscribe_calls: u32,
 }
 
 impl FakeBackend {
@@ -198,6 +201,18 @@ impl FakeBackend {
         let gate = Arc::new(Semaphore::new(0));
         self.state.lock().unwrap().revision_gate = Some(Arc::clone(&gate));
         gate
+    }
+
+    /// Makes every subscription take effect only once the returned gate gets a permit.
+    pub(crate) fn hold_subscriptions(&self) -> Arc<Semaphore> {
+        let gate = Arc::new(Semaphore::new(0));
+        self.state.lock().unwrap().subscription_gate = Some(Arc::clone(&gate));
+        gate
+    }
+
+    /// How many subscriptions were asked for, held or not.
+    pub(crate) fn subscribe_calls(&self) -> u32 {
+        self.state.lock().unwrap().subscribe_calls
     }
 
     /// The next `count` reads of a revision fail as a Backend outage would.
@@ -651,6 +666,14 @@ impl Backend for FakeBackend {
             [Channel::Contracts],
             "the registry subscribes to contracts only"
         );
+        let gate = {
+            let mut state = self.state.lock().unwrap();
+            state.subscribe_calls += 1;
+            state.subscription_gate.clone()
+        };
+        if let Some(gate) = gate {
+            gate.acquire().await.expect("the gate stays open").forget();
+        }
         let mut state = self.state.lock().unwrap();
         if state.refuse_subscriptions {
             return refused("subscribe");

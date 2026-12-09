@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::NodeId;
+use ostrel_registry::latest_revisions::LatestRevisions;
 
 use super::readiness::Readiness;
 
@@ -56,6 +57,17 @@ pub async fn probe_backend(
             () = tokio::time::sleep(BACKEND_PROBE_INTERVAL) => {}
         }
     }
+}
+
+/// Keeps the node's contracts up to date until the returned future is dropped.
+pub async fn follow_contracts(
+    latest: &LatestRevisions,
+    backend: &dyn Backend,
+    poll_interval: Duration,
+    readiness: &Readiness,
+) {
+    let _unrecorded = readiness;
+    latest.follow(backend, poll_interval).await;
 }
 
 /// Warns that the in-memory Backend serves this node alone, at startup and every interval after it.
