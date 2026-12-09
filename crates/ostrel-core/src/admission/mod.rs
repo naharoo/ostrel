@@ -380,7 +380,7 @@ impl<'a> AdmissionPipeline<'a> {
         };
         self.dedup_observed(&op.id, answer, claim.is_some());
         let waits_on = self.joined(answer, call_id, &op).await?;
-        let mut admitted = AdmittedCall {
+        let admitted = AdmittedCall {
             call_id: waits_on.call_id(),
             op: op.id.clone(),
             revision: op.revision.meta().revision.get(),
@@ -396,11 +396,7 @@ impl<'a> AdmissionPipeline<'a> {
             group_limits,
             plan,
         };
-        if let WaitsOn::Joined(joined) = waits_on {
-            self.told_of_the_joined_call(&mut admitted, joined, &op)
-                .await?;
-        }
-        Ok(admitted)
+        self.told_of_the_joined_call(admitted, waits_on, &op).await
     }
 
     /// Replaces what `admitted` says of the call with what the call it joined was admitted under, as its
@@ -409,10 +405,13 @@ impl<'a> AdmissionPipeline<'a> {
     /// first ends the admission, the second is not told the call is deprecated.
     async fn told_of_the_joined_call(
         &self,
-        admitted: &mut AdmittedCall,
-        joined: CallId,
+        mut admitted: AdmittedCall,
+        waits_on: WaitsOn,
         op: &ResolvedOp,
-    ) -> Result<(), AdmissionError> {
+    ) -> Result<AdmittedCall, AdmissionError> {
+        let WaitsOn::Joined(joined) = waits_on else {
+            return Ok(admitted);
+        };
         let record = match self.backend.call(&joined).await {
             Ok(Some(record)) => record,
             Ok(None) => return Err(AdmissionError::BackendContradicted { call_id: joined }),
@@ -436,7 +435,7 @@ impl<'a> AdmissionPipeline<'a> {
         admitted.effective_max_attempts = values.effective_max_attempts;
         admitted.effective_attempt_timeout = values.effective_attempt_timeout;
         admitted.deadline = values.deadline_of_joiner(admitted.deadline);
-        Ok(())
+        Ok(admitted)
     }
 
     /// What is left of the call's time at Backend time as this node reads it now: the steps before the first

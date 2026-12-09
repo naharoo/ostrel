@@ -901,7 +901,7 @@ async fn a_duplicate_of_a_call_is_told_the_revision_and_policy_the_call_was_admi
     responder.release("revised").await?;
     let first_final = final_of(&mut first).await?;
     let second_final = final_of(&mut second).await?;
-    let _ = final_of(&mut third).await?;
+    let fresh_final = final_of(&mut third).await?;
 
     assert!(duplicate.attached);
     assert_eq!(duplicate.call_id, original.call_id);
@@ -941,5 +941,9 @@ async fn a_duplicate_of_a_call_is_told_the_revision_and_policy_the_call_was_admi
         original.deadline
     );
     assert_eq!(second_final, first_final);
+    assert_eq!(
+        fresh_final.outcome.as_ref().map(Outcome::code),
+        Some(WireCode::Ok)
+    );
     Ok(())
 }

@@ -3301,9 +3301,12 @@ async fn a_keyed_call_the_backend_attaches_to_another_sent_its_exact_rate_and_ho
     let calls = fixture.backend.take_calls();
     let read: Vec<_> = calls
         .iter()
-        .filter_map(|call| match call {
-            FakeCall::Call { call_id } => Some(*call_id),
-            _ => None,
+        .filter_map(|call| {
+            if let FakeCall::Call { call_id } = call {
+                Some(*call_id)
+            } else {
+                None
+            }
         })
         .collect();
     assert_eq!(
