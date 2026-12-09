@@ -188,6 +188,8 @@ pub(crate) enum FailingMethod {
     /// after it wrote.
     ClaimInternal,
     Progress,
+    /// The progress entries are applied and the call answers `Ambiguous`.
+    ProgressAnswerLost,
     Cancel,
     Call,
     Revision,
@@ -1675,13 +1677,17 @@ impl FakeBackend {
             .map_err(|error| BackendError::Invalid {
                 detail: error.to_string(),
             })?;
-        Ok(entries
+        let states = entries
             .iter()
             .zip(lease_ends)
             .map(|(entry, lease_expires_at)| {
                 renew_attempt(&mut state, entry, lease_expires_at, now)
             })
-            .collect())
+            .collect();
+        if failing(&mut state, FailingMethod::ProgressAnswerLost) {
+            return scripted(|source| BackendError::Ambiguous { source });
+        }
+        Ok(states)
     }
 
     /// `dispatch` of a unicast call: an `ADMITTED` call becomes `QUEUED`, its `Dispatch` watchdog gives way to

@@ -1752,6 +1752,186 @@ async fn a_heartbeat_hands_the_report_of_an_attempt_to_the_backend_with_the_atte
     );
 }
 
+async fn beat(
+    running: &mut Running,
+    entries: &[AttemptHeartbeat],
+) -> Result<Vec<(AttemptRef, AttemptState)>, BackendError> {
+    with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .heartbeat_attempts(&running.fixture.instance, &mut running.held, entries)
+            .await
+    })
+}
+
+async fn progress_stamp(running: &Running) -> Option<Progress> {
+    running
+        .fixture
+        .backend
+        .call(&running.call_id)
+        .await
+        .expect("the fake reads the call")
+        .expect("the call exists")
+        .progress
+        .filter(|progress| progress.at.is_some())
+}
+
+fn reporting(running: &Running, report: Option<ProgressReport>) -> AttemptHeartbeat {
+    AttemptHeartbeat {
+        attempt: running.attempt.clone(),
+        progress: report,
+    }
+}
+
+fn sent_ids(running: &Running) -> Vec<Option<ReportId>> {
+    progress_entries(&running.fixture)
+        .iter()
+        .map(|entry| entry.progress.as_ref().map(|reported| reported.id))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_report_whose_progress_call_may_have_been_applied_is_sent_again_with_its_id_and_recorded_once()
+ {
+    let clock = backend_clock();
+    let mut running = running_on(fixture_on(Arc::clone(&clock)).await).await;
+    running.fixture.backend.take_calls();
+    running
+        .fixture
+        .backend
+        .fail(FailingMethod::ProgressAnswerLost, 1);
+    let report = reporting(&running, Some(report_of(40, "four tenths", 501)));
+    let silent = reporting(&running, None);
+
+    let lost = beat(&mut running, &[report]).await;
+    assert!(
+        matches!(lost, Err(BackendError::Ambiguous { .. })),
+        "the first pass loses its answer: {lost:?}"
+    );
+    let stamped = progress_stamp(&running).await;
+    assert!(stamped.is_some(), "the lost pass was applied");
+    clock
+        .advance(Duration::from_secs(1))
+        .expect("test time stays in range");
+    let states = beat(&mut running, &[silent.clone()])
+        .await
+        .expect("the next pass is answered");
+    let again = beat(&mut running, &[silent])
+        .await
+        .expect("the pass after it is answered");
+
+    assert_eq!(
+        states,
+        vec![(running.attempt.clone(), AttemptState::Running)]
+    );
+    assert_eq!(again, states);
+    assert_eq!(
+        sent_ids(&running),
+        vec![Some(report_id(501)), Some(report_id(501)), None],
+        "the report goes again with its id at the next pass, and once answered no more"
+    );
+    assert_eq!(
+        progress_stamp(&running).await,
+        stamped,
+        "the report is recorded once: the id the Backend already holds stamps nothing again"
+    );
+}
+
+#[tokio::test]
+async fn a_report_whose_progress_call_was_not_executed_is_sent_again_with_its_id_at_the_next_pass()
+{
+    let mut running = running().await;
+    running.fixture.backend.take_calls();
+    running.fixture.backend.fail(FailingMethod::Progress, 1);
+    let report = reporting(&running, Some(report_of(40, "four tenths", 501)));
+    let silent = reporting(&running, None);
+
+    let refused = beat(&mut running, &[report]).await;
+    assert!(
+        matches!(refused, Err(BackendError::NotExecuted { .. })),
+        "the first pass is not executed: {refused:?}"
+    );
+    assert_eq!(progress_stamp(&running).await, None, "nothing was applied");
+    beat(&mut running, &[silent])
+        .await
+        .expect("the next pass is answered");
+
+    assert_eq!(
+        sent_ids(&running),
+        vec![Some(report_id(501)), Some(report_id(501))]
+    );
+    assert!(
+        progress_stamp(&running).await.is_some(),
+        "the second pass recorded it"
+    );
+}
+
+#[tokio::test]
+async fn a_newer_report_replaces_the_unanswered_older_one_which_is_never_sent_after_it() {
+    let mut running = running().await;
+    running.fixture.backend.take_calls();
+    running
+        .fixture
+        .backend
+        .fail(FailingMethod::ProgressAnswerLost, 1);
+    let older = reporting(&running, Some(report_of(40, "four tenths", 501)));
+    let newer = reporting(&running, Some(report_of(50, "half", 502)));
+    let silent = reporting(&running, None);
+
+    beat(&mut running, &[older])
+        .await
+        .expect_err("the first pass loses its answer");
+    beat(&mut running, &[newer])
+        .await
+        .expect("the newer pass is answered");
+    beat(&mut running, &[silent])
+        .await
+        .expect("the pass after it is answered");
+
+    assert_eq!(
+        sent_ids(&running),
+        vec![Some(report_id(501)), Some(report_id(502)), None]
+    );
+}
+
+#[tokio::test]
+async fn an_unanswered_report_of_an_attempt_that_ended_is_not_sent() {
+    let mut running = running().await;
+    running.fixture.backend.take_calls();
+    running.fixture.backend.fail(FailingMethod::Progress, 1);
+    let report = reporting(&running, Some(report_of(40, "four tenths", 501)));
+    let silent = reporting(&running, None);
+
+    beat(&mut running, &[report])
+        .await
+        .expect_err("the first pass is not executed");
+    assert!(running.held.ended(&running.attempt));
+    running.held.rebind(&running.attempt);
+    beat(&mut running, &[silent])
+        .await
+        .expect("the next pass is answered");
+
+    assert_eq!(sent_ids(&running), vec![Some(report_id(501)), None]);
+}
+
+#[tokio::test]
+async fn an_unanswered_report_is_kept_by_its_session_and_by_no_other() {
+    let mut running = running().await;
+    running.fixture.backend.take_calls();
+    running.fixture.backend.fail(FailingMethod::Progress, 1);
+    let report = reporting(&running, Some(report_of(40, "four tenths", 501)));
+    let silent = reporting(&running, None);
+
+    beat(&mut running, &[report])
+        .await
+        .expect_err("the first pass is not executed");
+    running.held = SessionRegistrations::default();
+    beat(&mut running, &[silent])
+        .await
+        .expect("the next pass of the next Session is answered");
+
+    assert_eq!(sent_ids(&running), vec![Some(report_id(501)), None]);
+}
+
 #[tokio::test]
 async fn a_report_a_heartbeat_sends_again_carries_the_id_it_was_given_and_another_report_of_equal_content_its_own()
  {
