@@ -357,11 +357,18 @@ impl RetrySpec {
     }
 }
 
+/// The lifetime of the access tokens of a cluster on a manual clock that sets none, longer than any sum of
+/// advances of a scenario: a token that expires by the advances of the clock is a scenario about tokens, and
+/// names its lifetime itself.
+pub const TOKENS_OUT_OF_REACH_OF_THE_CLOCK: Duration = Duration::from_hours(12);
+
 /// What a scenario sets on the config of a cluster.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigOptions {
     pub clients: Vec<ClientSpec>,
     pub authz: Authz,
+    /// The lifetime of the access tokens. Unset, a cluster on a manual clock gets
+    /// [`TOKENS_OUT_OF_REACH_OF_THE_CLOCK`] and any other the config's own.
     pub token_ttl: Option<Duration>,
     pub signing_keys: Vec<SigningKey>,
     pub federation: Option<Federation>,
@@ -565,10 +572,15 @@ impl ConfigOptions {
             .to_string()
     }
 
+    /// The lifetime the nodes issue tokens for: the scenario's, or on a manual clock the one no jump reaches.
+    fn effective_token_ttl(&self) -> Option<Duration> {
+        self.token_ttl
+    }
+
     /// The lines of `auth.client` after its `issuer`, indented as they sit in the file.
     pub(crate) fn client_lines(&self, signing_keys_env: &str) -> String {
         let mut yaml = String::new();
-        if let Some(ttl) = self.token_ttl {
+        if let Some(ttl) = self.effective_token_ttl() {
             push_line(&mut yaml, 4, &format!("token_ttl: {}ms", ttl.as_millis()));
         }
         push_line(
