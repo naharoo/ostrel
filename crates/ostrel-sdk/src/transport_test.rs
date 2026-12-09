@@ -1268,3 +1268,44 @@ async fn a_goaway_that_says_the_stream_was_refused_is_not_submitted_again() {
         "only a reset of the stream proves it was not processed, a GOAWAY proves nothing"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_keyed_call_refused_then_cut_on_its_fresh_connection_is_submitted_again_and_ends_as_that_ends()
+ {
+    let peer = ScriptedPeer::serving(vec![
+        Treatment::Refuse,
+        Treatment::Cut,
+        answered_not_found(),
+    ]);
+    let client = client_of(peer.address).await;
+
+    let failure = started(&client, keyed_call()).await;
+
+    assert_eq!(failure.interruption(), Some(&not_found()));
+    assert_eq!(
+        peer.seen(),
+        vec![0, 1, 0],
+        "the refused request, its second sending cut on a connection of its own, and the next submission back on the shared one"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_keyed_call_every_sending_of_which_the_peer_refuses_is_written_eight_times_and_no_more() {
+    let peer = ScriptedPeer::serving(
+        (0..9)
+            .map(|_sending| Treatment::Refuse)
+            .chain([answered_not_found()])
+            .collect(),
+    );
+    let client = client_of(peer.address).await;
+
+    let failure = started(&client, keyed_call()).await;
+
+    assert_eq!(failure.code(), OutcomeCode::Unavailable);
+    assert_eq!(failure.executed(), Executed::Unknown);
+    assert_eq!(
+        peer.seen().len(),
+        8,
+        "four submissions, each written once more when proved never written"
+    );
+}
