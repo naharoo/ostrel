@@ -574,6 +574,12 @@ pub(crate) async fn until_attempts_ended(
 pub(crate) const FIRST_BACKOFF: Duration = Duration::from_mins(10);
 /// How long an attempt lease of a [`retrying`] cluster lasts on its manual clock.
 pub(crate) const LEASE_TTL: Duration = Duration::from_mins(15);
+/// `options` with tokens that no jump of the manual clock reaches, for a scenario that moves the clock by a lease.
+pub(crate) fn with_tokens_out_of_reach_of_the_clock(mut options: ClusterOptions) -> ClusterOptions {
+    options.extra.options.token_ttl = Some(TOKENS_OUT_OF_REACH_OF_THE_CLOCK);
+    options
+}
+
 /// A heartbeat that flows in real time: a scenario that moves the clock by more than a lease and waits for the
 /// registrations to be renewed (`advance_clock_renewing`) needs the responders' heartbeats to land inside the
 /// failure bound. Far below a third of [`LEASE_TTL`], which no stall of a machine crosses.

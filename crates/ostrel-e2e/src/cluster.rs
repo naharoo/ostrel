@@ -241,6 +241,20 @@ impl Cluster {
         })
     }
 
+    /// Moves the clock past `lease_ttl`, so that the lease of whatever nobody renews ends, in two jumps of two
+    /// thirds of it that wait for `registrations` registrations serving `op` to have renewed after each. A single
+    /// jump past the lease also ends the lease of every registration that must survive: the Backend refuses its
+    /// renewal and its responder binds it again in a new Session after a backoff that no scenario orders.
+    pub async fn advance_clock_past_the_lease(
+        &self,
+        op: &str,
+        registrations: usize,
+    ) -> Result<(), ClusterError> {
+        let step = self.launch.timing.lease_ttl / 3 * 2;
+        self.advance_clock_renewing(step, op, registrations).await?;
+        self.advance_clock_renewing(step, op, registrations).await
+    }
+
     /// The Backend's time in microseconds: the clock's start (the system clock where it flows) moved by the manual
     /// clock's offset, which is what the nodes hand the Backend.
     fn backend_micros(&self) -> Result<u64, ClusterError> {

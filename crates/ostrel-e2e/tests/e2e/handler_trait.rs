@@ -21,10 +21,11 @@ use ostrel_testkit::shipping_contract::{ShipmentsClient, pb as shipping};
 use prost::Message as _;
 
 use crate::support::{
-    FIRST_BACKOFF, LEASE_TTL, LONG_CALL, LONGEST_CALL, Test, accepted, cluster_serving_contracts,
+    FIRST_BACKOFF, LONG_CALL, LONGEST_CALL, Test, accepted, cluster_serving_contracts,
     cluster_serving_shipping, cluster_with, create_call, on_a_manual_clock, options, order_call,
     outcome_of, past_the_avoiding_of_the_retry, recorded, registrations_kept_their_sessions,
     retry_policy, retrying, summed, triple, until_attempts_ended, until_backing_off,
+    with_tokens_out_of_reach_of_the_clock,
 };
 use crate::waiting::until_in;
 
@@ -238,7 +239,7 @@ async fn a_handler_that_returns_its_cancellation_after_a_cancel_ends_the_call_ca
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cancellation_returned_by_the_second_attempt_of_a_redelivered_call_ends_it_cancelled_by_the_ack()
 -> Test {
-    let cluster = cluster_with(on_a_manual_clock(1)).await?;
+    let cluster = cluster_with(with_tokens_out_of_reach_of_the_clock(on_a_manual_clock(1))).await?;
     let mut lost = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
@@ -253,7 +254,7 @@ async fn a_cancellation_returned_by_the_second_attempt_of_a_redelivered_call_end
     let before = cluster.redis.registered_sessions(Orders::CREATE).await?;
     lost.kill().await?;
     cluster
-        .advance_clock_renewing(LEASE_TTL + Duration::from_secs(1), Orders::CREATE, 1)
+        .advance_clock_past_the_lease(Orders::CREATE, 1)
         .await?;
     registrations_kept_their_sessions(&cluster, Orders::CREATE, &before).await?;
     standby

@@ -83,8 +83,8 @@ mod no_call_is_lost {
     use prost::Message as _;
 
     use crate::support::{
-        LEASE_TTL, LONGEST_CALL, Test, accepted, cluster_with, create_call, on_a_manual_clock,
-        outcome_of, recorded, registrations_kept_their_sessions, triple,
+        LONGEST_CALL, Test, accepted, cluster_with, create_call, on_a_manual_clock, outcome_of,
+        recorded, registrations_kept_their_sessions, triple, with_tokens_out_of_reach_of_the_clock,
     };
 
     /// How long a call may be admitted and not dispatched before the watchdog of a surviving node dispatches it.
@@ -160,14 +160,14 @@ mod no_call_is_lost {
 
     fn options() -> ClusterOptions {
         let manual = on_a_manual_clock(NODES);
-        ClusterOptions {
+        with_tokens_out_of_reach_of_the_clock(ClusterOptions {
             timing: Timing {
                 dispatch_grace: DISPATCH_GRACE,
                 invoke_keepalive_interval: KEEPALIVE_OUT_OF_REACH,
                 ..manual.timing
             },
             ..manual
-        }
+        })
     }
 
     async fn ended_ok(handle: CallHandle, order: &str, cluster: &Cluster) -> Test {
@@ -433,11 +433,7 @@ mod no_call_is_lost {
                         .await?;
                     self.responder.kill().await?;
                     self.cluster
-                        .advance_clock_renewing(
-                            LEASE_TTL + Duration::from_secs(1),
-                            Orders::CREATE,
-                            1,
-                        )
+                        .advance_clock_past_the_lease(Orders::CREATE, 1)
                         .await?;
                     registrations_kept_their_sessions(&self.cluster, Orders::CREATE, &before)
                         .await?;
