@@ -56,15 +56,13 @@ async fn a_dev_node_warns_before_it_listens_and_serves_a_call_from_a_caller_and_
         },
     )?;
     let endpoint: Endpoint = dev.data_endpoint().parse()?;
-    let caller = Client::connect(&Config {
-        token_endpoint: endpoint.serving_tokens(),
+    let caller = Client::connect(&Config::new(
         endpoint,
-        credentials: Credentials::ClientSecret {
+        Credentials::ClientSecret {
             client_id: "someone-else".parse::<ClientId>()?,
             secret: ClientSecret::try_from("another-secret".to_owned())?,
         },
-        certificate_authority: None,
-    })
+    ))
     .await?;
 
     let served = until("the dev node serving", GRACE * 3, || async {

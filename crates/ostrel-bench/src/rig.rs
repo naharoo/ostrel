@@ -273,15 +273,13 @@ impl Rig {
 
 async fn dev_client(dev: &DevNode) -> Result<Client, BenchError> {
     let endpoint: Endpoint = dev.data_endpoint().parse()?;
-    Ok(Client::connect(&Config {
-        token_endpoint: endpoint.serving_tokens(),
+    Ok(Client::connect(&Config::new(
         endpoint,
-        credentials: Credentials::ClientSecret {
+        Credentials::ClientSecret {
             client_id: "bench".parse::<ClientId>()?,
             secret: ClientSecret::try_from("bench-secret".to_owned())?,
         },
-        certificate_authority: None,
-    })
+    ))
     .await?)
 }
 

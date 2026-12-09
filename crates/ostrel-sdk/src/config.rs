@@ -31,6 +31,7 @@ const TOKEN_PATH: &str = "/oauth2/token";
 
 /// The configuration of one client, with every setting resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Config {
     pub endpoint: Endpoint,
     pub token_endpoint: Endpoint,
@@ -45,7 +46,7 @@ impl Config {
     /// certificate authority replaces the system roots.
     pub fn new(endpoint: Endpoint, credentials: Credentials) -> Self {
         Self {
-            token_endpoint: endpoint.clone(),
+            token_endpoint: endpoint.serving_tokens(),
             endpoint,
             credentials,
             certificate_authority: None,
@@ -53,13 +54,19 @@ impl Config {
     }
 
     #[must_use]
-    pub fn with_token_endpoint(self, _token_endpoint: Endpoint) -> Self {
-        self
+    pub fn with_token_endpoint(self, token_endpoint: Endpoint) -> Self {
+        Self {
+            token_endpoint,
+            ..self
+        }
     }
 
     #[must_use]
-    pub fn with_certificate_authority(self, _file: PathBuf) -> Self {
-        self
+    pub fn with_certificate_authority(self, file: PathBuf) -> Self {
+        Self {
+            certificate_authority: Some(file),
+            ..self
+        }
     }
 
     /// The configuration of this process, every setting from its environment variable.
@@ -70,6 +77,7 @@ impl Config {
 
 /// The settings given in code, each winning over the environment variable of the same setting.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct Settings {
     pub endpoint: Option<Endpoint>,
     pub token_endpoint: Option<Endpoint>,

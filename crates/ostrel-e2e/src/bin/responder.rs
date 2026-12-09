@@ -48,15 +48,14 @@ async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
     let ahead = Arc::new(AtomicI64::new(args.clock_ahead_ms));
     let clock = Arc::clone(&ahead);
     let client = Client::connect_with_clock(
-        &Config {
-            token_endpoint,
+        &Config::new(
             endpoint,
-            credentials: Credentials::ClientSecret {
+            Credentials::ClientSecret {
                 client_id: args.client_id.parse()?,
                 secret: args.secret.clone().try_into()?,
             },
-            certificate_authority: None,
-        },
+        )
+        .with_token_endpoint(token_endpoint),
         Arc::new(move || skewed(SystemTime::now(), clock.load(Ordering::SeqCst))),
     )
     .await?;

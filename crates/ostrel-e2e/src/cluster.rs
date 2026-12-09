@@ -673,24 +673,16 @@ impl Cluster {
         let client_id: ClientId = CLIENT_ID.parse().map_err(io_error)?;
         let gateway: Endpoint = endpoint.parse().map_err(io_error)?;
         let tokens: Endpoint = self.node(node).data_endpoint().parse().map_err(io_error)?;
-        Ok(Client::connect(&Config {
-            token_endpoint: tokens.serving_tokens(),
-            endpoint: gateway,
-            credentials: Credentials::ClientSecret { client_id, secret },
-            certificate_authority: None,
-        })
+        Ok(Client::connect(
+            &Config::new(gateway, Credentials::ClientSecret { client_id, secret })
+                .with_token_endpoint(tokens.serving_tokens()),
+        )
         .await?)
     }
 
     async fn connect(endpoint: &str, credentials: Credentials) -> Result<Client, ClusterError> {
         let endpoint: Endpoint = endpoint.parse().map_err(io_error)?;
-        Ok(Client::connect(&Config {
-            token_endpoint: endpoint.serving_tokens(),
-            endpoint,
-            credentials,
-            certificate_authority: None,
-        })
-        .await?)
+        Ok(Client::connect(&Config::new(endpoint, credentials)).await?)
     }
 
     /// Starts a responder process of the group `group` that reaches the cluster through `node`.
