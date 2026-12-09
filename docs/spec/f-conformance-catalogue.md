@@ -140,3 +140,6 @@ F306 an entry a transition moved after the claim (a node lease renewed by a hear
 F307 a claim repeated one microsecond before its hold ends leaves the entries due for another claim at the hold's end
 F308 a cancel before the deadline, over the end of another attempt held as pending, keeps it, and the deadline applied after that cancel decides: `DEADLINE_EXCEEDED`, or the produced result
 F309 a cancel one microsecond before the deadline leaves the end of the stopping attempt to complete the call with the end of the other attempt
+F310 a continuation that names an op the registration no longer serves is Invalid and writes nothing: the claim id stays free
+F311 a continuation that names the queue of another group than the registration's is Invalid and writes nothing: the claim id stays free
+F312 a continuation of the registration with something after its position is Invalid and writes nothing: the claim id stays free and the continuation as handed out is accepted

@@ -9,9 +9,9 @@ use ostrel_proto::identifiers::{AttemptRef, GroupName, OpId};
 
 use super::dedup::concurrently;
 use super::group_concurrency::{
-    finish, limited_now, place, queued_in, queued_unassigned, refs, responder,
+    amend, finish, limited_now, place, queued_in, queued_unassigned, refs, responder,
 };
-use super::samples::{claim_request, group, new_call, op};
+use super::samples::{LEASE_TTL, claim_request, group, new_call, op};
 use super::scenarios::GROUP;
 use super::{BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend};
 use crate::types::{
@@ -735,6 +735,150 @@ pub async fn f287_a_continuation_whose_entry_left_the_queue_goes_on_after_its_pl
         answered(&fresh),
         (vec![first_attempt(oldest)], false),
         "and the older entries were takeable all along: a claim that starts at the head takes the oldest"
+    );
+    Ok(())
+}
+
+/// Refuses `claim` as `Invalid`, saying `what` it was.
+fn assert_invalid(claim: Result<Claimed, ConformanceError>, what: &str) {
+    assert!(
+        matches!(
+            claim,
+            Err(ConformanceError::Backend(BackendError::Invalid { .. }))
+        ),
+        "{what} is invalid: {claim:?}"
+    );
+}
+
+pub async fn f310_a_continuation_that_names_an_op_the_registration_no_longer_serves_is_invalid_and_writes_nothing<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let responder = responder(backend, "session", GROUP, &[place(), amend()]).await?;
+    queue_junk(backend, &place(), bound() + 1).await?;
+    queue_junk(backend, &amend(), bound() + 1).await?;
+    let stopped = claim_of(backend, &responder, "claim-1", 5).await?;
+    assert_eq!(
+        answered(&stopped),
+        (Vec::new(), true),
+        "the claim stops at the bound of the queues of both ops"
+    );
+    fixture.clock().advance(LEASE_TTL)?;
+    let narrowed = Registration {
+        ops: vec![place()],
+        ..responder
+    };
+    backend.register(narrowed.clone()).await?;
+
+    let refused = claim_from(
+        backend,
+        &narrowed,
+        "claim-2",
+        5,
+        stopped.continuation.as_ref(),
+    )
+    .await;
+
+    assert_invalid(
+        refused,
+        "a continuation that names an op the registration does not serve",
+    );
+    let fresh = claim_of(backend, &narrowed, "claim-2", 5).await?;
+    assert_eq!(
+        answered(&fresh),
+        (Vec::new(), true),
+        "nothing was written: the refused claim id is free and the next claim starts at the head"
+    );
+    Ok(())
+}
+
+pub async fn f311_a_continuation_that_names_a_queue_of_another_group_than_the_registrations_is_invalid_and_writes_nothing<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let responder = responder(backend, "session", GROUP, &[place()]).await?;
+    let holder = limited_now(backend, &place(), 1).await?;
+    queued_in(backend, &holder, GROUP).await?;
+    let running = claim_of(backend, &responder, "claim-0", 1).await?;
+    assert_eq!(refs(&running.invocations), vec![first_attempt(&holder)]);
+    for _ in 0..bound() + 1 {
+        let call = limited_now(backend, &place(), 1).await?;
+        queued_in(backend, &call, GROUP).await?;
+    }
+    let stopped = claim_of(backend, &responder, "claim-1", 1).await?;
+    assert_eq!(
+        answered(&stopped),
+        (Vec::new(), true),
+        "the group is full: the claim passes over the bound of its queue and stops"
+    );
+    fixture.clock().advance(LEASE_TTL)?;
+    let moved = Registration {
+        group: group("canary"),
+        ..responder
+    };
+    backend.register(moved.clone()).await?;
+
+    let refused = claim_from(backend, &moved, "claim-2", 1, stopped.continuation.as_ref()).await;
+
+    assert_invalid(
+        refused,
+        "a continuation that names the queue of another group",
+    );
+    let fresh = claim_of(backend, &moved, "claim-2", 1).await?;
+    assert_eq!(
+        answered(&fresh),
+        (Vec::new(), false),
+        "nothing was written: the refused claim id is free and the claim of the new group reads its own empty queues"
+    );
+    Ok(())
+}
+
+pub async fn f312_a_continuation_of_the_registration_with_something_after_its_position_is_invalid_and_writes_nothing<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let responder = responder(backend, "session", GROUP, &[place()]).await?;
+    queue_junk(backend, &place(), bound() + 1).await?;
+    let takeable = queue_takeable(backend, &place()).await?;
+    let stopped = claim_of(backend, &responder, "claim-1", 5).await?;
+    let Some(handed_out) = stopped.continuation.as_ref() else {
+        return Err(ConformanceError::Setup {
+            what: "the claim stopped at the bound and handed out a continuation",
+        });
+    };
+    let extended = ClaimContinuation::try_from(format!("{handed_out}!")).map_err(|_empty| {
+        ConformanceError::Setup {
+            what: "a continuation with something added is not empty",
+        }
+    })?;
+
+    let refused = claim_from(backend, &responder, "claim-2", 5, Some(&extended)).await;
+
+    assert_invalid(
+        refused,
+        "a continuation of the registration with something after its position",
+    );
+    let continued = claim_from(
+        backend,
+        &responder,
+        "claim-2",
+        5,
+        stopped.continuation.as_ref(),
+    )
+    .await?;
+    assert_eq!(
+        answered(&continued),
+        (vec![first_attempt(&takeable)], false),
+        "nothing was written: the refused claim id is free and the continuation as handed out is accepted"
     );
     Ok(())
 }

@@ -331,6 +331,9 @@ pub use claim_bound::{
     f285_a_claim_id_sent_again_with_another_continuation_or_none_is_a_reused_id,
     f286_a_continuation_of_another_registration_or_a_garbled_one_is_invalid_and_writes_nothing,
     f287_a_continuation_whose_entry_left_the_queue_goes_on_after_its_place_and_not_from_the_head,
+    f310_a_continuation_that_names_an_op_the_registration_no_longer_serves_is_invalid_and_writes_nothing,
+    f311_a_continuation_that_names_a_queue_of_another_group_than_the_registrations_is_invalid_and_writes_nothing,
+    f312_a_continuation_of_the_registration_with_something_after_its_position_is_invalid_and_writes_nothing,
 };
 pub use continuations::{
     f159_a_continuation_whose_answer_was_lost_and_is_sent_again_takes_effect_once,
@@ -725,6 +728,9 @@ macro_rules! run_conformance {
             f285_a_claim_id_sent_again_with_another_continuation_or_none_is_a_reused_id,
             f286_a_continuation_of_another_registration_or_a_garbled_one_is_invalid_and_writes_nothing,
             f287_a_continuation_whose_entry_left_the_queue_goes_on_after_its_place_and_not_from_the_head,
+            f310_a_continuation_that_names_an_op_the_registration_no_longer_serves_is_invalid_and_writes_nothing,
+            f311_a_continuation_that_names_a_queue_of_another_group_than_the_registrations_is_invalid_and_writes_nothing,
+            f312_a_continuation_of_the_registration_with_something_after_its_position_is_invalid_and_writes_nothing,
             f288_a_reaper_claim_whose_answer_was_lost_and_is_sent_again_returns_the_same_entries,
             f289_a_repeated_claim_returns_its_entries_and_leaves_the_hold_where_the_first_claim_put_it,
             f290_a_claim_sent_again_after_its_hold_lapsed_claims_the_due_entries_afresh,
