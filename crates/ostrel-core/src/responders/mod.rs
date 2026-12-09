@@ -261,6 +261,17 @@ impl<'a> ResponderSessions<'a> {
         }
     }
 
+    /// What an attempt has left at the node's Backend time of this instant. Nothing when the node cannot read
+    /// Backend time, which leaves the responder to the deadline instant it also carries.
+    pub fn time_left(&self, claimed: &Invocation) -> Option<Duration> {
+        let now = self.clock.backend_now().ok()?;
+        Some(time_left::time_left(
+            claimed.deadline,
+            claimed.attempt_deadline,
+            now,
+        ))
+    }
+
     /// Registers the Session for the ops of one contract, or refuses the registration whole. Nothing reaches
     /// the Backend until every rule passed, and the Session holds the registration only once it did.
     pub async fn register(
