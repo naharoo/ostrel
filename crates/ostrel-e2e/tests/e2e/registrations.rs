@@ -45,7 +45,18 @@ fn two_groups(endpoint: &str, token_endpoint: Option<String>, capacity: u32) -> 
         token_endpoint,
         clock_ahead_ms: 0,
         second_group: Some(SOUTH.to_owned()),
+        zone_labels: false,
     }
+}
+
+/// The responder of two groups whose registrations of the shipping contract each declare the label `zone`, one
+/// with the value of its group: one label key, two values, in one Session.
+fn zoned(cluster: &Cluster, capacity: u32) -> Result<ResponderProcess, Box<dyn Error>> {
+    let args = ResponderArgs {
+        zone_labels: true,
+        ..two_groups(&cluster.node(0).data_endpoint(), None, capacity)
+    };
+    Ok(ResponderProcess::start(&responder_binary(), &args)?)
 }
 
 fn start(cluster: &Cluster, capacity: u32) -> Result<ResponderProcess, Box<dyn Error>> {
@@ -96,6 +107,28 @@ async fn a_call_targeted_at_a_group_is_served_by_the_handler_of_the_registration
             .exactly(&format!("started {to_south} @north"), 0)
             .await?;
     }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_registrations_of_one_responder_that_declare_one_label_key_with_two_values_are_held_and_each_serves_the_calls_of_its_group()
+-> Test {
+    let cluster = cluster_serving_shipping(1).await?;
+    let responder = zoned(&cluster, 2)?;
+    responder.until_ready(GRACE).await?;
+    let caller = cluster.client(0).await?;
+
+    let north = routed(&caller, "to-north-zoned", NORTH).await??;
+    let south = routed(&caller, "to-south-zoned", SOUTH).await??;
+
+    assert_eq!(north, label_number("to-north-zoned"));
+    assert_eq!(south, label_number("to-south-zoned"));
+    responder
+        .exactly("started to-north-zoned @north", 1)
+        .await?;
+    responder
+        .exactly("started to-south-zoned @south", 1)
+        .await?;
     Ok(())
 }
 

@@ -14,6 +14,7 @@ fn args() -> ResponderArgs {
         token_endpoint: None,
         clock_ahead_ms: 0,
         second_group: None,
+        zone_labels: false,
     }
 }
 
@@ -56,6 +57,41 @@ fn a_clock_that_runs_behind_reads_back_from_the_command_line_as_a_negative_offse
             .any(|pair| pair == ["--clock-ahead-ms", "-3600000"])
     );
     assert_eq!(ResponderArgs::parse(behind.to_args()), Ok(behind));
+}
+
+#[test]
+fn registrations_labelled_by_their_group_read_back_from_the_command_line() {
+    let labelled = ResponderArgs {
+        zone_labels: true,
+        ..args()
+    };
+
+    assert_eq!(ResponderArgs::parse(labelled.to_args()), Ok(labelled));
+}
+
+#[test]
+fn a_responder_labels_no_registration_when_the_command_line_names_no_zone_labels() {
+    let line = args().to_args();
+
+    assert!(
+        line.windows(2)
+            .any(|pair| pair == ["--zone-labels", "false"])
+    );
+    assert!(!ResponderArgs::parse(line).expect("the line reads back").zone_labels);
+}
+
+#[test]
+fn a_zone_labels_value_that_is_not_a_boolean_is_refused() {
+    let mut line = args().to_args();
+    line.extend(["--zone-labels".to_owned(), "maybe".to_owned()]);
+
+    assert_eq!(
+        ResponderArgs::parse(line),
+        Err(ArgsError::NotABoolean {
+            flag: "--zone-labels",
+            value: "maybe".to_owned()
+        })
+    );
 }
 
 #[test]

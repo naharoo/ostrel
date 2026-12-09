@@ -832,6 +832,7 @@ impl Cluster {
             token_endpoint: None,
             clock_ahead_ms: 0,
             second_group: None,
+            zone_labels: false,
         }
     }
 
