@@ -24,7 +24,7 @@ use ostrel_proto::ostrel::gateway::v1::{
 use ostrel_testkit::broadcast_contract::Notices;
 
 use crate::broadcast::notice_header;
-use crate::chaos_support::{committed_seed, until_completed};
+use crate::chaos_support::{seed_case, seeded_schedule, until_completed};
 use crate::support::{
     BROADCAST_FINAL_BOUND, LONGEST_CALL, Test, accepted_frame, branch_frames_of,
     broadcast_final_after, broadcast_final_of, broadcast_final_within,
@@ -275,8 +275,7 @@ fn group_name(group: usize) -> &'static str {
 }
 
 fn seeded(case: usize) -> Result<(Schedule, Chaos), Box<dyn std::error::Error>> {
-    let mut chaos = Chaos::seeded(committed_seed(case, &COLLECT_SEEDS)?);
-    Ok((schedule_of(&mut chaos), chaos))
+    seeded_schedule(case, &COLLECT_SEEDS, schedule_of)
 }
 
 fn options() -> ostrel_e2e::cluster::ClusterOptions {
@@ -600,15 +599,7 @@ macro_rules! cases {
 
             macro_rules! case {
                 ($name:ident, $index:expr, $seed:expr) => {
-                    const _: () = assert!(
-                        COLLECT_SEEDS[$index] == $seed,
-                        "the case is named after its seed"
-                    );
-
-                    #[tokio::test(flavor = "multi_thread")]
-                    async fn $name() -> Test {
-                        $run($index).await
-                    }
+                    seed_case!(COLLECT_SEEDS, $name, $index, $seed, $run);
                 };
             }
 

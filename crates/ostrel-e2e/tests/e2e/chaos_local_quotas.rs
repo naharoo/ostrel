@@ -22,7 +22,9 @@ use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::CallState as WireState;
 use ostrel_sdk::{CallHandle, Client, Executed, OutcomeCode};
 
-use crate::chaos_support::{Answer, Refusal, committed_seed, held_call, kill_node, storm};
+use crate::chaos_support::{
+    Answer, Refusal, held_call, kill_node, seed_case, seeded_schedule, storm,
+};
 use crate::quotas::{
     CALL_TIMEOUT, Ended, MOVE, SLOW_RATE, ended_as, ok, quota_options, rate_quota, slots_quota,
     throttled,
@@ -77,8 +79,7 @@ impl Schedule {
 }
 
 fn seeded(case: usize) -> Result<(Schedule, Chaos), Box<dyn std::error::Error>> {
-    let mut chaos = Chaos::seeded(committed_seed(case, &LOCAL_QUOTA_SEEDS)?);
-    Ok((schedule_of(&mut chaos), chaos))
+    seeded_schedule(case, &LOCAL_QUOTA_SEEDS, schedule_of)
 }
 
 async fn live_callers(
@@ -358,15 +359,7 @@ macro_rules! cases {
 
             macro_rules! case {
                 ($name:ident, $index:expr, $seed:expr) => {
-                    const _: () = assert!(
-                        LOCAL_QUOTA_SEEDS[$index] == $seed,
-                        "the case is named after its seed"
-                    );
-
-                    #[tokio::test(flavor = "multi_thread")]
-                    async fn $name() -> Test {
-                        $run($index).await
-                    }
+                    seed_case!(LOCAL_QUOTA_SEEDS, $name, $index, $seed, $run);
                 };
             }
 

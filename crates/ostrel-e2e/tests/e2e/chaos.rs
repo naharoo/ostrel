@@ -83,7 +83,7 @@ mod no_call_is_lost {
     use ostrel_testkit::example_contract::{Orders, pb};
     use prost::Message as _;
 
-    use crate::chaos_support::committed_seed;
+    use crate::chaos_support::{seed_case, seeded_schedule};
     use crate::support::{
         LONGEST_CALL, Test, accepted, cluster_with, create_call, on_a_manual_clock, outcome_of,
         recorded, triple, with_tokens_out_of_reach_of_the_clock,
@@ -209,8 +209,7 @@ mod no_call_is_lost {
     }
 
     async fn run(case: usize) -> Test {
-        let mut chaos = Chaos::seeded(committed_seed(case, &LOST_CALL_SEEDS)?);
-        let schedule = schedule_of(&mut chaos);
+        let (schedule, chaos) = seeded_schedule(case, &LOST_CALL_SEEDS, schedule_of)?;
         play(schedule)
             .await
             .map_err(|failed| format!("{failed}; {} => {schedule:?}", chaos.schedule()).into())
@@ -496,15 +495,7 @@ mod no_call_is_lost {
 
     macro_rules! case {
         ($name:ident, $index:expr, $seed:expr) => {
-            const _: () = assert!(
-                LOST_CALL_SEEDS[$index] == $seed,
-                "the case is named after its seed"
-            );
-
-            #[tokio::test(flavor = "multi_thread")]
-            async fn $name() -> Test {
-                run($index).await
-            }
+            seed_case!(LOST_CALL_SEEDS, $name, $index, $seed, run);
         };
     }
 
@@ -623,7 +614,7 @@ mod no_second_execution {
     use super::no_call_is_lost::{
         DISPATCH_GRACE, NODES, answered_ok, ended_ok, options, survivor_of,
     };
-    use crate::chaos_support::committed_seed;
+    use crate::chaos_support::{seed_case, seeded_schedule};
     use crate::support::{
         LONGEST_CALL, Test, accepted, cluster_with, create_call, outcome_of, recorded, triple,
     };
@@ -694,8 +685,7 @@ mod no_second_execution {
     }
 
     async fn run(case: usize) -> Test {
-        let mut chaos = Chaos::seeded(committed_seed(case, &PLAIN_SEEDS)?);
-        let schedule = schedule_of(&mut chaos);
+        let (schedule, chaos) = seeded_schedule(case, &PLAIN_SEEDS, schedule_of)?;
         play(schedule)
             .await
             .map_err(|failed| format!("{failed}; {} => {schedule:?}", chaos.schedule()).into())
@@ -1099,8 +1089,7 @@ mod no_second_execution {
     }
 
     async fn run_with_a_stop_grace(case: usize) -> Test {
-        let mut chaos = Chaos::seeded(committed_seed(case, &SEEDS)?);
-        let schedule = grace_schedule_of(&mut chaos);
+        let (schedule, chaos) = seeded_schedule(case, &SEEDS, grace_schedule_of)?;
         play_with_a_stop_grace(schedule)
             .await
             .map_err(|failed| format!("{failed}; {} => {schedule:?}", chaos.schedule()).into())
@@ -1131,12 +1120,7 @@ mod no_second_execution {
 
         macro_rules! case {
             ($name:ident, $index:expr, $seed:expr) => {
-                const _: () = assert!(SEEDS[$index] == $seed, "the case is named after its seed");
-
-                #[tokio::test(flavor = "multi_thread")]
-                async fn $name() -> Test {
-                    run_with_a_stop_grace($index).await
-                }
+                seed_case!(SEEDS, $name, $index, $seed, run_with_a_stop_grace);
             };
         }
 
@@ -1152,15 +1136,7 @@ mod no_second_execution {
 
     macro_rules! case {
         ($name:ident, $index:expr, $seed:expr) => {
-            const _: () = assert!(
-                PLAIN_SEEDS[$index] == $seed,
-                "the case is named after its seed"
-            );
-
-            #[tokio::test(flavor = "multi_thread")]
-            async fn $name() -> Test {
-                run($index).await
-            }
+            seed_case!(PLAIN_SEEDS, $name, $index, $seed, run);
         };
     }
 
@@ -1223,7 +1199,9 @@ mod exact_quotas {
     use tokio::task::JoinSet;
 
     use super::no_call_is_lost::{DISPATCH_GRACE, NODES, survivor_of};
-    use crate::chaos_support::{Answer, Refusal, committed_seed, held_call, kill_node, storm};
+    use crate::chaos_support::{
+        Answer, Refusal, held_call, kill_node, seed_case, seeded_schedule, storm,
+    };
     use crate::quotas::{
         CALL_TIMEOUT, CREATE, MOVE, PAST_THE_NODE_LEASE, SLOW_RATE, WHOLE, ended_as, quota_options,
         rate_quota, slots_quota,
@@ -1281,8 +1259,7 @@ mod exact_quotas {
     }
 
     fn seeded(case: usize) -> Result<(Schedule, Chaos), Box<dyn std::error::Error>> {
-        let mut chaos = Chaos::seeded(committed_seed(case, &SEEDS)?);
-        Ok((schedule_of(&mut chaos), chaos))
+        seeded_schedule(case, &SEEDS, schedule_of)
     }
 
     /// The nodes that run during the storm, each with a caller connected to it.
@@ -1684,13 +1661,7 @@ mod exact_quotas {
 
                 macro_rules! case {
                     ($name:ident, $index:expr, $seed:expr) => {
-                        const _: () =
-                            assert!(SEEDS[$index] == $seed, "the case is named after its seed");
-
-                        #[tokio::test(flavor = "multi_thread")]
-                        async fn $name() -> Test {
-                            $run($index).await
-                        }
+                        seed_case!(SEEDS, $name, $index, $seed, $run);
                     };
                 }
 

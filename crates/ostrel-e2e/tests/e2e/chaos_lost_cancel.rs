@@ -21,7 +21,7 @@ use ostrel_sdk::{CancelReason, Completion, OutcomeCode};
 use ostrel_testkit::broadcast_contract::Notices;
 
 use crate::broadcast::notice_header;
-use crate::chaos_support::{committed_seed, until_completed};
+use crate::chaos_support::{seed_case, seeded_schedule, until_completed};
 use crate::support::{
     LONGEST_CALL, Test, accepted, accepted_frame, broadcast_final_of, cancel_frame,
     cluster_serving_broadcast_with, cluster_with, create_call, on_a_manual_clock, triple,
@@ -86,9 +86,7 @@ fn pid_of(cluster: &Cluster, node: usize) -> Result<u32, Box<dyn std::error::Err
 }
 
 async fn run(case: usize) -> Test {
-    let seed = committed_seed(case, &LOST_CANCEL_SEEDS)?;
-    let mut chaos = Chaos::seeded(seed);
-    let schedule = schedule_of(&mut chaos);
+    let (schedule, chaos) = seeded_schedule(case, &LOST_CANCEL_SEEDS, schedule_of)?;
     let played = match schedule.point {
         Point::RunningUnicastAttempt => unicast(schedule).await,
         Point::RunningBranchesOfABroadcast => broadcast(schedule).await,
@@ -210,15 +208,7 @@ async fn broadcast(schedule: Schedule) -> Test {
 
 macro_rules! case {
     ($name:ident, $index:expr, $seed:expr) => {
-        const _: () = assert!(
-            LOST_CANCEL_SEEDS[$index] == $seed,
-            "the case is named after its seed"
-        );
-
-        #[tokio::test(flavor = "multi_thread")]
-        async fn $name() -> Test {
-            run($index).await
-        }
+        seed_case!(LOST_CANCEL_SEEDS, $name, $index, $seed, run);
     };
 }
 

@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use ostrel_e2e::chaos::{REPLAY_VAR, seed_of_case};
+use ostrel_e2e::chaos::{Chaos, REPLAY_VAR, seed_of_case};
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::Behaviour;
@@ -13,6 +13,31 @@ use tokio::task::JoinSet;
 
 use crate::quotas::CALL_TIMEOUT;
 use crate::support::{Test, move_call, recorded};
+
+/// The schedule `draw` makes from the committed seed of `case` in `seeds` (or the seed being replayed), with the
+/// source it drew from, which prints the draws.
+pub(crate) fn seeded_schedule<S>(
+    case: usize,
+    seeds: &[u64],
+    draw: fn(&mut Chaos) -> S,
+) -> Result<(S, Chaos), Box<dyn std::error::Error>> {
+    let mut chaos = Chaos::seeded(committed_seed(case, seeds)?);
+    Ok((draw(&mut chaos), chaos))
+}
+
+/// One nextest case named after the seed it runs, which the compiler checks against the family's list: it runs
+/// `run` with the index of the seed.
+macro_rules! seed_case {
+    ($seeds:expr, $name:ident, $index:expr, $seed:expr, $run:path) => {
+        const _: () = assert!($seeds[$index] == $seed, "the case is named after its seed");
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn $name() -> $crate::support::Test {
+            $run($index).await
+        }
+    };
+}
+pub(crate) use seed_case;
 
 /// The seed case number `case` of a family runs with: its committed seed, or the one the person replaying names.
 pub(crate) fn committed_seed(
