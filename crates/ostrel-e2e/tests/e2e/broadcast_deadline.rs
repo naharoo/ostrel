@@ -4,7 +4,6 @@
 use std::error::Error;
 use std::time::Duration;
 
-use ostrel_backend::types::ExpiryKind;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::node_config::{Extra, Timing};
@@ -81,7 +80,6 @@ async fn a_broadcast_that_waits_for_a_group_ends_incomplete_at_its_deadline_and_
         broadcast_final_of(&mut stream),
     )
     .await??;
-    cluster.until_reapers_passed(ExpiryKind::Wait).await?;
 
     let outcome = done.outcome.as_ref().ok_or("no outcome")?;
     assert_eq!(
