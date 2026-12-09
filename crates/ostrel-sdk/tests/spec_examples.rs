@@ -1,6 +1,7 @@
-//! The Rust examples of the spec's caller and responder API are the text of two example files the tree
-//! compiles, so a change of the sdk that breaks an example fails the build and a change of an example that the
-//! spec does not show fails here.
+//! Every Rust block of the spec's caller and responder API is the whole text of an example file the tree
+//! compiles, or one of the streaming blocks listed here, which no Rust call implements yet. A change of the sdk
+//! that breaks an example fails the build, a change of an example the spec does not show fails here, and so
+//! does a line added to a block or a block added that nothing compiles.
 
 use std::error::Error;
 use std::fs;
@@ -32,28 +33,60 @@ fn shown(example: &str) -> Result<String, Box<dyn Error>> {
         .join("\n"))
 }
 
-#[test]
-fn the_spec_shows_the_caller_example_the_tree_compiles() -> Result<(), Box<dyn Error>> {
+const CALLER_EXAMPLE: &str = "crates/ostrel-sdk/examples/caller_api.rs";
+const RESPONDER_EXAMPLE: &str = "crates/ostrel-sdk/examples/responder_api.rs";
+
+/// The blocks the Rust sdk does not compile until it implements streaming.
+const UNCOMPILED_CALLER: &str = "// request-stream
+let mut s = orders.watch(req).await?;              // impl Stream<Item = Result<OrderEvent, _>>; credits granted as consumed
+// stream-request / channel
+let (tx, rx) = orders.sync().open().await?;        // tx: Sink<Item>; rx: Stream / final response future";
+const UNCOMPILED_RESPONDER: &str = "async fn watch(&self, ctx: Ctx, req: WatchRequest, out: Sender<OrderEvent>) -> Result<(), HandlerError<WatchError>> {
+    while let Some(ev) = feed.next().await { out.send(ev).await?; }    // send awaits credits
+    Ok(())
+}";
+
+/// The Rust blocks of the section that starts at `heading`, as the text between their fences.
+fn rust_blocks(spec: &str, heading: &str) -> Vec<String> {
+    let mut blocks = Vec::new();
+    let mut current: Option<Vec<&str>> = None;
+    for line in spec
+        .lines()
+        .skip_while(|line| !line.starts_with(heading))
+        .skip(1)
+        .take_while(|line| !line.starts_with("## "))
+    {
+        match (&mut current, line) {
+            (None, "```rust") => current = Some(Vec::new()),
+            (Some(lines), "```") => {
+                blocks.push(lines.join("\n"));
+                current = None;
+            }
+            (Some(lines), _) => lines.push(line),
+            (None, _) => {}
+        }
+    }
+    blocks
+}
+
+fn assert_blocks(heading: &str, compiled: &str, uncompiled: &str) -> Result<(), Box<dyn Error>> {
     let spec = fs::read_to_string(from_the_repository(SPEC))?;
+    let compiled = shown(compiled)?;
 
-    let example = shown("crates/ostrel-sdk/examples/caller_api.rs")?;
+    let blocks = rust_blocks(&spec, heading);
 
-    assert!(
-        spec.contains(&example),
-        "the spec does not show the caller example:\n{example}"
-    );
+    assert_eq!(blocks, [compiled, uncompiled.to_owned()]);
     Ok(())
 }
 
 #[test]
-fn the_spec_shows_the_responder_example_the_tree_compiles() -> Result<(), Box<dyn Error>> {
-    let spec = fs::read_to_string(from_the_repository(SPEC))?;
+fn the_caller_blocks_of_the_spec_are_the_compiled_example_and_the_streaming_calls_no_rust_call_has_yet()
+-> Result<(), Box<dyn Error>> {
+    assert_blocks("## 30.5 ", CALLER_EXAMPLE, UNCOMPILED_CALLER)
+}
 
-    let example = shown("crates/ostrel-sdk/examples/responder_api.rs")?;
-
-    assert!(
-        spec.contains(&example),
-        "the spec does not show the responder example:\n{example}"
-    );
-    Ok(())
+#[test]
+fn the_responder_blocks_of_the_spec_are_the_compiled_example_and_the_streaming_handler_no_rust_trait_has_yet()
+-> Result<(), Box<dyn Error>> {
+    assert_blocks("## 30.7 ", RESPONDER_EXAMPLE, UNCOMPILED_RESPONDER)
 }
