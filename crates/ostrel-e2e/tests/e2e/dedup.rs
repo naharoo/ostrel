@@ -6,17 +6,18 @@ use std::time::Duration;
 
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::{Authz, ClientSpec, ConfigOptions};
+use ostrel_e2e::descriptors::Contract;
 use ostrel_e2e::node_config::{CLIENT_ID, Extra, Timing};
 use ostrel_e2e::raw_client::call_header;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
-    CallState as WireState, CallStatus, Executed as WireExecuted, GetCallRequest,
+    Accepted, CallState as WireState, CallStatus, Executed as WireExecuted, GetCallRequest,
     InvokeClientFrame, Outcome, OutcomeCode as WireCode, invoke_client_frame,
 };
 use ostrel_sdk::{Attachment, Call, CallTimeout, Completion, Executed, OutcomeCode};
-use ostrel_testkit::example_contract::{Orders, pb};
+use ostrel_testkit::example_contract::{self, Orders, pb};
 use prost::Message as _;
 
 use crate::support::{
@@ -830,5 +831,115 @@ async fn duplicates_sent_at_the_same_moment_from_two_nodes_run_once_and_share_on
         );
         assert_eq!(ended.attempts, 1, "{order}");
     }
+    Ok(())
+}
+
+fn shorter_timeout_and_wait(options: &mut ostrel_proto::ostrel::OpOptions) {
+    options.timeout = Some("10s".to_owned());
+    options.wait_for_responder = Some("7s".to_owned());
+}
+
+fn effective_policy(
+    frame: &Accepted,
+) -> (
+    u32,
+    Option<prost_types::Duration>,
+    Option<prost_types::Duration>,
+) {
+    (
+        frame.revision,
+        frame.effective_timeout,
+        frame.effective_wait_for_responder,
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_duplicate_of_a_call_is_told_the_revision_and_policy_the_call_was_admitted_under_after_a_push_changed_them()
+-> Test {
+    let cluster = cluster_with(manual_clock(2, ConfigOptions::default())).await?;
+    let mut responder = cluster.responder(1, "warehouse", 2)?;
+    let sdk = cluster.client(0).await?;
+    cluster.until_serving(&sdk).await?;
+    let raw = cluster.raw_client(0).await?;
+    let held = Behaviour::Gate("revised".to_owned()).order_id("held");
+    let fresh_order = Behaviour::Answer.order_id("fresh");
+    let mut first = raw.invoke();
+    first.send(create_header_frame(&held, "A-1")).await?;
+    let original = accepted_frame(&mut first).await?;
+    responder
+        .event("the handler starting", &format!("started {held}"), GRACE)
+        .await?;
+
+    let revised = Contract::of(example_contract::DESCRIPTOR_SET)?.with_op_options(
+        "Orders",
+        "Create",
+        shorter_timeout_and_wait,
+    )?;
+    let token = cluster.admin_token()?;
+    let pushed = cluster
+        .push_with(
+            0,
+            Some(&token),
+            example_contract::PACKAGE,
+            &revised.descriptor_set,
+            true,
+        )
+        .await?;
+    assert_eq!(pushed.status, 200, "{:?}", pushed.body);
+    for node in 0..2 {
+        let read = cluster
+            .check(node, example_contract::PACKAGE, &revised.descriptor_set)
+            .await?;
+        assert_eq!(read.status, 200, "node {node}: {:?}", read.body);
+    }
+    let mut second = raw.invoke();
+    second.send(create_header_frame(&held, "A-1")).await?;
+    let duplicate = accepted_frame(&mut second).await?;
+    let mut third = raw.invoke();
+    third.send(create_header_frame(&fresh_order, "A-1")).await?;
+    let fresh = accepted_frame(&mut third).await?;
+    responder.release("revised").await?;
+    let first_final = final_of(&mut first).await?;
+    let second_final = final_of(&mut second).await?;
+    let _ = final_of(&mut third).await?;
+
+    assert!(duplicate.attached);
+    assert_eq!(duplicate.call_id, original.call_id);
+    assert_eq!(effective_policy(&duplicate), effective_policy(&original));
+    assert_eq!(
+        duplicate.effective_max_attempts,
+        original.effective_max_attempts
+    );
+    assert!(
+        fresh.revision > original.revision,
+        "the push made a revision the next call is admitted under"
+    );
+    assert_eq!(
+        (fresh.effective_timeout, fresh.effective_wait_for_responder),
+        (
+            Some(prost_types::Duration {
+                seconds: 10,
+                nanos: 0
+            }),
+            Some(prost_types::Duration {
+                seconds: 7,
+                nanos: 0
+            })
+        ),
+        "a call that joins nothing is told the policy of the revision it is admitted under"
+    );
+    assert_ne!(effective_policy(&fresh), effective_policy(&original));
+    let instant = |frame: &Accepted| {
+        frame
+            .deadline
+            .map(|deadline| (deadline.seconds, deadline.nanos))
+    };
+    assert!(
+        instant(&duplicate) < instant(&original),
+        "the duplicate waits only as long as its own timeout under the current policy: {:?} against {:?}",
+        duplicate.deadline,
+        original.deadline
+    );
+    assert_eq!(second_final, first_final);
     Ok(())
 }
