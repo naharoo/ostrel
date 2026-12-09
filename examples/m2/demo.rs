@@ -127,7 +127,7 @@ async fn told_when_to_come_back(cluster: &Cluster, caller: &Client) -> Result<()
                 say(&format!(
                     "  call {number} was THROTTLED, retry_after {:?}",
                     failure.retry_after()
-                ))
+                ));
             }
             other @ (Completion::Declared(_) | Completion::Failed(_)) => {
                 return Err(format!("call {number} ended {other:?}").into());
