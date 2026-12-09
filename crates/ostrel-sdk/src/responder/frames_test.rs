@@ -345,7 +345,7 @@ fn the_attributes_of_an_identity_on_the_wire_reach_the_handler_by_name() {
     let invocation = wire::Invocation {
         user: Some(wire::Identity {
             id: "alice".to_owned(),
-            labels: Default::default(),
+            labels: std::collections::HashMap::default(),
             attributes: Some(attributes),
         }),
         ..invocation_frame(CALL, 2, "acme.orders.v1.Orders/Create", b"the request")

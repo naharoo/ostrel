@@ -65,7 +65,7 @@ fn an_identity_tells_its_id_its_labels_and_its_attributes() {
     let identity = Identity::new(
         "billing-worker".to_owned(),
         BTreeMap::from([("env".to_owned(), "prod".to_owned())]),
-        Some(attributes.clone()),
+        Some(attributes),
     );
 
     assert_eq!(identity.id(), "billing-worker");
