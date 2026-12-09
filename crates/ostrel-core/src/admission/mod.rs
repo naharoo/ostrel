@@ -57,6 +57,7 @@ use crate::policy_snapshot::policy_snapshot;
 use crate::quotas::applied::{AppliedQuota, exact_checks, resolve_quotas};
 use crate::quotas::definition::applicable_quotas;
 use crate::quotas::local::{LocalAdmitError, LocalQuotas};
+use crate::retry_decision::BackoffDraw;
 use crate::supported_semantics::check_supported_semantics;
 
 /// A call as the edge hands it to the core.
@@ -117,6 +118,7 @@ pub struct AdmissionPipeline<'a> {
     node_id: NodeId,
     metrics: Option<Arc<Metrics>>,
     waiters: Option<&'a Waiters>,
+    backoff: BackoffDraw<'a>,
 }
 
 impl<'a> AdmissionPipeline<'a> {
@@ -148,6 +150,7 @@ impl<'a> AdmissionPipeline<'a> {
             node_id,
             metrics: None,
             waiters: None,
+            backoff: BackoffDraw::UNIFORM,
         }
     }
 
@@ -157,6 +160,19 @@ impl<'a> AdmissionPipeline<'a> {
     pub fn measured_by(mut self, metrics: Arc<Metrics>) -> Self {
         self.metrics = Some(metrics);
         self
+    }
+
+    /// The retries of the calls this pipeline dispatches are drawn with `backoff`, as every other caller of the
+    /// retry rule on the node draws its own.
+    #[must_use]
+    pub fn backing_off_by(mut self, backoff: BackoffDraw<'a>) -> Self {
+        self.backoff = backoff;
+        self
+    }
+
+    /// The draw the retries of the calls this pipeline dispatches follow.
+    pub fn backoff(&self) -> BackoffDraw<'a> {
+        self.backoff
     }
 
     /// A call this pipeline makes wait gets a waiter in `waiters`.
