@@ -16,8 +16,8 @@ pub type Reopened = Result<EventStream, String>;
 /// The notifications of the queues one registration claims from: its group's queue and the unassigned queue of
 /// each of its ops. A hint only: a Backend that publishes none, a subscription it refuses or ends, and a
 /// notification that is lost leave the registration to the poll, which is what makes it converge. A
-/// registration whose subscription is closed is subscribed again at the Session's next claim tick, beside the
-/// frames of its responder, until it is open.
+/// registration whose subscription is closed, as every one is until its first, is subscribed beside the frames of
+/// its responder: as soon as the registration is answered, and again at each claim tick until it is open.
 pub struct QueueWatch {
     reg_id: RegId,
     group: GroupName,
@@ -50,28 +50,23 @@ impl QueueWatch {
     /// Session's work a turn, and the poll asks to be polled again.
     pub const READ_PER_POLL: usize = 64;
 
-    /// The watch of the queues of `ops` for `group`, subscribed for at most [`Self::OPEN_BOUND`]. Where the
-    /// Backend publishes nothing it never has a subscription; where it does not subscribe the registration in
-    /// time, or refuses, the registration polls, says so once, and is subscribed again as
-    /// [`Self::reopen_request`] and [`Self::reopened`] say.
-    /// Open it before the registration reaches the Backend, so a call queued right after cannot be missed.
-    pub async fn open(
-        backend: &dyn Backend,
+    /// The watch of the queues of `ops` for `group`, which holds no subscription yet: nothing waits for the
+    /// Backend here. [`Self::reopen_request`] asks for the subscription, and the claim the Session makes when
+    /// it opens picks up a call queued before it did, so none is lost to the window between the registration
+    /// reaching the Backend and the subscription. Where the Backend publishes nothing there is nothing to
+    /// subscribe to and the registration polls.
+    #[must_use]
+    pub fn of_registration(
         subscriptions: &Subscriptions,
         reg_id: RegId,
         group: &GroupName,
         ops: &[OpId],
     ) -> Self {
-        let channels: Vec<_> = ops
+        let channels = ops
             .iter()
             .flat_map(|op| subscriptions.of_registration(op, group))
             .collect();
-        let mut watch = Self::closed(reg_id, group.clone(), ops.to_vec(), channels);
-        if !watch.channels.is_empty() {
-            let outcome = Self::subscribe(backend, &watch.channels).await;
-            watch.reopened(outcome);
-        }
-        watch
+        Self::closed(reg_id, group.clone(), ops.to_vec(), channels)
     }
 
     /// A watch of `channels` that holds no subscription yet, which [`Self::reopen_request`] asks for.

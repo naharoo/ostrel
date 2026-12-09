@@ -277,14 +277,12 @@ impl<'a> ResponderSessions<'a> {
         )
         .map_err(RegisterError::Refused)?;
         let lease_expires_at = self.lease_end()?;
-        let queues = QueueWatch::open(
-            self.backend,
+        let queues = QueueWatch::of_registration(
             &self.subscriptions,
             accepted.reg_id,
             &accepted.group,
             &accepted.ops,
-        )
-        .await;
+        );
         self.backend
             .register(Registration {
                 reg_id: accepted.reg_id,

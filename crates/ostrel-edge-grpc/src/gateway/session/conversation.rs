@@ -133,9 +133,13 @@ async fn exchange(
     let mut draining_responder = false;
     let mut drained_owed = false;
     let mut reopens: JoinSet<(RegId, Reopened)> = JoinSet::new();
+    let mut registered_meanwhile = true;
     loop {
         if let Err(unauthenticated) = session.instance.token.check(service.authentication.now()) {
             return close(sink, &unauthenticated).await;
+        }
+        if std::mem::take(&mut registered_meanwhile) && !draining_responder {
+            ask_for_reopens(service, &mut session, &mut reopens);
         }
         let woke = tokio::select! {
             () = drain.drained() => Woke::Drained,
@@ -189,6 +193,7 @@ async fn exchange(
                         .await;
                 }
                 Ok(Asked::Register { reg_ref, request }) => {
+                    registered_meanwhile = true;
                     register(service, session, reg_ref, request, sink).await
                 }
                 Ok(Asked::Deregister(reg_id)) => deregister(service, session, reg_id).await,
@@ -209,9 +214,10 @@ async fn exchange(
     }
 }
 
-/// Asks the Backend, beside the Session's frames, to subscribe again each registration whose queue watch is
-/// closed. The answer is one more wake of the loop, which then claims for the registration, so a call queued
-/// while the subscription was closed is not left to the next tick.
+/// Asks the Backend, beside the Session's frames, to subscribe each registration whose queue watch is closed:
+/// as soon as the registration is answered, and again at each claim tick. The answer of a subscription that
+/// opened is one more wake of the loop, which then claims for the registration, so a call queued while the
+/// subscription was closed is not left to the next tick.
 fn ask_for_reopens(
     service: &GatewayService,
     session: &mut Session,

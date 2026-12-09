@@ -3285,6 +3285,8 @@ mod queue_wakes {
             .expect("the fake publishes on a queue channel");
     }
 
+    /// Registers each, and then does what the Session does as soon as its registrations are answered: asks the
+    /// Backend for the subscription of each registration once.
     async fn register_all(
         fixture: &Fixture,
         held: &mut SessionRegistrations,
@@ -3300,6 +3302,7 @@ mod queue_wakes {
                         .expect("the registration is accepted");
                 }
             });
+            reopen_once(fixture, held).await;
         };
         tokio::time::timeout(REGISTER_BOUND, registering)
             .await
@@ -3396,7 +3399,7 @@ mod queue_wakes {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_registration_subscribes_to_both_queues_of_each_op_before_the_backend_holds_it() {
+    async fn a_registration_subscribes_to_both_queues_of_each_op_once_the_backend_holds_it() {
         let fixture = notifying_fixture().await;
         let mut held = SessionRegistrations::default();
 
@@ -3409,8 +3412,9 @@ mod queue_wakes {
             .filter(|call| matches!(call, FakeCall::Subscribe(_) | FakeCall::Register(_)))
             .collect();
         assert_eq!(calls.len(), 2);
+        assert!(matches!(calls.first(), Some(FakeCall::Register(_))));
         assert_eq!(
-            calls.first(),
+            calls.get(1),
             Some(&FakeCall::Subscribe(vec![
                 queue_of(CREATE, &eu()),
                 queue_of(CREATE, &QueueGroup::Unassigned),
@@ -3418,7 +3422,6 @@ mod queue_wakes {
                 queue_of(LOOKUP, &QueueGroup::Unassigned),
             ]))
         );
-        assert!(matches!(calls.get(1), Some(FakeCall::Register(_))));
     }
 
     #[tokio::test(start_paused = true)]

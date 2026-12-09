@@ -2131,8 +2131,23 @@ async fn a_registration_whose_subscription_was_reopened_claims_at_once_for_the_c
     let queued_meanwhile = attempt_of(CallId::generate());
     let reopening = node.will_hold_the_reopens();
     node.will_reopen(Ok(Box::pin(Quiet)));
+    node.will_renew(Ok(vec![(
+        reg_id(),
+        LeaseState::Ok {
+            expires_at: deadline(),
+        },
+    )]));
     let mut session = session_with_a_closed_queue_watch(&node).await;
     session.send(grant(1)).await;
+    session
+        .send(session_frame(Client::Heartbeat(Heartbeat {
+            in_flight: Vec::new(),
+        })))
+        .await;
+    assert!(matches!(
+        session.next_frame().await.frame,
+        Some(Server::HeartbeatAck(_))
+    ));
     reopening.entered().await;
     let claims_before = node.asked().claimed.len();
     node.will_claim(Ok(vec![claimed(queued_meanwhile.clone())]));
@@ -2201,8 +2216,8 @@ async fn a_subscription_the_backend_refuses_again_leaves_a_registration_one_clai
     let claims = node.asked().claimed.len() - claims_before;
     assert_eq!(
         (reopens, claims),
-        (3, 3),
-        "each tick asks to reopen and claims once; a refused reopen claims no more"
+        (4, 3),
+        "one reopen when the registration was answered and one at each tick, which claims once; a refused reopen claims no more"
     );
 }
 
@@ -2217,8 +2232,9 @@ async fn a_session_that_drains_does_not_reopen_the_subscription_of_a_registratio
 
     assert!(session.ended().await);
     assert_eq!(
-        node.asked().reopened,
-        Vec::<Vec<ostrel_core::responders::BackendChannel>>::new()
+        node.asked().reopened.len(),
+        1,
+        "only the one made when the registration was answered, before the drain"
     );
 }
 
@@ -2232,5 +2248,9 @@ async fn a_session_that_does_not_drain_reopens_the_subscription_at_its_claim_tic
     session.hang_up();
 
     assert!(session.ended().await);
-    assert_eq!(node.asked().reopened.len(), 3);
+    assert_eq!(
+        node.asked().reopened.len(),
+        4,
+        "one when the registration was answered and one at each of the three ticks"
+    );
 }
