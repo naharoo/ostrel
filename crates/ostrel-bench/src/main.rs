@@ -8,6 +8,7 @@ use ostrel_bench::samples::Row;
 use ostrel_bench::table::render;
 
 mod benches;
+mod costs;
 mod rig;
 
 use rig::{Backend, BenchError, Rig};
@@ -41,7 +42,7 @@ async fn run() -> Result<(), BenchError> {
     let mut out = std::io::stdout();
     let mut rows: Vec<Row> = Vec::new();
     for &backend in backends {
-        for name in ["unary", "watch", "retry"] {
+        for name in ["unary", "watch", "retry", "claim", "branches"] {
             if !options.only.is_empty() && !options.only.iter().any(|only| only == name) {
                 continue;
             }
@@ -49,6 +50,13 @@ async fn run() -> Result<(), BenchError> {
                 writeln!(
                     out,
                     "[memory] retry: skipped, a memory node takes no retry policy"
+                )?;
+                continue;
+            }
+            if matches!(name, "claim" | "branches") && backend == Backend::Memory {
+                writeln!(
+                    out,
+                    "[memory] {name}: skipped, it is measured on Redis, where a claim and a read cost round trips"
                 )?;
                 continue;
             }
@@ -75,6 +83,18 @@ async fn run() -> Result<(), BenchError> {
 }
 
 async fn measure(backend: Backend, name: &str, options: &Options) -> Result<Vec<Row>, BenchError> {
+    if matches!(name, "claim" | "branches") {
+        let redis = ostrel_e2e::redis::Redis::start_limited(
+            ostrel_e2e::redis::Server::Redis,
+            Some(rig::REDIS_LIMITS),
+        )
+        .await?;
+        return if name == "claim" {
+            costs::claim_under_a_queue(redis.url()).await
+        } else {
+            costs::branch_reads(redis.url()).await
+        };
+    }
     let retry = (name == "retry").then(benches::retry_policy);
     let rig = Rig::start(backend, options, retry).await?;
     if let Some(limits) = rig.redis_limits().await? {

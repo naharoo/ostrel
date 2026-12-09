@@ -1968,6 +1968,9 @@ name = "ostrel-bench"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "bytes",
+ "ostrel-backend",
+ "ostrel-backend-redis",
  "ostrel-e2e",
  "ostrel-proto",
  "ostrel-sdk",

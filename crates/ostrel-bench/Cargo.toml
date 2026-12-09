@@ -8,6 +8,9 @@ publish.workspace = true
 
 [dependencies]
 base64 = { workspace = true }
+bytes = { workspace = true }
+ostrel-backend = { path = "../ostrel-backend" }
+ostrel-backend-redis = { path = "../ostrel-backend-redis" }
 ostrel-e2e = { path = "../ostrel-e2e" }
 ostrel-proto = { path = "../ostrel-proto" }
 ostrel-sdk = { path = "../ostrel-sdk" }

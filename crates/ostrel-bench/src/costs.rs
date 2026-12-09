@@ -1,0 +1,312 @@
+//! Costs a node does not show from outside, measured in process against the Backend port on a Redis of the size
+//! the other benchmarks use: a claim under a queue of invocations it must skip, and the read of a Broadcast's
+//! branches.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU32;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use ostrel_backend::Backend;
+use ostrel_backend::types::{
+    AttemptResult, ClaimId, ClaimRequest, CollectRule, DispatchSpec, NewCall, Next, Registration,
+    SessionId, Target,
+};
+use ostrel_backend_redis::{KeyPrefix, RedisBackend, RedisSettings, RedisTarget};
+use ostrel_proto::identifiers::{
+    AttemptNumber, CallId, GroupName, NodeId, OpId, Ts,
+};
+use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
+use ostrel_proto::ostrel::{Delivery, Dispatch};
+use tokio::task::JoinSet;
+
+use crate::rig::BenchError;
+use ostrel_bench::samples::{Row, summarize};
+
+const CALL_LIFETIME: Duration = Duration::from_hours(2);
+const LEASE_TTL: Duration = Duration::from_hours(2);
+const CONTENT_HASH: &str =
+    "sha256:0000000000000000000000000000000000000000000000000000000000000001";
+const SETUP_CONCURRENCY: usize = 16;
+const CLAIMS_PER_DEPTH: usize = 30;
+const READS_PER_STAGE: usize = 300;
+
+pub(crate) const SKIPPED_INVOCATIONS: [usize; 4] = [0, 100, 1_000, 10_000];
+pub(crate) const BRANCHES: [usize; 3] = [2, 8, 32];
+
+fn parsed<T: std::str::FromStr>(text: &str) -> Result<T, BenchError>
+where
+    T::Err: std::error::Error + Send + Sync + 'static,
+{
+    Ok(text.parse::<T>()?)
+}
+
+pub(crate) async fn backend_on(url: &str, name: &str) -> Result<Arc<RedisBackend>, BenchError> {
+    let settings = RedisSettings::new(
+        RedisTarget::standalone(url)?,
+        KeyPrefix::new(&format!("bench-{name}-{}:", CallId::generate()))?,
+        NonZeroU32::new(16).ok_or("a pool needs a connection")?,
+        Duration::from_mins(10),
+    )?;
+    Ok(Arc::new(RedisBackend::connect(settings).await?))
+}
+
+fn micros(at: Ts, by: Duration) -> Result<Ts, BenchError> {
+    Ok(Ts::try_from(at.unix_micros() + i64::try_from(by.as_micros())?)?)
+}
+
+fn call_of(op: &OpId, admitted_at: Ts, dispatch: Dispatch) -> Result<NewCall, BenchError> {
+    let call_id = CallId::generate();
+    Ok(NewCall {
+        call_id,
+        op: op.clone(),
+        record: CallRecordInit {
+            call_id: call_id.to_string(),
+            op_id: op.to_string(),
+            contract: op.package().to_string(),
+            revision: 1,
+            content_hash: CONTENT_HASH.to_owned(),
+            exchange_pattern: ExchangePattern::RequestResponse.into(),
+            policy: Some(PolicySnapshot {
+                dispatch: dispatch.into(),
+                delivery: Delivery::AtMostOnce.into(),
+                timeout_ms: u64::try_from(CALL_LIFETIME.as_millis())?,
+                result_retention_ms: 3_600_000,
+                ..PolicySnapshot::default()
+            }),
+            tenant: "tenant-a".to_owned(),
+            scope: "client-a".to_owned(),
+            client_id: "client-a".to_owned(),
+            request: b"request".to_vec(),
+            forward: b"forward".to_vec(),
+            metadata: b"metadata".to_vec(),
+            caller_node: "caller-node".to_owned(),
+            ..CallRecordInit::default()
+        },
+        deadline: micros(admitted_at, CALL_LIFETIME)?,
+        dispatch_grace: Duration::from_secs(5),
+        dedup: None,
+        quotas: Vec::new(),
+    })
+}
+
+fn registration_of(group: &GroupName, op: &OpId, session: &SessionId) -> Registration {
+    Registration {
+        reg_id: ostrel_proto::identifiers::RegId::generate(),
+        client_id: "client-a".to_owned(),
+        session_id: session.clone(),
+        node_id: NodeId::generate(),
+        group: group.clone(),
+        ops: vec![op.clone()],
+        capacity: 4,
+        labels: BTreeMap::new(),
+        lease_ttl: LEASE_TTL,
+    }
+}
+
+fn claim_of(registration: &Registration, claim: &str) -> Result<ClaimRequest, BenchError> {
+    Ok(ClaimRequest {
+        claim_id: ClaimId::try_from(claim)?,
+        reg_id: registration.reg_id,
+        session_id: registration.session_id.clone(),
+        node_id: registration.node_id,
+        max: 1,
+        lease_ttl: LEASE_TTL,
+    })
+}
+
+async fn queue_for(
+    backend: &dyn Backend,
+    op: &OpId,
+    target: Target,
+) -> Result<CallId, BenchError> {
+    let call = call_of(op, backend.now().await?, Dispatch::Unicast)?;
+    backend.admit(call.clone()).await?;
+    backend
+        .dispatch(
+            &call.call_id,
+            DispatchSpec {
+                target,
+                attempt: AttemptNumber::FIRST,
+                queue_expires_at: call.deadline,
+                avoid_session: None,
+                collect: None,
+            },
+        )
+        .await?;
+    Ok(call.call_id)
+}
+
+/// A claim for one invocation behind `depth` invocations of the same op that its registration may not claim: they
+/// wait in the op's unassigned queue for another group, and the one it takes was queued after them.
+pub(crate) async fn claim_under_a_queue(url: &str) -> Result<Vec<Row>, BenchError> {
+    let mut rows = Vec::new();
+    for depth in SKIPPED_INVOCATIONS {
+        let backend = backend_on(url, "claim").await?;
+        let op: OpId = parsed("acme.orders.v1.Orders/Create")?;
+        let group: GroupName = parsed("mine")?;
+        let elsewhere: GroupName = parsed("elsewhere")?;
+        let registration = registration_of(&group, &op, &SessionId::try_from("claimer")?);
+        backend.register(registration.clone()).await?;
+        let mut queuing = JoinSet::new();
+        for _ in 0..depth {
+            let (backend, op, elsewhere) = (Arc::clone(&backend), op.clone(), elsewhere.clone());
+            queuing.spawn(async move {
+                queue_for(
+                    backend.as_ref(),
+                    &op,
+                    Target::Unassigned {
+                        allowed_groups: Some(vec![elsewhere]),
+                    },
+                )
+                .await
+                .map_err(|error| error.to_string())
+            });
+            if queuing.len() >= SETUP_CONCURRENCY {
+                finish_one(&mut queuing).await?;
+            }
+        }
+        while !queuing.is_empty() {
+            finish_one(&mut queuing).await?;
+        }
+        let mut samples = Vec::new();
+        for claim in 0..CLAIMS_PER_DEPTH {
+            let _call = queue_for(
+                backend.as_ref(),
+                &op,
+                Target::Unassigned {
+                    allowed_groups: Some(vec![group.clone()]),
+                },
+            )
+            .await?;
+            let started = Instant::now();
+            let claimed = backend
+                .claim_invocations(claim_of(&registration, &format!("claim-{claim}"))?)
+                .await?;
+            samples.push(started.elapsed());
+            if claimed.len() != 1 {
+                return Err(format!("a claim took {} invocations, not one", claimed.len()).into());
+            }
+        }
+        rows.push(summarize(
+            &format!("claim under {depth} skipped invocations"),
+            &samples,
+            None,
+        )?);
+    }
+    Ok(rows)
+}
+
+async fn finish_one(queuing: &mut JoinSet<Result<CallId, String>>) -> Result<(), BenchError> {
+    match queuing.join_next().await {
+        Some(joined) => {
+            let _queued = joined?.map_err(BenchError::from)?;
+            Ok(())
+        }
+        None => Ok(()),
+    }
+}
+
+/// The read of a Broadcast's branches that a watcher makes on each wake, for `BRANCHES` groups: with no branch
+/// ended, with every branch but one ended and each of those already known to the reader (nothing new), and with
+/// the same branches and none known (what the exclusion saves).
+pub(crate) async fn branch_reads(url: &str) -> Result<Vec<Row>, BenchError> {
+    let mut rows = Vec::new();
+    for branches in BRANCHES {
+        let backend = backend_on(url, "branches").await?;
+        let op: OpId = parsed("acme.alerts.v1.Alerts/Raise")?;
+        let session = SessionId::try_from("responders")?;
+        let groups: Vec<GroupName> = (0..branches)
+            .map(|index| parsed(&format!("group{index}")))
+            .collect::<Result<_, _>>()?;
+        let registrations: Vec<Registration> = groups
+            .iter()
+            .map(|group| registration_of(group, &op, &session))
+            .collect();
+        for registration in &registrations {
+            backend.register(registration.clone()).await?;
+        }
+        let call = call_of(&op, backend.now().await?, Dispatch::Broadcast)?;
+        backend.admit(call.clone()).await?;
+        backend
+            .dispatch(
+                &call.call_id,
+                DispatchSpec {
+                    target: Target::Broadcast {
+                        groups: groups.clone(),
+                    },
+                    attempt: AttemptNumber::FIRST,
+                    queue_expires_at: call.deadline,
+                    avoid_session: None,
+                    collect: Some(CollectRule::All),
+                },
+            )
+            .await?;
+        let nothing_ended = BTreeSet::new();
+        rows.push(
+            read_branches(
+                backend.as_ref(),
+                call.call_id,
+                &nothing_ended,
+                &format!("branch read, {branches} branches, none ended"),
+            )
+            .await?,
+        );
+        let mut ended = BTreeSet::new();
+        for (index, registration) in registrations.iter().enumerate().take(branches - 1) {
+            let claimed = backend
+                .claim_invocations(claim_of(registration, &format!("claim-{index}"))?)
+                .await?;
+            let invocation = claimed.first().ok_or("a branch had nothing to claim")?;
+            let _completion = backend
+                .complete(
+                    &invocation.attempt_ref,
+                    AttemptResult::Ok {
+                        result: Bytes::from_static(b"a response of some size, as a handler answers"),
+                    },
+                    Next::Final,
+                )
+                .await?;
+            ended.insert(groups[index].to_string());
+        }
+        rows.push(
+            read_branches(
+                backend.as_ref(),
+                call.call_id,
+                &ended,
+                &format!("branch read, {branches} branches, {} ended and known", branches - 1),
+            )
+            .await?,
+        );
+        rows.push(
+            read_branches(
+                backend.as_ref(),
+                call.call_id,
+                &nothing_ended,
+                &format!("branch read, {branches} branches, {} ended and unknown", branches - 1),
+            )
+            .await?,
+        );
+    }
+    Ok(rows)
+}
+
+async fn read_branches(
+    backend: &dyn Backend,
+    call_id: CallId,
+    excluded: &BTreeSet<String>,
+    name: &str,
+) -> Result<Row, BenchError> {
+    let mut samples = Vec::new();
+    for _ in 0..READS_PER_STAGE {
+        let started = Instant::now();
+        let read = backend.branch_results(&call_id, excluded).await?;
+        samples.push(started.elapsed());
+        if read.is_none() {
+            return Err("the call the branches were read of is unknown".into());
+        }
+    }
+    Ok(summarize(name, &samples, None)?)
+}
