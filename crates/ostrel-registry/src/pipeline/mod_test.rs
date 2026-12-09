@@ -14,13 +14,14 @@ use crate::contract_descriptor::test_support::{ORDERS_FILE, op, orders_pool, pac
 use crate::contract_ops::{OptionsError, read_contract_ops};
 use crate::latest_revisions::LatestRevisions;
 use crate::pipeline::test_support::{
-    V1, V1_ADDITIVE, V1_BREAKING, V1_WITHOUT_CANCEL, acme_team, admin, forced, orders_set,
-    orders_team, pipeline, request, rules, stranger,
+    CLUSTER_YAML, V1, V1_ADDITIVE, V1_BREAKING, V1_WITHOUT_CANCEL, acme_team, admin, forced,
+    orders_set, orders_team, pipeline, request, rules, rules_of, stranger,
 };
 use crate::schema_validation::IgnoredValidateRule;
 use crate::schema_validation::test_support::{VALIDATE_FILE, VALIDATE_PROTO};
 use crate::servability::{Unservable, UnservableLabel};
 use crate::test_backend::{FakeBackend, revision_write};
+use ostrel_config::ClusterConfig;
 
 struct Cluster {
     backend: FakeBackend,
@@ -34,6 +35,15 @@ impl Cluster {
             backend: FakeBackend::new(),
             revisions: LatestRevisions::new(rules()),
             pipeline: pipeline(),
+        }
+    }
+
+    fn of(config: &ClusterConfig) -> Self {
+        Self {
+            backend: FakeBackend::new(),
+            revisions: LatestRevisions::new(rules_of(config)),
+            pipeline: ContractPipeline::new(rules_of(config), &config.registry.ownership)
+                .expect("test ownership rules compile"),
         }
     }
 
@@ -989,6 +999,153 @@ async fn an_accepted_push_returns_its_warnings() {
             ),
             ("string.prefix".to_owned(), "acme.orders.v1.M.id".to_owned()),
         ]
+    );
+}
+
+/// The cluster of the tests plus a Listener that takes callers nobody identified and a cluster quota named
+/// `per-sku`, which covers every op of the package.
+fn open_cluster(quota_glob: &str) -> ClusterConfig {
+    let edge = "  - name: edge\n    kind: http\n    bind: 0.0.0.0:7702\n    expose: [open]\n    require_client_auth: false\n";
+    let yaml = CLUSTER_YAML.replace("registry:\n", &format!("{edge}registry:\n"));
+    ClusterConfig::from_yaml(&format!(
+        "{yaml}quotas:\n  - name: per-sku\n    ops: [\"{quota_glob}\"]\n    kind: rate\n    key: \"'all'\"\n    rate_per_second: 5\n    burst: 5\n"
+    ))
+    .expect("test config parses")
+}
+
+const OPEN_OP_WITH_QUOTAS: &str = r#"
+message M {}
+service Orders {
+  rpc Create(M) returns (M) {
+    option (ostrel.op) = {
+      expose: "open"
+      quotas { name: "per-sku" kind: RATE key: "client.id" rate_per_second: 1 burst: 1 }
+      quotas { name: "per-tenant" kind: RATE key: "tenant" rate_per_second: 1 burst: 1 }
+    };
+  }
+}
+"#;
+
+fn with_options_import(body: &str) -> String {
+    format!(
+        "syntax = \"proto3\";\npackage acme.orders.v1;\nimport \"ostrel/options.proto\";\n{body}"
+    )
+}
+
+fn semantic_warnings(report: &CheckReport) -> Vec<(String, String)> {
+    report
+        .warnings
+        .iter()
+        .map(|warning| match warning {
+            PushWarning::Semantic(violation) => {
+                (violation.rule.code().to_owned(), violation.message.clone())
+            }
+            PushWarning::ValidateRuleIgnored(ignored) => (ignored.rule.clone(), String::new()),
+        })
+        .collect()
+}
+
+fn pushed_set(body: &str) -> PushRequest {
+    PushRequest {
+        package: "acme.orders.v1".to_owned(),
+        descriptor_set: Bytes::from(
+            pool_of(&[(ORDERS_FILE, &with_options_import(body))]).encode_to_vec(),
+        ),
+        mode: PushMode::Normal,
+    }
+}
+
+fn expected_quota_warnings() -> Vec<(String, String)> {
+    vec![
+        (
+            "QUOTA_KEY_ANONYMOUS".to_owned(),
+            "quota `per-sku` reads the caller's identity, so its key is empty for a caller nobody identified and the quota is not applied to that caller; listener `edge` serves label `open` with `require_client_auth: false`".to_owned(),
+        ),
+        (
+            "QUOTA_KEY_ANONYMOUS".to_owned(),
+            "quota `per-tenant` reads the caller's identity, so its key is empty for a caller nobody identified and the quota is not applied to that caller; listener `edge` serves label `open` with `require_client_auth: false`".to_owned(),
+        ),
+        (
+            "QUOTA_NAME_CLUSTER".to_owned(),
+            "quota `per-sku` has the name of cluster quota `per-sku`, whose op glob `acme.*` covers this op, so every call to the op ends `REJECTED/POLICY_INVALID`".to_owned(),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn a_push_whose_quotas_a_caller_nobody_identified_or_a_cluster_quota_defeats_is_accepted_with_the_warnings()
+ {
+    let cluster = Cluster::of(&open_cluster("acme.*"));
+
+    let report = cluster
+        .push(&orders_team(), &pushed_set(OPEN_OP_WITH_QUOTAS))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        semantic_warnings(&report.checked),
+        expected_quota_warnings()
+    );
+    assert_eq!(report.revision, RevisionNumber::FIRST);
+    assert!(matches!(report.change, RevisionChange::Written { .. }));
+}
+
+#[tokio::test]
+async fn the_revision_a_warned_push_wrote_is_the_one_a_push_without_warnings_writes() {
+    let warned = Cluster::of(&open_cluster("acme.*"));
+    let quiet = Cluster::new();
+    let warned_report = warned
+        .push(&orders_team(), &pushed_set(OPEN_OP_WITH_QUOTAS))
+        .await
+        .unwrap();
+
+    let again = warned
+        .push(&orders_team(), &pushed_set(OPEN_OP_WITH_QUOTAS))
+        .await
+        .unwrap();
+
+    assert_eq!(again.change, RevisionChange::Unchanged);
+    assert_eq!(again.revision, warned_report.revision);
+    assert_eq!(
+        semantic_warnings(&again.checked),
+        expected_quota_warnings(),
+        "a push of what is already the latest revision warns again"
+    );
+    let quiet_report = quiet
+        .push(
+            &orders_team(),
+            &pushed_set("message M {}\nservice Orders { rpc Create(M) returns (M); }"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(semantic_warnings(&quiet_report.checked), []);
+    assert_eq!(quiet_report.revision, warned_report.revision);
+}
+
+#[tokio::test]
+async fn a_contract_check_answers_the_same_warnings_as_the_push() {
+    let cluster = Cluster::of(&open_cluster("acme.*"));
+
+    let report = cluster
+        .check(&orders_team(), &pushed_set(OPEN_OP_WITH_QUOTAS))
+        .await
+        .unwrap();
+
+    assert_eq!(semantic_warnings(&report), expected_quota_warnings());
+}
+
+#[tokio::test]
+async fn a_cluster_quota_whose_glob_does_not_cover_the_op_leaves_only_the_anonymous_warnings() {
+    let cluster = Cluster::of(&open_cluster("acme.billing.*"));
+
+    let report = cluster
+        .check(&orders_team(), &pushed_set(OPEN_OP_WITH_QUOTAS))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        semantic_warnings(&report),
+        expected_quota_warnings()[..2].to_vec()
     );
 }
 

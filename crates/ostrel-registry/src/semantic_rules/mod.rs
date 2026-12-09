@@ -7,6 +7,8 @@ mod delivery;
 mod group_selection;
 mod idempotency;
 mod key_field;
+mod quota_anonymous;
+mod quota_clash;
 mod quotas;
 mod resolved_op;
 mod retry;
@@ -21,7 +23,7 @@ mod violation;
 mod test_contracts;
 
 use ostrel_auth::cel::CelCompiler;
-use ostrel_config::ListenerConfig;
+use ostrel_config::{ListenerConfig, QuotaConfig};
 
 use crate::op_policy::NonEmpty;
 
@@ -33,6 +35,7 @@ pub use violation::SemanticViolation;
 pub struct SemanticRules<'a> {
     cel: &'a CelCompiler,
     listeners: &'a [ListenerConfig],
+    cluster_quotas: &'a [QuotaConfig],
 }
 
 /// A contract that breaks at least one semantic rule.
@@ -55,8 +58,16 @@ impl SemanticRuleErrors {
 }
 
 impl<'a> SemanticRules<'a> {
-    pub fn new(cel: &'a CelCompiler, listeners: &'a [ListenerConfig]) -> Self {
-        Self { cel, listeners }
+    pub fn new(
+        cel: &'a CelCompiler,
+        listeners: &'a [ListenerConfig],
+        cluster_quotas: &'a [QuotaConfig],
+    ) -> Self {
+        Self {
+            cel,
+            listeners,
+            cluster_quotas,
+        }
     }
 
     /// The warnings of a contract whose ops satisfy every rule; otherwise every error and warning of every op.
@@ -87,6 +98,8 @@ impl<'a> SemanticRules<'a> {
         found.extend(declared_errors::violations(op));
         found.extend(quotas::violations(op));
         found.extend(token_forward::violations(op, self.listeners));
+        found.extend(quota_anonymous::violations(op, self.listeners, self.cel));
+        found.extend(quota_clash::violations(op, self.cluster_quotas));
         found.sort_by_key(|violation| violation.rule);
         found
     }

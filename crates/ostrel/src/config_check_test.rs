@@ -382,3 +382,107 @@ listeners:
         "the backend cannot be reached: cannot connect to Redis"
     );
 }
+
+const OPEN_LISTENERS: &str = "\
+cluster:
+  name: test-cluster
+backend:
+  kind: memory
+listeners:
+  - name: internal
+    kind: grpc
+    bind: 127.0.0.1:7700
+    expose: [internal]
+  - name: edge-a
+    kind: http
+    bind: 127.0.0.1:7701
+    expose: [public]
+    require_client_auth: false
+  - name: edge-b
+    kind: http
+    bind: 127.0.0.1:7702
+    expose: [public]
+    require_client_auth: false
+auth:
+  client:
+    issuer: https://ostrel.internal.acme.com
+    signing_keys_env: OSTREL_SIGNING_KEYS
+";
+
+fn quota(name: &str, key: &str) -> String {
+    format!(
+        "  - name: {name}\n    ops: [\"acme.*\"]\n    kind: rate\n    key: \"{key}\"\n    rate_per_second: 1\n    burst: 1\n"
+    )
+}
+
+fn warnings(yaml: &str) -> Vec<String> {
+    CheckedConfig::of(config_of(yaml), Secrets::Skip, &nothing())
+        .expect("the config holds")
+        .warnings
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+fn anonymous(index: usize, quota: &str, listener: &str) -> String {
+    format!(
+        "quotas[{index}].key: QUOTA_KEY_ANONYMOUS: quota `{quota}` reads the caller's identity, so its key is empty for a caller nobody identified and the quota is not applied to that caller; listener `{listener}` has `require_client_auth: false`"
+    )
+}
+
+#[test]
+fn a_cluster_quota_keyed_by_who_calls_beside_a_listener_that_needs_no_client_auth_is_a_warning_for_each_listener()
+ {
+    let yaml = format!(
+        "{OPEN_LISTENERS}quotas:\n{}",
+        quota("per-client", "client.id")
+    );
+
+    assert_eq!(
+        warnings(&yaml),
+        [
+            anonymous(0, "per-client", "edge-a"),
+            anonymous(0, "per-client", "edge-b")
+        ]
+    );
+}
+
+#[test]
+fn the_warnings_are_in_the_order_of_the_quotas_then_the_listeners() {
+    let yaml = format!(
+        "{OPEN_LISTENERS}quotas:\n{}{}{}",
+        quota("by-tenant", "tenant"),
+        quota("constant", "'all'"),
+        quota("by-user", "user.subject")
+    );
+
+    assert_eq!(
+        warnings(&yaml),
+        [
+            anonymous(0, "by-tenant", "edge-a"),
+            anonymous(0, "by-tenant", "edge-b"),
+            anonymous(2, "by-user", "edge-a"),
+            anonymous(2, "by-user", "edge-b"),
+        ]
+    );
+}
+
+#[test]
+fn a_key_that_reads_nothing_of_the_caller_is_no_warning() {
+    let yaml = format!("{OPEN_LISTENERS}quotas:\n{}", quota("constant", "'all'"));
+
+    assert_eq!(warnings(&yaml), Vec::<String>::new());
+}
+
+#[test]
+fn a_config_whose_listeners_all_need_client_auth_is_no_warning() {
+    let yaml = OPEN_LISTENERS.replace("    require_client_auth: false\n", "");
+    let yaml = format!("{yaml}quotas:\n{}", quota("per-client", "client.id"));
+
+    assert_eq!(warnings(&yaml), Vec::<String>::new());
+}
+
+#[test]
+fn a_config_without_quotas_is_no_warning() {
+    assert_eq!(warnings(OPEN_LISTENERS), Vec::<String>::new());
+}

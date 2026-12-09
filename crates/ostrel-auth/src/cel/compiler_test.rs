@@ -1052,3 +1052,37 @@ fn compiler_debug_shows_its_limits() {
         format!("CelCompiler {{ limits: {limits:?}, .. }}")
     );
 }
+
+#[test]
+fn an_expression_that_names_the_client_the_user_or_the_tenant_reads_the_caller() {
+    for source in [
+        "client.id",
+        "user.subject",
+        "tenant",
+        "client.id + request.order_id",
+        "tenant == '' ? 'x' : tenant",
+        "[1, 2].exists(n, tenant == 'a')",
+    ] {
+        assert!(compiler().reads_caller_identity(source), "`{source}`");
+    }
+}
+
+#[test]
+fn an_expression_that_names_none_of_them_does_not_read_the_caller() {
+    for source in [
+        "'all'",
+        "'client'",
+        "request.order_id",
+        "op",
+        "now",
+        "[1, 2].exists(client, client == 1)",
+    ] {
+        assert!(!compiler().reads_caller_identity(source), "`{source}`");
+    }
+}
+
+#[test]
+fn an_expression_that_does_not_parse_reads_nothing() {
+    assert!(!compiler().reads_caller_identity("client.id +"));
+    assert!(!compiler().reads_caller_identity(""));
+}

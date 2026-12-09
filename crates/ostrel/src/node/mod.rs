@@ -282,6 +282,7 @@ async fn starting(
         checked.policy,
         checked.cel,
         config.listeners.clone(),
+        config.quotas.clone(),
     ))));
     let latest: &'static LatestRevisions =
         Box::leak(Box::new(LatestRevisions::new(Arc::clone(rules))));

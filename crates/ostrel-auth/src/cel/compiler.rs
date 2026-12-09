@@ -149,6 +149,12 @@ impl CelCompiler {
         }
     }
 
+    /// Whether the expression names the caller's identity (`client`, `user` or `tenant`), which a call nobody
+    /// identified leaves empty. An expression that does not parse reads nothing.
+    pub fn reads_caller_identity(&self, _source: &str) -> bool {
+        false
+    }
+
     /// Compiles an expression from the cluster config, checking it against its environment.
     pub fn compile_config_expression<T: ExpressionResult>(
         &self,

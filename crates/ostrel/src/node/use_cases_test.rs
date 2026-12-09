@@ -139,6 +139,7 @@ async fn node_with(client: Arc<ClientAuth>) -> Node {
         policy.clone(),
         cel(),
         config.listeners.clone(),
+        config.quotas.clone(),
     ))));
     let latest: &'static LatestRevisions =
         Box::leak(Box::new(LatestRevisions::new(Arc::clone(rules))));

@@ -317,6 +317,7 @@ pub(crate) fn rules() -> Arc<ContractRules> {
         ClusterPolicy::from_config(&config).expect("test cluster policy is valid"),
         cel_compiler(),
         config.listeners,
+        config.quotas,
     ))
 }
 

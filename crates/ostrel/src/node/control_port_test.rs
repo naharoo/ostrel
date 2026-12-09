@@ -32,6 +32,7 @@ fn endpoints() -> (ContractCheck, ContractPush) {
         ClusterPolicy::from_config(&config).expect("the default policy holds"),
         cel,
         config.listeners.clone(),
+        config.quotas.clone(),
     ));
     let pipeline: &'static ContractPipeline = Box::leak(Box::new(
         ContractPipeline::new(Arc::clone(&rules), &config.registry.ownership)

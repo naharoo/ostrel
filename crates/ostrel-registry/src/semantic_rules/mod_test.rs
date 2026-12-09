@@ -79,7 +79,7 @@ fn check(body: &str) -> Result<Vec<SemanticViolation>, SemanticRuleErrors> {
         .collect();
     let cel = cel_compiler();
     let listeners = listeners();
-    SemanticRules::new(&cel, &listeners).check(&ops)
+    SemanticRules::new(&cel, &listeners, &[]).check(&ops)
 }
 
 /// The errors and the warnings of `body`.
@@ -450,7 +450,7 @@ fn contract_without_ops_passes() {
     let listeners = listeners();
 
     assert_eq!(
-        SemanticRules::new(&cel, &listeners).check(&[]),
+        SemanticRules::new(&cel, &listeners, &[]).check(&[]),
         Ok(Vec::new())
     );
 }

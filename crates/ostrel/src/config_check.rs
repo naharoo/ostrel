@@ -120,6 +120,32 @@ impl fmt::Display for ConfigProblems {
 
 impl std::error::Error for ConfigProblems {}
 
+/// What `config check` accepts and a person should still read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigWarning {
+    /// A cluster quota whose key reads the caller's identity, beside a Listener that takes callers nobody identified.
+    QuotaKeyAnonymous {
+        index: usize,
+        quota: String,
+        listener: String,
+    },
+}
+
+impl std::fmt::Display for ConfigWarning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::QuotaKeyAnonymous {
+                index,
+                quota,
+                listener,
+            } => write!(
+                f,
+                "quotas[{index}].key: QUOTA_KEY_ANONYMOUS: quota `{quota}` reads the caller's identity, so its key is empty for a caller nobody identified and the quota is not applied to that caller; listener `{listener}` has `require_client_auth: false`"
+            ),
+        }
+    }
+}
+
 /// Everything a node derives from a config that holds: the config itself, the compiler every expression of
 /// the cluster was checked with, the cluster Op Policy, and the auth the cluster configured.
 ///
@@ -137,6 +163,7 @@ pub struct CheckedConfig {
     /// The control-plane auth; none when `auth.control` is unset.
     pub control: Option<ControlAuth>,
     pub ownership: Ownership,
+    pub warnings: Vec<ConfigWarning>,
 }
 
 impl CheckedConfig {
@@ -207,6 +234,7 @@ impl CheckedConfig {
             )
         {
             return Ok(Self {
+                warnings: Vec::new(),
                 config,
                 cel,
                 policy,
@@ -421,14 +449,14 @@ pub async fn check(
     secrets: Secrets,
     reach: BackendReach,
     source: &SecretSource<'_>,
-) -> Result<(), ConfigProblems> {
+) -> Result<Vec<ConfigWarning>, ConfigProblems> {
     let checked = checked(path, secrets, source)?;
     if reach == BackendReach::Contact
         && let Err(problem) = reach_backend(&checked.config, source).await
     {
         return Err(ConfigProblems(vec![problem]));
     }
-    Ok(())
+    Ok(checked.warnings)
 }
 
 /// Reads and parses the config file, which nothing else can be checked without.
