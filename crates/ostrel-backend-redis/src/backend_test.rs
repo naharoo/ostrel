@@ -789,6 +789,41 @@ async fn a_claimed_entry_whose_id_names_no_subject_is_an_internal_error() {
 }
 
 #[tokio::test]
+async fn the_records_of_a_claim_by_id_expire_natively_when_its_hold_ends() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    redis
+        .admin()
+        .await
+        .zadd::<_, _, _, ()>("test:exp:NodeLease", NodeId::generate().to_string(), 1)
+        .await
+        .unwrap();
+    let claim_id = ClaimId::try_from("reaper-1").unwrap();
+
+    let claimed = backend
+        .claim_expired(claim_id, ExpiryKind::NodeLease, 10, Duration::from_secs(30))
+        .await
+        .unwrap();
+
+    assert_eq!(claimed.len(), 1);
+    let claims = scored(&redis, "test:exp:claims:NodeLease").await;
+    let [(listed, hidden_until)] = claims.as_slice() else {
+        panic!("expected one live claim, got {claims:?}");
+    };
+    assert_eq!(listed, "reaper-1");
+    for record in [
+        "test:exp:claim:NodeLease:reaper-1",
+        "test:exp:claimed:NodeLease:reaper-1",
+    ] {
+        assert_eq!(
+            expire_time_millis(&redis, record).await,
+            (hidden_until + 999) / 1_000,
+            "{record} expires with the hold"
+        );
+    }
+}
+
+#[tokio::test]
 async fn argument_errors_are_detailed() {
     let redis = TestRedis::start().await;
     let backend = connect(&redis).await;
