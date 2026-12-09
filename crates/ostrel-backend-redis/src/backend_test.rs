@@ -1886,6 +1886,7 @@ async fn a_progress_report_of_any_text_is_read_back_as_reported() {
         at: None,
     };
 
+    let before = backend.now().await.unwrap();
     let states = backend
         .progress(&[AttemptProgress {
             attempt_ref: attempt,
@@ -1896,6 +1897,7 @@ async fn a_progress_report_of_any_text_is_read_back_as_reported() {
         }])
         .await
         .unwrap();
+    let after = backend.now().await.unwrap();
 
     assert_eq!(states, [AttemptState::Running]);
     let stored = backend
@@ -1904,7 +1906,12 @@ async fn a_progress_report_of_any_text_is_read_back_as_reported() {
         .unwrap()
         .and_then(|record| record.progress)
         .unwrap();
-    assert!(stored.at.is_some(), "the Backend stamps the report");
+    let stamp = stored.at.as_ref().expect("the Backend stamps the report");
+    let stamped_micros = stamp.seconds * 1_000_000 + i64::from(stamp.nanos) / 1_000;
+    assert!(
+        before.unix_micros() <= stamped_micros && stamped_micros <= after.unix_micros(),
+        "the stamp {stamped_micros} is Redis time read between {before:?} and {after:?}"
+    );
     assert_eq!(
         ostrel_proto::ostrel::gateway::v1::Progress { at: None, ..stored },
         report

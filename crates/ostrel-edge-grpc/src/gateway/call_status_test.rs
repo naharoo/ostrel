@@ -47,7 +47,7 @@ fn a_running_call_reports_where_it_stands() {
     let progress = Progress {
         percent: Some(40),
         message: "halfway".to_owned(),
-        at: None,
+        at: Some(Ts::try_from(1_700_000_040_250_000_i64).unwrap().into()),
     };
 
     let status = call_status(
