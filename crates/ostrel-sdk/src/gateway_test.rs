@@ -463,3 +463,147 @@ async fn the_current_token_of_a_client_that_has_none_says_why() {
 
     assert_eq!(error, TokenError::UnexpectedStatus { status: 503 });
 }
+
+/// A gateway whose wall clock is the paused clock of the test, so a delayed answer moves it exactly.
+fn gateway_on_the_test_clock(rpcs: GatewayRpcs) -> Gateway {
+    let started = tokio::time::Instant::now();
+    Gateway::new(
+        rpcs,
+        ClientTokens::new(credentials(), issuing_tokens(&Arc::new(Mutex::new(0)))),
+        ReconnectBackoff::drawn_by(Arc::new(|_window| Duration::ZERO)),
+        Arc::new(move || at(NOW) + started.elapsed()),
+    )
+}
+
+fn header_with_timeout(seconds: i64) -> CallHeader {
+    CallHeader {
+        op: "acme.orders.v1.Orders/Create".to_owned(),
+        timeout: Some(prost_types::Duration { seconds, nanos: 0 }),
+        ..CallHeader::default()
+    }
+}
+
+fn never_written_failure() -> RpcFailed {
+    RpcFailed::Refused {
+        code: Code::Unavailable,
+        message: "the connection could not be made".to_owned(),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_the_connection_never_wrote_is_submitted_once_more_with_the_same_header()
+-> Result<(), RpcFailed> {
+    let fake = FakeGateway::answering(vec![
+        Answer::NeverWritten,
+        Answer::Closing(vec![responded(b"the response")]),
+    ]);
+    let gateway = gateway(fake.rpcs(), issuing_tokens(&Arc::new(Mutex::new(0))));
+    let header = CallHeader {
+        client_request_id: "0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f".to_owned(),
+        idempotency_key: "order-17".to_owned(),
+        ..CallHeader::default()
+    };
+
+    gateway.invoke(header.clone(), Following::Result).await?;
+
+    assert_eq!(fake.headers(), vec![header.clone(), header]);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_never_written_twice_is_submitted_twice_and_fails_with_the_first_failure() {
+    let fake = FakeGateway::answering(vec![
+        Answer::NeverWritten,
+        Answer::NeverWritten,
+        Answer::Closing(vec![responded(b"the response")]),
+    ]);
+    let gateway = gateway(fake.rpcs(), issuing_tokens(&Arc::new(Mutex::new(0))));
+
+    let failed = gateway
+        .invoke(CallHeader::default(), Following::Result)
+        .await
+        .err();
+
+    assert_eq!(failed, Some(never_written_failure()));
+    assert_eq!(
+        fake.headers().len(),
+        2,
+        "a request is submitted again once, never twice"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failure_that_does_not_prove_the_request_unwritten_is_not_submitted_again() {
+    let fake = FakeGateway::answering(vec![
+        Answer::Refused(Code::Unavailable, "the node answered this status"),
+        Answer::Closing(vec![responded(b"the response")]),
+    ]);
+    let gateway = gateway(fake.rpcs(), issuing_tokens(&Arc::new(Mutex::new(0))));
+
+    let failed = gateway
+        .invoke(CallHeader::default(), Following::Result)
+        .await
+        .err();
+
+    assert_eq!(
+        failed,
+        Some(RpcFailed::Refused {
+            code: Code::Unavailable,
+            message: "the node answered this status".to_owned()
+        })
+    );
+    assert_eq!(fake.headers().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_never_written_is_not_submitted_again_once_the_call_s_deadline_has_passed() {
+    let fake = FakeGateway::answering(vec![
+        Answer::Delayed(Duration::from_secs(30), Box::new(Answer::NeverWritten)),
+        Answer::Closing(vec![responded(b"the response")]),
+    ]);
+    let gateway = gateway_on_the_test_clock(fake.rpcs());
+
+    let failed = gateway
+        .invoke(header_with_timeout(30), Following::Result)
+        .await
+        .err();
+
+    assert_eq!(failed, Some(never_written_failure()));
+    assert_eq!(
+        fake.headers().len(),
+        1,
+        "the whole timeout was used up by the first attempt"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_never_written_is_submitted_again_with_the_time_the_call_has_left()
+-> Result<(), RpcFailed> {
+    let fake = FakeGateway::answering(vec![
+        Answer::Delayed(Duration::from_secs(10), Box::new(Answer::NeverWritten)),
+        Answer::Closing(vec![responded(b"the response")]),
+    ]);
+    let gateway = gateway_on_the_test_clock(fake.rpcs());
+
+    gateway
+        .invoke(header_with_timeout(30), Following::Result)
+        .await?;
+
+    assert_eq!(
+        fake.headers()
+            .iter()
+            .map(|header| header.timeout)
+            .collect::<Vec<_>>(),
+        vec![
+            Some(prost_types::Duration {
+                seconds: 30,
+                nanos: 0
+            }),
+            Some(prost_types::Duration {
+                seconds: 20,
+                nanos: 0
+            })
+        ]
+    );
+    Ok(())
+}

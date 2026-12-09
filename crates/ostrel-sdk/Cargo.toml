@@ -8,7 +8,9 @@ publish.workspace = true
 
 [dependencies]
 futures-core = { workspace = true }
+h2 = { workspace = true }
 http = { workspace = true }
+hyper = { workspace = true }
 ostrel-proto = { path = "../ostrel-proto" }
 prost-types = { workspace = true }
 rand = { workspace = true }

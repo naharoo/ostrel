@@ -144,6 +144,8 @@ pub(crate) enum Answer {
     Silent(Vec<invoke_server_frame::Frame>),
     /// No stream: the rpc itself failed.
     Refused(Code, &'static str),
+    /// No stream: the connection failed before any byte of the request was written, as the channel reports it.
+    NeverWritten,
     /// The rpc never answers at all, as one to a node that stopped reading does.
     NeverAnswers,
     /// The rpc answers the other answer only after this long, on the clock of the test.
@@ -314,6 +316,7 @@ impl FakeGateway {
             Answer::Closing(frames) => carrying(frames),
             Answer::Silent(frames) => then_silent(frames),
             Answer::Refused(code, message) => return Err(Status::new(code, message)),
+            Answer::NeverWritten => return Err(never_written()),
             Answer::NeverAnswers => std::future::pending().await,
             Answer::Delayed(..) => unreachable!("every delay was waited out above"),
         };
@@ -327,6 +330,15 @@ impl FakeGateway {
             .unwrap_or(Err((Code::Unavailable, "no status left")))
             .map_err(|(code, message)| Status::new(code, message))
     }
+}
+
+/// What a channel answers an rpc whose connection could not be made.
+pub(crate) fn never_written() -> Status {
+    let mut status = Status::unavailable("the connection could not be made");
+    status.set_source(Arc::new(tonic::ConnectError(Box::new(io::Error::from(
+        io::ErrorKind::ConnectionRefused,
+    )))));
+    status
 }
 
 pub(crate) fn accepted(call_id: CallId, deadline: SystemTime) -> invoke_server_frame::Frame {

@@ -2174,7 +2174,9 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "futures-core",
+ "h2",
  "http",
+ "hyper",
  "ostrel-proto",
  "ostrel-testkit",
  "proptest",

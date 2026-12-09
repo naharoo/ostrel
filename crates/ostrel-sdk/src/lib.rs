@@ -38,6 +38,7 @@ pub mod gateway;
 pub mod handle;
 pub mod outcome;
 pub mod responder;
+mod resubmission;
 pub mod snapshot;
 pub mod token;
 mod transport;
