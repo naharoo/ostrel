@@ -51,24 +51,20 @@ there is counts as no wait: the admission ends as the rule's or the node's own r
 Still on the runtime's timer, by name, each a rule's duration that a later change moves with its own red and green
 tests and an end-to-end run (nothing about them is decided: they were not reached):
 
-- the heartbeat of a node's lease (`node_lease.rs`): moving it was tried, and with it on the clock the end-to-end
-  scenario "the deadline reaches the handler on another node long before its next heartbeat" stalls in a run of its
-  module and of the whole suite (the handler is never told to stop) and passes with the heartbeat on the runtime's
-  timer; its cause is not found, so it was reverted. The move was applied again, locally and never committed, and the
-  module run with the nodes' logs at debug: the scenario stalled on "the handler told to stop" in each of two runs (the
-  module, and the scenario alone), where the tree without the move passed with the same logging. In the stalled runs
-  no reaper pass of any of the ten kinds on any of the three nodes claimed an entry in the twenty seconds after the
-  advance (every pass said `claimed: 0`, about 590 of them), every reaper loop kept passing, and no node logged a warn
-  or an error other than the unencrypted-Redis notice, so the stall is not an entry claimed and left unhandled, and no
-  pass was stuck. The call-deadline entry was simply never claimed, where the tree without the move claimed it less than
-  a millisecond after that Session's end was logged. The responder's Session ended in both trees at the advance ("the Session's access
-  token has expired"), so that is not what differs. Without the move the node leases lapse at the advance and are
-  claimed a third of a second later; with it they never lapse, so the stop is not delivered by a lapsed node lease
-  (the tree without the move delivered it before the lease claim). Ruled out by those logs: a pass that claimed and
-  did not finish, a handler failure, a deferral. Not found: why the call-deadline entry is not claimable with the
-  heartbeat on the clock; a lost wake-up of the manual clock is not shown by them either way, because they hold no
-  line of a sleeper being woken or not. The next attempt starts from the node's lease entry and the call-deadline
-  entry as the Backend holds them after the advance;
+- the heartbeat of a node's lease (`node_lease.rs`): moving it was tried and reverted because the end-to-end scenario
+  "the deadline reaches the handler on another node long before its next heartbeat" stalled with it (the handler is
+  never told to stop). The stall is not the heartbeat's: the scenario moved the clock twenty minutes across the
+  fifteen-minute access token of its responder's Session, so the node closed that Session at its next claim tick
+  (250 ms of real time, `conversation.rs`) and the stop notice of the call deadline reached the node only if its
+  reaper pass won that race; a stop published while the responder has no Session is learned by the first heartbeat of
+  the next one, five minutes away on that cluster. A stalled run of the unmoved tree shows the order (the Session's
+  "access token has expired" line, then the claim of the call-deadline entry forty milliseconds later by another
+  node), a deterministic variant holds it open (`deadlines::a_deadline_that_passes_while_the_responder_has_no_session…`,
+  with its heartbeat set to five minutes it fails with the same `Stalled`), and the scenario's cluster now keeps its
+  tokens out of reach of the clock. A change of timing, such as this move, only shifts which side of that race wins,
+  which is why it seemed to be the cause. What the earlier logs said of reaper passes that claimed nothing is not
+  reproduced by the stalled run kept (a node claimed the entry), and is not explained; the move may be tried again
+  now, and a stall of that scenario after it is a new finding;
 - the attachment poll (`attachments/mod.rs`, whose `wait` only tests call, and the gateway's stream in
   `accepted_call.rs`, which sleeps the poll itself);
 - the tick of the reapers and sweepers and the claim time of a reaper (`reapers.rs`, `sweepers.rs`): moving the
