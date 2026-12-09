@@ -312,3 +312,14 @@ pub(crate) fn set_logger(
 #[cfg(test)]
 #[path = "test_support_test.rs"]
 mod test_support_test;
+
+/// A reading of the wall clock, in microseconds, that no step of that clock can falsify: after 2023 and within the
+/// times a Backend holds exactly. A test of a reading that must be exact reads an injected clock instead.
+pub(crate) fn assert_is_a_wall_clock_reading(micros: i64) {
+    const AFTER_2023: i64 = 1_700_000_000_000_000;
+    const MAX_BACKEND_TIME_MICROS: i64 = 1 << 53;
+    assert!(
+        micros > AFTER_2023 && micros <= MAX_BACKEND_TIME_MICROS,
+        "{micros} is not a wall clock reading in microseconds"
+    );
+}

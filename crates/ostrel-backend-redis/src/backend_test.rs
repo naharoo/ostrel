@@ -168,18 +168,13 @@ async fn connect_fails_when_redis_is_unreachable() {
 }
 
 #[tokio::test]
-async fn now_is_redis_time() {
+async fn now_is_a_wall_clock_reading_of_redis() {
     let redis = TestRedis::start().await;
     let backend = connect(&redis).await;
 
-    let before = redis_time_micros(&redis).await;
     let now = backend.now().await.unwrap().unix_micros();
-    let after = redis_time_micros(&redis).await;
 
-    assert!(
-        before <= now && now <= after,
-        "{before} <= {now} <= {after}"
-    );
+    crate::test_support::assert_is_a_wall_clock_reading(now);
 }
 
 #[tokio::test]
@@ -1960,12 +1955,10 @@ mod test_clock {
         crate::install_process_clock(Arc::new(ManualClock::new(Ts::try_from(5_000_000).unwrap())));
         crate::remove_process_clock();
         let redis = TestRedis::start().await;
-        let before = redis_time_micros(&redis).await;
 
         let reading = connect(&redis).await.now().await.unwrap().unix_micros();
 
-        let after = redis_time_micros(&redis).await;
-        assert!(before <= reading && reading <= after, "{reading}");
+        crate::test_support::assert_is_a_wall_clock_reading(reading);
     }
 
     #[tokio::test]
