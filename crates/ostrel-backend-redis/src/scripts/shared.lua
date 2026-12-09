@@ -746,9 +746,7 @@ end
 -- the group `*` is the op's unassigned queue, which only the registrations of `allowed_groups` (a JSON list, if
 -- any) may claim from. A session to avoid may not claim it for a second.
 local function enqueue_invocation(call, group, attempt, queue_expires_at, now, avoid, allowed_groups, span)
-  if span and span ~= '' then
-    redis.call('HSETNX', call.key, dispatched_field(call.branch, attempt), span)
-  end
+  redis.call('HSET', call.key, dispatched_field(call.branch, attempt), span)
   -- Fixed-width ids sort as they were issued, so invocations enqueued at the same time are taken in order.
   local inv_id = string.format('%016.0f', redis.call('INCR', keys.invs_seq()))
   redis.call('HSET', keys.inv(inv_id), 'call_id', call.id, 'branch', call.branch, 'attempt', digits(attempt),

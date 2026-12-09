@@ -634,7 +634,7 @@ async fn assert_unclaimed_and_read<B: Backend>(
     Ok(())
 }
 
-pub async fn f268_a_dispatch_sent_again_with_another_id_leaves_the_id_of_the_first<
+pub async fn f268_a_dispatch_sent_again_is_stale_and_changes_nothing_the_id_included<
     F: BackendFactory,
 >(
     factory: &F,
@@ -711,7 +711,7 @@ pub async fn f268_a_dispatch_sent_again_with_another_id_leaves_the_id_of_the_fir
     .await
 }
 
-pub async fn f269_a_redelivery_sent_again_with_another_id_leaves_the_id_of_the_first<
+pub async fn f269_a_redelivery_sent_again_is_stale_and_makes_no_attempt_and_changes_nothing_the_id_included<
     F: BackendFactory,
 >(
     factory: &F,

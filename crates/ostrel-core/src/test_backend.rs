@@ -421,12 +421,10 @@ impl StoredAttempt {
 }
 
 impl StoredCall {
-    /// Keeps the span id the dispatch or redelivery of `attempt` carried; an id kept already stays.
+    /// Keeps the span id the dispatch or redelivery of `attempt` carried.
     fn keep_span_id(&mut self, branch: &Branch, attempt: AttemptNumber, span_id: SpanId) {
-        if self.span_id_of(branch, attempt).is_none() {
-            self.dispatched
-                .push((branch.clone(), DispatchedAttempt { attempt, span_id }));
-        }
+        self.dispatched
+            .push((branch.clone(), DispatchedAttempt { attempt, span_id }));
     }
 
     fn progress_id_of(&self, branch: &Branch) -> Option<(AttemptNumber, ReportId)> {

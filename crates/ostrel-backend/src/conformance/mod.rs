@@ -334,8 +334,8 @@ pub use dispatch_span_ids::{
     f265_a_retry_and_every_redelivery_of_a_unicast_call_give_their_attempts_the_id_their_own_dispatch_carried,
     f266_each_branch_of_a_broadcast_and_each_retry_or_redelivery_of_a_branch_has_the_id_its_own_dispatch_carried,
     f267_an_attempt_that_ends_unclaimed_is_read_with_the_id_of_its_dispatch,
-    f268_a_dispatch_sent_again_with_another_id_leaves_the_id_of_the_first,
-    f269_a_redelivery_sent_again_with_another_id_leaves_the_id_of_the_first,
+    f268_a_dispatch_sent_again_is_stale_and_changes_nothing_the_id_included,
+    f269_a_redelivery_sent_again_is_stale_and_makes_no_attempt_and_changes_nothing_the_id_included,
 };
 pub use invocation_fields::{
     f206_an_invocation_carries_the_declared_errors_progress_interval_and_tenant_of_its_call,
@@ -675,8 +675,8 @@ macro_rules! run_conformance {
             f265_a_retry_and_every_redelivery_of_a_unicast_call_give_their_attempts_the_id_their_own_dispatch_carried,
             f266_each_branch_of_a_broadcast_and_each_retry_or_redelivery_of_a_branch_has_the_id_its_own_dispatch_carried,
             f267_an_attempt_that_ends_unclaimed_is_read_with_the_id_of_its_dispatch,
-            f268_a_dispatch_sent_again_with_another_id_leaves_the_id_of_the_first,
-            f269_a_redelivery_sent_again_with_another_id_leaves_the_id_of_the_first,
+            f268_a_dispatch_sent_again_is_stale_and_changes_nothing_the_id_included,
+            f269_a_redelivery_sent_again_is_stale_and_makes_no_attempt_and_changes_nothing_the_id_included,
             f270_a_claim_that_passes_over_the_bound_or_fewer_ahead_of_an_invocation_takes_it_and_does_not_stop,
             f271_a_claim_stops_at_the_bound_and_the_next_one_goes_on_from_there,
             f272_a_claim_behind_many_times_the_bound_reaches_the_invocation_after_one_claim_per_bound,
