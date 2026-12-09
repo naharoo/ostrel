@@ -260,27 +260,21 @@ where
                     return Err(AdmitFailure::Ambiguous);
                 }
                 failed_tries += 1;
-                let ended = Outcome {
-                    code: OutcomeCode::Unavailable.into(),
-                    ..Outcome::default()
-                };
                 let answered_at = clock.now();
-                let spent = spent_between(started, answered_at);
-                let by_the_rule = budget
-                    .wait(&ended, tries - 1, &call.call_id, (spent, until_deadline))
-                    .and_then(|wait| instant_after(answered_at, wait));
-                match by_the_rule {
-                    Some(wake_at) => wake_at,
-                    None if failed_tries >= budget.tries.get() => break,
-                    None => {
-                        let wait = backoff(&call.call_id, tries);
-                        let left = until_deadline.saturating_sub(spent);
-                        match instant_after(answered_at, wait) {
-                            Some(wake_at) if leaves_time_for_a_try(wait, left) => wake_at,
-                            _ => break,
-                        }
-                    }
-                }
+                let Some(wake_at) = unavailable_wake(
+                    &budget,
+                    call,
+                    &UnavailableTry {
+                        tries,
+                        failed_tries,
+                        answered_at,
+                        spent: spent_between(started, answered_at),
+                    },
+                    until_deadline,
+                ) else {
+                    break;
+                };
+                wake_at
             }
             None => return Err(AdmitFailure::Ambiguous),
         };
@@ -291,6 +285,45 @@ where
     } else {
         Err(AdmitFailure::Ambiguous)
     }
+}
+
+/// A try that found the Backend unavailable, as the wait after it is decided.
+struct UnavailableTry {
+    tries: u32,
+    failed_tries: u32,
+    answered_at: Ts,
+    spent: Duration,
+}
+
+/// When to try again after an unavailable Backend: as the call's retry rule says, else after the node's own
+/// backoff while the budget has tries left and a try still fits before the deadline; none ends the admission.
+fn unavailable_wake(
+    budget: &AdmitRetryBudget,
+    call: &NewCall,
+    answered: &UnavailableTry,
+    until_deadline: Duration,
+) -> Option<Ts> {
+    let ended = Outcome {
+        code: OutcomeCode::Unavailable.into(),
+        ..Outcome::default()
+    };
+    let by_the_rule = budget
+        .wait(
+            &ended,
+            answered.tries - 1,
+            &call.call_id,
+            (answered.spent, until_deadline),
+        )
+        .and_then(|wait| instant_after(answered.answered_at, wait));
+    if by_the_rule.is_some() {
+        return by_the_rule;
+    }
+    if answered.failed_tries >= budget.tries.get() {
+        return None;
+    }
+    let wait = backoff(&call.call_id, answered.tries);
+    let left = until_deadline.saturating_sub(answered.spent);
+    instant_after(answered.answered_at, wait).filter(|_| leaves_time_for_a_try(wait, left))
 }
 
 /// The time from `started` to `at`, which is none for an `at` before `started`.
