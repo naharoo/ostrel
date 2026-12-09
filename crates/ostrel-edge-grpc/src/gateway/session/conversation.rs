@@ -99,12 +99,15 @@ async fn write(
 enum Woke {
     Drained,
     ClaimDue,
+    /// A call was queued for this registration.
+    Queued(RegId),
     Stopped(AttemptRef),
     Asked(Option<Result<Box<wire::SessionClientFrame>, Status>>),
 }
 
-/// Reads the Session's frames until it closes: a frame the responder sent, the claim its credits are due, or
-/// the drain of the node. Once a responder sent `Drain`, the Session makes no new claim: every claim a step
+/// Reads the Session's frames until it closes: a frame the responder sent, the claim its credits are due, a
+/// call queued for one of its registrations, which claims for that registration at once, or the drain of the
+/// node. Once a responder sent `Drain`, the Session makes no new claim: every claim a step
 /// makes writes its invocations before the next frame is read, and a claim whose answer is unknown is repeated
 /// at each claim tick, whether or not its registration was given up since. One that listed `drain_ack` is then
 /// sent `Drained` after every invocation the Backend claimed; one that did not is sent no `Drained`. A Session whose access token has run out closes
@@ -132,6 +135,7 @@ async fn exchange(
         let woke = tokio::select! {
             () = drain.drained() => Woke::Drained,
             _ = claims.tick() => Woke::ClaimDue,
+            reg_id = session.registrations.next_wake() => Woke::Queued(reg_id),
             stopped = next_stop(&mut stops) => Woke::Stopped(stopped),
             frame = next_frame(&mut frames) => Woke::Asked(frame.map(|read| read.map(Box::new))),
         };
@@ -146,6 +150,8 @@ async fn exchange(
                 }
             }
             Woke::ClaimDue => claim_due(service, session, sink).await,
+            Woke::Queued(_) if draining_responder => Step::Go(session),
+            Woke::Queued(reg_id) => claim(service, session, reg_id, sink).await,
             Woke::Asked(None) => return,
             Woke::Asked(Some(Err(status))) => {
                 tracing::debug!(%status, "the stream of a responder's session broke");
