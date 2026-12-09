@@ -114,7 +114,7 @@ impl IntoHandlers for Handlers {
 
 impl IntoHandlers for Result<Handlers, HandlersError> {
     fn into_handlers(self) -> Result<Handlers, HandlersError> {
-        self.map_err(|_unread| HandlersError::NoHandlers)
+        self
     }
 }
 

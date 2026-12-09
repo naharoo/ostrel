@@ -110,8 +110,8 @@ impl<D, S> From<S> for HandlerError<D>
 where
     S: std::error::Error + Send + Sync + 'static,
 {
-    fn from(_error: S) -> Self {
-        Self::cancelled()
+    fn from(error: S) -> Self {
+        Self::undeclared(error)
     }
 }
 

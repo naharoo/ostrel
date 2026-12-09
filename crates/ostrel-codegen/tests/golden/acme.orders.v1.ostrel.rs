@@ -462,7 +462,11 @@ impl fmt::Display for OrdersCreateError {
     }
 }
 
-impl std::error::Error for OrdersCreateError {}
+impl From<OrdersCreateError> for HandlerError<OrdersCreateError> {
+    fn from(error: OrdersCreateError) -> Self {
+        HandlerError::declared(error)
+    }
+}
 
 fn orders_create_error(error: &DeclaredError) -> Result<OrdersCreateError, Interruption> {
     match error.type_name() {
@@ -694,7 +698,11 @@ impl fmt::Display for OrdersAmendError {
     }
 }
 
-impl std::error::Error for OrdersAmendError {}
+impl From<OrdersAmendError> for HandlerError<OrdersAmendError> {
+    fn from(error: OrdersAmendError) -> Self {
+        HandlerError::declared(error)
+    }
+}
 
 fn orders_amend_error(error: &DeclaredError) -> Result<OrdersAmendError, Interruption> {
     match error.type_name() {
@@ -913,7 +921,11 @@ impl fmt::Display for OrdersRestockError {
     }
 }
 
-impl std::error::Error for OrdersRestockError {}
+impl From<OrdersRestockError> for HandlerError<OrdersRestockError> {
+    fn from(error: OrdersRestockError) -> Self {
+        HandlerError::declared(error)
+    }
+}
 
 fn orders_restock_error(error: &DeclaredError) -> Result<OrdersRestockError, Interruption> {
     match error.type_name() {
@@ -1126,7 +1138,11 @@ impl fmt::Display for OrdersCancelError {
     }
 }
 
-impl std::error::Error for OrdersCancelError {}
+impl From<OrdersCancelError> for HandlerError<OrdersCancelError> {
+    fn from(error: OrdersCancelError) -> Self {
+        HandlerError::declared(error)
+    }
+}
 
 fn orders_cancel_error(error: &DeclaredError) -> Result<OrdersCancelError, Interruption> {
     Err(Interruption::UndeclaredError {
@@ -1317,7 +1333,11 @@ impl fmt::Display for OrdersReserveError {
     }
 }
 
-impl std::error::Error for OrdersReserveError {}
+impl From<OrdersReserveError> for HandlerError<OrdersReserveError> {
+    fn from(error: OrdersReserveError) -> Self {
+        HandlerError::declared(error)
+    }
+}
 
 fn orders_reserve_error(error: &DeclaredError) -> Result<OrdersReserveError, Interruption> {
     Err(Interruption::UndeclaredError {
@@ -1514,7 +1534,11 @@ impl fmt::Display for OrdersTrackError {
     }
 }
 
-impl std::error::Error for OrdersTrackError {}
+impl From<OrdersTrackError> for HandlerError<OrdersTrackError> {
+    fn from(error: OrdersTrackError) -> Self {
+        HandlerError::declared(error)
+    }
+}
 
 fn orders_track_error(error: &DeclaredError) -> Result<OrdersTrackError, Interruption> {
     Err(Interruption::UndeclaredError {
@@ -1705,7 +1729,11 @@ impl fmt::Display for OrdersMoveError {
     }
 }
 
-impl std::error::Error for OrdersMoveError {}
+impl From<OrdersMoveError> for HandlerError<OrdersMoveError> {
+    fn from(error: OrdersMoveError) -> Self {
+        HandlerError::declared(error)
+    }
+}
 
 fn orders_move_error(error: &DeclaredError) -> Result<OrdersMoveError, Interruption> {
     Err(Interruption::UndeclaredError {
@@ -2023,7 +2051,11 @@ impl fmt::Display for QuotesCreateError {
     }
 }
 
-impl std::error::Error for QuotesCreateError {}
+impl From<QuotesCreateError> for HandlerError<QuotesCreateError> {
+    fn from(error: QuotesCreateError) -> Self {
+        HandlerError::declared(error)
+    }
+}
 
 fn quotes_create_error(error: &DeclaredError) -> Result<QuotesCreateError, Interruption> {
     match error.type_name() {
@@ -2249,7 +2281,11 @@ impl fmt::Display for QuotesPriceError {
     }
 }
 
-impl std::error::Error for QuotesPriceError {}
+impl From<QuotesPriceError> for HandlerError<QuotesPriceError> {
+    fn from(error: QuotesPriceError) -> Self {
+        HandlerError::declared(error)
+    }
+}
 
 fn quotes_price_error(error: &DeclaredError) -> Result<QuotesPriceError, Interruption> {
     match error.type_name() {
@@ -2705,7 +2741,11 @@ impl fmt::Display for LedgerPostError {
     }
 }
 
-impl std::error::Error for LedgerPostError {}
+impl From<LedgerPostError> for HandlerError<LedgerPostError> {
+    fn from(error: LedgerPostError) -> Self {
+        HandlerError::declared(error)
+    }
+}
 
 fn ledger_post_error(error: &DeclaredError) -> Result<LedgerPostError, Interruption> {
     Err(Interruption::UndeclaredError {
@@ -2901,7 +2941,11 @@ impl fmt::Display for LedgerNoteError {
     }
 }
 
-impl std::error::Error for LedgerNoteError {}
+impl From<LedgerNoteError> for HandlerError<LedgerNoteError> {
+    fn from(error: LedgerNoteError) -> Self {
+        HandlerError::declared(error)
+    }
+}
 
 fn ledger_note_error(error: &DeclaredError) -> Result<LedgerNoteError, Interruption> {
     Err(Interruption::UndeclaredError {
@@ -3097,7 +3141,11 @@ impl fmt::Display for LedgerCountError {
     }
 }
 
-impl std::error::Error for LedgerCountError {}
+impl From<LedgerCountError> for HandlerError<LedgerCountError> {
+    fn from(error: LedgerCountError) -> Self {
+        HandlerError::declared(error)
+    }
+}
 
 fn ledger_count_error(error: &DeclaredError) -> Result<LedgerCountError, Interruption> {
     Err(Interruption::UndeclaredError {
@@ -3292,7 +3340,11 @@ impl fmt::Display for LedgerSettleError {
     }
 }
 
-impl std::error::Error for LedgerSettleError {}
+impl From<LedgerSettleError> for HandlerError<LedgerSettleError> {
+    fn from(error: LedgerSettleError) -> Self {
+        HandlerError::declared(error)
+    }
+}
 
 fn ledger_settle_error(error: &DeclaredError) -> Result<LedgerSettleError, Interruption> {
     Err(Interruption::UndeclaredError {
@@ -3487,7 +3539,11 @@ impl fmt::Display for LedgerCloseError {
     }
 }
 
-impl std::error::Error for LedgerCloseError {}
+impl From<LedgerCloseError> for HandlerError<LedgerCloseError> {
+    fn from(error: LedgerCloseError) -> Self {
+        HandlerError::declared(error)
+    }
+}
 
 fn ledger_close_error(error: &DeclaredError) -> Result<LedgerCloseError, Interruption> {
     Err(Interruption::UndeclaredError {
@@ -3772,7 +3828,11 @@ impl fmt::Display for NoticesAnnounceError {
     }
 }
 
-impl std::error::Error for NoticesAnnounceError {}
+impl From<NoticesAnnounceError> for HandlerError<NoticesAnnounceError> {
+    fn from(error: NoticesAnnounceError) -> Self {
+        HandlerError::declared(error)
+    }
+}
 
 fn notices_announce_error(error: &DeclaredError) -> Result<NoticesAnnounceError, Interruption> {
     Err(Interruption::UndeclaredError {
@@ -4033,7 +4093,11 @@ impl fmt::Display for NoticesConfirmError {
     }
 }
 
-impl std::error::Error for NoticesConfirmError {}
+impl From<NoticesConfirmError> for HandlerError<NoticesConfirmError> {
+    fn from(error: NoticesConfirmError) -> Self {
+        HandlerError::declared(error)
+    }
+}
 
 fn notices_confirm_error(error: &DeclaredError) -> Result<NoticesConfirmError, Interruption> {
     Err(Interruption::UndeclaredError {

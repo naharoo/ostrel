@@ -932,7 +932,11 @@ fn declared_error(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<St
         "    }".to_owned(),
         "}".to_owned(),
         String::new(),
-        format!("impl std::error::Error for {error} {{}}"),
+        format!("impl From<{error}> for HandlerError<{error}> {{"),
+        format!("    fn from(error: {error}) -> Self {{"),
+        "        HandlerError::declared(error)".to_owned(),
+        "    }".to_owned(),
+        "}".to_owned(),
     ]);
     lines
 }

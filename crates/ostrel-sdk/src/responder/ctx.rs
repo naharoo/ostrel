@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
@@ -138,6 +139,7 @@ pub enum ProgressError {
 pub(crate) struct ProgressSlot {
     latest: Mutex<Option<Progress>>,
     wake: Arc<Notify>,
+    refusal_logged: AtomicBool,
 }
 
 impl ProgressSlot {
@@ -145,6 +147,16 @@ impl ProgressSlot {
         Self {
             latest: Mutex::new(None),
             wake,
+            refusal_logged: AtomicBool::new(false),
+        }
+    }
+
+    fn log_first_refusal(&self, call: CallId, refused: &ProgressError) {
+        if !self.refusal_logged.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                "a progress report of the call {call} was dropped: {refused}; the reports of this \
+                 invocation that are refused later are dropped without a log"
+            );
         }
     }
 
@@ -278,7 +290,7 @@ impl Ctx {
     /// logged; the handler has nothing to do about it.
     pub fn progress(&self, percent: Option<u8>, message: &str) {
         if let Err(refused) = self.try_progress(percent, message) {
-            let _dropped = refused;
+            self.progress.log_first_refusal(self.call_id(), &refused);
         }
     }
 
