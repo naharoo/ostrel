@@ -351,7 +351,7 @@ async fn a_cancellation_a_handler_returns_though_nothing_cancelled_the_call_is_a
 
 /// An attempt timeout the responder counts down in real time. It is the awaited condition itself, not an
 /// ordering: the nodes' clock stands still until the scenario moves it, so only the responder counting the time
-/// its node said was left can stop the handler before then, and `GRACE` is the bound on that wait.
+/// its node said was left can stop the handler before then, and the bound on that wait is the time itself and `GRACE` on top of it.
 const A_FEW_SECONDS: Duration = Duration::from_secs(3);
 /// How far the clock moves to leave an attempt a second past its timeout.
 const PAST_THE_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(4);
@@ -376,7 +376,7 @@ async fn a_cancellation_returned_after_the_responders_own_stop_is_held_until_the
         .event(
             "the cancellation returned",
             &format!("returned cancelled {order}"),
-            GRACE,
+            A_FEW_SECONDS + GRACE,
         )
         .await?;
     let later_order = Behaviour::Answer.order_id("after-own-stop");

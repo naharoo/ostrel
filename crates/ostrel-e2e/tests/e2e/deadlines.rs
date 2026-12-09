@@ -428,7 +428,7 @@ async fn a_responder_whose_wall_clock_is_an_hour_ahead_serves_a_call_to_its_end(
 
 /// A call timeout the responder counts down in real time. It is the awaited condition itself, not an ordering:
 /// the nodes' clock stands still until the scenario moves it, so only the responder counting the time its node
-/// said was left can stop the handler before then, and `GRACE` is the bound on that wait.
+/// said was left can stop the handler before then, and the bound on that wait is the time itself and `GRACE` on top of it.
 const A_FEW_SECONDS: Duration = Duration::from_secs(3);
 
 #[tokio::test(flavor = "multi_thread")]
@@ -448,7 +448,7 @@ async fn a_responder_whose_wall_clock_is_an_hour_behind_has_its_handler_stopped_
         .event(
             "the handler told to stop by the time its node said was left",
             &format!("cancelled {order}"),
-            GRACE,
+            A_FEW_SECONDS + GRACE,
         )
         .await?;
     cluster
