@@ -2642,7 +2642,7 @@ async fn a_duplicate_of_a_broadcast_is_told_the_values_of_the_call_it_joined_not
 }
 
 /// The `Announce` op, a Broadcast, as a revision of its contract: `ANNOUNCE_OPTIONS` stands for its options.
-const ANNOUNCE_REVISION: &str = r#"
+const ANNOUNCE_REVISION: &str = r"
 message Stamped { string sku = 1; }
 message Order { string id = 1; }
 service Keyed {
@@ -2650,7 +2650,7 @@ service Keyed {
     ANNOUNCE_OPTIONS
   }
 }
-"#;
+";
 
 const ANNOUNCE_FIRST_OPTIONS: &str = r#"option deprecated = true;
     option (ostrel.op) = {
