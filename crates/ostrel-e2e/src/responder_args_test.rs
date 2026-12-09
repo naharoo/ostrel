@@ -43,6 +43,22 @@ fn a_clock_that_runs_ahead_reads_back_from_the_command_line() {
 }
 
 #[test]
+fn a_clock_that_runs_behind_reads_back_from_the_command_line_as_a_negative_offset() {
+    let behind = ResponderArgs {
+        clock_ahead_ms: -3_600_000,
+        ..args()
+    };
+
+    assert!(
+        behind
+            .to_args()
+            .windows(2)
+            .any(|pair| pair == ["--clock-ahead-ms", "-3600000"])
+    );
+    assert_eq!(ResponderArgs::parse(behind.to_args()), Ok(behind));
+}
+
+#[test]
 fn a_second_group_reads_back_from_the_command_line() {
     let twice = ResponderArgs {
         second_group: Some("cold-store".to_owned()),
@@ -60,6 +76,14 @@ fn a_responder_serves_one_group_when_the_command_line_names_no_second_group() {
 #[test]
 fn a_responder_reads_the_time_as_it_is_when_the_command_line_names_no_clock_offset() {
     assert!(!args().to_args().contains(&"--clock-ahead-ms".to_owned()));
+}
+
+#[test]
+fn a_clock_offset_of_zero_is_not_written_to_the_command_line() {
+    let line = args().to_args();
+
+    assert_eq!(ResponderArgs::parse(line.clone()).map(|parsed| parsed.clock_ahead_ms), Ok(0));
+    assert!(!line.contains(&"--clock-ahead-ms".to_owned()));
 }
 
 #[test]

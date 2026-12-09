@@ -17,6 +17,7 @@ fn every_behaviour_reads_back_from_the_order_id_that_scripts_it() {
             gate: "held".to_owned(),
             marker: "late-marker".to_owned(),
         },
+        Behaviour::GateUnlessStopped("held".to_owned()),
         Behaviour::ReportsProgress {
             report: "report".to_owned(),
             finish: "finish".to_owned(),
@@ -57,6 +58,7 @@ fn the_handlers_that_say_something_with_their_error_wait_for_nothing_and_panic_o
         Behaviour::FailsUndeclared,
         Behaviour::ReadContext,
         Behaviour::CancelsUnasked,
+        Behaviour::GateUnlessStopped("held".to_owned()),
         Behaviour::ReportsTwice {
             first: "first".to_owned(),
             second: "second".to_owned(),
