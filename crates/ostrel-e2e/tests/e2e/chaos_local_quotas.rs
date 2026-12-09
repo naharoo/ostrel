@@ -134,7 +134,9 @@ async fn storm(
             Answer::Unexpected(seen) => {
                 return Err(format!("a call of the storm answered {seen}").into());
             }
-            answer => answers.push(answer),
+            admitted_or_refused @ (Answer::Admitted(_) | Answer::Refused(_)) => {
+                answers.push(admitted_or_refused);
+            }
         }
     }
     Ok(answers)
@@ -279,7 +281,7 @@ async fn play_rate(schedule: Schedule) -> Test {
                     bounded("an admitted call ending", GRACE * 3, handle.result()).await?;
                 ended.push(match completion {
                     Completion::Response(_) => (OutcomeCode::Ok, Executed::Yes),
-                    other => {
+                    other @ (Completion::Declared(_) | Completion::Failed(_)) => {
                         let failure = failed(other)?;
                         (failure.code(), failure.executed())
                     }
