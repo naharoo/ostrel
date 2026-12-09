@@ -40,20 +40,19 @@ fn numbered(heartbeat: AttemptProgress, id: u64) -> AttemptProgress {
     }
 }
 
-fn stamped_at(micros: i64) -> Option<Progress> {
-    Some(Progress {
+fn stamped_at(micros: i64) -> Progress {
+    Progress {
         percent: Some(50),
         message: "half".to_owned(),
         at: Some(ts(micros).into()),
-    })
+    }
 }
 
 fn recorded(state: &State, call_id: CallId) -> Option<Progress> {
     state
         .calls
         .record(&call_id, BEFORE_EXPIRY)
-        .unwrap()
-        .progress
+        .and_then(|record| record.progress)
 }
 
 /// A call whose progress interval is 1 ms, a thousand microseconds of test time.
@@ -202,7 +201,7 @@ fn a_report_is_stamped_with_the_time_it_is_recorded_whatever_time_it_carries() {
 
     state.progress(&[entry], ts(60)).unwrap();
 
-    assert_eq!(recorded(&state, call.call_id), stamped_at(60));
+    assert_eq!(recorded(&state, call.call_id), Some(stamped_at(60)));
 }
 
 #[test]
@@ -217,7 +216,7 @@ fn a_report_of_equal_content_and_another_id_is_stamped_again() {
         .unwrap();
     state.progress(&[numbered(beat, 2)], ts(70)).unwrap();
 
-    assert_eq!(recorded(&state, call.call_id), stamped_at(70));
+    assert_eq!(recorded(&state, call.call_id), Some(stamped_at(70)));
 }
 
 #[test]
@@ -242,7 +241,7 @@ fn an_entry_sent_again_keeps_its_first_time_renews_the_lease_and_rearms_nothing(
         .progress(std::slice::from_ref(&entry), ts(70))
         .unwrap();
 
-    assert_eq!(recorded(&state, call.call_id), stamped_at(60));
+    assert_eq!(recorded(&state, call.call_id), Some(stamped_at(60)));
     assert_eq!(due(&mut state, ExpiryKind::Progress, ts(1_059)), Vec::new());
     assert_eq!(
         due(&mut state, ExpiryKind::Progress, ts(1_060)),
@@ -266,5 +265,5 @@ fn an_entry_whose_report_another_replaced_is_recorded_as_a_new_report() {
         .unwrap();
     state.progress(&[numbered(beat, 1)], ts(80)).unwrap();
 
-    assert_eq!(recorded(&state, call.call_id), stamped_at(80));
+    assert_eq!(recorded(&state, call.call_id), Some(stamped_at(80)));
 }

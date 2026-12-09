@@ -232,12 +232,11 @@ pub(crate) fn claim_span_array<const N: usize>(claim_id: &str) -> [SpanId; N] {
     std::array::from_fn(|index| claim_span_id(claim_id, u32::try_from(index).unwrap_or(u32::MAX)))
 }
 
-/// A span id that is the same for the same `seed` and differs, as far as a test can tell, for another.
+/// The report id whose number is `number`, which is not zero.
 #[expect(
     clippy::expect_used,
-    reason = "eight bytes of a digest are all zero for no seed a conformance test uses"
+    reason = "a sample report id number is a non-zero literal"
 )]
-/// The report id whose number is `number`, which is not zero.
 pub(crate) fn report_id(number: u64) -> ReportId {
     ReportId::from_nonzero(
         std::num::NonZeroU64::new(number).expect("a sample report id number is not zero"),
@@ -256,6 +255,11 @@ pub(crate) fn stamped(
     }
 }
 
+/// A span id that is the same for the same `seed` and differs, as far as a test can tell, for another.
+#[expect(
+    clippy::expect_used,
+    reason = "eight bytes of a digest are all zero for no seed a conformance test uses"
+)]
 pub(crate) fn span_id(seed: &str) -> SpanId {
     let digest = Sha256::digest(seed.as_bytes());
     let bytes: [u8; 8] = digest
