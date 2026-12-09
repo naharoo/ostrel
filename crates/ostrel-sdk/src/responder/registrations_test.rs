@@ -6,7 +6,7 @@ use ostrel_proto::ostrel::gateway::v1 as wire;
 use tokio::time::Instant;
 
 use super::*;
-use crate::responder::credits::CreditsError;
+use crate::responder::credits::{CapacityError, CreditsError};
 use crate::responder::labels::InstanceLabelsError;
 use crate::responder::registration::{Draft, RegistrationError};
 use crate::responder::test_support::{
@@ -194,6 +194,164 @@ fn a_registration_that_is_invalid_is_refused_with_its_own_error() {
     assert_eq!(
         Registrations::of(declared).expect_err("the second names no group"),
         RegistrationError::GroupMissing
+    );
+}
+
+fn in_registration(
+    position: usize,
+    group: Option<&str>,
+    fault: RegistrationError,
+) -> RegistrationError {
+    RegistrationError::InRegistration {
+        position,
+        group: group.map(str::to_owned),
+        source: Box::new(fault),
+    }
+}
+
+fn orders_then(second: Draft, billing: Handlers) -> Vec<(Draft, Handlers)> {
+    vec![
+        (orders_draft(), handlers(vec![echoing(CREATE)])),
+        (second, billing),
+    ]
+}
+
+#[test]
+fn a_second_registration_without_a_group_is_refused_naming_its_position() {
+    let declared = orders_then(
+        Draft {
+            group: None,
+            ..billing_draft()
+        },
+        billing_handlers(vec![echoing(ISSUE)]),
+    );
+
+    let error = Registrations::of(declared).expect_err("the second names no group");
+
+    assert_eq!(
+        error,
+        in_registration(2, None, RegistrationError::GroupMissing)
+    );
+    assert_eq!(
+        error.to_string(),
+        "registration 2: a responder serves in a group, and none was named"
+    );
+}
+
+#[test]
+fn a_second_registration_with_a_capacity_of_zero_is_refused_naming_its_position_and_group() {
+    let declared = orders_then(
+        Draft {
+            capacity: Some(0),
+            ..billing_draft()
+        },
+        billing_handlers(vec![echoing(ISSUE)]),
+    );
+
+    let error = Registrations::of(declared).expect_err("a capacity of zero");
+
+    assert_eq!(
+        error,
+        in_registration(
+            2,
+            Some("billing-group"),
+            RegistrationError::Capacity(CapacityError::Zero)
+        )
+    );
+    assert_eq!(
+        error.to_string(),
+        "registration 2 (group `billing-group`): the capacity is no capacity: a capacity of zero serves no invocation"
+    );
+}
+
+#[test]
+fn a_second_registration_naming_an_op_nothing_handles_is_refused_naming_its_position_and_group() {
+    let declared = orders_then(
+        Draft {
+            only: Some(vec!["acme.billing.v1.Invoices/Void".to_owned()]),
+            ..billing_draft()
+        },
+        billing_handlers(vec![echoing(ISSUE)]),
+    );
+
+    assert_eq!(
+        Registrations::of(declared).expect_err("an op without a handler"),
+        in_registration(
+            2,
+            Some("billing-group"),
+            RegistrationError::OpNotHandled {
+                op: op("acme.billing.v1.Invoices/Void")
+            }
+        )
+    );
+}
+
+#[test]
+fn the_first_registration_that_is_at_fault_is_named_by_its_position() {
+    let declared = vec![
+        (
+            Draft {
+                capacity: Some(0),
+                ..orders_draft()
+            },
+            handlers(vec![echoing(CREATE)]),
+        ),
+        (billing_draft(), billing_handlers(vec![echoing(ISSUE)])),
+    ];
+
+    assert_eq!(
+        Registrations::of(declared).expect_err("a capacity of zero"),
+        in_registration(
+            1,
+            Some("orders-group"),
+            RegistrationError::Capacity(CapacityError::Zero)
+        )
+    );
+}
+
+#[test]
+fn of_two_registrations_at_fault_the_first_in_declaration_order_is_reported() {
+    let declared = vec![
+        (billing_draft(), billing_handlers(vec![echoing(ISSUE)])),
+        (
+            Draft {
+                capacity: Some(0),
+                ..orders_draft()
+            },
+            handlers(vec![echoing(CREATE)]),
+        ),
+        (
+            Draft {
+                group: None,
+                ..orders_draft()
+            },
+            handlers(vec![echoing(TRACK)]),
+        ),
+    ];
+
+    assert_eq!(
+        Registrations::of(declared).expect_err("two faults"),
+        in_registration(
+            2,
+            Some("orders-group"),
+            RegistrationError::Capacity(CapacityError::Zero)
+        )
+    );
+}
+
+#[test]
+fn the_only_registration_of_a_responder_is_refused_without_a_position() {
+    let declared = vec![(
+        Draft {
+            capacity: Some(0),
+            ..orders_draft()
+        },
+        handlers(vec![echoing(CREATE)]),
+    )];
+
+    assert_eq!(
+        Registrations::of(declared).expect_err("a capacity of zero"),
+        RegistrationError::Capacity(CapacityError::Zero)
     );
 }
 

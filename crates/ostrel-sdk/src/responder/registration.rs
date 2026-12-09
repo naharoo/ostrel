@@ -44,6 +44,15 @@ impl Default for Draft {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RegistrationError {
+    /// A fault of one registration of a responder that declares several.
+    #[error("registration {position}{}: {source}", in_group(group.as_deref()))]
+    InRegistration {
+        /// The place of the registration among those declared, counted from one.
+        position: usize,
+        /// The group it names, when it names one.
+        group: Option<String>,
+        source: Box<RegistrationError>,
+    },
     #[error("a responder serves in a group, and none was named")]
     GroupMissing,
     #[error("`{group}` is no group name: {source}")]
@@ -75,6 +84,10 @@ pub enum RegistrationError {
         first: ContractPackage,
         other: ContractPackage,
     },
+}
+
+fn in_group(group: Option<&str>) -> String {
+    group.map_or_else(String::new, |group| format!(" (group `{group}`)"))
 }
 
 /// The registration of a responder: the ops it serves in its group, how many invocations it takes on at once,

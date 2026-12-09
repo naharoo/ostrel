@@ -237,6 +237,102 @@ async fn the_responder_heartbeats_every_interval_the_node_named_and_lists_the_at
     assert_eq!(second.in_flight.len(), 1);
 }
 
+/// A responder whose first Session broke while its handler ran, and the second Session, whose `Hello` was read
+/// and whose `Welcome` was not yet sent.
+async fn reconnecting_with_an_attempt_in_flight() -> (
+    crate::responder::test_support::Running,
+    crate::responder::test_support::NodeSession,
+) {
+    let node = FakeNode::new();
+    let gate = Arc::new(Semaphore::new(0));
+    let running = running(serving(&node, handlers(vec![gated(&gate)])));
+    let mut first = node.session().await;
+    first.established().await;
+    first.send(invocation(CALL, 1, CREATE, b"one")).await;
+    settled().await;
+    first.fail(Status::unavailable("the node died")).await;
+    let mut second = node.session().await;
+    second.hello().await;
+    (running, second)
+}
+
+fn heartbeat_of_the_held_attempt() -> wire::Heartbeat {
+    wire::Heartbeat {
+        in_flight: vec![wire::AttemptHeartbeat {
+            r#ref: Some(wire_attempt(&attempt(CALL, 1))),
+            progress: None,
+        }],
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resumed_session_heartbeats_as_it_opens_before_any_interval_passes() {
+    let (_running, mut second) = reconnecting_with_an_attempt_in_flight().await;
+    let welcomed_at = Instant::now();
+    second.send(server::Frame::Welcome(welcome())).await;
+
+    let heartbeat = second.heartbeat().await;
+
+    assert_eq!(welcomed_at.elapsed(), Duration::ZERO);
+    assert_eq!(heartbeat, heartbeat_of_the_held_attempt());
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_the_heartbeat_of_a_resume_the_next_comes_one_interval_later() {
+    let (_running, mut second) = reconnecting_with_an_attempt_in_flight().await;
+    let welcomed_at = Instant::now();
+    second.send(server::Frame::Welcome(welcome())).await;
+    second.heartbeat().await;
+    let first_beat = Instant::now();
+    second.send(heartbeat_ack(vec![])).await;
+
+    let next = second.heartbeat().await;
+
+    assert_eq!(first_beat - welcomed_at, Duration::ZERO);
+    assert_eq!(first_beat.elapsed(), HEARTBEAT_INTERVAL);
+    assert_eq!(next, heartbeat_of_the_held_attempt());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_responder_that_asked_to_resume_and_is_welcomed_by_a_node_without_the_capability_registers_before_it_heartbeats()
+ {
+    let (_running, mut second) = reconnecting_with_an_attempt_in_flight().await;
+    let welcomed_at = Instant::now();
+    second
+        .send(server::Frame::Welcome(wire::Welcome {
+            capabilities: vec!["progress".to_owned()],
+            ..welcome()
+        }))
+        .await;
+
+    let register = second.register().await;
+    let heartbeat = second.heartbeat().await;
+
+    assert_eq!(welcomed_at.elapsed(), Duration::ZERO);
+    assert_eq!(register.reg_id, "", "the registration is asked for afresh");
+    assert_eq!(heartbeat, heartbeat_of_the_held_attempt());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_first_session_sends_no_heartbeat_as_it_opens_but_one_interval_after() {
+    let node = FakeNode::new();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut session = node.session().await;
+    session.established().await;
+    let established_at = Instant::now();
+    settled().await;
+    assert_eq!(
+        session.written(),
+        Vec::new(),
+        "nothing follows the first grant until the interval"
+    );
+
+    let heartbeat = session.heartbeat().await;
+
+    assert_eq!(established_at.elapsed(), HEARTBEAT_INTERVAL);
+    assert_eq!(heartbeat, wire::Heartbeat::default());
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_idle_responder_heartbeats_with_nothing_in_flight() {
     let node = FakeNode::new();

@@ -331,6 +331,9 @@ async fn the_deadline_reaches_the_handler_on_another_node_long_before_its_next_h
 /// One minute past the fifteen the access tokens of this scenario's cluster last: the node closes the Session of a
 /// responder whose token has expired at its next check.
 const PAST_THE_TOKEN: Duration = Duration::from_mins(16);
+/// A heartbeat interval no wait of a scenario reaches, so that only the heartbeat a resumed Session sends as it
+/// opens can tell a handler that its call ended.
+const HEARTBEAT_OUT_OF_REACH: Duration = Duration::from_mins(30);
 /// How far the clock still has to go from [`PAST_THE_TOKEN`] to pass the deadline of a call given `CALL_TIMEOUT`.
 const REST_OF_THE_DEADLINE: Duration = Duration::from_secs(4 * 60 + 1);
 
@@ -338,7 +341,7 @@ const REST_OF_THE_DEADLINE: Duration = Duration::from_secs(4 * 60 + 1);
 async fn a_deadline_that_passes_while_the_responder_has_no_session_reaches_its_handler_with_the_first_heartbeat_of_the_next_one()
 -> Test {
     let mut options = on_a_manual_clock(3, Duration::from_hours(3));
-    options.timing.heartbeat_interval = HEARTBEAT_THAT_RENEWS;
+    options.timing.heartbeat_interval = HEARTBEAT_OUT_OF_REACH;
     options.extra.options.token_ttl = Some(Duration::from_mins(15));
     let cluster = cluster_with(options).await?;
     let through_relay = FrameRelay::start(vec![cluster.data_address(1)]).await?;

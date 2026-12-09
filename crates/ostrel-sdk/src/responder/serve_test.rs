@@ -10,6 +10,7 @@ use tonic::{Code, Status};
 
 use super::*;
 use crate::gateway::RpcFailed;
+use crate::responder::credits::CapacityError;
 use crate::responder::ctx::Cancelled;
 use crate::responder::handlers::{Handled, Handler};
 use crate::responder::labels::InstanceLabelsError;
@@ -777,6 +778,29 @@ async fn a_registration_declared_after_the_first_needs_a_group_and_a_capacity_of
     assert_eq!(
         ended,
         Err(ServeError::Registration(RegistrationError::GroupMissing))
+    );
+    assert_eq!(node.tokens(), Vec::<String>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_registration_declared_after_the_first_with_a_capacity_of_zero_is_refused_naming_it() {
+    let node = FakeNode::new();
+    let serve = serving(&node, handlers(vec![echoing(CREATE)]))
+        .and_serve(billing_handlers(vec![echoing(ISSUE)]))
+        .group("billing")
+        .capacity(0);
+
+    let ended = serve.run().await;
+
+    assert_eq!(
+        ended,
+        Err(ServeError::Registration(
+            RegistrationError::InRegistration {
+                position: 2,
+                group: Some("billing".to_owned()),
+                source: Box::new(RegistrationError::Capacity(CapacityError::Zero)),
+            }
+        ))
     );
     assert_eq!(node.tokens(), Vec::<String>::new());
 }
