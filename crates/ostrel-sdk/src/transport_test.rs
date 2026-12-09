@@ -24,6 +24,7 @@ use crate::config::{ClientId, ClientSecret, Config, Credentials};
 use crate::conversation::Read;
 use crate::gateway::Following;
 use crate::outcome::{Completion, Interruption, StreamBroken};
+use crate::resubmission::proves_never_written;
 use crate::test_support::{at, responded};
 use crate::token::{ClientTokens, EndpointAnswer, TokenError, TokenSource};
 
@@ -607,6 +608,30 @@ async fn an_rpc_of_a_caller_whose_node_is_gone_is_unavailable() {
     .expect_err("nothing serves that port");
 
     assert_eq!(refused.code(), tonic::Code::Unavailable);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invoke_that_could_not_connect_proves_the_request_was_never_written_on_either_link() {
+    let (_held, address) = refusing();
+    let rpcs = connected(address).await;
+
+    for link in [Link::Shared, Link::Fresh] {
+        let refused = (rpcs.invoke)(
+            Call::of(OP.parse().expect("an op id"), b"the request".to_vec()).header(),
+            token(),
+            Following::Result,
+            link,
+        )
+        .await
+        .map(drop)
+        .expect_err("nothing serves that port");
+
+        assert_eq!(refused.code(), tonic::Code::Unavailable, "{link:?}");
+        assert!(
+            proves_never_written(&refused),
+            "{link:?}: a refused connection is one no byte of the request reached: {refused:?}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
