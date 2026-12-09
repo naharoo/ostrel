@@ -40,6 +40,10 @@ was spent for (`Wait::of`), with no real-time tolerance. The
 admission reads the clock once before each try and counts both the time spent and its wake-up from that reading, so an
 advance that lands while the Backend call is held is not lost.
 
+The `test-clock` feature is turned on for `ostrel` by the e2e crate, so a workspace build carries it. The `lint`
+recipe therefore also lints `ostrel` alone (`cargo clippy -p ostrel`), the one build in which nothing of the workspace
+enables the feature, so the product that ships is compiled without it on every gate.
+
 ## Alternatives considered
 
 Keeping the flowing clock beside the frozen one: rejected, since time that flows between advances is real time again
