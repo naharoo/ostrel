@@ -8,7 +8,7 @@ use ostrel_backend::types::{
 use ostrel_backend::{Backend, Clock, ManualClock};
 use ostrel_config::{CapsConfig, RespondersConfig};
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, NodeId};
-use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode, Progress};
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, OutcomeCode, Progress};
 
 use super::*;
 use crate::responders::credits::{Granted, UnknownRegistration};
@@ -162,6 +162,119 @@ fn backend_now(fixture: &Fixture) -> Ts {
 
 fn lease_end(fixture: &Fixture) -> Ts {
     Ts::try_from(backend_now(fixture).unix_micros() + 30_000_000).expect("the lease end is valid")
+}
+
+/// A claimed invocation whose deadlines are the given instants, which only `time_left` reads.
+fn claimed_ending(deadline: Ts, attempt_deadline: Option<Ts>) -> ostrel_backend::types::Invocation {
+    ostrel_backend::types::Invocation {
+        attempt_ref: AttemptRef {
+            call_id: CallId::generate(),
+            branch: Branch::Unicast,
+            attempt: AttemptNumber::FIRST,
+        },
+        op: CREATE.parse().expect("the test op id is valid"),
+        revision: revision_number(1),
+        exchange_pattern: ExchangePattern::RequestResponse,
+        deadline,
+        idempotency_key: None,
+        payload: bytes::Bytes::new(),
+        metadata: bytes::Bytes::new(),
+        forward: bytes::Bytes::new(),
+        trace: ostrel_proto::ostrel::gateway::v1::TraceContext::default(),
+        lease_expires_at: deadline,
+        tenant: String::new(),
+        declared_errors: Vec::new(),
+        progress_interval: None,
+        attempt_deadline,
+    }
+}
+
+fn after(now: Ts, by: Duration) -> Ts {
+    Ts::try_from(now.unix_micros() + i64::try_from(by.as_micros()).expect("a test span"))
+        .expect("the test instant is valid")
+}
+
+#[tokio::test]
+async fn the_time_left_of_a_claimed_invocation_is_counted_from_the_nodes_backend_time() {
+    let fixture = fixture().await;
+    let now = backend_now(&fixture);
+
+    let (calls_deadline, attempts_own, calls_own_is_nearer) =
+        with_sessions!(&fixture, |sessions| {
+            (
+                sessions.time_left(&claimed_ending(after(now, Duration::from_secs(30)), None)),
+                sessions.time_left(&claimed_ending(
+                    after(now, Duration::from_secs(30)),
+                    Some(after(now, Duration::from_secs(7))),
+                )),
+                sessions.time_left(&claimed_ending(
+                    after(now, Duration::from_secs(4)),
+                    Some(after(now, Duration::from_secs(7))),
+                )),
+            )
+        });
+
+    assert_eq!(
+        (calls_deadline, attempts_own, calls_own_is_nearer),
+        (
+            Some(Duration::from_secs(30)),
+            Some(Duration::from_secs(7)),
+            Some(Duration::from_secs(4))
+        )
+    );
+}
+
+#[tokio::test]
+async fn the_time_left_shrinks_by_what_the_nodes_clock_has_passed_and_is_zero_once_the_instant_came()
+ {
+    let local = local_clock();
+    let fixture = fixture_reading(backend_clock(), Arc::clone(&local)).await;
+    let deadline = after(backend_now(&fixture), Duration::from_secs(10));
+    let claimed = claimed_ending(deadline, None);
+
+    let before = with_sessions!(&fixture, |sessions| { sessions.time_left(&claimed) });
+    local
+        .advance(Duration::from_secs(4))
+        .expect("the test clock stays in range");
+    let later = with_sessions!(&fixture, |sessions| { sessions.time_left(&claimed) });
+    local
+        .advance(Duration::from_secs(6))
+        .expect("the test clock stays in range");
+    let at_the_instant = with_sessions!(&fixture, |sessions| { sessions.time_left(&claimed) });
+    local
+        .advance(Duration::from_secs(1))
+        .expect("the test clock stays in range");
+    let past_it = with_sessions!(&fixture, |sessions| { sessions.time_left(&claimed) });
+
+    assert_eq!(
+        (before, later, at_the_instant, past_it),
+        (
+            Some(Duration::from_secs(10)),
+            Some(Duration::from_secs(6)),
+            Some(Duration::ZERO),
+            Some(Duration::ZERO)
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_node_that_cannot_read_backend_time_tells_no_time_left() {
+    let mut fixture = fixture().await;
+    let local = Arc::new(ManualClock::new(Ts::UNIX_EPOCH));
+    let far_ahead = FakeBackend::new(Arc::new(ManualClock::new(
+        Ts::try_from(i64::MAX - 1).expect("the largest test instant is valid"),
+    )));
+    fixture.clock = NodeClock::sync(Arc::clone(&local) as Arc<dyn Clock>, &far_ahead)
+        .await
+        .expect("the fake Backend answers its time");
+    local
+        .advance(Duration::from_micros(2))
+        .expect("the test clock stays in range");
+    let claimed = claimed_ending(Ts::UNIX_EPOCH, None);
+
+    let left = with_sessions!(&fixture, |sessions| { sessions.time_left(&claimed) });
+
+    assert_eq!(left, None);
 }
 
 #[tokio::test]
