@@ -994,11 +994,7 @@ fn a_claim_whose_answer_is_unknown_is_repeated_with_its_own_continuation_and_not
         .expect("a claim is owed");
 
     assert_eq!(
-        (
-            pending.claim_id,
-            pending.max.get(),
-            pending.continuation.clone()
-        ),
+        (pending.claim_id, pending.max.get(), pending.continuation),
         (
             held.claim_id(&session(), &reg_id)
                 .expect("the Session holds it"),
