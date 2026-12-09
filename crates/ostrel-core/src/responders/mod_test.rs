@@ -3317,9 +3317,11 @@ mod queue_wakes {
             .backend
             .take_calls()
             .into_iter()
-            .filter_map(|call| match call {
-                FakeCall::ClaimInvocations(request) => Some((request.reg_id, request.max)),
-                _ => None,
+            .filter_map(|call| {
+                let FakeCall::ClaimInvocations(request) = call else {
+                    return None;
+                };
+                Some((request.reg_id, request.max))
             })
             .collect();
         assert_eq!(claims, vec![(reg(FIRST), 2)]);

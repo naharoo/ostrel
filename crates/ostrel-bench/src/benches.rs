@@ -148,8 +148,8 @@ pub(crate) async fn watches(
         let call_id = first.call_id();
 
         let mut opening = JoinSet::new();
-        for party in 0..party_count {
-            let client = callers[party % callers.len()].clone();
+        for caller in callers.iter().cycle().take(party_count) {
+            let client = caller.clone();
             opening.spawn(async move {
                 let began = Instant::now();
                 let attached = client.attach(call_id, None).await;
