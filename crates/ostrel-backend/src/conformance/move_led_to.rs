@@ -1,7 +1,7 @@
 //! What a move says the end of an attempt led to, so that an observer counts a retry or a redelivery from the
 //! answer alone: a Broadcast branch's call state stays `RUNNING` through both, so the state cannot tell them.
-//! Every scenario compares the first answer with the answer to the same request sent again, which names the
-//! same led_to.
+//! Every scenario compares the first answer with the answer to the same request sent again, which names what
+//! the first one named.
 
 use std::time::Duration;
 
@@ -9,16 +9,17 @@ use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
 
 use super::move_identity::{
     ATTEMPT_TIMEOUT, BILLING, Passing, RETRY_AFTER, accepted, admitted, applied, branch_attempt,
-    broadcast_running, running,
+    broadcast_running, running, running_reporting_every,
 };
-use super::retrying::{lost, queue_expired, timed_out};
+use super::retrying::{lost, of_attempt, queue_expired, timed_out};
 use super::samples::{ATTEMPT_LEASE_TTL, dispatch_to, group, later, unicast_attempt};
 use super::scenarios::{app_error, ok_result};
 use super::{BackendFactory, ConformanceError, ConformanceFixture};
 use crate::Backend;
-use crate::types::{CallState, CollectRule, LedTo, Moved, Next};
+use crate::types::{CallState, CollectRule, LedTo, Moved, Next, ResolveReason};
 
 const QUEUE_FOR: Duration = Duration::from_secs(5);
+const PROGRESS_INTERVAL: Duration = Duration::from_secs(5);
 
 fn assert_led_to(what: &str, moved: &Moved, expected: &LedTo) {
     assert_eq!(&moved.call.led_to, expected, "{what}");
@@ -55,7 +56,11 @@ pub async fn f250_a_move_says_whether_the_end_of_an_attempt_led_to_a_retry_or_a_
     a_result_says_what_it_led_to_and_its_replay_says_the_same(factory).await?;
     an_attempt_lost_says_what_it_led_to(factory).await?;
     a_queue_expiry_no_responder_claimed_says_what_it_led_to(factory).await?;
-    an_attempt_stopped_for_a_retry_says_it_and_its_late_result_says_nothing(factory).await
+    an_attempt_stopped_for_a_retry_says_it_and_its_late_result_says_nothing(factory).await?;
+    an_attempt_that_missed_its_progress_report_and_is_stopped_for_a_retry_says_responder_failed(
+        factory,
+    )
+    .await
 }
 
 async fn a_result_says_what_it_led_to_and_its_replay_says_the_same<F: BackendFactory>(
@@ -275,7 +280,8 @@ pub async fn f251_a_move_of_a_broadcast_branch_says_what_the_end_of_its_attempt_
     factory: &F,
 ) -> Result<(), ConformanceError> {
     a_branch_that_retries_says_so_and_its_sibling_that_ends_says_nothing(factory).await?;
-    a_branch_that_is_redelivered_says_so_in_its_own_group(factory).await
+    a_branch_that_is_redelivered_says_so_in_its_own_group(factory).await?;
+    a_branch_whose_attempt_is_lost_says_what_it_led_to_in_its_own_group(factory).await
 }
 
 async fn a_branch_that_retries_says_so_and_its_sibling_that_ends_says_nothing<F: BackendFactory>(
@@ -363,5 +369,86 @@ async fn a_branch_that_is_redelivered_says_so_in_its_own_group<F: BackendFactory
         &redelivered_again,
         &redelivery_in("us"),
     );
+    Ok(())
+}
+
+async fn an_attempt_that_missed_its_progress_report_and_is_stopped_for_a_retry_says_responder_failed<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let (_call, _whose, attempt) = running_reporting_every(
+        &fixture,
+        ExchangePattern::RequestResponse,
+        Some(PROGRESS_INTERVAL),
+    )
+    .await?;
+    let report_due = later(backend.now().await?, PROGRESS_INTERVAL);
+    fixture.clock().set(report_due)?;
+
+    let stopped = applied(
+        backend
+            .resolve(of_attempt(
+                ResolveReason::ProgressMissed,
+                &attempt,
+                Next::StopAndRetryAt(later(report_due, RETRY_AFTER)),
+            ))
+            .await?,
+    )?;
+
+    assert_eq!(
+        retried_after(&stopped),
+        Some(OutcomeCode::ResponderFailed),
+        "an attempt that missed its progress report and stopped for a retry"
+    );
+    Ok(())
+}
+
+async fn a_branch_whose_attempt_is_lost_says_what_it_led_to_in_its_own_group<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    for redelivers in [false, true] {
+        let what = if redelivers {
+            "a lost attempt of the eu branch with a redelivery"
+        } else {
+            "a lost attempt of the eu branch with a retry"
+        };
+        let fixture = ConformanceFixture::new(factory).await?;
+        let backend = fixture.backend();
+        let mut time = Passing::new();
+        let (call, _whose) = broadcast_running(&fixture, CollectRule::All, &mut time).await?;
+        let lease_ends = later(backend.now().await?, ATTEMPT_LEASE_TTL);
+        fixture.clock().set(lease_ends)?;
+        let next = if redelivers {
+            Next::Redeliver {
+                queue_expires_at: later(lease_ends, QUEUE_FOR),
+            }
+        } else {
+            Next::RetryAt(later(lease_ends, RETRY_AFTER))
+        };
+
+        let moved = applied(
+            backend
+                .resolve(lost(&branch_attempt(call.call_id, "eu"), next))
+                .await?,
+        )?;
+
+        assert_eq!(
+            (moved.call.left, moved.call.entered),
+            (CallState::Running, CallState::Running),
+            "{what}: the call keeps running"
+        );
+        if redelivers {
+            assert_led_to(what, &moved, &redelivery_in("eu"));
+        } else {
+            assert_eq!(
+                retried_after(&moved),
+                Some(OutcomeCode::ResponderLost),
+                "{what}"
+            );
+        }
+    }
     Ok(())
 }

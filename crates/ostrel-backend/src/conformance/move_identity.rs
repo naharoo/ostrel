@@ -164,6 +164,16 @@ pub(super) async fn admitted<B: Backend>(
     pattern: ExchangePattern,
     broadcast: bool,
 ) -> Result<(NewCall, Whose), ConformanceError> {
+    admitted_reporting_every(fixture, pattern, broadcast, None).await
+}
+
+/// [`admitted`] for a call whose responder is to report progress every `progress_interval`, if it is given one.
+pub(super) async fn admitted_reporting_every<B: Backend>(
+    fixture: &ConformanceFixture<B>,
+    pattern: ExchangePattern,
+    broadcast: bool,
+    progress_interval: Option<Duration>,
+) -> Result<(NewCall, Whose), ConformanceError> {
     let admitted_at = later(conformance_start(), ADMITTED_AFTER);
     fixture.clock().set(admitted_at)?;
     let mut call = new_call(&invoices(), admitted_at);
@@ -171,6 +181,8 @@ pub(super) async fn admitted<B: Backend>(
     call.record.stop_grace_ms = u64::try_from(STOP_GRACE.as_millis()).unwrap_or(u64::MAX);
     if let Some(policy) = call.record.policy.as_mut() {
         policy.attempt_timeout_ms = u64::try_from(ATTEMPT_TIMEOUT.as_millis()).ok();
+        policy.progress_interval_ms =
+            progress_interval.and_then(|interval| u64::try_from(interval.as_millis()).ok());
         if broadcast {
             policy.dispatch = Dispatch::Broadcast.into();
         }
@@ -205,8 +217,18 @@ pub(super) async fn running<B: Backend>(
     fixture: &ConformanceFixture<B>,
     pattern: ExchangePattern,
 ) -> Result<(NewCall, Whose, AttemptRef), ConformanceError> {
+    running_reporting_every(fixture, pattern, None).await
+}
+
+/// [`running`] for a call whose responder is to report progress every `progress_interval`, if it is given one.
+pub(super) async fn running_reporting_every<B: Backend>(
+    fixture: &ConformanceFixture<B>,
+    pattern: ExchangePattern,
+    progress_interval: Option<Duration>,
+) -> Result<(NewCall, Whose, AttemptRef), ConformanceError> {
     let backend = fixture.backend();
-    let (call, whose) = admitted(fixture, pattern, false).await?;
+    let (call, whose) =
+        admitted_reporting_every(fixture, pattern, false, progress_interval).await?;
     let responder = responder_in(backend, "billing", BILLING).await?;
     backend
         .dispatch(&call.call_id, dispatch_to(&group(BILLING), call.deadline))
