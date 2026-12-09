@@ -4,7 +4,7 @@
 
 1. **Semantic, atomic operations.** Each trait method performs one atomic state transition of Ostrel's state machines (call, attempt, registration, stream, dedup, quota). Backends implement them natively (Redis Lua scripts; a future Postgres adapter would use SQL transactions). There are no generic get/set/CAS primitives in the trait.
 2. **The core owns policy; the backend owns state.** Backends never evaluate CEL, never decide retries, never compute timeouts or backoff. When a transition depends on policy, the core computes the decision and passes it in (e.g. `Next::RetryAt(ts)`), and the backend applies it only if its preconditions still hold (optimistic concurrency on attempt identity).
-3. **Idempotent where retried.** Methods that nodes may retry after a timeout MUST be idempotent: repeating the same request yields the same result and no extra effect. This covers `admit` (by `call_id`: a replay returns the original `Admitted`/`Attached`/`Conflict`, whatever span id it carries; the one stored first stands; a `Throttled` result changed nothing and is simply re-evaluated), `register` (by `reg_id`), `complete` (an exact replay — same attempt ref and result hash — returns the original `Completion`), `resolve` (stale-checked), `dispatch` (precondition-checked), `claim_invocations` (by `claim_id`: a replay within 60 s [SD] returns the same invocations, with the span ids of its first send whatever it carries), `append` (by seq + payload hash), `grant` (monotonic), `cancel`, `progress`, `put_revision`, `ack_expired`.
+3. **Idempotent where retried.** Methods that nodes may retry after a timeout MUST be idempotent: repeating the same request yields the same result and no extra effect. This covers `admit` (by `call_id`: a replay returns the original `Admitted`/`Attached`/`Conflict`; a `Throttled` result changed nothing and is simply re-evaluated), `register` (by `reg_id`), `complete` (an exact replay — same attempt ref and result hash — returns the original `Completion`), `resolve` (stale-checked), `dispatch` (precondition-checked), `claim_invocations` (by `claim_id`: a replay within 60 s [SD] returns the same invocations), `append` (by seq + payload hash), `grant` (monotonic), `cancel`, `progress`, `put_revision`, `ack_expired`.
 4. **Backend time.** Every comparison against `expires_at`, deadlines, leases or quota windows happens inside the backend using its own clock. `now()` exposes that clock to nodes.
 5. **Lazy expiry for correctness.** Every read treats records whose `expires_at ≤ now` as absent. Deletion (sweeping, native TTL) is only an optimization.
 6. **Active expiry via claimable expiry index.** Anything that must *cause an action* when it expires is placed in an expiry index and handled by reapers through `claim_expired` ([§19.4](19-backend-abstraction.md)).
@@ -157,7 +157,8 @@ pub trait Backend: Send + Sync + 'static {
         // Transition::Applied(Moved)
     async fn progress(&self, p: &[AttemptProgress]) -> Result<Vec<AttemptState>>;
         // renews attempt leases, records progress, re-homes session/node; returns RUNNING|CANCEL_REQUESTED{reason}|GONE
-        // the backend records a report with its own time in `at`, whatever time the entry carries; a `progress` entry delivered twice is recorded twice, the second with the later time, and its effect on the lease is idempotent [SD]
+        // the backend records a report with its own time in `at`, whatever time the entry carries [SD]
+        // an entry that carries a report carries its id, drawn once by the node when it received the report from the responder and the same for every send of it; an entry whose id and attempt are those recorded last for its branch is that report sent again: it keeps the first stamp, announces nothing and re-arms nothing, and renews the lease as any heartbeat does. Any other entry with a report is a new report, also one of equal content with another id, one with the same id on the next attempt of the branch and one with the same id on another branch of a Broadcast. Only the last id of a branch is remembered, so a report A, then B, then A again records A anew [SD]
         // a Session renews or re-homes only an attempt it holds: its own, or one claimed through a live registration it holds that belongs to the client the attempt was claimed for; to any other Session the attempt is GONE and nothing changes [SD]
     async fn cancel(&self, s: CallSelector, c: CancelRequest) -> Result<CancelResult>;
         // CancelRequest{reason, by}. No live attempt → queued invocations deleted, COMPLETED(CANCELLED,
@@ -221,6 +222,7 @@ pub struct NewCall {
 }
 // SpanId: 8 bytes, never all zero (W3C trace context). CallRecord.span_id, AttemptRecord.span_id and
 // Invocation.attempt_span_id are SpanId: every call has the id its admission carried and every attempt the id of its dispatch.
+// An admission that replays a call, or joins one (a dedup attach or conflict), leaves the id stored first [SD].
 pub struct DedupSpec { pub scope_hash: [u8;32], pub key_hash: [u8;32], pub request_hash: [u8;32] }
 pub enum QuotaCheck {
     Rate { name: String, key_hash: [u8;32], rate_per_second: f64, burst: u32 },
@@ -253,7 +255,7 @@ pub struct Invocation {
     pub lease_expires_at: Ts,
     pub tenant: String, pub declared_errors: Vec<String>,
     pub progress_interval: Option<Duration>, pub attempt_deadline: Option<Ts> /* its own claim + attempt_timeout */,
-    pub attempt_span_id: Option<SpanId> /* the attempt's span, the id its dispatch carried */,
+    pub attempt_span_id: SpanId /* the attempt's span, the id its dispatch carried */,
 }
 pub enum ExpiryKind {
     NodeLease, Dispatch, AttemptLease, AttemptTimeout, Progress, StopGrace,

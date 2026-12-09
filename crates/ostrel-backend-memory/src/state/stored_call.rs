@@ -574,12 +574,12 @@ impl StoredCall {
         }
     }
 
-    /// Whether the call backs off for a retry that is not due at `now`.
     /// The id of the span of `attempt`, the one its dispatch carried.
     pub(crate) fn span_id_of(&self, attempt: AttemptNumber) -> Option<SpanId> {
         self.branch.span_id_of(attempt)
     }
 
+    /// Whether the call backs off for a retry that is not due at `now`.
     pub(crate) fn retry_is_pending(&self, now: Ts) -> bool {
         self.branch.state == CallState::Backoff && self.retry_due.is_some_and(|due| due > now)
     }

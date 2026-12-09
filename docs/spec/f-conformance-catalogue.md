@@ -91,9 +91,9 @@ F255 a claim of several invocations gives each the span id of its own dispatch, 
 F256 a claim sent again returns the invocations and the span ids of its first send, also after the answer to the first send was lost, and a claim id used for another claim is still refused
 F259 fifty parallel claimers leave every attempt exactly one span id, the one its dispatch carried, and no id on two attempts
 F260 a progress report is stamped with the time the Backend records it and no other (the time its entry carried is replaced), and a heartbeat that carries no report leaves the report and its time where they were
-F261 two reports of equal content are two reports: the second replaces the first and carries the later time
-F262 an entry delivered twice is recorded twice: the second recording replaces the first and carries the later time, renews the lease from the second delivery and re-arms the progress entry from it
-F263 a report of an ended attempt changes neither the report nor its time
+F261 two reports of equal content that the node gave two ids are two reports: the second replaces the first and carries the later time
+F262 an entry sent again (the id and attempt of the report its branch recorded last) keeps the time of its first recording, renews the lease and re-arms no progress entry; an entry whose report another report replaced since is recorded anew
+F263 an entry delivered twice announces the call and stamps the report once, and a report of an ended attempt changes neither the report nor its time
 F264 the first dispatch of a unicast call gives its attempt the span id the dispatch carried, into a group queue and into the unassigned queue, and the claim copies it into the attempt's record and the invocation
 F265 a retry's dispatch and every redelivery of a unicast call (after a lost attempt and after a completion) give their attempts the span id their own dispatch carried, and the earlier attempts keep theirs
 F266 each branch of a Broadcast has the span id its dispatch carried (one for each group), and so has each retry and each redelivery of a branch
@@ -109,3 +109,5 @@ F275 a claim sent again returns the same answer, stopped as it was, and moves th
 F276 fifty parallel claimers behind more entries than the bound claim every invocation they may take once, none lost, within a bounded number of rounds
 F277 a registration that deregisters and registers again has lost its cursor: its next claim passes the bound again from the head, and loses nothing
 F278 a claim that began at a cursor and filled its max leaves the sweep where it ended, so the next claim does not pass the same entries again
+F279 the same report id on the next attempt of the branch is a new report, recorded with the later time
+F280 the branches of a Broadcast that report with one id make two reports

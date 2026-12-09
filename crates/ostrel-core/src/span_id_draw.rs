@@ -1,5 +1,5 @@
 //! The ids of the spans a node stores on the calls it admits and on the attempts it dispatches, and of the progress
-//! reports it hands the Backend.
+//! reports it receives from its responders.
 
 use std::num::NonZeroU64;
 
