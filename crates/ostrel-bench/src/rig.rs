@@ -18,6 +18,7 @@ use ostrel_sdk::{Client, ClientId, ClientSecret, Config, Credentials, Endpoint};
 use ostrel_testkit::{billing_contract, example_contract};
 use serde_json::json;
 
+use ostrel_bench::affinity;
 use ostrel_bench::args::Options;
 
 pub(crate) type BenchError = Box<dyn Error + Send + Sync>;
@@ -51,8 +52,12 @@ enum Node {
     Dev(Box<DevNode>),
 }
 
+/// The CPUs of a node: as many as the vCPUs of the Redis it runs against.
+pub(crate) const NODE_CPUS: usize = 2;
+
 pub(crate) struct Rig {
     node: Node,
+    node_cpus: Vec<usize>,
     pub(crate) client: Client,
     responder_binary: PathBuf,
 }
@@ -64,7 +69,42 @@ impl Rig {
         backend: Backend,
         options: &Options,
         retry: Option<RetrySpec>,
+        node_cpus: &[usize],
     ) -> Result<Self, BenchError> {
+        let rig = Self::start_unlimited(backend, options, retry, node_cpus).await?;
+        rig.limit_node()?;
+        Ok(rig)
+    }
+
+    /// The process id of the node.
+    pub(crate) fn node_pid(&self) -> Result<u32, BenchError> {
+        let pid = match &self.node {
+            Node::Cluster(cluster) => cluster.node(0).pid(),
+            Node::Dev(dev) => dev.pid(),
+        };
+        pid.ok_or_else(|| "the node has exited: its limit cannot be confirmed".into())
+    }
+
+    /// Limits every thread of the node to its CPUs and reads the limit back from the running process.
+    fn limit_node(&self) -> Result<(), BenchError> {
+        let pid = self.node_pid()?;
+        affinity::pin(pid, &self.node_cpus)?;
+        self.confirm_limit()
+    }
+
+    /// Reads the limit of the node back from the running process: no number is printed for a node whose limit is
+    /// not what was applied.
+    pub(crate) fn confirm_limit(&self) -> Result<(), BenchError> {
+        Ok(affinity::confirm(self.node_pid()?, &self.node_cpus)?)
+    }
+
+    async fn start_unlimited(
+        backend: Backend,
+        options: &Options,
+        retry: Option<RetrySpec>,
+        node_cpus: &[usize],
+    ) -> Result<Self, BenchError> {
+        let node_cpus = node_cpus.to_vec();
         match backend {
             Backend::Redis => {
                 let mut cluster_options = ClusterOptions::new(
@@ -92,6 +132,7 @@ impl Rig {
                 let client = cluster.client(0).await?;
                 Ok(Self {
                     node: Node::Cluster(Box::new(cluster)),
+                    node_cpus,
                     client,
                     responder_binary: options.responder_binary.clone(),
                 })
@@ -122,6 +163,7 @@ impl Rig {
                 let client = dev_client(&dev).await?;
                 Ok(Self {
                     node: Node::Dev(Box::new(dev)),
+                    node_cpus,
                     client,
                     responder_binary: options.responder_binary.clone(),
                 })

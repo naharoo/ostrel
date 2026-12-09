@@ -1,6 +1,6 @@
 # 0182. The benchmark harness is a binary that drives real nodes and prints a table
 
-- Status: Accepted
+- Status: Accepted; amended by [0188](0188-the-benchmark-harness-limits-each-node-to-two-cpus-repeats-every-benchmark-and-measures-connections.md)
 - Date: 2026-12-08
 
 ## Context

@@ -59,7 +59,7 @@ coverage:
     cargo llvm-cov report --lcov --output-path lcov.info
     cargo llvm-cov report --summary-only
 
-# Benchmarks: real nodes over the SDK on a Redis limited to 2 vCPU and 3 GiB, and on the memory Backend (needs Docker); asserts no number
+# Benchmarks: real nodes limited to 2 CPUs by affinity over the SDK, on a Redis limited to 2 vCPU and 3 GiB and on the memory Backend (needs Docker), each benchmark --runs times (default 5) with median and spread, and --connections; asserts no number
 bench *args:
     cargo build --release --locked --package ostrel-e2e --bins
     cargo run --release --locked --package ostrel-bench -- {{args}}
