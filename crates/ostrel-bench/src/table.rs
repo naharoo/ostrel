@@ -52,6 +52,11 @@ pub fn run_notes(cpu_line: &str, runs: usize) -> Vec<String> {
     ]
 }
 
+/// The line that says which run of a benchmark starts.
+pub fn progress_line(backend: &str, name: &str, run: usize, runs: usize) -> String {
+    format!("[{backend}] {name}, run {run} of {runs} ...")
+}
+
 const RUN_HEADER: [&str; 7] = ["name", "runs", "n", "p50 ms", "p99 ms", "max ms", "rate /s"];
 
 fn run_cells_of(row: &Aggregate) -> [String; 7] {

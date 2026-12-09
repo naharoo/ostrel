@@ -271,14 +271,14 @@ fn a_quota_that_could_not_be_read_is_said() {
 
 #[test]
 fn cpus_shared_by_the_nodes_and_the_load_generator_count_once() {
-    let one_cpu = plan(&[0], 1, 2).unwrap();
+    let shared = plan(&[0, 1], 2, 2).unwrap();
     let limited = QuotaReading::Limited {
-        quota_us: 50_000,
+        quota_us: 199_999,
         period_us: 100_000,
     };
 
     assert_eq!(
-        one_cpu.quota_note(&limited),
-        Some("the CPU quota of the container (cpu.max 50000 100000) is below the 1 CPUs the plan uses: the nodes and the load generator are limited by time together, whatever their affinity".to_owned())
+        shared.quota_note(&limited),
+        Some("the CPU quota of the container (cpu.max 199999 100000) is below the 2 CPUs the plan uses: the nodes and the load generator are limited by time together, whatever their affinity".to_owned())
     );
 }

@@ -1,5 +1,10 @@
 //! The pure parts of the connections benchmark: the steps, the facts read from a node's process, what bounded
-//! the count and the summary of the runs.
+//! the count, which calls were still open when memory was read and the summary of the runs.
+
+use std::collections::BTreeMap;
+
+use ostrel_config::CapsConfig;
+use ostrel_proto::ostrel::gateway::v1::{CallState, OutcomeCode};
 
 /// Why a fact of a process could not be read from what the machine reports.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -31,11 +36,93 @@ pub enum Bound {
     Node(String),
 }
 
+/// Calls that ended before the memory was read, with the same reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lost {
+    pub reason: String,
+    pub count: usize,
+}
+
+/// Whether a call was still open when memory was read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Standing {
+    Open,
+    Ended(String),
+}
+
+/// What reading, without waiting, the stream of a held call showed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamLook {
+    Open,
+    Final(String),
+    Closed,
+    Failed(String),
+}
+
+/// The call the node still has open, or why it does not: what the node says of the call decides first, and a stream
+/// that shows its end is believed when the node still lists the call as running.
+pub fn standing_of(state: CallState, outcome: OutcomeCode, stream: &StreamLook) -> Standing {
+    match state {
+        CallState::Unspecified => Standing::Ended("the node reported no state".to_owned()),
+        CallState::Completed => Standing::Ended(outcome.as_str_name().to_owned()),
+        CallState::Admitted
+        | CallState::Waiting
+        | CallState::Queued
+        | CallState::Running
+        | CallState::Backoff => match stream {
+            StreamLook::Open => Standing::Open,
+            StreamLook::Final(outcome) => Standing::Ended(outcome.clone()),
+            StreamLook::Closed => Standing::Ended("stream closed".to_owned()),
+            StreamLook::Failed(text) => Standing::Ended(format!("stream failed: {text}")),
+        },
+    }
+}
+
+/// How many calls are still open, and how many ended for each reason, in the order of the reasons.
+pub fn tally(standings: &[Standing]) -> (usize, Vec<Lost>) {
+    let mut open = 0;
+    let mut ended: BTreeMap<&str, usize> = BTreeMap::new();
+    for standing in standings {
+        match standing {
+            Standing::Open => open += 1,
+            Standing::Ended(reason) => *ended.entry(reason).or_default() += 1,
+        }
+    }
+    let lost = ended
+        .into_iter()
+        .map(|(reason, count)| Lost {
+            reason: reason.to_owned(),
+            count,
+        })
+        .collect();
+    (open, lost)
+}
+
+/// The capacities of the Responders that together give a credit to each of `asked` calls: a session holds at most
+/// `caps.max_capacity_per_session`.
+pub fn responder_capacities(asked: usize) -> Vec<u32> {
+    let session = usize::try_from(CapsConfig::default().max_capacity_per_session)
+        .unwrap_or(usize::MAX)
+        .max(1);
+    let mut left = asked;
+    let mut capacities = Vec::new();
+    while left > 0 {
+        let capacity = left.min(session);
+        capacities.push(u32::try_from(capacity).unwrap_or(u32::MAX));
+        left -= capacity;
+    }
+    capacities
+}
+
 /// What one run held.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Held {
     pub asked: usize,
+    /// The calls the node accepted.
+    pub opened: usize,
+    /// The calls still open when the memory was read.
     pub held: usize,
+    pub lost: Vec<Lost>,
     pub resident_bytes: u64,
     pub bound: Option<Bound>,
 }
@@ -46,8 +133,20 @@ pub fn capacity_line(held: &Held) -> String {
         || "nothing, the count asked was held".to_owned(),
         ToString::to_string,
     );
+    let lost = if held.lost.is_empty() {
+        String::new()
+    } else {
+        let total: usize = held.lost.iter().map(|lost| lost.count).sum();
+        let reasons = held
+            .lost
+            .iter()
+            .map(|lost| format!("{} {}", lost.reason, lost.count))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(" of {} opened ({total} lost: {reasons})", held.opened)
+    };
     format!(
-        "connections: asked {}, held {}, node resident {:.1} MiB at that count; measured once, as a capacity and not a latency, so it has no spread; stopped by: {stopped}",
+        "connections: asked {}, held {}{lost}, node resident {:.1} MiB at that count; measured once, as a capacity and not a latency, so it has no spread; stopped by: {stopped}",
         held.asked,
         held.held,
         mebibytes(held.resident_bytes),

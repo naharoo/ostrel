@@ -6,9 +6,9 @@ use std::process::ExitCode;
 use ostrel_bench::affinity;
 use ostrel_bench::args::{Backends, Options};
 use ostrel_bench::connections::{Held, capacity_line};
-use ostrel_bench::cpu_plan::{self, Sharing};
-use ostrel_bench::samples::{Aggregate, Row, aggregate};
-use ostrel_bench::table::{render_runs, run_notes};
+use ostrel_bench::cpu_plan::{self, QuotaReading, Sharing, quota_reading_of};
+use ostrel_bench::samples::{Aggregate, Row, aggregate, by_name};
+use ostrel_bench::table::{progress_line, render_runs, run_notes};
 
 mod benches;
 mod costs;
@@ -58,6 +58,20 @@ fn plan_cpus() -> Result<cpu_plan::CpuPlan, BenchError> {
     Ok(plan)
 }
 
+/// The header of the plan, with what the container's CPU quota says where it is not known to cover the plan.
+fn cpu_header(plan: &cpu_plan::CpuPlan) -> Result<String, BenchError> {
+    let text = match std::fs::read_to_string("/sys/fs/cgroup/cpu.max") {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    let quota: QuotaReading = quota_reading_of(text.as_deref())?;
+    Ok(match plan.quota_note(&quota) {
+        Some(note) => format!("{}\n{note}", plan.header()),
+        None => plan.header(),
+    })
+}
+
 const BENCHMARKS: [&str; 9] = [
     "unary",
     "watch",
@@ -102,12 +116,7 @@ async fn runs_of(
     let mut told = Vec::new();
     let runs = if runs_once(name) { 1 } else { options.runs };
     for run in 1..=runs {
-        writeln!(
-            out,
-            "[{}] {name}, run {run} of {} ...",
-            backend.name(),
-            runs
-        )?;
+        writeln!(out, "{}", progress_line(backend.name(), name, run, runs))?;
         out.flush()?;
         match measure(backend, name, options, node_cpus, run == 1).await {
             Ok(Measured::Rows(measured)) => rows.push(measured),
@@ -128,39 +137,29 @@ async fn runs_of(
     })
 }
 
-/// One row of spreads for each row the runs have in common.
+/// One row of spreads for each row every run has; a row some run lacks is named and not shown.
 fn aggregates(backend: Backend, runs: &[Vec<Row>]) -> Result<Vec<Aggregate>, BenchError> {
     let mut out = std::io::stdout();
     let mut aggregated = Vec::new();
-    let Some(first) = runs.first() else {
-        return Ok(aggregated);
-    };
-    for (position, named) in first.iter().enumerate() {
-        let of_runs: Vec<Row> = runs
-            .iter()
-            .filter_map(|run| run.get(position).cloned())
+    for (name, rows) in by_name(runs) {
+        if rows.len() != runs.len() {
+            writeln!(
+                out,
+                "[{}] {name}: not in every run, not shown",
+                backend.name()
+            )?;
+            continue;
+        }
+        let of_runs: Vec<Row> = rows
+            .into_iter()
             .map(|row| Row {
                 name: format!("[{}] {}", backend.name(), row.name),
                 ..row
             })
             .collect();
-        if of_runs.len() != runs.len() {
-            writeln!(
-                out,
-                "[{}] {}: not in every run, not shown",
-                backend.name(),
-                named.name
-            )?;
-            continue;
-        }
         match aggregate(&of_runs) {
             Ok(row) => aggregated.push(row),
-            Err(error) => writeln!(
-                out,
-                "[{}] {}: not shown: {error}",
-                backend.name(),
-                named.name
-            )?,
+            Err(error) => writeln!(out, "[{}] {name}: not shown: {error}", backend.name())?,
         }
     }
     Ok(aggregated)
@@ -180,7 +179,8 @@ async fn run() -> Result<(), BenchError> {
         Backends::Both => &[Backend::Redis, Backend::Memory],
     };
     let mut out = std::io::stdout();
-    writeln!(out, "{}", plan.header())?;
+    let header = cpu_header(&plan)?;
+    writeln!(out, "{header}")?;
     let mut rows: Vec<Aggregate> = Vec::new();
     let mut closing_lines: Vec<String> = Vec::new();
     for &backend in backends {
@@ -207,7 +207,7 @@ async fn run() -> Result<(), BenchError> {
             }
         }
     }
-    let notes = run_notes(&plan.header(), options.runs);
+    let notes = run_notes(&header, options.runs);
     writeln!(out, "\n{}", render_runs(&notes, &rows))?;
     for line in closing_lines {
         writeln!(out, "{line}")?;

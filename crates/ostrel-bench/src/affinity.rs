@@ -1,5 +1,6 @@
 //! Limiting a process to some CPUs and reading from the running process what it may use.
 
+use std::path::Path;
 use std::process::Command;
 
 use crate::cpu_plan::{CpuListError, format_cpu_list, parse_cpu_list};
@@ -66,6 +67,15 @@ pub fn check_confirmed(
     }
 }
 
+/// The `taskset` that limits every thread of `pid` to `list`, which says what it has to say in the C locale.
+pub fn taskset_command(pid: u32, list: &str) -> Command {
+    let mut command = Command::new("taskset");
+    command
+        .args(["-a", "-p", "-c", list, &pid.to_string()])
+        .env("LC_ALL", "C");
+    command
+}
+
 /// Limits every thread of `pid` to `cpus`, as `taskset -a` does.
 pub fn pin(pid: u32, cpus: &[usize]) -> Result<(), AffinityError> {
     let list = format_cpu_list(cpus);
@@ -74,8 +84,7 @@ pub fn pin(pid: u32, cpus: &[usize]) -> Result<(), AffinityError> {
         cpus: list.clone(),
         reason,
     };
-    let output = Command::new("taskset")
-        .args(["-a", "-p", "-c", &list, &pid.to_string()])
+    let output = taskset_command(pid, &list)
         .output()
         .map_err(|error| refused(format!("taskset did not run: {error}")))?;
     if output.status.success() {
@@ -88,7 +97,12 @@ pub fn pin(pid: u32, cpus: &[usize]) -> Result<(), AffinityError> {
 
 /// What each thread of `pid` (its id and its CPUs) may use now, as the process itself reports, in thread order.
 pub fn allowed(pid: u32) -> Result<Vec<(u32, Vec<usize>)>, AffinityError> {
-    let tasks = format!("/proc/{pid}/task");
+    allowed_in(Path::new("/proc"), pid)
+}
+
+/// What each thread of `pid` may use, read from the proc filesystem mounted at `proc`.
+pub fn allowed_in(proc: &Path, pid: u32) -> Result<Vec<(u32, Vec<usize>)>, AffinityError> {
+    let tasks = format!("{}/{pid}/task", proc.display());
     let unreadable = |what: &str, error: &dyn std::fmt::Display| AffinityError::Unreadable {
         pid,
         reason: format!("{error} {what}"),

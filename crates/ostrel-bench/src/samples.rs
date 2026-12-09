@@ -66,6 +66,18 @@ pub fn spread_of_rates(values: &[f64]) -> Result<Spread<f64>, SummaryError> {
     Ok(Spread { median, min, max })
 }
 
+/// The rows of the runs grouped by name, in the order the names first appeared across the runs.
+pub fn by_name(runs: &[Vec<Row>]) -> Vec<(String, Vec<Row>)> {
+    let mut grouped: Vec<(String, Vec<Row>)> = Vec::new();
+    for row in runs.iter().flatten() {
+        match grouped.iter_mut().find(|(name, _)| *name == row.name) {
+            Some((_, rows)) => rows.push(row.clone()),
+            None => grouped.push((row.name.clone(), vec![row.clone()])),
+        }
+    }
+    grouped
+}
+
 /// The runs of one benchmark as one row of spreads.
 pub fn aggregate(rows: &[Row]) -> Result<Aggregate, SummaryError> {
     let first = rows.first().ok_or(SummaryError::NoSamples)?;
