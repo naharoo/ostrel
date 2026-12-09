@@ -9,7 +9,7 @@ fn control_defaults_match_the_spec() {
     let control: ControlConfig = parse_section("{}");
     assert_eq!(control.bind.to_string(), "0.0.0.0:7790");
     assert_eq!(control.public_url, None);
-    assert_eq!(control.ui, UiConfig { enabled: true });
+    assert_eq!(control.ui, UiConfig { enabled: false });
     assert_eq!(
         control.mcp,
         McpConfig {
@@ -24,6 +24,19 @@ fn control_defaults_match_the_spec() {
             ttl: ConfigDuration::from_hours(8)
         }
     );
+}
+
+#[test]
+fn ui_is_enabled_only_when_the_config_says_so() {
+    for (yaml, enabled) in [
+        ("{}", false),
+        ("ui: {}", false),
+        ("ui: { enabled: false }", false),
+        ("ui: { enabled: true }", true),
+    ] {
+        let control: ControlConfig = parse_section(yaml);
+        assert_eq!(control.ui, UiConfig { enabled }, "{yaml}");
+    }
 }
 
 #[test]

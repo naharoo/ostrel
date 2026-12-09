@@ -5,6 +5,7 @@ use crate::{Condition, ViolationKind};
 fn enabled_ui_requires_public_url() {
     let mut config = valid_config();
     config.control.public_url = None;
+    config.control.ui.enabled = true;
     assert_eq!(
         violations(&config),
         violation(
@@ -21,6 +22,23 @@ fn disabled_ui_needs_no_public_url() {
     let mut config = valid_config();
     config.control.public_url = None;
     config.control.ui.enabled = false;
+    assert_eq!(violations(&config), []);
+}
+
+#[test]
+fn a_config_that_says_nothing_of_the_ui_needs_no_public_url() {
+    let mut config = valid_config();
+    config.control = crate::test_support::parse_section("{}");
+    assert!(!config.control.ui.enabled);
+    assert_eq!(config.control.public_url, None);
+    assert_eq!(violations(&config), []);
+}
+
+#[test]
+fn enabled_ui_with_a_public_url_is_valid() {
+    let mut config = valid_config();
+    config.control.ui.enabled = true;
+    config.control.public_url = Some("https://ostrel.example.com".to_owned());
     assert_eq!(violations(&config), []);
 }
 
