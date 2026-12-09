@@ -144,39 +144,58 @@ async fn an_at_least_once_call_with_no_usable_group_is_queued_for_any_group_unti
 }
 
 #[tokio::test]
-async fn a_dispatch_into_the_unassigned_queue_draws_one_id_for_its_attempt() {
-    let (fixture, _) = patient(PATIENT_DURABLE).await;
-    fixture
-        .backend
-        .set_members(&fixture.admitted.op, Vec::new());
-    let next = std::sync::atomic::AtomicU64::new(40);
-    let draw = crate::span_id_draw::SpanIdDraw {
-        below: &|_bound| next.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
-    };
+async fn a_dispatch_into_a_queue_while_no_group_is_usable_draws_one_id_for_its_attempt_and_sends_it()
+ {
+    for (op, queue) in [
+        (PATIENT_DURABLE, "any group"),
+        (PATIENT_PINNED_DURABLE, "the pinned group"),
+        (PATIENT_ORDERED_DURABLE, "the preferred groups"),
+    ] {
+        let (fixture, _) = patient(op).await;
+        fixture
+            .backend
+            .set_members(&fixture.admitted.op, Vec::new());
+        let next = std::sync::atomic::AtomicU64::new(40);
+        let draw = crate::span_id_draw::SpanIdDraw {
+            below: &|_bound| next.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+        };
 
-    dispatcher(&fixture, first())
-        .drawing_span_ids_by(draw)
-        .dispatch(&dispatchable(&fixture))
-        .await
-        .expect("the call waits");
+        dispatcher(&fixture, first())
+            .drawing_span_ids_by(draw)
+            .dispatch(&dispatchable(&fixture))
+            .await
+            .expect("the call is queued");
 
-    let sent = fixture.backend.take_calls().into_iter().find_map(|call| {
-        if let FakeCall::Dispatch { spec, .. } = call {
-            Some(spec.target)
-        } else {
-            None
-        }
-    });
-    assert_eq!(
-        sent,
-        Some(Target::Unassigned {
-            span_id: ostrel_backend::types::SpanId::from_nonzero(
-                std::num::NonZeroU64::new(41).unwrap()
-            ),
-            allowed_groups: None,
-        })
-    );
-    assert_eq!(next.load(std::sync::atomic::Ordering::SeqCst), 41);
+        let sent = fixture.backend.take_calls().into_iter().find_map(|call| {
+            if let FakeCall::Dispatch { spec, .. } = call {
+                Some(spec.target)
+            } else {
+                None
+            }
+        });
+        let drawn = ostrel_backend::types::SpanId::from_nonzero(
+            std::num::NonZeroU64::new(41).expect("forty-one is not zero"),
+        );
+        let (shape, span_id) = match sent {
+            Some(Target::Group { span_id, .. }) => ("the pinned group", span_id),
+            Some(Target::Unassigned {
+                span_id,
+                allowed_groups: None,
+            }) => ("any group", span_id),
+            Some(Target::Unassigned {
+                span_id,
+                allowed_groups: Some(_),
+            }) => ("the preferred groups", span_id),
+            other => panic!("{queue}: the dispatch sent {other:?}"),
+        };
+        assert_eq!(shape, queue, "{op}: the queue the dispatch names");
+        assert_eq!(span_id, drawn, "{queue}: the id sent is the one drawn");
+        assert_eq!(
+            next.load(std::sync::atomic::Ordering::SeqCst),
+            41,
+            "{queue}: the draw is asked once"
+        );
+    }
 }
 
 #[tokio::test]
