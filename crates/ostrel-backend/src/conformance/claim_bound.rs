@@ -14,7 +14,9 @@ use super::group_concurrency::{
 use super::samples::{claim_request, group, new_call, op};
 use super::scenarios::GROUP;
 use super::{BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend};
-use crate::types::{ClaimContinuation, ClaimRequest, Claimed, NewCall, Registration};
+use crate::types::{
+    CallSelector, CancelResult, ClaimContinuation, ClaimRequest, Claimed, NewCall, Registration,
+};
 use crate::{Backend, BackendError, CLAIM_PASS_BOUND};
 
 /// The most claims a chain of these tests may make before they fail it.
@@ -565,14 +567,14 @@ pub async fn f285_a_claim_id_sent_again_with_another_continuation_or_none_is_a_r
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let responder = responder(backend, "session", GROUP, &[place()]).await?;
-    queue_junk(backend, &place(), bound() + 1).await?;
+    queue_junk(backend, &place(), 2 * bound() + 1).await?;
     queue_takeable(backend, &place()).await?;
     let stopped = claim_of(backend, &responder, "claim-1", 5).await?;
     assert!(
         stopped.continuation.is_some(),
         "the first claim stops with a continuation"
     );
-    claim_from(
+    let second = claim_from(
         backend,
         &responder,
         "claim-2",
@@ -580,6 +582,10 @@ pub async fn f285_a_claim_id_sent_again_with_another_continuation_or_none_is_a_r
         stopped.continuation.as_ref(),
     )
     .await?;
+    assert_ne!(
+        second.continuation, stopped.continuation,
+        "the second claim stops again, further on"
+    );
 
     let without = claim_of(backend, &responder, "claim-2", 5).await;
     let with = claim_from(
@@ -596,6 +602,21 @@ pub async fn f285_a_claim_id_sent_again_with_another_continuation_or_none_is_a_r
             Err(ConformanceError::Backend(BackendError::Conflict { .. }))
         ),
         "a claim made with a continuation, sent again without: {without:?}"
+    );
+    let other = claim_from(
+        backend,
+        &responder,
+        "claim-2",
+        5,
+        second.continuation.as_ref(),
+    )
+    .await;
+    assert!(
+        matches!(
+            other,
+            Err(ConformanceError::Backend(BackendError::Conflict { .. }))
+        ),
+        "a claim made from one continuation, sent again from another: {other:?}"
     );
     assert!(
         matches!(
@@ -653,7 +674,7 @@ pub async fn f286_a_continuation_of_another_registration_or_a_garbled_one_is_inv
     Ok(())
 }
 
-pub async fn f287_a_continuation_whose_entry_left_the_queue_goes_on_after_its_place<
+pub async fn f287_a_continuation_whose_entry_left_the_queue_goes_on_after_its_place_and_not_from_the_head<
     F: BackendFactory,
 >(
     factory: &F,
@@ -661,32 +682,54 @@ pub async fn f287_a_continuation_whose_entry_left_the_queue_goes_on_after_its_pl
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let responder = responder(backend, "session", GROUP, &[place()]).await?;
-    let elsewhere_responder =
-        super::group_concurrency::responder(backend, "away", "elsewhere", &[place()]).await?;
-    queue_junk(backend, &place(), bound() + 1).await?;
-    let call = new_call(&place(), backend.now().await?);
-    queued_unassigned(backend, &call, Some(vec![group(GROUP)])).await?;
-    let stopped = claim_of(backend, &responder, "claim-1", 5).await?;
-    assert_eq!(answered(&stopped), (Vec::new(), true), "the claim stops");
-    let cleared = claim_of(backend, &elsewhere_responder, "away-1", 400).await?;
+    let holder = limited_now(backend, &place(), 1).await?;
+    queued_in(backend, &holder, GROUP).await?;
+    let running = claim_of(backend, &responder, "claim-0", 1).await?;
+    assert_eq!(refs(&running.invocations), vec![first_attempt(&holder)]);
+    let mut waiting = Vec::new();
+    for _ in 0..bound() + 2 {
+        let call = limited_now(backend, &place(), 1).await?;
+        queued_in(backend, &call, GROUP).await?;
+        waiting.push(call);
+    }
+    let stopped = claim_of(backend, &responder, "claim-1", 1).await?;
     assert_eq!(
-        cleared.invocations.len(),
-        bound() + 1,
-        "the other group takes every entry the first passed over, the one the continuation names too"
+        answered(&stopped),
+        (Vec::new(), true),
+        "the group is full: the claim passes over the bound and stops"
+    );
+    finish(backend, &first_attempt(&holder)).await?;
+    let at_the_point = &waiting[bound() - 1];
+    let cancelled = backend
+        .cancel(
+            CallSelector::CallId(at_the_point.call_id),
+            super::dedup::cancel_request(),
+        )
+        .await?;
+    assert!(
+        matches!(cancelled, CancelResult::Finished { .. }),
+        "the entry the continuation names leaves the queue: {cancelled:?}"
     );
 
     let continued = claim_from(
         backend,
         &responder,
         "claim-2",
-        5,
+        1,
         stopped.continuation.as_ref(),
     )
     .await?;
     assert_eq!(
         answered(&continued),
-        (vec![first_attempt(&call)], false),
-        "the continuation is placed by the order of the entry that left: the claim takes the invocation after it"
+        (vec![first_attempt(&waiting[bound()])], false),
+        "the continuation is placed by the order of the entry that left: the claim takes the entry after it, not the older ones ahead that the freed place now admits"
+    );
+    finish(backend, &first_attempt(&waiting[bound()])).await?;
+    let fresh = claim_of(backend, &responder, "claim-3", 1).await?;
+    assert_eq!(
+        answered(&fresh),
+        (vec![first_attempt(&waiting[0])], false),
+        "and the older entries were takeable all along: a claim that starts at the head takes the oldest"
     );
     Ok(())
 }

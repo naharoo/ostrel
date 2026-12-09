@@ -117,7 +117,7 @@ F283 a claim without a continuation after a chain that passed 301 entries takes 
 F284 a backlog that grows between claims never lets a newer invocation pass an older one that a freed place admits: each fresh claim takes the oldest that waits
 F285 a claim id sent again with another continuation, or with none, or one made without a continuation sent with one, is a conflict of the claim id
 F286 a continuation handed out for another registration, and a garbled one, are Invalid and write nothing: the claim id stays free and a continuation of the registration is accepted
-F287 a continuation whose entry left the queue is placed by its order (its score and then its member) and the claim that carries it takes the invocation after it
+F287 a continuation whose entry left the queue is placed by its order (its score and then its member) and the claim that carries it takes the entry after it, not the older entries ahead that a freed place now admits
 F288 a reaper claim by id whose answer was lost and is sent again returns the same entries, still hidden from another reaper
 F289 a repeated claim hides its entries again for the claim ttl from the repeat, not from the first claim
 F290 a claim sent again after its hold lapsed claims the due entries afresh

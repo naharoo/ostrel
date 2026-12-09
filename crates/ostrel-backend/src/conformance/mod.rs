@@ -330,7 +330,7 @@ pub use claim_bound::{
     f284_a_backlog_that_grows_never_lets_a_newer_invocation_pass_an_older_one_that_a_freed_place_admits,
     f285_a_claim_id_sent_again_with_another_continuation_or_none_is_a_reused_id,
     f286_a_continuation_of_another_registration_or_a_garbled_one_is_invalid_and_writes_nothing,
-    f287_a_continuation_whose_entry_left_the_queue_goes_on_after_its_place,
+    f287_a_continuation_whose_entry_left_the_queue_goes_on_after_its_place_and_not_from_the_head,
 };
 pub use continuations::{
     f159_a_continuation_whose_answer_was_lost_and_is_sent_again_takes_effect_once,
@@ -718,7 +718,7 @@ macro_rules! run_conformance {
             f284_a_backlog_that_grows_never_lets_a_newer_invocation_pass_an_older_one_that_a_freed_place_admits,
             f285_a_claim_id_sent_again_with_another_continuation_or_none_is_a_reused_id,
             f286_a_continuation_of_another_registration_or_a_garbled_one_is_invalid_and_writes_nothing,
-            f287_a_continuation_whose_entry_left_the_queue_goes_on_after_its_place,
+            f287_a_continuation_whose_entry_left_the_queue_goes_on_after_its_place_and_not_from_the_head,
             f288_a_reaper_claim_whose_answer_was_lost_and_is_sent_again_returns_the_same_entries,
             f289_a_repeated_claim_hides_its_entries_again_for_the_claim_ttl_from_the_repeat,
             f290_a_claim_sent_again_after_its_hold_lapsed_claims_the_due_entries_afresh,
