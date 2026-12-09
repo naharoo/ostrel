@@ -120,7 +120,8 @@ impl SessionRegistrations {
     }
 
     /// Keeps the notifications of the queues a registration claims from, for as long as the Session holds it.
-    /// A registration the Session does not hold is not watched.
+    /// A registration the Session does not hold is not watched. The one registration that is held and released
+    /// at once, which keeps its entry for an unanswered claim, cannot be met here: `hold` takes it back first.
     pub fn watch_queues(&mut self, reg_id: &RegId, queues: QueueWatch) {
         if let Some(held) = self.held.get_mut(reg_id) {
             held.queues = Some(queues);
