@@ -51,6 +51,6 @@ pub fn client_auth(
             AccessTokens::new(settings, keys),
             federation,
         )),
-        limits: Arc::new(TokenEndpointLimits::default()),
+        limits: Arc::new(TokenEndpointLimits::from_config(client)),
     }))
 }

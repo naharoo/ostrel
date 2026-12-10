@@ -54,6 +54,10 @@ struct ClientAuthKeys {
     audience: Option<String>,
     #[serde(default = "default_token_ttl")]
     token_ttl: ConfigDuration,
+    #[serde(default = "default_token_rate_per_second")]
+    token_rate_per_second: u32,
+    #[serde(default = "default_token_burst")]
+    token_burst: u32,
     #[serde(default)]
     signing_keys: Option<IgnoredAny>,
     #[serde(default)]
@@ -72,6 +76,14 @@ const fn default_token_ttl() -> ConfigDuration {
     ConfigDuration::from_mins(15)
 }
 
+const fn default_token_rate_per_second() -> u32 {
+    20
+}
+
+const fn default_token_burst() -> u32 {
+    40
+}
+
 impl TryFrom<ClientAuthKeys> for ClientAuthConfig {
     type Error = SecretReferenceError;
 
@@ -81,8 +93,8 @@ impl TryFrom<ClientAuthKeys> for ClientAuthConfig {
             token_endpoint: keys.token_endpoint,
             audience: keys.audience,
             token_ttl: keys.token_ttl,
-            token_rate_per_second: 0,
-            token_burst: 0,
+            token_rate_per_second: keys.token_rate_per_second,
+            token_burst: keys.token_burst,
             signing_keys: SecretKeys::new(
                 keys.signing_keys,
                 keys.signing_keys_env,

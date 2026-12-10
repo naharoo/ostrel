@@ -13,7 +13,23 @@ pub(super) fn check(auth: &AuthConfig, report: &mut Report) {
     }
 }
 
+/// The finest steady rate a node spaces: one request a microsecond, the resolution of the time it reads.
+const MAX_TOKEN_RATE_PER_SECOND: u32 = 1_000_000;
+
 fn check_client(client: &ClientAuthConfig, report: &mut Report) {
+    report.positive(
+        "auth.client.token_rate_per_second",
+        client.token_rate_per_second,
+    );
+    if client.token_rate_per_second > MAX_TOKEN_RATE_PER_SECOND {
+        report.push(
+            "auth.client.token_rate_per_second",
+            ViolationKind::TooLarge {
+                limit: u64::from(MAX_TOKEN_RATE_PER_SECOND),
+            },
+        );
+    }
+    report.positive("auth.client.token_burst", client.token_burst);
     let mut federation_names = UniqueNames::default();
     for (index, entry) in client.federation.iter().enumerate() {
         federation_names.check(

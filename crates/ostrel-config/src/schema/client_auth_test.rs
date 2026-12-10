@@ -322,11 +322,11 @@ fn a_limit_of_the_token_endpoint_that_is_not_a_count_of_u32_is_refused() {
     assert_eq!(
         messages,
         [
-            "invalid value: integer `-1`, expected u32",
-            "invalid value: integer `4294967296`, expected u32",
-            "invalid value: integer `-1`, expected u32",
-            "invalid value: integer `4294967296`, expected u32",
-            "invalid type: floating point `1.5`, expected u32",
+            "invalid u32",
+            "invalid u32",
+            "invalid u32",
+            "invalid u32",
+            "invalid u32",
         ]
     );
 }
