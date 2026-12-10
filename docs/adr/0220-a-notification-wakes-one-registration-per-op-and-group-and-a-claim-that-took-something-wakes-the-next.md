@@ -40,19 +40,29 @@ registration.
 - **A notification during a claim is not lost.** It wakes another idle registration, or, when every candidate is busy,
   makes the claiming one claim again when its claim ends. A registration that is woken and not yet claiming holds at
   most one wake.
+- **A wake is held for a bounded time.** A registration that holds a wake without beginning its claim for
+  `QueueWakes::WAKE_HOLD` (100 ms on the node's local clock, `[SD]`) loses it to the next registration, each once; it
+  claims anyway when it gets to it, and has nothing more to pass on for that wake. One instant is kept per wake held and
+  dropped when the claim begins; the hub's `serve` waits for the earliest on the clock port, so a node on a stand-still
+  clock passes a held wake on when the clock reaches it.
 - **The subscription is the node's.** A registration's request for its wake (still beside its frames, bounded by
-  250 ms, repeated at each claim tick until it holds it, never inside a claim) makes the node subscribe to the channels it
-  does not hold yet, one Backend call for all of them, and gives the registration its feed. A subscription the Backend
-  ends ends the feeds that came from it, and the registrations ask again at their next tick. A subscription no
-  registration watches any more is let go.
+  250 ms in all, repeated at each claim tick until it holds it, never inside a claim) makes the node subscribe to the
+  channels it does not hold yet, one Backend call for the ones it does not hold and nobody is asking for, and gives the
+  registration its feed; a channel another registration is already asking for is waited for and not asked for twice, and
+  no lock of the node is held across the Backend call, so a subscription that stalls delays only the registrations that
+  need its channels. A feed is given only to the enrollment that asked for it. A subscription the Backend ends is opened
+  again by the hub itself, which then wakes one registration per op and group of its channels because calls may have been
+  queued meanwhile; the feeds stay, and only where the hub could not open it again do they end, so that the registrations
+  ask again at their next tick. A subscription no registration watches any more is let go.
 - The drain rule and the poll are unchanged; a registration that is not a candidate claims at its poll.
 
 ### What is left to the poll, and why that is acceptable
 
 - A notification the Backend dropped (a subscriber that fell behind `INBOX_CAPACITY`, a Redis connection restored
   after the notification): as in 0186.
-- A registration whose wake is not open (the Backend refused or stalled the subscription, or ended it): it is not a
-  candidate, as it claimed at its poll before. Other registrations of the group with a wake are woken meanwhile.
+- A registration whose wake is not open (the Backend refused or stalled the subscription, or ended it and the hub could
+  not open it again): it is not a candidate, as it claimed at its poll before. Other registrations of the group with a
+  wake are woken meanwhile.
 - A wake that every registration with credits passed on (the Backend failed each claim): each tried once, then the
   poll.
 - A queue that still holds entries this group cannot claim (`group_max_in_flight`, entries only another group may
@@ -60,10 +70,10 @@ registration.
   no one and they wait for the poll as before. An entry that avoids the Session of the registration the wake reached
   is not among them: the claim says it passed over it and the wake goes on to the next registration, each once. When
   no other registration of the group has credits, the entry waits for the next wake or the poll once its second is
-  over.
-- A wake owed to a registration whose Session is busy with a frame waits for that Session's turn, and the other
-  registrations are not woken for it meanwhile; the poll of the others does not shorten it. Only the Session's own
-  loop, bounded by the work of one frame, is waited for.
+  over: nothing wakes the registration of an avoided Session when its avoiding ends, as before the chain.
+- A wake owed to a registration whose Session is busy with a frame is held for `WAKE_HOLD` and then goes on to the next
+  registration. When no other registration of the group can take it, it waits for that Session's turn, which is bounded
+  by the work of one frame only if the Session's sink drains.
 - Two nodes each wake one registration of a group, so an enqueue costs at most one claim script per node plus the one
   of the chain.
 
