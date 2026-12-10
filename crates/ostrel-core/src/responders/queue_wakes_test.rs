@@ -6,7 +6,7 @@ use ostrel_backend::Backend as _;
 use ostrel_backend::types::{Channel, Event, EventStream, QueueGroup, Seq};
 use ostrel_proto::identifiers::{GroupName, OpId, RegId};
 
-use super::{ClaimOutcome, Enrollment, QueueWakes};
+use super::{ClaimOutcome, Enrollment, FeedTicket, QueueWakes};
 use crate::responders::queue_watch::QueueWatch;
 use crate::subscriptions::Subscriptions;
 use crate::test_backend::{FakeBackend, FakeCall};
@@ -78,7 +78,7 @@ impl Node {
             .collect();
         let feed = self
             .wakes
-            .open_feed(&self.backend, reg(id), &channels)
+            .open_feed(&self.backend, enrollment.feed_ticket(), &channels)
             .await
             .expect("the node gives the registration its feed");
         enrollment.credited(credited);
@@ -618,7 +618,11 @@ async fn a_subscription_the_backend_ended_ends_the_feeds_and_is_asked_for_again(
     ];
     let again = node
         .wakes
-        .open_feed(&node.backend, reg(R1), &channels)
+        .open_feed(
+            &node.backend,
+            node.held[&reg(R1)].enrollment.feed_ticket(),
+            &channels,
+        )
         .await
         .expect("the node subscribes again");
     node.held.get_mut(&reg(R1)).expect("held").feed = Some(again);
@@ -636,7 +640,7 @@ async fn a_feed_of_a_registration_the_node_no_longer_holds_is_refused() {
 
     let refused = node
         .wakes
-        .open_feed(&node.backend, reg(R1), &[])
+        .open_feed(&node.backend, FeedTicket::unowned(reg(R1)), &[])
         .await
         .err();
 
@@ -672,7 +676,11 @@ async fn the_watch_of_a_registration_reads_the_wake_the_node_gave_it() {
     let channels = watch
         .reopen_request()
         .expect("a closed watch asks for its feed");
-    watch.reopened(wakes.open_feed(&backend, reg(R1), &channels).await);
+    let ticket = watch
+        .enrollment()
+        .expect("a watch of a registration is enrolled")
+        .feed_ticket();
+    watch.reopened(wakes.open_feed(&backend, ticket, &channels).await);
     watch
         .enrollment()
         .expect("a watch of a registration is enrolled")
@@ -759,6 +767,42 @@ async fn a_replaced_enrollment_changes_nothing_of_the_one_that_replaced_it() {
     node.enqueue(CREATE, queue("eu"));
 
     assert_eq!(node.woken(), ids(&[R1]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_feed_a_replaced_enrollment_asks_for_is_refused_and_the_feed_of_the_one_that_replaced_it_stays()
+ {
+    let mut node = Node::new();
+    node.register(R1, "eu", &[CREATE], true).await;
+    let replaced = node
+        .register(R1, "eu", &[CREATE], true)
+        .await
+        .expect("the first enrollment was replaced");
+    let channels = vec![
+        Channel::Queue {
+            op: op(CREATE),
+            group: queue("eu"),
+        },
+        Channel::Queue {
+            op: op(CREATE),
+            group: QueueGroup::Unassigned,
+        },
+    ];
+
+    let refused = node
+        .wakes
+        .open_feed(&node.backend, replaced.enrollment.feed_ticket(), &channels)
+        .await
+        .err();
+    node.enqueue(CREATE, queue("eu"));
+
+    assert_eq!(
+        (refused.as_deref(), node.woken()),
+        (
+            Some("the Session no longer holds the registration"),
+            ids(&[R1])
+        )
+    );
 }
 
 #[tokio::test(start_paused = true)]

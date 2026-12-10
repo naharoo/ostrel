@@ -39,7 +39,7 @@ pub use self::credits::{
 };
 pub use self::heartbeat::{AttemptHeartbeat, InvalidProgressReport, ProgressReport};
 pub use self::invocation_types::InvocationTypes;
-pub use self::queue_wakes::{ClaimOutcome, Enrollment, QueueWakes};
+pub use self::queue_wakes::{ClaimOutcome, Enrollment, FeedTicket, QueueWakes};
 pub use self::queue_watch::{QueueWatch, Reopened};
 pub use self::registration::{
     AcceptedRegistration, RegisterRefused, RegistrationRequest, RegistrationRules,
@@ -570,9 +570,13 @@ impl<'a> ResponderSessions<'a> {
     /// Gives a registration its wakes, subscribing the node to the channels of its queues first where it holds
     /// no subscription to them, for at most [`QueueWatch::OPEN_BOUND`]. The Session's loop does it beside its
     /// frames, never inside a claim.
-    pub async fn reopen_queue_watch(&self, reg_id: RegId, channels: &[BackendChannel]) -> Reopened {
+    pub async fn reopen_queue_watch(
+        &self,
+        ticket: FeedTicket,
+        channels: &[BackendChannel],
+    ) -> Reopened {
         self.queue_wakes
-            .open_feed(self.backend, reg_id, channels)
+            .open_feed(self.backend, ticket, channels)
             .await
     }
 

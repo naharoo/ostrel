@@ -3900,9 +3900,10 @@ mod queue_wakes {
     /// registrations that were still held when their answer arrived.
     async fn reopen_once(fixture: &Fixture, held: &mut SessionRegistrations) -> Vec<RegId> {
         let mut answered = Vec::new();
-        for (reg_id, channels) in held.reopen_requests() {
+        for (ticket, channels) in held.reopen_requests() {
+            let reg_id = ticket.reg_id();
             let outcome = with_sessions!(fixture, |sessions| {
-                sessions.reopen_queue_watch(reg_id, &channels).await
+                sessions.reopen_queue_watch(ticket, &channels).await
             });
             if held.watch_reopened(&reg_id, outcome) {
                 answered.push(reg_id);
@@ -4032,7 +4033,10 @@ mod queue_wakes {
 
         assert_eq!(
             (
-                asked.iter().map(|(reg_id, _)| *reg_id).collect::<Vec<_>>(),
+                asked
+                    .iter()
+                    .map(|(ticket, _)| ticket.reg_id())
+                    .collect::<Vec<_>>(),
                 asked_again.len()
             ),
             (vec![reg(FIRST)], 0)
@@ -4046,9 +4050,9 @@ mod queue_wakes {
         let mut held = SessionRegistrations::default();
         register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
         let asked = held.reopen_requests();
-        let (reg_id, channels) = asked.first().expect("the closed watch asked");
+        let (ticket, channels) = asked.first().expect("the closed watch asked");
         let outcome = with_sessions!(&fixture, |sessions| {
-            sessions.reopen_queue_watch(*reg_id, channels).await
+            sessions.reopen_queue_watch(*ticket, channels).await
         });
         with_sessions!(&fixture, |sessions| {
             sessions
@@ -4314,6 +4318,45 @@ mod queue_wakes {
                     .collect::<Vec<_>>(),
             ),
             (Some(reg(FIRST)), 0, Some(reg(SECOND)), vec![call_id])
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_queued_for_a_targeted_group_wakes_a_registration_of_that_group_which_takes_it()
+    {
+        let fixture = notifying_fixture().await;
+        let mut held = SessionRegistrations::default();
+        register_all(
+            &fixture,
+            &mut held,
+            &[(FIRST, "us", &[CREATE]), (SECOND, "eu", &[CREATE])],
+        )
+        .await;
+        for id in [FIRST, SECOND] {
+            held.grant_more(&reg(id), 1).expect("the Session holds it");
+        }
+        let call_id = queued_call(&fixture).await;
+        enqueue(&fixture, CREATE, eu()).await;
+
+        let woke = woken(&mut held);
+        let taken = with_sessions!(&fixture, |sessions| {
+            sessions
+                .claim(&fixture.instance, &mut held, &reg(SECOND))
+                .await
+                .expect("the claim is answered")
+        });
+        let then = woken(&mut held);
+
+        assert_eq!(
+            (
+                woke,
+                taken
+                    .iter()
+                    .map(|invocation| invocation.attempt_ref.call_id)
+                    .collect::<Vec<_>>(),
+                then
+            ),
+            (Some(reg(SECOND)), vec![call_id], None)
         );
     }
 

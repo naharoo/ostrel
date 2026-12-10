@@ -154,9 +154,10 @@ impl QueueWakes {
     pub async fn open_feed(
         self: &Arc<Self>,
         backend: &dyn Backend,
-        reg_id: RegId,
+        ticket: FeedTicket,
         channels: &[Channel],
     ) -> Reopened {
+        let reg_id = ticket.reg_id;
         let _opening = self.opening.lock().await;
         let missing: Vec<Channel> = {
             let state = self.state();
@@ -225,6 +226,15 @@ pub struct Enrollment {
 }
 
 impl Enrollment {
+    /// The right to ask for the feed of this enrollment, which no other enrollment of the `RegId` has.
+    #[must_use]
+    pub fn feed_ticket(&self) -> FeedTicket {
+        FeedTicket {
+            reg_id: self.reg_id,
+            owner: self.owner,
+        }
+    }
+
     /// Whether the registration has a credit to claim with, which only a registration that has one is woken.
     pub fn credited(&self, credited: bool) {
         self.wakes
@@ -252,6 +262,30 @@ impl Enrollment {
 impl Drop for Enrollment {
     fn drop(&mut self) {
         self.wakes.state().leave(&self.reg_id, self.owner);
+    }
+}
+
+/// Names the enrollment that asks for a feed, so that a Session that was replaced cannot take the feed of the
+/// Session that replaced it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FeedTicket {
+    reg_id: RegId,
+    owner: u64,
+}
+
+impl FeedTicket {
+    /// The ticket of a watch that has no enrollment. Public only so that the tests of the edge crate can build
+    /// one.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn unowned(reg_id: RegId) -> Self {
+        Self { reg_id, owner: 0 }
+    }
+
+    /// The registration the feed is for.
+    #[must_use]
+    pub fn reg_id(&self) -> RegId {
+        self.reg_id
     }
 }
 

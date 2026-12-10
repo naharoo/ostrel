@@ -246,8 +246,9 @@ fn ask_for_reopens(
     reopens: &mut JoinSet<(RegId, Reopened)>,
     reopening: &mut HashMap<TaskId, RegId>,
 ) {
-    for (reg_id, channels) in session.registrations.reopen_requests() {
-        let subscribing = (service.responders.reopen)(reg_id, channels);
+    for (ticket, channels) in session.registrations.reopen_requests() {
+        let reg_id = ticket.reg_id();
+        let subscribing = (service.responders.reopen)(ticket, channels);
         let task = reopens.spawn(async move { (reg_id, subscribing.await) });
         reopening.insert(task.id(), reg_id);
     }

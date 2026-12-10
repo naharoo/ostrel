@@ -10,7 +10,7 @@ use ostrel_proto::identifiers::{AttemptRef, RegId};
 use tokio::time::Instant;
 
 use super::heartbeat::{AttemptHeartbeat, ProgressReport};
-use super::queue_wakes::ClaimOutcome;
+use super::queue_wakes::{ClaimOutcome, Enrollment, FeedTicket};
 use super::queue_watch::{QueueWatch, Reopened};
 use super::settings::Capacity;
 
@@ -165,19 +165,23 @@ impl SessionRegistrations {
         }
     }
 
-    fn enrollment_of(&self, reg_id: &RegId) -> Option<&super::queue_wakes::Enrollment> {
+    fn enrollment_of(&self, reg_id: &RegId) -> Option<&Enrollment> {
         self.held.get(reg_id)?.queues.as_ref()?.enrollment()
     }
 
     /// The subscriptions to ask the Backend for: the channels of each registration whose queue watch is closed
     /// and has none being asked for. Each is asked for once until its answer comes back through
     /// [`Self::watch_reopened`].
-    pub fn reopen_requests(&mut self) -> Vec<(RegId, Vec<Channel>)> {
+    pub fn reopen_requests(&mut self) -> Vec<(FeedTicket, Vec<Channel>)> {
         self.held
             .iter_mut()
             .filter_map(|(reg_id, held)| {
-                let channels = held.queues.as_mut()?.reopen_request()?;
-                Some((*reg_id, channels))
+                let queues = held.queues.as_mut()?;
+                let channels = queues.reopen_request()?;
+                let ticket = queues
+                    .enrollment()
+                    .map_or_else(|| FeedTicket::unowned(*reg_id), Enrollment::feed_ticket);
+                Some((ticket, channels))
             })
             .collect()
     }
