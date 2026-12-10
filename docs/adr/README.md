@@ -197,7 +197,7 @@ File names are `NNNN-kebab-case-title.md`.
 | [0173](0173-a-refused-admission-is-counted-from-what-the-admission-answered.md) | A refused admission is counted from what the admission answered | Accepted |
 | [0174](0174-a-move-names-what-the-end-of-an-attempt-led-to-so-that-retries-and-redeliveries-are-counted-from-the-answer-of-a-transition.md) | A move names what the end of an attempt led to, so that retries and redeliveries are counted from the answer of a transition | Accepted. Amends [0172](0172-a-move-names-whose-call-it-was-so-that-metrics-are-counted-from-the-answer-of-a-transition.md) |
 | 0175 | Never assigned: the number was skipped, and numbers are never reused | n/a |
-| [0176](0176-the-clock-port-also-waits-so-that-a-test-holds-every-duration-a-node-waits-on.md) | The Clock port also waits, so that a test holds every duration a node waits on | Accepted |
+| [0176](0176-the-clock-port-also-waits-so-that-a-test-holds-every-duration-a-node-waits-on.md) | The Clock port also waits, so that a test holds every duration a node waits on | Accepted; amended by [0221](0221-the-ticks-of-the-reapers-and-the-sweepers-wait-on-the-clock-port.md) |
 | [0177](0177-a-cluster-on-a-manual-clock-can-stand-still-between-its-advances.md) | A cluster on a manual clock stands still between its advances | Accepted |
 | 0178 | Never assigned: the number was skipped, and numbers are never reused | n/a |
 | 0179 | Never assigned: the number was skipped, and numbers are never reused | n/a |
@@ -236,3 +236,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0216](0216-the-sdk-names-no-tonic-type-and-says-which-of-its-enums-may-grow.md) | The SDK names no tonic type and says which of its enums may grow | Accepted |
 | [0217](0217-the-builders-of-a-generated-call-take-plain-values-and-refuse-an-invalid-one-when-the-call-is-awaited.md) | The builders of a generated call take plain values and refuse an invalid one when the call is awaited | Accepted |
 | [0218](0218-the-sdk-takes-the-original-shape-of-the-long-call-and-the-handler-and-keeps-three-of-its-own.md) | The SDK takes the original shape of the long call and the handler, and keeps three of its own | Accepted |
+| [0221](0221-the-ticks-of-the-reapers-and-the-sweepers-wait-on-the-clock-port.md) | The ticks of the reapers and the sweepers wait on the Clock port | Accepted |
