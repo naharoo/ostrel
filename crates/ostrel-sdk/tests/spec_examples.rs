@@ -46,6 +46,13 @@ const UNCOMPILED_RESPONDER: &str = "async fn watch(&self, ctx: Ctx, req: WatchRe
     Ok(())
 }";
 
+/// Whether `line` opens a fenced block of Rust: its info string, trimmed, starts with `rust` or `rs`.
+fn opens_rust(line: &str) -> bool {
+    line.strip_prefix("```")
+        .map(str::trim)
+        .is_some_and(|info| info.starts_with("rust") || info.starts_with("rs"))
+}
+
 /// The Rust blocks of the section that starts at `heading`, as the text between their fences.
 fn rust_blocks(spec: &str, heading: &str) -> Vec<String> {
     let mut blocks = Vec::new();
@@ -56,8 +63,8 @@ fn rust_blocks(spec: &str, heading: &str) -> Vec<String> {
         .skip(1)
         .take_while(|line| !line.starts_with("## "))
     {
-        match (&mut current, line) {
-            (None, "```rust") => current = Some(Vec::new()),
+        match (&mut current, line.trim()) {
+            (None, fence) if opens_rust(fence) => current = Some(Vec::new()),
             (Some(lines), "```") => {
                 blocks.push(lines.join("\n"));
                 current = None;
