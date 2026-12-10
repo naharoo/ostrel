@@ -143,3 +143,6 @@ F309 a cancel one microsecond before the deadline leaves the end of the stopping
 F310 a continuation that names an op the registration no longer serves is Invalid and writes nothing: the claim id stays free
 F311 a continuation that names the queue of another group than the registration's is Invalid and writes nothing: the claim id stays free
 F312 a continuation of the registration with something after its position is Invalid and writes nothing: the claim id stays free and the continuation as handed out is accepted
+F313 a continuation whose entry left a queue of entries queued at distinct times is placed by its time: the claim takes the entry after it and not an older one that a freed place now admits
+F314 a continuation whose entry left a queue in which it and the entry after it were queued at one time is placed after it among them: the claim takes the entry after it and not an older one
+F315 a queue a claim read to its end is not read again by the claims that go on from its continuation, and a claim that starts at the head reads it again

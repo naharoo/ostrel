@@ -5,6 +5,8 @@
 //!
 //! The junk of these tests is invocations the claiming group may not take, queued ahead of the ones it may.
 
+use std::time::Duration;
+
 use ostrel_proto::identifiers::{AttemptRef, GroupName, OpId};
 
 use super::dedup::concurrently;
@@ -879,6 +881,145 @@ pub async fn f312_a_continuation_of_the_registration_with_something_after_its_po
         answered(&continued),
         (vec![first_attempt(&takeable)], false),
         "nothing was written: the refused claim id is free and the continuation as handed out is accepted"
+    );
+    Ok(())
+}
+
+/// The step the clock takes before the waiting call at an index is queued, `Duration::ZERO` for a call that is
+/// queued in the same instant as the one before it.
+type Spacing = fn(usize) -> Duration;
+
+const TICK: Duration = Duration::from_millis(1);
+
+/// A group that is full, `bound() + 2` calls waiting for it, one claim that stops at the bound with the entry
+/// at the bound as its place, and that entry cancelled: the next claim must take the entry after it and not
+/// an older one that the freed place now admits. `spacing` fixes which of the entries share an enqueue time.
+async fn a_continuation_whose_entry_left_goes_on_after_it<F: BackendFactory>(
+    factory: &F,
+    spacing: Spacing,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let responder = responder(backend, "session", GROUP, &[place()]).await?;
+    let holder = limited_now(backend, &place(), 1).await?;
+    queued_in(backend, &holder, GROUP).await?;
+    let running = claim_of(backend, &responder, "claim-0", 1).await?;
+    assert_eq!(refs(&running.invocations), vec![first_attempt(&holder)]);
+    let mut waiting = Vec::new();
+    for index in 0..bound() + 2 {
+        fixture.clock().advance(spacing(index))?;
+        let call = limited_now(backend, &place(), 1).await?;
+        queued_in(backend, &call, GROUP).await?;
+        waiting.push(call);
+    }
+    let stopped = claim_of(backend, &responder, "claim-1", 1).await?;
+    assert_eq!(
+        answered(&stopped),
+        (Vec::new(), true),
+        "the group is full: the claim passes over the bound and stops"
+    );
+    finish(backend, &first_attempt(&holder)).await?;
+    let nth = |index: usize| {
+        waiting.get(index).ok_or(ConformanceError::Setup {
+            what: "the call waiting at this place was queued",
+        })
+    };
+    let (oldest, at_the_point, after_the_point) = (nth(0)?, nth(bound() - 1)?, nth(bound())?);
+    let cancelled = backend
+        .cancel(
+            CallSelector::CallId(at_the_point.call_id),
+            super::dedup::cancel_request(),
+        )
+        .await?;
+    assert!(
+        matches!(cancelled, CancelResult::Finished { .. }),
+        "the entry the continuation names leaves the queue: {cancelled:?}"
+    );
+
+    let continued = claim_from(
+        backend,
+        &responder,
+        "claim-2",
+        1,
+        stopped.continuation.as_ref(),
+    )
+    .await?;
+    assert_eq!(
+        answered(&continued),
+        (vec![first_attempt(after_the_point)], false),
+        "the claim takes the entry after the one that left, not an older one ahead of it"
+    );
+    finish(backend, &first_attempt(after_the_point)).await?;
+    let fresh = claim_of(backend, &responder, "claim-3", 1).await?;
+    assert_eq!(
+        answered(&fresh),
+        (vec![first_attempt(oldest)], false),
+        "and the older entries were takeable all along: a claim that starts at the head takes the oldest"
+    );
+    Ok(())
+}
+
+pub async fn f313_a_continuation_whose_entry_left_a_queue_of_entries_queued_at_distinct_times_goes_on_after_its_time<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    a_continuation_whose_entry_left_goes_on_after_it(factory, |_index| TICK).await
+}
+
+pub async fn f314_a_continuation_whose_entry_left_a_queue_of_entries_queued_at_one_time_goes_on_after_it_among_them<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    a_continuation_whose_entry_left_goes_on_after_it(factory, |index| {
+        if index == bound() {
+            Duration::ZERO
+        } else {
+            TICK
+        }
+    })
+    .await
+}
+
+pub async fn f315_a_queue_a_claim_read_to_its_end_is_not_read_again_by_the_claims_that_go_on_from_it<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let responder = responder(backend, "session", GROUP, &[place(), amend()]).await?;
+    queue_junk(backend, &place(), bound() + 1).await?;
+    let in_place = queue_takeable(backend, &place()).await?;
+    let first_in_amend = queue_takeable(backend, &amend()).await?;
+    let first = claim_of(backend, &responder, "claim-1", 5).await?;
+    assert_eq!(
+        answered(&first),
+        (vec![first_attempt(&first_in_amend)], true),
+        "the claim reads the queue of the one op to its end and stops at the bound of the other"
+    );
+    let later_in_amend = queue_takeable(backend, &amend()).await?;
+
+    let continued = claim_from(
+        backend,
+        &responder,
+        "claim-2",
+        5,
+        first.continuation.as_ref(),
+    )
+    .await?;
+
+    assert_eq!(
+        answered(&continued),
+        (vec![first_attempt(&in_place)], false),
+        "the claim that goes on takes what is left behind the bound and leaves the queue read to its end alone"
+    );
+    let fresh = claim_of(backend, &responder, "claim-3", 5).await?;
+    assert_eq!(
+        answered(&fresh),
+        (vec![first_attempt(&later_in_amend)], true),
+        "a claim that starts at the head reads that queue again and takes the entry queued since, and stops again at the bound of the other"
     );
     Ok(())
 }
