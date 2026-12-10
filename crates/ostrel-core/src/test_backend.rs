@@ -57,6 +57,9 @@ use ostrel_proto::identifiers::{
     RegId, Ts,
 };
 
+/// How long an invocation that avoids a Session is kept from it.
+const AVOIDING: Duration = Duration::from_secs(1);
+
 const CAPABILITIES: Capabilities = Capabilities {
     native_expiry: false,
     notifications: false,
@@ -307,6 +310,9 @@ struct StoredCall {
     result: Option<StoredResult>,
     /// The group its invocation waits in while the call is `QUEUED`, and when the invocation leaves the queue.
     queued_in: Option<(GroupName, Ts)>,
+    /// The Session the queued invocation avoids, and when it was queued, from which it is kept from that
+    /// Session for [`AVOIDING`].
+    queue_avoids: Option<(SessionId, Ts)>,
     /// The groups whose queues held the invocation until its queue expiry and which moved it on.
     passed_over: Vec<GroupName>,
     /// The attempt a responder claimed; a call of the core loop has at most one.
@@ -1155,6 +1161,7 @@ impl FakeBackend {
                 completed_at: None,
                 result: None,
                 queued_in: None,
+                queue_avoids: None,
                 passed_over: Vec::new(),
                 attempt: None,
                 redeliveries: 0,
@@ -1509,7 +1516,7 @@ impl FakeBackend {
                 Claimed {
                     invocations,
                     continuation,
-                    passed_over: false,
+                    passed_over: scan.passed_over,
                 }
             }
             None => Claimed::default(),
@@ -1703,6 +1710,10 @@ impl FakeBackend {
         stored.begun = spec.attempt.get();
         stored.wait_until = None;
         stored.queued_in = group.map(|group| (group, spec.queue_expires_at));
+        stored.queue_avoids = spec
+            .avoid_session
+            .clone()
+            .map(|session| (session, self.clock.now()));
         stored.passed_over.clear();
         if let Target::Group { span_id, .. } | Target::Unassigned { span_id, .. } = &spec.target {
             stored.keep_span_id(&Branch::Unicast, spec.attempt, *span_id);
@@ -2429,6 +2440,7 @@ fn resolve_attempt_lost(
             stored.state = CallState::Queued;
             stored.attempt = None;
             stored.queued_in = Some((group, *queue_expires_at));
+            stored.queue_avoids = None;
             stored.passed_over.clear();
             state.expiry.remove(&(
                 ExpiryKind::AttemptLease,
@@ -3326,6 +3338,8 @@ fn invalid_registration(registration: &Registration) -> Option<String> {
 struct QueueScan {
     taken: Vec<(CallId, Branch)>,
     stopped_at: Option<CallId>,
+    /// An invocation of the registration's group was kept from its Session alone.
+    passed_over: bool,
 }
 
 /// The continuation of a claim of `reg_id` that stopped after the call `last`.
@@ -3363,6 +3377,7 @@ fn scan_queue(
     let mut scan = QueueScan {
         taken: Vec::new(),
         stopped_at: None,
+        passed_over: false,
     };
     let mut passed = 0;
     let mut last = after;
@@ -3386,7 +3401,19 @@ fn scan_queue(
         let Some((branch, expires_at)) = queued else {
             continue;
         };
-        if expires_at > now {
+        let avoided = expires_at > now
+            && stored
+                .queue_avoids
+                .as_ref()
+                .is_some_and(|(session, queued_at)| {
+                    *session == registration.session_id
+                        && ostrel_backend::types::expires_at(*queued_at, AVOIDING)
+                            .is_ok_and(|until| now < until)
+                });
+        if avoided {
+            scan.passed_over = true;
+            passed += 1;
+        } else if expires_at > now {
             scan.taken.push((*call_id, branch));
             if scan.taken.len() == limit {
                 break;
