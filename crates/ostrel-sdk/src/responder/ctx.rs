@@ -288,7 +288,11 @@ impl Ctx {
     /// Tells the node how far the handler is. The report is sent at once, and at most once a second per
     /// attempt: reports in between are replaced by the latest. A report the node would refuse, a percentage
     /// over 100 or a message longer than 256 characters, is dropped, and the first of an invocation is
-    /// logged; the handler has nothing to do about it.
+    /// logged; the handler has nothing to do about it, so no type of the sdk names the refusal:
+    ///
+    /// ```compile_fail,E0432
+    /// use ostrel_sdk::ProgressError;
+    /// ```
     pub fn progress(&self, percent: Option<u8>, message: &str) {
         if let Err(refused) = self.try_progress(percent, message) {
             self.progress.log_first_refusal(self.call_id(), &refused);
