@@ -143,6 +143,7 @@ Rules:
 | **Invocation** | One delivery of (a branch of) a call to one responder. |
 | **Attempt** | A numbered invocation of a call/branch: `attempt = 1, 2, …`. Identified by **AttemptRef** `(call_id, branch, attempt)`; `branch` is the group name for broadcast and `""` for unicast. |
 | **Retry** | A new attempt started by Ostrel because of the outcome of a previous attempt, per the op's retry policy. |
+| **Retry timer** | The wait on the `Clock` port of the node that ended an attempt with a retry, until the retry's instant, after which the node dispatches it. A fast path beside the `RetryDue` reaper, which stays what guarantees the retry; one per backing-off branch, dropped when the node stops. |
 | **Redelivery** | A new attempt started because the previous attempt's lease expired (`AT_LEAST_ONCE` only). |
 | **Current attempt** | The attempt of a call/branch whose number equals `current_attempt`, the number most recently assigned by first dispatch, a retry schedule or a redelivery. |
 | **Stopping** | State of a running attempt that Ostrel has decided to end (deadline, cancel, attempt/progress timeout, collect satisfied): cancel sent; ends when the handler stops or its lease is lost, optionally bounded by `stop_grace`. |
