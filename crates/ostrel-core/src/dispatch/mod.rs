@@ -6,6 +6,7 @@ pub mod dispatchable_call;
 pub mod group_selection;
 pub mod pre_claim;
 pub mod queue_expiry;
+pub mod retry_timers;
 mod waiters;
 mod waiting;
 

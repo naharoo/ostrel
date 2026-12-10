@@ -1,0 +1,918 @@
+use std::future::Future;
+use std::time::Duration;
+
+use ostrel_backend::types::{
+    CallMove, CallState, Completion, ExpiryKind, ExpirySubject, GroupInfo, Made, Moved, Next,
+    Resolve, ResolveReason, ResolveTarget, Transition,
+};
+use ostrel_backend::{Clock, ManualClock};
+use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, OpId, Ts};
+use ostrel_proto::ostrel::RetryOn;
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
+use std::sync::Arc;
+
+use super::*;
+use crate::dispatch::DispatchableCall;
+use crate::dispatch::mod_test::{first, group, housekeeping};
+use crate::node_clock::NodeClock;
+use crate::span_id_draw::SpanIdDraw;
+use crate::test_backend::{FakeCall, TransitionReply};
+use crate::test_support::{CallFixture, CallSettings, retrying};
+
+const CREATE: &str = "acme.orders.v1.Orders/Create";
+const YIELDS_BEFORE_GIVING_UP: usize = 10_000;
+
+/// The real time after which a held read that was never entered fails the test instead of hanging it.
+const GATE_GRACE: Duration = Duration::from_secs(30);
+
+/// Waits until the read the gate holds was entered, and fails saying so when it never is.
+async fn bounded_entry(gate: &crate::test_backend::AdmitGate) {
+    tokio::time::timeout(GATE_GRACE, gate.entered())
+        .await
+        .expect("the held read was never entered");
+}
+
+const LONG: CallSettings = CallSettings {
+    timeout: Duration::from_secs(120),
+    stop_grace: None,
+    result_retention: Duration::from_secs(3600),
+};
+
+fn create() -> OpId {
+    crate::test_support::op(CREATE)
+}
+
+fn eu(credits: u64) -> Vec<GroupInfo> {
+    vec![group("eu", 1, credits)]
+}
+
+fn at(micros: i64) -> Ts {
+    Ts::try_from(micros).expect("the test instant is valid")
+}
+
+fn attempt(call_id: CallId, branch: Branch, number: u32) -> AttemptRef {
+    AttemptRef {
+        call_id,
+        branch,
+        attempt: AttemptNumber::try_from(number).expect("the test attempt number is valid"),
+    }
+}
+
+fn moved(made: Made) -> Moved {
+    Moved {
+        made,
+        call: CallMove {
+            op: create(),
+            exchange_pattern: ExchangePattern::RequestResponse,
+            admitted_at: Ts::UNIX_EPOCH,
+            left: CallState::Running,
+            entered: CallState::Backoff,
+            outcome: None,
+            led_to: ostrel_backend::types::LedTo::Nothing,
+        },
+        attempts: Vec::new(),
+    }
+}
+
+fn unavailable() -> Outcome {
+    Outcome {
+        code: OutcomeCode::NoResponders.into(),
+        ..Outcome::default()
+    }
+}
+
+fn resolution(target: ResolveTarget, next: Next) -> Resolve {
+    Resolve {
+        reason: ResolveReason::Fail {
+            outcome: unavailable(),
+        },
+        target,
+        next,
+    }
+}
+
+fn some_call() -> CallId {
+    CallId::generate()
+}
+
+fn eu_group() -> GroupName {
+    "eu".parse().expect("the test group name is valid")
+}
+
+mod arming {
+    use super::*;
+
+    #[test]
+    fn a_resolution_with_a_retry_that_the_backend_applied_arms_a_timer_for_the_unicast_branch_of_an_unclaimed_attempt()
+     {
+        let call_id = some_call();
+        let resolve = resolution(
+            ResolveTarget::Unclaimed {
+                call_id,
+                attempt: AttemptNumber::FIRST,
+            },
+            Next::RetryAt(at(1_800_000_001_000_000)),
+        );
+
+        let armed = armed_by_resolve(&resolve, &Transition::Applied(moved(Made::New)));
+
+        assert_eq!(
+            armed,
+            Some(ArmedRetry {
+                call_id,
+                branch: Branch::Unicast,
+                at: at(1_800_000_001_000_000),
+            })
+        );
+    }
+
+    #[test]
+    fn a_resolution_of_a_call_arms_the_unicast_branch() {
+        let call_id = some_call();
+        let resolve = resolution(
+            ResolveTarget::Call(call_id),
+            Next::RetryAt(at(1_800_000_002_000_000)),
+        );
+
+        let armed = armed_by_resolve(&resolve, &Transition::Applied(moved(Made::New)));
+
+        assert_eq!(
+            armed,
+            Some(ArmedRetry {
+                call_id,
+                branch: Branch::Unicast,
+                at: at(1_800_000_002_000_000),
+            })
+        );
+    }
+
+    #[test]
+    fn a_resolution_of_a_broadcast_branch_arms_that_branch_and_no_other() {
+        let call_id = some_call();
+        let branch = Branch::Group(eu_group());
+        let resolve = resolution(
+            ResolveTarget::Branch {
+                call_id,
+                branch: branch.clone(),
+                attempt: AttemptNumber::FIRST,
+            },
+            Next::RetryAt(at(1_800_000_003_000_000)),
+        );
+
+        let armed = armed_by_resolve(&resolve, &Transition::Applied(moved(Made::New)));
+
+        assert_eq!(
+            armed,
+            Some(ArmedRetry {
+                call_id,
+                branch,
+                at: at(1_800_000_003_000_000),
+            })
+        );
+    }
+
+    #[test]
+    fn a_resolution_of_an_attempt_arms_the_branch_the_attempt_belongs_to() {
+        let call_id = some_call();
+        let branch = Branch::Group(eu_group());
+        let resolve = resolution(
+            ResolveTarget::Attempt(attempt(call_id, branch.clone(), 2)),
+            Next::RetryAt(at(1_800_000_004_000_000)),
+        );
+
+        let armed = armed_by_resolve(&resolve, &Transition::Applied(moved(Made::New)));
+
+        assert_eq!(
+            armed,
+            Some(ArmedRetry {
+                call_id,
+                branch,
+                at: at(1_800_000_004_000_000),
+            })
+        );
+    }
+
+    #[test]
+    fn a_resolution_the_backend_found_stale_arms_nothing() {
+        let resolve = resolution(
+            ResolveTarget::Call(some_call()),
+            Next::RetryAt(at(1_800_000_001_000_000)),
+        );
+
+        assert_eq!(armed_by_resolve(&resolve, &Transition::Stale), None);
+    }
+
+    #[test]
+    fn a_resolution_that_schedules_no_retry_arms_nothing() {
+        let call_id = some_call();
+        let applied = Transition::Applied(moved(Made::New));
+        for next in [
+            Next::Final,
+            Next::Redeliver {
+                queue_expires_at: at(1_800_000_001_000_000),
+                span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
+            },
+            Next::Stop {
+                pending_outcome: unavailable(),
+            },
+            Next::StopAndRetryAt(at(1_800_000_001_000_000)),
+        ] {
+            let resolve = resolution(ResolveTarget::Call(call_id), next.clone());
+
+            assert_eq!(
+                armed_by_resolve(&resolve, &applied),
+                None,
+                "{next:?} is no retry that is due once its call backs off"
+            );
+        }
+    }
+
+    #[test]
+    fn a_result_whose_completion_the_backend_accepted_with_a_retry_arms_the_branch_of_its_attempt()
+    {
+        let call_id = some_call();
+        let branch = Branch::Group(eu_group());
+        let ended = attempt(call_id, branch.clone(), 1);
+        let completion = Completion::Accepted {
+            is_final: false,
+            moved: moved(Made::New),
+        };
+
+        let armed = armed_by_completion(
+            &ended,
+            &Next::RetryAt(at(1_800_000_005_000_000)),
+            &completion,
+        );
+
+        assert_eq!(
+            armed,
+            Some(ArmedRetry {
+                call_id,
+                branch,
+                at: at(1_800_000_005_000_000),
+            })
+        );
+    }
+
+    #[test]
+    fn a_completion_that_is_a_replay_of_one_already_made_arms_nothing() {
+        let ended = attempt(some_call(), Branch::Unicast, 1);
+        let completion = Completion::Accepted {
+            is_final: false,
+            moved: moved(Made::Replay),
+        };
+
+        assert_eq!(
+            armed_by_completion(
+                &ended,
+                &Next::RetryAt(at(1_800_000_005_000_000)),
+                &completion
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_completion_the_backend_did_not_apply_arms_nothing() {
+        let ended = attempt(some_call(), Branch::Unicast, 1);
+        let next = Next::RetryAt(at(1_800_000_005_000_000));
+
+        assert_eq!(
+            armed_by_completion(&ended, &next, &Completion::AlreadyCompleted),
+            None
+        );
+        assert_eq!(armed_by_completion(&ended, &next, &Completion::Gone), None);
+    }
+
+    #[test]
+    fn a_completion_that_schedules_no_retry_arms_nothing() {
+        let ended = attempt(some_call(), Branch::Unicast, 1);
+        let completion = Completion::Accepted {
+            is_final: true,
+            moved: moved(Made::New),
+        };
+
+        assert_eq!(armed_by_completion(&ended, &Next::Final, &completion), None);
+    }
+}
+
+/// A node on one clock that the test moves: the local clock and Backend time are the same instants.
+struct Node {
+    fixture: CallFixture,
+    clock: NodeClock,
+    local: Arc<ManualClock>,
+}
+
+impl Node {
+    /// A node whose call ended its first attempt with `NO_RESPONDERS` and waits one second for its retry, with
+    /// a group that can take the retry once it is due. The reaper of no node ran.
+    async fn backing_off() -> Self {
+        Self::backing_off_with(LONG).await
+    }
+
+    async fn backing_off_with(settings: CallSettings) -> Self {
+        let fixture =
+            CallFixture::admitted_with(settings, retrying(3, &[RetryOn::NoResponders])).await;
+        fixture.backend.set_members(&create(), Vec::new());
+        let local = Arc::clone(&fixture.clock);
+        let clock = NodeClock::sync(Arc::clone(&local) as Arc<dyn Clock>, &fixture.backend)
+            .await
+            .expect("the fake Backend answers its time");
+        let node = Self {
+            fixture,
+            clock,
+            local,
+        };
+        let call = node.call().await;
+        let ended = node
+            .dispatcher()
+            .dispatch(&call)
+            .await
+            .expect("the attempt ends");
+        assert!(
+            matches!(ended, Dispatched::Retried(_)),
+            "the call waits for a retry, was {ended:?}"
+        );
+        node.fixture.backend.set_members(&create(), eu(4));
+        node.fixture.backend.take_calls();
+        node
+    }
+
+    fn dispatcher(&self) -> Dispatcher<'_> {
+        Dispatcher::new(&self.fixture.backend, &self.clock, &housekeeping(), first())
+            .drawing_span_ids_by(SpanIdDraw { below: &|_bound| 0 })
+    }
+
+    async fn call(&self) -> DispatchableCall {
+        DispatchableCall::of_record(self.fixture.call_id, &self.fixture.record().await)
+            .expect("the test call is dispatchable")
+    }
+
+    fn retry_entry(&self) -> Option<(ostrel_backend::types::ExpiryId, Ts)> {
+        self.fixture.backend.expiry_entry(
+            ExpiryKind::RetryDue,
+            &ExpirySubject::Branch {
+                call_id: self.fixture.call_id,
+                branch: Branch::Unicast,
+            },
+        )
+    }
+
+    fn retry_at(&self) -> Ts {
+        self.retry_entry().expect("a retry waits").1
+    }
+
+    fn armed(&self) -> ArmedRetry {
+        ArmedRetry {
+            call_id: self.fixture.call_id,
+            branch: Branch::Unicast,
+            at: self.retry_at(),
+        }
+    }
+
+    fn state(&self) -> Option<CallState> {
+        self.fixture.backend.state_of(&self.fixture.call_id)
+    }
+
+    fn advance_to(&self, to: Ts) {
+        self.local
+            .set(to)
+            .expect("the test clock only moves forward");
+    }
+
+    fn dispatches(&self) -> usize {
+        self.fixture
+            .backend
+            .take_calls()
+            .iter()
+            .filter(|call| matches!(call, FakeCall::Dispatch { .. }))
+            .count()
+    }
+
+    /// Runs `scenario` while this node's timers run, and fails if they stop first.
+    async fn timed<T>(&self, queue: RetryTimerQueue, scenario: impl Future<Output = T>) -> T {
+        let dispatcher = self.dispatcher();
+        tokio::select! {
+            () = dispatcher.serve_retry_timers(queue) => panic!("the timers of a node never stop by themselves"),
+            out = scenario => out,
+        }
+    }
+
+    /// Waits, for a bounded number of turns, until the call is in `wanted`.
+    async fn until_state(&self, wanted: CallState) -> bool {
+        for _ in 0..YIELDS_BEFORE_GIVING_UP {
+            if self.state() == Some(wanted) {
+                return true;
+            }
+            tokio::task::yield_now().await;
+        }
+        false
+    }
+
+    /// Waits, for a bounded number of turns, until `sleepers` timers wait for the clock to move.
+    async fn until_sleeping(&self, sleepers: usize) -> bool {
+        for _ in 0..YIELDS_BEFORE_GIVING_UP {
+            if self.local.sleepers() == sleepers {
+                return true;
+            }
+            tokio::task::yield_now().await;
+        }
+        false
+    }
+
+    /// Waits, for a bounded number of turns, until the Backend has been asked to read the call, which the
+    /// timer does the moment it wakes.
+    async fn until_read(&self) -> bool {
+        for _ in 0..YIELDS_BEFORE_GIVING_UP {
+            let reads = self.fixture.backend.take_calls();
+            if reads
+                .iter()
+                .any(|call| matches!(call, FakeCall::Call { .. }))
+            {
+                return true;
+            }
+            tokio::task::yield_now().await;
+        }
+        false
+    }
+}
+
+mod the_timer {
+    use super::*;
+
+    #[tokio::test]
+    async fn dispatches_the_retry_when_the_clock_reaches_its_instant_and_not_before() {
+        let node = Node::backing_off().await;
+        let due = node.retry_at();
+        let (timers, queue) = retry_timers();
+
+        let before_and_after = node
+            .timed(queue, async {
+                timers.arm(node.armed());
+                assert!(
+                    node.until_sleeping(1).await,
+                    "the timer sleeps for the instant"
+                );
+                node.advance_to(at(due.unix_micros() - 1));
+                assert!(
+                    node.until_sleeping(1).await,
+                    "a microsecond before the instant the timer still sleeps"
+                );
+                let before = (node.state(), node.dispatches());
+                node.advance_to(due);
+                assert!(
+                    node.until_state(CallState::Queued).await,
+                    "the timer dispatches the retry at its instant"
+                );
+                (before, node.dispatches())
+            })
+            .await;
+
+        assert_eq!(
+            before_and_after,
+            ((Some(CallState::Backoff), 0), 1),
+            "no dispatch before the instant, exactly one at it"
+        );
+    }
+
+    #[tokio::test]
+    async fn dispatches_nothing_while_the_clock_stands_still() {
+        let node = Node::backing_off().await;
+        let (timers, queue) = retry_timers();
+
+        let state = node
+            .timed(queue, async {
+                timers.arm(node.armed());
+                assert!(
+                    node.until_sleeping(1).await,
+                    "the timer sleeps for the instant"
+                );
+                (node.state(), node.dispatches())
+            })
+            .await;
+
+        assert_eq!(state, (Some(CallState::Backoff), 0));
+    }
+
+    #[tokio::test]
+    async fn a_retry_dispatched_by_the_timer_leaves_no_retry_entry_for_a_reaper() {
+        let node = Node::backing_off().await;
+        let due = node.retry_at();
+        let (timers, queue) = retry_timers();
+
+        node.timed(queue, async {
+            timers.arm(node.armed());
+            assert!(
+                node.until_sleeping(1).await,
+                "the timer sleeps for the instant"
+            );
+            node.advance_to(due);
+            assert!(
+                node.until_state(CallState::Queued).await,
+                "the retry is dispatched"
+            );
+        })
+        .await;
+
+        assert_eq!(node.retry_entry(), None);
+    }
+
+    #[tokio::test]
+    async fn does_nothing_for_a_call_that_ended_before_the_instant() {
+        let node = Node::backing_off().await;
+        let due = node.retry_at();
+        let (timers, queue) = retry_timers();
+        let mut record = node.fixture.record().await;
+        record.state = CallState::Completed;
+        for branch in &mut record.branches {
+            branch.state = CallState::Completed;
+        }
+
+        let dispatches = node
+            .timed(queue, async {
+                timers.arm(node.armed());
+                assert!(
+                    node.until_sleeping(1).await,
+                    "the timer sleeps for the instant"
+                );
+                node.fixture
+                    .backend
+                    .set_record(node.fixture.call_id, record);
+                node.fixture.backend.take_calls();
+                node.advance_to(due);
+                assert!(node.until_read().await, "the timer woke and read the call");
+                node.dispatches()
+            })
+            .await;
+
+        assert_eq!(dispatches, 0);
+    }
+
+    #[tokio::test]
+    async fn does_nothing_for_a_call_whose_record_is_gone() {
+        let node = Node::backing_off().await;
+        let due = node.retry_at();
+        let (timers, queue) = retry_timers();
+
+        let dispatches = node
+            .timed(queue, async {
+                timers.arm(node.armed());
+                assert!(
+                    node.until_sleeping(1).await,
+                    "the timer sleeps for the instant"
+                );
+                node.fixture.backend.lose_record(node.fixture.call_id);
+                node.fixture.backend.take_calls();
+                node.advance_to(due);
+                assert!(node.until_read().await, "the timer woke and read the call");
+                node.dispatches()
+            })
+            .await;
+
+        assert_eq!(dispatches, 0);
+    }
+
+    #[tokio::test]
+    async fn leaves_a_call_that_passed_its_deadline_before_the_instant_to_the_deadline_handling() {
+        let node = Node::backing_off().await;
+        let due = node.retry_at();
+        let deadline = node.fixture.deadline;
+        let (timers, queue) = retry_timers();
+
+        let outcome = node
+            .timed(queue, async {
+                timers.arm(node.armed());
+                assert!(
+                    node.until_sleeping(1).await,
+                    "the timer sleeps for the instant"
+                );
+                node.fixture.backend.take_calls();
+                node.advance_to(deadline);
+                assert!(node.until_read().await, "the timer woke and read the call");
+                (
+                    node.state(),
+                    node.fixture
+                        .backend
+                        .expiry_entry(
+                            ExpiryKind::RetryDue,
+                            &ExpirySubject::Branch {
+                                call_id: node.fixture.call_id,
+                                branch: Branch::Unicast,
+                            },
+                        )
+                        .is_some(),
+                )
+            })
+            .await;
+
+        assert!(deadline > due, "the deadline is after the retry's instant");
+        assert_eq!(
+            outcome,
+            (Some(CallState::Backoff), true),
+            "the call keeps backing off, for the deadline's own handling"
+        );
+    }
+
+    #[tokio::test]
+    async fn dropping_the_timers_drops_every_sleeping_timer_without_dispatching_it() {
+        let node = Node::backing_off().await;
+        let due = node.retry_at();
+        let (timers, queue) = retry_timers();
+        node.timed(queue, async {
+            timers.arm(node.armed());
+            assert!(
+                node.until_sleeping(1).await,
+                "the timer sleeps for the instant"
+            );
+        })
+        .await;
+
+        assert_eq!(
+            node.local.sleepers(),
+            0,
+            "no timer sleeps once the timers stopped"
+        );
+        node.advance_to(due);
+        assert_eq!(node.dispatches(), 0, "a stopped node dispatches nothing");
+        assert_eq!(node.state(), Some(CallState::Backoff));
+    }
+
+    #[tokio::test]
+    async fn a_retry_dropped_with_its_node_is_dispatched_by_the_reaper_of_another() {
+        let node = Node::backing_off().await;
+        let due = node.retry_at();
+        let (timers, queue) = retry_timers();
+        node.timed(queue, async {
+            timers.arm(node.armed());
+            assert!(
+                node.until_sleeping(1).await,
+                "the timer sleeps for the instant"
+            );
+        })
+        .await;
+        node.advance_to(due);
+        let (entry, _) = node.retry_entry().expect("the retry's entry stays");
+
+        let dispatched = node
+            .dispatcher()
+            .retry_due(&entry, node.fixture.call_id, &Branch::Unicast)
+            .await
+            .expect("another node's reaper dispatches it");
+
+        assert!(
+            matches!(dispatched, Dispatched::Queued { .. }),
+            "{dispatched:?}"
+        );
+        assert_eq!(node.state(), Some(CallState::Queued));
+    }
+
+    #[tokio::test]
+    async fn arming_the_same_retry_again_leaves_one_sleeping_timer_and_one_dispatch() {
+        let node = Node::backing_off().await;
+        let due = node.retry_at();
+        let (timers, queue) = retry_timers();
+
+        let dispatches = node
+            .timed(queue, async {
+                timers.arm(node.armed());
+                timers.arm(node.armed());
+                timers.arm(node.armed());
+                assert!(
+                    node.until_sleeping(1).await,
+                    "three arms of one branch leave one sleeping timer"
+                );
+                node.advance_to(due);
+                assert!(
+                    node.until_state(CallState::Queued).await,
+                    "the retry is dispatched"
+                );
+                node.dispatches()
+            })
+            .await;
+
+        assert_eq!(dispatches, 1);
+    }
+
+    #[tokio::test]
+    async fn times_the_retries_of_different_calls_apart() {
+        let first_call = Node::backing_off().await;
+        let second_branch = Branch::Group(eu_group());
+        let due = first_call.retry_at();
+        let (timers, queue) = retry_timers();
+
+        let sleeping = first_call
+            .timed(queue, async {
+                timers.arm(first_call.armed());
+                timers.arm(ArmedRetry {
+                    call_id: first_call.fixture.call_id,
+                    branch: second_branch,
+                    at: at(due.unix_micros() + 1_000_000),
+                });
+                first_call.until_sleeping(2).await
+            })
+            .await;
+
+        assert!(sleeping, "two branches are two timers");
+    }
+
+    #[tokio::test]
+    async fn a_dispatch_that_fails_is_left_to_the_reaper_with_the_retry_entry_in_place() {
+        let node = Node::backing_off().await;
+        let due = node.retry_at();
+        let (timers, queue) = retry_timers();
+        node.fixture
+            .backend
+            .script_dispatches([TransitionReply::NotExecuted]);
+
+        let after = node
+            .timed(queue, async {
+                timers.arm(node.armed());
+                assert!(
+                    node.until_sleeping(1).await,
+                    "the timer sleeps for the instant"
+                );
+                node.fixture.backend.take_calls();
+                node.advance_to(due);
+                for _ in 0..YIELDS_BEFORE_GIVING_UP {
+                    if node
+                        .fixture
+                        .backend
+                        .take_calls()
+                        .iter()
+                        .any(|call| matches!(call, FakeCall::Dispatch { .. }))
+                    {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+                for _ in 0..16 {
+                    tokio::task::yield_now().await;
+                }
+                (
+                    node.state(),
+                    node.retry_entry().is_some(),
+                    node.dispatches(),
+                )
+            })
+            .await;
+
+        assert_eq!(
+            after,
+            (Some(CallState::Backoff), true, 0),
+            "one failed dispatch, no local retry loop, the entry for the reaper"
+        );
+    }
+}
+
+mod racing_the_reaper {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_timer_whose_read_was_held_while_a_reaper_dispatched_the_retry_is_a_no_op() {
+        let node = Node::backing_off().await;
+        node.advance_to(node.retry_at());
+        let (entry, _) = node.retry_entry().expect("a retry waits");
+        let gate = node.fixture.backend.hold_next_call_read();
+        let dispatcher = node.dispatcher();
+        let timer = dispatcher.retry_timer_due(node.fixture.call_id, &Branch::Unicast);
+        let reaper = async {
+            bounded_entry(&gate).await;
+            let dispatched = dispatcher
+                .retry_due(&entry, node.fixture.call_id, &Branch::Unicast)
+                .await
+                .expect("the reaper dispatches");
+            gate.release();
+            dispatched
+        };
+
+        let (timer, reaper) = tokio::join!(timer, reaper);
+
+        let timer = timer.expect("the timer finds the retry dispatched");
+        assert!(matches!(reaper, Dispatched::Queued { .. }), "{reaper:?}");
+        assert_eq!(timer, Dispatched::Stale);
+        assert_eq!(node.state(), Some(CallState::Queued));
+    }
+
+    #[tokio::test]
+    async fn a_reaper_whose_read_was_held_while_the_timer_dispatched_the_retry_is_a_no_op() {
+        let node = Node::backing_off().await;
+        node.advance_to(node.retry_at());
+        let (entry, _) = node.retry_entry().expect("a retry waits");
+        let gate = node.fixture.backend.hold_next_call_read();
+        let dispatcher = node.dispatcher();
+        let reaper = dispatcher.retry_due(&entry, node.fixture.call_id, &Branch::Unicast);
+        let timer = async {
+            bounded_entry(&gate).await;
+            let dispatched = dispatcher
+                .retry_timer_due(node.fixture.call_id, &Branch::Unicast)
+                .await
+                .expect("the timer dispatches");
+            gate.release();
+            dispatched
+        };
+
+        let (reaper, timer) = tokio::join!(reaper, timer);
+
+        let reaper = reaper.expect("the reaper finds the retry dispatched");
+        assert!(matches!(timer, Dispatched::Queued { .. }), "{timer:?}");
+        assert_eq!(reaper, Dispatched::Stale);
+        assert_eq!(node.state(), Some(CallState::Queued));
+    }
+
+    #[tokio::test]
+    async fn two_timers_of_two_nodes_dispatch_the_retry_once() {
+        let node = Node::backing_off().await;
+        node.advance_to(node.retry_at());
+        let gate = node.fixture.backend.hold_next_call_read();
+        let dispatcher = node.dispatcher();
+        let other_node = node.dispatcher();
+        let slow = dispatcher.retry_timer_due(node.fixture.call_id, &Branch::Unicast);
+        let quick = async {
+            bounded_entry(&gate).await;
+            let dispatched = other_node
+                .retry_timer_due(node.fixture.call_id, &Branch::Unicast)
+                .await
+                .expect("the first timer dispatches");
+            gate.release();
+            dispatched
+        };
+
+        let (slow, quick) = tokio::join!(slow, quick);
+
+        assert!(matches!(quick, Dispatched::Queued { .. }), "{quick:?}");
+        assert_eq!(
+            slow.expect("the second finds it dispatched"),
+            Dispatched::Stale
+        );
+    }
+}
+
+mod the_due_retry {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_retry_that_is_not_due_yet_is_not_dispatched_by_the_backend() {
+        let node = Node::backing_off().await;
+        let before = at(node.retry_at().unix_micros() - 1);
+        node.advance_to(before);
+
+        let dispatched = node
+            .dispatcher()
+            .retry_timer_due(node.fixture.call_id, &Branch::Unicast)
+            .await
+            .expect("the Backend answers stale");
+
+        assert_eq!(dispatched, Dispatched::Stale);
+        assert_eq!(node.state(), Some(CallState::Backoff));
+    }
+
+    #[tokio::test]
+    async fn a_call_that_is_not_backing_off_is_not_dispatched_and_its_entry_is_left_alone() {
+        let node = Node::backing_off().await;
+        node.advance_to(node.retry_at());
+        let mut record = node.fixture.record().await;
+        record.state = CallState::Running;
+        for branch in &mut record.branches {
+            branch.state = CallState::Running;
+        }
+        node.fixture
+            .backend
+            .set_record(node.fixture.call_id, record);
+        node.fixture.backend.take_calls();
+
+        let dispatched = node
+            .dispatcher()
+            .retry_timer_due(node.fixture.call_id, &Branch::Unicast)
+            .await
+            .expect("the timer finds the call moved on");
+
+        assert_eq!(dispatched, Dispatched::Stale);
+        assert_eq!(
+            node.fixture.backend.take_calls(),
+            vec![FakeCall::Call {
+                call_id: node.fixture.call_id
+            }],
+            "one read, and nothing acknowledged or dispatched"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_dispatch_is_an_error_the_caller_sees() {
+        let node = Node::backing_off().await;
+        node.advance_to(node.retry_at());
+        node.fixture
+            .backend
+            .script_dispatches([TransitionReply::NotExecuted]);
+
+        let failed = node
+            .dispatcher()
+            .retry_timer_due(node.fixture.call_id, &Branch::Unicast)
+            .await;
+
+        assert!(
+            matches!(failed, Err(DispatchError::Backend(_))),
+            "{failed:?}"
+        );
+        assert_eq!(node.state(), Some(CallState::Backoff));
+    }
+}
