@@ -108,6 +108,9 @@ pub struct InProgress {
     /// The branches of a Broadcast whose outcome is decided while its branches stop, as they stand; none for
     /// a unicast call.
     pub pending_branches: Vec<BranchResult>,
+    /// The attempts the call has made: the number of the last attempt dispatched or redelivered, which is what
+    /// the outcome of the call reports as `attempts`; none for a Broadcast, whose branches each count their own.
+    pub attempts: u32,
 }
 
 /// The outcome a party waiting on a finished call gets, with the response an `OK` kept, or the results of the
@@ -354,6 +357,7 @@ impl Found {
                 progress: record.progress.clone(),
                 pending_outcome,
                 pending_branches,
+                attempts: 0,
             },
         })
     }

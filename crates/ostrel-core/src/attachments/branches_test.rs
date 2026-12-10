@@ -462,7 +462,7 @@ async fn a_party_past_its_own_deadline_gets_no_branch_though_branches_ended() {
         polled,
         Polled {
             branches: Vec::new(),
-            waiting: Waiting::Answered(Finished::of_outcome(gave_up(fleet.call_id))),
+            waiting: Waiting::Answered(Finished::of_outcome(gave_up(fleet.call_id, 0))),
             progress: None,
         },
         "the give-up is the whole answer: no frame precedes its `Final`"
@@ -1081,7 +1081,7 @@ async fn a_party_past_its_own_deadline_gets_no_report_though_its_record_holds_on
         polled,
         Polled {
             branches: Vec::new(),
-            waiting: Waiting::Answered(Finished::of_outcome(gave_up(fixture.call_id))),
+            waiting: Waiting::Answered(Finished::of_outcome(gave_up(fixture.call_id, 0))),
             progress: None,
         }
     );

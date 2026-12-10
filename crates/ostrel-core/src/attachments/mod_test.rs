@@ -443,6 +443,7 @@ async fn a_lookup_reports_the_state_of_a_call_in_progress() {
                 progress: None,
                 pending_outcome: None,
                 pending_branches: Vec::new(),
+                attempts: 1,
             }
         }
     );
@@ -898,7 +899,13 @@ async fn a_party_whose_deadline_is_after_the_calls_gives_up_at_its_own_deadline_
             after: POLL_INTERVAL
         }
     );
-    assert_eq!(after, answered(gave_up(node.call_id())));
+    assert_eq!(
+        after,
+        answered(Outcome {
+            attempts: 1,
+            ..gave_up(node.call_id(), 1)
+        })
+    );
 }
 
 #[tokio::test]

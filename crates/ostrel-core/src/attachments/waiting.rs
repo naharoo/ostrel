@@ -24,7 +24,7 @@ pub(crate) enum Step {
     },
     /// The attachment ran out of its own time while the call ran on: it stops waiting and the call is not
     /// affected.
-    GaveUp,
+    GaveUp { attempts: u32 },
     /// Backend time has reached the call's deadline with no outcome decided yet.
     ReachDeadline,
     /// Nothing yet; the call is read again after the duration.
@@ -62,7 +62,7 @@ pub(crate) fn step(
         None => {}
     }
     match attachment.remaining(now) {
-        None => Step::GaveUp,
+        None => Step::GaveUp { attempts: 0 },
         Some(left) => Step::Poll {
             after: left.min(poll_interval),
         },
@@ -90,7 +90,8 @@ fn answer_to_pending(
     if is_the_call_deadlines(pending) {
         return own_time_ends_with_the_call.then(decided);
     }
-    (own_time_ends_with_the_call && now >= progress.deadline).then_some(Step::GaveUp)
+    (own_time_ends_with_the_call && now >= progress.deadline)
+        .then_some(Step::GaveUp { attempts: 0 })
 }
 
 #[cfg(test)]

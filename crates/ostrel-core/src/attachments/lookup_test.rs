@@ -3,7 +3,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{
-    BranchRecord, CallRecord, CallState, CancelMark, DecidedOutcome, StoredResult, TtlError,
+    BranchRecord, CallRecord, CallState, CancelMark, DecidedOutcome, DispatchedAttempt, SpanId,
+    StoredResult, TtlError,
 };
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, OpId, Ts};
 use ostrel_proto::ostrel::Dispatch;
@@ -126,6 +127,7 @@ fn a_call_in_progress_reports_what_a_status_read_shows() {
                 progress: Some(progress),
                 pending_outcome: Some(pending),
                 pending_branches: Vec::new(),
+                attempts: 0,
             }
         }
     );
@@ -150,8 +152,32 @@ fn a_call_nobody_cancelled_reports_no_cancel_and_no_decided_outcome() {
                 progress: None,
                 pending_outcome: None,
                 pending_branches: Vec::new(),
+                attempts: 0,
             }
         }
+    );
+}
+
+#[test]
+fn a_call_in_progress_reports_the_attempts_it_has_made_as_the_last_attempt_dispatched() {
+    let call_id = CallId::generate();
+    let mut retried = record(call_id, CallState::Backoff);
+    retried.branches[0].dispatched = [1, 2, 3]
+        .map(|number| DispatchedAttempt {
+            attempt: AttemptNumber::try_from(number).expect("a valid attempt number"),
+            span_id: SpanId::from_nonzero(std::num::NonZeroU64::MIN),
+        })
+        .to_vec();
+    retried.branches[0].current_attempt = AttemptNumber::try_from(4).expect("valid");
+
+    let found = Found::of_record(call_id, Some(&retried)).expect("the call can be waited on");
+
+    let Found::InProgress { progress, .. } = found else {
+        panic!("a call in backoff is in progress");
+    };
+    assert_eq!(
+        progress.attempts, 3,
+        "a retry that is scheduled and not dispatched yet is not an attempt made"
     );
 }
 
@@ -234,6 +260,7 @@ fn a_broadcast_in_progress_is_found_in_progress_with_nothing_decided() {
                 progress: None,
                 pending_outcome: None,
                 pending_branches: Vec::new(),
+                attempts: 0,
             },
         }
     );

@@ -122,7 +122,7 @@ pub fn attachment_deadline(
 
 /// The outcome of an attachment that ran out of its own time while its call ran on. The call is not affected,
 /// and its handler may still be running, so whether it executed is beyond this party's knowledge.
-pub fn gave_up(call_id: CallId) -> Outcome {
+pub fn gave_up(call_id: CallId, _attempts: u32) -> Outcome {
     Outcome {
         code: OutcomeCode::DeadlineExceeded.into(),
         executed: Executed::Unknown.into(),

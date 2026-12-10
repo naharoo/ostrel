@@ -732,6 +732,11 @@ async fn an_attached_duplicate_whose_own_deadline_passes_ends_deadline_exceeded_
         (failure.code(), failure.executed(), failure.detail_code()),
         (OutcomeCode::DeadlineExceeded, Executed::Unknown, "")
     );
+    assert_eq!(
+        failure.attempts(),
+        1,
+        "the duplicate reports the attempt the call it attached to made"
+    );
     assert_eq!(still_running.state(), WireState::Running);
     assert_eq!(still_running.outcome, None);
     assert_eq!(order_of(first_result)?, order);

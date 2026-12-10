@@ -20,6 +20,9 @@ fn now() -> Ts {
     ts(NOW_MICROS)
 }
 
+/// The attempts the running call of these tests has made, which an attachment that gives up reports.
+const ATTEMPTS_MADE: u32 = 3;
+
 fn call_deadline() -> Ts {
     ts(NOW_MICROS + 30_000_000)
 }
@@ -36,6 +39,7 @@ fn running(pending_outcome: Option<Outcome>) -> Found {
             progress: None,
             pending_outcome,
             pending_branches: Vec::new(),
+            attempts: ATTEMPTS_MADE,
         },
     }
 }
@@ -160,7 +164,9 @@ fn an_attachment_that_ran_out_of_its_own_time_gives_up_alone() {
 
     assert_eq!(
         step,
-        Step::GaveUp,
+        Step::GaveUp {
+            attempts: ATTEMPTS_MADE
+        },
         "the call keeps running; only this party stops waiting"
     );
 }
@@ -235,6 +241,7 @@ fn an_attachment_takes_the_outcome_and_the_branches_a_broadcast_already_decided(
             progress: None,
             pending_outcome: Some(cancelled()),
             pending_branches: branches.clone(),
+            attempts: ATTEMPTS_MADE,
         },
     };
 
@@ -369,8 +376,12 @@ fn a_party_whose_deadline_is_after_the_calls_gives_up_at_its_own_deadline_first(
             Step::Poll {
                 after: Duration::from_micros(1)
             },
-            Step::GaveUp,
-            Step::GaveUp
+            Step::GaveUp {
+                attempts: ATTEMPTS_MADE
+            },
+            Step::GaveUp {
+                attempts: ATTEMPTS_MADE
+            }
         ]
     );
 }
@@ -433,8 +444,12 @@ fn a_party_whose_deadline_is_the_calls_is_answered_the_deadline_where_a_timer_or
                 Step::Poll {
                     after: Duration::from_micros(1)
                 },
-                Step::GaveUp,
-                Step::GaveUp
+                Step::GaveUp {
+                    attempts: ATTEMPTS_MADE
+                },
+                Step::GaveUp {
+                    attempts: ATTEMPTS_MADE
+                }
             ],
             "{pending:?}: the party waits for the handler until the deadline, and is then answered the call deadline's own outcome, not the timer's"
         );
@@ -484,7 +499,13 @@ fn a_party_whose_deadline_came_before_the_calls_gives_up_alone_whatever_is_pendi
             POLL_INTERVAL,
         );
 
-        assert_eq!(step, Step::GaveUp, "{pending:?}");
+        assert_eq!(
+            step,
+            Step::GaveUp {
+                attempts: ATTEMPTS_MADE
+            },
+            "{pending:?}"
+        );
     }
 }
 
@@ -568,6 +589,7 @@ fn an_attachment_takes_a_decided_broadcast_outcome_whatever_it_is() {
             progress: None,
             pending_outcome: Some(decided.clone()),
             pending_branches: Vec::new(),
+            attempts: ATTEMPTS_MADE,
         },
     };
 
