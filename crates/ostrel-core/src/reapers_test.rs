@@ -1232,6 +1232,11 @@ async fn two_reapers_with_different_jitters_do_not_pass_together() {
     let scenario = async {
         until_waiting_on(&node.local, "the reaper").await;
         node.advance(SHORTEST_WAIT);
+        assert_eq!(
+            node.local.sleepers(),
+            1,
+            "the clock stopped short of this reaper's wait, so it still sleeps"
+        );
         stop.notify_one();
     };
 
