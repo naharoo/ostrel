@@ -246,7 +246,11 @@ async fn the_probe_loop_probes_at_once_and_then_when_the_clock_reaches_each_inte
         until_waiting_on(&clock).await;
         let first = readiness.backend_answered_at();
         clock
-            .advance(BACKEND_PROBE_INTERVAL - A_MICROSECOND)
+            .advance(
+                BACKEND_PROBE_INTERVAL
+                    .checked_sub(A_MICROSECOND)
+                    .expect("the interval is longer than a microsecond"),
+            )
             .expect("the test clock stays in range");
         let short = (clock.sleepers(), readiness.backend_answered_at());
         clock

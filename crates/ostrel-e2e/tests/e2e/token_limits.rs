@@ -15,6 +15,10 @@ const RATE_PER_SECOND: u32 = 2;
 const BURST: u32 = 3;
 const ONE_SLOT: Duration = Duration::from_millis(500);
 const A_MICROSECOND: Duration = Duration::from_micros(1);
+const A_MICROSECOND_SHORT_OF_THE_SLOT: Duration = Duration::from_micros(499_999);
+const _: () = assert!(
+    ONE_SLOT.as_micros() - A_MICROSECOND.as_micros() == A_MICROSECOND_SHORT_OF_THE_SLOT.as_micros()
+);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Answer {
@@ -51,7 +55,7 @@ async fn token_request(cluster: &Cluster) -> Result<Answer, Box<dyn std::error::
             ("client_secret", CLIENT_SECRET),
         ])
         .send();
-    let answer = bounded("the token endpoint answering", GRACE, async { sent.await }).await??;
+    let answer = bounded("the token endpoint answering", GRACE, sent).await??;
     let status = answer.status().as_u16();
     let retry_after = answer
         .headers()
@@ -95,7 +99,9 @@ async fn a_burst_past_the_token_endpoints_limit_is_refused_and_the_slot_that_ref
         burst.push(token_request(&cluster).await?);
     }
     let past_the_burst = token_request(&cluster).await?;
-    cluster.advance_clock(ONE_SLOT - A_MICROSECOND).await?;
+    cluster
+        .advance_clock(A_MICROSECOND_SHORT_OF_THE_SLOT)
+        .await?;
     let a_microsecond_short = token_request(&cluster).await?;
     cluster.advance_clock(A_MICROSECOND).await?;
     let at_the_slot = token_request(&cluster).await?;

@@ -28,12 +28,12 @@ const GRACE: Duration = Duration::from_secs(5);
 
 /// An instant no test of the ops port's own grace reaches.
 /// The end of a shutdown whose drain timeout is `timeout`, as the node computes it once when it starts to stop.
-fn ends_after(timeout: Duration) -> tokio::time::Instant {
-    tokio::time::Instant::now() + timeout + GRACE
+fn ends_after(timeout: Duration) -> Instant {
+    Instant::now() + timeout + GRACE
 }
 
-fn far_away() -> tokio::time::Instant {
-    tokio::time::Instant::now() + Duration::from_secs(3600)
+fn far_away() -> Instant {
+    Instant::now() + Duration::from_secs(3600)
 }
 
 fn start() -> Ts {
@@ -154,7 +154,7 @@ impl Node {
         let clock = Arc::clone(&self.clock);
         let backend = self.backend;
         let node_id = self.id;
-        let started = tokio::time::Instant::now();
+        let started = Instant::now();
         let mut absent_at = Vec::new();
         let watching = async {
             loop {
@@ -746,7 +746,7 @@ async fn an_ops_port_whose_connections_answer_the_shutdown_ping_ends_at_once_and
     let connections = Connections::new();
     let mut ops = Switch::new();
     let client = a_connection(&mut ops, &connections, Peer::AnswersShutdownPing);
-    let started = tokio::time::Instant::now();
+    let started = Instant::now();
 
     ops.stopped_within(GRACE, far_away(), &connections).await;
 
@@ -763,7 +763,7 @@ async fn an_ops_port_whose_connection_ignores_the_shutdown_ping_is_cut_at_the_sh
     let mut ops = Switch::new();
     let client = a_connection(&mut ops, &connections, Peer::IgnoresShutdownPing);
     let grace = Duration::from_secs(5);
-    let started = tokio::time::Instant::now();
+    let started = Instant::now();
 
     ops.stopped_within(grace, far_away(), &connections).await;
 
@@ -785,7 +785,7 @@ async fn an_ops_port_with_no_connection_ends_at_once_and_says_nothing() {
     let (logs, _logger) = logging();
     let connections = Connections::new();
     let ops = Switch::new();
-    let started = tokio::time::Instant::now();
+    let started = Instant::now();
 
     ops.stopped_within(GRACE, far_away(), &connections).await;
 
@@ -818,7 +818,7 @@ async fn an_ops_port_that_ran_out_on_a_task_that_holds_no_connection_cuts_nothin
     let mut ops = Switch::new();
     ops.run("a task that never ends", std::future::pending());
     let grace = Duration::from_secs(5);
-    let started = tokio::time::Instant::now();
+    let started = Instant::now();
 
     ops.stopped_within(grace, far_away(), &connections).await;
 
@@ -832,7 +832,7 @@ async fn drained_with<L: Future<Output = ()>>(
     node: &mut Node,
     housekeeping: &mut Housekeeping<'_, L>,
 ) -> (Vec<DrainStep>, Duration) {
-    let started = tokio::time::Instant::now();
+    let started = Instant::now();
     let steps = tokio::time::timeout(
         Duration::from_secs(40),
         drain(DrainOf {
@@ -926,7 +926,7 @@ async fn an_ops_port_is_cut_no_later_than_the_end_of_the_shutdown_even_when_its_
     let connections = Connections::new();
     let mut ops = Switch::new();
     let client = a_connection(&mut ops, &connections, Peer::IgnoresShutdownPing);
-    let started = tokio::time::Instant::now();
+    let started = Instant::now();
 
     ops.stopped_within(
         Duration::from_secs(5),
@@ -944,7 +944,7 @@ async fn an_ops_port_stopped_after_the_end_of_the_shutdown_is_cut_at_once() {
     let connections = Connections::new();
     let mut ops = Switch::new();
     let client = a_connection(&mut ops, &connections, Peer::IgnoresShutdownPing);
-    let started = tokio::time::Instant::now();
+    let started = Instant::now();
 
     ops.stopped_within(GRACE, started, &connections).await;
 
