@@ -96,7 +96,7 @@ impl Node {
         ));
         let latest: &'static LatestRevisions =
             Box::leak(Box::new(LatestRevisions::new(Arc::clone(&rules))));
-        let readiness = Arc::new(Readiness::starting(Arc::new(ostrel_backend::SystemClock)));
+        let readiness = Arc::new(Readiness::starting(Arc::clone(&clock) as Arc<dyn Clock>));
         for check in ReadinessCheck::ALL {
             readiness.satisfy(check);
         }
@@ -475,7 +475,7 @@ async fn a_task_a_switch_abandons_is_stopped_with_it() {
 
 /// A node whose every check holds, its Backend having just answered on the clock it is judged on.
 fn a_ready_node() -> Arc<Readiness> {
-    let readiness = Arc::new(Readiness::starting(Arc::new(ostrel_backend::SystemClock)));
+    let readiness = Arc::new(Readiness::starting(Arc::new(ManualClock::new(start()))));
     for check in ReadinessCheck::ALL {
         readiness.satisfy(check);
     }
