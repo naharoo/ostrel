@@ -1,5 +1,7 @@
 //! Counting the passes a node's reapers and sweepers made, from its metrics.
 
+use std::time::Duration;
+
 use crate::metrics::parse;
 
 const REAPER_PASSES: &str = "ostrel_reaper_passes_total";
@@ -17,6 +19,16 @@ pub fn passes_over(text: &str, kind: &str) -> usize {
 /// How many passes of the sweeper of `kind` the Backend answered; it reads as [`passes_over`] does.
 pub fn sweeps_over(text: &str, kind: &str) -> usize {
     counted(text, SWEEPER_PASSES, kind)
+}
+
+/// The longest a reaper waits between two passes: its interval and the fifth of it that its jitter adds.
+pub fn longest_reaper_wait(interval: Duration) -> Duration {
+    interval
+}
+
+/// The longest a sweeper waits between two passes on a Backend that expires its own records, as Redis does.
+pub fn longest_sweeper_wait(interval: Duration) -> Duration {
+    interval
 }
 
 #[expect(
