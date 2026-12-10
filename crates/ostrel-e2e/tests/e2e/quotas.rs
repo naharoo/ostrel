@@ -548,7 +548,9 @@ async fn a_concurrency_slot_outlives_its_admitting_node_that_the_cluster_forgot_
     let before = cluster.redis.node_ids().await?;
 
     cluster.nodes[0].kill().await?;
-    cluster.advance_clock(PAST_THE_NODE_LEASE).await?;
+    cluster
+        .advance_clock_past_a_node_lease(PAST_THE_NODE_LEASE)
+        .await?;
     until("the dead node's record gone", GRACE, || async {
         let records = cluster.redis.node_ids().await.ok()?;
         (records == [survivor_id.clone()]).then_some(())

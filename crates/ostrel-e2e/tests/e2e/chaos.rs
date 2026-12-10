@@ -1561,7 +1561,9 @@ mod exact_quotas {
             kill_node(&mut cluster, schedule.victim).await?;
         }
         unanswered_after_the_kill(held_by_the_victim, held_tags.len()).await?;
-        cluster.advance_clock(PAST_THE_NODE_LEASE).await?;
+        cluster
+            .advance_clock_past_a_node_lease(PAST_THE_NODE_LEASE)
+            .await?;
         cluster.until_reapers_passed(ExpiryKind::NodeLease).await?;
         let survivor = cluster.client(survivor_of(schedule.victim)).await?;
         let more = storm(

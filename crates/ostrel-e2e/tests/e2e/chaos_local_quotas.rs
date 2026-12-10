@@ -304,7 +304,9 @@ async fn play_rate(schedule: Schedule, burst: usize) -> Test {
             .push(node_id_of(&cluster.node(node).metrics().await?).ok_or("a node names no id")?);
     }
     survivors.sort();
-    cluster.advance_clock(PAST_THE_NODE_LEASE).await?;
+    cluster
+        .advance_clock_past_a_node_lease(PAST_THE_NODE_LEASE)
+        .await?;
     until("the dead node's record gone", GRACE, || async {
         let mut records = cluster.redis.node_ids().await.ok()?;
         records.sort();

@@ -34,6 +34,9 @@ impl Display for ReaperLabel {
 /// The label of the loop that sweeps the records the core loop leaves behind.
 pub const SWEEPER_LABEL: &str = "sweeper";
 
+/// The label of the loop that renews the lease of the node.
+pub const NODE_LEASE_HEARTBEAT_LABEL: &str = "node-lease-heartbeat";
+
 /// Awaits `wait`, announced under `label` in the set of the process. Without the `test-clock` feature it only
 /// awaits `wait`.
 pub async fn announced<F: Future>(label: &dyn Display, wait: F) -> F::Output {

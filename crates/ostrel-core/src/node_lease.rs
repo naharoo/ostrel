@@ -7,6 +7,7 @@ use ostrel_backend::types::{ExpiryId, ExpiryKind, NodeInfo};
 use ostrel_backend::{Backend, BackendError, Clock};
 use ostrel_proto::identifiers::NodeId;
 
+use crate::armed_waits::{NODE_LEASE_HEARTBEAT_LABEL, announced};
 use crate::node_clock::wait_on;
 
 /// How often a node renews its own lease.
@@ -56,7 +57,7 @@ impl<'a> NodeLease<'a> {
             }
             tokio::select! {
                 () = &mut stop => return,
-                () = wait_on(self.clock, HEARTBEAT_INTERVAL) => {}
+                () = announced(&NODE_LEASE_HEARTBEAT_LABEL, wait_on(self.clock, HEARTBEAT_INTERVAL)) => {}
             }
         }
     }

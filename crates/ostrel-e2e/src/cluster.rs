@@ -446,6 +446,17 @@ impl Cluster {
         )
     }
 
+    /// Moves the clock by `by` as [`Cluster::advance_clock`] does, once the heartbeat of the lease of every running
+    /// node sleeps. The heartbeat renews the lease only when a move reaches it, so a move that lands while it is
+    /// inside a renewal is one it misses: the lease then ends in the new time and the node is given up although it
+    /// is alive. A scenario that moves the clock by the lease of a node and needs the nodes it did not kill to stay
+    /// in the cluster moves it so.
+    pub async fn advance_clock_past_a_node_lease(&self, by: Duration) -> Result<(), ClusterError> {
+        self.until_every_node_asleep(ostrel_core::armed_waits::NODE_LEASE_HEARTBEAT_LABEL)
+            .await?;
+        self.advance_clock(by).await
+    }
+
     /// Answers once the loop `label` of every running node sleeps on its wait, as [`Cluster::until_asleep`] says
     /// for one node.
     pub async fn until_every_node_asleep(&self, label: &str) -> Result<(), ClusterError> {

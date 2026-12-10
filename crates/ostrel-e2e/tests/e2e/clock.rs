@@ -208,7 +208,7 @@ async fn a_node_killed_without_a_drain_has_its_lease_given_up_once_by_the_cluste
     cluster.nodes[0].kill().await?;
 
     cluster
-        .advance_clock(LEASE_TTL + Duration::from_secs(1))
+        .advance_clock_past_a_node_lease(LEASE_TTL + Duration::from_secs(1))
         .await?;
     cluster.until_reapers_passed(ExpiryKind::NodeLease).await?;
     until(
@@ -243,7 +243,7 @@ async fn a_call_in_flight_survives_the_lapse_of_the_leases_of_every_node_that_se
         .await?;
 
     cluster
-        .advance_clock(LEASE_TTL + Duration::from_secs(1))
+        .advance_clock_past_a_node_lease(LEASE_TTL + Duration::from_secs(1))
         .await?;
     cluster.until_reapers_passed(ExpiryKind::NodeLease).await?;
     responder.release("lapse").await?;
