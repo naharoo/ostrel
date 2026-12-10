@@ -11,11 +11,14 @@ use std::error::Error;
 use std::time::Duration;
 
 use ostrel_backend::types::ExpiryKind;
-use ostrel_e2e::cluster::Cluster;
+use ostrel_e2e::cluster::{Cluster, ClusterOptions};
+use ostrel_e2e::config_options::RetrySpec;
+use ostrel_e2e::node_config::Timing;
 use ostrel_e2e::raw_client::{RawClient, RawStream, call_header};
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::identifiers::CallId;
+use ostrel_proto::ostrel::Jitter;
 use ostrel_proto::ostrel::gateway::v1::{
     CallHeader, CallState as WireState, Executed as WireExecuted, InvokeClientFrame,
     InvokeServerFrame, OutcomeCode as WireCode, invoke_client_frame,
@@ -305,5 +308,62 @@ async fn a_retry_that_prefers_another_responder_runs_on_the_only_one_and_is_not_
     assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
     assert_eq!(ended.attempts, 2);
     responder.exactly(&started, 2).await?;
+    Ok(())
+}
+
+/// A reaper interval no scenario's real time reaches, so that only a timer of the node can dispatch a retry.
+const A_REAPER_INTERVAL_OUT_OF_REACH: Duration = Duration::from_hours(1);
+
+/// One microsecond, the resolution of Backend time.
+const A_MICROSECOND: Duration = Duration::from_micros(1);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_is_dispatched_at_its_instant_though_the_reaper_would_come_an_hour_later() -> Test {
+    let cluster = cluster_with(ClusterOptions {
+        timing: Timing {
+            reaper_interval: A_REAPER_INTERVAL_OUT_OF_REACH,
+            ..Timing::default()
+        },
+        ..retrying(
+            1,
+            RetrySpec {
+                jitter: Jitter::None,
+                ..retry_policy()
+            },
+        )
+    })
+    .await?;
+    let caller = cluster.client(0).await?;
+    let order = Behaviour::Answer.order_id("at-its-instant");
+    let started = format!("started {order}");
+    let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
+    let call_id = handle.call_id();
+    until_in(&cluster, call_id, WireState::Backoff).await?;
+    let responder = cluster.responder(0, "warehouse", 1)?;
+    cluster.until_serving(&caller).await?;
+    cluster.until_credits_advertised(Orders::CREATE, 1).await?;
+
+    cluster.advance_clock(FIRST_BACKOFF - A_MICROSECOND).await?;
+    let a_microsecond_short = state_of(&cluster, call_id).await?;
+    let started_short = responder.settled_count(&started).await?;
+    cluster.advance_clock(A_MICROSECOND).await?;
+    let completion = bounded(
+        "the call ending at the retry's instant",
+        GRACE,
+        handle.result(),
+    )
+    .await?;
+
+    assert_eq!(a_microsecond_short, WireState::Backoff);
+    assert_eq!(started_short, 0);
+    assert!(
+        matches!(completion, Completion::Response(_)),
+        "{completion:?}"
+    );
+    let status = recorded(&cluster, 0, call_id).await?;
+    let ended = outcome_of(&status)?;
+    assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
+    assert_eq!(ended.attempts, 2);
+    responder.exactly(&started, 1).await?;
     Ok(())
 }
