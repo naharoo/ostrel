@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use ostrel_backend::types::{CallRecord, pinned_group};
+use ostrel_backend::types::{CallRecord, GroupInfo, GroupLimits, pinned_group};
 use ostrel_backend::types::{
     ExpiryId, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget, Transition,
 };
@@ -13,6 +13,7 @@ use super::group_selection::{GroupDraw, GroupSelection, GroupSelectionError};
 use super::op_of;
 use super::pre_claim::PreClaimOutcome;
 use crate::attempt_end::{allows_retries, next_after};
+use crate::node_clock::instant_after;
 use crate::retry_decision::BackoffDraw;
 
 /// What the expiry of an unclaimed invocation did.
@@ -85,7 +86,6 @@ pub async fn expire_unclaimed(
     draw: &BackoffDraw<'_>,
     reselection: &Reselection<'_>,
 ) -> Result<QueueExpiry, QueueExpiryError> {
-    let _ = reselection;
     let call_id = attempt.call_id;
     let Some(record) = backend.call(&call_id).await? else {
         return acknowledge(backend, entry).await;
@@ -107,6 +107,18 @@ pub async fn expire_unclaimed(
         .iter()
         .find(|branch| branch.branch == attempt.branch)
         .and_then(|branch| branch.queued_group.clone());
+    if let Some(group) = reselected_group(
+        &record,
+        pinned.clone(),
+        &members,
+        attempt,
+        queued_in.as_ref(),
+        reselection,
+    ) && let Some(reselected) =
+        reselect(backend, entry, attempt, group, reselection.claim_grace).await?
+    {
+        return Ok(reselected);
+    }
     let claimable_from = match (queued_in, &attempt.branch) {
         (Some(group), _) => Some(vec![group]),
         (None, Branch::Group(group)) => Some(vec![group.clone()]),
@@ -139,6 +151,68 @@ pub async fn expire_unclaimed(
         Transition::Applied(_) if retried => Ok(QueueExpiry::Retried(outcome)),
         Transition::Applied(_) => Ok(QueueExpiry::Ended(outcome)),
         Transition::Stale => acknowledge(backend, entry).await,
+    }
+}
+
+/// The group an unclaimed invocation of a unicast call is selected into again: the call's selection over the op's
+/// groups, leaving out the group whose queue holds the invocation and every group that already did not claim it,
+/// and only a group that advertises credit, since waiting behind none is no better than ending the attempt. A call
+/// pinned to its group, an invocation of the unassigned queue and the invocation of a Broadcast's branch are not
+/// selected again.
+fn reselected_group(
+    record: &CallRecord,
+    pinned: Option<GroupName>,
+    members: &[GroupInfo],
+    attempt: &AttemptRef,
+    queued_in: Option<&GroupName>,
+    reselection: &Reselection<'_>,
+) -> Option<GroupName> {
+    let left = queued_in.filter(|_| attempt.branch == Branch::Unicast)?;
+    let selection = unicast_selection(record, pinned).ok().flatten()?;
+    if matches!(selection, GroupSelection::Targeted(_)) {
+        return None;
+    }
+    let limits =
+        GroupLimits::parse(record.init.policy.as_ref()?.group_max_in_flight.as_ref()).ok()?;
+    let passed_over = &record
+        .branches
+        .iter()
+        .find(|branch| branch.branch == Branch::Unicast)?
+        .passed_over;
+    let others: Vec<GroupInfo> = members
+        .iter()
+        .filter(|info| info.group != *left && !passed_over.contains(&info.group))
+        .cloned()
+        .collect();
+    selection
+        .select(&others, &limits, reselection.draw)
+        .filter(|selected| selected.advertised_credits > 0)
+        .map(|selected| selected.group.clone())
+}
+
+/// Moves the invocation to `group` with a queue expiry a claim grace after Backend time. `None` when the new
+/// expiry cannot be represented, which leaves the attempt to end as an unclaimed one does.
+async fn reselect(
+    backend: &dyn Backend,
+    entry: &ExpiryId,
+    attempt: &AttemptRef,
+    group: GroupName,
+    claim_grace: Duration,
+) -> Result<Option<QueueExpiry>, QueueExpiryError> {
+    let Some(queue_expires_at) = instant_after(backend.now().await?, claim_grace) else {
+        return Ok(None);
+    };
+    let moved = Resolve {
+        reason: ResolveReason::QueueReselected {
+            group: group.clone(),
+            queue_expires_at,
+        },
+        target: ResolveTarget::Attempt(attempt.clone()),
+        next: Next::Final,
+    };
+    match backend.resolve(moved).await? {
+        Transition::Applied(_) => Ok(Some(QueueExpiry::Reselected { group })),
+        Transition::Stale => acknowledge(backend, entry).await.map(Some),
     }
 }
 

@@ -1897,7 +1897,7 @@ mod retries {
     }
 
     #[tokio::test]
-    async fn a_call_queued_in_a_group_that_lost_its_responders_is_retried_after_no_responders_and_succeeds_in_the_other_group()
+    async fn a_call_queued_in_a_group_that_lost_its_responders_goes_to_the_other_group_at_its_queue_expiry_without_a_retry()
      {
         let fixture = CallFixture::admitted_with(LONG, retrying(2, &[RetryOn::NoResponders])).await;
         fixture
@@ -1939,30 +1939,23 @@ mod retries {
         .expect("the expiry is handled");
         assert_eq!(
             expiry,
-            QueueExpiry::Retried(PreClaimOutcome::NoResponders),
-            "eu lost its responders, whatever us has"
+            QueueExpiry::Reselected {
+                group: "us".parse().expect("the group name is valid")
+            },
+            "eu lost its responders and us has some"
         );
-        fixture
-            .clock
-            .advance(Duration::from_secs(1))
-            .expect("the test clock stays in range");
-        let (entry, _) = node.retry_entry().expect("a retry waits");
-        let retry = node
-            .dispatcher()
-            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
-            .await
-            .expect("the retry is dispatched");
-
         assert!(
             matches!(&first, Dispatched::Queued { group, .. } if group.as_str() == "eu"),
             "{first:?}"
         );
         assert_eq!(
-            retry,
-            Dispatched::Queued {
-                group: "us".parse().expect("the group name is valid"),
-                queue_expires_at: expiry_after(fixture.clock.now(), CLAIM_GRACE),
-            }
+            node.retry_entry(),
+            None,
+            "the call waits in the queue of us as its first attempt: no retry was made"
+        );
+        assert_eq!(
+            fixture.backend.state_of(&fixture.call_id),
+            Some(CallState::Queued)
         );
     }
 

@@ -18,8 +18,9 @@ use super::{
     BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend, conformance_start,
 };
 use crate::types::{
-    CallRecord, CallState, Channel, ClaimId, DispatchSpec, Event, ExpiryKind, ExpirySubject, LedTo,
-    NewCall, Next, QueueGroup, Resolve, ResolveReason, ResolveTarget, Target, Transition,
+    BranchRecord, CallRecord, CallState, Channel, ClaimId, DispatchSpec, Event, ExpiryKind,
+    ExpirySubject, LedTo, NewCall, Next, QueueGroup, Resolve, ResolveReason, ResolveTarget, Target,
+    Transition,
 };
 use crate::{Backend, BackendError};
 
@@ -73,19 +74,33 @@ async fn queued_for<B: Backend>(
     Ok((call, registrations))
 }
 
-fn queued_in(record: &CallRecord) -> Option<GroupName> {
-    record
-        .branches
-        .first()
-        .and_then(|branch| branch.queued_group.clone())
+fn branch_of(record: &CallRecord) -> Result<&BranchRecord, ConformanceError> {
+    record.branches.first().ok_or(ConformanceError::Setup {
+        what: "the call record has its unicast branch",
+    })
 }
 
-fn passed_over(record: &CallRecord) -> Vec<GroupName> {
-    record
-        .branches
-        .first()
-        .map(|branch| branch.passed_over.clone())
-        .unwrap_or_default()
+fn registration_at(
+    registrations: &[crate::types::Registration],
+    index: usize,
+) -> Result<&crate::types::Registration, ConformanceError> {
+    registrations.get(index).ok_or(ConformanceError::Setup {
+        what: "the scenario registered a responder for the group",
+    })
+}
+
+fn queued_in(record: &CallRecord) -> Result<Option<GroupName>, ConformanceError> {
+    Ok(branch_of(record)?.queued_group.clone())
+}
+
+fn passed_over(record: &CallRecord) -> Result<Vec<GroupName>, ConformanceError> {
+    Ok(branch_of(record)?.passed_over.clone())
+}
+
+fn where_it_waits(
+    record: &CallRecord,
+) -> Result<(Option<GroupName>, Vec<GroupName>), ConformanceError> {
+    Ok((queued_in(record)?, passed_over(record)?))
 }
 
 fn first_attempt(call_id: CallId) -> AttemptRef {
@@ -108,7 +123,9 @@ pub async fn f319_a_reselected_invocation_leaves_the_queue_of_its_group_for_the_
         .resolve(reselect(first_attempt(call.call_id), "beta", new_expiry))
         .await?
     else {
-        panic!("a reselection of an invocation whose queue expiry has come applies");
+        return Err(ConformanceError::Setup {
+            what: "a reselection of an invocation whose queue expiry has come applies",
+        });
     };
     assert_eq!(
         (moved.call.left, moved.call.entered, &moved.call.led_to),
@@ -121,9 +138,9 @@ pub async fn f319_a_reselected_invocation_leaves_the_queue_of_its_group_for_the_
     );
 
     let after = record_of(backend, &call.call_id).await?;
-    assert_eq!(queued_in(&after), Some(group("beta")));
-    assert_eq!(passed_over(&after), vec![group("alpha")]);
-    let (branch_before, branch_after) = (&before.branches[0], &after.branches[0]);
+    assert_eq!(queued_in(&after)?, Some(group("beta")));
+    assert_eq!(passed_over(&after)?, vec![group("alpha")]);
+    let (branch_before, branch_after) = (branch_of(&before)?, branch_of(&after)?);
     assert_eq!(
         (
             branch_after.state,
@@ -147,14 +164,22 @@ pub async fn f319_a_reselected_invocation_leaves_the_queue_of_its_group_for_the_
     );
 
     let from_alpha = backend
-        .claim_invocations(claim_request(&registrations[0], "claim-alpha", 1))
+        .claim_invocations(claim_request(
+            registration_at(&registrations, 0)?,
+            "claim-alpha",
+            1,
+        ))
         .await?;
     assert!(
         from_alpha.invocations.is_empty(),
         "the group it left no longer holds the invocation"
     );
     let from_beta = backend
-        .claim_invocations(claim_request(&registrations[1], "claim-beta", 1))
+        .claim_invocations(claim_request(
+            registration_at(&registrations, 1)?,
+            "claim-beta",
+            1,
+        ))
         .await?;
     assert_eq!(
         from_beta
@@ -190,7 +215,7 @@ pub async fn f320_a_reselection_is_stale_before_the_queue_expiry_at_the_deadline
     );
     let record = record_of(backend, &call.call_id).await?;
     assert_eq!(
-        (queued_in(&record), passed_over(&record)),
+        where_it_waits(&record)?,
         (Some(group("alpha")), Vec::new()),
         "a stale reselection changes nothing"
     );
@@ -211,7 +236,7 @@ pub async fn f320_a_reselection_is_stale_before_the_queue_expiry_at_the_deadline
     );
     let record = record_of(backend, &call.call_id).await?;
     assert_eq!(
-        (queued_in(&record), passed_over(&record)),
+        where_it_waits(&record)?,
         (Some(group("beta")), vec![group("alpha")])
     );
 
@@ -244,7 +269,7 @@ pub async fn f320_a_reselection_is_stale_before_the_queue_expiry_at_the_deadline
         "at the call deadline only the deadline decides"
     );
     assert_eq!(
-        queued_in(&record_of(backend, &call.call_id).await?),
+        queued_in(&record_of(backend, &call.call_id).await?)?,
         Some(group("alpha"))
     );
     Ok(())
@@ -264,7 +289,11 @@ pub async fn f321_an_invocation_claimed_before_its_queue_expiry_is_not_reselecte
         .clock()
         .set(earlier(first_expiry(), ONE_MICROSECOND))?;
     let claimed = backend
-        .claim_invocations(claim_request(&registrations[0], "claim-alpha", 1))
+        .claim_invocations(claim_request(
+            registration_at(&registrations, 0)?,
+            "claim-alpha",
+            1,
+        ))
         .await?;
     assert_eq!(
         claimed.invocations.len(),
@@ -280,7 +309,7 @@ pub async fn f321_an_invocation_claimed_before_its_queue_expiry_is_not_reselecte
         "a claim that won leaves nothing to reselect"
     );
     assert_eq!(
-        record_of(backend, &call.call_id).await?.branches[0].state,
+        branch_of(&record_of(backend, &call.call_id).await?)?.state,
         CallState::Running
     );
 
@@ -289,7 +318,11 @@ pub async fn f321_an_invocation_claimed_before_its_queue_expiry_is_not_reselecte
     let (call, registrations) = queued_for(backend, "alpha", &["alpha", "beta"]).await?;
     fixture.clock().set(first_expiry())?;
     let late = backend
-        .claim_invocations(claim_request(&registrations[0], "claim-alpha", 1))
+        .claim_invocations(claim_request(
+            registration_at(&registrations, 0)?,
+            "claim-alpha",
+            1,
+        ))
         .await?;
     assert!(
         late.invocations.is_empty(),
@@ -327,7 +360,7 @@ pub async fn f322_a_reselection_that_names_a_branch_the_same_or_no_group_queue_a
         reason: ResolveReason::QueueReselected {
             group: group("beta"),
             queue_expires_at: Ts::try_from(crate::types::MAX_BACKEND_TIME_MICROS + 1).map_err(
-                |_| ConformanceError::Setup {
+                |_out_of_range| ConformanceError::Setup {
                     what: "a time past the Backend range",
                 },
             )?,
@@ -359,7 +392,7 @@ pub async fn f322_a_reselection_that_names_a_branch_the_same_or_no_group_queue_a
     }
     let record = record_of(backend, &call.call_id).await?;
     assert_eq!(
-        (queued_in(&record), passed_over(&record)),
+        where_it_waits(&record)?,
         (Some(group("alpha")), Vec::new()),
         "an invalid reselection writes nothing"
     );
@@ -418,7 +451,7 @@ pub async fn f323_every_group_an_invocation_left_is_kept_in_order_and_a_new_atte
         .await?;
     let record = record_of(backend, &call.call_id).await?;
     assert_eq!(
-        (queued_in(&record), passed_over(&record)),
+        where_it_waits(&record)?,
         (Some(group("gamma")), vec![group("alpha"), group("beta")]),
         "the groups it left, in the order it left them"
     );
@@ -456,7 +489,7 @@ pub async fn f323_every_group_an_invocation_left_is_kept_in_order_and_a_new_atte
         .await?;
     let record = record_of(backend, &call.call_id).await?;
     assert_eq!(
-        (queued_in(&record), passed_over(&record)),
+        where_it_waits(&record)?,
         (Some(group("alpha")), Vec::new()),
         "the next attempt of the call starts with no group passed over"
     );
@@ -573,7 +606,7 @@ pub async fn f326_twenty_reselections_of_one_invocation_apply_once<F: BackendFac
     assert_eq!(applied, 1, "exactly one of the reselections applies");
     let record = record_of(backend, &call.call_id).await?;
     assert_eq!(
-        (queued_in(&record), passed_over(&record)),
+        where_it_waits(&record)?,
         (Some(group("beta")), vec![group("alpha")])
     );
     Ok(())

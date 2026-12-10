@@ -1961,12 +1961,8 @@ impl FakeBackend {
     fn apply_resolve(&self, resolve: &Resolve) -> Result<Transition> {
         let now = self.clock.now();
         let mut state = self.state();
-        match state.resolve_replies.pop_front() {
-            Some(TransitionReply::NotExecuted) => {
-                return scripted(|source| BackendError::NotExecuted { source });
-            }
-            Some(TransitionReply::Stale) => return Ok(Transition::Stale),
-            None => {}
+        if let Some(scripted) = scripted_resolve(&mut state) {
+            return scripted;
         }
         if matches!(resolve.reason, ResolveReason::WaitExpired) {
             return self.expire_wait(state, resolve, now);
@@ -1975,12 +1971,8 @@ impl FakeBackend {
             drop(state);
             return self.refused(why);
         }
-        if let ResolveReason::QueueReselected {
-            group,
-            queue_expires_at,
-        } = &resolve.reason
-        {
-            return resolve_reselection(&mut state, resolve, group, *queue_expires_at, now);
+        if let Some(reselected) = resolve_reselection(&mut state, resolve, now) {
+            return reselected;
         }
         if let Some(branch) = branch_ended_unclaimed(&state, resolve) {
             return Ok(resolve_branch(&mut state, &branch, &resolve.next, now));
@@ -2776,10 +2768,35 @@ fn refusal_of(resolve: &Resolve) -> Option<&'static str> {
     None
 }
 
+/// The answer a test scripted for the next `resolve`, if it scripted one.
+fn scripted_resolve(state: &mut FakeState) -> Option<Result<Transition>> {
+    match state.resolve_replies.pop_front()? {
+        TransitionReply::NotExecuted => {
+            Some(scripted(|source| BackendError::NotExecuted { source }))
+        }
+        TransitionReply::Stale => Some(Ok(Transition::Stale)),
+    }
+}
+
 /// `resolve(QueueReselected)` as the conformance suite specifies it for a unicast call: the queued invocation
 /// of the current attempt moves to the queue of `group` once its queue expiry has come and the deadline has not,
 /// and the group it left is remembered.
 fn resolve_reselection(
+    state: &mut FakeState,
+    resolve: &Resolve,
+    now: Ts,
+) -> Option<Result<Transition>> {
+    let ResolveReason::QueueReselected {
+        group,
+        queue_expires_at,
+    } = &resolve.reason
+    else {
+        return None;
+    };
+    Some(reselect_in(state, resolve, group, *queue_expires_at, now))
+}
+
+fn reselect_in(
     state: &mut FakeState,
     resolve: &Resolve,
     group: &GroupName,

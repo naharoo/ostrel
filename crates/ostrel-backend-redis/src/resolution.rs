@@ -186,11 +186,10 @@ impl Resolving {
             )
             .text(self.stop_reason().unwrap_or(""));
         let args = self.continuation().push_args(args);
-        match &self.0 {
-            Resolution::Reselect(_, group, queue_expires_at) => {
-                args.text(group).text(*queue_expires_at)
-            }
-            _ => args.text("").text(""),
+        if let Resolution::Reselect(_, group, queue_expires_at) = &self.0 {
+            args.text(group).text(*queue_expires_at)
+        } else {
+            args.text("").text("")
         }
     }
 
@@ -253,9 +252,8 @@ impl Resolving {
         match &self.0 {
             Resolution::Deadline(_) => (Some(OutcomeCode::DeadlineExceeded), &[]),
             Resolution::WaitExpired(..) => (Some(OutcomeCode::NoResponders), &[]),
-            Resolution::Reselect(..) => (None, &[]),
             Resolution::AttemptLost(..) => (Some(OutcomeCode::ResponderLost), &[]),
-            Resolution::StopGraceEnded(_) => (None, &[]),
+            Resolution::Reselect(..) | Resolution::StopGraceEnded(_) => (None, &[]),
             Resolution::FailCall(_, outcome, _)
             | Resolution::FailUnclaimed(_, _, outcome, _)
             | Resolution::FailBranch(_, _, _, outcome, _)

@@ -213,7 +213,7 @@ async fn an_invocation_no_registration_of_its_group_claimed_is_selected_a_group_
 
     let expired = expired_when_due(&fixture, vec![group("eu", 2, 4), group("us", 3, 9)]).await;
 
-    let new_expiry = micros_after(due_of(&fixture), 5_000_000);
+    let new_expiry = micros_after(fixture.clock.now(), 5_000_000);
     assert_eq!(
         expired,
         QueueExpiry::Reselected {
@@ -424,7 +424,7 @@ async fn a_claim_that_won_the_race_leaves_nothing_to_select_again_and_the_entry_
             FakeCall::Resolve(reselection(
                 fixture.call_id,
                 "us",
-                micros_after(due_of(&fixture), 5_000_000)
+                micros_after(fixture.clock.now(), 5_000_000)
             )),
             FakeCall::AckExpired {
                 kind: ExpiryKind::Queue,
