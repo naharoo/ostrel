@@ -160,43 +160,6 @@ fn backend_time_is_refreshed_every_ten_seconds() {
     assert_eq!(BACKEND_TIME_REFRESH_INTERVAL, Duration::from_secs(10));
 }
 
-/// The largest instant Backend time holds.
-const LAST_MICROS: i64 = i64::MAX;
-
-#[test]
-fn an_instant_after_a_duration_counts_its_whole_microseconds() {
-    assert_eq!(
-        instant_after(ts(LOCAL_START_MICROS), Duration::from_millis(1500)),
-        Some(ts(LOCAL_START_MICROS + 1_500_000))
-    );
-    assert_eq!(
-        instant_after(ts(LOCAL_START_MICROS), Duration::from_nanos(1999)),
-        Some(ts(LOCAL_START_MICROS + 1)),
-        "a fraction of a microsecond is not time the Backend can hold"
-    );
-}
-
-#[test]
-fn an_instant_after_no_time_at_all_is_the_instant_itself() {
-    assert_eq!(
-        instant_after(ts(LOCAL_START_MICROS), Duration::ZERO),
-        Some(ts(LOCAL_START_MICROS))
-    );
-}
-
-#[test]
-fn an_instant_beyond_the_backend_time_range_is_no_instant() {
-    assert_eq!(
-        instant_after(ts(LAST_MICROS), Duration::from_micros(1)),
-        None
-    );
-    assert_eq!(
-        instant_after(ts(LOCAL_START_MICROS), Duration::from_secs(u64::MAX)),
-        None,
-        "a duration whose microseconds no instant can hold reaches beyond the range too"
-    );
-}
-
 #[cfg(feature = "test-clock")]
 use crate::node_clock::forced_refresh::Refreshes;
 
@@ -525,46 +488,4 @@ mod local_clock_of_a_process {
 
         assert_eq!(clock.local_now(), ts(LOCAL_START_MICROS + 7_000_000));
     }
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_wait_on_a_clock_ends_when_the_clock_reaches_its_instant() {
-    let clock = local_clock();
-    let one_microsecond = Duration::from_micros(1);
-    let after = Duration::from_secs(5);
-    let waiting = wait_on(&*clock, after);
-    let mut waiting = std::pin::pin!(waiting);
-    let mut polled_by = std::task::Context::from_waker(std::task::Waker::noop());
-
-    let started = waiting.as_mut().poll(&mut polled_by);
-    clock.advance(after - one_microsecond).unwrap();
-    let a_microsecond_short = waiting.as_mut().poll(&mut polled_by);
-    clock.advance(one_microsecond).unwrap();
-    let at_the_instant = waiting.as_mut().poll(&mut polled_by);
-
-    assert_eq!(
-        (started, a_microsecond_short, at_the_instant),
-        (
-            std::task::Poll::Pending,
-            std::task::Poll::Pending,
-            std::task::Poll::Ready(())
-        )
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_wait_that_would_end_past_the_largest_time_never_ends() {
-    let clock = Arc::new(ManualClock::new(ts(i64::MAX - 1)));
-    let waiting = wait_on(&*clock, Duration::from_secs(1));
-    let mut waiting = std::pin::pin!(waiting);
-    let mut polled_by = std::task::Context::from_waker(std::task::Waker::noop());
-
-    let first = waiting.as_mut().poll(&mut polled_by);
-    clock.advance(Duration::from_micros(1)).unwrap();
-    let after_the_clock_moved = waiting.as_mut().poll(&mut polled_by);
-
-    assert_eq!(
-        (first, after_the_clock_moved),
-        (std::task::Poll::Pending, std::task::Poll::Pending)
-    );
 }

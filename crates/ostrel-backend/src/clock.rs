@@ -25,6 +25,25 @@ pub trait Clock: Send + Sync {
     fn sleep_until(&self, until: Ts) -> Sleep<'_>;
 }
 
+/// The instant `after` from `from`, counting whole microseconds; `None` when Backend time does not reach that
+/// far. Every deadline, expiry and grace the core computes goes through it, so none of them can overflow
+/// silently.
+pub fn instant_after(from: Ts, after: Duration) -> Option<Ts> {
+    i64::try_from(after.as_micros())
+        .ok()
+        .and_then(|micros| from.unix_micros().checked_add(micros))
+        .and_then(|micros| Ts::try_from(micros).ok())
+}
+
+/// Waits on `clock` for `after` from its reading now, which on a clock that stands still ends when the clock
+/// is moved there. A wait that would end past the largest time there is never ends.
+pub async fn wait_on(clock: &dyn Clock, after: Duration) {
+    match instant_after(clock.now(), after) {
+        Some(until) => clock.sleep_until(until).await,
+        None => std::future::pending().await,
+    }
+}
+
 /// Backend time read from the host's system clock.
 ///
 /// Its [`Clock::sleep_until`] for an instant ahead needs a tokio runtime with its timer enabled and panics when

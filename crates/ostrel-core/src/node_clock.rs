@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use ostrel_backend::{Backend, BackendError, Clock};
+pub use ostrel_backend::{instant_after, wait_on};
 use ostrel_proto::identifiers::Ts;
 use tokio::time::Instant;
 
@@ -378,25 +379,6 @@ pub mod forced_refresh {
                 .unwrap_or_else(PoisonError::into_inner)
                 .retain(|other| !Arc::ptr_eq(other, &self.covered));
         }
-    }
-}
-
-/// The instant `after` from `from`, counting whole microseconds; `None` when Backend time does not reach that
-/// far. Every deadline, expiry and grace the core computes goes through it, so none of them can overflow
-/// silently.
-pub fn instant_after(from: Ts, after: Duration) -> Option<Ts> {
-    i64::try_from(after.as_micros())
-        .ok()
-        .and_then(|micros| from.unix_micros().checked_add(micros))
-        .and_then(|micros| Ts::try_from(micros).ok())
-}
-
-/// Waits on `clock` for `after` from its reading now, which on a clock that stands still ends when the clock
-/// is moved there. A wait that would end past the largest time there is never ends.
-pub async fn wait_on(clock: &dyn Clock, after: Duration) {
-    match instant_after(clock.now(), after) {
-        Some(until) => clock.sleep_until(until).await,
-        None => std::future::pending().await,
     }
 }
 

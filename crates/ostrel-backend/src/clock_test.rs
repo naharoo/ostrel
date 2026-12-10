@@ -679,3 +679,80 @@ mod sleeping {
         assert_eq!(poll_once(&mut sleeper, &waker), Poll::Ready(()));
     }
 }
+
+/// The largest instant Backend time holds.
+const LAST_MICROS: i64 = i64::MAX;
+
+const LOCAL_START_MICROS: i64 = 1_800_000_000_000_000;
+
+#[test]
+fn an_instant_after_a_duration_counts_its_whole_microseconds() {
+    assert_eq!(
+        instant_after(ts(LOCAL_START_MICROS), Duration::from_millis(1500)),
+        Some(ts(LOCAL_START_MICROS + 1_500_000))
+    );
+    assert_eq!(
+        instant_after(ts(LOCAL_START_MICROS), Duration::from_nanos(1999)),
+        Some(ts(LOCAL_START_MICROS + 1)),
+        "a fraction of a microsecond is not time the Backend can hold"
+    );
+}
+
+#[test]
+fn an_instant_after_no_time_at_all_is_the_instant_itself() {
+    assert_eq!(
+        instant_after(ts(LOCAL_START_MICROS), Duration::ZERO),
+        Some(ts(LOCAL_START_MICROS))
+    );
+}
+
+#[test]
+fn an_instant_beyond_the_backend_time_range_is_no_instant() {
+    assert_eq!(
+        instant_after(ts(LAST_MICROS), Duration::from_micros(1)),
+        None
+    );
+    assert_eq!(
+        instant_after(ts(LOCAL_START_MICROS), Duration::from_secs(u64::MAX)),
+        None,
+        "a duration whose microseconds no instant can hold reaches beyond the range too"
+    );
+}
+
+#[test]
+fn a_wait_on_a_clock_ends_when_the_clock_reaches_its_instant() {
+    let clock = Arc::new(ManualClock::new(ts(LOCAL_START_MICROS)));
+    let one_microsecond = Duration::from_micros(1);
+    let after = Duration::from_secs(5);
+    let waiting = wait_on(&*clock, after);
+    let mut waiting = std::pin::pin!(waiting);
+    let mut polled_by = Context::from_waker(Waker::noop());
+
+    let started = waiting.as_mut().poll(&mut polled_by);
+    clock.advance(after - one_microsecond).unwrap();
+    let a_microsecond_short = waiting.as_mut().poll(&mut polled_by);
+    clock.advance(one_microsecond).unwrap();
+    let at_the_instant = waiting.as_mut().poll(&mut polled_by);
+
+    assert_eq!(
+        (started, a_microsecond_short, at_the_instant),
+        (Poll::Pending, Poll::Pending, Poll::Ready(()))
+    );
+}
+
+#[test]
+fn a_wait_that_would_end_past_the_largest_time_never_ends() {
+    let clock = Arc::new(ManualClock::new(ts(i64::MAX - 1)));
+    let waiting = wait_on(&*clock, Duration::from_secs(1));
+    let mut waiting = std::pin::pin!(waiting);
+    let mut polled_by = Context::from_waker(Waker::noop());
+
+    let first = waiting.as_mut().poll(&mut polled_by);
+    clock.advance(Duration::from_micros(1)).unwrap();
+    let after_the_clock_moved = waiting.as_mut().poll(&mut polled_by);
+
+    assert_eq!(
+        (first, after_the_clock_moved),
+        (Poll::Pending, Poll::Pending)
+    );
+}
