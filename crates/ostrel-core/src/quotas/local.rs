@@ -129,18 +129,6 @@ impl RateKey {
         })
     }
 
-    /// Moves every arrival and every floor `lag` microseconds earlier, so the key's arrival time moves with them.
-    fn shift_back(&mut self, lag: i64) {
-        for entry in &mut self.entries {
-            match entry {
-                RateEntry::Settled(run) => run.floor = run.floor.saturating_sub(lag),
-                RateEntry::Unsettled(arrival) => {
-                    arrival.at_micros = arrival.at_micros.saturating_sub(lag);
-                }
-            }
-        }
-    }
-
     fn holds(&self, call_id: CallId) -> bool {
         self.entries.iter().any(
             |entry| matches!(entry, RateEntry::Unsettled(arrival) if arrival.call_id == call_id),
@@ -231,6 +219,9 @@ pub struct LocalLedger {
     /// arrivals are in time order whatever order the node's tasks reach the ledger in, and a key whose arrival
     /// time has passed can be forgotten.
     latest: Option<Ts>,
+    /// Whether the readings since the last one that was not behind the latest include one more than
+    /// [`LATE_READING`] behind it, which has been warned of.
+    behind_the_latest: bool,
 }
 
 impl LocalLedger {
@@ -315,24 +306,26 @@ impl LocalLedger {
         Ok(())
     }
 
-    /// The time a call arriving at `now` is decided at: with the latest arrival for a reading that is late, and
-    /// at `now` itself for a later one. A reading behind the latest by more than [`LATE_READING`] is Backend time
-    /// coming back after a jump ahead, which the ledger followed: every rate is shifted back by the span the
-    /// reading lagged, so that what each had left when the jump was followed is what it has left now, and the
-    /// time that never passed refills none of them. No rate has more left than before, so the node admits no more
-    /// than its share; it admits less only until its own readings have passed the time the shift gave back.
+    /// The time a call arriving at `now` is decided at: the latest arrival the ledger has seen when `now` is
+    /// behind it, and `now` otherwise. Time handed back would refill rates the node already spent, so a reading
+    /// that came back after a jump ahead refills nothing until readings pass the latest: the node admits less,
+    /// by at most the size of the jump times the rate, and never more. A reading more than [`LATE_READING`]
+    /// behind is warned of once, until a reading is no longer behind.
     fn decision_time(&mut self, now: Ts) -> Ts {
         let Some(latest) = self.latest.filter(|latest| *latest > now) else {
+            self.behind_the_latest = false;
             return now;
         };
         let lag = latest.unix_micros().saturating_sub(now.unix_micros());
-        if lag <= i64::try_from(LATE_READING.as_micros()).unwrap_or(i64::MAX) {
-            return latest;
+        let late = lag > i64::try_from(LATE_READING.as_micros()).unwrap_or(i64::MAX);
+        if late && !self.behind_the_latest {
+            tracing::warn!(
+                behind_by_micros = lag,
+                "Backend time read behind the latest this node has read: the clock of the Backend jumped and came back, and the local rates refill nothing until the readings pass the latest"
+            );
         }
-        for key in self.rates.values_mut() {
-            key.shift_back(lag);
-        }
-        now
+        self.behind_the_latest |= late;
+        latest
     }
 
     /// One admission of the call is no longer awaiting an answer, which may still come as it ran: what the call
