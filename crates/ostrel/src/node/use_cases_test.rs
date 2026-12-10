@@ -74,6 +74,8 @@ fn client_auth_config() -> ClientAuthConfig {
         token_endpoint: None,
         audience: Some("ostrel".to_owned()),
         token_ttl: ConfigDuration::from_mins(15),
+        token_rate_per_second: 20,
+        token_burst: 40,
         signing_keys: SecretRef::Env("OSTREL_SIGNING_KEYS".to_owned()),
         federation: Vec::new(),
         clients: Vec::new(),

@@ -3,7 +3,9 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use super::*;
-use crate::test_support::at;
+use ostrel_config::ClientAuthConfig;
+
+use crate::test_support::{at, client_auth_config};
 
 const NOW: u64 = 1_800_000_000;
 const SOURCE: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 7));
@@ -104,4 +106,23 @@ fn a_custom_limit_applies_to_sources_and_clients() {
     assert_eq!(limits.admit_source(SOURCE, at(NOW)), Err(one_second));
     assert_eq!(limits.admit_client("a", at(NOW)), Ok(()));
     assert_eq!(limits.admit_client("a", at(NOW)), Err(one_second));
+}
+
+#[test]
+fn the_limits_a_config_names_decide_the_burst_and_the_rate_of_both_buckets() {
+    let limits = TokenEndpointLimits::from_config(&ClientAuthConfig {
+        token_rate_per_second: 2,
+        token_burst: 3,
+        ..client_auth_config(Vec::new())
+    });
+    admit_sources(&limits, SOURCE, 3);
+    admit_clients(&limits, "legacy-batch", 3);
+    let half_a_second = RateLimited {
+        retry_after: Duration::from_millis(500),
+    };
+    assert_eq!(limits.admit_source(SOURCE, at(NOW)), Err(half_a_second));
+    assert_eq!(
+        limits.admit_client("legacy-batch", at(NOW)),
+        Err(half_a_second)
+    );
 }

@@ -16,6 +16,11 @@ pub struct TokenEndpointLimits {
 }
 
 impl TokenEndpointLimits {
+    /// The limits `client` configures.
+    pub fn from_config(_client: &ostrel_config::ClientAuthConfig) -> Self {
+        Self::default()
+    }
+
     pub fn new(limit: RateLimit) -> Self {
         Self {
             per_source: RateLimiter::new(limit),

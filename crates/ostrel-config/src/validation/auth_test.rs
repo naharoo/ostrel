@@ -163,3 +163,49 @@ control:
         .map(|(key, kind)| (key.to_owned(), kind))
     );
 }
+
+fn with_token_limits(rate: u32, burst: u32) -> ClusterConfig {
+    with_auth(&format!(
+        "{CLIENT_AUTH}  token_rate_per_second: {rate}\n  token_burst: {burst}\n"
+    ))
+}
+
+#[test]
+fn rejects_a_token_endpoint_limit_of_zero() {
+    assert_eq!(
+        violations(&with_token_limits(0, 0)),
+        [
+            (
+                "auth.client.token_rate_per_second",
+                ViolationKind::NotPositive
+            ),
+            ("auth.client.token_burst", ViolationKind::NotPositive),
+        ]
+        .map(|(key, kind)| (key.to_owned(), kind))
+    );
+}
+
+#[test]
+fn rejects_a_token_endpoint_rate_a_node_cannot_space_by_a_microsecond() {
+    assert_eq!(
+        violations(&with_token_limits(1_000_001, 1)),
+        violation(
+            "auth.client.token_rate_per_second",
+            ViolationKind::TooLarge { limit: 1_000_000 }
+        )
+    );
+}
+
+#[test]
+fn accepts_the_smallest_and_the_largest_token_endpoint_limits() {
+    assert_eq!(violations(&with_token_limits(1, 1)), []);
+    assert_eq!(violations(&with_token_limits(1_000_000, u32::MAX)), []);
+}
+
+#[test]
+fn the_message_of_a_rate_over_the_ceiling_names_the_ceiling() {
+    assert_eq!(
+        ViolationKind::TooLarge { limit: 1_000_000 }.to_string(),
+        "must be at most 1000000"
+    );
+}

@@ -21,6 +21,10 @@ pub struct ClientAuthConfig {
     /// Unset means the cluster name; read it through [`ClientAuthConfig::audience`].
     pub audience: Option<String>,
     pub token_ttl: ConfigDuration,
+    /// The steady rate of the token endpoint's node-local limits, per source address and per `client_id`.
+    pub token_rate_per_second: u32,
+    /// How many token requests the limits admit at one instant.
+    pub token_burst: u32,
     pub signing_keys: SecretRef,
     pub federation: Vec<FederationEntry>,
     pub clients: Vec<ClientEntry>,
@@ -77,6 +81,8 @@ impl TryFrom<ClientAuthKeys> for ClientAuthConfig {
             token_endpoint: keys.token_endpoint,
             audience: keys.audience,
             token_ttl: keys.token_ttl,
+            token_rate_per_second: 0,
+            token_burst: 0,
             signing_keys: SecretKeys::new(
                 keys.signing_keys,
                 keys.signing_keys_env,

@@ -71,6 +71,8 @@ pub enum ViolationKind {
     Empty,
     #[error("must be greater than zero")]
     NotPositive,
+    #[error("must be at most {limit}")]
+    TooLarge { limit: u64 },
     #[error("must be between 0 and 1")]
     NotARatio,
     #[error("must be lowercase")]
