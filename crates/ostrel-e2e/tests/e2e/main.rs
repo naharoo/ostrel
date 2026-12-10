@@ -53,6 +53,7 @@ mod redelivery;
 mod registration;
 mod registrations;
 mod relay;
+mod reselection;
 mod responder_drain;
 mod responders;
 mod result_replay;

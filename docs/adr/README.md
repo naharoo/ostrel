@@ -227,3 +227,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0203](0203-a-quota-keyed-by-who-calls-warns-where-a-listener-takes-callers-nobody-identified.md) | A quota keyed by who calls warns where a Listener takes callers nobody identified | Accepted |
 | [0204](0204-an-op-quota-named-like-a-cluster-quota-that-covers-the-op-warns-at-a-push.md) | An op quota named like a cluster quota that covers the op warns at a push | Accepted |
 | [0205](0205-config-check-prints-its-warnings-on-the-error-stream-and-exits-zero.md) | `config check` prints its warnings on the error stream and exits zero | Accepted |
+| [0219](0219-an-invocation-no-registration-claimed-within-its-queue-expiry-is-selected-a-group-again-avoiding-the-groups-that-did-not-claim-it.md) | An invocation no registration claimed within its queue expiry is selected a group again, avoiding the groups that did not claim it | Accepted |

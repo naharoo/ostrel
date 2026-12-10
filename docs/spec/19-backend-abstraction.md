@@ -140,7 +140,7 @@ pub trait Backend: Send + Sync + 'static {
         // Every attempt-ending effect removes the attempt from the group in-flight set and its expiry entries.
     async fn resolve(&self, r: Resolve) -> Result<Transition>;
         // node/reaper-produced outcomes, each with core-computed Next:
-        // Resolve::{AttemptLost, AttemptTimedOut, ProgressMissed, QueueExpired{outcome}, WaitExpired, Deadline,
+        // Resolve::{AttemptLost, AttemptTimedOut, ProgressMissed, QueueExpired{outcome}, QueueReselected{group, queue_expires_at}, WaitExpired, Deadline,
         //           StopGraceExpired, CollectSatisfied, StreamInterrupted, StreamIdle, Fail{outcome}}
         //   Fail of an attempt no responder has claimed targets the call and the attempt number the failing party read
         //   (ResolveTarget::Unclaimed): applied only to the current attempt of an ADMITTED, WAITING or BACKOFF call while
@@ -151,6 +151,10 @@ pub trait Backend: Send + Sync + 'static {
         //   WaitExpired targets a call and takes Next::Final: once Backend time has reached its `wait_until` and is
         //   before its deadline, a WAITING call completes NO_RESPONDERS, executed NO; otherwise Stale
         //   QueueExpired carries the core's OVERLOADED or NO_RESPONDERS (§11.5 step 4), so `next` can depend on it
+        //   QueueReselected [SD] targets the attempt of a unicast call whose invocation waits in a group queue and takes Next::Final: once
+        //   Backend time has reached its queue expiry and is before the deadline it moves the invocation to the queue of `group`, as one step,
+        //   adds the group it leaves to the branch's `passed_over`, keeps the attempt, its span, its retries and the deadline, and sets its
+        //   `Queue` entry to `queue_expires_at`; otherwise Stale. A Broadcast branch, the unassigned queue and the group it already waits in are Invalid (ADR 0219)
         //   + target (attempt ref or call/branch)
         //   + Next::{Final, RetryAt, Redeliver{queue_expires_at}, Stop{pending_outcome}, StopAndRetryAt}; which a reason
         //   takes is ADR 0104's table (AttemptLost/Fail of an attempt: Final, RetryAt, Redeliver; QueueExpired,

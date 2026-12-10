@@ -149,3 +149,11 @@ F315 a queue a claim read to its end is not read again by the claims that go on 
 F316 at the call deadline the pending end of another attempt of a Broadcast branch that is no result a responder produced (a failed handler, a lost lease, an expired queue as OVERLOADED or NO_RESPONDERS) becomes DEADLINE_EXCEEDED: the reaper applying the deadline and the stopping attempt ending first give the same outcome of the branch
 F317 at the call deadline the pending end of another attempt of a Broadcast branch that is a produced result (a retryable declared error with no retry left) stays
 F318 one microsecond before the call deadline the end of the stopping attempt ends the branch with the end of another attempt, whichever it is
+F319 a reselected invocation leaves the queue of its group for the queue of another whole: the group it left holds nothing, the group it entered claims it once as the same attempt with the same span, and the call keeps its deadline, retries, redeliveries and attempts
+F320 a reselection is Stale one microsecond before the queue expiry, at the call deadline, for an attempt that is not the current one and when sent again, and changes nothing
+F321 an invocation claimed before its queue expiry is not reselected, and one reselected at its queue expiry cannot be claimed from its old group
+F322 a reselection that names a branch of a Broadcast, the group the invocation already waits in, an invocation of the unassigned queue, a continuation or a time out of range is Invalid and writes nothing
+F323 every group an invocation left is kept in order in `passed_over`, and a new attempt starts with none
+F324 a reselection moves the `Queue` entry to the new expiry, and an acknowledgement of the entry a reaper claimed before it leaves the moved one
+F325 a reselection announces the invocation to the group it entered
+F326 twenty reselections of one invocation apply once
