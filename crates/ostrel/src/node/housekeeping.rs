@@ -3,7 +3,7 @@
 use std::future::Future;
 use std::time::{Duration, Instant};
 
-use ostrel_backend::{Backend, BackendError, Clock};
+use ostrel_backend::{Backend, BackendError, Clock, wait_on};
 use ostrel_proto::identifiers::NodeId;
 use ostrel_registry::latest_revisions::LatestRevisions;
 
@@ -19,13 +19,12 @@ async fn repeat(
     mut again: impl FnMut(),
     stop: impl Future<Output = ()>,
 ) {
-    let _ = clock;
     let mut stop = std::pin::pin!(stop);
     loop {
         again();
         tokio::select! {
             () = &mut stop => return,
-            () = tokio::time::sleep(interval) => {}
+            () = wait_on(clock, interval) => {}
         }
     }
 }
