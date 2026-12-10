@@ -2,9 +2,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use ostrel_backend::SystemClock;
 use ostrel_backend::conformance::FaultyBackend;
+use ostrel_backend::{ManualClock, SystemClock};
 use ostrel_backend_memory::MemoryBackend;
+use ostrel_proto::identifiers::Ts;
 
 use super::*;
 use crate::node::readiness::ReadinessCheck;
@@ -51,41 +52,88 @@ async fn a_probe_the_backend_does_not_answer_leaves_the_node_unready_and_says_wh
     );
 }
 
+const A_MICROSECOND: Duration = Duration::from_micros(1);
+
+fn a_clock() -> ManualClock {
+    ManualClock::new(Ts::try_from(1_800_000_000_000_000).expect("an instant"))
+}
+
+/// Lets the loop under test run until it waits on `clock`. Nothing but the clock can end the wait, so the
+/// yields are a failure bound that says what never happened, not a duration anything is ordered by.
+async fn until_waiting_on(clock: &ManualClock) {
+    for _ in 0..10_000 {
+        if clock.sleepers() == 1 {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("the loop never waited on the clock it was given");
+}
+
 #[tokio::test(start_paused = true)]
-async fn a_repeated_warning_is_given_at_once_and_then_every_interval() {
+async fn a_repeated_warning_is_given_at_once_and_then_when_the_clock_reaches_each_interval() {
     let given = AtomicUsize::new(0);
     let every = Duration::from_secs(10);
-    let stop = tokio::time::sleep(every * 2 + Duration::from_secs(1));
+    let clock = a_clock();
+    let stop = tokio::sync::Notify::new();
+    let scenario = async {
+        until_waiting_on(&clock).await;
+        let mut seen = vec![given.load(Ordering::Relaxed)];
+        clock.advance(every - A_MICROSECOND).unwrap();
+        seen.push(given.load(Ordering::Relaxed));
+        assert_eq!(clock.sleepers(), 1, "the warning is still waiting, unwoken");
+        clock.advance(A_MICROSECOND).unwrap();
+        until_waiting_on(&clock).await;
+        seen.push(given.load(Ordering::Relaxed));
+        clock.advance(every - A_MICROSECOND).unwrap();
+        seen.push(given.load(Ordering::Relaxed));
+        clock.advance(A_MICROSECOND).unwrap();
+        until_waiting_on(&clock).await;
+        seen.push(given.load(Ordering::Relaxed));
+        stop.notify_one();
+        seen
+    };
 
-    repeat(
-        every,
-        || {
-            let _given = given.fetch_add(1, Ordering::Relaxed);
-        },
-        stop,
-    )
-    .await;
+    let ((), seen) = tokio::join!(
+        repeat(
+            &clock,
+            every,
+            || {
+                let _given = given.fetch_add(1, Ordering::Relaxed);
+            },
+            stop.notified(),
+        ),
+        scenario
+    );
 
     assert_eq!(
-        given.load(Ordering::Relaxed),
-        3,
-        "at once, after one interval and after the second"
+        seen,
+        vec![1, 1, 2, 2, 3],
+        "at once, none a microsecond short of the interval, one at it, and so again"
     );
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_repeated_warning_is_given_once_when_the_node_stops_before_the_first_interval() {
     let given = AtomicUsize::new(0);
-    let stop = tokio::time::sleep(Duration::from_secs(1));
+    let clock = a_clock();
+    let stop = tokio::sync::Notify::new();
+    let scenario = async {
+        until_waiting_on(&clock).await;
+        stop.notify_one();
+    };
 
-    repeat(
-        Duration::from_secs(10),
-        || {
-            let _given = given.fetch_add(1, Ordering::Relaxed);
-        },
-        stop,
-    )
-    .await;
+    tokio::join!(
+        repeat(
+            &clock,
+            Duration::from_secs(10),
+            || {
+                let _given = given.fetch_add(1, Ordering::Relaxed);
+            },
+            stop.notified(),
+        ),
+        scenario
+    );
 
     assert_eq!(given.load(Ordering::Relaxed), 1);
 }
@@ -95,6 +143,7 @@ async fn a_repeated_warning_stops_with_the_node() {
     let given = AtomicUsize::new(0);
 
     repeat(
+        &a_clock(),
         Duration::from_secs(10),
         || {
             let _given = given.fetch_add(1, Ordering::Relaxed);

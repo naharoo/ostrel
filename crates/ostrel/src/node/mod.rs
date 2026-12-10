@@ -24,7 +24,7 @@ use ostrel_auth::cel::CelCompiler;
 use ostrel_auth::client::{AuthorizationServerMetadata, JwksWarmup, TrustedProxies};
 use ostrel_auth::control::ControlAuth;
 use ostrel_backend::types::NodeInfo;
-use ostrel_backend::{Backend, BackendError, LayoutCheckError, check_layout};
+use ostrel_backend::{Backend, BackendError, Clock, LayoutCheckError, check_layout};
 use ostrel_config::{BackendKind, ClientAuthConfig, ClusterConfig, ListenerConfig, SecretSource};
 use ostrel_core::admission::AdmissionPipeline;
 use ostrel_core::admission::caller::CallerAuth;
@@ -648,7 +648,7 @@ async fn housekeeping_loops(loops: Loops<'_>) {
             stop.clone().signal()
         ),
         housekeeping::probe_backend(backend, &readiness, stop.clone().signal()),
-        single_replica_warning(kind, node_id, stop.clone().signal()),
+        single_replica_warning(kind, clock.local(), node_id, stop.clone().signal()),
     );
 }
 
@@ -663,12 +663,13 @@ async fn stopped(loop_without_end: impl Future<Output = ()>, stop: impl Future<O
 /// Warns about the in-memory Backend for as long as a node runs on one, and about nothing otherwise.
 async fn single_replica_warning(
     kind: BackendKind,
+    clock: &dyn Clock,
     node_id: NodeId,
     stop: impl Future<Output = ()>,
 ) {
     match kind {
         BackendKind::Memory => {
-            housekeeping::warn_about_a_single_replica(node_id, stop).await;
+            housekeeping::warn_about_a_single_replica(clock, node_id, stop).await;
         }
         BackendKind::Redis => stop.await,
     }

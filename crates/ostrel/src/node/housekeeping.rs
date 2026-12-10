@@ -12,8 +12,14 @@ use super::readiness::{Readiness, ReadinessCheck};
 /// How often a node on the in-memory Backend repeats that it is the only replica that Backend can serve.
 pub const SINGLE_REPLICA_WARNING_INTERVAL: Duration = Duration::from_mins(10);
 
-/// Runs `again` at once and then every `interval`, until `stop` resolves.
-async fn repeat(interval: Duration, mut again: impl FnMut(), stop: impl Future<Output = ()>) {
+/// Runs `again` at once and then every `interval` of `clock`, until `stop` resolves.
+async fn repeat(
+    clock: &dyn Clock,
+    interval: Duration,
+    mut again: impl FnMut(),
+    stop: impl Future<Output = ()>,
+) {
+    let _ = clock;
     let mut stop = std::pin::pin!(stop);
     loop {
         again();
@@ -77,8 +83,13 @@ pub async fn follow_contracts(
 }
 
 /// Warns that the in-memory Backend serves this node alone, at startup and every interval after it.
-pub async fn warn_about_a_single_replica(node_id: NodeId, stop: impl Future<Output = ()>) {
+pub async fn warn_about_a_single_replica(
+    clock: &dyn Clock,
+    node_id: NodeId,
+    stop: impl Future<Output = ()>,
+) {
     repeat(
+        clock,
         SINGLE_REPLICA_WARNING_INTERVAL,
         || {
             tracing::warn!(
