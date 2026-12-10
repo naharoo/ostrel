@@ -15,6 +15,7 @@ use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder;
 use hyper_util::server::graceful::GracefulShutdown;
+use ostrel_backend::Clock;
 use ostrel_config::HostPort;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::watch;
@@ -256,23 +257,35 @@ impl<Io: AsyncWrite + Unpin> AsyncWrite for Tracked<Io> {
 struct Counting {
     listener: tokio::net::TcpListener,
     connections: Connections,
+    clock: &'static dyn Clock,
 }
 
 impl Counting {
-    /// Waits for the next connection. An error that belongs to one connection is skipped; any other (such as
-    /// running out of file descriptors) is logged and waited out, because it ends with whatever caused it.
+    /// Waits for the next connection, as [`accepted_through_errors`] does.
     async fn accept(&mut self) -> (Tracked<tokio::net::TcpStream>, SocketAddr) {
-        loop {
-            match self.listener.accept().await {
-                Ok((io, address)) => {
-                    warn_if_nagle_stays_on(io.set_nodelay(true), &address);
-                    return (self.connections.track(io), address);
-                }
-                Err(error) if is_of_one_connection(&error) => {}
-                Err(error) => {
-                    tracing::warn!(%error, "a port of this node could not accept a connection");
-                    tokio::time::sleep(ACCEPT_RETRY).await;
-                }
+        let (io, address) = accepted_through_errors(self.clock, || self.listener.accept()).await;
+        warn_if_nagle_stays_on(io.set_nodelay(true), &address);
+        (self.connections.track(io), address)
+    }
+}
+
+/// Waits for the next connection `accept` yields. An error that belongs to one connection is skipped; any other
+/// (such as running out of file descriptors) is logged and waited out on `clock`, because it ends with whatever
+/// caused it.
+async fn accepted_through_errors<T, Accepting>(
+    clock: &dyn Clock,
+    mut accept: impl FnMut() -> Accepting,
+) -> T
+where
+    Accepting: Future<Output = io::Result<T>>,
+{
+    loop {
+        match accept().await {
+            Ok(accepted) => return accepted,
+            Err(error) if is_of_one_connection(&error) => {}
+            Err(error) => {
+                tracing::warn!(%error, "a port of this node could not accept a connection");
+                tokio::time::sleep(ACCEPT_RETRY).await;
             }
         }
     }
@@ -309,6 +322,7 @@ pub(super) fn serve_port(
     name: &'static str,
     listener: tokio::net::TcpListener,
     connections: &Connections,
+    clock: &'static dyn Clock,
     router: Router,
     max_concurrent_streams: u32,
 ) {
@@ -321,6 +335,7 @@ pub(super) fn serve_port(
         serving(
             listener,
             connections.clone(),
+            clock,
             router,
             max_concurrent_streams,
             stop,
@@ -336,6 +351,7 @@ pub(super) fn serve_port(
 pub(super) async fn serving(
     listener: tokio::net::TcpListener,
     connections: Connections,
+    clock: &'static dyn Clock,
     router: Router,
     max_concurrent_streams: u32,
     stop: impl Future<Output = ()> + Send + 'static,
@@ -343,6 +359,7 @@ pub(super) async fn serving(
     let mut listener = Counting {
         listener,
         connections,
+        clock,
     };
     let mut builder = Builder::new(TokioExecutor::new());
     let _http2 = builder

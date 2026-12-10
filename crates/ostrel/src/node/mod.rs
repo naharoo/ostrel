@@ -332,6 +332,7 @@ async fn starting(
         "the ops port",
         ops_listener,
         &ops_connections,
+        clock.local(),
         ops_port::router(
             Arc::clone(&readiness),
             ops_port::Scrape {
@@ -504,6 +505,7 @@ async fn starting(
             "the control port",
             control_listener,
             &served,
+            clock.local(),
             admin_api,
             CONTROL_AND_OPS_STREAM_LIMIT,
         );
@@ -514,6 +516,7 @@ async fn starting(
             "a data listener",
             listener,
             &served,
+            clock.local(),
             router,
             max_concurrent_streams,
         );
