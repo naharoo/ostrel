@@ -446,6 +446,19 @@ impl Cluster {
         )
     }
 
+    /// Answers once the loop `label` of every running node sleeps on its wait, as [`Cluster::until_asleep`] says
+    /// for one node.
+    pub async fn until_every_node_asleep(&self, label: &str) -> Result<(), ClusterError> {
+        let asleep: Vec<Option<u64>> = self
+            .nodes
+            .iter()
+            .map(|node| node.pid().map(|_pid| 0))
+            .collect();
+        self.until_every_node_asleep_after(label, &asleep)
+            .await
+            .map(|_generations| ())
+    }
+
     /// As [`Cluster::until_asleep_after`] for every running node; a node that exited is skipped, and so is a
     /// node that exits while it is waited for.
     async fn until_every_node_asleep_after(

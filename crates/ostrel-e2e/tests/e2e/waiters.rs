@@ -115,27 +115,32 @@ async fn the_waiter_of_the_admitting_node_alone_serves_an_at_most_once_call_when
     Ok(())
 }
 
-/// Moves the clock by `by` and answers once the `Wait` reaper of `node` has made two passes after the counter was
-/// read: whatever was due at the move, a pass has had its chance to handle. The clock stands still between its
-/// moves, so the first pass is the move's and the second needs the clock moved by the longest wait of the
-/// reaper once the first is over; no node reads either move, since one of them is held.
+/// Moves the clock by `by` and answers once the `Wait` reaper of `node` has made two passes after it was asleep:
+/// whatever was due at the move, a pass has had its chance to handle. The clock stands still between its
+/// moves, so each pass needs a move, and a move reaches the reaper only while it sleeps: the first is made once
+/// it sleeps, the second, by the longest wait of the reaper, once it sleeps again after the first pass. No node
+/// reads either move, since one of them is held.
 async fn moving_until_the_wait_reaper_passed_twice(
     cluster: &Cluster,
     node: usize,
     by: Duration,
 ) -> Test {
-    let label = ostrel_core::metrics::expiry_kind_label(ExpiryKind::Wait);
-    let first = passes_over(&cluster.node(node).metrics().await?, label) + 1;
+    let counted = ostrel_core::metrics::expiry_kind_label(ExpiryKind::Wait);
+    let label = ostrel_core::armed_waits::reaper_label(ExpiryKind::Wait).to_string();
+    let mut slept = cluster.until_asleep(node, &label).await?;
+    let first = passes_over(&cluster.node(node).metrics().await?, counted) + 1;
     cluster.move_clock(by)?;
+    slept = cluster.until_asleep_after(node, &label, slept).await?;
     until("the Wait reaper passing", GRACE, || async {
         let text = cluster.node(node).metrics().await.ok()?;
-        (passes_over(&text, label) >= first).then_some(())
+        (passes_over(&text, counted) >= first).then_some(())
     })
     .await?;
     cluster.move_clock(longest_reaper_wait(cluster.timing().reaper_interval))?;
+    cluster.until_asleep_after(node, &label, slept).await?;
     until("the Wait reaper passing twice", GRACE, || async {
         let text = cluster.node(node).metrics().await.ok()?;
-        (passes_over(&text, label) > first).then_some(())
+        (passes_over(&text, counted) > first).then_some(())
     })
     .await?;
     Ok(())

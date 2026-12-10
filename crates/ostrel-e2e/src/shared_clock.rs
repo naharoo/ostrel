@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ostrel_backend::{Clock, ManualClock, SystemClock};
@@ -165,8 +165,10 @@ const LOOPS_PREFIX: &str = "clock-loops-";
 const LOOK_INTERVAL: Duration = Duration::from_millis(5);
 
 /// Carries every move of the offset file into this process, and says so in the acknowledgement file of the
-/// process once it has. The loops that sleep on their waits are published before the acknowledgement and again
-/// whenever they change, so that a scenario that read the acknowledgement reads the loops the move woke as awake. Run by the end-to-end node binary, which is the only process that reads a manual clock.
+/// process once it has. The loops that sleep on their waits are published before the acknowledgement, so that a
+/// scenario that read the acknowledgement reads the loops the move woke as awake, and by a thread of their own
+/// whenever they change: a node whose clock cannot be refreshed, because its Backend is held, still publishes
+/// the loop that went to sleep again. Run by the end-to-end node binary, which is the only process that reads a manual clock.
 ///
 /// The node's local clock is the same clock as the time its scripts hand the Backend, so one move of it is one
 /// move of both. The node clocks are then asked to read Backend time again, and the move is acknowledged once
@@ -176,25 +178,45 @@ const LOOK_INTERVAL: Duration = Duration::from_millis(5);
 /// went on with a clock that stopped following the scenario would fail the scenario in some other way.
 pub fn follow_advances(path: PathBuf, token: String, clock: Arc<FileClock>) {
     let file = ClockFile::at(path);
+    let published = Arc::new(Mutex::new(None));
+    {
+        let (file, token, published) = (file.clone(), token.clone(), Arc::clone(&published));
+        std::thread::spawn(move || {
+            loop {
+                publish_under(&file, &token, &published).unwrap_or_else(|error| stop(&error));
+                std::thread::sleep(LOOK_INTERVAL);
+            }
+        });
+    }
     std::thread::spawn(move || {
-        let waits = Waits::process();
         let mut seen = None;
-        let mut published = None;
         loop {
             step(&file, &clock, &token, &mut seen, || {
                 let request = ostrel_core::node_clock::forced_refresh::request();
                 while ostrel_core::node_clock::forced_refresh::refreshed() < request {
                     std::thread::sleep(LOOK_INTERVAL);
                 }
-                publish_when_changed(&file, &token, waits, &mut published)
-                    .unwrap_or_else(|error| stop(&error));
+                publish_under(&file, &token, &published).unwrap_or_else(|error| stop(&error));
             })
             .unwrap_or_else(|error| stop(&error));
-            publish_when_changed(&file, &token, waits, &mut published)
-                .unwrap_or_else(|error| stop(&error));
             std::thread::sleep(LOOK_INTERVAL);
         }
     });
+}
+
+type Published = Mutex<Option<BTreeMap<String, Armed>>>;
+
+/// Publishes the loops of the process unless they are what was published, with the record of it locked, so that
+/// a publication made after another is of loops read after it.
+fn publish_under(
+    file: &ClockFile,
+    token: &str,
+    published: &Published,
+) -> Result<(), ClockFileError> {
+    let mut published = published
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    publish_when_changed(file, token, Waits::process(), &mut published)
 }
 
 /// Publishes the loops of `waits` under `token` unless they are what `published` holds.
