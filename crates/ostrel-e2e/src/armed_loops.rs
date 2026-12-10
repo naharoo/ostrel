@@ -19,23 +19,47 @@ pub struct Unreadable {
 
 /// The text a node publishes for `loops`: a line of generation, `1` if asleep and `0` if not, and the label.
 pub fn encode(loops: &BTreeMap<String, Armed>) -> String {
-    String::new()
+    loops
+        .iter()
+        .map(|(label, armed)| format!("{} {} {label}\n", armed.generation, u8::from(armed.asleep)))
+        .collect()
 }
 
 /// The loops a published text holds.
 pub fn decode(text: &str) -> Result<BTreeMap<String, Armed>, Unreadable> {
-    Ok(BTreeMap::new())
+    text.lines()
+        .map(|line| {
+            decoded(line).ok_or_else(|| Unreadable {
+                line: line.to_owned(),
+            })
+        })
+        .collect()
+}
+
+fn decoded(line: &str) -> Option<(String, Armed)> {
+    let mut parts = line.splitn(3, ' ');
+    let generation = parts.next()?.parse().ok()?;
+    let asleep = match parts.next()? {
+        "1" => true,
+        "0" => false,
+        _ => return None,
+    };
+    let label = parts.next().filter(|label| !label.is_empty())?;
+    Some((label.to_owned(), Armed { generation, asleep }))
 }
 
 /// The generation the loop `label` sleeps at, if it sleeps.
 pub fn asleep_at(loops: &BTreeMap<String, Armed>, label: &str) -> Option<u64> {
-    None
+    loops
+        .get(label)
+        .filter(|armed| armed.asleep)
+        .map(|armed| armed.generation)
 }
 
 /// The generation the loop `label` sleeps at, if it sleeps and went to sleep after generation `after`: the
 /// loop that was asleep at `after` was woken by a move, passed, and has read the clock again.
 pub fn asleep_after(loops: &BTreeMap<String, Armed>, label: &str, after: u64) -> Option<u64> {
-    None
+    asleep_at(loops, label).filter(|generation| *generation > after)
 }
 
 #[cfg(test)]
