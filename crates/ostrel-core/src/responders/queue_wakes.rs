@@ -10,10 +10,11 @@ use std::time::Duration;
 
 use futures_core::Stream;
 use ostrel_backend::types::{Channel, Event, EventStream, QueueGroup};
-use ostrel_backend::{Backend, Clock};
-use ostrel_proto::identifiers::{GroupName, OpId, RegId};
+use ostrel_backend::{Backend, Clock, Sleep};
+use ostrel_proto::identifiers::{GroupName, OpId, RegId, Ts};
 
 use super::queue_watch::{QueueWatch, Reopened};
+use crate::node_clock::instant_after;
 
 /// What a claim of a registration came to, as far as waking the others goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,8 +53,8 @@ pub struct QueueWakes {
     opening: tokio::sync::Mutex<()>,
 }
 
-#[derive(Default)]
 struct State {
+    clock: Arc<dyn Clock>,
     slots: BTreeMap<RegId, Slot>,
     /// The last number given to an enrollment or a feed, which are never given twice.
     issued: u64,
@@ -82,6 +83,11 @@ struct Slot {
     phase: Phase,
     /// Whether the wake of `Phase::Woken` was not read from the feed yet.
     unread: bool,
+    /// When the wake of `Phase::Woken` goes on to the next registration if no claim began by then.
+    held_until: Option<Ts>,
+    /// Whether the wake of `Phase::Woken` was already passed on by the hold: the registration claims anyway when
+    /// it gets to it, and has nothing more to pass on.
+    released: bool,
     waker: Option<Waker>,
 }
 
@@ -123,8 +129,8 @@ impl QueueWakes {
     #[must_use]
     pub fn new(clock: Arc<dyn Clock>) -> Self {
         Self {
-            clock,
-            state: Mutex::new(State::default()),
+            clock: Arc::clone(&clock),
+            state: Mutex::new(State::new(Arc::clone(&clock))),
             opening: tokio::sync::Mutex::new(()),
         }
     }
@@ -150,6 +156,8 @@ impl QueueWakes {
                 feed: 0,
                 phase: Phase::Idle,
                 unread: false,
+                held_until: None,
+                released: false,
                 waker: None,
             },
         );
@@ -214,16 +222,33 @@ impl QueueWakes {
     /// Reads what the node's subscriptions have ready and wakes the registrations it names, then asks to be
     /// polled again when the subscriptions have more. Never completes: the node runs it beside its Sessions.
     pub async fn serve(&self) {
+        let mut timer: Option<(Ts, Sleep<'_>)> = None;
         std::future::poll_fn(|context| {
-            self.dispatch_ready(context);
-            Poll::<()>::Pending
+            let mut due = self.dispatch_ready(context);
+            while let Some(at) = due {
+                let (armed, sleep) = timer.get_or_insert_with(|| (at, self.clock.sleep_until(at)));
+                if *armed != at {
+                    (*armed, *sleep) = (at, self.clock.sleep_until(at));
+                }
+                if sleep.as_mut().poll(context).is_pending() {
+                    return Poll::<()>::Pending;
+                }
+                timer = None;
+                due = self.dispatch_ready(context);
+            }
+            timer = None;
+            Poll::Pending
         })
         .await;
     }
 
     /// Reads the notifications the node's subscriptions have ready and wakes the registrations they name.
-    pub fn dispatch_ready(&self, context: &mut Context<'_>) {
-        self.state().dispatch(context);
+    ///
+    /// Passes on the wakes held for [`Self::WAKE_HOLD`] without a claim, and returns when the next one is due.
+    pub fn dispatch_ready(&self, context: &mut Context<'_>) -> Option<Ts> {
+        let mut state = self.state();
+        state.dispatch(context);
+        state.release_due()
     }
 
     /// Wakes the registrations a notification for a queue names.
@@ -332,6 +357,17 @@ impl Drop for Feed {
 }
 
 impl State {
+    fn new(clock: Arc<dyn Clock>) -> Self {
+        Self {
+            clock,
+            slots: BTreeMap::new(),
+            issued: 0,
+            last_woken: HashMap::new(),
+            batches: Vec::new(),
+            pump: None,
+        }
+    }
+
     fn issue(&mut self) -> u64 {
         self.issued += 1;
         self.issued
@@ -339,7 +375,7 @@ impl State {
 
     /// Gives the wakes a replaced slot held to the registrations that can still take them.
     fn hand_on(&mut self, reg_id: &RegId, replaced: &Slot) {
-        for wake in replaced.phase.owed() {
+        for wake in replaced.owed() {
             self.pass(reg_id, &replaced.group, &wake);
         }
     }
@@ -470,6 +506,7 @@ impl State {
         let Some(&chosen) = chosen else {
             return;
         };
+        let held_until = instant_after(self.clock.now(), QueueWakes::WAKE_HOLD);
         self.last_woken
             .insert((wake.op.clone(), group.clone()), chosen);
         if let Some(slot) = self.slots.get_mut(&chosen) {
@@ -477,10 +514,13 @@ impl State {
                 Phase::Claiming { again, .. } => *again = Some(wake),
                 phase @ (Phase::Idle | Phase::Woken(_)) => {
                     *phase = Phase::Woken(wake);
-                    slot.unread = true;
+                    slot.hold(held_until);
                     slot.wake();
                 }
             }
+        }
+        if let Some(pump) = self.pump.take() {
+            pump.wake();
         }
     }
 
@@ -507,6 +547,29 @@ impl State {
         tail.chain(head).collect()
     }
 
+    /// Passes on the wakes whose registrations did not begin their claim within the hold, each once, and
+    /// returns when the next held wake is due.
+    fn release_due(&mut self) -> Option<Ts> {
+        let now = self.clock.now();
+        let due: Vec<(RegId, GroupName, Wake)> = self
+            .slots
+            .iter_mut()
+            .filter(|(_, slot)| slot.held_until.is_some_and(|until| until <= now))
+            .filter_map(|(reg_id, slot)| {
+                let Phase::Woken(wake) = &slot.phase else {
+                    return None;
+                };
+                slot.held_until = None;
+                slot.released = true;
+                Some((*reg_id, slot.group.clone(), wake.clone()))
+            })
+            .collect();
+        for (reg_id, group, wake) in due {
+            self.pass(&reg_id, &group, &wake);
+        }
+        self.slots.values().filter_map(|slot| slot.held_until).min()
+    }
+
     fn set_credited(&mut self, reg_id: &RegId, owner: u64, credited: bool) {
         let Some(slot) = self
             .slots
@@ -519,9 +582,7 @@ impl State {
         if credited {
             return;
         }
-        if let Phase::Woken(wake) = slot.phase.clone() {
-            slot.phase = Phase::Idle;
-            slot.unread = false;
+        if let Some(wake) = slot.unwake() {
             let group = slot.group.clone();
             self.pass(reg_id, &group, &wake);
         }
@@ -536,6 +597,8 @@ impl State {
             return;
         };
         slot.unread = false;
+        slot.held_until = None;
+        let released = std::mem::take(&mut slot.released);
         let group = slot.group.clone();
         let wake = match std::mem::replace(&mut slot.phase, Phase::Idle) {
             Phase::Woken(wake) => Some(wake),
@@ -545,12 +608,16 @@ impl State {
                 return;
             }
         };
-        let owed = if repeating { None } else { wake.clone() };
+        let owed = if repeating || released {
+            None
+        } else {
+            wake.clone()
+        };
         slot.phase = Phase::Claiming {
             wake: owed,
             again: None,
         };
-        if let Some(wake) = wake.filter(|_| repeating) {
+        if let Some(wake) = wake.filter(|_| repeating && !released) {
             self.pass(reg_id, &group, &wake);
         }
     }
@@ -571,7 +638,7 @@ impl State {
         let ops = slot.ops.clone();
         if let Some(again) = again {
             slot.phase = Phase::Woken(again);
-            slot.unread = true;
+            slot.hold(instant_after(self.clock.now(), QueueWakes::WAKE_HOLD));
             slot.wake();
         }
         match outcome {
@@ -643,9 +710,7 @@ impl State {
             return;
         };
         slot.feed_state = FeedState::Closed;
-        if let Phase::Woken(wake) = slot.phase.clone() {
-            slot.phase = Phase::Idle;
-            slot.unread = false;
+        if let Some(wake) = slot.unwake() {
             let group = slot.group.clone();
             self.pass(reg_id, &group, &wake);
         }
@@ -689,6 +754,34 @@ impl Phase {
 }
 
 impl Slot {
+    /// The registration is woken: its claim is owed, and the wake goes on to the next at `until` if no claim
+    /// began by then.
+    fn hold(&mut self, until: Option<Ts>) {
+        self.unread = true;
+        self.held_until = until;
+        self.released = false;
+    }
+
+    /// Takes the wake of `Phase::Woken` back, leaving the registration idle: the wake it still has to pass on,
+    /// which is none once the hold passed it on.
+    fn unwake(&mut self) -> Option<Wake> {
+        let Phase::Woken(wake) = self.phase.clone() else {
+            return None;
+        };
+        self.phase = Phase::Idle;
+        self.unread = false;
+        self.held_until = None;
+        (!std::mem::take(&mut self.released)).then_some(wake)
+    }
+
+    /// The wakes the registration still owes a claim for and has not passed on.
+    fn owed(&self) -> Vec<Wake> {
+        match &self.phase {
+            Phase::Woken(_) if self.released => Vec::new(),
+            phase => phase.owed(),
+        }
+    }
+
     /// Whether a wake would reach the registration in time to claim: it has a credit and reads a feed.
     fn can_be_woken(&self) -> bool {
         self.credited && self.feed_state == FeedState::Open

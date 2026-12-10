@@ -914,6 +914,7 @@ async fn a_registration_that_claims_after_its_wake_was_passed_on_and_took_someth
     let mut node = Node::new();
     node.register(R1, "eu", &[CREATE], true).await;
     node.register(R2, "eu", &[CREATE], true).await;
+    node.register(R3, "eu", &[CREATE], true).await;
     node.enqueue(CREATE, queue("eu"));
     node.woken();
     node.pass(HOLD);
@@ -921,7 +922,7 @@ async fn a_registration_that_claims_after_its_wake_was_passed_on_and_took_someth
 
     node.claim(R1, ClaimOutcome::Took(vec![op(CREATE)]));
 
-    assert_eq!(node.woken(), ids(&[R2]));
+    assert_eq!(node.woken(), ids(&[R3]));
 }
 
 #[tokio::test(start_paused = true)]
