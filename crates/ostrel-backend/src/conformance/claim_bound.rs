@@ -742,7 +742,7 @@ pub async fn f287_a_continuation_whose_entry_left_the_queue_goes_on_after_its_pl
 }
 
 /// Refuses `claim` as `Invalid`, saying `what` it was.
-fn assert_invalid(claim: Result<Claimed, ConformanceError>, what: &str) {
+fn assert_invalid(claim: &Result<Claimed, ConformanceError>, what: &str) {
     assert!(
         matches!(
             claim,
@@ -785,7 +785,7 @@ pub async fn f310_a_continuation_that_names_an_op_the_registration_no_longer_ser
     .await;
 
     assert_invalid(
-        refused,
+        &refused,
         "a continuation that names an op the registration does not serve",
     );
     let fresh = claim_of(backend, &narrowed, "claim-2", 5).await?;
@@ -809,7 +809,7 @@ pub async fn f311_a_continuation_that_names_a_queue_of_another_group_than_the_re
     queued_in(backend, &holder, GROUP).await?;
     let running = claim_of(backend, &responder, "claim-0", 1).await?;
     assert_eq!(refs(&running.invocations), vec![first_attempt(&holder)]);
-    for _ in 0..bound() + 1 {
+    for _ in 0..=bound() {
         let call = limited_now(backend, &place(), 1).await?;
         queued_in(backend, &call, GROUP).await?;
     }
@@ -829,7 +829,7 @@ pub async fn f311_a_continuation_that_names_a_queue_of_another_group_than_the_re
     let refused = claim_from(backend, &moved, "claim-2", 1, stopped.continuation.as_ref()).await;
 
     assert_invalid(
-        refused,
+        &refused,
         "a continuation that names the queue of another group",
     );
     let fresh = claim_of(backend, &moved, "claim-2", 1).await?;
@@ -866,7 +866,7 @@ pub async fn f312_a_continuation_of_the_registration_with_something_after_its_po
     let refused = claim_from(backend, &responder, "claim-2", 5, Some(&extended)).await;
 
     assert_invalid(
-        refused,
+        &refused,
         "a continuation of the registration with something after its position",
     );
     let continued = claim_from(

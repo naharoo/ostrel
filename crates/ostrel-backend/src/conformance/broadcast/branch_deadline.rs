@@ -56,7 +56,9 @@ impl Standing {
         fixture.clock().set(retry_at)?;
         let queue_expires_at = match end {
             AnotherEnd::QueueExpired(_) => later(retry_at, QUEUE_WAIT),
-            _ => fleet.call.deadline,
+            AnotherEnd::HandlerFailed
+            | AnotherEnd::LeaseLost
+            | AnotherEnd::RetryableErrorWithNoRetryLeft => fleet.call.deadline,
         };
         let dispatched = backend
             .dispatch(&fleet.call_id(), retry_branch("eu", 2, queue_expires_at))
