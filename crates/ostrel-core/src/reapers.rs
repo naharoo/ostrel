@@ -12,6 +12,7 @@ use ostrel_config::HousekeepingConfig;
 use ostrel_proto::identifiers::NodeId;
 use tracing::{Instrument as _, Span};
 
+use crate::armed_waits::{announced, reaper_label};
 use crate::attempt_lease::{AttemptLeaseEnded, lease_lost};
 use crate::attempt_timeout::{TimedOutAttempt, stop_timed_out_attempt};
 use crate::call_deadline::{DeadlineReached, deadline_due};
@@ -154,13 +155,14 @@ impl<'a> Reapers<'a> {
     /// node does.
     pub async fn run_until(&self, kind: ExpiryKind, stop: impl Future<Output = ()>) {
         let mut stop = std::pin::pin!(stop);
+        let label = reaper_label(kind);
         loop {
             tokio::select! {
                 () = &mut stop => {
                     self.release_held(kind).await;
                     return;
                 }
-                () = wait_a_jittered(self.dispatcher.local_clock(), self.interval, &self.jitter) => {}
+                () = announced(&label, wait_a_jittered(self.dispatcher.local_clock(), self.interval, &self.jitter)) => {}
             }
             match self.pass(kind).await {
                 Ok(pass) => tracing::debug!(?pass, "a reaper handled what was due"),

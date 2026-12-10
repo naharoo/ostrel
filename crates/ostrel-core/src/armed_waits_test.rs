@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
@@ -12,7 +13,7 @@ use super::*;
 const WAIT: Duration = Duration::from_secs(10);
 
 fn clock() -> ManualClock {
-    ManualClock::new(Ts::try_from(1_000_000_000_i64).unwrap())
+    ManualClock::new(Ts::UNIX_EPOCH)
 }
 
 fn poll<F: Future>(future: std::pin::Pin<&mut F>) -> Poll<F::Output> {
@@ -27,8 +28,7 @@ fn armed(generation: u64, asleep: bool) -> Armed {
 fn a_wait_nobody_polled_is_not_announced() {
     let waits = Waits::new();
     let clock = clock();
-    let wait = pin!(waits.announced("loop", wait_on(&clock, WAIT)));
-    drop(wait);
+    let _wait = pin!(waits.announced("loop", wait_on(&clock, WAIT)));
 
     assert_eq!(waits.snapshot(), BTreeMap::new());
 }
@@ -72,7 +72,9 @@ fn a_clock_that_stops_short_of_the_wait_leaves_the_loop_asleep() {
     let mut wait = pin!(waits.announced("loop", wait_on(&clock, WAIT)));
     assert_eq!(poll(wait.as_mut()), Poll::Pending);
 
-    clock.advance(WAIT - Duration::from_micros(1)).unwrap();
+    clock
+        .advance(WAIT.checked_sub(Duration::from_micros(1)).unwrap())
+        .unwrap();
 
     assert_eq!(
         waits.snapshot(),
@@ -129,21 +131,21 @@ fn a_wait_dropped_before_the_clock_reached_it_is_not_asleep() {
 /// lands between the registering of a wait and its being announced does.
 struct MovedWhileRegistering<'a> {
     clock: &'a ManualClock,
+    until: Ts,
     sleep: Option<ostrel_backend::Sleep<'a>>,
 }
 
 impl Future for MovedWhileRegistering<'_> {
     type Output = ();
 
+    #[expect(clippy::unwrap_used, reason = "a test double that only runs in a test")]
     fn poll(mut self: std::pin::Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
-        let clock = self.clock;
+        let (clock, until) = (self.clock, self.until);
         let registered = self.sleep.is_some();
-        let sleep = self
-            .sleep
-            .get_or_insert_with(|| clock.sleep_until(instant_after(clock.now(), WAIT).unwrap()));
+        let sleep = self.sleep.get_or_insert_with(|| clock.sleep_until(until));
         let polled = sleep.as_mut().poll(context);
         if !registered {
-            clock.advance(WAIT).unwrap();
+            clock.set(until).unwrap();
             return Poll::Pending;
         }
         polled
@@ -158,6 +160,7 @@ fn a_move_between_registering_the_wait_and_announcing_it_leaves_the_loop_not_asl
         "loop",
         MovedWhileRegistering {
             clock: &clock,
+            until: instant_after(clock.now(), WAIT).unwrap(),
             sleep: None
         }
     ));
@@ -195,10 +198,10 @@ fn loops_of_different_labels_are_announced_apart() {
 #[test]
 fn the_label_of_a_reaper_names_its_kind() {
     assert_eq!(
-        reaper_label(ExpiryKind::AttemptLease),
+        reaper_label(ExpiryKind::AttemptLease).to_string(),
         "reaper:attempt_lease"
     );
-    assert_eq!(reaper_label(ExpiryKind::Wait), "reaper:wait");
+    assert_eq!(reaper_label(ExpiryKind::Wait).to_string(), "reaper:wait");
 }
 
 #[test]

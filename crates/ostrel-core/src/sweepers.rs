@@ -7,6 +7,7 @@ use ostrel_backend::types::{Capabilities, SweepKind};
 use ostrel_backend::{Backend, BackendError, Clock};
 use ostrel_config::HousekeepingConfig;
 
+use crate::armed_waits::{SWEEPER_LABEL, announced};
 use crate::jitter::{IntervalJitter, wait_a_jittered};
 
 /// The record families the core loop's calls leave behind: a terminal call and the result it kept once their
@@ -84,7 +85,7 @@ impl<'a> Sweepers<'a> {
         loop {
             tokio::select! {
                 () = &mut stop => return,
-                () = wait_a_jittered(self.clock, self.interval, &self.jitter) => {}
+                () = announced(&SWEEPER_LABEL, wait_a_jittered(self.clock, self.interval, &self.jitter)) => {}
             }
             let pass = self.pass().await;
             tracing::debug!(?pass, "a sweep deleted what nothing reads any more");
