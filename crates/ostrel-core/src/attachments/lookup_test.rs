@@ -267,6 +267,33 @@ fn a_broadcast_in_progress_is_found_in_progress_with_nothing_decided() {
 }
 
 #[test]
+fn a_broadcast_in_progress_reports_the_attempts_of_all_its_branches() {
+    let call_id = CallId::generate();
+    let mut retried = broadcast(call_id, CallState::Running);
+    let dispatched = |numbers: &[u32]| -> Vec<DispatchedAttempt> {
+        numbers
+            .iter()
+            .map(|number| DispatchedAttempt {
+                attempt: AttemptNumber::try_from(*number).expect("a valid attempt number"),
+                span_id: SpanId::from_nonzero(std::num::NonZeroU64::MIN),
+            })
+            .collect()
+    };
+    retried.branches[0].dispatched = dispatched(&[1, 2]);
+    retried.branches[1].dispatched = dispatched(&[1]);
+
+    let found = Found::of_record(call_id, Some(&retried)).expect("a Broadcast is read");
+
+    let Found::InProgress { progress, .. } = found else {
+        panic!("a running Broadcast is in progress");
+    };
+    assert_eq!(
+        progress.attempts, 3,
+        "an attachment that gives up reports the attempts of every branch"
+    );
+}
+
+#[test]
 fn a_broadcast_whose_outcome_is_decided_is_completed_and_carries_the_outcome_and_the_branches() {
     let call_id = CallId::generate();
     let mut deciding = broadcast(call_id, CallState::Running);
