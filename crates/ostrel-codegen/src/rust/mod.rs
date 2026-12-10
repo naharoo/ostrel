@@ -634,7 +634,10 @@ fn attach_method(service: &Service, op: &Op) -> Vec<String> {
         &format!("Result<{attachment}, CallError<{}>>", error_of(service, op)),
     ));
     lines.extend([
-        "        match self.ostrel.attach(call_id, None).await {".to_owned(),
+        format!(
+            "        match self.ostrel.attach_expecting(&self.{}, call_id, None).await {{",
+            method_of(op)
+        ),
         format!(
             "            Ok(Attachment::Running(handle)) => Ok({attachment}::Running({handle} {{"
         ),

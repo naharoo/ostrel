@@ -417,7 +417,7 @@ impl Client {
     async fn attach_following(
         &self,
         call_id: CallId,
-        _expected_op: Option<&OpId>,
+        expected_op: Option<&OpId>,
         timeout: Option<CallTimeout>,
         following: Following,
     ) -> Result<Joined, Failure> {
@@ -429,7 +429,7 @@ impl Client {
                     timeout: timeout.map(CallTimeout::into_wire),
                     trace: None,
                     on_behalf_of: String::new(),
-                    expected_op: String::new(),
+                    expected_op: expected_op.map(ToString::to_string).unwrap_or_default(),
                 },
                 following,
             )
