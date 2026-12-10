@@ -1,3 +1,4 @@
+use super::samples::attempt_span_id;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::time::Duration;
@@ -9,6 +10,7 @@ use ostrel_proto::identifiers::{
 };
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
 
+use super::samples::span_id;
 use crate::types::{
     AttemptProgress, AttemptResult, AuditEvent, AuditFilter, CallFilter, CallSelector,
     CancelRequest, Channel, ClaimId, ClaimRequest, CollectRule, DispatchSpec, Event, ExpiryId,
@@ -148,7 +150,18 @@ async fn call_expiry_and_notification_methods(
         outcome(
             "claim_expired",
             backend
-                .claim_expired(ExpiryKind::CallDeadline, 1, s.ttl)
+                .claim_expired(
+                    parse::<ClaimId>("claim-1"),
+                    ExpiryKind::CallDeadline,
+                    1,
+                    s.ttl,
+                )
+                .await,
+        ),
+        outcome(
+            "release_expired",
+            backend
+                .release_expired(ExpiryKind::CallDeadline, &parse::<ClaimId>("claim-1"))
                 .await,
         ),
         outcome(
@@ -285,12 +298,14 @@ impl Samples {
             dispatch_grace: self.ttl,
             dedup: None,
             quotas: Vec::new(),
+            span_id: span_id("every method"),
         }
     }
 
     fn dispatch_spec(&self) -> DispatchSpec {
         DispatchSpec {
             target: Target::Group {
+                span_id: attempt_span_id(),
                 branch: Branch::Unicast,
                 group: self.group.clone(),
             },
@@ -309,6 +324,7 @@ impl Samples {
             node_id: self.node_id,
             max: 1,
             lease_ttl: self.ttl,
+            continuation: None,
         }
     }
 

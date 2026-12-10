@@ -16,6 +16,7 @@ use crate::admission::caller::CallerAuth;
 use crate::admission::caller_options::CallOptions;
 use crate::admission::{AdmissionPipeline, AdmissionRequest, AdmittedCall};
 use crate::node_clock::NodeClock;
+use crate::span_id_draw::SpanIdDraw;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall, TransitionReply};
 use crate::test_support::{
     BACKEND_AHEAD, LOCAL_START_MICROS, ORDERS_CONTRACT, access_token, authz_defaults,
@@ -98,6 +99,7 @@ pub(super) fn housekeeping() -> HousekeepingConfig {
 
 pub(super) fn dispatcher<'a>(fixture: &'a Fixture, draw: GroupDraw<'a>) -> Dispatcher<'a> {
     Dispatcher::new(&fixture.backend, &fixture.clock, &housekeeping(), draw)
+        .drawing_span_ids_by(SpanIdDraw { below: &|_bound| 0 })
 }
 
 /// A draw that always answers the first candidate.
@@ -196,6 +198,9 @@ async fn a_dispatched_call_queues_its_invocation_in_the_group_that_was_selected(
                 call_id: fixture.admitted.call_id,
                 spec: DispatchSpec {
                     target: Target::Group {
+                        span_id: ostrel_backend::types::SpanId::from_nonzero(
+                            std::num::NonZeroU64::MIN
+                        ),
                         branch: Branch::Unicast,
                         group: "eu".parse().expect("the test group name is valid"),
                     },
@@ -210,6 +215,52 @@ async fn a_dispatched_call_queues_its_invocation_in_the_group_that_was_selected(
     assert_eq!(
         fixture.backend.state_of(&fixture.admitted.call_id),
         Some(CallState::Queued)
+    );
+}
+
+#[tokio::test]
+async fn a_dispatch_gives_its_attempt_the_id_its_draw_answers_and_draws_exactly_once() {
+    let fixture = fixture(CREATE).await;
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, vec![group("eu", 2, 4)]);
+    let next = std::sync::atomic::AtomicU64::new(500);
+    let draw = SpanIdDraw {
+        below: &|_bound| next.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+    };
+
+    dispatcher(&fixture, first())
+        .drawing_span_ids_by(draw)
+        .dispatch(&dispatchable(&fixture))
+        .await
+        .expect("the call is dispatched");
+
+    let sent: Vec<_> = fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| {
+            if let FakeCall::Dispatch { spec, .. } = call {
+                Some(spec.target)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        vec![Target::Group {
+            span_id: ostrel_backend::types::SpanId::from_nonzero(
+                std::num::NonZeroU64::new(501).unwrap()
+            ),
+            branch: Branch::Unicast,
+            group: "eu".parse().expect("the test group name is valid"),
+        }]
+    );
+    assert_eq!(
+        next.load(std::sync::atomic::Ordering::SeqCst),
+        501,
+        "one attempt was created, so one id was drawn"
     );
 }
 
@@ -1320,6 +1371,7 @@ mod retries {
     impl Node<'_> {
         fn dispatcher(&self) -> Dispatcher<'_> {
             Dispatcher::new(&self.fixture.backend, &self.clock, &housekeeping(), first())
+                .drawing_span_ids_by(SpanIdDraw { below: &|_bound| 0 })
         }
 
         async fn call(&self) -> DispatchableCall {
@@ -2248,6 +2300,7 @@ mod retries {
             &lease,
             &fixture.attempt,
             &BackoffDraw::UNIFORM,
+            &SpanIdDraw { below: &|_bound| 0 },
         )
         .await
         .expect("the lost lease ends the attempt");
@@ -2293,6 +2346,7 @@ mod retries {
             &lease,
             &fixture.attempt,
             &BackoffDraw::UNIFORM,
+            &SpanIdDraw { below: &|_bound| 0 },
         )
         .await
         .expect("the lost lease ends the attempt");

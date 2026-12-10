@@ -163,6 +163,7 @@ fn new_call_of(admitted_at: Ts, pattern: ExchangePattern, dispatch: Dispatch) ->
         dispatch_grace: DISPATCH_GRACE,
         dedup: None,
         quotas: Vec::new(),
+        span_id: ostrel_backend::types::SpanId::try_from([1; 8]).unwrap(),
     }
 }
 
@@ -210,6 +211,7 @@ async fn running(world: &World) -> AttemptRef {
             &call_id,
             DispatchSpec {
                 target: Target::Group {
+                    span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                     branch: Branch::Unicast,
                     group: group(),
                 },
@@ -230,10 +232,12 @@ async fn running(world: &World) -> AttemptRef {
             node_id: registration.node_id,
             max: 1,
             lease_ttl: Duration::from_secs(30),
+            continuation: None,
         })
         .await
         .expect("the invocation is claimed");
     claimed
+        .invocations
         .into_iter()
         .next()
         .expect("one invocation is claimed")
@@ -263,7 +267,7 @@ async fn every_method_is_forwarded_and_timed_under_its_own_name() {
 
     let called = call_every_method(&world.metered).await;
 
-    assert_eq!(called.len(), 43, "the port has 43 async methods");
+    assert_eq!(called.len(), 44, "the port has 44 async methods");
     for call in &called {
         assert_eq!(
             world.total(
@@ -606,7 +610,12 @@ async fn the_entries_a_reaper_claimed_are_counted_by_their_kind() {
 
     let claimed = world
         .metered
-        .claim_expired(ExpiryKind::Dispatch, 10, Duration::from_secs(30))
+        .claim_expired(
+            ClaimId::generate(),
+            ExpiryKind::Dispatch,
+            10,
+            Duration::from_secs(30),
+        )
         .await
         .expect("the entries are claimed");
 
@@ -624,11 +633,21 @@ async fn a_claim_the_backend_answered_or_refused_counts_no_reaper_pass() {
 
     let failed = world
         .metered
-        .claim_expired(ExpiryKind::Dispatch, 10, Duration::from_secs(30))
+        .claim_expired(
+            ClaimId::generate(),
+            ExpiryKind::Dispatch,
+            10,
+            Duration::from_secs(30),
+        )
         .await;
     world
         .metered
-        .claim_expired(ExpiryKind::Dispatch, 10, Duration::from_secs(30))
+        .claim_expired(
+            ClaimId::generate(),
+            ExpiryKind::Dispatch,
+            10,
+            Duration::from_secs(30),
+        )
         .await
         .expect("the entries are claimed");
 
@@ -686,7 +705,12 @@ async fn a_pass_that_found_nothing_due_counts_nothing() {
 
     let claimed = world
         .metered
-        .claim_expired(ExpiryKind::Dispatch, 10, Duration::from_secs(30))
+        .claim_expired(
+            ClaimId::generate(),
+            ExpiryKind::Dispatch,
+            10,
+            Duration::from_secs(30),
+        )
         .await
         .expect("the entries are claimed");
 
@@ -788,10 +812,12 @@ async fn claimed_in(world: &World, group: GroupName, session: &str) -> AttemptRe
             node_id: registration.node_id,
             max: 1,
             lease_ttl: Duration::from_secs(30),
+            continuation: None,
         })
         .await
         .expect("the invocation is claimed");
     claimed
+        .invocations
         .into_iter()
         .next()
         .expect("one invocation is claimed")
@@ -825,6 +851,7 @@ async fn a_resolution_is_counted_under_the_pattern_and_the_group_its_move_names(
             &call_id,
             DispatchSpec {
                 target: Target::Group {
+                    span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                     branch: Branch::Unicast,
                     group: billing.clone(),
                 },
@@ -898,7 +925,15 @@ async fn each_branch_of_a_broadcast_is_counted_under_its_own_group() {
             &call_id,
             DispatchSpec {
                 target: Target::Broadcast {
-                    groups: vec![eu.clone(), us.clone()],
+                    branches: [eu.clone(), us.clone()]
+                        .into_iter()
+                        .map(|group| ostrel_backend::types::BranchTarget {
+                            group,
+                            span_id: ostrel_backend::types::SpanId::from_nonzero(
+                                std::num::NonZeroU64::MIN,
+                            ),
+                        })
+                        .collect(),
                 },
                 attempt: AttemptNumber::FIRST,
                 queue_expires_at: later(world.backend_time(), Duration::from_secs(30)),
@@ -989,7 +1024,10 @@ async fn a_result_the_backend_queued_again_counts_one_redelivery_in_the_group_of
             .complete(
                 &attempt,
                 retryable_error(),
-                Next::Redeliver { queue_expires_at },
+                Next::Redeliver {
+                    span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
+                    queue_expires_at,
+                },
             )
             .await
             .expect("the result is answered");

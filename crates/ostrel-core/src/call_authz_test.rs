@@ -87,6 +87,7 @@ fn record(call_id: CallId, op: &str, client_id: &str, scope: &str) -> CallRecord
         cancel: None,
         collect: None,
         branches: vec![BranchRecord {
+            dispatched: Vec::new(),
             queued_group: None,
             branch: Branch::Unicast,
             state: CallState::Running,
@@ -101,6 +102,7 @@ fn record(call_id: CallId, op: &str, client_id: &str, scope: &str) -> CallRecord
         progress: None,
         outcome: None,
         expires_at: None,
+        span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
     }
 }
 

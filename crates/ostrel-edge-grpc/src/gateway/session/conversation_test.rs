@@ -1,9 +1,9 @@
 use std::time::Duration;
 
 use ostrel_core::responders::{
-    AttemptHeartbeat as ReportedAttempt, AttemptState, BackendError, Invocation, LeaseState,
-    ProgressReport, RegisterError, RegisterRefused, RegistrationError, ReportedResult,
-    ResultRefused, RevisionNumber, Unauthenticated, UnknownRegistration,
+    AttemptHeartbeat as ReportedAttempt, AttemptState, BackendError, ClaimContinuation, Invocation,
+    LeaseState, ProgressReport, RegisterError, RegisterRefused, RegistrationError, ReportId,
+    ReportedResult, ResultRefused, RevisionNumber, Unauthenticated, UnknownRegistration,
 };
 use ostrel_proto::identifiers::{AttemptRef, CallId, RegId};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -181,6 +181,43 @@ async fn a_registration_with_no_credits_is_sent_no_invocation() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_claim_that_stopped_at_the_bound_is_gone_on_from_at_once_without_a_wake_or_a_tick() {
+    let node = FakeNode::new().claiming_every(Duration::from_hours(24));
+    let attempt = attempt_of(CallId::generate());
+    node.will_claim_stopping_at(Vec::new(), "left-here")
+        .will_claim(Ok(vec![claimed(attempt.clone())]));
+    let mut session = registered_session(&node).await;
+    let before = Instant::now();
+
+    session.send(grant(1)).await;
+
+    let Some(Server::Invocation(invocation)) = session.next_frame().await.frame else {
+        panic!("an invocation frame");
+    };
+    assert_eq!(invocation.r#ref, Some(wire_attempt(&attempt)));
+    assert_eq!(
+        Instant::now(),
+        before,
+        "no time passed on the paused clock: neither the claim tick nor a wake made the second claim"
+    );
+    let asked = node.asked();
+    assert_eq!(asked.claimed, vec![reg_id(), reg_id()]);
+    assert_eq!(
+        asked
+            .claims
+            .iter()
+            .map(|(_, claim)| claim
+                .as_ref()
+                .and_then(|pending| pending.continuation.clone()))
+            .collect::<Vec<_>>(),
+        vec![
+            None,
+            Some(ClaimContinuation::try_from("left-here").expect("not empty"))
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_credits_a_responder_grants_are_added_to_the_ones_it_has() {
     let node = FakeNode::new();
     let first = attempt_of(CallId::generate());
@@ -343,7 +380,12 @@ async fn a_heartbeat_hands_the_progress_it_carries_to_the_node_with_its_attempt(
         vec![vec![ReportedAttempt {
             attempt,
             progress: Some(
-                ProgressReport::new(Some(60), "most of it".to_owned()).expect("a valid report")
+                ProgressReport::new(
+                    Some(60),
+                    "most of it".to_owned(),
+                    ReportId::from_nonzero(std::num::NonZeroU64::MIN)
+                )
+                .expect("a valid report")
             ),
         }]]
     );

@@ -3,7 +3,8 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
 use ostrel_backend::types::{
-    AttemptRecord, BranchRecord, CancelMark, CollectRule, DedupRef, SessionId, StoppingMark,
+    AttemptRecord, BranchRecord, CancelMark, CollectRule, DedupRef, DispatchedAttempt, SessionId,
+    StoppingMark,
 };
 use ostrel_proto::identifiers::{AttemptNumber, Branch};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, Progress};
@@ -14,6 +15,8 @@ use super::*;
 use crate::error::RedisBackendError;
 use crate::test_support::{sample_call, ts};
 
+const CALL_SPAN: &str = "b7ad6b7169203331";
+const ATTEMPT_SPAN: &str = "00f067aa0ba902b7";
 const REG: &str = "r_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
 const NODE: &str = "n_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
 
@@ -75,6 +78,7 @@ fn attempt_row_with(stopping: Value, outcome: Value, ended_at: Value) -> Value {
         outcome,
         ended_at,
         text("client-a"),
+        text(ATTEMPT_SPAN),
     ])
 }
 
@@ -93,6 +97,7 @@ fn branch_row_pending(state: &str, outcome: Value, attempts: Vec<Value>, pending
         Value::Array(attempts),
         pending,
         no_outcome(),
+        Value::Array(Vec::new()),
     ])
 }
 
@@ -101,7 +106,9 @@ fn queued_branch_row(group: &str) -> Value {
         unreachable!("a branch row is an array")
     };
     fields.pop();
+    fields.pop();
     fields.push(texts(&[group]));
+    fields.push(Value::Array(Vec::new()));
     Value::Array(fields)
 }
 
@@ -120,6 +127,7 @@ fn call_reply_expiring(
     let Value::Array(mut fields) = call_reply(record, state, outcome, branch) else {
         unreachable!("a call reply is an array");
     };
+    let span = fields.pop().unwrap();
     let decided = fields.pop().unwrap();
     let collect = fields.pop().unwrap();
     let wait_until = fields.pop().unwrap();
@@ -128,6 +136,7 @@ fn call_reply_expiring(
     fields.push(wait_until);
     fields.push(collect);
     fields.push(decided);
+    fields.push(span);
     Value::Array(fields)
 }
 
@@ -155,6 +164,7 @@ fn call_reply_with(
         no_outcome(),
         no_outcome(),
         no_outcome(),
+        text(CALL_SPAN),
     ])
 }
 
@@ -173,11 +183,13 @@ fn record_of(record: &CallRecordInit, state: CallState, branch: BranchRecord) ->
         progress: None,
         outcome: None,
         expires_at: None,
+        span_id: CALL_SPAN.parse().unwrap(),
     }
 }
 
 fn unicast_branch(state: CallState) -> BranchRecord {
     BranchRecord {
+        dispatched: Vec::new(),
         queued_group: None,
         branch: Branch::Unicast,
         state,
@@ -292,6 +304,7 @@ fn reads_the_claimed_attempts_of_a_branch() {
         stopping: None,
         outcome: None,
         ended_at: None,
+        span_id: ATTEMPT_SPAN.parse().unwrap(),
     };
     assert_eq!(
         stored,
@@ -531,7 +544,10 @@ fn reads_the_cancel_mark_and_progress_report_of_a_call() {
             text("caller gave up"),
             text("client-a"),
         ]),
-        Value::Array(vec![Value::BulkString(report.encode_to_vec())]),
+        Value::Array(vec![
+            Value::BulkString(report.encode_to_vec()),
+            Value::Int(5_000),
+        ]),
     ))
     .unwrap();
 
@@ -543,7 +559,10 @@ fn reads_the_cancel_mark_and_progress_report_of_a_call() {
                 reason: "caller gave up".to_owned(),
                 by: "client-a".to_owned(),
             }),
-            progress: Some(report),
+            progress: Some(Progress {
+                at: Some(ts(5_000).into()),
+                ..report
+            }),
             ..record_of(
                 &record,
                 CallState::Running,
@@ -770,6 +789,7 @@ fn reads_the_hashes_a_call_names_its_dedup_record_by() {
     ) else {
         unreachable!("a call reply is an array");
     };
+    let span = fields.pop().unwrap();
     let decided = fields.pop().unwrap();
     let collect = fields.pop().unwrap();
     let wait_until = fields.pop().unwrap();
@@ -780,6 +800,7 @@ fn reads_the_hashes_a_call_names_its_dedup_record_by() {
     fields.push(wait_until);
     fields.push(collect);
     fields.push(decided);
+    fields.push(span);
 
     let call = stored_call(Value::Array(fields)).unwrap().unwrap();
 
@@ -808,6 +829,7 @@ fn a_dedup_reference_that_is_not_two_hashes_is_unexpected() {
         ) else {
             unreachable!("a call reply is an array");
         };
+        let span = fields.pop().unwrap();
         let decided = fields.pop().unwrap();
         let collect = fields.pop().unwrap();
         let wait_until = fields.pop().unwrap();
@@ -818,6 +840,7 @@ fn a_dedup_reference_that_is_not_two_hashes_is_unexpected() {
         fields.push(wait_until);
         fields.push(collect);
         fields.push(decided);
+        fields.push(span);
 
         assert!(stored_call(Value::Array(fields)).is_err());
     }
@@ -834,12 +857,14 @@ fn reads_a_waiting_call_with_the_end_of_its_wait() {
     ) else {
         unreachable!("a call reply is an array");
     };
+    let span = fields.pop().unwrap();
     let decided = fields.pop().unwrap();
     let collect = fields.pop().unwrap();
     fields.pop();
     fields.push(Value::Array(vec![Value::Int(21_000)]));
     fields.push(collect);
     fields.push(decided);
+    fields.push(span);
 
     let stored = stored_call(Value::Array(fields)).unwrap().unwrap();
 
@@ -872,10 +897,12 @@ fn with_collect_and_decided(reply: Value, collect: Value, decided: Value) -> Val
     let Value::Array(mut fields) = reply else {
         unreachable!("a call reply is an array");
     };
+    let span = fields.pop().unwrap();
     fields.pop();
     fields.pop();
     fields.push(collect);
     fields.push(decided);
+    fields.push(span);
     Value::Array(fields)
 }
 
@@ -989,5 +1016,124 @@ fn reads_the_decided_outcome_with_the_result_of_each_branch() {
     assert_eq!(
         decided.branches[0].outcome.as_ref().unwrap().call_id,
         record.call_id
+    );
+}
+
+#[test]
+fn a_span_id_that_is_not_one_is_unexpected_on_a_call_and_on_an_attempt() {
+    let record = sample_call().record;
+    let found = "bulk-string('\"zz\"')";
+
+    let Value::Array(mut fields) = call_reply(
+        &record,
+        "ADMITTED",
+        no_outcome(),
+        branch_row("ADMITTED", no_outcome(), Vec::new()),
+    ) else {
+        unreachable!("a call reply is an array");
+    };
+    fields.pop();
+    fields.push(text("zz"));
+    assert_unexpected(
+        &stored_call(Value::Array(fields)).unwrap_err(),
+        "a span id",
+        found,
+    );
+
+    let Value::Array(mut attempt) = attempt_row() else {
+        unreachable!("an attempt row is an array");
+    };
+    attempt.pop();
+    attempt.push(text("zz"));
+    let error = stored_call(call_reply(
+        &record,
+        "RUNNING",
+        no_outcome(),
+        branch_row("RUNNING", no_outcome(), vec![Value::Array(attempt)]),
+    ))
+    .unwrap_err();
+    assert_unexpected(&error, "a span id", found);
+}
+
+#[test]
+fn a_report_stored_before_reports_were_stamped_reads_no_time() {
+    let record = sample_call().record;
+    let report = Progress {
+        percent: Some(40),
+        message: "40% done".to_owned(),
+        at: Some(ts(9_000).into()),
+    };
+
+    let stored = stored_call(call_reply_with(
+        &record,
+        "RUNNING",
+        no_outcome(),
+        branch_row("RUNNING", no_outcome(), Vec::new()),
+        no_outcome(),
+        Value::Array(vec![Value::BulkString(report.encode_to_vec())]),
+    ))
+    .unwrap();
+
+    assert_eq!(
+        stored.and_then(|call| call.progress),
+        Some(Progress { at: None, ..report })
+    );
+}
+
+#[test]
+fn a_report_that_has_a_time_but_no_text_is_a_report_with_that_time() {
+    let record = sample_call().record;
+
+    let stored = stored_call(call_reply_with(
+        &record,
+        "RUNNING",
+        no_outcome(),
+        branch_row("RUNNING", no_outcome(), Vec::new()),
+        no_outcome(),
+        Value::Array(vec![text(""), Value::Int(7)]),
+    ))
+    .unwrap();
+
+    assert_eq!(
+        stored.and_then(|call| call.progress),
+        Some(Progress {
+            at: Some(ts(7).into()),
+            ..Progress::default()
+        })
+    );
+}
+
+#[test]
+fn reads_the_span_id_of_each_attempt_a_dispatch_created_claimed_or_not() {
+    let Value::Array(mut fields) = branch_row("QUEUED", no_outcome(), Vec::new()) else {
+        unreachable!("a branch row is an array")
+    };
+    fields.pop();
+    fields.push(Value::Array(vec![
+        Value::Array(vec![Value::Int(1), text("00f067aa0ba902b7")]),
+        Value::Array(vec![Value::Int(2), text("0000000000000001")]),
+    ]));
+
+    let record = stored_call(call_reply(
+        &sample_call().record,
+        "QUEUED",
+        no_outcome(),
+        Value::Array(fields),
+    ))
+    .unwrap()
+    .unwrap();
+
+    assert_eq!(
+        record.branches[0].dispatched,
+        vec![
+            DispatchedAttempt {
+                attempt: AttemptNumber::try_from(1).unwrap(),
+                span_id: "00f067aa0ba902b7".parse().unwrap(),
+            },
+            DispatchedAttempt {
+                attempt: AttemptNumber::try_from(2).unwrap(),
+                span_id: "0000000000000001".parse().unwrap(),
+            },
+        ]
     );
 }

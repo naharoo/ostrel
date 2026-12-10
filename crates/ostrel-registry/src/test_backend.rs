@@ -15,12 +15,12 @@ use futures_core::Stream;
 use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallState, CallSummary, CancelRequest, CancelResult,
-    Capabilities, Channel, ClaimRequest, Completion, ContractChange, ContractChanges, DedupRecord,
-    DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, Invocation,
-    LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal,
-    Registration, RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
-    Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition,
-    WrappedDek,
+    Capabilities, Channel, ClaimId, ClaimRequest, Claimed, Completion, ContractChange,
+    ContractChanges, DedupRecord, DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind,
+    GroupInfo, LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter,
+    RegRenewal, Registration, RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber,
+    RevisionWrite, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
+    Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, BackendError, Result};
 use ostrel_proto::canonical_descriptor_set::canonicalize;
@@ -562,7 +562,7 @@ impl Backend for FakeBackend {
         refused("dispatch")
     }
 
-    async fn claim_invocations(&self, _c: ClaimRequest) -> Result<Vec<Invocation>> {
+    async fn claim_invocations(&self, _c: ClaimRequest) -> Result<Claimed> {
         refused("claim_invocations")
     }
 
@@ -656,11 +656,16 @@ impl Backend for FakeBackend {
 
     async fn claim_expired(
         &self,
+        _claim_id: ClaimId,
         _kind: ExpiryKind,
         _batch: u32,
         _claim_ttl: Duration,
     ) -> Result<Vec<Expired>> {
         refused("claim_expired")
+    }
+
+    async fn release_expired(&self, _kind: ExpiryKind, _claim_id: &ClaimId) -> Result<()> {
+        refused("release_expired")
     }
 
     async fn ack_expired(&self, _kind: ExpiryKind, _ids: &[ExpiryId]) -> Result<()> {

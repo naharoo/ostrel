@@ -4,7 +4,7 @@ use std::num::NonZeroU32;
 
 use ostrel_backend::types::{
     AttemptRecord, BranchRecord, CallRecord, CallState, CancelMark, CollectRule, DecidedOutcome,
-    DedupRef, SessionId, StoppingMark,
+    DedupRef, DispatchedAttempt, SessionId, StoppingMark,
 };
 use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::Ts;
@@ -73,6 +73,7 @@ pub(crate) fn stored_call(reply: Value) -> Result<Option<CallRecord>, BackendErr
             let wait_until = optional_ts(reply.nested()?)?;
             let collect = collect_rule(reply.nested()?)?;
             let decided_outcome = decided_outcome(reply.nested()?, &init.call_id)?;
+            let span_id = reply.span_id()?;
             reply.finish()?;
             Ok(Some(CallRecord {
                 init,
@@ -88,6 +89,7 @@ pub(crate) fn stored_call(reply: Value) -> Result<Option<CallRecord>, BackendErr
                 progress,
                 outcome,
                 expires_at,
+                span_id,
             }))
         }
         _ => Err(reply.unknown_tag(&tag)),
@@ -169,7 +171,7 @@ pub(crate) fn state(fields: &mut Fields) -> Result<CallState> {
 }
 
 /// Reads `branch, state, current_attempt, retries, redeliveries, [outcome], [attempt…], [pending outcome],
-/// [queued group]`.
+/// [queued group], [dispatched attempt…]`.
 fn branch(mut row: Fields, call_id: &str) -> Result<BranchRecord> {
     let branch = row.parse()?;
     let state = state(&mut row)?;
@@ -192,8 +194,15 @@ fn branch(mut row: Fields, call_id: &str) -> Result<BranchRecord> {
         group_field.finish()?;
         Some(group)
     };
+    let dispatched = row
+        .nested()?
+        .rows()?
+        .into_iter()
+        .map(dispatched_attempt)
+        .collect::<Result<_>>()?;
     row.finish()?;
     Ok(BranchRecord {
+        dispatched,
         branch,
         state,
         current_attempt,
@@ -206,8 +215,19 @@ fn branch(mut row: Fields, call_id: &str) -> Result<BranchRecord> {
     })
 }
 
+/// Reads `attempt, span id` of an attempt a dispatch or a redelivery created.
+fn dispatched_attempt(mut row: Fields) -> Result<DispatchedAttempt> {
+    let attempt = row.attempt_number()?;
+    let text = row.text()?;
+    let span_id = text
+        .parse()
+        .map_err(|_malformed| row.unexpected("a span id", &text_value(&text)))?;
+    row.finish()?;
+    Ok(DispatchedAttempt { attempt, span_id })
+}
+
 /// Reads `attempt, group, reg_id, session, node, [label, value, …], claimed_at, lease_expires_at, [stopping],
-/// [outcome], [ended_at], client`.
+/// [outcome], [ended_at], client, span id`.
 fn attempt(mut row: Fields) -> Result<AttemptRecord> {
     let attempt = row.attempt_number()?;
     let group = row.parse()?;
@@ -227,6 +247,7 @@ fn attempt(mut row: Fields) -> Result<AttemptRecord> {
     let outcome = read_outcome(row.nested()?)?;
     let ended_at = optional_ts(row.nested()?)?;
     let client_id = row.text()?;
+    let span_id = row.span_id()?;
     row.finish()?;
     Ok(AttemptRecord {
         attempt,
@@ -241,6 +262,7 @@ fn attempt(mut row: Fields) -> Result<AttemptRecord> {
         stopping,
         outcome,
         ended_at,
+        span_id,
     })
 }
 
@@ -258,7 +280,8 @@ fn cancel_mark(mut fields: Fields) -> Result<Option<CancelMark>> {
     Ok(Some(mark))
 }
 
-/// Reads nothing, for no progress report, or the latest report encoded.
+/// Reads nothing, for no progress report, or the latest report encoded and the Backend time it was recorded at,
+/// which a report recorded before reports were stamped lacks.
 fn progress(mut fields: Fields) -> Result<Option<Progress>> {
     if fields.is_empty() {
         return Ok(None);
@@ -270,8 +293,16 @@ fn progress(mut fields: Fields) -> Result<Option<Progress>> {
             &Value::BulkString(encoded.to_vec()),
         )
     })?;
+    let recorded_at = if fields.is_empty() {
+        None
+    } else {
+        Some(fields.ts()?.into())
+    };
     fields.finish()?;
-    Ok(Some(report))
+    Ok(Some(Progress {
+        at: recorded_at,
+        ..report
+    }))
 }
 
 /// Reads nothing, for an attempt that is not stopping, or `reason, since`.

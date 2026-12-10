@@ -607,6 +607,31 @@ async fn a_report_a_responder_makes_reaches_a_caller_that_lists_progress_and_sho
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_caller_that_lists_progress_reads_the_time_the_clock_had_when_each_report_was_recorded_and_an_equal_report_made_later_is_sent_again()
+-> Test {
+    let cluster = cluster_with(asking_for_progress()).await?;
+    let (mut session, attempt, mut caller, _call_id) = reported_call(&cluster, "progress").await?;
+
+    cluster.advance_clock(TWO_MINUTES).await?;
+    let first_at = cluster.clock_now()?;
+    heartbeat_reporting_progress(&mut session, &attempt, 40).await?;
+    let first = next_progress(&mut caller).await?;
+    cluster.advance_clock(PAST_THE_PROGRESS_WINDOW).await?;
+    let second_at = cluster.clock_now()?;
+    heartbeat_reporting_progress(&mut session, &attempt, 40).await?;
+    let second = next_progress(&mut caller).await?;
+
+    assert_eq!(first.at, Some(prost_types::Timestamp::from(first_at)));
+    assert_eq!(second.at, Some(prost_types::Timestamp::from(second_at)));
+    assert_eq!(
+        (second.percent, second.message.as_str()),
+        (first.percent, first.message.as_str()),
+        "the two reports are equal in everything but their time"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_frames_a_caller_is_sent_for_reports_made_in_quick_succession_are_some_of_them_in_order_and_the_last_is_the_last_report()
 -> Test {
     let cluster = cluster_with(asking_for_progress()).await?;

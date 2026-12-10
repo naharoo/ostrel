@@ -25,10 +25,9 @@ use std::time::Duration;
 use ostrel_auth::authz::AuthzDefaultRules;
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Backend;
-use ostrel_backend::types::{AttemptProgress, Registration, expires_at};
+use ostrel_backend::types::{AttemptProgress, Claimed, Registration, expires_at};
 use ostrel_config::{CapsConfig, HousekeepingConfig, RespondersConfig};
 use ostrel_proto::identifiers::{AttemptRef, GroupName, NodeId, OpId, RegId, Ts};
-use ostrel_proto::ostrel::gateway::v1::Progress;
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::op_policy::ClusterPolicy;
 use tokio::sync::mpsc;
@@ -52,11 +51,15 @@ pub use self::settings::{Capacity, InstanceLabels, InstanceLabelsError};
 use crate::dispatch::{Dispatcher, GroupDraw};
 use crate::node_clock::NodeClock;
 use crate::retry_decision::BackoffDraw;
+use crate::span_id_draw::SpanIdDraw;
 use crate::subscriptions::Subscriptions;
 /// The Backend types these use cases carry, re-exported for the driving adapter that serves a Session and
 /// may not depend on `ostrel-backend` itself.
 pub use ostrel_backend::BackendError;
-pub use ostrel_backend::types::{AttemptState, Invocation, LeaseState, RevisionNumber, SessionId};
+pub use ostrel_backend::types::{
+    AttemptState, ClaimContinuation, Invocation, LeaseState, ReportId, RevisionNumber, SessionId,
+    SpanId,
+};
 pub use ostrel_backend::types::{
     Channel as BackendChannel, Event as BackendEvent, QueueGroup as BackendQueueGroup,
 };
@@ -144,6 +147,11 @@ pub struct Resumed {
 /// `Wait` reaper.
 const WAKE_QUEUE_LEN: usize = 64;
 
+/// The most claims one turn of a registration makes in a row: claims that each stopped at the bound of what the
+/// Backend passes over in a queue. A turn that reaches it returns what it took, so the Session handles its
+/// frames, a Drain and its token before the next turn goes on from the continuation.
+pub const CLAIM_CHAIN_BOUND: u32 = 4;
+
 /// What a registration asks the wake loop of its node: to dispatch the calls waiting for these ops.
 #[derive(Debug, Clone)]
 pub struct WakeRequests(mpsc::Sender<Vec<OpId>>);
@@ -173,6 +181,7 @@ pub struct ResponderSessions<'a> {
     subscriptions: Subscriptions,
     waking: Option<Waking>,
     backoff: BackoffDraw<'a>,
+    span_ids: SpanIdDraw<'a>,
 }
 
 struct Waking {
@@ -209,6 +218,7 @@ impl<'a> ResponderSessions<'a> {
             subscriptions: Subscriptions::of_node(backend.capabilities(), node_id),
             waking: None,
             backoff: BackoffDraw::UNIFORM,
+            span_ids: SpanIdDraw::RANDOM,
         }
     }
 
@@ -217,6 +227,18 @@ impl<'a> ResponderSessions<'a> {
     #[must_use]
     pub fn backing_off_by(self, backoff: BackoffDraw<'a>) -> Self {
         Self { backoff, ..self }
+    }
+
+    /// The ids of the progress reports this node receives from its responders are drawn with `span_ids`.
+    #[must_use]
+    pub fn drawing_span_ids_by(self, span_ids: SpanIdDraw<'a>) -> Self {
+        Self { span_ids, ..self }
+    }
+
+    /// The id of a progress report the node has just received from a responder, which stays with the report for
+    /// every send of it to the Backend.
+    pub fn draw_report_id(&self) -> ReportId {
+        self.span_ids.draw_report_id()
     }
 
     /// A registration this node accepts dispatches the calls waiting for the responders of its ops at once,
@@ -446,21 +468,26 @@ impl<'a> ResponderSessions<'a> {
         if reported.is_empty() {
             return Ok(Vec::new());
         }
-        let attempts: Vec<&AttemptRef> = reported.iter().map(|entry| &entry.attempt).collect();
-        let entries: Vec<AttemptProgress> = reported
+        let sent = held.entries_of_pass(reported);
+        let attempts: Vec<&AttemptRef> = sent.iter().map(|entry| &entry.attempt).collect();
+        let entries: Vec<AttemptProgress> = sent
             .iter()
             .map(|entry| AttemptProgress {
                 attempt_ref: entry.attempt.clone(),
                 session_id: instance.session_id.clone(),
                 node_id: self.node_id,
                 lease_ttl: self.lease_ttl(),
-                progress: entry.progress.clone().map(Progress::from),
+                progress: entry.progress.as_ref().map(ProgressReport::reported),
             })
             .collect();
-        let states: Vec<(AttemptRef, AttemptState)> = self
-            .backend
-            .progress(&entries)
-            .await?
+        let answered = match self.backend.progress(&entries).await {
+            Ok(answered) => answered,
+            Err(error) => {
+                held.keep_unanswered_reports(&sent);
+                return Err(error);
+            }
+        };
+        let states: Vec<(AttemptRef, AttemptState)> = answered
             .into_iter()
             .zip(attempts)
             .map(|(state, attempt)| (attempt.clone(), state))
@@ -544,13 +571,40 @@ impl<'a> ResponderSessions<'a> {
                 "a claim whose answer stayed unknown past its replay window was given up; the attempts it may have taken end with their leases"
             );
         }
-        let Some(pending) = held
-            .pending_claim(&instance.session_id, reg_id)
-            .map_err(RegistrationError::UnknownRegistration)?
-        else {
-            return Ok(Vec::new());
-        };
-        let claimed = self
+        let mut invocations = Vec::new();
+        let mut made = 0_u32;
+        while made < CLAIM_CHAIN_BOUND && (made == 0 || held.is_continuing(reg_id)) {
+            let Some(pending) = held
+                .pending_claim(&instance.session_id, reg_id)
+                .map_err(RegistrationError::UnknownRegistration)?
+            else {
+                break;
+            };
+            made += 1;
+            match self.claim_once(instance, held, reg_id, pending).await {
+                Ok(Some(more)) => invocations.extend(more.invocations),
+                Ok(None) => break,
+                Err(error) if made == 1 => return Err(error),
+                Err(error) => {
+                    tracing::warn!(reason = %error, %reg_id, "a claim made again after one that stopped at the bound failed; what the earlier claims took is delivered");
+                    break;
+                }
+            }
+        }
+        Ok(invocations)
+    }
+
+    /// One claim call and what the registration records of its answer; `None` for the repeat of a claim whose
+    /// answer was unknown, which failed again.
+    async fn claim_once(
+        &self,
+        instance: &ResponderInstance,
+        held: &mut SessionRegistrations,
+        reg_id: &RegId,
+        pending: PendingClaim,
+    ) -> Result<Option<Claimed>, RegistrationError> {
+        let now = tokio::time::Instant::now();
+        let answered = self
             .backend
             .claim_invocations(ostrel_backend::types::ClaimRequest {
                 claim_id: pending.claim_id,
@@ -559,29 +613,32 @@ impl<'a> ResponderSessions<'a> {
                 node_id: self.node_id,
                 max: pending.max.get(),
                 lease_ttl: self.lease_ttl(),
+                continuation: pending.continuation.clone(),
             })
             .await;
-        let invocations = match claimed {
-            Ok(invocations) => invocations,
+        let claimed = match answered {
+            Ok(claimed) => claimed,
             Err(error) => {
                 let repeated = held
-                    .claim_failed(reg_id, &error, now)
+                    .claim_failed(reg_id, &error, now, pending.continuation)
                     .map_err(RegistrationError::UnknownRegistration)?;
                 if repeated {
                     tracing::debug!(reason = %error, %reg_id, "the repeat of a claim whose answer is unknown failed again");
-                    return Ok(Vec::new());
+                    return Ok(None);
                 }
                 return Err(RegistrationError::Backend(error));
             }
         };
         held.claimed(
             reg_id,
-            invocations
+            claimed
+                .invocations
                 .iter()
                 .map(|invocation| invocation.attempt_ref.clone()),
         )
         .map_err(RegistrationError::UnknownRegistration)?;
-        Ok(invocations)
+        held.continue_from(reg_id, claimed.continuation.clone());
+        Ok(Some(claimed))
     }
 
     /// The message types of an op, as the revision a call was admitted under declares them. Empty where this

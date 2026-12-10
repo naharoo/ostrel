@@ -27,7 +27,7 @@ impl State {
             .remove(&call_entry(ExpiryKind::Dispatch, *call_id));
         self.expiry.remove(&call_entry(ExpiryKind::Wait, *call_id));
         let allowed_groups = match &spec.target {
-            Target::Unassigned { allowed_groups } => allowed_groups.clone(),
+            Target::Unassigned { allowed_groups, .. } => allowed_groups.clone(),
             Target::Group { .. } | Target::Broadcast { .. } => None,
         };
         for invocation in invocations {

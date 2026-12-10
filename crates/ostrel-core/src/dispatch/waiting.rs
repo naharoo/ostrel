@@ -68,12 +68,15 @@ impl Dispatcher<'_> {
             GroupSelection::Targeted(group) => Target::Group {
                 branch: Branch::Unicast,
                 group: group.clone(),
+                span_id: self.span_ids.draw(),
             },
             GroupSelection::Any => Target::Unassigned {
                 allowed_groups: None,
+                span_id: self.span_ids.draw(),
             },
             GroupSelection::Preferred(groups) => Target::Unassigned {
                 allowed_groups: Some(groups.clone()),
+                span_id: self.span_ids.draw(),
             },
         };
         let spec = DispatchSpec {

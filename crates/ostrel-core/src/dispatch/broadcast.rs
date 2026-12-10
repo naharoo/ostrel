@@ -1,6 +1,8 @@
 //! The dispatch of a Broadcast: one branch for each group that has a live registration when the membership is read.
 
-use ostrel_backend::types::{CollectRule, DispatchSpec, GroupInfo, Target, Transition};
+use ostrel_backend::types::{
+    BranchTarget, CollectRule, DispatchSpec, GroupInfo, Target, Transition,
+};
 use ostrel_proto::identifiers::GroupName;
 
 use super::{DispatchError, DispatchableCall, Dispatched, Dispatcher, PreClaimOutcome};
@@ -40,7 +42,13 @@ impl Dispatcher<'_> {
         let queue_expires_at = call.wait_until().max(claimable_until);
         let spec = DispatchSpec {
             target: Target::Broadcast {
-                groups: groups.clone(),
+                branches: groups
+                    .iter()
+                    .map(|group| BranchTarget {
+                        group: group.clone(),
+                        span_id: self.span_ids.draw(),
+                    })
+                    .collect(),
             },
             attempt: call.attempt(),
             queue_expires_at,

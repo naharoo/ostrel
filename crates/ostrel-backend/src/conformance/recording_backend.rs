@@ -18,11 +18,12 @@ use ostrel_proto::ostrel::gateway::v1::{BranchResult, ExchangePattern, TraceCont
 use crate::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimRequest, Completion, ContractChanges, DedupRecord, DispatchSpec, Event,
-    EventStream, Expired, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState,
-    NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
-    RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq,
-    SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
+    Channel, ClaimId, ClaimRequest, Claimed, Completion, ContractChanges, DedupRecord,
+    DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo,
+    Invocation, LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter,
+    RegRenewal, Registration, RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber,
+    RevisionWrite, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
+    Transition, WrappedDek,
 };
 use crate::{Backend, BackendError, Clock, ManualClock, Result};
 
@@ -90,6 +91,7 @@ impl RecordingBackend {
             declared_errors: Vec::new(),
             progress_interval: None,
             attempt_deadline: None,
+            attempt_span_id: crate::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
         }
     }
 
@@ -211,9 +213,9 @@ impl Backend for RecordingBackend {
         self.refuse("dispatch")
     }
 
-    async fn claim_invocations(&self, _c: ClaimRequest) -> Result<Vec<Invocation>> {
+    async fn claim_invocations(&self, _c: ClaimRequest) -> Result<Claimed> {
         self.record("claim_invocations");
-        Ok(vec![Self::claimed_invocation()])
+        Ok(Claimed::complete(vec![Self::claimed_invocation()]))
     }
 
     async fn complete(
@@ -284,6 +286,7 @@ impl Backend for RecordingBackend {
 
     async fn claim_expired(
         &self,
+        _claim_id: ClaimId,
         _kind: ExpiryKind,
         _batch: u32,
         _claim_ttl: Duration,
@@ -295,6 +298,11 @@ impl Backend for RecordingBackend {
             .filter(|method| **method == "claim_expired")
             .count();
         Ok(vec![Self::claimed_expiry(claim)])
+    }
+
+    async fn release_expired(&self, _kind: ExpiryKind, _claim_id: &ClaimId) -> Result<()> {
+        self.record("release_expired");
+        Ok(())
     }
 
     async fn ack_expired(&self, _kind: ExpiryKind, _ids: &[ExpiryId]) -> Result<()> {

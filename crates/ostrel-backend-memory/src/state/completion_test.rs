@@ -27,6 +27,7 @@ fn a_retry_or_redelivery_follows_a_result_that_does_not_win() {
         (Next::RetryAt(ts(100)), CallState::Backoff),
         (
             Next::Redeliver {
+                span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                 queue_expires_at: ts(100),
             },
             CallState::Queued,

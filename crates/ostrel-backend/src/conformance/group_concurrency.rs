@@ -17,8 +17,8 @@ use super::retrying::{
     lost, of_attempt, queue_expired, run_leased, timed_out_for_retry,
 };
 use super::samples::{
-    ATTEMPT_LEASE_TTL, claim_request, dispatch_to, group, later, new_call, op, registration,
-    session, unicast_attempt,
+    ATTEMPT_LEASE_TTL, attempt_span_id, claim_request, dispatch_to, group, later, new_call, op,
+    redelivery_until, registration, session, unicast_attempt,
 };
 use super::scenarios::{
     GROUP, app_error, attempt_outcome, call_outcome, call_with_timers, decided, ok_result,
@@ -29,8 +29,9 @@ use super::{
 };
 use crate::types::{
     Admission, AttemptPhase, AttemptProgress, AttemptResult, CallState, CancelResult, Channel,
-    Completion, DispatchSpec, Event, ExpiryKind, Invocation, MAX_BACKEND_TIME_MICROS, NewCall,
-    Next, QueueGroup, Registration, Resolve, ResolveReason, ResolveTarget, Target, Transition,
+    ClaimId, Completion, DispatchSpec, Event, ExpiryKind, Invocation, MAX_BACKEND_TIME_MICROS,
+    NewCall, Next, QueueGroup, Registration, Resolve, ResolveReason, ResolveTarget, Target,
+    Transition,
 };
 use crate::{Backend, BackendError};
 
@@ -38,11 +39,11 @@ const SECOND: Duration = Duration::from_secs(1);
 /// The attempt timeout and the progress interval of the calls that time out.
 const TIMER: Duration = Duration::from_secs(10);
 
-fn place() -> OpId {
+pub(super) fn place() -> OpId {
     op("acme.orders.v1.Orders/Place")
 }
 
-fn amend() -> OpId {
+pub(super) fn amend() -> OpId {
     op("acme.orders.v1.Orders/Amend")
 }
 
@@ -70,11 +71,11 @@ fn with_limits(mut call: NewCall, limits: GroupLimits) -> NewCall {
 }
 
 /// A new call of `op` admitted at `at` whose groups each run at most `limit` of its attempts.
-fn limited(op: &OpId, at: Ts, limit: u32) -> NewCall {
+pub(super) fn limited(op: &OpId, at: Ts, limit: u32) -> NewCall {
     with_limits(new_call(op, at), limits(Some(limit), &[]))
 }
 
-async fn limited_now<B: Backend>(
+pub(super) async fn limited_now<B: Backend>(
     backend: &FaultyBackend<B>,
     op: &OpId,
     limit: u32,
@@ -83,7 +84,7 @@ async fn limited_now<B: Backend>(
 }
 
 /// Admits `call` and queues it for `group_name` until its deadline.
-async fn queued_in<B: Backend>(
+pub(super) async fn queued_in<B: Backend>(
     backend: &FaultyBackend<B>,
     call: &NewCall,
     group_name: &str,
@@ -103,7 +104,7 @@ async fn queued_in<B: Backend>(
 }
 
 /// Admits `call` and queues it in its op's unassigned queue until its deadline.
-async fn queued_unassigned<B: Backend>(
+pub(super) async fn queued_unassigned<B: Backend>(
     backend: &FaultyBackend<B>,
     call: &NewCall,
     allowed_groups: Option<Vec<GroupName>>,
@@ -113,7 +114,10 @@ async fn queued_unassigned<B: Backend>(
         .dispatch(
             &call.call_id,
             DispatchSpec {
-                target: Target::Unassigned { allowed_groups },
+                target: Target::Unassigned {
+                    span_id: attempt_span_id(),
+                    allowed_groups,
+                },
                 ..dispatch_to(&group(GROUP), call.deadline)
             },
         )
@@ -126,7 +130,7 @@ async fn queued_unassigned<B: Backend>(
 }
 
 /// A responder of `ops` in `group_name`, in a Session of its own.
-async fn responder<B: Backend>(
+pub(super) async fn responder<B: Backend>(
     backend: &FaultyBackend<B>,
     session_name: &str,
     group_name: &str,
@@ -142,7 +146,7 @@ async fn responder<B: Backend>(
     Ok(responder)
 }
 
-async fn claim<B: Backend>(
+pub(super) async fn claim<B: Backend>(
     backend: &FaultyBackend<B>,
     responder: &Registration,
     claim_id: &str,
@@ -150,17 +154,18 @@ async fn claim<B: Backend>(
 ) -> Result<Vec<Invocation>, ConformanceError> {
     Ok(backend
         .claim_invocations(claim_request(responder, claim_id, max))
-        .await?)
+        .await?
+        .invocations)
 }
 
-fn refs(invocations: &[Invocation]) -> Vec<AttemptRef> {
+pub(super) fn refs(invocations: &[Invocation]) -> Vec<AttemptRef> {
     invocations
         .iter()
         .map(|invocation| invocation.attempt_ref.clone())
         .collect()
 }
 
-fn distinct(attempts: &[AttemptRef]) -> usize {
+pub(super) fn distinct(attempts: &[AttemptRef]) -> usize {
     attempts.iter().collect::<HashSet<_>>().len()
 }
 
@@ -168,7 +173,7 @@ fn first_of(call: &NewCall) -> AttemptRef {
     unicast_attempt(call.call_id, 1)
 }
 
-async fn finish<B: Backend>(
+pub(super) async fn finish<B: Backend>(
     backend: &FaultyBackend<B>,
     attempt: &AttemptRef,
 ) -> Result<(), ConformanceError> {
@@ -233,7 +238,10 @@ pub async fn f28_group_max_in_flight_is_enforced_exactly_across_parallel_claimer
     .await
     .into_iter()
     .collect::<Result<Vec<_>, _>>()?;
-    let taken: Vec<AttemptRef> = claims.iter().flat_map(|claimed| refs(claimed)).collect();
+    let taken: Vec<AttemptRef> = claims
+        .iter()
+        .flat_map(|claimed| refs(&claimed.invocations))
+        .collect();
     assert_eq!(
         (taken.len(), distinct(&taken)),
         (3, 3),
@@ -458,9 +466,7 @@ async fn f71_after_a_redelivery<F: BackendFactory>(factory: &F) -> Result<(), Co
         .complete(
             &full.attempt(),
             app_error(true),
-            Next::Redeliver {
-                queue_expires_at: call.deadline,
-            },
+            redelivery_until(call.deadline),
         )
         .await?;
     let taken = claim(backend, &full.prober, "after-redelivery", 5).await?;
@@ -708,7 +714,7 @@ pub async fn f30_the_unassigned_queue_is_claimable_by_any_group_once<F: BackendF
     let winners: Vec<(usize, Vec<AttemptRef>)> = claims
         .iter()
         .enumerate()
-        .map(|(number, claimed)| (number, refs(claimed)))
+        .map(|(number, claimed)| (number, refs(&claimed.invocations)))
         .filter(|(_, attempts)| !attempts.is_empty())
         .collect();
     assert_eq!(
@@ -795,6 +801,7 @@ async fn f165_expiry<F: BackendFactory>(factory: &F) -> Result<(), ConformanceEr
             &call.call_id,
             DispatchSpec {
                 target: Target::Unassigned {
+                    span_id: attempt_span_id(),
                     allowed_groups: None,
                 },
                 ..dispatch_to(&group(GROUP), queue_expires_at)
@@ -809,7 +816,12 @@ async fn f165_expiry<F: BackendFactory>(factory: &F) -> Result<(), ConformanceEr
         "an invocation whose queue expiry has come is not claimable"
     );
     let due = backend
-        .claim_expired(ExpiryKind::Queue, 10, Duration::from_secs(30))
+        .claim_expired(
+            ClaimId::generate(),
+            ExpiryKind::Queue,
+            10,
+            Duration::from_secs(30),
+        )
         .await?;
     assert_eq!(
         due.iter()
@@ -874,6 +886,7 @@ async fn f165_avoiding_a_session<F: BackendFactory>(factory: &F) -> Result<(), C
             &call.call_id,
             DispatchSpec {
                 target: Target::Unassigned {
+                    span_id: attempt_span_id(),
                     allowed_groups: None,
                 },
                 avoid_session: Some(session("avoided-session")),
@@ -909,6 +922,7 @@ async fn f165_avoiding_a_session_for_a_second<F: BackendFactory>(
             &call.call_id,
             DispatchSpec {
                 target: Target::Unassigned {
+                    span_id: attempt_span_id(),
                     allowed_groups: None,
                 },
                 avoid_session: Some(session("avoided-session")),
@@ -1033,9 +1047,15 @@ async fn f168_a_claim_sent_again<F: BackendFactory>(factory: &F) -> Result<(), C
     .await
     .into_iter()
     .collect::<Result<Vec<_>, _>>()?;
-    let given: HashSet<AttemptRef> = sends.iter().flat_map(|claimed| refs(claimed)).collect();
+    let given: HashSet<AttemptRef> = sends
+        .iter()
+        .flat_map(|claimed| refs(&claimed.invocations))
+        .collect();
     assert_eq!(
-        (given.len(), sends.iter().all(|claimed| claimed.len() == 1)),
+        (
+            given.len(),
+            sends.iter().all(|claimed| claimed.invocations.len() == 1)
+        ),
         (1, true),
         "a claim whose answer was lost and is sent again is given the same invocation each time"
     );
@@ -1328,9 +1348,7 @@ async fn f171_case<F: BackendFactory>(
     let call_id = stopped.call_id();
     let now = backend.now().await?;
     let next = if redeliver {
-        Next::Redeliver {
-            queue_expires_at: stopped.running.call.deadline,
-        }
+        redelivery_until(stopped.running.call.deadline)
     } else {
         Next::RetryAt(later(now, Duration::from_secs(2)))
     };

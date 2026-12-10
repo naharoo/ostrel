@@ -3,6 +3,8 @@
 //! answers what the test programmed and remembers what it was asked.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::num::NonZeroU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
@@ -26,11 +28,11 @@ use ostrel_core::cancellation::{
 };
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_core::responders::{
-    AttemptHeartbeat, AttemptState, BackendError, Capacity, GivenUpClaim, InstanceLabelsError,
-    Invocation, InvocationTypes, LeaseState, PendingClaim, QueueWatch, RegisterError, Registered,
-    RegistrationError, RegistrationRequest, Reopened, ReportedResult, ResponderInstance,
-    ResultRefused, ResumeRequest, Resumed, RevisionNumber, SessionId, SessionTerms, SessionToken,
-    Unauthenticated,
+    AttemptHeartbeat, AttemptState, BackendError, Capacity, ClaimContinuation, GivenUpClaim,
+    InstanceLabelsError, Invocation, InvocationTypes, LeaseState, PendingClaim, QueueWatch,
+    RegisterError, Registered, RegistrationError, RegistrationRequest, Reopened, ReportId,
+    ReportedResult, ResponderInstance, ResultRefused, ResumeRequest, Resumed, RevisionNumber,
+    SessionId, SessionTerms, SessionToken, SpanId, Unauthenticated,
 };
 use ostrel_core::sdk_support::{SdkSupport, SupportWindow};
 use ostrel_core::stop_notices::StopNotices;
@@ -57,9 +59,9 @@ use crate::gateway::session::frames::wire_attempt;
 use crate::gateway::session::hello::MetadataSdk;
 use crate::gateway::session::use_cases::{
     AuthenticateSession, ClaimInvocations, CompleteAttempt, DeclareInvocationTypes,
-    Deregister as DeregisterUseCase, NameInstance, RebindAttempts, Register as RegisterUseCase,
-    RenewRegistrations, RenewSessionToken, ReopenQueueWatch, ResponderUseCases,
-    Resume as ResumeUseCase, Session, StoppedAttempt,
+    Deregister as DeregisterUseCase, DrawReportId, NameInstance, RebindAttempts,
+    Register as RegisterUseCase, RenewRegistrations, RenewSessionToken, ReopenQueueWatch,
+    ResponderUseCases, Resume as ResumeUseCase, Session, StoppedAttempt,
 };
 use crate::gateway::use_cases::{
     CallUseCases, LookUpAfterCancel, PollAttachmentWithProgress, RequestCancelOnListener, WatchCall,
@@ -398,6 +400,7 @@ pub(crate) fn invocation(attempt: AttemptRef) -> Invocation {
         declared_errors: Vec::new(),
         progress_interval: None,
         attempt_deadline: None,
+        attempt_span_id: SpanId::from_nonzero(NonZeroU64::MIN),
     }
 }
 
@@ -431,6 +434,8 @@ struct Programmed {
     renewals: VecDeque<Result<Vec<(RegId, LeaseState)>, BackendError>>,
     rebindings: VecDeque<Result<Vec<(AttemptRef, AttemptState)>, BackendError>>,
     claims: VecDeque<Result<Vec<Invocation>, RegistrationError>>,
+    /// Where each answer in `claims` stopped, in step with it.
+    claims_stopped_at: VecDeque<Option<ClaimContinuation>>,
     completions: VecDeque<Result<(), ResultRefused>>,
     type_names: BTreeMap<OpId, InvocationTypes>,
     stops: VecDeque<Result<Option<(AttemptRef, AttemptState)>, BackendError>>,
@@ -761,7 +766,32 @@ impl FakeNode {
     }
 
     pub(crate) fn will_claim(&self, answer: Result<Vec<Invocation>, RegistrationError>) -> &Self {
-        self.programmed().claims.push_back(answer);
+        let mut programmed = self.programmed();
+        programmed.claims.push_back(answer);
+        programmed.claims_stopped_at.push_back(None);
+        drop(programmed);
+        self
+    }
+
+    /// The next claim answers `invocations` and stops at the bound of what the Backend passes over, leaving
+    /// `continuation` to go on from.
+    pub(crate) fn will_claim_stopping_at(
+        &self,
+        invocations: Vec<Invocation>,
+        continuation: &str,
+    ) -> &Self {
+        let mut programmed = self.programmed();
+        programmed.claims.push_back(Ok(invocations));
+        programmed.claims_stopped_at.push_back(Some(
+            ClaimContinuation::try_from(continuation).expect("the test continuation is not empty"),
+        ));
+        drop(programmed);
+        self
+    }
+
+    /// A node whose claim tick is `interval`.
+    pub(crate) fn claiming_every(mut self, interval: Duration) -> Self {
+        self.claim_interval = interval;
         self
     }
 
@@ -836,7 +866,17 @@ impl FakeNode {
             types: self.declaring_types(),
             complete: self.completing(),
             reopen: self.reopening(),
+            draw_report_id: Self::drawing_report_ids(),
         }
+    }
+
+    /// Draws the report ids 1, 2, 3 and so on, so that a test reads which report an entry carries.
+    fn drawing_report_ids() -> DrawReportId {
+        let drawn = Arc::new(AtomicU64::new(0));
+        Arc::new(move || {
+            let number = drawn.fetch_add(1, Ordering::SeqCst) + 1;
+            ReportId::from_nonzero(NonZeroU64::new(number).unwrap_or(NonZeroU64::MIN))
+        })
     }
 
     fn authenticating(&self) -> AuthenticateSession {
@@ -1052,12 +1092,23 @@ impl FakeNode {
                 if let Some(gate) = gate {
                     gate.acquire().await.expect("the gate stays open").forget();
                 }
-                let answer = node
-                    .programmed()
-                    .claims
-                    .pop_front()
-                    .unwrap_or_else(|| Ok(Vec::new()));
-                claimed(session, reg_id, answer, tokio::time::Instant::now())
+                let (answer, stopped_at) = {
+                    let mut programmed = node.programmed();
+                    (
+                        programmed
+                            .claims
+                            .pop_front()
+                            .unwrap_or_else(|| Ok(Vec::new())),
+                        programmed.claims_stopped_at.pop_front().flatten(),
+                    )
+                };
+                claimed(
+                    session,
+                    reg_id,
+                    answer,
+                    stopped_at,
+                    tokio::time::Instant::now(),
+                )
             })
         })
     }
@@ -1295,6 +1346,7 @@ fn claimed(
     mut session: Session,
     reg_id: RegId,
     answer: Result<Vec<Invocation>, RegistrationError>,
+    stopped_at: Option<ClaimContinuation>,
     now: tokio::time::Instant,
 ) -> (Session, Result<Vec<Invocation>, RegistrationError>) {
     let allowed = session
@@ -1318,12 +1370,13 @@ fn claimed(
                         .map(|invocation| invocation.attempt_ref.clone()),
                 )
                 .expect("the registration a claim answered is held");
+            session.registrations.continue_from(&reg_id, stopped_at);
             Ok(claimed)
         }
         Err(RegistrationError::Backend(error)) => {
             let repeated = session
                 .registrations
-                .claim_failed(&reg_id, &error, now)
+                .claim_failed(&reg_id, &error, now, None)
                 .expect("the registration a claim failed for is held");
             if repeated {
                 Ok(Vec::new())

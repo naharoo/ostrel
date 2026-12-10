@@ -100,11 +100,21 @@ async fn write(
     Step::Go(session)
 }
 
+/// Ready at once for the registration that has a claim to go on with, and never otherwise.
+async fn when_continuing(reg_id: Option<RegId>) -> RegId {
+    match reg_id {
+        Some(reg_id) => reg_id,
+        None => std::future::pending().await,
+    }
+}
+
 /// What woke a Session that was waiting.
 enum Woke {
     Drained,
     ClaimDue,
     Queued(RegId),
+    /// A registration whose last turn made as many claims as a turn may and has more to go on from.
+    Continuing(RegId),
     /// A subscription the Session asked for came back, or the task that was to bring it failed and the answer
     /// is the failure.
     Reopened(Option<(RegId, Reopened)>),
@@ -145,8 +155,10 @@ async fn exchange(
         if std::mem::take(&mut registered_meanwhile) && !draining_responder {
             ask_for_reopens(service, &mut session, &mut reopens, &mut reopening);
         }
+        let continuing = session.registrations.continuing_claims().first().copied();
         let woke = tokio::select! {
             () = drain.drained() => Woke::Drained,
+            reg_id = when_continuing(continuing) => Woke::Continuing(reg_id),
             _ = claims.tick() => Woke::ClaimDue,
             reg_id = session.registrations.next_wake() => Woke::Queued(reg_id),
             Some(joined) = reopens.join_next_with_id() => Woke::Reopened(settled(&mut reopening, joined)),
@@ -176,40 +188,46 @@ async fn exchange(
                     Step::Go(session)
                 }
             }
-            Woke::Queued(_) if draining_responder => Step::Go(session),
-            Woke::Queued(reg_id) => claim(service, session, reg_id, sink).await,
+            Woke::Queued(_) | Woke::Continuing(_) if draining_responder => Step::Go(session),
+            Woke::Queued(reg_id) | Woke::Continuing(reg_id) => {
+                claim(service, session, reg_id, sink).await
+            }
             Woke::Asked(None) => return,
             Woke::Asked(Some(Err(status))) => {
                 tracing::debug!(%status, "the stream of a responder's session broke");
                 return;
             }
-            Woke::Asked(Some(Ok(frame))) => match asked_of(*frame) {
-                Err(refusal) => return sink.fail(refusal.status()).await,
-                Ok(Asked::Drain) => {
-                    drained_owed |= drain_ack && !draining_responder;
-                    draining_responder = true;
-                    session.registrations.stop_credits();
-                    settle_drain(session, &mut drained_owed, sink).await
+            Woke::Asked(Some(Ok(frame))) => {
+                match asked_of(*frame, &*service.responders.draw_report_id) {
+                    Err(refusal) => return sink.fail(refusal.status()).await,
+                    Ok(Asked::Drain) => {
+                        drained_owed |= drain_ack && !draining_responder;
+                        draining_responder = true;
+                        session.registrations.stop_credits();
+                        settle_drain(session, &mut drained_owed, sink).await
+                    }
+                    Ok(Asked::Register { .. }) if draining_responder => {
+                        return sink
+                            .fail(ProtocolViolation::RegisterAfterDrain.status())
+                            .await;
+                    }
+                    Ok(Asked::Register { reg_ref, request }) => {
+                        registered_meanwhile = true;
+                        register(service, session, reg_ref, request, sink).await
+                    }
+                    Ok(Asked::Deregister(reg_id)) => deregister(service, session, reg_id).await,
+                    Ok(Asked::Grant { reg_id, credits }) => {
+                        grant(service, session, reg_id, credits, sink).await
+                    }
+                    Ok(Asked::Heartbeat(attempts)) => {
+                        heartbeat(service, session, attempts, sink).await
+                    }
+                    Ok(Asked::Reported { attempt, result }) => {
+                        report(service, session, attempt, result, sink).await
+                    }
+                    Ok(Asked::ReAuth(token)) => reauth(service, session, token, sink).await,
                 }
-                Ok(Asked::Register { .. }) if draining_responder => {
-                    return sink
-                        .fail(ProtocolViolation::RegisterAfterDrain.status())
-                        .await;
-                }
-                Ok(Asked::Register { reg_ref, request }) => {
-                    registered_meanwhile = true;
-                    register(service, session, reg_ref, request, sink).await
-                }
-                Ok(Asked::Deregister(reg_id)) => deregister(service, session, reg_id).await,
-                Ok(Asked::Grant { reg_id, credits }) => {
-                    grant(service, session, reg_id, credits, sink).await
-                }
-                Ok(Asked::Heartbeat(attempts)) => heartbeat(service, session, attempts, sink).await,
-                Ok(Asked::Reported { attempt, result }) => {
-                    report(service, session, attempt, result, sink).await
-                }
-                Ok(Asked::ReAuth(token)) => reauth(service, session, token, sink).await,
-            },
+            }
         };
         match step {
             Step::Go(next) => session = next,

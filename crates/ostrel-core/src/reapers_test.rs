@@ -4,7 +4,7 @@ use std::time::Duration;
 use ostrel_auth::authz::AuthzDefaultRules;
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::types::{
-    CallSelector, CallState, CancelRequest, Expired, ExpiryId, ExpirySubject, NodeInfo,
+    CallSelector, CallState, CancelRequest, ClaimId, Expired, ExpiryId, ExpirySubject, NodeInfo,
 };
 use ostrel_backend::{Clock, ManualClock};
 use ostrel_config::HousekeepingConfig;
@@ -195,7 +195,12 @@ impl Node {
     async fn claim(&self, kind: ExpiryKind) -> Vec<Expired> {
         self.fixture
             .backend
-            .claim_expired(kind, housekeeping().reaper_batch, CLAIM_TTL)
+            .claim_expired(
+                ClaimId::generate(),
+                kind,
+                housekeeping().reaper_batch,
+                CLAIM_TTL,
+            )
             .await
             .expect("the fake Backend answers the claim")
     }
@@ -526,6 +531,56 @@ fn retry_time_of(node: &Node) -> Option<Ts> {
 }
 
 #[tokio::test]
+async fn the_attempt_lease_reaper_redelivers_with_the_one_id_the_span_id_draw_of_its_node_gives() {
+    let node =
+        Node::of(CallFixture::running_with(OUTLIVES_THE_LEASE, at_least_once(1)).await).await;
+    node.advance(PAST_THE_LEASE);
+    let next = AtomicU64::new(40);
+    let draw = crate::span_id_draw::SpanIdDraw {
+        below: &|_bound| next.fetch_add(1, Ordering::SeqCst),
+    };
+    let reapers = Reapers::new(
+        &node.fixture.backend,
+        Dispatcher::new(
+            &node.fixture.backend,
+            &node.clock,
+            &housekeeping(),
+            first_group(),
+        )
+        .drawing_span_ids_by(draw),
+        &housekeeping(),
+        shortest(),
+    );
+
+    let pass = reapers
+        .pass(ExpiryKind::AttemptLease)
+        .await
+        .expect("the reaper claims the due lease");
+
+    assert_eq!((pass.claimed, pass.failed), (1, 0));
+    let record = node
+        .fixture
+        .backend
+        .call(&node.call_id())
+        .await
+        .expect("the call is read")
+        .expect("the call exists");
+    let redelivered = record.branches[0]
+        .dispatched
+        .iter()
+        .find(|dispatched| dispatched.attempt.get() == 2)
+        .map(|dispatched| dispatched.span_id);
+    assert_eq!(
+        redelivered,
+        Some(ostrel_backend::types::SpanId::from_nonzero(
+            std::num::NonZeroU64::new(41).expect("forty-one is not zero")
+        )),
+        "the second attempt has the id the reaper's dispatcher drew"
+    );
+    assert_eq!(next.load(Ordering::SeqCst), 41, "the draw is asked once");
+}
+
+#[tokio::test]
 async fn the_attempt_lease_reaper_retries_at_the_time_the_draw_of_its_node_gives() {
     let node = Node::of(
         CallFixture::running_with(OUTLIVES_THE_LEASE, |policy| {
@@ -815,7 +870,7 @@ fn two_reapers_racing_over_one_entry_make_one_transition() {
     let claimed = runtime.block_on(async {
         let first = fixture
             .backend
-            .claim_expired(ExpiryKind::CallDeadline, 1, CLAIM_TTL)
+            .claim_expired(ClaimId::generate(), ExpiryKind::CallDeadline, 1, CLAIM_TTL)
             .await
             .expect("the first node claims the due deadline");
         fixture
@@ -824,7 +879,7 @@ fn two_reapers_racing_over_one_entry_make_one_transition() {
             .expect("the test clock stays in range");
         let second = fixture
             .backend
-            .claim_expired(ExpiryKind::CallDeadline, 1, CLAIM_TTL)
+            .claim_expired(ClaimId::generate(), ExpiryKind::CallDeadline, 1, CLAIM_TTL)
             .await
             .expect("the second node claims it after the claim ttl");
         assert_eq!(first, second, "both nodes hold the same entry");
@@ -1415,4 +1470,436 @@ async fn a_pass_that_left_claimed_entries_unhandled_for_want_of_time_says_so_nam
     assert!(said[0].contains("WARN"), "{}", said[0]);
     assert!(said[0].contains("kind=Dispatch"), "{}", said[0]);
     assert!(said[0].contains(&left.to_string()), "{}", said[0]);
+}
+
+fn claim_ids_of(calls: &[FakeCall]) -> Vec<ClaimId> {
+    calls
+        .iter()
+        .filter_map(|call| {
+            if let FakeCall::ClaimExpired { claim_id, .. } = call {
+                Some(claim_id.clone())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn released_by(calls: &[FakeCall]) -> Vec<(ExpiryKind, ClaimId)> {
+    calls
+        .iter()
+        .filter_map(|call| {
+            if let FakeCall::ReleaseExpired { kind, claim_id } = call {
+                Some((*kind, claim_id.clone()))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_claim_whose_answer_was_lost_is_repeated_with_its_id_and_its_entries_are_handled_at_once()
+{
+    let node = Node::admitted(CallSettings::default()).await;
+    node.advance(PAST_THE_DEADLINE);
+    node.fixture
+        .backend
+        .fail(FailingMethod::ClaimExpiredAnswerLost, 1);
+    node.fixture.backend.take_calls();
+    let reapers = node.reapers();
+
+    let lost = reapers.pass(ExpiryKind::CallDeadline).await;
+    let state_after_the_lost_answer = node.state();
+    let repeated = reapers
+        .pass(ExpiryKind::CallDeadline)
+        .await
+        .expect("the repeat is answered");
+
+    assert!(
+        matches!(lost, Err(BackendError::Ambiguous { .. })),
+        "{lost:?}"
+    );
+    assert_eq!(state_after_the_lost_answer, Some(CallState::Admitted));
+    assert_eq!(
+        repeated,
+        ReaperPass {
+            kind: ExpiryKind::CallDeadline,
+            claimed: 1,
+            deferred: 0,
+            failed: 0,
+        },
+        "the repeat returns the entry the lost answer carried, with no claim ttl passing"
+    );
+    assert_eq!(node.state(), Some(CallState::Completed));
+    let ids = claim_ids_of(&node.fixture.backend.take_calls());
+    assert_eq!(ids.len(), 2);
+    assert_eq!(ids[0], ids[1], "the repeat is the same claim");
+}
+
+#[tokio::test]
+async fn a_claim_the_backend_never_received_is_not_repeated_but_claimed_under_a_new_id() {
+    let node = Node::admitted(CallSettings::default()).await;
+    node.advance(PAST_THE_DEADLINE);
+    node.fixture.backend.fail(FailingMethod::ClaimExpired, 1);
+    node.fixture.backend.take_calls();
+    let reapers = node.reapers();
+
+    let refused = reapers.pass(ExpiryKind::CallDeadline).await;
+    reapers
+        .pass(ExpiryKind::CallDeadline)
+        .await
+        .expect("the next claim is answered");
+
+    assert!(
+        matches!(refused, Err(BackendError::NotExecuted { .. })),
+        "{refused:?}"
+    );
+    let ids = claim_ids_of(&node.fixture.backend.take_calls());
+    assert_eq!(ids.len(), 2);
+    assert_ne!(ids[0], ids[1]);
+}
+
+#[tokio::test]
+async fn a_claim_that_was_answered_is_not_repeated_by_the_next_pass() {
+    let node = Node::admitted(CallSettings::default()).await;
+    node.advance(PAST_THE_DEADLINE);
+    node.fixture.backend.take_calls();
+    let reapers = node.reapers();
+
+    reapers.pass(ExpiryKind::CallDeadline).await.unwrap();
+    reapers.pass(ExpiryKind::CallDeadline).await.unwrap();
+
+    let ids = claim_ids_of(&node.fixture.backend.take_calls());
+    assert_eq!(ids.len(), 2);
+    assert_ne!(ids[0], ids[1]);
+}
+
+#[tokio::test]
+async fn the_claims_of_two_kinds_a_node_repeats_are_independent() {
+    let node = Node::admitted(CallSettings::default()).await;
+    node.advance(PAST_THE_DEADLINE);
+    node.fixture
+        .backend
+        .fail(FailingMethod::ClaimExpiredAnswerLost, 1);
+    node.fixture.backend.take_calls();
+    let reapers = node.reapers();
+
+    reapers.pass(ExpiryKind::CallDeadline).await.unwrap_err();
+    reapers.pass(ExpiryKind::Dispatch).await.unwrap();
+    reapers.pass(ExpiryKind::CallDeadline).await.unwrap();
+
+    let ids = claim_ids_of(&node.fixture.backend.take_calls());
+    assert_eq!(ids.len(), 3);
+    assert_eq!(ids[0], ids[2], "the deadline reaper repeats its own claim");
+    assert_ne!(ids[0], ids[1], "the dispatch reaper's claim is another");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reaper_that_stops_with_a_claim_it_could_not_read_releases_it() {
+    let node = Node::admitted(CallSettings::default()).await;
+    node.advance(PAST_THE_DEADLINE);
+    node.fixture
+        .backend
+        .fail(FailingMethod::ClaimExpiredAnswerLost, 1);
+    node.fixture.backend.take_calls();
+
+    node.reapers()
+        .run_until(
+            ExpiryKind::CallDeadline,
+            tokio::time::sleep(Duration::from_millis(900)),
+        )
+        .await;
+
+    let calls = node.fixture.backend.take_calls();
+    let ids = claim_ids_of(&calls);
+    assert_eq!(ids.len(), 1, "one pass ran before the stop");
+    let claim_id = ids[0].clone();
+    assert_eq!(
+        released_by(&calls),
+        vec![(ExpiryKind::CallDeadline, claim_id)]
+    );
+    assert_eq!(
+        node.claim(ExpiryKind::CallDeadline).await.len(),
+        1,
+        "another reaper claims the entry at once, with no claim ttl passing"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reaper_that_stops_releases_the_entries_it_could_not_handle() {
+    let node = Node::admitted(CallSettings::default()).await;
+    node.advance(PAST_THE_DEADLINE);
+    node.fixture
+        .backend
+        .script_resolves([TransitionReply::NotExecuted]);
+    node.fixture.backend.take_calls();
+
+    node.reapers()
+        .run_until(
+            ExpiryKind::CallDeadline,
+            tokio::time::sleep(Duration::from_millis(900)),
+        )
+        .await;
+
+    let calls = node.fixture.backend.take_calls();
+    assert_eq!(
+        released_by(&calls).len(),
+        1,
+        "the failed entry's claim is released"
+    );
+    assert_eq!(node.claim(ExpiryKind::CallDeadline).await.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reaper_that_stops_after_handling_everything_it_claimed_releases_nothing() {
+    let node = Node::admitted(CallSettings::default()).await;
+    node.advance(PAST_THE_DEADLINE);
+    node.fixture.backend.take_calls();
+
+    node.reapers()
+        .run_until(
+            ExpiryKind::CallDeadline,
+            tokio::time::sleep(Duration::from_millis(900)),
+        )
+        .await;
+
+    let calls = node.fixture.backend.take_calls();
+    assert_eq!(
+        claim_ids_of(&calls).len(),
+        1,
+        "a pass ran, so the stop had its chance to release"
+    );
+    assert_eq!(released_by(&calls), Vec::new());
+    assert_eq!(node.state(), Some(CallState::Completed));
+}
+
+#[tokio::test]
+async fn a_claim_whose_repeat_is_lost_again_is_released_by_its_id_and_the_next_pass_claims_under_a_new_id()
+ {
+    let node = Node::admitted(CallSettings::default()).await;
+    node.advance(PAST_THE_DEADLINE);
+    node.fixture
+        .backend
+        .fail(FailingMethod::ClaimExpiredAnswerLost, 2);
+    node.fixture.backend.take_calls();
+    let reapers = node.reapers();
+
+    let lost = reapers.pass(ExpiryKind::CallDeadline).await;
+    let lost_again = reapers.pass(ExpiryKind::CallDeadline).await;
+    let state_after_the_repeat = node.state();
+    let fresh = reapers
+        .pass(ExpiryKind::CallDeadline)
+        .await
+        .expect("the next pass claims afresh");
+
+    assert!(
+        matches!(lost, Err(BackendError::Ambiguous { .. })),
+        "{lost:?}"
+    );
+    assert!(
+        matches!(lost_again, Err(BackendError::Ambiguous { .. })),
+        "{lost_again:?}"
+    );
+    assert_eq!(state_after_the_repeat, Some(CallState::Admitted));
+    let calls = node.fixture.backend.take_calls();
+    let ids = claim_ids_of(&calls);
+    assert_eq!(ids.len(), 3);
+    assert_eq!(ids[0], ids[1], "the first repeat is the same claim");
+    assert_ne!(ids[1], ids[2], "the claim is not repeated a second time");
+    let first = ids[0].clone();
+    assert_eq!(
+        released_by(&calls),
+        vec![(ExpiryKind::CallDeadline, first)],
+        "exactly one release, of the claim that could not be read twice"
+    );
+    assert_eq!(
+        fresh,
+        ReaperPass {
+            kind: ExpiryKind::CallDeadline,
+            claimed: 1,
+            deferred: 0,
+            failed: 0,
+        },
+        "the release made the entry due and the new claim took it"
+    );
+    assert_eq!(node.state(), Some(CallState::Completed));
+}
+
+#[tokio::test]
+async fn a_repeat_the_backend_never_received_keeps_the_unanswered_id_for_one_more_try() {
+    let node = Node::admitted(CallSettings::default()).await;
+    node.advance(PAST_THE_DEADLINE);
+    node.fixture
+        .backend
+        .fail(FailingMethod::ClaimExpiredAnswerLost, 1);
+    node.fixture.backend.take_calls();
+    let reapers = node.reapers();
+
+    reapers.pass(ExpiryKind::CallDeadline).await.unwrap_err();
+    node.fixture.backend.fail(FailingMethod::ClaimExpired, 1);
+    let refused = reapers.pass(ExpiryKind::CallDeadline).await;
+    let repeated = reapers
+        .pass(ExpiryKind::CallDeadline)
+        .await
+        .expect("the third pass repeats the claim whose answer was lost");
+
+    assert!(
+        matches!(refused, Err(BackendError::NotExecuted { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(repeated.claimed, 1);
+    let calls = node.fixture.backend.take_calls();
+    let ids = claim_ids_of(&calls);
+    assert_eq!(ids.len(), 3);
+    assert_eq!((&ids[0], &ids[1]), (&ids[2], &ids[2]));
+    assert_eq!(released_by(&calls), Vec::new());
+    assert_eq!(node.state(), Some(CallState::Completed));
+}
+
+#[tokio::test]
+async fn a_release_that_fails_leaves_the_entries_hidden_until_the_hold_ends_and_the_next_claim_is_not_a_repeat()
+ {
+    let node = Node::admitted(CallSettings::default()).await;
+    node.advance(PAST_THE_DEADLINE);
+    node.fixture
+        .backend
+        .fail(FailingMethod::ClaimExpiredAnswerLost, 2);
+    node.fixture.backend.fail(FailingMethod::ReleaseExpired, 1);
+    node.fixture.backend.take_calls();
+    let reapers = node.reapers();
+
+    reapers.pass(ExpiryKind::CallDeadline).await.unwrap_err();
+    reapers.pass(ExpiryKind::CallDeadline).await.unwrap_err();
+    let hidden = reapers
+        .pass(ExpiryKind::CallDeadline)
+        .await
+        .expect("the next pass claims afresh");
+    let state_while_hidden = node.state();
+    node.advance(CLAIM_TTL);
+    let after_the_hold = reapers
+        .pass(ExpiryKind::CallDeadline)
+        .await
+        .expect("the hold has ended");
+
+    assert_eq!(hidden.claimed, 0, "the release was not applied");
+    assert_eq!(state_while_hidden, Some(CallState::Admitted));
+    assert_eq!(after_the_hold.claimed, 1);
+    assert_eq!(node.state(), Some(CallState::Completed));
+    let calls = node.fixture.backend.take_calls();
+    let ids = claim_ids_of(&calls);
+    assert_eq!(ids.len(), 4);
+    assert_eq!(ids[0], ids[1]);
+    assert_ne!(ids[1], ids[2]);
+    assert_ne!(ids[2], ids[3]);
+    assert_eq!(
+        released_by(&calls).len(),
+        1,
+        "the release is not sent again"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_repeat_answered_after_the_handling_window_of_its_first_claim_is_released_unhandled() {
+    let node = Node::admitted(CallSettings::default()).await;
+    node.advance(PAST_THE_DEADLINE);
+    node.fixture
+        .backend
+        .fail(FailingMethod::ClaimExpiredAnswerLost, 1);
+    node.fixture.backend.take_calls();
+    let reapers = node.reapers();
+
+    reapers.pass(ExpiryKind::CallDeadline).await.unwrap_err();
+    tokio::time::advance(HANDLING_WINDOW).await;
+    let repeated = reapers
+        .pass(ExpiryKind::CallDeadline)
+        .await
+        .expect("the repeat is answered");
+    let state_after_the_repeat = node.state();
+    let fresh = reapers
+        .pass(ExpiryKind::CallDeadline)
+        .await
+        .expect("the next pass claims afresh");
+
+    assert_eq!(
+        repeated,
+        ReaperPass {
+            kind: ExpiryKind::CallDeadline,
+            claimed: 1,
+            deferred: 1,
+            failed: 0,
+        },
+        "what is left of the hold does not cover the handling window"
+    );
+    assert_eq!(state_after_the_repeat, Some(CallState::Admitted));
+    let calls = node.fixture.backend.take_calls();
+    let ids = claim_ids_of(&calls);
+    assert_eq!(ids.len(), 3);
+    assert_eq!(ids[0], ids[1]);
+    assert_ne!(ids[1], ids[2]);
+    let first = ids[0].clone();
+    assert_eq!(
+        released_by(&calls),
+        vec![(ExpiryKind::CallDeadline, first)],
+        "the repeat's entries are released at once, by the id"
+    );
+    assert_eq!(fresh.claimed, 1);
+    assert_eq!(node.state(), Some(CallState::Completed));
+}
+
+#[tokio::test]
+async fn a_repeat_whose_entry_is_not_handled_is_released_by_its_id_when_the_reaper_stops() {
+    let node = Node::admitted(CallSettings::default()).await;
+    node.advance(PAST_THE_DEADLINE);
+    node.fixture
+        .backend
+        .fail(FailingMethod::ClaimExpiredAnswerLost, 1);
+    node.fixture
+        .backend
+        .script_resolves([TransitionReply::NotExecuted]);
+    node.fixture.backend.take_calls();
+    let reapers = node.reapers();
+
+    reapers.pass(ExpiryKind::CallDeadline).await.unwrap_err();
+    let repeated = reapers
+        .pass(ExpiryKind::CallDeadline)
+        .await
+        .expect("the repeat is answered");
+    reapers
+        .run_until(ExpiryKind::CallDeadline, std::future::ready(()))
+        .await;
+
+    assert_eq!((repeated.claimed, repeated.failed), (1, 1));
+    let calls = node.fixture.backend.take_calls();
+    let first = claim_ids_of(&calls)[0].clone();
+    assert_eq!(
+        released_by(&calls),
+        vec![(ExpiryKind::CallDeadline, first)],
+        "the stop releases the repeated claim under the id of the first send"
+    );
+    assert_eq!(node.claim(ExpiryKind::CallDeadline).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_release_that_fails_when_the_reaper_stops_leaves_the_entries_to_the_hold() {
+    let node = Node::admitted(CallSettings::default()).await;
+    node.advance(PAST_THE_DEADLINE);
+    node.fixture
+        .backend
+        .fail(FailingMethod::ClaimExpiredAnswerLost, 1);
+    node.fixture.backend.fail(FailingMethod::ReleaseExpired, 1);
+    node.fixture.backend.take_calls();
+    let reapers = node.reapers();
+
+    reapers.pass(ExpiryKind::CallDeadline).await.unwrap_err();
+    reapers
+        .run_until(ExpiryKind::CallDeadline, std::future::ready(()))
+        .await;
+    let hidden = node.claim(ExpiryKind::CallDeadline).await;
+    node.advance(CLAIM_TTL);
+    let after_the_hold = node.claim(ExpiryKind::CallDeadline).await;
+
+    assert_eq!(released_by(&node.fixture.backend.take_calls()).len(), 1);
+    assert_eq!(hidden, Vec::new(), "the failed release freed nothing");
+    assert_eq!(after_the_hold.len(), 1, "the hold's end brings it back");
 }

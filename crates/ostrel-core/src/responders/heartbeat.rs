@@ -1,5 +1,6 @@
 //! What a heartbeat reports of an attempt in flight: the attempt, and the progress its handler reported.
 
+use ostrel_backend::types::{ReportId, ReportedProgress};
 use ostrel_proto::identifiers::AttemptRef;
 use ostrel_proto::ostrel::gateway::v1::Progress;
 
@@ -16,11 +17,13 @@ pub struct AttemptHeartbeat {
     pub progress: Option<ProgressReport>,
 }
 
-/// A progress report within the bounds a handler may report.
+/// A progress report within the bounds a handler may report, with the id the node drew for it when it received it
+/// from the responder. Every send of the report to the Backend carries that id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgressReport {
     percent: Option<u32>,
     message: String,
+    id: ReportId,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -32,7 +35,11 @@ pub enum InvalidProgressReport {
 }
 
 impl ProgressReport {
-    pub fn new(percent: Option<u32>, message: String) -> Result<Self, InvalidProgressReport> {
+    pub fn new(
+        percent: Option<u32>,
+        message: String,
+        id: ReportId,
+    ) -> Result<Self, InvalidProgressReport> {
         if let Some(percent) = percent.filter(|percent| *percent > MAX_PERCENT) {
             return Err(InvalidProgressReport::PercentOutOfRange { percent });
         }
@@ -40,7 +47,18 @@ impl ProgressReport {
         if chars > MAX_MESSAGE_CHARS {
             return Err(InvalidProgressReport::MessageTooLong { chars });
         }
-        Ok(Self { percent, message })
+        Ok(Self {
+            percent,
+            message,
+            id,
+        })
+    }
+
+    pub(crate) fn reported(&self) -> ReportedProgress {
+        ReportedProgress {
+            id: self.id,
+            progress: Progress::from(self.clone()),
+        }
     }
 }
 

@@ -99,6 +99,7 @@ impl Fixture {
             &config().housekeeping,
             GroupDraw { below: &|_bound| 0 },
         )
+        .drawing_span_ids_by(crate::span_id_draw::SpanIdDraw { below: &|_bound| 0 })
     }
 
     async fn record(&self) -> CallRecord {
@@ -224,13 +225,58 @@ async fn a_broadcast_goes_to_every_group_with_a_live_registration_in_one_dispatc
         fixture.dispatches(),
         vec![DispatchSpec {
             target: Target::Broadcast {
-                groups: vec![name("eu"), name("us")]
+                branches: crate::test_support::branch_targets(vec![name("eu"), name("us")])
             },
             attempt: AttemptNumber::FIRST,
             queue_expires_at,
             avoid_session: None,
             collect: Some(CollectRule::All),
         }]
+    );
+}
+
+#[tokio::test]
+async fn each_branch_of_a_broadcast_gets_its_own_id_in_the_order_of_its_groups() {
+    let fixture = admitted(|_policy| {}).await;
+    fixture.members(vec![member("eu", 2), member("ap", 0), member("us", 1)]);
+    let next = std::sync::atomic::AtomicU64::new(70);
+    let draw = crate::span_id_draw::SpanIdDraw {
+        below: &|_bound| next.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+    };
+
+    fixture
+        .dispatcher()
+        .drawing_span_ids_by(draw)
+        .dispatch(&fixture.call().await)
+        .await
+        .expect("the Broadcast is dispatched");
+
+    let id = |number: u64| {
+        ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::new(number).unwrap())
+    };
+    assert_eq!(
+        fixture
+            .dispatches()
+            .into_iter()
+            .map(|spec| spec.target)
+            .collect::<Vec<_>>(),
+        vec![Target::Broadcast {
+            branches: vec![
+                ostrel_backend::types::BranchTarget {
+                    group: name("eu"),
+                    span_id: id(71)
+                },
+                ostrel_backend::types::BranchTarget {
+                    group: name("us"),
+                    span_id: id(72)
+                },
+            ]
+        }]
+    );
+    assert_eq!(
+        next.load(std::sync::atomic::Ordering::SeqCst),
+        72,
+        "two branches were created, so two ids were drawn"
     );
 }
 
@@ -333,7 +379,7 @@ async fn the_membership_of_a_broadcast_is_read_once_so_a_group_that_registers_la
     assert_eq!(
         sent,
         vec![Target::Broadcast {
-            groups: vec![name("eu")]
+            branches: crate::test_support::branch_targets(vec![name("eu")])
         }]
     );
 }
@@ -509,7 +555,7 @@ async fn the_retry_of_a_broadcast_that_found_no_group_takes_the_snapshot_again_a
         fixture.dispatches(),
         vec![DispatchSpec {
             target: Target::Broadcast {
-                groups: vec![name("eu")]
+                branches: crate::test_support::branch_targets(vec![name("eu")])
             },
             attempt: AttemptNumber::try_from(2).expect("attempt 2 is a number"),
             queue_expires_at,
@@ -748,7 +794,7 @@ async fn a_waiting_broadcast_is_dispatched_once_a_group_registers() {
             .map(|spec| spec.target)
             .collect::<Vec<_>>(),
         vec![Target::Broadcast {
-            groups: vec![name("eu")]
+            branches: crate::test_support::branch_targets(vec![name("eu")])
         }]
     );
 }
@@ -826,6 +872,7 @@ async fn a_branch_that_backed_off_is_dispatched_again_to_its_own_group_alone() {
         fixture.dispatches(),
         vec![DispatchSpec {
             target: Target::Group {
+                span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                 branch: Branch::Group(name("eu")),
                 group: name("eu")
             },
@@ -1144,7 +1191,7 @@ async fn the_watchdog_dispatches_an_admitted_broadcast_to_its_membership_in_one_
         fixture.dispatches(),
         vec![DispatchSpec {
             target: Target::Broadcast {
-                groups: vec![name("eu"), name("us")]
+                branches: crate::test_support::branch_targets(vec![name("eu"), name("us")])
             },
             attempt: AttemptNumber::FIRST,
             queue_expires_at,
@@ -1287,7 +1334,7 @@ async fn a_quorum_below_the_live_groups_is_dispatched_to_every_group() {
             .map(|spec| spec.target.clone())
             .collect::<Vec<_>>(),
         vec![Target::Broadcast {
-            groups: vec![name("eu"), name("us"), name("ap")]
+            branches: crate::test_support::branch_targets(vec![name("eu"), name("us"), name("ap")])
         }]
     );
 }

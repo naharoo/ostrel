@@ -22,6 +22,7 @@ pub mod reapers;
 pub mod responders;
 pub mod retry_decision;
 pub mod sdk_support;
+pub mod span_id_draw;
 pub mod stop_grace;
 pub mod stop_notices;
 pub mod subscriptions;

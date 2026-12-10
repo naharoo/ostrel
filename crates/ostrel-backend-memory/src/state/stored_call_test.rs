@@ -31,6 +31,7 @@ fn queued() -> StoredCall {
         AttemptNumber::FIRST,
         QueueGroup::Group(group("default")),
         ts(QUEUE_EXPIRES_AT),
+        crate::state::test_support::span(),
     );
     stored
 }
@@ -50,6 +51,7 @@ fn claimed(node_id: NodeId) -> AttemptRecord {
         stopping: None,
         outcome: None,
         ended_at: None,
+        span_id: SpanId::from_nonzero(std::num::NonZeroU64::MIN),
     }
 }
 
@@ -59,6 +61,7 @@ fn running_with(change: impl FnOnce(&mut NewCall)) -> (StoredCall, NodeId) {
         AttemptNumber::FIRST,
         QueueGroup::Group(group("default")),
         ts(QUEUE_EXPIRES_AT),
+        crate::state::test_support::span(),
     );
     let node_id = NodeId::generate();
     stored.start(claimed(node_id));
@@ -1143,7 +1146,10 @@ fn renewal(node_id: NodeId, lease_expires_at: i64, report: Option<Progress>) -> 
         session_id: session("s9"),
         node_id,
         lease_expires_at: ts(lease_expires_at),
-        report,
+        report: report.map(|progress| ReportedProgress {
+            id: ReportId::from_nonzero(std::num::NonZeroU64::MIN),
+            progress,
+        }),
     }
 }
 
@@ -1208,7 +1214,13 @@ fn a_progress_report_is_recorded_and_rearms_the_progress_interval() {
             reported: true,
         }
     );
-    assert_eq!(stored.record().progress, Some(report()));
+    assert_eq!(
+        stored.record().progress,
+        Some(Progress {
+            at: Some(ts(150).into()),
+            ..report()
+        })
+    );
 }
 
 #[test]
@@ -2046,6 +2058,7 @@ fn retried_and_running() -> (StoredCall, NodeId, NodeId) {
         number(2),
         QueueGroup::Group(group("default")),
         ts(QUEUE_EXPIRES_AT),
+        crate::state::test_support::span(),
     );
     stored.start(AttemptRecord {
         client_id: "client-a".to_owned(),
@@ -2114,6 +2127,7 @@ fn a_redelivery_queues_the_next_attempt_in_the_group_of_the_lost_attempt() {
             &first(&stored),
             &AttemptEnd::Lost,
             &Next::Redeliver {
+                span_id: crate::state::test_support::span(),
                 queue_expires_at: ts(900),
             },
             ts(200),
@@ -2221,6 +2235,7 @@ fn the_end_of_a_non_current_attempt_ends_only_itself_and_a_pending_outcome_waits
             &first(&stored),
             &AttemptEnd::Lost,
             &Next::Redeliver {
+                span_id: crate::state::test_support::span(),
                 queue_expires_at: ts(900_000),
             },
             ts(62_000),
@@ -2329,6 +2344,7 @@ fn the_attempts_a_call_made_are_the_last_attempt_dispatched() {
         number(3),
         QueueGroup::Group(group("default")),
         ts(QUEUE_EXPIRES_AT),
+        crate::state::test_support::span(),
     );
     assert_eq!(attempts_of(&mut stored), 3);
 }

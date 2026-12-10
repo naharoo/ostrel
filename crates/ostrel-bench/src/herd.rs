@@ -1,12 +1,13 @@
 //! The herd of the queue wake, measured in process on Redis: one enqueue with idle registrations of one group
 //! holding credits, each of which claims on the notification of the queue, as a Session wakes its registrations.
 
+use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt as _;
 use ostrel_backend::Backend;
-use ostrel_backend::types::{Channel, Event, QueueGroup, SessionId, Target};
+use ostrel_backend::types::{Channel, Event, QueueGroup, SessionId, SpanId, Target};
 use ostrel_proto::identifiers::{GroupName, OpId};
 use tokio::sync::mpsc;
 
@@ -74,7 +75,7 @@ pub(crate) async fn queue_wake_herd(url: &str) -> Result<Vec<Row>, BenchError> {
                     drop(report.send(Report::Claimed {
                         at,
                         took: at - started,
-                        got: claimed.len(),
+                        got: claimed.invocations.len(),
                     }));
                 }
             }));
@@ -95,6 +96,7 @@ pub(crate) async fn queue_wake_herd(url: &str) -> Result<Vec<Row>, BenchError> {
                 Target::Group {
                     branch: ostrel_proto::identifiers::Branch::Unicast,
                     group: group.clone(),
+                    span_id: SpanId::from_nonzero(NonZeroU64::MIN),
                 },
             )
             .await?;

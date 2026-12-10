@@ -4,7 +4,7 @@ use ostrel_proto::identifiers::NodeId;
 
 use super::samples::{group, node, op, registration, session, subjects};
 use super::{BackendFactory, ConformanceError, ConformanceFixture};
-use crate::types::{ExpiryKind, ExpirySubject, NodeInfo, Registration};
+use crate::types::{ClaimId, ExpiryKind, ExpirySubject, NodeInfo, Registration};
 use crate::{Backend, BackendError};
 
 const NODE_TTL: Duration = Duration::from_secs(15);
@@ -48,7 +48,7 @@ pub async fn f9_node_heartbeat_keeps_a_node_listed_until_its_node_lease_expires<
     assert_eq!(
         subjects(
             &backend
-                .claim_expired(ExpiryKind::NodeLease, 10, CLAIM_TTL)
+                .claim_expired(ClaimId::generate(), ExpiryKind::NodeLease, 10, CLAIM_TTL)
                 .await?
         ),
         Vec::new(),
@@ -65,7 +65,7 @@ pub async fn f9_node_heartbeat_keeps_a_node_listed_until_its_node_lease_expires<
     assert_eq!(
         subjects(
             &backend
-                .claim_expired(ExpiryKind::NodeLease, 10, CLAIM_TTL)
+                .claim_expired(ClaimId::generate(), ExpiryKind::NodeLease, 10, CLAIM_TTL)
                 .await?
         ),
         vec![(ExpiryKind::NodeLease, ExpirySubject::Node(second.node_id))],
@@ -97,7 +97,7 @@ pub async fn f108_node_leave_removes_the_node_and_makes_its_node_lease_due_now<
     assert_eq!(
         subjects(
             &backend
-                .claim_expired(ExpiryKind::NodeLease, 10, CLAIM_TTL)
+                .claim_expired(ClaimId::generate(), ExpiryKind::NodeLease, 10, CLAIM_TTL)
                 .await?
         ),
         vec![(ExpiryKind::NodeLease, ExpirySubject::Node(leaving.node_id))],

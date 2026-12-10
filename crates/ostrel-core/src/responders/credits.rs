@@ -4,11 +4,12 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::ops::Bound;
 
-use ostrel_backend::types::{Channel, ClaimId, RegRenewal, SessionId};
+use ostrel_backend::types::{Channel, ClaimContinuation, ClaimId, RegRenewal, SessionId};
 use ostrel_backend::{BackendError, CLAIM_REPLAY_WINDOW};
 use ostrel_proto::identifiers::{AttemptRef, RegId};
 use tokio::time::Instant;
 
+use super::heartbeat::{AttemptHeartbeat, ProgressReport};
 use super::queue_watch::{QueueWatch, Reopened};
 use super::settings::Capacity;
 
@@ -21,6 +22,9 @@ pub struct SessionRegistrations {
     /// The attempts the Backend re-homed to this Session by a resume or a heartbeat, which no claim of its own
     /// booked.
     rebound: Vec<AttemptRef>,
+    /// The progress reports of the last heartbeat pass the Backend did not answer, which may have applied them:
+    /// the next pass sends them again with their ids unless the attempt reports newer progress or ends.
+    unanswered_reports: Box<[(AttemptRef, ProgressReport)]>,
     /// Whether the responder said it takes no more invocations: no registration holds a credit from then on.
     credits_stopped: bool,
     /// The registration `next_wake` woke last, after which the next one is looked for, so that a registration
@@ -44,12 +48,18 @@ struct HeldRegistration {
     released: bool,
     /// The notifications of the queues the registration claims from, where the Backend publishes them.
     queues: Option<QueueWatch>,
+    /// Where the registration's last answered claim stopped, which its next claim goes on from instead of
+    /// starting at the head of each queue, whether that claim is the next of the same turn or the first of the
+    /// following one. A claim that fails drops it, so a continuation the Backend refuses is tried once.
+    carried: Option<ClaimContinuation>,
 }
 
 /// A claim the Backend did not answer in a way that says what it took.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct UnansweredClaim {
     max: NonZeroU32,
+    /// The continuation the claim carried, which its repeat carries too: it is the same claim.
+    continuation: Option<ClaimContinuation>,
     /// The monotonic time when the claim was first tried, from which its replay window runs. The Backend's
     /// window is a duration it keeps the claim for, so it is counted on a clock a step of the node's wall
     /// clock cannot move, and the node's window ends no later than the Backend's. A repeat sent just inside the
@@ -66,11 +76,13 @@ pub struct GivenUpClaim {
 }
 
 /// The next claim of a registration: a new one while it has credits, or the repeat of one whose answer is
-/// unknown, which asks for the invocations it first asked for whatever the credits are now.
+/// unknown, which asks for the invocations it first asked for, and carries the continuation it first carried,
+/// whatever the credits are now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingClaim {
     pub claim_id: ClaimId,
     pub max: NonZeroU32,
+    pub continuation: Option<ClaimContinuation>,
 }
 
 /// What a grant of credits did to a registration.
@@ -116,6 +128,7 @@ impl SessionRegistrations {
                 unanswered: None,
                 released: false,
                 queues: None,
+                carried: None,
             });
     }
 
@@ -239,24 +252,28 @@ impl SessionRegistrations {
     }
 
     /// The claim the registration makes next: the repeat of one whose answer is unknown, else a new one with
-    /// as many invocations as it has credits; none while it has neither.
+    /// as many invocations as it has credits that goes on from where the last answered claim stopped, or starts
+    /// at the head of each queue when that claim reached the end; none while it has neither a claim to repeat
+    /// nor credits.
     pub fn pending_claim(
         &self,
         session_id: &SessionId,
         reg_id: &RegId,
     ) -> Result<Option<PendingClaim>, UnknownRegistration> {
         let held = self.claim_entry(reg_id)?;
-        Ok(held
-            .unanswered
-            .map(|unanswered| unanswered.max)
-            .or_else(|| NonZeroU32::new(held.credits))
-            .map(|max| PendingClaim {
-                claim_id: claim_id_of(session_id, reg_id, held.claims),
-                max,
-            }))
+        let (max, continuation) = match &held.unanswered {
+            Some(unanswered) => (Some(unanswered.max), unanswered.continuation.clone()),
+            None => (NonZeroU32::new(held.credits), held.carried.clone()),
+        };
+        Ok(max.map(|max| PendingClaim {
+            claim_id: claim_id_of(session_id, reg_id, held.claims),
+            max,
+            continuation,
+        }))
     }
 
-    /// Notes that the Backend failed a claim of the registration, tried at the monotonic time `now`. Only
+    /// Notes that the Backend failed a claim of the registration that carried `continuation`, tried at the
+    /// monotonic time `now`. Only
     /// an error that says the claim was not applied says it took nothing. A lost answer, and an internal
     /// failure, which the Redis adapter reports for a script that failed after it wrote and which a script
     /// does not roll back, leave the answer unknown, from the first try of the claim on. Whether the claim was
@@ -266,14 +283,17 @@ impl SessionRegistrations {
         reg_id: &RegId,
         error: &BackendError,
         now: Instant,
+        continuation: Option<ClaimContinuation>,
     ) -> Result<bool, UnknownRegistration> {
         let held = self.claim_entry_mut(reg_id)?;
         let was_unanswered = held.unanswered.is_some();
+        held.carried = None;
         match error {
             BackendError::Ambiguous { .. } | BackendError::Internal { .. } => {
                 if held.unanswered.is_none() {
                     held.unanswered = NonZeroU32::new(held.credits).map(|max| UnansweredClaim {
                         max,
+                        continuation,
                         first_tried: now,
                     });
                 }
@@ -298,6 +318,7 @@ impl SessionRegistrations {
             .iter()
             .filter(|(_, held)| {
                 held.unanswered
+                    .as_ref()
                     .is_some_and(|unanswered| window_has_passed(unanswered.first_tried, now))
             })
             .map(|(reg_id, _)| *reg_id)
@@ -318,6 +339,35 @@ impl SessionRegistrations {
             }
         }
         given_up
+    }
+
+    /// Notes where the claim the Backend just answered stopped: `None` when it reached the end of every queue.
+    pub fn continue_from(&mut self, reg_id: &RegId, continuation: Option<ClaimContinuation>) {
+        if let Some(held) = self.held.get_mut(reg_id) {
+            held.carried = continuation;
+        }
+    }
+
+    /// Whether the registration's next claim goes on from where an earlier one stopped.
+    pub fn is_continuing(&self, reg_id: &RegId) -> bool {
+        self.held
+            .get(reg_id)
+            .is_some_and(|held| held.carried.is_some())
+    }
+
+    /// The registrations whose next claim goes on from where an earlier one stopped and may be made now: they
+    /// have credits, are not given up and owe no repeat, which the claim tick makes.
+    pub fn continuing_claims(&self) -> Vec<RegId> {
+        self.held
+            .iter()
+            .filter(|(_, held)| {
+                held.carried.is_some()
+                    && held.unanswered.is_none()
+                    && held.credits > 0
+                    && !held.released
+            })
+            .map(|(reg_id, _)| *reg_id)
+            .collect()
     }
 
     /// The registrations whose last claim has no answer, which a repeat of it settles: also one the responder
@@ -388,9 +438,49 @@ impl SessionRegistrations {
         }
     }
 
+    /// The entries of one heartbeat pass: an attempt's own report when it has one, which replaces the report a
+    /// failed pass left unanswered, and otherwise that report again. A report of an attempt the pass does not
+    /// name is dropped.
+    pub fn entries_of_pass(&mut self, reported: &[AttemptHeartbeat]) -> Vec<AttemptHeartbeat> {
+        let mut unanswered = std::mem::take(&mut self.unanswered_reports).into_vec();
+        reported
+            .iter()
+            .map(|entry| {
+                let left = unanswered
+                    .iter()
+                    .position(|(attempt, _report)| *attempt == entry.attempt)
+                    .map(|index| unanswered.swap_remove(index).1);
+                AttemptHeartbeat {
+                    attempt: entry.attempt.clone(),
+                    progress: entry.progress.clone().or(left),
+                }
+            })
+            .collect()
+    }
+
+    /// Keeps the reports of a pass the Backend did not answer, which may have applied them, to be sent again
+    /// with the same ids at the next pass.
+    pub fn keep_unanswered_reports(&mut self, sent: &[AttemptHeartbeat]) {
+        self.unanswered_reports = sent
+            .iter()
+            .filter_map(|entry| Some((entry.attempt.clone(), entry.progress.clone()?)))
+            .collect();
+    }
+
     /// Frees the capacity an ended attempt held, without returning its credit: a responder grants again as
     /// its handlers finish. Whether the Session was holding the attempt.
     pub fn ended(&mut self, attempt: &AttemptRef) -> bool {
+        if self
+            .unanswered_reports
+            .iter()
+            .any(|(unanswered, _report)| unanswered == attempt)
+        {
+            self.unanswered_reports = std::mem::take(&mut self.unanswered_reports)
+                .into_vec()
+                .into_iter()
+                .filter(|(unanswered, _report)| unanswered != attempt)
+                .collect();
+        }
         if let Some(index) = self.rebound.iter().position(|running| running == attempt) {
             self.rebound.remove(index);
             return true;

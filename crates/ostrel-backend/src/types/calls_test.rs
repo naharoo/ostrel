@@ -1,4 +1,8 @@
+use std::time::Duration;
+
+use ostrel_proto::identifiers::{NodeId, RegId};
 use ostrel_proto::ostrel::gateway::v1::{AppError, Outcome, OutcomeCode};
+use ostrel_proto::ostrel::internal::v1::CallRecordInit;
 
 use super::*;
 
@@ -36,6 +40,7 @@ fn retry_at_advances_the_current_attempt() {
 #[test]
 fn redeliver_ends_the_attempt() {
     let next = Next::Redeliver {
+        span_id: SpanId::from_nonzero(std::num::NonZeroU64::MIN),
         queue_expires_at: later(),
     };
 
@@ -45,6 +50,7 @@ fn redeliver_ends_the_attempt() {
 #[test]
 fn redeliver_advances_the_current_attempt() {
     let next = Next::Redeliver {
+        span_id: SpanId::from_nonzero(std::num::NonZeroU64::MIN),
         queue_expires_at: later(),
     };
 
@@ -239,6 +245,7 @@ fn a_continuation_names_its_time_and_refuses_one_beyond_the_range() {
     assert_eq!(Next::StopAndRetryAt(limit).time(), Some(limit));
     assert_eq!(
         Next::Redeliver {
+            span_id: SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             queue_expires_at: limit
         }
         .time(),
@@ -249,6 +256,7 @@ fn a_continuation_names_its_time_and_refuses_one_beyond_the_range() {
         Next::RetryAt(beyond),
         Next::StopAndRetryAt(beyond),
         Next::Redeliver {
+            span_id: SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             queue_expires_at: beyond,
         },
     ] {
@@ -275,4 +283,133 @@ fn a_time_is_in_the_range_up_to_its_end_and_not_after() {
         BeyondTimeRange { at: beyond }.to_string(),
         format!("the time {beyond} is beyond the backend time range")
     );
+}
+
+fn span(last_byte: u8) -> SpanId {
+    SpanId::try_from([0, 0, 0, 0, 0, 0, 0, last_byte]).unwrap()
+}
+
+fn claiming(max: u32) -> ClaimRequest {
+    ClaimRequest {
+        claim_id: ClaimId::try_from("claim-1").unwrap(),
+        reg_id: RegId::generate(),
+        session_id: SessionId::try_from("session-1").unwrap(),
+        node_id: NodeId::generate(),
+        max,
+        lease_ttl: Duration::from_secs(30),
+        continuation: None,
+    }
+}
+
+#[test]
+fn a_claim_sent_again_is_the_same_claim() {
+    let sent = claiming(2);
+
+    assert!(sent.is_the_same_claim_as(&sent.clone()));
+}
+
+#[test]
+fn a_claim_that_differs_in_any_other_field_is_another_claim() {
+    let sent = claiming(2);
+    let others = [
+        ClaimRequest {
+            claim_id: ClaimId::try_from("claim-2").unwrap(),
+            ..sent.clone()
+        },
+        ClaimRequest {
+            reg_id: RegId::generate(),
+            ..sent.clone()
+        },
+        ClaimRequest {
+            session_id: SessionId::try_from("session-2").unwrap(),
+            ..sent.clone()
+        },
+        ClaimRequest {
+            node_id: NodeId::generate(),
+            ..sent.clone()
+        },
+        ClaimRequest {
+            max: 3,
+            ..sent.clone()
+        },
+        ClaimRequest {
+            lease_ttl: Duration::from_secs(31),
+            ..sent.clone()
+        },
+    ];
+
+    for other in others {
+        assert!(!sent.is_the_same_claim_as(&other), "{other:?}");
+    }
+}
+
+fn admitted(call_id: CallId) -> NewCall {
+    NewCall {
+        call_id,
+        op: "acme.orders.v1.Orders/Create".parse().unwrap(),
+        record: CallRecordInit {
+            call_id: call_id.to_string(),
+            request: b"request".to_vec(),
+            ..CallRecordInit::default()
+        },
+        deadline: later(),
+        dispatch_grace: Duration::from_secs(5),
+        dedup: None,
+        quotas: Vec::new(),
+        span_id: span(1),
+    }
+}
+
+#[test]
+fn an_admission_sent_again_with_another_span_id_is_the_same_call() {
+    let sent = admitted(CallId::generate());
+    let again = NewCall {
+        span_id: span(2),
+        ..sent.clone()
+    };
+
+    assert!(sent.is_the_same_call_as(&again));
+}
+
+#[test]
+fn an_admission_that_differs_in_any_other_field_is_another_call() {
+    let sent = admitted(CallId::generate());
+    let others = [
+        admitted(CallId::generate()),
+        NewCall {
+            op: "acme.orders.v1.Orders/Ship".parse().unwrap(),
+            ..sent.clone()
+        },
+        NewCall {
+            record: CallRecordInit {
+                request: b"another".to_vec(),
+                ..sent.record.clone()
+            },
+            ..sent.clone()
+        },
+        NewCall {
+            deadline: Ts::try_from(3_000_000).unwrap(),
+            ..sent.clone()
+        },
+        NewCall {
+            dispatch_grace: Duration::from_secs(6),
+            ..sent.clone()
+        },
+        NewCall {
+            dedup: Some(DedupSpec::of("scope", "key", [1; 32])),
+            ..sent.clone()
+        },
+        NewCall {
+            quotas: vec![QuotaCheck::Concurrency {
+                name: "q".to_owned(),
+                key_hash: [2; 32],
+                max_in_flight: 1,
+            }],
+            ..sent.clone()
+        },
+    ];
+
+    for other in others {
+        assert!(!sent.is_the_same_call_as(&other), "{other:?}");
+    }
 }

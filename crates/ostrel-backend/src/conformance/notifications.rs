@@ -6,7 +6,7 @@ use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode, Progress};
 use super::events::{await_event, next_event};
 use super::samples::{
     ATTEMPT_LEASE_TTL, LEASE_TTL, claim_request, dispatch_to, group, new_call, op, package,
-    registration, revision_write, seq, session,
+    registration, report_id, revision_write, seq, session,
 };
 use super::scenarios::{
     GROUP, call_outcome, entries_due_for, long_after_deadline, ok_result, record_of,
@@ -16,7 +16,8 @@ use super::{
 };
 use crate::types::{
     AttemptProgress, AttemptResult, CallSelector, CallState, CancelRequest, Channel, Event,
-    EventStream, NewCall, Next, QueueGroup, Registration, Seq, StoredResult, SweepKind,
+    EventStream, NewCall, Next, QueueGroup, Registration, ReportedProgress, Seq, StoredResult,
+    SweepKind,
 };
 use crate::{Backend, BackendError};
 
@@ -68,13 +69,18 @@ async fn assert_call_events_are_published<B: Backend>(
     let claimed = backend
         .claim_invocations(claim_request(responder, "claim-1", 1))
         .await?;
-    assert_eq!(claimed.len(), 1, "the responder claims the call");
+    assert_eq!(
+        claimed.invocations.len(),
+        1,
+        "the responder claims the call"
+    );
     assert_eq!(
         next_event(call_events).await?,
         call_changed(call.call_id, CallState::Running),
         "a claim publishes CallChanged{{RUNNING}}"
     );
     let attempt = claimed
+        .invocations
         .first()
         .map(|invocation| invocation.attempt_ref.clone())
         .ok_or(ConformanceError::Setup {
@@ -86,10 +92,13 @@ async fn assert_call_events_are_published<B: Backend>(
             session_id: responder.session_id.clone(),
             node_id: responder.node_id,
             lease_ttl: ATTEMPT_LEASE_TTL,
-            progress: Some(Progress {
-                percent: Some(50),
-                message: "half way".to_owned(),
-                at: None,
+            progress: Some(ReportedProgress {
+                id: report_id(1),
+                progress: Progress {
+                    percent: Some(50),
+                    message: "half way".to_owned(),
+                    at: None,
+                },
             }),
         }])
         .await?;
@@ -250,7 +259,8 @@ pub async fn f65_a_call_completes_end_to_end_by_polling_with_notifications_dropp
         fixture.clock().advance(poll_interval)?;
         claimed = backend
             .claim_invocations(claim_request(&responder, &format!("poll-{poll}"), 1))
-            .await?;
+            .await?
+            .invocations;
         if !claimed.is_empty() {
             break;
         }

@@ -58,6 +58,7 @@ use crate::quotas::applied::{AppliedQuota, exact_checks, resolve_quotas};
 use crate::quotas::definition::applicable_quotas;
 use crate::quotas::local::{LocalAdmitError, LocalQuotas};
 use crate::retry_decision::BackoffDraw;
+use crate::span_id_draw::SpanIdDraw;
 use crate::supported_semantics::check_supported_semantics;
 
 /// A call as the edge hands it to the core.
@@ -119,6 +120,7 @@ pub struct AdmissionPipeline<'a> {
     metrics: Option<Arc<Metrics>>,
     waiters: Option<&'a Waiters>,
     backoff: BackoffDraw<'a>,
+    span_ids: SpanIdDraw<'a>,
 }
 
 impl<'a> AdmissionPipeline<'a> {
@@ -151,6 +153,7 @@ impl<'a> AdmissionPipeline<'a> {
             metrics: None,
             waiters: None,
             backoff: BackoffDraw::UNIFORM,
+            span_ids: SpanIdDraw::RANDOM,
         }
     }
 
@@ -167,6 +170,13 @@ impl<'a> AdmissionPipeline<'a> {
     #[must_use]
     pub fn backing_off_by(mut self, backoff: BackoffDraw<'a>) -> Self {
         self.backoff = backoff;
+        self
+    }
+
+    /// The span id of each call this pipeline admits is drawn with `span_ids`.
+    #[must_use]
+    pub fn drawing_span_ids_by(mut self, span_ids: SpanIdDraw<'a>) -> Self {
+        self.span_ids = span_ids;
         self
     }
 
@@ -277,7 +287,8 @@ impl<'a> AdmissionPipeline<'a> {
             &self.housekeeping,
             GroupDraw::UNIFORM,
         )
-        .backing_off_by(self.backoff);
+        .backing_off_by(self.backoff)
+        .drawing_span_ids_by(self.span_ids);
         let dispatcher = match self.waiters {
             Some(waiters) => dispatcher.holding(waiters),
             None => dispatcher,
@@ -557,6 +568,7 @@ impl<'a> AdmissionPipeline<'a> {
             dispatch_grace: self.housekeeping.dispatch_grace.as_duration(),
             dedup: claim.map(|claim| claim.dedup),
             quotas: Vec::new(),
+            span_id: self.span_ids.draw(),
         }
     }
 }

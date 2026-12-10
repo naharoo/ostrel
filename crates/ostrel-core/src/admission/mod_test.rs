@@ -22,6 +22,7 @@ use crate::admission::request_hash::request_hash;
 use crate::dispatch::{DispatchableCall, Dispatched, Dispatcher, GroupDraw};
 use crate::metrics::{BuildInfo, Metrics};
 use crate::node_clock::NodeClock;
+use crate::span_id_draw::SpanIdDraw;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall, TransitionReply};
 use crate::test_support::{
     BACKEND_AHEAD, KEYED_CONTRACT, LOCAL_START_MICROS, ORDERS_CONTRACT, access_token,
@@ -514,6 +515,7 @@ async fn the_call_id_is_generated_before_the_call_is_admitted_and_kept_across_re
             | FakeCall::Result { .. }
             | FakeCall::BranchResults { .. }
             | FakeCall::ClaimExpired { .. }
+            | FakeCall::ReleaseExpired { .. }
             | FakeCall::AckExpired { .. }
             | FakeCall::Sweep { .. }
             | FakeCall::Subscribe(_)
@@ -1439,7 +1441,13 @@ async fn an_admitted_call_is_dispatched_at_once_to_the_group_that_has_responders
         .set_members(&op(CREATE), vec![group("eu", 2, 4)]);
     fixture.backend.take_calls();
 
+    let next = std::sync::atomic::AtomicU64::new(40);
+    let draw = SpanIdDraw {
+        below: &|_bound| next.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+    };
+
     let admitted = pipeline(&fixture)
+        .drawing_span_ids_by(draw)
         .admit(fixture.request.clone())
         .await
         .unwrap();
@@ -1459,6 +1467,9 @@ async fn an_admitted_call_is_dispatched_at_once_to_the_group_that_has_responders
                     call_id: admitted.call_id,
                     spec: DispatchSpec {
                         target: Target::Group {
+                            span_id: ostrel_backend::types::SpanId::from_nonzero(
+                                std::num::NonZeroU64::new(42).unwrap()
+                            ),
                             branch: Branch::Unicast,
                             group: "eu".parse().unwrap(),
                         },
@@ -3631,5 +3642,33 @@ async fn an_admission_no_quota_refused_counts_no_throttle() {
     assert_eq!(
         series(&metrics.render(), "ostrel_throttled_total", &[]),
         None
+    );
+}
+
+#[tokio::test]
+async fn each_admission_gives_its_call_the_next_span_id_the_nodes_draw_answers() {
+    let fixture = fixture().await;
+    let next = std::sync::atomic::AtomicU64::new(40);
+    let draw = SpanIdDraw {
+        below: &|_bound| next.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+    };
+    let admitting = pipeline(&fixture).drawing_span_ids_by(draw);
+
+    let first = admitting.admit(fixture.request.clone()).await.unwrap();
+    let second = admitting.admit(fixture.request.clone()).await.unwrap();
+
+    let span_of = |call_id| {
+        fixture
+            .backend
+            .admitted_call(&call_id)
+            .map(|call| call.span_id)
+    };
+    assert_eq!(
+        span_of(first.call_id),
+        Some(ostrel_backend::types::SpanId::try_from(41_u64.to_be_bytes()).unwrap())
+    );
+    assert_eq!(
+        span_of(second.call_id),
+        Some(ostrel_backend::types::SpanId::try_from(42_u64.to_be_bytes()).unwrap())
     );
 }

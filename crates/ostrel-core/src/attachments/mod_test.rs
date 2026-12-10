@@ -13,6 +13,7 @@ use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode};
 
 use super::*;
+use crate::test_support::reported;
 use ostrel_auth::authz::AuthzDefaultRules;
 use ostrel_auth::cel::CelCompiler;
 
@@ -36,6 +37,9 @@ struct Node {
     local: Arc<ManualClock>,
     cel: CelCompiler,
     defaults: AuthzDefaultRules,
+    /// The Backend time the node's report is made at: the clock stands still until a test moves it, and the
+    /// reports are made before any test does.
+    reported_at: Ts,
 }
 
 impl Node {
@@ -46,6 +50,7 @@ impl Node {
             .expect("the fake Backend answers its time");
         fixture.backend.take_calls();
         Self {
+            reported_at: fixture.clock.now(),
             fixture,
             clock,
             local,
@@ -1694,7 +1699,7 @@ impl Node {
                 session_id: self.fixture.session.clone(),
                 node_id: self.fixture.node_id,
                 lease_ttl: Duration::from_secs(60),
-                progress: Some(half_done()),
+                progress: Some(reported(half_done())),
             }])
             .await
             .expect("the responder's heartbeat is accepted");
@@ -1702,7 +1707,10 @@ impl Node {
 
     fn reported_now(&self) -> Reported {
         Reported {
-            report: half_done(),
+            report: ostrel_proto::ostrel::gateway::v1::Progress {
+                at: Some(self.reported_at.into()),
+                ..half_done()
+            },
             read_at: self.clock.backend_now().expect("backend time is in range"),
         }
     }

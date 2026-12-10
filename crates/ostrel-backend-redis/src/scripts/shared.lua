@@ -24,6 +24,10 @@ local keys = {
   members = function(op) return key('members:' .. op) end,
   expiry = function(kind) return key('exp:' .. kind) end,
   expiry_held = function(kind) return key('exp:held:' .. kind) end,
+  expiry_holders = function(kind) return key('exp:holders:' .. kind) end,
+  expiry_claims = function(kind) return key('exp:claims:' .. kind) end,
+  expiry_claim = function(kind, claim_id) return key('exp:claim:' .. kind .. ':' .. claim_id) end,
+  expiry_claim_ids = function(kind, claim_id) return key('exp:claimed:' .. kind .. ':' .. claim_id) end,
   call = function(call_id) return key('call:' .. call_id) end,
   result = function(call_id) return key('call:' .. call_id .. ':result') end,
   calls = function() return key('calls') end,
@@ -68,6 +72,11 @@ end
 -- The call hash field holding a claimed attempt of a branch, as JSON.
 local function attempt_field(branch, attempt)
   return 'att:' .. branch .. ':' .. digits(attempt)
+end
+
+-- The call hash field holding the id of the span of an attempt as its dispatch or redelivery gave it, claimed or not.
+local function dispatched_field(branch, attempt)
+  return 'dsp:' .. branch .. ':' .. digits(attempt)
 end
 
 -- When something living for `ttl` from `now` ends, or nil if that is beyond the times scripts hold exactly.
@@ -311,18 +320,6 @@ local function take_slots(quotas, call_id, now)
   end
 end
 
--- The number of the last attempt dispatched. A call written before `begun` was kept has none: it had dispatched the
--- attempt it was on once it was past ADMITTED and WAITING, and it could not be in BACKOFF.
-local function attempts_begun(state, current_attempt, stored)
-  if stored then
-    return stored
-  end
-  if state == 'ADMITTED' or state == 'WAITING' or state == 'BACKOFF' then
-    return 0
-  end
-  return current_attempt
-end
-
 -- One branch of a call as the transitions of its attempts read it, or nil if the call is unknown or has expired by
 -- `now`, or has no such branch: the call's own fields, and the branch's state, attempts, queued invocation and
 -- outcome as `state`, `current_attempt`, `inv`, `group`, `pending` and `outcome`. A unicast call is its one branch,
@@ -345,7 +342,7 @@ local function load_call(call_id, now, branch)
     inv = f[11], group = f[12], pending = decoded(f[13]), outcome = decoded(f[14]), dedup = f[16] or nil,
     dedup_window = tonumber(f[17]), max_cached = tonumber(f[18]), admitted_at = tonumber(f[19]),
     wait_until = tonumber(f[20]), retries = tonumber(f[21]) or 0, redeliveries = tonumber(f[22]) or 0,
-    begun = attempts_begun(f[9], tonumber(f[10]), tonumber(f[23])), branch = branch, broadcast = f[24] == 'BROADCAST',
+    begun = tonumber(f[23]), branch = branch, broadcast = f[24] == 'BROADCAST',
     dispatched = f[25] ~= false, names = decoded(f[25]) or {}, rule = decoded(f[26]), decided = decoded(f[27]),
     call_state = f[28], pattern = f[29], init = f[30]}
 end
@@ -644,23 +641,32 @@ local function ends_branch(call, attempts, source, won, now, payload, result_siz
 end
 
 -- The first pending outcome wins: `source` becomes the pending outcome only if there is none. One set by an attempt
--- or progress timeout yields to an explicit cancel.
-local function offer_pending(call, attempts, source, yields_to_cancel)
+-- or progress timeout yields to an explicit cancel; one that is the end of another attempt, a declared error
+-- apart, which a responder produced, yields to the call deadline.
+local function offer_pending(call, attempts, source, yields_to_cancel, ends_another_attempt)
   if call.pending then
     return
   end
   local pending = call_outcome(call, attempts, source, false)
   if yields_to_cancel then
     pending.yields_to_cancel = '1'
+  elseif ends_another_attempt and source.code ~= 'APP_ERROR' then
+    pending.ends_another_attempt = '1'
   end
   call.pending = pending
   redis.call('HSET', call.key, branch_field(call.branch, 'pending'), cjson.encode(pending))
 end
 
--- A pending outcome set by an attempt or progress timeout stops yielding to a cancel at the call deadline and becomes
--- the `DEADLINE_EXCEEDED` the call deadline decides, whether or not the deadline was applied yet.
+-- Whether the call deadline replaces `pending`: one set by an attempt or progress timeout, or the end of another
+-- attempt that no responder produced.
+local function yields_at_deadline(pending)
+  return pending ~= nil and (pending.yields_to_cancel or pending.ends_another_attempt) and true or false
+end
+
+-- A pending outcome the call deadline replaces becomes the `DEADLINE_EXCEEDED` the call deadline decides at the
+-- call deadline, whether or not the deadline was applied yet.
 local function end_yielding_at_deadline(call, attempts, now)
-  if call.pending and call.pending.yields_to_cancel and now >= call.deadline then
+  if yields_at_deadline(call.pending) and now >= call.deadline then
     call.pending = nil
     offer_pending(call, attempts, {code = 'DEADLINE_EXCEEDED'}, false)
   end
@@ -668,12 +674,10 @@ end
 
 -- What a cancel offers as the pending outcome of a call or branch with a live attempt: a pending outcome a timer set
 -- yields to it, unless the call deadline has come, which makes it the `DEADLINE_EXCEEDED` the deadline decides.
-local function cancel_stopper(call, cancelled, now)
+local function cancel_stopper(call, attempts, cancelled, now)
+  end_yielding_at_deadline(call, attempts, now)
   if call.pending and call.pending.yields_to_cancel then
     call.pending = nil
-    if now >= call.deadline then
-      return {code = 'DEADLINE_EXCEEDED'}
-    end
   end
   return cancelled
 end
@@ -740,7 +744,8 @@ end
 -- Queues the invocation of `attempt` in the group's queue until `queue_expires_at`, as the call's current attempt;
 -- the group `*` is the op's unassigned queue, which only the registrations of `allowed_groups` (a JSON list, if
 -- any) may claim from. A session to avoid may not claim it for a second.
-local function enqueue_invocation(call, group, attempt, queue_expires_at, now, avoid, allowed_groups)
+local function enqueue_invocation(call, group, attempt, queue_expires_at, now, avoid, allowed_groups, span)
+  redis.call('HSET', call.key, dispatched_field(call.branch, attempt), span)
   -- Fixed-width ids sort as they were issued, so invocations enqueued at the same time are taken in order.
   local inv_id = string.format('%016.0f', redis.call('INCR', keys.invs_seq()))
   redis.call('HSET', keys.inv(inv_id), 'call_id', call.id, 'branch', call.branch, 'attempt', digits(attempt),
@@ -760,25 +765,25 @@ local function enqueue_invocation(call, group, attempt, queue_expires_at, now, a
 end
 
 -- Queues the next attempt at once in `group` until `queue_expires_at`.
-local function redeliver(call, group, queue_expires_at, now)
+local function redeliver(call, group, queue_expires_at, now, span)
   led_to = {'redelivery', group}
   local redeliveries = call.redeliveries + 1
   redis.call('HSET', call.key, branch_field(call.branch, 'redeliveries'), digits(redeliveries))
   call.redeliveries = redeliveries
-  enqueue_invocation(call, group, call.current_attempt + 1, queue_expires_at, now)
+  enqueue_invocation(call, group, call.current_attempt + 1, queue_expires_at, now, nil, nil, span)
 end
 
 -- What follows the end of an attempt, as the adapter sends it: `final`, `retry` at a time, or `redeliver` until a
 -- queue expiry.
-local function next_of(kind, at)
-  return {kind = kind, at = tonumber(at)}
+local function next_of(kind, at, span)
+  return {kind = kind, at = tonumber(at), span = span}
 end
 
 -- Ends the call with `source` as the outcome of its attempt that has no claim: at once if no attempt is live, else as
 -- its pending outcome while its live attempts stop.
 local function end_call_by(call, attempts, source, now)
   if has_live(attempts) then
-    offer_pending(call, attempts, source, false)
+    offer_pending(call, attempts, source, false, true)
     stop_live_attempts(call, attempts, source.code, now)
   else
     ends_branch(call, attempts, source, false, now)
@@ -812,7 +817,7 @@ local function end_attempt_and_call(call, attempts, attempt, ended, source, won,
   if upon.kind == 'retry' then
     back_off(call, upon.at, attempt.record.outcome)
   elseif upon.kind == 'redeliver' then
-    redeliver(call, attempt.record.group, digits(upon.at), now)
+    redeliver(call, attempt.record.group, digits(upon.at), now, upon.span)
   else
     end_call_by(call, attempts, source, now)
   end

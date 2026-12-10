@@ -8,11 +8,11 @@ use ostrel_backend::Clock;
 use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimRequest, Completion, ContractChanges, DedupRecord, DispatchSpec, Event,
-    EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, Invocation, LeaseState, NewCall, Next,
-    NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo,
-    Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq, SessionId, StoredResult,
-    StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
+    Channel, ClaimId, ClaimRequest, Claimed, Completion, ContractChanges, DedupRecord,
+    DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState,
+    NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
+    RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq,
+    SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, Result};
 use ostrel_proto::identifiers::{
@@ -38,7 +38,7 @@ use crate::dedup::DedupLookup;
 use crate::dispatch::Dispatching;
 use crate::error::{ConnectError, RedisBackendError, command_failed};
 use crate::eviction::{EvictionPolicy, check_eviction_policy};
-use crate::expiry::{ExpiryAck, ExpiryClaim, acknowledged};
+use crate::expiry::{ExpiryAck, ExpiryClaim, ExpiryRelease, acknowledged, released};
 use crate::keys::Keys;
 use crate::layout::{check_migration_target, migration_outcome, parse_layout};
 use crate::membership::{Listing, Registering, deregister_args, group_members, leases, renew_args};
@@ -309,9 +309,9 @@ impl Backend for RedisBackend {
         dispatching.transition(self.run(ScriptName::Dispatch, &dispatching.args()).await?)
     }
 
-    async fn claim_invocations(&self, c: ClaimRequest) -> Result<Vec<Invocation>> {
+    async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed> {
         let claiming = Claiming::new(&c)?;
-        claiming.invocations(self.run(ScriptName::Claim, &claiming.args()).await?)
+        claiming.claimed(self.run(ScriptName::Claim, &claiming.args()).await?)
     }
 
     async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion> {
@@ -392,12 +392,21 @@ impl Backend for RedisBackend {
 
     async fn claim_expired(
         &self,
+        claim_id: ClaimId,
         kind: ExpiryKind,
         batch: u32,
         claim_ttl: Duration,
     ) -> Result<Vec<Expired>> {
-        let claim = ExpiryClaim::new(kind, batch, claim_ttl)?;
+        let claim = ExpiryClaim::new(kind, batch, claim_ttl, &claim_id)?;
         claim.claimed(self.run(ScriptName::ClaimExpired, &claim.args()).await?)
+    }
+
+    async fn release_expired(&self, kind: ExpiryKind, claim_id: &ClaimId) -> Result<()> {
+        let release = ExpiryRelease::new(kind, claim_id);
+        released(
+            self.run(ScriptName::ReleaseExpired, &release.args())
+                .await?,
+        )
     }
 
     async fn ack_expired(&self, kind: ExpiryKind, ids: &[ExpiryId]) -> Result<()> {

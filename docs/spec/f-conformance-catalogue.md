@@ -85,3 +85,67 @@ F243 one `progress` call announces a call once however many of its branches repo
 F244 the events of a channel are delivered in the order of the calls that published them, and a `notify` made after those calls returned comes after every event they published
 F250 a move says what the end of an attempt led to: a retry with the outcome of the attempt retried (an error, a loss, a timeout that stopped the attempt for it (`DEADLINE_EXCEEDED` for the attempt timeout, `RESPONDER_FAILED` for a missed progress report), a queue expiry no responder claimed), a redelivery in the group the attempt was claimed in, or nothing; the answer to a result sent again names the same, and the late result of an attempt stopped for a retry names nothing
 F251 the move of a Broadcast branch names a retry or a redelivery in its own group while its call stays `RUNNING`, a sibling branch that ends names nothing, a lost attempt of a branch names a retry or a redelivery the same way, and a result sent again names the same
+F252 a call keeps the span id its admission was given, read back in every state it passes through (admitted, running, completed), and two calls keep their own
+F253 an admission that replays a call (the same call id with another span id, or delivered twice) or joins one (a dedup attach or conflict) leaves the span id stored first, and the joining call has no record
+F255 a claim of several invocations gives each the span id of its own dispatch, whatever the claim's max, and stores it on its attempt
+F256 a claim sent again returns the invocations and the span ids of its first send, also after the answer to the first send was lost, and a claim id used for another claim is still refused
+F259 fifty parallel claimers leave every attempt exactly one span id, the one its own dispatch carried
+F260 a progress report is stamped with the time the Backend records it and no other (the time its entry carried is replaced), and a heartbeat that carries no report leaves the report and its time where they were
+F261 two reports of equal content that the node gave two ids are two reports: the second replaces the first and carries the later time
+F262 an entry sent again (the id and attempt of the report its branch recorded last) keeps the time of its first recording, renews the lease and re-arms no progress entry; an entry whose report another report replaced since is recorded anew
+F263 an entry delivered twice announces the call and stamps the report once, and a report of an ended attempt changes neither the report nor its time
+F264 the first dispatch of a unicast call gives its attempt the span id the dispatch carried, into a group queue and into the unassigned queue, and the claim copies it into the attempt's record and the invocation
+F265 a retry's dispatch and every redelivery of a unicast call (after a lost attempt and after a completion) give their attempts the span id their own dispatch carried, and the earlier attempts keep theirs
+F266 each branch of a Broadcast has the span id its dispatch carried (one for each group), and so has each retry and each redelivery of a branch
+F267 an attempt that ends unclaimed (queue expiry of a group queue, of the unassigned queue and of a branch of a Broadcast, a cancel while queued, the deadline while queued, also of a redelivery) is read from the call with the span id its dispatch carried
+F268 a dispatch sent again with another span id, a unicast one or a Broadcast, is stale and changes nothing, the span id included
+F269 a redelivery sent again with another span id, from a resolve or from a completion, is stale, makes no attempt and changes nothing, the span id included
+F270 a claim that passes over fewer than or exactly the bound of entries (256 [SD]) of a queue ahead of an invocation it may take takes it in one claim and does not say it stopped
+F271 a claim that would pass over one entry more than the bound stops with nothing taken and answers a continuation, and the claim that carries it goes on from there and takes the invocation
+F272 behind 600 entries passed over the invocation is reached by the third claim of a chain, the first two stopping at the bound
+F273 every invocation that waited behind the limit of its group (300 of them) is claimed once, oldest first, by claims that start at the head, each as its place is freed
+F274 the bound is of each queue, so an op whose queue is full of entries passed over does not keep another op of the registration from its turn
+F275 a claim sent again returns the same answer, continuation included, whether the claim carried a continuation or not, and takes nothing more
+F276 fifty parallel claimers behind more entries than the bound claim every invocation they may take once, none lost, within a bounded number of rounds
+F277 retired: it pinned the cursor a registration kept, which the Backend no longer stores
+F278 a claim that filled its max keeps nothing: the next claim without a continuation starts at the head and passes the bound again, and the claim that carries its continuation takes the rest in order
+F279 the same report id on the next attempt of the branch is a new report, recorded with the later time
+F280 the branches of a Broadcast that report with one id make two reports
+F281 a retry dispatched while the attempt it stopped (StopAndRetryAt) still stops has the span id of its own dispatch, and the stopping attempt keeps its own
+F282 an invocation behind 0, 255, 256, 257 and 600 passed over entries is reached by a chain of exactly 1, 1, 1, 2 and 3 claims
+F283 a claim without a continuation after a chain that passed 301 entries takes the head that a freed place admits, in one claim
+F284 a backlog that grows between claims never lets a newer invocation pass an older one that a freed place admits: each fresh claim takes the oldest that waits
+F285 a claim id sent again with another continuation, or with none, or one made without a continuation sent with one, is a conflict of the claim id
+F286 a continuation handed out for another registration, and a garbled one, are Invalid and write nothing: the claim id stays free and a continuation of the registration is accepted
+F287 a continuation whose entry left the queue is placed by its order (its score and then its member) and the claim that carries it takes the entry after it, not the older entries ahead that a freed place now admits
+F288 a reaper claim by id whose answer was lost and is sent again returns the same entries, still hidden from another reaper
+F289 a repeated claim returns the entries it still holds and leaves the hold where the first claim put it: another claim finds them due a claim ttl after the first claim
+F290 a claim sent again after its hold lapsed claims the due entries afresh
+F291 a claim sent again does not return entries another claim took after its hold lapsed, and does not extend that claim's hold
+F292 a claim id sent again with another batch or claim ttl is Invalid and writes nothing: the hold is not renewed
+F293 a released claim makes its entries due for another reaper's claim at once, while its hold has not ended
+F294 releasing a claim that is unknown, already released or sent twice changes nothing; the released id sent again claims afresh
+F295 a claim partly acknowledged returns and releases only what is left; an acknowledged entry stays gone
+F296 claims of one id in two kinds are two claims: releasing one kind leaves the other held and repeatable
+F297 fifty parallel reapers claiming by distinct ids return every due entry exactly once
+F298 an entry its own transition removed after the claim is neither returned by a repeat nor brought back by a release
+F299 at the call deadline, applied by the reaper or by the end of the stopping attempt before it ran, the pending outcome that is the end of another attempt and no produced result (a handler that failed, a lost lease) becomes `DEADLINE_EXCEEDED`, executed `UNKNOWN`: the party of an earlier and the party of a later own deadline read the same outcome, in both orders
+F300 the same pending outcome that is a result the responder produced (a retryable declared error with no retry left) stays, in both orders
+F301 the end of the stopping attempt one microsecond before the deadline completes the call with the end of the other attempt, whichever kind
+F302 a cancel at the deadline instant or after it, of a call holding the end of another attempt as pending, is recorded and leaves what the deadline decides: `DEADLINE_EXCEEDED`, or the produced result
+F303 a result the stopping attempt produces after the deadline, an `OK` or a non-retryable declared error, wins over the end of another attempt, with the deadline applied before or after
+F304 an entry its own transition moved back to due, taken by another claim in the same instant with the same claim ttl, is that claim's alone: a repeat of the first claim does not return it and a release of the first claim does not make it due
+F305 a claim whose hold lapsed, after another repeatable claim took its entries, neither releases them nor repeats them: its release makes nothing due and the lapsed id claims afresh
+F306 an entry a transition moved after the claim (a node lease renewed by a heartbeat) is not returned by a repeat and is not made due by a release; it is due where the transition put it
+F307 a claim repeated one microsecond before its hold ends leaves the entries due for another claim at the hold's end
+F308 a cancel before the deadline, over the end of another attempt held as pending, keeps it, and the deadline applied after that cancel decides: `DEADLINE_EXCEEDED`, or the produced result
+F309 a cancel one microsecond before the deadline leaves the end of the stopping attempt to complete the call with the end of the other attempt
+F310 a continuation that names an op the registration no longer serves is Invalid and writes nothing: the claim id stays free
+F311 a continuation that names the queue of another group than the registration's is Invalid and writes nothing: the claim id stays free
+F312 a continuation of the registration with something after its position is Invalid and writes nothing: the claim id stays free and the continuation as handed out is accepted
+F313 a continuation whose entry left a queue of entries queued at distinct times is placed by its time: the claim takes the entry after it and not an older one that a freed place now admits
+F314 a continuation whose entry left a queue in which it and the entry after it were queued at one time is placed after it among them: the claim takes the entry after it and not an older one
+F315 a queue a claim read to its end is not read again by the claims that go on from its continuation, and a claim that starts at the head reads it again
+F316 at the call deadline the pending end of another attempt of a Broadcast branch that is no result a responder produced (a failed handler, a lost lease, an expired queue as OVERLOADED or NO_RESPONDERS) becomes DEADLINE_EXCEEDED: the reaper applying the deadline and the stopping attempt ending first give the same outcome of the branch
+F317 at the call deadline the pending end of another attempt of a Broadcast branch that is a produced result (a retryable declared error with no retry left) stays
+F318 one microsecond before the call deadline the end of the stopping attempt ends the branch with the end of another attempt, whichever it is

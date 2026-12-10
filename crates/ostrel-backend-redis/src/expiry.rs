@@ -1,6 +1,8 @@
 use std::time::Duration;
 
-use ostrel_backend::types::{Expired, ExpiryId, ExpiryKind, ExpirySubject, ExpirySubjectKind};
+use ostrel_backend::types::{
+    ClaimId, Expired, ExpiryId, ExpiryKind, ExpirySubject, ExpirySubjectKind,
+};
 use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId};
 use redis::Value;
@@ -78,14 +80,21 @@ fn subject(kind: ExpirySubjectKind, id: &str) -> Option<ExpirySubject> {
 
 /// A claim of up to `batch` due entries of `kind`, each hidden for `claim_ttl`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ExpiryClaim {
+pub(crate) struct ExpiryClaim<'a> {
     kind: ExpiryKind,
     batch: u32,
     claim_ttl: Ttl,
+    /// The id the claim is remembered under, for a reaper that may repeat or release it.
+    claim_id: &'a ClaimId,
 }
 
-impl ExpiryClaim {
-    pub(crate) fn new(kind: ExpiryKind, batch: u32, claim_ttl: Duration) -> Result<Self> {
+impl<'a> ExpiryClaim<'a> {
+    pub(crate) fn new(
+        kind: ExpiryKind,
+        batch: u32,
+        claim_ttl: Duration,
+        claim_id: &'a ClaimId,
+    ) -> Result<Self> {
         if batch == 0 {
             return Err(BackendError::Invalid {
                 detail: "a claim of expired entries needs a batch of at least one".to_owned(),
@@ -95,6 +104,7 @@ impl ExpiryClaim {
             kind,
             batch,
             claim_ttl: crate::ttl::ttl(claim_ttl)?,
+            claim_id,
         })
     }
 
@@ -103,6 +113,7 @@ impl ExpiryClaim {
             .text(self.kind.name())
             .text(self.batch)
             .text(self.claim_ttl.micros())
+            .text(self.claim_id.as_str())
     }
 
     /// The claimed entries, earliest due first.
@@ -119,10 +130,42 @@ impl ExpiryClaim {
                 }
                 Ok(claimed)
             }
+            "claim_reused" => Err(BackendError::Invalid {
+                detail: "a claim id was sent again with another batch or claim ttl".to_owned(),
+            }),
             "beyond_time_range" => Err(crate::ttl::beyond_range(self.claim_ttl, &mut reply)),
             _ => Err(reply.unknown_tag(&tag)),
         }
     }
+}
+
+/// Giving up the live claim `claim_id` of `kind`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ExpiryRelease<'a> {
+    kind: ExpiryKind,
+    claim_id: &'a ClaimId,
+}
+
+impl<'a> ExpiryRelease<'a> {
+    pub(crate) fn new(kind: ExpiryKind, claim_id: &'a ClaimId) -> Self {
+        Self { kind, claim_id }
+    }
+
+    pub(crate) fn args(&self) -> ScriptArgs {
+        ScriptArgs::new()
+            .text(self.kind.name())
+            .text(self.claim_id.as_str())
+    }
+}
+
+/// Reads the `release_expired` script's reply.
+pub(crate) fn released(reply: Value) -> Result<()> {
+    let mut reply = Fields::new(ScriptName::ReleaseExpired, reply)?;
+    let tag = reply.text()?;
+    if tag != "released" {
+        return Err(reply.unknown_tag(&tag));
+    }
+    reply.finish()
 }
 
 /// Removing entries of one kind by their ids, whether claimed or not. Ids of no entry of the kind change nothing.

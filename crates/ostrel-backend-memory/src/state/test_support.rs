@@ -21,7 +21,7 @@ use prost::Message as _;
 
 use super::State;
 use super::outcomes::ReportedResult;
-use super::queues::{QueuedInvocation, QueuesState, Taker};
+use super::queues::{Positions, QueuedInvocation, QueuesState, Sweep, Taker};
 
 pub(crate) const DISPATCH_GRACE: Duration = Duration::from_micros(50);
 pub(crate) const LEASE_TTL: Duration = Duration::from_micros(100);
@@ -91,6 +91,7 @@ pub(crate) fn new_call(op: &OpId, deadline: Ts) -> NewCall {
         dispatch_grace: DISPATCH_GRACE,
         dedup: None,
         quotas: Vec::new(),
+        span_id: ostrel_backend::types::SpanId::try_from([1; 8]).unwrap(),
     }
 }
 
@@ -122,6 +123,7 @@ pub(crate) fn idempotent_call(op: &OpId, deadline: Ts, request: u8) -> NewCall {
 pub(crate) fn dispatch_to(group_name: &str, queue_expires_at: Ts) -> DispatchSpec {
     DispatchSpec {
         target: Target::Group {
+            span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             branch: Branch::Unicast,
             group: group(group_name),
         },
@@ -162,6 +164,7 @@ pub(crate) fn claim_request(r: &Registration, claim_id: &str, max: u32) -> Claim
         node_id: r.node_id,
         max,
         lease_ttl: LEASE_TTL,
+        continuation: None,
     }
 }
 
@@ -179,7 +182,15 @@ pub(crate) fn drain(events: &mut EventStream) -> Vec<Event> {
 pub(crate) fn due(state: &mut State, kind: ExpiryKind, at: Ts) -> Vec<ExpirySubject> {
     state
         .expiry
-        .claim(kind, at, NonZeroU32::MAX, ts(at.unix_micros() + 1))
+        .claim(
+            ClaimId::generate(),
+            kind,
+            at,
+            NonZeroU32::MAX,
+            Duration::from_micros(1),
+            ts(at.unix_micros() + 1),
+        )
+        .expect("a new id is never reused")
         .iter()
         .map(|entry| entry.subject().clone())
         .collect()
@@ -206,7 +217,11 @@ pub(crate) fn run(state: &mut State, call: &NewCall) -> Registration {
             ts(CLAIMED_AT),
         )
         .unwrap();
-    assert_eq!(claimed.len(), 1, "the responder claims the call");
+    assert_eq!(
+        claimed.invocations.len(),
+        1,
+        "the responder claims the call"
+    );
     responder
 }
 
@@ -292,7 +307,12 @@ impl QueuesState {
         let room = usize::try_from(max.get()).unwrap_or(usize::MAX);
         let mut claimed = Vec::new();
         while claimed.len() < room {
-            let round = self.take_round(&taker, room - claimed.len(), |_, _| true);
+            let round = self.take_round(
+                &mut Sweep::begin(Positions::default()),
+                &taker,
+                room - claimed.len(),
+                |_, _| true,
+            );
             if round.is_empty() {
                 break;
             }
@@ -300,4 +320,8 @@ impl QueuesState {
         }
         claimed
     }
+}
+
+pub(crate) fn span() -> ostrel_backend::types::SpanId {
+    ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN)
 }

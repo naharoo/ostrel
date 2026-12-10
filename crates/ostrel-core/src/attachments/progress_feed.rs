@@ -3,8 +3,8 @@
 //! The call's record holds one latest report, whichever attempt or branch sent it, and a party is sent that
 //! report: a retry's first report after an older attempt's, whose percent may be lower, is sent as the record
 //! holds it. A report is the same as the one last sent when its percent, its message and its time are, and
-//! then nothing is owed; the record does not stamp a time today, so two reports of equal content cannot be
-//! told apart.
+//! then nothing is owed; the Backend stamps each report it records with its own time, so two reports of equal
+//! content differ in it.
 
 use std::time::Duration;
 

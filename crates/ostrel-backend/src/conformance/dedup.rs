@@ -17,7 +17,7 @@ use super::{
     BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend, conformance_start,
 };
 use crate::types::{
-    Admission, AttemptResult, CallFilter, CallSelector, CancelRequest, DedupRecord,
+    Admission, AttemptResult, CallFilter, CallSelector, CancelRequest, ClaimId, DedupRecord,
     DedupRecordState, DedupRef, DedupSpec, Made, NewCall, Next, Resolve, ResolveReason,
     ResolveTarget, SweepKind,
 };
@@ -331,6 +331,7 @@ async fn assert_separate_records<B: Backend>(
     fixture.clock().advance(ONE_MICROSECOND)?;
     let due = backend
         .claim_expired(
+            ClaimId::generate(),
             crate::types::ExpiryKind::CallDeadline,
             100,
             Duration::from_secs(30),

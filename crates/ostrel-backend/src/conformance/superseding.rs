@@ -14,7 +14,7 @@ use super::retrying::{
     call_moved, cancel_request, claim_one, claimed_of, create, deadline_of, leading_to, lost,
     made_new, plain_call, retry_due_of, retrying_after, standing, timed_out_for_retry,
 };
-use super::samples::{ATTEMPT_LEASE_TTL, earlier, later, session};
+use super::samples::{ATTEMPT_LEASE_TTL, earlier, later, redelivery_until, session};
 use super::scenarios::{
     app_error, attempt_outcome, call_outcome, entries_due_for, ok_result, record_of,
 };
@@ -213,9 +213,7 @@ async fn f97_lease_expiry<F: BackendFactory>(factory: &F) -> Result<(), Conforma
         backend
             .resolve(lost(
                 &stopped.first(),
-                Next::Redeliver {
-                    queue_expires_at: stopped.running.call.deadline
-                }
+                redelivery_until(stopped.running.call.deadline)
             ))
             .await?,
         applied(
@@ -905,7 +903,7 @@ async fn assert_slot_is_free<B: Backend>(
     Ok(())
 }
 
-async fn keyed_timed_out<B: Backend>(
+pub(super) async fn keyed_timed_out<B: Backend>(
     fixture: &ConformanceFixture<B>,
 ) -> Result<TimedOut, ConformanceError> {
     let mut call = idempotent(conformance_start(), "request-a");
@@ -1143,9 +1141,7 @@ async fn f162_with_the_stopping_attempt_untouched<F: BackendFactory>(
         backend
             .resolve(lost(
                 &stopped.first(),
-                Next::Redeliver {
-                    queue_expires_at: stopped.running.call.deadline
-                }
+                redelivery_until(stopped.running.call.deadline)
             ))
             .await?,
         Transition::Stale,
@@ -1240,12 +1236,7 @@ pub async fn f163_a_continuation_time_beyond_the_backend_time_range_is_invalid_a
     fixture.clock().set(lease_ends)?;
     let before = record_of(backend, &running.call_id()).await?;
 
-    for next in [
-        Next::RetryAt(beyond),
-        Next::Redeliver {
-            queue_expires_at: beyond,
-        },
-    ] {
+    for next in [Next::RetryAt(beyond), redelivery_until(beyond)] {
         let completed = backend
             .complete(&running.attempt(), app_error(true), next.clone())
             .await;

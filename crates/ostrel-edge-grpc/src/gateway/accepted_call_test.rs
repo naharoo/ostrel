@@ -856,6 +856,28 @@ fn start_reporting(node: &FakeNode, call_id: CallId) -> (Call, JoinHandle<()>) {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_progress_frame_carries_exactly_the_time_the_backend_stamped_on_the_report() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    let stamped = Progress {
+        at: Some(Ts::try_from(7 * SECOND + 250).expect("an instant").into()),
+        ..report(Some(40), "exporting")
+    };
+    node.will_poll_with_progress(Ok(polled_with(
+        polling(Duration::from_secs(1)),
+        Some(Reported {
+            report: stamped.clone(),
+            read_at: Ts::try_from(10 * SECOND).expect("an instant"),
+        }),
+    )))
+    .will_poll_with_progress(Ok(polled_with(answered_with(Vec::new()), None)));
+
+    let (mut call, _conversation) = start_reporting(&node, call_id);
+
+    assert_eq!(call.next_frame().await, progress_frame(stamped));
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_caller_that_lists_progress_is_sent_the_report_a_read_found_and_is_read_by_the_wake_that_reads_it()
  {
     let call_id = CallId::generate();

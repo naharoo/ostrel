@@ -11,11 +11,11 @@ use crate::Result;
 use crate::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimRequest, Completion, ContractChanges, DedupRecord, DispatchSpec, Event,
-    EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, Invocation, LeaseState, NewCall, Next,
-    NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo,
-    Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq, SessionId, StoredResult,
-    StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
+    Channel, ClaimId, ClaimRequest, Claimed, Completion, ContractChanges, DedupRecord,
+    DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState,
+    NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
+    RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq,
+    SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
 };
 #[cfg(doc)]
 use crate::types::{Made, Moved};
@@ -24,6 +24,11 @@ use crate::types::{Made, Moved};
 /// same invocations, and after it the claim id is a new claim. A node that does not know whether its claim was
 /// applied repeats it only within this window.
 pub const CLAIM_REPLAY_WINDOW: Duration = Duration::from_secs(60);
+
+/// How many entries of one queue a claim passes over, skipped or deleted as stale, before it stops and says so.
+/// An entry a claim takes is never counted. The Backend keeps no position of a claim: where a claim that stopped
+/// left each queue is in its answer's continuation, which the next claim of the same loop carries.
+pub const CLAIM_PASS_BOUND: u32 = 256;
 
 /// The port to the Backend, which holds all state shared by the nodes of a cluster.
 ///
@@ -86,8 +91,13 @@ pub trait Backend: Send + Sync + 'static {
     async fn wait(&self, call: &CallId, until: Ts, recheck_at: Option<Ts>) -> Result<Transition>;
     /// Enqueues the invocation(s) of the target branch(es) → `QUEUED`; precondition-checked per branch.
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition>;
-    /// Claims eligible queued invocations for a registration → `RUNNING`. Idempotent by `c.claim_id`.
-    async fn claim_invocations(&self, c: ClaimRequest) -> Result<Vec<Invocation>>;
+    /// Claims eligible queued invocations for a registration → `RUNNING`. Idempotent by `c.claim_id`: a replay
+    /// returns the same answer, continuation included, and the request's continuation is part of the claim's
+    /// identity. A claim reads each queue from its head, or from where `c.continuation` left it, and passes over
+    /// at most [`CLAIM_PASS_BOUND`] entries of each; the answer carries a continuation when it stopped at that
+    /// bound, so that more may be claimable. A continuation that is garbled, or was handed out for another
+    /// registration, is `Invalid` and nothing is written.
+    async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed>;
     /// Records a responder's result under the first-wins and attempt-currency rules; `next` applies when the
     /// result is a non-final outcome of the current attempt. An exact replay returns the original completion.
     async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion>;
@@ -122,13 +132,23 @@ pub trait Backend: Send + Sync + 'static {
     /// May trim items before `from_seq`.
     async fn read(&self, s: &StreamRef, from_seq: u64, max: u32) -> Result<Vec<StreamItem>>;
 
-    /// Returns up to `batch` due entries of `kind`, hiding each for `claim_ttl` while a reaper handles it.
+    /// Returns up to `batch` due entries of `kind`, hiding each for `claim_ttl` while a reaper handles it. Idempotent
+    /// by `claim_id` within `kind`, so that a reaper can repeat the claim after a lost answer and give it up: while the claim is live a replay returns the entries the claim still holds, earliest due first,
+    /// and changes nothing: the hold stays where the first claim put it, so a node whose answers keep getting
+    /// lost cannot hide entries for longer than one hold. An entry that was acknowledged, or was claimed by
+    /// another claim after this one's hold lapsed, or was moved since, is not the claim's any more and is not
+    /// returned. A claim whose hold has lapsed is no claim: its entries are due and the id claims afresh. A
+    /// replay whose `batch` or `claim_ttl` differs is `Invalid` and nothing is written.
     async fn claim_expired(
         &self,
+        claim_id: ClaimId,
         kind: ExpiryKind,
         batch: u32,
         claim_ttl: Duration,
     ) -> Result<Vec<Expired>>;
+    /// Gives up the live claim `claim_id` of `kind`: the entries it still holds are due for any reaper at once.
+    /// A claim that is unknown, lapsed or already released changes nothing.
+    async fn release_expired(&self, kind: ExpiryKind, claim_id: &ClaimId) -> Result<()>;
     /// Removes entries whose subject needs no action any more.
     async fn ack_expired(&self, kind: ExpiryKind, ids: &[ExpiryId]) -> Result<()>;
     /// Deletes up to `batch` expired records of `kind`; returns how many.

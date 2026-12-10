@@ -11,8 +11,8 @@ use super::samples::{
 };
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::types::{
-    Admission, BranchRecord, CallRecord, CallState, Channel, Event, ExpiryKind, ExpirySubject,
-    Made, NewCall, Next, Resolve, ResolveReason, ResolveTarget, Transition,
+    Admission, BranchRecord, CallRecord, CallState, Channel, ClaimId, Event, ExpiryKind,
+    ExpirySubject, Made, NewCall, Next, Resolve, ResolveReason, ResolveTarget, Transition,
 };
 use crate::{Backend, BackendError};
 
@@ -31,6 +31,7 @@ fn admitted_record(call: &NewCall, admitted_at: Ts) -> CallRecord {
         cancel: None,
         collect: None,
         branches: vec![BranchRecord {
+            dispatched: Vec::new(),
             branch: Branch::Unicast,
             state: CallState::Admitted,
             current_attempt: AttemptNumber::FIRST,
@@ -45,6 +46,7 @@ fn admitted_record(call: &NewCall, admitted_at: Ts) -> CallRecord {
         progress: None,
         outcome: None,
         expires_at: None,
+        span_id: call.span_id,
     }
 }
 
@@ -93,7 +95,7 @@ pub async fn f17_admit_creates_an_admitted_call_with_its_dispatch_and_call_deadl
     assert_eq!(
         subjects(
             &backend
-                .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+                .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
                 .await?
         ),
         Vec::new(),
@@ -103,7 +105,7 @@ pub async fn f17_admit_creates_an_admitted_call_with_its_dispatch_and_call_deadl
     assert_eq!(
         subjects(
             &backend
-                .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+                .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
                 .await?
         ),
         vec![(ExpiryKind::Dispatch, ExpirySubject::Call(call.call_id))],
@@ -116,7 +118,7 @@ pub async fn f17_admit_creates_an_admitted_call_with_its_dispatch_and_call_deadl
     assert_eq!(
         subjects(
             &backend
-                .claim_expired(ExpiryKind::CallDeadline, 10, CLAIM_TTL)
+                .claim_expired(ClaimId::generate(), ExpiryKind::CallDeadline, 10, CLAIM_TTL)
                 .await?
         ),
         Vec::new(),
@@ -126,7 +128,7 @@ pub async fn f17_admit_creates_an_admitted_call_with_its_dispatch_and_call_deadl
     assert_eq!(
         subjects(
             &backend
-                .claim_expired(ExpiryKind::CallDeadline, 10, CLAIM_TTL)
+                .claim_expired(ClaimId::generate(), ExpiryKind::CallDeadline, 10, CLAIM_TTL)
                 .await?
         ),
         vec![(ExpiryKind::CallDeadline, ExpirySubject::Call(call.call_id))],
@@ -200,7 +202,7 @@ pub async fn f72_admit_replayed_by_call_id_returns_the_same_admission<F: Backend
     assert_eq!(
         subjects(
             &backend
-                .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+                .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
                 .await?
         ),
         vec![(
@@ -260,6 +262,7 @@ pub async fn f74_call_deadline_completes_an_admitted_call_with_deadline_exceeded
             state: CallState::Completed,
             outcome: Some(deadline_exceeded.clone()),
             branches: vec![BranchRecord {
+                dispatched: Vec::new(),
                 branch: Branch::Unicast,
                 state: CallState::Completed,
                 current_attempt: AttemptNumber::FIRST,
@@ -301,7 +304,7 @@ pub async fn f74_call_deadline_completes_an_admitted_call_with_deadline_exceeded
     assert_eq!(
         subjects(
             &backend
-                .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+                .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
                 .await?
         ),
         Vec::new(),
@@ -310,7 +313,7 @@ pub async fn f74_call_deadline_completes_an_admitted_call_with_deadline_exceeded
     assert_eq!(
         subjects(
             &backend
-                .claim_expired(ExpiryKind::CallDeadline, 10, CLAIM_TTL)
+                .claim_expired(ClaimId::generate(), ExpiryKind::CallDeadline, 10, CLAIM_TTL)
                 .await?
         ),
         Vec::new(),

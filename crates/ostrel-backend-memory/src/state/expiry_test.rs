@@ -36,7 +36,7 @@ fn nothing_is_claimed_before_it_is_due() {
     expiry.schedule(node_lease(NodeId::generate()), ts(10));
 
     assert_eq!(
-        expiry.claim(ExpiryKind::NodeLease, ts(9), batch(5), ts(40)),
+        claimed(&mut expiry, ExpiryKind::NodeLease, ts(9), batch(5), ts(40)),
         Vec::new()
     );
 }
@@ -47,7 +47,7 @@ fn an_entry_is_claimable_exactly_when_it_is_due() {
     let node_id = NodeId::generate();
     expiry.schedule(node_lease(node_id), ts(10));
 
-    let claimed = expiry.claim(ExpiryKind::NodeLease, ts(10), batch(5), ts(40));
+    let claimed = claimed(&mut expiry, ExpiryKind::NodeLease, ts(10), batch(5), ts(40));
 
     assert_eq!(subjects(&claimed), vec![ExpirySubject::Node(node_id)]);
 }
@@ -57,10 +57,10 @@ fn a_claimed_entry_is_hidden_until_the_claim_ends_and_then_reappears() {
     let mut expiry = ExpiryState::default();
     let node_id = NodeId::generate();
     expiry.schedule(node_lease(node_id), ts(10));
-    expiry.claim(ExpiryKind::NodeLease, ts(10), batch(5), ts(40));
+    claimed(&mut expiry, ExpiryKind::NodeLease, ts(10), batch(5), ts(40));
 
-    let while_hidden = expiry.claim(ExpiryKind::NodeLease, ts(39), batch(5), ts(70));
-    let after_the_claim = expiry.claim(ExpiryKind::NodeLease, ts(40), batch(5), ts(70));
+    let while_hidden = claimed(&mut expiry, ExpiryKind::NodeLease, ts(39), batch(5), ts(70));
+    let after_the_claim = claimed(&mut expiry, ExpiryKind::NodeLease, ts(40), batch(5), ts(70));
 
     assert_eq!(while_hidden, Vec::new());
     assert_eq!(
@@ -79,11 +79,11 @@ fn a_claim_takes_at_most_a_batch_of_the_earliest_entries() {
     expiry.schedule(node_lease(first), ts(1));
     expiry.schedule(node_lease(second), ts(2));
 
-    let claimed = expiry.claim(ExpiryKind::NodeLease, ts(5), batch(2), ts(40));
-    let rest = expiry.claim(ExpiryKind::NodeLease, ts(5), batch(2), ts(40));
+    let taken = claimed(&mut expiry, ExpiryKind::NodeLease, ts(5), batch(2), ts(40));
+    let rest = claimed(&mut expiry, ExpiryKind::NodeLease, ts(5), batch(2), ts(40));
 
     assert_eq!(
-        subjects(&claimed),
+        subjects(&taken),
         vec![ExpirySubject::Node(first), ExpirySubject::Node(second)]
     );
     assert_eq!(subjects(&rest), vec![ExpirySubject::Node(third)]);
@@ -98,13 +98,11 @@ fn scheduling_an_entry_again_moves_it() {
     expiry.schedule(node_lease(node_id), ts(20));
 
     assert_eq!(
-        expiry.claim(ExpiryKind::NodeLease, ts(15), batch(5), ts(40)),
+        claimed(&mut expiry, ExpiryKind::NodeLease, ts(15), batch(5), ts(40)),
         Vec::new()
     );
     assert_eq!(
-        expiry
-            .claim(ExpiryKind::NodeLease, ts(20), batch(5), ts(40))
-            .len(),
+        claimed(&mut expiry, ExpiryKind::NodeLease, ts(20), batch(5), ts(40)).len(),
         1
     );
 }
@@ -119,7 +117,13 @@ fn bringing_an_entry_forward_makes_it_due_earlier() {
     expiry.bring_forward(ExpiryKind::NodeLease, entry.id(), ts(4));
 
     assert_eq!(
-        subjects(&expiry.claim(ExpiryKind::NodeLease, ts(4), batch(5), ts(40))),
+        subjects(&claimed(
+            &mut expiry,
+            ExpiryKind::NodeLease,
+            ts(4),
+            batch(5),
+            ts(40)
+        )),
         vec![ExpirySubject::Node(node_id)]
     );
 }
@@ -133,9 +137,7 @@ fn bringing_an_entry_forward_never_postpones_it() {
     expiry.bring_forward(ExpiryKind::NodeLease, entry.id(), ts(20));
 
     assert_eq!(
-        expiry
-            .claim(ExpiryKind::NodeLease, ts(10), batch(5), ts(40))
-            .len(),
+        claimed(&mut expiry, ExpiryKind::NodeLease, ts(10), batch(5), ts(40)).len(),
         1
     );
 }
@@ -150,7 +152,7 @@ fn bringing_an_absent_entry_forward_adds_nothing() {
     expiry.bring_forward(ExpiryKind::CallDeadline, absent.id(), ts(1));
 
     assert_eq!(
-        expiry.claim(ExpiryKind::NodeLease, ts(9), batch(5), ts(40)),
+        claimed(&mut expiry, ExpiryKind::NodeLease, ts(9), batch(5), ts(40)),
         Vec::new()
     );
 }
@@ -161,7 +163,13 @@ fn a_kind_without_entries_claims_nothing() {
     expiry.schedule(node_lease(NodeId::generate()), ts(1));
 
     assert_eq!(
-        expiry.claim(ExpiryKind::CallDeadline, ts(5), batch(5), ts(40)),
+        claimed(
+            &mut expiry,
+            ExpiryKind::CallDeadline,
+            ts(5),
+            batch(5),
+            ts(40)
+        ),
         Vec::new()
     );
 }
@@ -215,7 +223,13 @@ fn a_removed_entry_is_never_claimed() {
     expiry.remove(&call_entry(ExpiryKind::Dispatch, removed));
 
     assert_eq!(
-        subjects(&expiry.claim(ExpiryKind::Dispatch, ts(5), batch(5), ts(40))),
+        subjects(&claimed(
+            &mut expiry,
+            ExpiryKind::Dispatch,
+            ts(5),
+            batch(5),
+            ts(40)
+        )),
         vec![ExpirySubject::Call(kept)]
     );
 }
@@ -229,7 +243,13 @@ fn removing_an_entry_leaves_the_entries_of_other_kinds() {
     expiry.remove(&call_entry(ExpiryKind::Dispatch, call_id));
 
     assert_eq!(
-        subjects(&expiry.claim(ExpiryKind::CallDeadline, ts(5), batch(5), ts(40))),
+        subjects(&claimed(
+            &mut expiry,
+            ExpiryKind::CallDeadline,
+            ts(5),
+            batch(5),
+            ts(40)
+        )),
         vec![ExpirySubject::Call(call_id)]
     );
 }
@@ -243,7 +263,13 @@ fn removing_an_absent_entry_changes_nothing() {
     expiry.remove(&call_entry(ExpiryKind::Dispatch, CallId::generate()));
 
     assert_eq!(
-        subjects(&expiry.claim(ExpiryKind::Dispatch, ts(5), batch(5), ts(40))),
+        subjects(&claimed(
+            &mut expiry,
+            ExpiryKind::Dispatch,
+            ts(5),
+            batch(5),
+            ts(40)
+        )),
         vec![ExpirySubject::Call(call_id)]
     );
 }
@@ -253,12 +279,12 @@ fn an_acked_entry_is_removed_even_while_claimed() {
     let mut expiry = ExpiryState::default();
     let entry = node_lease(NodeId::generate());
     expiry.schedule(entry.clone(), ts(10));
-    expiry.claim(ExpiryKind::NodeLease, ts(10), batch(5), ts(40));
+    claimed(&mut expiry, ExpiryKind::NodeLease, ts(10), batch(5), ts(40));
 
     expiry.ack(ExpiryKind::NodeLease, std::slice::from_ref(entry.id()));
 
     assert_eq!(
-        expiry.claim(ExpiryKind::NodeLease, ts(40), batch(5), ts(70)),
+        claimed(&mut expiry, ExpiryKind::NodeLease, ts(40), batch(5), ts(70)),
         Vec::new()
     );
 }
@@ -270,12 +296,18 @@ fn acking_removes_only_the_given_entries() {
     let kept = node_lease(NodeId::generate());
     expiry.schedule(acked.clone(), ts(10));
     expiry.schedule(kept.clone(), ts(10));
-    expiry.claim(ExpiryKind::NodeLease, ts(10), batch(5), ts(40));
+    claimed(&mut expiry, ExpiryKind::NodeLease, ts(10), batch(5), ts(40));
 
     expiry.ack(ExpiryKind::NodeLease, std::slice::from_ref(acked.id()));
 
     assert_eq!(
-        subjects(&expiry.claim(ExpiryKind::NodeLease, ts(40), batch(5), ts(70))),
+        subjects(&claimed(
+            &mut expiry,
+            ExpiryKind::NodeLease,
+            ts(40),
+            batch(5),
+            ts(70)
+        )),
         subjects(&[kept])
     );
 }
@@ -289,7 +321,13 @@ fn an_entry_nobody_claimed_is_not_removed_by_an_ack() {
     expiry.ack(ExpiryKind::NodeLease, std::slice::from_ref(entry.id()));
 
     assert_eq!(
-        subjects(&expiry.claim(ExpiryKind::NodeLease, ts(10), batch(5), ts(40))),
+        subjects(&claimed(
+            &mut expiry,
+            ExpiryKind::NodeLease,
+            ts(10),
+            batch(5),
+            ts(40)
+        )),
         subjects(&[entry])
     );
 }
@@ -299,13 +337,19 @@ fn an_entry_scheduled_again_after_its_claim_is_not_removed_by_an_ack() {
     let mut expiry = ExpiryState::default();
     let entry = node_lease(NodeId::generate());
     expiry.schedule(entry.clone(), ts(10));
-    expiry.claim(ExpiryKind::NodeLease, ts(10), batch(5), ts(40));
+    claimed(&mut expiry, ExpiryKind::NodeLease, ts(10), batch(5), ts(40));
     expiry.schedule(entry.clone(), ts(20));
 
     expiry.ack(ExpiryKind::NodeLease, std::slice::from_ref(entry.id()));
 
     assert_eq!(
-        subjects(&expiry.claim(ExpiryKind::NodeLease, ts(20), batch(5), ts(50))),
+        subjects(&claimed(
+            &mut expiry,
+            ExpiryKind::NodeLease,
+            ts(20),
+            batch(5),
+            ts(50)
+        )),
         subjects(&[entry])
     );
 }
@@ -315,13 +359,19 @@ fn an_entry_brought_forward_after_its_claim_is_not_removed_by_an_ack() {
     let mut expiry = ExpiryState::default();
     let entry = node_lease(NodeId::generate());
     expiry.schedule(entry.clone(), ts(10));
-    expiry.claim(ExpiryKind::NodeLease, ts(10), batch(5), ts(40));
+    claimed(&mut expiry, ExpiryKind::NodeLease, ts(10), batch(5), ts(40));
     expiry.bring_forward(ExpiryKind::NodeLease, entry.id(), ts(15));
 
     expiry.ack(ExpiryKind::NodeLease, std::slice::from_ref(entry.id()));
 
     assert_eq!(
-        subjects(&expiry.claim(ExpiryKind::NodeLease, ts(15), batch(5), ts(50))),
+        subjects(&claimed(
+            &mut expiry,
+            ExpiryKind::NodeLease,
+            ts(15),
+            batch(5),
+            ts(50)
+        )),
         subjects(&[entry])
     );
 }
@@ -336,7 +386,13 @@ fn acking_an_id_under_another_kind_removes_nothing() {
     expiry.ack(ExpiryKind::Dispatch, std::slice::from_ref(deadline.id()));
 
     assert_eq!(
-        subjects(&expiry.claim(ExpiryKind::CallDeadline, ts(10), batch(5), ts(40))),
+        subjects(&claimed(
+            &mut expiry,
+            ExpiryKind::CallDeadline,
+            ts(10),
+            batch(5),
+            ts(40)
+        )),
         vec![ExpirySubject::Call(call_id)]
     );
 }
@@ -355,7 +411,158 @@ fn acking_unknown_ids_or_none_changes_nothing() {
     expiry.ack(ExpiryKind::Wait, &[ExpiryId::try_from("unknown").unwrap()]);
 
     assert_eq!(
-        subjects(&expiry.claim(ExpiryKind::NodeLease, ts(10), batch(5), ts(40))),
+        subjects(&claimed(
+            &mut expiry,
+            ExpiryKind::NodeLease,
+            ts(10),
+            batch(5),
+            ts(40)
+        )),
         subjects(&[entry])
+    );
+}
+
+/// A claim nobody repeats: a new id, hiding until `hidden_until`.
+fn claimed(
+    expiry: &mut ExpiryState,
+    kind: ExpiryKind,
+    now: Ts,
+    batch: NonZeroU32,
+    hidden_until: Ts,
+) -> Vec<Expired> {
+    let hold = Duration::from_micros(
+        u64::try_from(hidden_until.unix_micros() - now.unix_micros())
+            .expect("the hold is positive"),
+    );
+    expiry
+        .claim(ClaimId::generate(), kind, now, batch, hold, hidden_until)
+        .expect("a new id is never reused")
+}
+
+fn claim_id(text: &str) -> ClaimId {
+    ClaimId::try_from(text).unwrap()
+}
+
+fn expiring_node_lease(expiry: &mut ExpiryState) -> Expired {
+    let entry = node_lease(NodeId::generate());
+    expiry.schedule(entry.clone(), ts(10));
+    entry
+}
+
+#[test]
+fn a_repeatable_claim_sent_again_returns_its_entry_and_leaves_the_hold_where_the_first_claim_put_it()
+ {
+    let mut expiry = ExpiryState::default();
+    let entry = expiring_node_lease(&mut expiry);
+    let ttl = Duration::from_micros(30);
+
+    let first = expiry.claim(
+        claim_id("a"),
+        ExpiryKind::NodeLease,
+        ts(10),
+        batch(5),
+        ttl,
+        ts(40),
+    );
+    let again = expiry.claim(
+        claim_id("a"),
+        ExpiryKind::NodeLease,
+        ts(20),
+        batch(5),
+        ttl,
+        ts(50),
+    );
+
+    assert_eq!(first, Ok(vec![entry.clone()]));
+    assert_eq!(again, Ok(vec![entry]));
+    assert_eq!(
+        claimed(&mut expiry, ExpiryKind::NodeLease, ts(39), batch(5), ts(80)),
+        Vec::new()
+    );
+    assert_eq!(
+        subjects(&claimed(
+            &mut expiry,
+            ExpiryKind::NodeLease,
+            ts(40),
+            batch(5),
+            ts(80)
+        ))
+        .len(),
+        1
+    );
+}
+
+#[test]
+fn a_repeatable_claim_sent_again_with_another_batch_or_ttl_is_refused_and_changes_nothing() {
+    let mut expiry = ExpiryState::default();
+    expiring_node_lease(&mut expiry);
+    let ttl = Duration::from_micros(30);
+    expiry
+        .claim(
+            claim_id("a"),
+            ExpiryKind::NodeLease,
+            ts(10),
+            batch(5),
+            ttl,
+            ts(40),
+        )
+        .unwrap();
+
+    let other_batch = expiry.claim(
+        claim_id("a"),
+        ExpiryKind::NodeLease,
+        ts(20),
+        batch(4),
+        ttl,
+        ts(50),
+    );
+    let other_ttl = expiry.claim(
+        claim_id("a"),
+        ExpiryKind::NodeLease,
+        ts(20),
+        batch(5),
+        Duration::from_micros(31),
+        ts(51),
+    );
+
+    assert_eq!(
+        (other_batch, other_ttl),
+        (Err(ClaimIdReused), Err(ClaimIdReused))
+    );
+    assert_eq!(
+        claimed(&mut expiry, ExpiryKind::NodeLease, ts(40), batch(5), ts(70)).len(),
+        1
+    );
+}
+
+#[test]
+fn releasing_makes_due_only_what_the_claim_still_holds() {
+    let mut expiry = ExpiryState::default();
+    let held = expiring_node_lease(&mut expiry);
+    let ttl = Duration::from_micros(30);
+    expiry
+        .claim(
+            claim_id("a"),
+            ExpiryKind::NodeLease,
+            ts(10),
+            batch(5),
+            ttl,
+            ts(40),
+        )
+        .unwrap();
+    let other = node_lease(NodeId::generate());
+    expiry.schedule(other, ts(10));
+    claimed(&mut expiry, ExpiryKind::NodeLease, ts(11), batch(5), ts(41));
+
+    expiry.release(ExpiryKind::NodeLease, &claim_id("a"), ts(20));
+
+    assert_eq!(
+        claimed(&mut expiry, ExpiryKind::NodeLease, ts(20), batch(5), ts(60)),
+        vec![held]
+    );
+    expiry.release(ExpiryKind::NodeLease, &claim_id("a"), ts(21));
+    assert_eq!(
+        claimed(&mut expiry, ExpiryKind::NodeLease, ts(21), batch(5), ts(61)),
+        Vec::new()
     );
 }

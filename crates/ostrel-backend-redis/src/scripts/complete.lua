@@ -5,7 +5,7 @@ local when_running = {code = ARGV[6], executed = ARGV[7], details = details_of(A
 local when_stopping = {code = ARGV[9], executed = ARGV[10], details = details_of(ARGV[11])}
 local payload = ARGV[12]
 local result_size = tonumber(ARGV[13])
-local upon = next_of(ARGV[14], ARGV[15])
+local upon = next_of(ARGV[14], ARGV[15], ARGV[16])
 
 local now = backend_now()
 local call = load_call(call_id, now, branch)
@@ -18,13 +18,12 @@ if not attempt then
   return {'gone'}
 end
 if attempt.record.accepted == identity then
-  -- A result accepted before `accepted_final` was kept made its call final.
   local standing = replayed(call, attempts, function(other) return other == attempt end)
   if call.dispatched then
     standing = broadcast_standing(call, standing[8])
   end
-  standing[9] = attempt.record.accepted_led_to or {'nothing'}
-  return {'accepted', attempt.record.accepted_final or '1', standing}
+  standing[9] = attempt.record.accepted_led_to
+  return {'accepted', attempt.record.accepted_final, standing}
 end
 if call.outcome then
   return {'already_completed'}

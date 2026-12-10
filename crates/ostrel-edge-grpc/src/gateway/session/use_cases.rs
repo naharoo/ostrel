@@ -9,7 +9,7 @@ use ostrel_core::admission::rejection::Rejection;
 use ostrel_core::responders::{
     AttemptHeartbeat, AttemptState, BackendChannel, BackendError, InstanceLabelsError, Invocation,
     InvocationTypes, LeaseState, RegisterError, Registered, RegistrationError, RegistrationRequest,
-    Reopened, ReportedResult, ResponderInstance, ResultRefused, ResumeRequest, Resumed,
+    Reopened, ReportId, ReportedResult, ResponderInstance, ResultRefused, ResumeRequest, Resumed,
     RevisionNumber, SessionRegistrations, SessionTerms, SessionToken, Unauthenticated,
 };
 use ostrel_proto::identifiers::{AttemptRef, OpId, RegId};
@@ -83,6 +83,8 @@ pub type DeclareInvocationTypes =
 /// Subscribes to the channels of a registration's queues again, for at most the bound a subscription is given.
 /// The Session's loop runs it beside its frames, never inside a claim.
 pub type ReopenQueueWatch = Arc<dyn Fn(Vec<BackendChannel>) -> Answer<Reopened> + Send + Sync>;
+/// An id for a progress report the node has just received from a responder, drawn once for the report.
+pub type DrawReportId = Arc<dyn Fn() -> ReportId + Send + Sync>;
 pub type CompleteAttempt = Arc<
     dyn Fn(Session, AttemptRef, ReportedResult) -> Answered<Result<(), ResultRefused>>
         + Send
@@ -108,5 +110,6 @@ pub struct ResponderUseCases {
     pub claim: ClaimInvocations,
     pub types: DeclareInvocationTypes,
     pub complete: CompleteAttempt,
+    pub draw_report_id: DrawReportId,
     pub reopen: ReopenQueueWatch,
 }

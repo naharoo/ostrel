@@ -27,6 +27,7 @@ pub use self::waiters::{WAITER_CAP, Waiters};
 use crate::attempt_end::next_after;
 use crate::node_clock::{NodeClock, instant_after};
 use crate::retry_decision::BackoffDraw;
+use crate::span_id_draw::SpanIdDraw;
 
 /// What the dispatch of a call's attempt did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +82,7 @@ pub struct Dispatcher<'a> {
     recheck_interval: Duration,
     draw: GroupDraw<'a>,
     backoff: BackoffDraw<'a>,
+    span_ids: SpanIdDraw<'a>,
     waiters: Option<&'a Waiters>,
 }
 
@@ -98,6 +100,7 @@ impl<'a> Dispatcher<'a> {
             recheck_interval: housekeeping.wait_recheck_interval.as_duration(),
             draw,
             backoff: BackoffDraw::UNIFORM,
+            span_ids: SpanIdDraw::RANDOM,
             waiters: None,
         }
     }
@@ -107,6 +110,18 @@ impl<'a> Dispatcher<'a> {
     #[must_use]
     pub fn backing_off_by(self, backoff: BackoffDraw<'a>) -> Self {
         Self { backoff, ..self }
+    }
+
+    /// Draws the ids of the spans of the attempts this dispatcher creates from `span_ids`, which is the random
+    /// draw unless a node says otherwise.
+    #[must_use]
+    pub fn drawing_span_ids_by(self, span_ids: SpanIdDraw<'a>) -> Self {
+        Self { span_ids, ..self }
+    }
+
+    /// The draw of the ids of the spans of the attempts of this dispatcher's node, which its reapers follow.
+    pub fn span_ids(&self) -> SpanIdDraw<'a> {
+        self.span_ids
     }
 
     /// The draw of the backoff of the retries of this dispatcher's node, which its reapers follow.
@@ -145,6 +160,7 @@ impl<'a> Dispatcher<'a> {
             target: Target::Group {
                 branch: call.branch(),
                 group: group.clone(),
+                span_id: self.span_ids.draw(),
             },
             attempt: call.attempt(),
             queue_expires_at,

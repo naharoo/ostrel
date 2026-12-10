@@ -27,7 +27,12 @@ async fn next_event(events: &mut EventStream) -> Option<Event> {
 
 async fn claim_expired(backend: &FaultyBackend<RecordingBackend>) -> Result<Vec<Expired>> {
     backend
-        .claim_expired(ExpiryKind::CallDeadline, 1, Duration::from_secs(30))
+        .claim_expired(
+            ClaimId::generate(),
+            ExpiryKind::CallDeadline,
+            1,
+            Duration::from_secs(30),
+        )
         .await
 }
 
@@ -39,6 +44,7 @@ fn claim_request() -> ClaimRequest {
         node_id: NodeId::generate(),
         max: 1,
         lease_ttl: Duration::from_secs(30),
+        continuation: None,
     }
 }
 
@@ -207,7 +213,7 @@ async fn a_dropped_invocation_claim_executes_and_returns_nothing() {
 
     let claimed = backend.claim_invocations(claim_request()).await.unwrap();
 
-    assert_eq!(claimed, Vec::new());
+    assert_eq!(claimed, Claimed::default());
     assert_eq!(backend.inner().calls(), vec!["claim_invocations"]);
 }
 

@@ -1,7 +1,7 @@
 local kind, call_id, branch, number = ARGV[1], ARGV[2], ARGV[3], tonumber(ARGV[4])
 local source = {code = ARGV[5], details = details_of(ARGV[6])}
 local attempt_executed, reason = ARGV[7], ARGV[8]
-local upon = next_of(ARGV[9], ARGV[10])
+local upon = next_of(ARGV[9], ARGV[10], ARGV[11])
 
 local now = backend_now()
 local call = load_call(call_id, now, branch)
@@ -23,7 +23,7 @@ end
 -- while its attempts stop.
 local function end_call(yields_to_cancel)
   if has_live(attempts) then
-    offer_pending(call, attempts, source, yields_to_cancel)
+    offer_pending(call, attempts, source, yields_to_cancel, kind ~= 'deadline')
     stop_live_attempts(call, attempts, reason ~= '' and reason or source.code, now)
   else
     ends_branch(call, attempts, source, false, now)
@@ -57,7 +57,7 @@ if kind == 'deadline' then
         local view_before = observe(view, view_attempts)
         local ended = {code = 'DEADLINE_EXCEEDED'}
         if has_live(view_attempts) then
-          if view.pending and view.pending.yields_to_cancel then
+          if yields_at_deadline(view.pending) then
             view.pending = nil
           end
           offer_pending(view, view_attempts, ended, false)
@@ -78,7 +78,7 @@ if kind == 'deadline' then
   if has_live(attempts) then
     redis.call('HSET', call.key, 'deadline_applied', '1')
     redis.call('ZREM', keys.expiry('CallDeadline'), call_id)
-    if call.pending and call.pending.yields_to_cancel then
+    if yields_at_deadline(call.pending) then
       call.pending = nil
     end
   end

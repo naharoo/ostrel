@@ -11,7 +11,9 @@ use super::retrying::{
     led_to_by, lost, made_again, of_attempt, of_call, plain_call, queue_expired,
     register_responder, retry_due_of, run_leased, standing, timed_out, wait_expired,
 };
-use super::samples::{ATTEMPT_LEASE_TTL, dispatch_to, group, later, unicast_attempt};
+use super::samples::{
+    ATTEMPT_LEASE_TTL, dispatch_to, group, later, redelivery_until, unicast_attempt,
+};
 use super::scenarios::Running;
 use super::scenarios::{GROUP, app_error, attempt_outcome, record_of, with_declared_error};
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
@@ -105,9 +107,7 @@ async fn a_redelivery_sent_again<F: BackendFactory>(factory: &F) -> Result<(), C
             .complete(
                 &running.attempt(),
                 app_error(true),
-                Next::Redeliver {
-                    queue_expires_at: running.call.deadline
-                }
+                redelivery_until(running.call.deadline)
             )
             .await?,
         accepted(
@@ -149,12 +149,7 @@ async fn a_redelivery_sent_again<F: BackendFactory>(factory: &F) -> Result<(), C
 }
 
 fn redelivering_lost_lease(running: &Running, _now: Ts) -> Resolve {
-    lost(
-        &running.attempt(),
-        Next::Redeliver {
-            queue_expires_at: running.call.deadline,
-        },
-    )
+    lost(&running.attempt(), redelivery_until(running.call.deadline))
 }
 
 fn retrying_timeout(running: &Running, now: Ts) -> Resolve {
@@ -281,9 +276,7 @@ pub async fn f161_a_continuation_a_transition_does_not_take_is_invalid_or_stale<
     let call_id = running.call_id();
     let attempt = running.attempt();
     let at = later(conformance_start(), BACKOFF);
-    let redeliver = Next::Redeliver {
-        queue_expires_at: running.call.deadline,
-    };
+    let redeliver = redelivery_until(running.call.deadline);
 
     let before = record_of(backend, &call_id).await?;
     let completed = backend

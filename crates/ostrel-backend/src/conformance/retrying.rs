@@ -11,7 +11,7 @@ use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, Outcome, Outc
 use super::events::next_event;
 use super::samples::{
     ATTEMPT_LEASE_TTL, claim_request, dispatch_to, earlier, group, later, new_call, op,
-    registration, session, subjects, unicast_attempt,
+    redelivery_until, registration, session, subjects, unicast_attempt,
 };
 use super::scenarios::{
     CLAIM_TTL, GROUP, Running, attempt_outcome, call_outcome, decided, entries_due_for, ok_result,
@@ -23,7 +23,7 @@ use super::{
 use crate::Backend;
 use crate::types::{
     AttemptMove, AttemptPhase, AttemptRecord, BranchRecord, CallMove, CallSelector, CallState,
-    CancelRequest, CancelResult, Channel, Completion, DispatchSpec, Event, ExpiryKind,
+    CancelRequest, CancelResult, Channel, ClaimId, Completion, DispatchSpec, Event, ExpiryKind,
     ExpirySubject, Invocation, LedTo, Made, Moved, NewCall, Next, QueueGroup, Registration,
     Resolve, ResolveReason, ResolveTarget, Transition,
 };
@@ -292,7 +292,9 @@ pub(super) async fn claimed_of<B: Backend>(
     kind: ExpiryKind,
 ) -> Result<Vec<(ExpiryKind, ExpirySubject)>, ConformanceError> {
     Ok(subjects(
-        &backend.claim_expired(kind, 100, CLAIM_TTL).await?,
+        &backend
+            .claim_expired(ClaimId::generate(), kind, 100, CLAIM_TTL)
+            .await?,
     ))
 }
 
@@ -323,7 +325,7 @@ pub(super) async fn claim_one<B: Backend>(
         lease_ttl: lease,
         ..claim_request(responder, claim_id, 1)
     };
-    Ok(backend.claim_invocations(request).await?.pop())
+    Ok(backend.claim_invocations(request).await?.invocations.pop())
 }
 
 /// Queues `call` and has a new responder claim it with an attempt lease of `lease`.
@@ -527,8 +529,8 @@ async fn f37_dispatch_at_the_retry_time<B: Backend>(
     );
     fixture.clock().set(retry_at)?;
     let (first_reaper, second_reaper) = tokio::join!(
-        backend.claim_expired(ExpiryKind::RetryDue, 10, CLAIM_TTL),
-        backend.claim_expired(ExpiryKind::RetryDue, 10, CLAIM_TTL)
+        backend.claim_expired(ClaimId::generate(), ExpiryKind::RetryDue, 10, CLAIM_TTL),
+        backend.claim_expired(ClaimId::generate(), ExpiryKind::RetryDue, 10, CLAIM_TTL)
     );
     let claimed = [first_reaper?, second_reaper?].concat();
     assert_eq!(
@@ -856,9 +858,7 @@ pub async fn f38_a_redelivery_returns_the_call_to_the_queue_of_its_group_as_the_
             group: QueueGroup::Group(group(GROUP)),
         }])
         .await?;
-    let redeliver = Next::Redeliver {
-        queue_expires_at: running.call.deadline,
-    };
+    let redeliver = redelivery_until(running.call.deadline);
 
     assert_eq!(
         backend
@@ -940,12 +940,7 @@ pub async fn f90_a_redelivered_invocation_stays_claimable_until_the_deadline<F: 
         .clock()
         .set(later(conformance_start(), SHORT_LEASE))?;
     backend
-        .resolve(lost(
-            &running.attempt(),
-            Next::Redeliver {
-                queue_expires_at: deadline,
-            },
-        ))
+        .resolve(lost(&running.attempt(), redelivery_until(deadline)))
         .await?;
 
     fixture.clock().set(earlier(deadline, ONE_MICROSECOND))?;
@@ -976,9 +971,7 @@ pub async fn f90_a_redelivered_invocation_stays_claimable_until_the_deadline<F: 
     backend
         .resolve(lost(
             &running.attempt(),
-            Next::Redeliver {
-                queue_expires_at: running.call.deadline,
-            },
+            redelivery_until(running.call.deadline),
         ))
         .await?;
     fixture.clock().set(running.call.deadline)?;
@@ -1036,9 +1029,7 @@ pub async fn f104_redeliveries_do_not_consume_max_attempts<F: BackendFactory>(
         Some(unicast_attempt(call_id, 2))
     );
 
-    let redeliver = Next::Redeliver {
-        queue_expires_at: deadline,
-    };
+    let redeliver = redelivery_until(deadline);
     let mut lease_ends = later(conformance_start(), BACKOFF + SHORT_LEASE);
     for (attempt, redeliveries) in [(2, 1), (3, 2)] {
         fixture.clock().set(lease_ends)?;
@@ -1163,9 +1154,7 @@ async fn f75_after_a_redelivery<F: BackendFactory>(
     backend
         .resolve(lost(
             &running.attempt(),
-            Next::Redeliver {
-                queue_expires_at: running.call.deadline,
-            },
+            redelivery_until(running.call.deadline),
         ))
         .await?;
     let finished = if ends_the_call {
@@ -1293,7 +1282,7 @@ pub async fn f210_an_acknowledgement_leaves_a_retry_entry_a_later_backoff_create
         .await?;
     fixture.clock().set(first_retry)?;
     let claimed = backend
-        .claim_expired(ExpiryKind::RetryDue, 10, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::RetryDue, 10, CLAIM_TTL)
         .await?;
     assert_eq!(claimed.len(), 1, "the first retry is due and claimed");
 

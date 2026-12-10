@@ -155,8 +155,15 @@ fn an_unreadable_id_is_reported_with_its_kind() {
 }
 
 #[test]
-fn a_claim_sends_the_kind_the_batch_and_the_claim_ttl_in_microseconds() {
-    let claim = ExpiryClaim::new(ExpiryKind::NodeLease, 10, Duration::from_secs(30)).unwrap();
+fn a_claim_sends_the_kind_the_batch_the_claim_ttl_in_microseconds_and_the_claim_id() {
+    let claim_id = ClaimId::try_from("reaper-1").unwrap();
+    let claim = ExpiryClaim::new(
+        ExpiryKind::NodeLease,
+        10,
+        Duration::from_secs(30),
+        &claim_id,
+    )
+    .unwrap();
 
     assert_eq!(
         claim.args(),
@@ -164,12 +171,25 @@ fn a_claim_sends_the_kind_the_batch_and_the_claim_ttl_in_microseconds() {
             .text("NodeLease")
             .text("10")
             .text("30000000")
+            .text("reaper-1")
+    );
+}
+
+#[test]
+fn a_release_sends_its_kind_and_claim_id() {
+    let claim_id = ClaimId::try_from("reaper-1").unwrap();
+
+    assert_eq!(
+        ExpiryRelease::new(ExpiryKind::Wait, &claim_id).args(),
+        ScriptArgs::new().text("Wait").text("reaper-1")
     );
 }
 
 #[test]
 fn a_claim_of_no_entries_is_invalid() {
-    let error = ExpiryClaim::new(ExpiryKind::NodeLease, 0, Duration::from_secs(30)).unwrap_err();
+    let claim_id = ClaimId::generate();
+    let error =
+        ExpiryClaim::new(ExpiryKind::NodeLease, 0, Duration::from_secs(30), &claim_id).unwrap_err();
 
     assert_eq!(
         invalid_detail(error),
@@ -179,14 +199,22 @@ fn a_claim_of_no_entries_is_invalid() {
 
 #[test]
 fn a_claim_ttl_the_backend_cannot_represent_is_invalid() {
-    let error = ExpiryClaim::new(ExpiryKind::NodeLease, 1, Duration::ZERO).unwrap_err();
+    let claim_id = ClaimId::generate();
+    let error = ExpiryClaim::new(ExpiryKind::NodeLease, 1, Duration::ZERO, &claim_id).unwrap_err();
 
     assert_eq!(invalid_detail(error), "a ttl must be longer than zero");
 }
 
 #[test]
 fn reads_the_claimed_entries_in_order() {
-    let claim = ExpiryClaim::new(ExpiryKind::CallDeadline, 10, Duration::from_secs(30)).unwrap();
+    let claim_id = ClaimId::generate();
+    let claim = ExpiryClaim::new(
+        ExpiryKind::CallDeadline,
+        10,
+        Duration::from_secs(30),
+        &claim_id,
+    )
+    .unwrap();
     let other: CallId = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e70".parse().unwrap();
 
     let claimed = claim
@@ -208,7 +236,14 @@ fn reads_the_claimed_entries_in_order() {
 
 #[test]
 fn a_claimed_entry_with_an_unreadable_id_fails_the_claim() {
-    let claim = ExpiryClaim::new(ExpiryKind::NodeLease, 10, Duration::from_secs(30)).unwrap();
+    let claim_id = ClaimId::generate();
+    let claim = ExpiryClaim::new(
+        ExpiryKind::NodeLease,
+        10,
+        Duration::from_secs(30),
+        &claim_id,
+    )
+    .unwrap();
 
     let error = claim
         .claimed(Value::Array(vec![
@@ -228,7 +263,14 @@ fn a_claimed_entry_with_an_unreadable_id_fails_the_claim() {
 
 #[test]
 fn a_claim_ttl_ending_beyond_the_time_range_is_invalid() {
-    let claim = ExpiryClaim::new(ExpiryKind::NodeLease, 10, Duration::from_secs(30)).unwrap();
+    let claim_id = ClaimId::generate();
+    let claim = ExpiryClaim::new(
+        ExpiryKind::NodeLease,
+        10,
+        Duration::from_secs(30),
+        &claim_id,
+    )
+    .unwrap();
 
     let error = claim
         .claimed(Value::Array(vec![
@@ -245,7 +287,14 @@ fn a_claim_ttl_ending_beyond_the_time_range_is_invalid() {
 
 #[test]
 fn an_unknown_claim_outcome_is_unexpected() {
-    let claim = ExpiryClaim::new(ExpiryKind::NodeLease, 10, Duration::from_secs(30)).unwrap();
+    let claim_id = ClaimId::generate();
+    let claim = ExpiryClaim::new(
+        ExpiryKind::NodeLease,
+        10,
+        Duration::from_secs(30),
+        &claim_id,
+    )
+    .unwrap();
 
     let error = claim
         .claimed(Value::Array(vec![text("nothing")]))

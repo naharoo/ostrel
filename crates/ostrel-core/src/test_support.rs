@@ -15,9 +15,9 @@ use ostrel_auth::client::{
 };
 use ostrel_auth::tenancy::TenantExpression;
 use ostrel_backend::types::{
-    BranchRecord, CallRecord, CallState, ClaimId, ClaimRequest, CollectRule, DispatchSpec,
-    ExpiryId, ExpiryKind, ExpirySubject, NewCall, Registration, Revision, RevisionMeta,
-    RevisionNumber, SessionId, Target,
+    BranchRecord, BranchTarget, CallRecord, CallState, ClaimId, ClaimRequest, CollectRule,
+    DispatchSpec, ExpiryId, ExpiryKind, ExpirySubject, NewCall, Registration, Revision,
+    RevisionMeta, RevisionNumber, SessionId, Target,
 };
 use ostrel_backend::{Backend as _, Clock, ManualClock};
 use ostrel_config::{
@@ -292,6 +292,20 @@ syntax = "proto3";
 package acme.orders.v1;
 import "ostrel/options.proto";
 "#;
+
+/// A report as a heartbeat carries it, with an id that tells it from another report by its content.
+pub(crate) fn reported(
+    progress: ostrel_proto::ostrel::gateway::v1::Progress,
+) -> ostrel_backend::types::ReportedProgress {
+    let number =
+        u64::from(progress.percent.unwrap_or(0)) * 1_000 + progress.message.len() as u64 + 1;
+    ostrel_backend::types::ReportedProgress {
+        id: ostrel_backend::types::ReportId::from_nonzero(
+            std::num::NonZeroU64::new(number).expect("the number is above zero"),
+        ),
+        progress,
+    }
+}
 
 pub(crate) fn config() -> ClusterConfig {
     ClusterConfig::from_yaml(CLUSTER_YAML).expect("test config parses")
@@ -724,6 +738,9 @@ impl CallFixture {
                 &call_id,
                 DispatchSpec {
                     target: Target::Group {
+                        span_id: ostrel_backend::types::SpanId::from_nonzero(
+                            std::num::NonZeroU64::MIN,
+                        ),
                         branch: Branch::Unicast,
                         group: group(),
                     },
@@ -744,10 +761,15 @@ impl CallFixture {
                 node_id: self.node_id,
                 max: 1,
                 lease_ttl: Duration::from_secs(30),
+                continuation: None,
             })
             .await
             .expect("the test claim is answered");
-        assert_eq!(claimed.len(), 1, "the responder claims the other call");
+        assert_eq!(
+            claimed.invocations.len(),
+            1,
+            "the responder claims the other call"
+        );
     }
 
     /// A call other than the fixture's, admitted already, is run by a responder of its own op and completed
@@ -781,6 +803,9 @@ impl CallFixture {
                 &call_id,
                 DispatchSpec {
                     target: Target::Group {
+                        span_id: ostrel_backend::types::SpanId::from_nonzero(
+                            std::num::NonZeroU64::MIN,
+                        ),
                         branch: Branch::Unicast,
                         group: group(),
                     },
@@ -802,10 +827,15 @@ impl CallFixture {
                 node_id,
                 max: 1,
                 lease_ttl: Duration::from_secs(30),
+                continuation: None,
             })
             .await
             .expect("the test claim is answered");
-        assert_eq!(claimed.len(), 1, "the responder claims the call");
+        assert_eq!(
+            claimed.invocations.len(),
+            1,
+            "the responder claims the call"
+        );
         self.backend
             .complete(
                 &AttemptRef {
@@ -834,11 +864,12 @@ impl CallFixture {
                 node_id: self.node_id,
                 max: 1,
                 lease_ttl: Duration::from_secs(30),
+                continuation: None,
             })
             .await
             .expect("the test claim is answered");
         assert_eq!(
-            invocations.len(),
+            invocations.invocations.len(),
             1,
             "the responder claims the queued invocation"
         );
@@ -933,6 +964,9 @@ impl CallFixture {
                 &self.call_id,
                 DispatchSpec {
                     target: Target::Group {
+                        span_id: ostrel_backend::types::SpanId::from_nonzero(
+                            std::num::NonZeroU64::MIN,
+                        ),
                         branch: Branch::Unicast,
                         group: group(),
                     },
@@ -991,7 +1025,9 @@ impl BroadcastFixture {
                 &call_id,
                 DispatchSpec {
                     target: Target::Broadcast {
-                        groups: groups.iter().map(|name| group_named(name)).collect(),
+                        branches: branch_targets(
+                            groups.iter().map(|name| group_named(name)).collect(),
+                        ),
                     },
                     attempt: AttemptNumber::FIRST,
                     queue_expires_at: deadline,
@@ -1027,11 +1063,12 @@ impl BroadcastFixture {
                     node_id: NodeId::generate(),
                     max: 1,
                     lease_ttl: Duration::from_secs(30),
+                    continuation: None,
                 })
                 .await
                 .expect("the test claim is answered");
             assert_eq!(
-                claimed.len(),
+                claimed.invocations.len(),
                 1,
                 "the Session of {name} claims its own branch"
             );
@@ -1218,6 +1255,7 @@ pub(crate) fn new_call(settings: CallSettings, admitted_at: Ts) -> NewCall {
         dispatch_grace: Duration::from_secs(5),
         dedup: None,
         quotas: Vec::new(),
+        span_id: ostrel_backend::types::SpanId::try_from([1; 8]).unwrap(),
     }
 }
 
@@ -1465,4 +1503,15 @@ impl Drop for Watchdog {
     fn drop(&mut self) {
         self.done.send(()).unwrap_or(());
     }
+}
+
+/// The groups of a Broadcast target, each with the id of the span `SpanIdDraw` gives a draw that answers zero.
+pub(crate) fn branch_targets(groups: Vec<GroupName>) -> Vec<BranchTarget> {
+    groups
+        .into_iter()
+        .map(|group| BranchTarget {
+            group,
+            span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
+        })
+        .collect()
 }

@@ -14,6 +14,7 @@ use ostrel_backend::Clock as _;
 use super::*;
 use crate::attempt_timeout::{TimedOutAttempt, stop_timed_out_attempt};
 use crate::call_deadline::reach_deadline;
+use crate::span_id_draw::SpanIdDraw;
 use crate::test_backend::{FailingMethod, FakeCall, TransitionReply};
 use crate::test_support::{
     A_QUARTER_SECOND, BroadcastFixture, CallFixture, CallSettings, UNTOUCHED_BRANCH,
@@ -76,6 +77,7 @@ async fn a_lost_lease_ends_the_attempt_and_its_call_responder_lost() {
         &entry,
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
+        &SpanIdDraw { below: &|_bound| 0 },
     )
     .await
     .expect("the lost lease ends the attempt");
@@ -122,6 +124,7 @@ async fn a_lost_lease_completes_a_stopping_attempt_with_the_outcome_its_call_had
         &entry,
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
+        &SpanIdDraw { below: &|_bound| 0 },
     )
     .await
     .expect("the lost lease ends the attempt");
@@ -146,6 +149,7 @@ async fn a_lease_renewed_since_it_was_claimed_is_left_for_the_next_reaper() {
         &entry,
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
+        &SpanIdDraw { below: &|_bound| 0 },
     )
     .await
     .expect("the lease is not lost");
@@ -196,6 +200,7 @@ async fn the_lease_of_an_attempt_that_already_ended_is_acknowledged() {
         &entry,
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
+        &SpanIdDraw { below: &|_bound| 0 },
     )
     .await
     .expect("the lease has nothing left to watch");
@@ -236,9 +241,15 @@ async fn the_lease_of_an_attempt_of_a_call_nothing_holds_is_acknowledged() {
         attempt: AttemptNumber::FIRST,
     };
 
-    let ended = lease_lost(&fixture.backend, &entry, &gone, &BackoffDraw::UNIFORM)
-        .await
-        .expect("the lease has nothing left to watch");
+    let ended = lease_lost(
+        &fixture.backend,
+        &entry,
+        &gone,
+        &BackoffDraw::UNIFORM,
+        &SpanIdDraw { below: &|_bound| 0 },
+    )
+    .await
+    .expect("the lease has nothing left to watch");
 
     assert_eq!(ended, AttemptLeaseEnded::Gone);
     assert_eq!(
@@ -263,6 +274,7 @@ async fn a_lost_lease_the_backend_did_not_take_is_reported() {
         &entry,
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
+        &SpanIdDraw { below: &|_bound| 0 },
     )
     .await;
 
@@ -289,6 +301,7 @@ async fn a_lease_whose_call_cannot_be_read_is_reported() {
         &entry,
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
+        &SpanIdDraw { below: &|_bound| 0 },
     )
     .await;
 
@@ -311,7 +324,14 @@ async fn a_lease_the_backend_would_not_acknowledge_is_reported() {
     };
     fixture.backend.fail(FailingMethod::AckExpired, 1);
 
-    let failed = lease_lost(&fixture.backend, &entry, &gone, &BackoffDraw::UNIFORM).await;
+    let failed = lease_lost(
+        &fixture.backend,
+        &entry,
+        &gone,
+        &BackoffDraw::UNIFORM,
+        &SpanIdDraw { below: &|_bound| 0 },
+    )
+    .await;
 
     assert!(
         matches!(failed, Err(BackendError::NotExecuted { .. })),
@@ -350,7 +370,10 @@ fn redeliver(attempt: &AttemptRef, queue_expires_at: Ts) -> Resolve {
     Resolve {
         reason: ResolveReason::AttemptLost,
         target: ResolveTarget::Attempt(attempt.clone()),
-        next: Next::Redeliver { queue_expires_at },
+        next: Next::Redeliver {
+            span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
+            queue_expires_at,
+        },
     }
 }
 
@@ -368,6 +391,7 @@ async fn an_at_least_once_attempt_whose_lease_ends_is_redelivered_at_once_to_its
         &entry,
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
+        &SpanIdDraw { below: &|_bound| 0 },
     )
     .await
     .expect("the lost lease is handled");
@@ -396,6 +420,68 @@ async fn an_at_least_once_attempt_whose_lease_ends_is_redelivered_at_once_to_its
 }
 
 #[tokio::test]
+async fn a_redelivery_carries_the_id_the_draw_answers_and_an_end_without_one_draws_none() {
+    let redelivered = CallFixture::running_with(OUTLIVES_THE_LEASE, at_least_once(2)).await;
+    redelivered
+        .clock
+        .advance(PAST_THE_LEASE)
+        .expect("the test clock stays in range");
+    let entry = lease_of(&redelivered, 1);
+    let next = std::sync::atomic::AtomicU64::new(900);
+    let draw = SpanIdDraw {
+        below: &|_bound| next.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+    };
+
+    lease_lost(
+        &redelivered.backend,
+        &entry,
+        &redelivered.attempt,
+        &BackoffDraw::UNIFORM,
+        &draw,
+    )
+    .await
+    .expect("the lost lease is handled");
+
+    let span_id =
+        ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::new(901).unwrap());
+    assert_eq!(
+        resolved(&redelivered),
+        vec![Resolve {
+            next: Next::Redeliver {
+                queue_expires_at: redelivered.deadline,
+                span_id,
+            },
+            ..redeliver(&redelivered.attempt, redelivered.deadline)
+        }]
+    );
+    assert_eq!(next.load(std::sync::atomic::Ordering::SeqCst), 901);
+
+    let at_most_once = CallFixture::running_with(OUTLIVES_THE_LEASE, |policy| {
+        policy.max_redeliveries = 3;
+    })
+    .await;
+    at_most_once
+        .clock
+        .advance(PAST_THE_LEASE)
+        .expect("the test clock stays in range");
+    let entry = lease_of(&at_most_once, 1);
+    lease_lost(
+        &at_most_once.backend,
+        &entry,
+        &at_most_once.attempt,
+        &BackoffDraw::UNIFORM,
+        &draw,
+    )
+    .await
+    .expect("the lost lease is handled");
+    assert_eq!(
+        next.load(std::sync::atomic::Ordering::SeqCst),
+        901,
+        "an attempt that ends without a redelivery creates none, so draws no id"
+    );
+}
+
+#[tokio::test]
 async fn an_attempt_is_redelivered_until_max_redeliveries_and_then_ends_responder_lost() {
     let fixture = CallFixture::running_with(OUTLIVES_THE_LEASE, at_least_once(2)).await;
     let mut ended = Vec::new();
@@ -411,6 +497,7 @@ async fn an_attempt_is_redelivered_until_max_redeliveries_and_then_ends_responde
                 &entry,
                 &fixture.attempt_number(number),
                 &BackoffDraw::UNIFORM,
+                &SpanIdDraw { below: &|_bound| 0 },
             )
             .await
             .expect("the lost lease is handled"),
@@ -461,6 +548,7 @@ async fn an_attempt_of_a_policy_that_allows_no_redelivery_ends_responder_lost() 
         &entry,
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
+        &SpanIdDraw { below: &|_bound| 0 },
     )
     .await
     .expect("the lost lease is handled");
@@ -486,6 +574,7 @@ async fn an_at_most_once_attempt_is_never_redelivered() {
         &entry,
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
+        &SpanIdDraw { below: &|_bound| 0 },
     )
     .await
     .expect("the lost lease is handled");
@@ -512,6 +601,7 @@ async fn an_attempt_that_was_stopping_is_not_redelivered() {
         &entry,
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
+        &SpanIdDraw { below: &|_bound| 0 },
     )
     .await
     .expect("the lost lease is handled");
@@ -538,6 +628,7 @@ async fn an_attempt_is_not_redelivered_once_the_deadline_is_reached() {
         &entry,
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
+        &SpanIdDraw { below: &|_bound| 0 },
     )
     .await
     .expect("the lost lease is handled");
@@ -578,6 +669,7 @@ async fn a_lost_lease_with_no_redelivery_left_is_retried_by_the_rule_of_the_poli
         &entry,
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
+        &SpanIdDraw { below: &|_bound| 0 },
     )
     .await
     .expect("the lost lease ends the attempt");
@@ -625,6 +717,7 @@ async fn a_lost_lease_is_retried_at_the_time_the_injected_draw_gives() {
         &entry,
         &fixture.attempt,
         &A_QUARTER_SECOND,
+        &SpanIdDraw { below: &|_bound| 0 },
     )
     .await
     .expect("the lost lease ends the attempt");
@@ -659,6 +752,7 @@ async fn an_at_most_once_attempt_lost_is_never_retried_even_when_the_policy_list
         &entry,
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
+        &SpanIdDraw { below: &|_bound| 0 },
     )
     .await
     .expect("the lost lease ends the attempt");
@@ -689,6 +783,7 @@ async fn the_lost_lease_of_an_attempt_a_redelivery_replaced_ends_nothing_and_ask
         &entry,
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
+        &SpanIdDraw { below: &|_bound| 0 },
     )
     .await
     .expect("the lost lease is redelivered");
@@ -700,6 +795,7 @@ async fn the_lost_lease_of_an_attempt_a_redelivery_replaced_ends_nothing_and_ask
         &entry,
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
+        &SpanIdDraw { below: &|_bound| 0 },
     )
     .await
     .expect("the replayed entry is handled");
@@ -767,6 +863,7 @@ async fn assert_ended_alone_with_its_retry_kept(fixture: &CallFixture, entry: &E
         entry,
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
+        &SpanIdDraw { below: &|_bound| 0 },
     )
     .await
     .expect("the lost lease is handled");
@@ -826,6 +923,7 @@ async fn an_attempt_is_redelivered_until_the_instant_before_the_deadline_and_not
         &lease_of(&before, 1),
         &before.attempt,
         &BackoffDraw::UNIFORM,
+        &SpanIdDraw { below: &|_bound| 0 },
     )
     .await
     .expect("the lost lease is handled");
@@ -834,6 +932,7 @@ async fn an_attempt_is_redelivered_until_the_instant_before_the_deadline_and_not
         &lease_of(&at, 1),
         &at.attempt,
         &BackoffDraw::UNIFORM,
+        &SpanIdDraw { below: &|_bound| 0 },
     )
     .await
     .expect("the lost lease is handled");
@@ -867,6 +966,7 @@ async fn assert_stopping_attempt_whose_lease_is_lost_ends_with_the_pending_outco
         &entry,
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
+        &SpanIdDraw { below: &|_bound| 0 },
     )
     .await
     .expect("the lost lease is handled");
@@ -971,9 +1071,15 @@ async fn a_lost_lease_of_one_branch_redelivers_that_branch_and_touches_no_other(
         .lease_entry(&attempt)
         .expect("a claimed attempt has a lease");
 
-    let ended = lease_lost(&fleet.backend, &entry, &attempt, &BackoffDraw::UNIFORM)
-        .await
-        .expect("the lost lease ends the attempt");
+    let ended = lease_lost(
+        &fleet.backend,
+        &entry,
+        &attempt,
+        &BackoffDraw::UNIFORM,
+        &SpanIdDraw { below: &|_bound| 0 },
+    )
+    .await
+    .expect("the lost lease ends the attempt");
 
     assert_eq!(ended, AttemptLeaseEnded::Redelivered);
     assert!(
@@ -984,6 +1090,7 @@ async fn a_lost_lease_of_one_branch_redelivers_that_branch_and_touches_no_other(
                 reason: ResolveReason::AttemptLost,
                 target: ResolveTarget::Attempt(attempt.clone()),
                 next: Next::Redeliver {
+                    span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                     queue_expires_at: fleet.deadline,
                 },
             })),
@@ -1015,9 +1122,15 @@ async fn a_lost_lease_of_one_branch_with_no_redelivery_left_retries_that_branch_
         .lease_entry(&attempt)
         .expect("a claimed attempt has a lease");
 
-    let ended = lease_lost(&fleet.backend, &entry, &attempt, &BackoffDraw::UNIFORM)
-        .await
-        .expect("the lost lease ends the attempt");
+    let ended = lease_lost(
+        &fleet.backend,
+        &entry,
+        &attempt,
+        &BackoffDraw::UNIFORM,
+        &SpanIdDraw { below: &|_bound| 0 },
+    )
+    .await
+    .expect("the lost lease ends the attempt");
 
     assert_eq!(ended, AttemptLeaseEnded::Retried);
     assert!(
@@ -1052,9 +1165,15 @@ async fn a_lost_lease_of_one_branch_that_nothing_retries_ends_that_branch_alone(
         .lease_entry(&attempt)
         .expect("a claimed attempt has a lease");
 
-    let ended = lease_lost(&fleet.backend, &entry, &attempt, &BackoffDraw::UNIFORM)
-        .await
-        .expect("the lost lease ends the attempt");
+    let ended = lease_lost(
+        &fleet.backend,
+        &entry,
+        &attempt,
+        &BackoffDraw::UNIFORM,
+        &SpanIdDraw { below: &|_bound| 0 },
+    )
+    .await
+    .expect("the lost lease ends the attempt");
 
     assert_eq!(ended, AttemptLeaseEnded::Ended);
     assert!(

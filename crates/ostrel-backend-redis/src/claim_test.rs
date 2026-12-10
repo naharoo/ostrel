@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use bytes::Bytes;
-use ostrel_backend::types::{ClaimId, RevisionNumber, SessionId};
+use ostrel_backend::types::{ClaimContinuation, ClaimId, RevisionNumber, SessionId};
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
@@ -11,8 +11,11 @@ use super::*;
 use crate::error::RedisBackendError;
 use crate::test_support::{create, sample_call, ts};
 
+const SPAN: &str = "00f067aa0ba902b7";
 const REG: &str = "r_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
 const NODE: &str = "n_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
+const CONTINUATION: &str =
+    r#"{"r":"r_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f","q":{"queue":["31000","inv-3"],"other":"e"}}"#;
 
 fn text(value: &str) -> Value {
     Value::BulkString(value.as_bytes().to_vec())
@@ -26,6 +29,7 @@ fn request() -> ClaimRequest {
         node_id: NODE.parse().unwrap(),
         max: 3,
         lease_ttl: Duration::from_secs(30),
+        continuation: None,
     }
 }
 
@@ -53,6 +57,7 @@ fn claimed_row(record: &CallRecordInit, attempt: i64) -> Value {
         Value::Int(attempt),
         Value::Int(61_000_000),
         Value::BulkString(record.encode_to_vec()),
+        text(SPAN),
     ])
 }
 
@@ -61,12 +66,26 @@ fn claimed(rows: Vec<Value>) -> Value {
         text("claimed"),
         Value::Int(31_000),
         Value::Array(rows),
+        text(""),
     ])
 }
 
-fn invocations(reply: Value) -> Result<Vec<Invocation>> {
+fn claimed_at_the_bound(rows: Vec<Value>) -> Value {
+    Value::Array(vec![
+        text("claimed"),
+        Value::Int(31_000),
+        Value::Array(rows),
+        text(CONTINUATION),
+    ])
+}
+
+fn answer(reply: Value) -> Result<Claimed> {
     let request = request();
-    Claiming::new(&request)?.invocations(reply)
+    Claiming::new(&request)?.claimed(reply)
+}
+
+fn invocations(reply: Value) -> Result<Vec<Invocation>> {
+    answer(reply).map(|claimed| claimed.invocations)
 }
 
 #[test]
@@ -85,6 +104,8 @@ fn claim_sends_the_request_and_the_replay_window_in_microseconds() {
             .text(3)
             .text(30_000_000)
             .text(60_000_000)
+            .text(256)
+            .text("")
     );
 }
 
@@ -157,6 +178,7 @@ fn a_claimed_invocation_carries_its_call_and_the_claims_lease() {
             declared_errors: Vec::new(),
             progress_interval: None,
             attempt_deadline: None,
+            attempt_span_id: SPAN.parse().unwrap(),
         }]
     );
 }
@@ -166,6 +188,7 @@ fn claimed_with_lease_ending_at(rows: Vec<Value>, micros: i64) -> Value {
         text("claimed"),
         Value::Int(micros),
         Value::Array(rows),
+        text(""),
     ])
 }
 
@@ -270,6 +293,116 @@ fn a_claim_that_took_nothing_is_empty() {
 }
 
 #[test]
+fn a_claim_that_stopped_at_the_bound_answers_its_continuation_and_one_that_did_not_answers_none() {
+    let record = with_policy(|policy| policy.attempt_timeout_ms = None);
+
+    let stopped = answer(claimed_at_the_bound(Vec::new())).unwrap();
+    let complete = answer(claimed(vec![claimed_row(&record, 1)])).unwrap();
+
+    assert_eq!(
+        (stopped.continuation, complete.continuation),
+        (
+            Some(ClaimContinuation::try_from(CONTINUATION).unwrap()),
+            None
+        )
+    );
+}
+
+#[test]
+fn a_reply_without_its_continuation_is_unexpected() {
+    let reply = Value::Array(vec![
+        text("claimed"),
+        Value::Int(31_000),
+        Value::Array(Vec::new()),
+    ]);
+
+    let error = answer(reply).unwrap_err();
+
+    assert!(matches!(error, BackendError::Internal { .. }), "{error:?}");
+}
+
+#[test]
+fn a_claim_sends_the_continuation_it_carries_after_the_bound() {
+    let request = ClaimRequest {
+        continuation: Some(ClaimContinuation::try_from(CONTINUATION).unwrap()),
+        ..request()
+    };
+
+    let args = Claiming::new(&request).unwrap().args();
+
+    assert_eq!(
+        args,
+        ScriptArgs::new()
+            .text("claim-1")
+            .text(REG)
+            .text("s1")
+            .text(NODE)
+            .text(3)
+            .text(30_000_000)
+            .text(60_000_000)
+            .text(256)
+            .text(CONTINUATION)
+    );
+}
+
+#[test]
+fn a_continuation_that_is_not_the_text_the_script_hands_out_for_the_registration_is_invalid() {
+    let other = "r_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e70";
+    let refused = [
+        "garbled".to_owned(),
+        "[]".to_owned(),
+        r#"{"r":"r_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f"}"#.to_owned(),
+        r#"{"q":{}}"#.to_owned(),
+        format!(r#"{{"r":"{REG}","q":[]}}"#),
+        format!(r#"{{"r":"{REG}","q":{{"queue":"x"}}}}"#),
+        format!(r#"{{"r":"{REG}","q":{{"queue":["1"]}}}}"#),
+        format!(r#"{{"r":"{REG}","q":{{"queue":["one","inv"]}}}}"#),
+        format!(r#"{{"r":"{REG}","q":{{"queue":[1,"inv"]}}}}"#),
+        format!(r#"{{"r":"{REG}","q":{{"queue":["1","inv","more"]}}}}"#),
+        format!(r#"{{"r":"{REG}","q":{{}},"extra":1}}"#),
+        format!(r#"{{"r":"{other}","q":{{"queue":"e"}}}}"#),
+    ];
+
+    for text in refused {
+        let request = ClaimRequest {
+            continuation: Some(ClaimContinuation::try_from(text.clone()).unwrap()),
+            ..request()
+        };
+
+        let error = Claiming::new(&request).unwrap_err();
+
+        assert!(
+            matches!(error, BackendError::Invalid { .. }),
+            "{text}: {error:?}"
+        );
+        assert_eq!(
+            detail(error),
+            format!("{text:?} is not a continuation handed out by a claim of registration {REG}")
+        );
+    }
+}
+
+#[test]
+fn a_continuation_naming_a_queue_the_registration_does_not_serve_is_invalid() {
+    let handed_out = format!(r#"{{"r":"{REG}","q":{{"queue":"e"}}}}"#);
+    let request = ClaimRequest {
+        continuation: Some(ClaimContinuation::try_from(handed_out.clone()).unwrap()),
+        ..request()
+    };
+
+    let error = Claiming::new(&request)
+        .unwrap()
+        .claimed(Value::Array(vec![text("not_served")]))
+        .unwrap_err();
+
+    assert!(matches!(error, BackendError::Invalid { .. }), "{error:?}");
+    assert_eq!(
+        detail(error),
+        format!("{handed_out:?} is not a continuation handed out by a claim of registration {REG}")
+    );
+}
+
+#[test]
 fn a_claim_id_reused_for_another_claim_is_a_conflict() {
     let error = invocations(Value::Array(vec![text("reused")])).unwrap_err();
 
@@ -368,4 +501,28 @@ fn an_invocation_that_is_not_a_row_is_unexpected() {
             found: "int(1)".to_owned(),
         }
     );
+}
+
+#[test]
+fn a_claimed_row_whose_span_id_is_not_a_span_id_is_unexpected() {
+    let call = sample_call();
+    for bad in ["0000000000000000", "not-a-span-id!!!", "00F067AA0BA902B7"] {
+        let Value::Array(mut row) = claimed_row(&call.record, 1) else {
+            unreachable!("a claimed row is an array");
+        };
+        row.pop();
+        row.push(text(bad));
+
+        let error = invocations(claimed(vec![Value::Array(row)])).unwrap_err();
+
+        assert_eq!(
+            internal(&error),
+            &RedisBackendError::UnexpectedReply {
+                script: "claim",
+                expected: "a span id",
+                found: format!("bulk-string('\"{bad}\"')"),
+            },
+            "{bad}"
+        );
+    }
 }

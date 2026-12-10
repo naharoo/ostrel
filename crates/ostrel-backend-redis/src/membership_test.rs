@@ -164,30 +164,6 @@ fn taking_a_live_registration_of_another_client_is_a_conflict() {
 }
 
 #[test]
-fn a_registration_a_node_without_owners_wrote_is_listed_without_an_owning_client() {
-    let legacy = Value::Array(vec![
-        text(REG_A),
-        text(""),
-        text("s1"),
-        text(NODE),
-        text("blue"),
-        Value::Array(vec![text(CREATE)]),
-        Value::Int(4),
-        Value::Int(2),
-        Value::Array(Vec::new()),
-        Value::Int(30_000_000),
-        Value::Int(1_000),
-    ]);
-
-    let page = Listing::new(RegFilter::default(), page(None, 10))
-        .unwrap()
-        .page(Value::Array(vec![legacy]))
-        .unwrap();
-
-    assert_eq!(page.items[0].registration.client_id, "");
-}
-
-#[test]
 fn a_registration_with_a_lease_the_backend_cannot_represent_is_invalid() {
     let r = Registration {
         lease_ttl: Duration::ZERO,

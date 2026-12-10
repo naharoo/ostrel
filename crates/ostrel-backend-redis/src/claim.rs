@@ -1,9 +1,11 @@
 use std::time::Duration;
 
 use bytes::Bytes;
-use ostrel_backend::types::{ClaimId, ClaimRequest, Invocation, RevisionNumber, expires_at};
+use ostrel_backend::types::{
+    ClaimContinuation, ClaimId, ClaimRequest, Claimed, Invocation, RevisionNumber, expires_at,
+};
 use ostrel_backend::{BackendError, Result};
-use ostrel_proto::identifiers::{AttemptRef, OpId, Ts};
+use ostrel_proto::identifiers::{AttemptRef, OpId, RegId, Ts};
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use redis::Value;
 
@@ -17,12 +19,14 @@ pub(crate) enum ClaimError {
     NoInvocations,
     #[error("claim {claim_id} was made as another claim")]
     Reused { claim_id: ClaimId },
+    #[error("{text:?} is not a continuation handed out by a claim of registration {reg_id}")]
+    NotThisRegistrations { text: String, reg_id: RegId },
 }
 
 impl From<ClaimError> for BackendError {
     fn from(error: ClaimError) -> Self {
         match error {
-            ClaimError::NoInvocations => Self::Invalid {
+            ClaimError::NoInvocations | ClaimError::NotThisRegistrations { .. } => Self::Invalid {
                 detail: error.to_string(),
             },
             ClaimError::Reused { .. } => Self::Conflict {
@@ -44,6 +48,9 @@ impl<'r> Claiming<'r> {
         if request.max == 0 {
             return Err(ClaimError::NoInvocations.into());
         }
+        if let Some(continuation) = &request.continuation {
+            check_continuation(continuation, &request.reg_id)?;
+        }
         Ok(Self {
             request,
             lease_ttl: crate::ttl::ttl(request.lease_ttl)?,
@@ -60,24 +67,48 @@ impl<'r> Claiming<'r> {
             .text(r.max)
             .text(self.lease_ttl.micros())
             .text(ostrel_backend::CLAIM_REPLAY_WINDOW.as_micros())
+            .text(ostrel_backend::CLAIM_PASS_BOUND)
+            .text(
+                r.continuation
+                    .as_ref()
+                    .map_or("", ClaimContinuation::as_str),
+            )
+    }
+
+    fn continuation_not_served(&self) -> BackendError {
+        ClaimError::NotThisRegistrations {
+            text: self
+                .request
+                .continuation
+                .as_ref()
+                .map_or_else(String::new, ClaimContinuation::to_string),
+            reg_id: self.request.reg_id,
+        }
+        .into()
     }
 
     /// The claimed invocations in the order claimed, each built from the record its call was admitted with.
-    pub(crate) fn invocations(&self, reply: Value) -> Result<Vec<Invocation>> {
+    pub(crate) fn claimed(&self, reply: Value) -> Result<Claimed> {
         let mut reply = Fields::new(ScriptName::Claim, reply)?;
         let tag = reply.text()?;
         match tag.as_str() {
             "claimed" => {
                 let lease_expires_at = reply.ts()?;
-                let invocations = reply
+                let invocations: Result<Vec<Invocation>> = reply
                     .nested()?
                     .rows()?
                     .into_iter()
                     .map(|row| invocation(row, lease_expires_at, self.lease_ttl.duration()))
                     .collect();
+                let continuation = reply.text()?;
                 reply.finish()?;
-                invocations
+                let continuation = ClaimContinuation::try_from(continuation).ok();
+                Ok(Claimed {
+                    invocations: invocations?,
+                    continuation,
+                })
             }
+            "not_served" => Err(self.continuation_not_served()),
             "reused" => Err(ClaimError::Reused {
                 claim_id: self.request.claim_id.clone(),
             }
@@ -86,6 +117,39 @@ impl<'r> Claiming<'r> {
             _ => Err(reply.unknown_tag(&tag)),
         }
     }
+}
+
+/// Whether `continuation` is the text the claim script hands out for the claim of `reg_id`: its registration, and
+/// for each queue either `"e"` or the score and member of an entry.
+fn check_continuation(continuation: &ClaimContinuation, reg_id: &RegId) -> Result<()> {
+    let refused = || ClaimError::NotThisRegistrations {
+        text: continuation.to_string(),
+        reg_id: *reg_id,
+    };
+    let value: serde_json::Value =
+        serde_json::from_str(continuation.as_str()).map_err(|_not_json| refused())?;
+    let object = value.as_object().filter(|object| object.len() == 2);
+    let registration = object.and_then(|object| object.get("r")?.as_str());
+    let queues = object.and_then(|object| object.get("q")?.as_object());
+    let (Some(registration), Some(queues)) = (registration, queues) else {
+        return Err(refused().into());
+    };
+    let is_position = |position: &serde_json::Value| match position {
+        serde_json::Value::String(ended) => ended == "e",
+        serde_json::Value::Array(entry) => matches!(
+            entry.as_slice(),
+            [serde_json::Value::String(score), serde_json::Value::String(_member)]
+                if score.parse::<f64>().is_ok_and(f64::is_finite)
+        ),
+        serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::Object(_) => false,
+    };
+    if registration != reg_id.to_string() || !queues.values().all(is_position) {
+        return Err(refused().into());
+    }
+    Ok(())
 }
 
 /// Reads `call_id, branch, attempt, deadline, record`. The record was checked when the call was admitted, so a
@@ -98,6 +162,7 @@ fn invocation(mut row: Fields, lease_expires_at: Ts, lease_ttl: Duration) -> Res
     };
     let deadline = row.ts()?;
     let record = row.call_record_init()?;
+    let attempt_span_id = row.span_id()?;
     let op: OpId = record
         .op_id
         .parse()
@@ -138,6 +203,7 @@ fn invocation(mut row: Fields, lease_expires_at: Ts, lease_ttl: Duration) -> Res
             .and_then(|policy| policy.progress_interval_ms)
             .map(Duration::from_millis),
         attempt_deadline,
+        attempt_span_id,
     })
 }
 

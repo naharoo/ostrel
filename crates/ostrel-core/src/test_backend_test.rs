@@ -9,12 +9,12 @@ use bytes::Bytes;
 use ostrel_backend::types::{
     Admission, AppErrorBlob, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     BranchRecord, CallFilter, CallSelector, CallState, CallSummary, CancelRequest, CancelResult,
-    Capabilities, Channel, ClaimId, ClaimRequest, CollectRule, Completion, Cursor,
-    DedupRecordState, DedupSpec, DispatchSpec, Event, ExpiryKind, ExpirySubject, GroupInfo,
-    Invocation, LeaseState, Made, NewCall, Next, NodeInfo, Page, Paged, QuotaCheck, RegFilter,
-    RegRenewal, Registration, Resolve, ResolveReason, ResolveTarget, RevisionNumber, RevisionWrite,
-    Seq, SessionId, StateFilter, StreamItem, StreamRef, SweepKind, Target, Transition, WrappedDek,
-    quota_key_hash,
+    Capabilities, Channel, ClaimContinuation, ClaimId, ClaimRequest, Claimed, CollectRule,
+    Completion, Cursor, DedupRecordState, DedupSpec, DispatchSpec, Event, ExpiryKind,
+    ExpirySubject, GroupInfo, Invocation, LeaseState, Made, NewCall, Next, NodeInfo, Page, Paged,
+    QuotaCheck, RegFilter, RegRenewal, Registration, Resolve, ResolveReason, ResolveTarget,
+    RevisionNumber, RevisionWrite, Seq, SessionId, StateFilter, StreamItem, StreamRef, SweepKind,
+    Target, Transition, WrappedDek, quota_key_hash,
 };
 use ostrel_backend::{Backend, BackendError, Clock, ManualClock};
 use ostrel_proto::identifiers::{
@@ -28,7 +28,9 @@ use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 
 use super::{
     AdmitGate, AdmitReply, CompleteReply, FailingMethod, FakeBackend, FakeCall, TransitionReply,
+    continuation_after,
 };
+use crate::test_support::reported;
 use crate::test_support::{
     BACKEND_AHEAD, LOCAL_START_MICROS, ORDERS_CONTRACT, backend_clock, event_now, next_event,
     orders_revision,
@@ -287,6 +289,7 @@ fn admitted_call() -> NewCall {
         dispatch_grace: Duration::from_secs(5),
         dedup: None,
         quotas: Vec::new(),
+        span_id: ostrel_backend::types::SpanId::try_from([1; 8]).unwrap(),
     }
 }
 
@@ -652,6 +655,7 @@ fn group(name: &str, live_registrations: u32, advertised_credits: u64) -> GroupI
 fn spec(group: &str, queue_expires_at: Ts) -> DispatchSpec {
     DispatchSpec {
         target: Target::Group {
+            span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             branch: Branch::Unicast,
             group: group.parse().unwrap(),
         },
@@ -796,7 +800,7 @@ async fn the_fake_refuses_a_dispatch_to_anything_but_a_group_or_the_unassigned_q
             &call.call_id,
             DispatchSpec {
                 target: Target::Broadcast {
-                    groups: vec!["eu".parse().unwrap()],
+                    branches: crate::test_support::branch_targets(vec!["eu".parse().unwrap()]),
                 },
                 ..spec("eu", call.deadline)
             },
@@ -821,7 +825,7 @@ async fn the_fake_refuses_a_broadcast_dispatch_with_a_collect_rule_of_a_unicast_
             &call.call_id,
             DispatchSpec {
                 target: Target::Broadcast {
-                    groups: vec!["eu".parse().unwrap()],
+                    branches: crate::test_support::branch_targets(vec!["eu".parse().unwrap()]),
                 },
                 collect: Some(CollectRule::All),
                 ..spec("eu", call.deadline)
@@ -1373,7 +1377,7 @@ async fn the_fake_claims_the_due_entries_of_one_kind_earliest_first() {
     clock.advance(Duration::from_secs(5)).unwrap();
 
     let claimed = backend
-        .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
         .await
         .unwrap();
 
@@ -1402,17 +1406,17 @@ async fn the_fake_hides_a_claimed_entry_for_the_claim_ttl() {
     backend.admit(call.clone()).await.unwrap();
     clock.advance(Duration::from_secs(5)).unwrap();
     let claimed = backend
-        .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
         .await
         .unwrap();
 
     let while_hidden = backend
-        .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
         .await
         .unwrap();
     clock.advance(CLAIM_TTL).unwrap();
     let after_the_claim_ttl = backend
-        .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
         .await
         .unwrap();
 
@@ -1433,7 +1437,7 @@ async fn the_fake_claims_at_most_a_batch_of_entries() {
     clock.advance(Duration::from_secs(5)).unwrap();
 
     let claimed = backend
-        .claim_expired(ExpiryKind::Dispatch, 1, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 1, CLAIM_TTL)
         .await
         .unwrap();
 
@@ -1447,12 +1451,12 @@ async fn the_fake_claims_no_entry_that_is_not_due_and_none_of_another_kind() {
     backend.admit(dispatchable_call()).await.unwrap();
 
     let dispatch = backend
-        .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
         .await
         .unwrap();
     clock.advance(Duration::from_secs(5)).unwrap();
     let queue = backend
-        .claim_expired(ExpiryKind::Queue, 10, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::Queue, 10, CLAIM_TTL)
         .await
         .unwrap();
 
@@ -1465,10 +1469,10 @@ async fn the_fake_refuses_a_claim_of_no_entry_and_one_that_cannot_be_hidden() {
     let backend = FakeBackend::new(backend_clock());
 
     let batchless = backend
-        .claim_expired(ExpiryKind::Dispatch, 0, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 0, CLAIM_TTL)
         .await;
     let endless = backend
-        .claim_expired(ExpiryKind::Dispatch, 1, Duration::MAX)
+        .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 1, Duration::MAX)
         .await;
 
     assert!(
@@ -1487,7 +1491,7 @@ async fn the_fake_fails_the_claims_of_expired_entries_a_test_makes_fail() {
     backend.fail(FailingMethod::ClaimExpired, 1);
 
     let failed = backend
-        .claim_expired(ExpiryKind::Dispatch, 1, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 1, CLAIM_TTL)
         .await;
 
     assert!(
@@ -1496,7 +1500,7 @@ async fn the_fake_fails_the_claims_of_expired_entries_a_test_makes_fail() {
     );
     assert!(
         backend
-            .claim_expired(ExpiryKind::Dispatch, 1, CLAIM_TTL)
+            .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 1, CLAIM_TTL)
             .await
             .is_ok()
     );
@@ -1764,6 +1768,7 @@ fn claim(reg_id: RegId, session: &SessionId, claim: &str, max: u32) -> ClaimRequ
         node_id: NodeId::generate(),
         max,
         lease_ttl: LEASE_TTL,
+        continuation: None,
     }
 }
 
@@ -2097,7 +2102,7 @@ async fn the_fake_claims_a_queued_invocation_of_the_registrations_group() {
 
     let lease_expires_at = Ts::try_from(backend_now().unix_micros() + 30_000_000).unwrap();
     assert_eq!(
-        invocations,
+        invocations.invocations,
         vec![Invocation {
             attempt_ref: AttemptRef {
                 call_id: call.call_id,
@@ -2118,6 +2123,7 @@ async fn the_fake_claims_a_queued_invocation_of_the_registrations_group() {
             declared_errors: Vec::new(),
             progress_interval: None,
             attempt_deadline: None,
+            attempt_span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN,),
         }]
     );
     assert_eq!(backend.state_of(&call.call_id), Some(CallState::Running));
@@ -2153,8 +2159,106 @@ async fn the_fake_replays_a_claim_by_its_claim_id() {
     let first = backend.claim_invocations(request.clone()).await.unwrap();
     let replay = backend.claim_invocations(request).await.unwrap();
 
-    assert_eq!(first.len(), 1);
+    assert_eq!(first.invocations.len(), 1);
     assert_eq!(replay, first);
+}
+
+#[tokio::test]
+async fn the_fake_refuses_a_continuation_with_text_after_its_position_and_writes_nothing() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let (_, registration) = junk_ahead_of_one_claimable(&backend, &clock, 257).await;
+    let first = backend
+        .claim_invocations(claim(
+            registration.reg_id,
+            &registration.session_id,
+            "c-1",
+            2,
+        ))
+        .await
+        .unwrap();
+    let handed_out = first.continuation.expect("the first claim stopped");
+    let extended = ClaimContinuation::try_from(format!("{handed_out}!")).unwrap();
+    let sent = |continuation| ClaimRequest {
+        continuation: Some(continuation),
+        ..claim(registration.reg_id, &registration.session_id, "c-2", 2)
+    };
+
+    let refused = backend.claim_invocations(sent(extended)).await;
+
+    assert!(
+        matches!(refused, Err(BackendError::Invalid { .. })),
+        "{refused:?}"
+    );
+    assert!(
+        backend.claim_invocations(sent(handed_out)).await.is_ok(),
+        "the refused claim id is free"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_answers_conflict_to_a_claim_id_sent_again_as_another_claim() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let (_, registration) = junk_ahead_of_one_claimable(&backend, &clock, 257).await;
+    let first = backend
+        .claim_invocations(claim(
+            registration.reg_id,
+            &registration.session_id,
+            "c-1",
+            2,
+        ))
+        .await
+        .unwrap();
+    let carried = first.continuation.clone().expect("the first claim stopped");
+    let sent = ClaimRequest {
+        continuation: Some(carried.clone()),
+        ..claim(registration.reg_id, &registration.session_id, "c-2", 2)
+    };
+    let answered = backend.claim_invocations(sent.clone()).await.unwrap();
+
+    let another = [
+        (
+            "no continuation",
+            ClaimRequest {
+                continuation: None,
+                ..sent.clone()
+            },
+        ),
+        (
+            "another continuation",
+            ClaimRequest {
+                continuation: Some(continuation_after(&registration.reg_id, CallId::generate())),
+                ..sent.clone()
+            },
+        ),
+        (
+            "another max",
+            ClaimRequest {
+                max: 3,
+                ..sent.clone()
+            },
+        ),
+        (
+            "another lease ttl",
+            ClaimRequest {
+                lease_ttl: LEASE_TTL + Duration::from_secs(1),
+                ..sent.clone()
+            },
+        ),
+    ];
+    for (what, request) in another {
+        let refused = backend.claim_invocations(request).await;
+        assert!(
+            matches!(refused, Err(BackendError::Conflict { .. })),
+            "{what}: {refused:?}"
+        );
+    }
+    assert_eq!(
+        backend.claim_invocations(sent).await.unwrap(),
+        answered,
+        "the claim itself is still replayed"
+    );
 }
 
 #[tokio::test]
@@ -2167,8 +2271,12 @@ async fn a_claim_the_fake_forgot_is_claimed_afresh_by_its_claim_id() {
     backend.forget_claim_replays();
     let again = backend.claim_invocations(request).await.unwrap();
 
-    assert_eq!(first.len(), 1);
-    assert_eq!(again, Vec::new(), "the queue holds nothing more to claim");
+    assert_eq!(first.invocations.len(), 1);
+    assert_eq!(
+        again,
+        Claimed::default(),
+        "the queue holds nothing more to claim"
+    );
 }
 
 #[tokio::test]
@@ -2204,9 +2312,9 @@ async fn the_fake_claims_nothing_for_another_group_another_session_or_a_passed_q
         .await
         .unwrap();
 
-    assert_eq!(other_group, Vec::new());
-    assert_eq!(other_session, Vec::new());
-    assert_eq!(expired, Vec::new());
+    assert_eq!(other_group, Claimed::default());
+    assert_eq!(other_session, Claimed::default());
+    assert_eq!(expired, Claimed::default());
 }
 
 #[tokio::test]
@@ -2242,6 +2350,7 @@ async fn running(backend: &FakeBackend) -> (NewCall, AttemptRef) {
         .await
         .unwrap();
     let attempt = invocations
+        .invocations
         .first()
         .expect("the claim takes the queued invocation")
         .attempt_ref
@@ -2519,7 +2628,10 @@ async fn the_fake_claims_an_invocation_with_the_policy_fields_the_real_backends_
         .await
         .unwrap();
 
-    let invocation = claimed.first().expect("the queued call is claimed");
+    let invocation = claimed
+        .invocations
+        .first()
+        .expect("the queued call is claimed");
     assert_eq!(invocation.tenant, "acme");
     assert_eq!(
         invocation.declared_errors,
@@ -2547,7 +2659,7 @@ async fn running_with_a_progress_interval(backend: &FakeBackend) -> (NewCall, At
         .claim_invocations(claim(registration.reg_id, &session, "c-1", 4))
         .await
         .unwrap();
-    let attempt = invocations.first().unwrap().attempt_ref.clone();
+    let attempt = invocations.invocations.first().unwrap().attempt_ref.clone();
     (call, attempt)
 }
 
@@ -2566,7 +2678,7 @@ fn heartbeat_of(attempt: &AttemptRef, progress: Option<Progress>) -> AttemptProg
         session_id: session_id(),
         node_id: NodeId::generate(),
         lease_ttl: LEASE_TTL,
-        progress,
+        progress: progress.map(reported),
     }
 }
 
@@ -2622,6 +2734,70 @@ async fn the_fake_moves_the_progress_entry_on_a_report_and_not_on_a_heartbeat_wi
     assert_eq!(
         progress_entry(&backend, &attempt),
         Some(claimed + 4_000_000 + 10_000_000)
+    );
+}
+
+#[tokio::test]
+async fn the_fake_records_the_same_report_id_on_the_next_attempt_of_a_branch_as_a_new_report() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let session = session_id();
+    let registration = registration(RegId::generate(), &session, "eu", vec![create()], 4);
+    backend.register(registration.clone()).await.unwrap();
+    let mut call = dispatchable_call();
+    call.record.policy.as_mut().unwrap().progress_interval_ms = Some(10_000);
+    backend.admit(call.clone()).await.unwrap();
+    backend
+        .dispatch(&call.call_id, spec("eu", call.deadline))
+        .await
+        .unwrap();
+    let first = backend
+        .claim_invocations(claim(registration.reg_id, &session, "c-1", 4))
+        .await
+        .unwrap()
+        .invocations
+        .remove(0)
+        .attempt_ref;
+    backend
+        .progress(&[heartbeat_of(&first, Some(Progress::default()))])
+        .await
+        .unwrap();
+    clock.advance(LEASE_TTL).unwrap();
+    let lost = backend
+        .resolve(Resolve {
+            reason: ResolveReason::AttemptLost,
+            target: ResolveTarget::Attempt(first.clone()),
+            next: Next::Redeliver {
+                span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
+                queue_expires_at: call.deadline,
+            },
+        })
+        .await
+        .unwrap();
+    assert!(matches!(lost, Transition::Applied(_)), "{lost:?}");
+    backend.register(registration.clone()).await.unwrap();
+    let second = backend
+        .claim_invocations(claim(registration.reg_id, &session, "c-2", 4))
+        .await
+        .unwrap()
+        .invocations
+        .remove(0)
+        .attempt_ref;
+    let claimed = clock.now().unix_micros();
+    clock.advance(Duration::from_secs(4)).unwrap();
+
+    backend
+        .progress(&[heartbeat_of(&second, Some(Progress::default()))])
+        .await
+        .unwrap();
+
+    assert_eq!(
+        (second.attempt, progress_entry(&backend, &second)),
+        (
+            AttemptNumber::try_from(2).unwrap(),
+            Some(claimed + 4_000_000 + 10_000_000)
+        ),
+        "the report of the id the first attempt reported is a new report on the second, and re-arms its progress expiry"
     );
 }
 
@@ -3196,7 +3372,7 @@ async fn running_with_an_attempt_timeout(backend: &FakeBackend) -> (NewCall, Att
         .claim_invocations(claim(registration.reg_id, &session, "c-1", 4))
         .await
         .unwrap();
-    let attempt = invocations.first().unwrap().attempt_ref.clone();
+    let attempt = invocations.invocations.first().unwrap().attempt_ref.clone();
     (call, attempt)
 }
 
@@ -3311,6 +3487,7 @@ async fn the_fake_refuses_an_attempt_timeout_that_ends_the_attempt() {
         Next::Final,
         Next::RetryAt(backend_now()),
         Next::Redeliver {
+            span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             queue_expires_at: backend_now(),
         },
     ] {
@@ -3393,6 +3570,7 @@ async fn the_fake_makes_a_call_wait_and_dispatches_a_waiting_call_to_the_unassig
             &call.call_id,
             DispatchSpec {
                 target: Target::Unassigned {
+                    span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                     allowed_groups: None,
                 },
                 ..spec("eu", call.deadline)
@@ -3544,6 +3722,7 @@ async fn the_fake_applies_the_lost_lease_of_a_stopping_attempt_with_the_pending_
     for next in [
         Next::RetryAt(later),
         Next::Redeliver {
+            span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             queue_expires_at: later,
         },
     ] {
@@ -3599,6 +3778,7 @@ async fn the_fake_ends_alone_the_lost_lease_of_an_attempt_that_is_no_longer_the_
             reason: ResolveReason::AttemptLost,
             target: ResolveTarget::Attempt(attempt),
             next: Next::Redeliver {
+                span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                 queue_expires_at: call.deadline,
             },
         })
@@ -3662,7 +3842,7 @@ async fn the_fake_settles_the_dedup_record_of_a_call_with_the_end_it_had() {
             .claim_invocations(claim(registration.reg_id, &session, &claim_id, 1))
             .await
             .unwrap();
-        let attempt = invocations.first().unwrap().attempt_ref.clone();
+        let attempt = invocations.invocations.first().unwrap().attempt_ref.clone();
         backend
             .complete(&attempt, result, Next::Final)
             .await
@@ -3702,7 +3882,7 @@ fn us() -> ostrel_proto::identifiers::GroupName {
 fn broadcast_spec(queue_expires_at: Ts) -> DispatchSpec {
     DispatchSpec {
         target: Target::Broadcast {
-            groups: vec![eu(), us()],
+            branches: crate::test_support::branch_targets(vec![eu(), us()]),
         },
         collect: Some(CollectRule::All),
         ..spec("eu", queue_expires_at)
@@ -3850,7 +4030,9 @@ async fn the_fake_refuses_a_broadcast_dispatch_without_groups_without_a_collect_
     backend.admit(call.clone()).await.unwrap();
     let refusals = [
         DispatchSpec {
-            target: Target::Broadcast { groups: Vec::new() },
+            target: Target::Broadcast {
+                branches: Vec::new(),
+            },
             ..broadcast_spec(call.deadline)
         },
         DispatchSpec {
@@ -3859,7 +4041,7 @@ async fn the_fake_refuses_a_broadcast_dispatch_without_groups_without_a_collect_
         },
         DispatchSpec {
             target: Target::Broadcast {
-                groups: vec![eu(), eu()],
+                branches: crate::test_support::branch_targets(vec![eu(), eu()]),
             },
             ..broadcast_spec(call.deadline)
         },
@@ -3977,6 +4159,7 @@ async fn the_fake_refuses_the_dispatch_to_the_group_of_a_branch_of_a_call_that_i
             &call.call_id,
             DispatchSpec {
                 target: Target::Group {
+                    span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                     branch: Branch::Group(eu()),
                     group: eu(),
                 },
@@ -4078,6 +4261,7 @@ async fn the_fake_dispatches_the_branch_that_backed_off_to_its_own_group_and_no_
             &call.call_id,
             DispatchSpec {
                 target: Target::Group {
+                    span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                     branch: Branch::Group(eu()),
                     group: eu(),
                 },
@@ -4116,6 +4300,7 @@ async fn the_fake_answers_stale_to_a_branch_dispatch_of_another_attempt_or_of_a_
     let branch_dispatch =
         |group: ostrel_proto::identifiers::GroupName, attempt: u32| DispatchSpec {
             target: Target::Group {
+                span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                 branch: Branch::Group(group.clone()),
                 group,
             },
@@ -4152,6 +4337,7 @@ async fn the_fake_refuses_a_branch_dispatch_to_a_group_other_than_the_branchs_ow
             &call.call_id,
             DispatchSpec {
                 target: Target::Group {
+                    span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                     branch: Branch::Group(eu()),
                     group: us(),
                 },
@@ -4518,6 +4704,7 @@ async fn claimed_broadcast(tweak: impl FnOnce(&mut PolicySnapshot)) -> ClaimedBr
             .unwrap();
         assert_eq!(
             claimed
+                .invocations
                 .iter()
                 .map(|invocation| invocation.attempt_ref.clone())
                 .collect::<Vec<_>>(),
@@ -4587,6 +4774,13 @@ fn branch_report(percent: u32) -> Progress {
     }
 }
 
+fn recorded_report(percent: u32, at: Ts) -> Progress {
+    Progress {
+        at: Some(at.into()),
+        ..branch_report(percent)
+    }
+}
+
 impl ClaimedBroadcast {
     async fn heartbeat_of(
         &self,
@@ -4601,7 +4795,7 @@ impl ClaimedBroadcast {
                 session_id: SessionId::try_from(format!("session-{group}")).unwrap(),
                 node_id,
                 lease_ttl: Duration::from_secs(60),
-                progress,
+                progress: progress.map(reported),
             }])
             .await
             .unwrap();
@@ -4650,10 +4844,10 @@ async fn the_fake_renews_a_branch_attempt_and_records_the_latest_report_of_any_b
         ],
         "a branch's attempt is renewed by its heartbeat"
     );
-    assert_eq!(eu_report, Some(branch_report(10)));
-    assert_eq!(us_report, Some(branch_report(20)));
-    assert_eq!(eu_again, Some(branch_report(30)));
-    assert_eq!(after_bare, Some(branch_report(30)));
+    assert_eq!(eu_report, Some(recorded_report(10, fleet.clock.now())));
+    assert_eq!(us_report, Some(recorded_report(20, fleet.clock.now())));
+    assert_eq!(eu_again, Some(recorded_report(30, fleet.clock.now())));
+    assert_eq!(after_bare, Some(recorded_report(30, fleet.clock.now())));
     let eu_attempt = &fleet.branch(&eu_group()).await.attempts[0];
     assert_eq!(
         (
@@ -4773,7 +4967,10 @@ async fn the_fake_does_not_claim_the_invocation_of_a_branch_for_another_group_or
         .await
         .unwrap();
 
-    assert_eq!((other_group, expired), (Vec::new(), Vec::new()));
+    assert_eq!(
+        (other_group.invocations, expired.invocations),
+        (Vec::new(), Vec::new())
+    );
 }
 
 fn eu_group() -> ostrel_proto::identifiers::GroupName {
@@ -4908,6 +5105,7 @@ async fn the_fake_redelivers_the_branch_whose_lease_ran_out_and_no_other_branch(
         .resolve(lost_lease(
             &fleet.attempt(&eu(), 1),
             Next::Redeliver {
+                span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                 queue_expires_at: fleet.call.deadline,
             },
         ))
@@ -4987,6 +5185,7 @@ async fn the_fake_leaves_a_branch_attempt_whose_lease_has_not_run_out_alone() {
         .resolve(lost_lease(
             &fleet.attempt(&eu(), 1),
             Next::Redeliver {
+                span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                 queue_expires_at: fleet.call.deadline,
             },
         ))
@@ -5187,7 +5386,12 @@ async fn the_fake_does_not_dispatch_a_retry_before_its_time_even_while_a_claim_h
         .unwrap();
     clock.set(retry_at).unwrap();
     backend
-        .claim_expired(ExpiryKind::RetryDue, 10, Duration::from_secs(30))
+        .claim_expired(
+            ClaimId::generate(),
+            ExpiryKind::RetryDue,
+            10,
+            Duration::from_secs(30),
+        )
         .await
         .unwrap();
     let claimed = backend.dispatch(&call.call_id, second).await.unwrap();
@@ -5208,7 +5412,12 @@ async fn the_fake_leaves_an_entry_moved_after_its_claim_when_it_is_acknowledged(
         .expect("an admitted call has a watchdog");
     clock.set(due_at).unwrap();
     backend
-        .claim_expired(ExpiryKind::Dispatch, 10, Duration::from_secs(30))
+        .claim_expired(
+            ClaimId::generate(),
+            ExpiryKind::Dispatch,
+            10,
+            Duration::from_secs(30),
+        )
         .await
         .unwrap();
     backend.set_expiry_due(
@@ -5486,6 +5695,7 @@ async fn the_fake_does_not_read_a_branch_that_backs_off_for_a_retry_or_waits_que
             &fleet.call.call_id,
             DispatchSpec {
                 target: Target::Group {
+                    span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                     branch: Branch::Group(eu()),
                     group: eu(),
                 },
@@ -5759,7 +5969,7 @@ async fn the_fake_keeps_the_latest_report_of_a_live_attempt_on_the_call_record_a
         session_id: fixture.session.clone(),
         node_id: fixture.node_id,
         lease_ttl: LEASE_TTL,
-        progress,
+        progress: progress.map(reported),
     };
     let first = Progress {
         percent: Some(10),
@@ -5771,6 +5981,11 @@ async fn the_fake_keeps_the_latest_report_of_a_live_attempt_on_the_call_record_a
         message: String::new(),
         at: None,
     };
+    let now = fixture.clock.now();
+    let stamped = |report: &Progress| Progress {
+        at: Some(now.into()),
+        ..report.clone()
+    };
     let recorded = || async { fixture.record().await.progress };
 
     assert_eq!(recorded().await, None, "nothing was reported yet");
@@ -5779,19 +5994,116 @@ async fn the_fake_keeps_the_latest_report_of_a_live_attempt_on_the_call_record_a
         .progress(&[heartbeat(Some(first.clone()))])
         .await
         .expect("the heartbeat is accepted");
-    assert_eq!(recorded().await, Some(first.clone()));
+    assert_eq!(recorded().await, Some(stamped(&first)));
     fixture
         .backend
         .progress(&[heartbeat(None)])
         .await
         .expect("the heartbeat is accepted");
-    assert_eq!(recorded().await, Some(first), "a heartbeat reports nothing");
+    assert_eq!(
+        recorded().await,
+        Some(stamped(&first)),
+        "a heartbeat reports nothing"
+    );
     fixture
         .backend
         .progress(&[heartbeat(Some(second.clone()))])
         .await
         .expect("the heartbeat is accepted");
-    assert_eq!(recorded().await, Some(second), "the latest report wins");
+    assert_eq!(
+        recorded().await,
+        Some(stamped(&second)),
+        "the latest report wins"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_stamps_a_report_with_its_own_time_and_keeps_the_first_stamp_of_an_entry_sent_again()
+ {
+    use crate::test_support::{CallFixture, CallSettings};
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let entry = AttemptProgress {
+        attempt_ref: fixture.attempt.clone(),
+        session_id: fixture.session.clone(),
+        node_id: fixture.node_id,
+        lease_ttl: LEASE_TTL,
+        progress: Some(reported(Progress {
+            percent: Some(10),
+            message: "carried".to_owned(),
+            at: Some(Ts::UNIX_EPOCH.into()),
+        })),
+    };
+    let first_at = fixture.clock.now();
+
+    fixture
+        .backend
+        .progress(std::slice::from_ref(&entry))
+        .await
+        .expect("accepted");
+    fixture
+        .clock
+        .advance(Duration::from_secs(5))
+        .expect("the clock advances");
+    fixture
+        .backend
+        .progress(std::slice::from_ref(&entry))
+        .await
+        .expect("accepted");
+
+    assert_eq!(
+        fixture.record().await.progress,
+        Some(Progress {
+            percent: Some(10),
+            message: "carried".to_owned(),
+            at: Some(first_at.into()),
+        })
+    );
+}
+
+#[tokio::test]
+async fn the_fake_records_an_entry_anew_when_another_report_replaced_it_since() {
+    use crate::test_support::{CallFixture, CallSettings};
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let entry = |message: &str| AttemptProgress {
+        attempt_ref: fixture.attempt.clone(),
+        session_id: fixture.session.clone(),
+        node_id: fixture.node_id,
+        lease_ttl: LEASE_TTL,
+        progress: Some(reported(Progress {
+            percent: Some(10),
+            message: message.to_owned(),
+            at: None,
+        })),
+    };
+    let (a, b) = (entry("a"), entry("bb"));
+
+    for sent in [&a, &b] {
+        fixture
+            .backend
+            .progress(std::slice::from_ref(sent))
+            .await
+            .expect("accepted");
+        fixture
+            .clock
+            .advance(Duration::from_secs(1))
+            .expect("the clock advances");
+    }
+    let again_at = fixture.clock.now();
+    fixture
+        .backend
+        .progress(std::slice::from_ref(&a))
+        .await
+        .expect("accepted");
+
+    assert_eq!(
+        fixture.record().await.progress,
+        Some(Progress {
+            percent: Some(10),
+            message: "a".to_owned(),
+            at: Some(again_at.into()),
+        }),
+        "only the last report is remembered, so the first sent after another is recorded anew"
+    );
 }
 
 #[tokio::test]
@@ -5813,4 +6125,558 @@ async fn the_fake_answers_the_waits_a_test_scripts_and_then_waits_as_it_does_uns
     );
     assert!(matches!(applied, Transition::Applied(_)), "{applied:?}");
     assert_eq!(backend.state_of(&call.call_id), Some(CallState::Waiting));
+}
+
+fn span(byte: u8) -> ostrel_backend::types::SpanId {
+    ostrel_backend::types::SpanId::try_from([byte; 8]).unwrap()
+}
+
+#[tokio::test]
+async fn the_fake_stores_the_span_id_of_a_call_it_admits() {
+    let backend = FakeBackend::new(backend_clock());
+    let (call, registration) = queued(&backend, "eu").await;
+
+    backend
+        .claim_invocations(claim(
+            registration.reg_id,
+            &registration.session_id,
+            "c-1",
+            3,
+        ))
+        .await
+        .unwrap();
+
+    let record = backend.call(&call.call_id).await.unwrap().unwrap();
+    assert_eq!(record.span_id, call.span_id);
+}
+
+#[tokio::test]
+async fn the_fake_replays_an_admission_whatever_span_id_the_repeat_carries_and_a_claim_as_it_was_first_answered()
+ {
+    let backend = FakeBackend::new(backend_clock());
+    let (call, registration) = queued(&backend, "eu").await;
+    let again = NewCall {
+        span_id: span(9),
+        ..call.clone()
+    };
+
+    let replayed = backend.admit(again).await.unwrap();
+    let request = claim(registration.reg_id, &registration.session_id, "c-1", 2);
+    let first = backend.claim_invocations(request.clone()).await.unwrap();
+    let repeat = backend.claim_invocations(request).await.unwrap();
+
+    assert_eq!(
+        replayed,
+        Admission::Admitted {
+            call_id: call.call_id,
+            made: Made::Replay
+        }
+    );
+    assert_eq!(
+        backend.call(&call.call_id).await.unwrap().unwrap().span_id,
+        call.span_id
+    );
+    assert_eq!(repeat, first);
+}
+
+fn span_spec(group: &str, queue_expires_at: Ts, id: ostrel_backend::types::SpanId) -> DispatchSpec {
+    DispatchSpec {
+        target: Target::Group {
+            span_id: id,
+            branch: Branch::Unicast,
+            group: group.parse().unwrap(),
+        },
+        ..spec(group, queue_expires_at)
+    }
+}
+
+#[tokio::test]
+async fn the_fake_gives_the_attempt_the_span_id_its_dispatch_carried_in_the_claim_and_the_record() {
+    let backend = FakeBackend::new(backend_clock());
+    let registration = registration(RegId::generate(), &session_id(), "eu", vec![create()], 4);
+    backend.register(registration.clone()).await.unwrap();
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+    backend
+        .dispatch(&call.call_id, span_spec("eu", call.deadline, span(7)))
+        .await
+        .unwrap();
+
+    let claimed = backend
+        .claim_invocations(claim(
+            registration.reg_id,
+            &registration.session_id,
+            "c-1",
+            2,
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        claimed
+            .invocations
+            .iter()
+            .map(|invocation| invocation.attempt_span_id)
+            .collect::<Vec<_>>(),
+        vec![span(7)]
+    );
+    let record = backend.call(&call.call_id).await.unwrap().unwrap();
+    assert_eq!(
+        record.branches[0]
+            .attempts
+            .iter()
+            .map(|attempt| attempt.span_id)
+            .collect::<Vec<_>>(),
+        vec![span(7)]
+    );
+    assert_eq!(
+        record.branches[0].dispatched,
+        vec![ostrel_backend::types::DispatchedAttempt {
+            attempt: AttemptNumber::FIRST,
+            span_id: span(7),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn the_fake_gives_each_branch_of_a_broadcast_the_span_id_its_own_dispatch_carried() {
+    let backend = FakeBackend::new(backend_clock());
+    let call = broadcast_call();
+    backend.admit(call.clone()).await.unwrap();
+    let spec = DispatchSpec {
+        target: Target::Broadcast {
+            branches: vec![
+                ostrel_backend::types::BranchTarget {
+                    group: eu(),
+                    span_id: span(1),
+                },
+                ostrel_backend::types::BranchTarget {
+                    group: us(),
+                    span_id: span(2),
+                },
+            ],
+        },
+        ..broadcast_spec(call.deadline)
+    };
+    backend.dispatch(&call.call_id, spec).await.unwrap();
+    let mut claimed = Vec::new();
+    for group in ["eu", "us"] {
+        let session = SessionId::try_from(format!("session-{group}")).unwrap();
+        let held = registration(RegId::generate(), &session, group, vec![create()], 4);
+        backend.register(held.clone()).await.unwrap();
+        let invocations = backend
+            .claim_invocations(claim(held.reg_id, &session, &format!("claim-{group}"), 4))
+            .await
+            .unwrap();
+        claimed.extend(
+            invocations
+                .invocations
+                .into_iter()
+                .map(|invocation| (invocation.attempt_ref.branch, invocation.attempt_span_id)),
+        );
+    }
+
+    assert_eq!(
+        claimed,
+        vec![
+            (Branch::Group(eu()), span(1)),
+            (Branch::Group(us()), span(2))
+        ]
+    );
+    let us_branch = branch_of(&backend, call.call_id, &us()).await;
+    assert_eq!(
+        (us_branch.dispatched, us_branch.attempts[0].span_id),
+        (
+            vec![ostrel_backend::types::DispatchedAttempt {
+                attempt: AttemptNumber::FIRST,
+                span_id: span(2),
+            }],
+            span(2)
+        )
+    );
+}
+
+#[tokio::test]
+async fn the_fake_gives_a_redelivered_attempt_the_span_id_of_its_redelivery_and_keeps_the_first_of_a_repeat()
+ {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let registration = registration(RegId::generate(), &session_id(), "eu", vec![create()], 4);
+    backend.register(registration.clone()).await.unwrap();
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+    backend
+        .dispatch(&call.call_id, span_spec("eu", call.deadline, span(7)))
+        .await
+        .unwrap();
+    let first = backend
+        .claim_invocations(claim(
+            registration.reg_id,
+            &registration.session_id,
+            "c-1",
+            1,
+        ))
+        .await
+        .unwrap();
+    clock.advance(LEASE_TTL).unwrap();
+    let redeliver = |id| {
+        lost_lease(
+            &first.invocations[0].attempt_ref,
+            Next::Redeliver {
+                queue_expires_at: call.deadline,
+                span_id: id,
+            },
+        )
+    };
+
+    let redelivered = backend.resolve(redeliver(span(8))).await.unwrap();
+    let repeated = backend.resolve(redeliver(span(9))).await.unwrap();
+    let renewed = self::registration(
+        RegId::generate(),
+        &SessionId::try_from("session-2").unwrap(),
+        "eu",
+        vec![create()],
+        4,
+    );
+    backend.register(renewed.clone()).await.unwrap();
+    let second = backend
+        .claim_invocations(claim(renewed.reg_id, &renewed.session_id, "c-2", 1))
+        .await
+        .unwrap();
+
+    assert!(
+        matches!(redelivered, Transition::Applied(_)),
+        "{redelivered:?}"
+    );
+    assert_eq!(repeated, Transition::Stale);
+    assert_eq!(
+        second
+            .invocations
+            .iter()
+            .map(|invocation| invocation.attempt_span_id)
+            .collect::<Vec<_>>(),
+        vec![span(8)]
+    );
+    assert_eq!(
+        backend.call(&call.call_id).await.unwrap().unwrap().branches[0].dispatched,
+        vec![
+            ostrel_backend::types::DispatchedAttempt {
+                attempt: AttemptNumber::FIRST,
+                span_id: span(7),
+            },
+            ostrel_backend::types::DispatchedAttempt {
+                attempt: AttemptNumber::try_from(2).unwrap(),
+                span_id: span(8),
+            },
+        ]
+    );
+}
+
+/// A registration in `eu` and, queued ahead of one call it may claim, `junk` calls whose queue expiry has come:
+/// entries a claim passes over. Returns the call it may claim, and the registration.
+async fn junk_ahead_of_one_claimable(
+    backend: &FakeBackend,
+    clock: &ManualClock,
+    junk: usize,
+) -> (NewCall, Registration) {
+    let session = session_id();
+    let registration = registration(RegId::generate(), &session, "eu", vec![create()], 4);
+    backend.register(registration.clone()).await.unwrap();
+    let soon = Ts::try_from(backend_now().unix_micros() + 1_000_000).unwrap();
+    for _ in 0..junk {
+        let call = dispatchable_call();
+        backend.admit(call.clone()).await.unwrap();
+        backend
+            .dispatch(&call.call_id, spec("eu", soon))
+            .await
+            .unwrap();
+    }
+    let claimable = dispatchable_call();
+    backend.admit(claimable.clone()).await.unwrap();
+    backend
+        .dispatch(&claimable.call_id, spec("eu", claimable.deadline))
+        .await
+        .unwrap();
+    clock.advance(Duration::from_secs(2)).unwrap();
+    (claimable, registration)
+}
+
+#[tokio::test]
+async fn the_fake_passes_over_at_most_the_bound_of_a_queue_and_says_it_stopped() {
+    for (junk, expected) in [(255, (1, false)), (256, (1, false)), (257, (0, true))] {
+        let clock = backend_clock();
+        let backend = FakeBackend::new(Arc::clone(&clock));
+        let (_, registration) = junk_ahead_of_one_claimable(&backend, &clock, junk).await;
+
+        let claimed = backend
+            .claim_invocations(claim(
+                registration.reg_id,
+                &registration.session_id,
+                "c-1",
+                4,
+            ))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            (claimed.invocations.len(), claimed.continuation.is_some()),
+            expected,
+            "{junk} entries passed over ahead of the claimable one"
+        );
+    }
+}
+
+fn continuing(registration: &Registration, claim_id: &str, after: &Claimed) -> ClaimRequest {
+    ClaimRequest {
+        continuation: after.continuation.clone(),
+        ..claim(registration.reg_id, &registration.session_id, claim_id, 4)
+    }
+}
+
+#[tokio::test]
+async fn the_fake_goes_on_from_the_continuation_and_a_claim_without_one_starts_at_the_head() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let (claimable, registration) = junk_ahead_of_one_claimable(&backend, &clock, 600).await;
+    let first = backend
+        .claim_invocations(claim(
+            registration.reg_id,
+            &registration.session_id,
+            "c-1",
+            4,
+        ))
+        .await
+        .unwrap();
+    let second = backend
+        .claim_invocations(continuing(&registration, "c-2", &first))
+        .await
+        .unwrap();
+    let third = backend
+        .claim_invocations(continuing(&registration, "c-3", &second))
+        .await
+        .unwrap();
+    let fresh = backend
+        .claim_invocations(claim(
+            registration.reg_id,
+            &registration.session_id,
+            "c-4",
+            4,
+        ))
+        .await
+        .unwrap();
+
+    let answers: Vec<_> = [&first, &second, &third, &fresh]
+        .iter()
+        .map(|claimed| (claimed.invocations.len(), claimed.continuation.is_some()))
+        .collect();
+    assert_eq!(
+        answers,
+        vec![(0, true), (0, true), (1, false), (0, true)],
+        "the chain reaches the claimable call in three claims and takes it once ({claimable:?}); a claim without a continuation passes the bound again from the head"
+    );
+}
+
+#[tokio::test]
+async fn a_claim_the_fake_replays_returns_its_stopped_answer_with_its_continuation() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let (_, registration) = junk_ahead_of_one_claimable(&backend, &clock, 257).await;
+    let request = claim(registration.reg_id, &registration.session_id, "c-1", 4);
+
+    let first = backend.claim_invocations(request.clone()).await.unwrap();
+    let again = backend.claim_invocations(request).await.unwrap();
+    let next = backend
+        .claim_invocations(continuing(&registration, "c-2", &first))
+        .await
+        .unwrap();
+
+    assert!(first.continuation.is_some(), "the first claim stopped");
+    assert_eq!(again, first);
+    assert_eq!(
+        (next.invocations.len(), next.continuation.is_some()),
+        (1, false)
+    );
+}
+
+#[tokio::test]
+async fn the_fake_refuses_a_continuation_of_another_registration_or_a_garbled_one() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let (_, registration) = junk_ahead_of_one_claimable(&backend, &clock, 257).await;
+    let first = backend
+        .claim_invocations(claim(
+            registration.reg_id,
+            &registration.session_id,
+            "c-1",
+            4,
+        ))
+        .await
+        .unwrap();
+    let foreign = ClaimRequest {
+        reg_id: RegId::generate(),
+        ..continuing(&registration, "c-2", &first)
+    };
+    let garbled = ClaimRequest {
+        continuation: Some(ClaimContinuation::try_from("garbled").unwrap()),
+        ..continuing(&registration, "c-3", &first)
+    };
+
+    for request in [foreign, garbled] {
+        let refused = backend.claim_invocations(request).await.unwrap_err();
+
+        assert!(
+            matches!(&refused, BackendError::Invalid { detail } if detail.contains("is not a continuation handed out by a claim of registration")),
+            "{refused:?}"
+        );
+    }
+}
+
+fn reaper_claim_id(text: &str) -> ClaimId {
+    ClaimId::try_from(text).expect("a test claim id is not empty")
+}
+
+async fn fake_with_a_due_dispatch() -> (Arc<ManualClock>, FakeBackend, CallId) {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+    clock.advance(Duration::from_secs(5)).unwrap();
+    (clock, backend, call.call_id)
+}
+
+#[tokio::test]
+async fn the_fake_returns_the_same_entries_to_a_claim_sent_again_and_leaves_the_hold_where_the_first_claim_put_it()
+ {
+    let (clock, backend, call_id) = fake_with_a_due_dispatch().await;
+    let id = reaper_claim_id("reaper-a");
+    let first = backend
+        .claim_expired(id.clone(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .await
+        .unwrap();
+    clock.advance(Duration::from_secs(10)).unwrap();
+
+    let again = backend
+        .claim_expired(id, ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .await
+        .unwrap();
+    clock.advance(Duration::from_secs(19)).unwrap();
+    let before_the_hold_ends = backend
+        .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .await
+        .unwrap();
+    clock.advance(Duration::from_secs(1)).unwrap();
+    let at_the_hold_end = backend
+        .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .await
+        .unwrap();
+
+    assert_eq!(first.len(), 1);
+    assert_eq!(again, first);
+    assert_eq!(first[0].subject(), &ExpirySubject::Call(call_id));
+    assert_eq!(before_the_hold_ends, Vec::new());
+    assert_eq!(
+        at_the_hold_end, first,
+        "the repeat did not extend the hold of the first claim"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_refuses_a_claim_id_sent_again_with_another_batch() {
+    let (_clock, backend, _call_id) = fake_with_a_due_dispatch().await;
+    let id = reaper_claim_id("reaper-a");
+    backend
+        .claim_expired(id.clone(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .await
+        .unwrap();
+
+    let reused = backend
+        .claim_expired(id, ExpiryKind::Dispatch, 5, CLAIM_TTL)
+        .await;
+
+    assert!(
+        matches!(reused, Err(BackendError::Invalid { .. })),
+        "{reused:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_makes_the_entries_of_a_released_claim_due_at_once_and_forgets_the_claim() {
+    let (_clock, backend, _call_id) = fake_with_a_due_dispatch().await;
+    let id = reaper_claim_id("reaper-a");
+    let claimed = backend
+        .claim_expired(id.clone(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .await
+        .unwrap();
+
+    backend
+        .release_expired(ExpiryKind::Dispatch, &id)
+        .await
+        .unwrap();
+    backend
+        .release_expired(ExpiryKind::Dispatch, &id)
+        .await
+        .unwrap();
+    let other = backend
+        .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .await
+        .unwrap();
+    let released_again = backend
+        .claim_expired(id, ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .await
+        .unwrap();
+
+    assert_eq!(other, claimed);
+    assert_eq!(
+        released_again,
+        Vec::new(),
+        "the other claim holds the entry now"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_does_not_return_what_another_claim_took_after_the_hold_lapsed() {
+    let (clock, backend, _call_id) = fake_with_a_due_dispatch().await;
+    let id = reaper_claim_id("reaper-a");
+    backend
+        .claim_expired(id.clone(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .await
+        .unwrap();
+    clock.advance(CLAIM_TTL).unwrap();
+    let taken = backend
+        .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .await
+        .unwrap();
+
+    let repeated = backend
+        .claim_expired(id, ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .await
+        .unwrap();
+
+    assert_eq!(taken.len(), 1);
+    assert_eq!(repeated, Vec::new());
+}
+
+#[tokio::test]
+async fn the_fake_applies_a_claim_by_id_whose_answer_the_test_loses() {
+    let (_clock, backend, _call_id) = fake_with_a_due_dispatch().await;
+    let id = reaper_claim_id("reaper-a");
+    backend.fail(FailingMethod::ClaimExpiredAnswerLost, 1);
+
+    let lost = backend
+        .claim_expired(id.clone(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .await;
+    let repeated = backend
+        .claim_expired(id, ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .await
+        .unwrap();
+
+    assert!(
+        matches!(lost, Err(BackendError::Ambiguous { .. })),
+        "{lost:?}"
+    );
+    assert_eq!(
+        repeated.len(),
+        1,
+        "the lost claim was applied and the repeat returns it"
+    );
 }

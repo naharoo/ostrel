@@ -15,8 +15,8 @@ use super::retrying::{
     queue_expired, register_responder, timed_out, timed_out_for_retry, wait_expired,
 };
 use super::samples::{
-    ATTEMPT_LEASE_TTL, dispatch_to, group, later, new_call, op, registration, session,
-    unicast_attempt,
+    ATTEMPT_LEASE_TTL, attempt_span_id, branches_to, dispatch_to, group, later, new_call, op,
+    redelivery_until, registration, session, unicast_attempt,
 };
 use super::scenarios::{GROUP, decided, ok_result, run};
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
@@ -558,9 +558,7 @@ async fn a_redelivery_publishes_the_queue_it_returns_to<F: BackendFactory>(
         .complete(
             &running.attempt(),
             super::scenarios::app_error(true),
-            Next::Redeliver {
-                queue_expires_at: running.call.deadline,
-            },
+            redelivery_until(running.call.deadline),
         )
         .await?;
     assert_queued_again(
@@ -758,6 +756,7 @@ async fn the_unassigned_queue_announces_its_invocation<F: BackendFactory>(
             &assigned_id,
             DispatchSpec {
                 target: Target::Unassigned {
+                    span_id: attempt_span_id(),
                     allowed_groups: None,
                 },
                 ..dispatch_to(&group(GROUP), assigned.deadline)
@@ -840,7 +839,7 @@ pub async fn f189_a_broadcast_publishes_its_dispatch_its_decision_and_the_cancel
             &call_id,
             DispatchSpec {
                 target: Target::Broadcast {
-                    groups: vec![group("eu"), group("us")],
+                    branches: branches_to(vec![group("eu"), group("us")]),
                 },
                 collect: Some(CollectRule::Quorum(NonZeroU32::MIN)),
                 ..dispatch_to(&group("unused"), call.deadline)
