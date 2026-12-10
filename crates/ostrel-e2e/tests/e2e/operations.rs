@@ -3,12 +3,14 @@
 use std::time::Duration;
 
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
+use ostrel_core::armed_waits::{BACKEND_PROBE_LABEL, NODE_LEASE_HEARTBEAT_LABEL, reaper_label};
 use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::proxy::Proxy;
 use ostrel_e2e::registration_credits::renewed;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
+use ostrel_backend::types::ExpiryKind;
 use ostrel_proto::ostrel::gateway::v1::{Executed as WireExecuted, OutcomeCode as WireCode};
 use ostrel_testkit::billing_contract::Invoices;
 
@@ -192,9 +194,12 @@ fn through_relays_on_a_manual_clock() -> ClusterOptions {
 
 /// Holds the Backend commands of every node, moves the clock past a lease while they are held and releases
 /// them: the outage is longer than a lease because the clock says so, and it ends on the release. A node's
-/// clock stands still between moves, so the freshness window of its readiness lapses only once the clock
-/// is moved: readiness is read down after the move and before the release. Answers the liveness of the
-/// first node, read while its Backend was held.
+/// clock stands still between moves, so the loops that a move wakes are the ones asleep when the commands
+/// are held: the Backend probe, the lease heartbeat and the attempt lease reaper are asleep first, so that
+/// none of them has a command in flight that the hold keeps from stamping or claiming, and the move wakes
+/// each of them into a held command. The freshness window of the readiness lapses once the clock is moved:
+/// readiness is read down after the move and before the release. Answers the liveness of the first node,
+/// read while its Backend was held.
 async fn outage_longer_than_a_lease(
     cluster: &Cluster,
 ) -> Result<Option<u16>, Box<dyn std::error::Error>> {
@@ -204,6 +209,13 @@ async fn outage_longer_than_a_lease(
         .filter_map(|node| node.redis_relay())
         .collect();
     assert_eq!(relays.len(), cluster.nodes.len());
+    for label in [
+        BACKEND_PROBE_LABEL,
+        NODE_LEASE_HEARTBEAT_LABEL,
+        &reaper_label(ExpiryKind::AttemptLease).to_string(),
+    ] {
+        cluster.until_every_node_asleep(label).await?;
+    }
     for relay in &relays {
         relay.hold().await;
     }
