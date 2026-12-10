@@ -442,7 +442,6 @@ pub use unclaimed_failures::{
     f192_a_failure_at_or_after_the_deadline_is_stale,
     f193_a_failure_of_an_attempt_that_is_not_the_current_one_is_stale,
     f194_a_failure_of_a_call_with_no_unclaimed_attempt_is_stale,
-    f331_a_failure_of_an_unclaimed_attempt_that_backs_off_is_stale_until_the_retry_is_due,
     f197_a_failure_of_a_waiting_call_is_stale_until_its_wait_has_ended,
     f198_a_failure_of_an_unclaimed_attempt_is_stale_for_a_call_in_any_other_state,
     f203_an_undispatched_broadcast_backs_off_for_a_retry_that_dispatches_it_again,
@@ -451,6 +450,7 @@ pub use unclaimed_failures::{
     f214_a_failure_of_a_branch_with_a_queued_or_claimed_attempt_is_stale,
     f215_a_failure_of_a_branch_at_or_after_the_deadline_is_stale,
     f216_a_branch_names_the_group_whose_queue_holds_its_invocation_until_it_is_claimed_or_expires,
+    f331_a_failure_of_an_unclaimed_attempt_that_backs_off_is_stale_until_the_retry_is_due,
 };
 
 use crate::{BackendError, BoxError, ManualClockError};

@@ -2,8 +2,8 @@ use std::future::Future;
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    CallMove, CallState, Completion, ExpiryKind, ExpirySubject, GroupInfo, Made, Moved, Next,
-    Resolve, ResolveReason, ResolveTarget, Transition,
+    CallMove, CallState, Completion, ExpiryKind, ExpirySubject, GroupInfo, LedTo, Made, Moved,
+    Next, Resolve, ResolveReason, ResolveTarget, Transition,
 };
 use ostrel_backend::{Clock, ManualClock};
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, OpId, Ts};
@@ -68,7 +68,7 @@ fn moved(made: Made) -> Moved {
             left: CallState::Running,
             entered: CallState::Backoff,
             outcome: None,
-            led_to: ostrel_backend::types::LedTo::Nothing,
+            led_to: LedTo::Nothing,
         },
         attempts: Vec::new(),
     }
@@ -102,197 +102,187 @@ fn eu_group() -> GroupName {
 mod arming {
     use super::*;
 
+    const RETRY_AT: i64 = 1_800_000_001_000_000;
+
+    fn number(attempt: u32) -> AttemptNumber {
+        AttemptNumber::try_from(attempt).expect("the test attempt number is valid")
+    }
+
+    fn retrying(made: Made, attempt: u32, due: i64) -> Moved {
+        let mut moved = moved(made);
+        moved.call.led_to = LedTo::Retry {
+            outcome: unavailable(),
+            attempt: number(attempt),
+            at: at(due),
+        };
+        moved
+    }
+
     #[test]
-    fn a_resolution_with_a_retry_that_the_backend_applied_arms_a_timer_for_the_unicast_branch_of_an_unclaimed_attempt()
+    fn a_resolution_that_led_to_a_retry_arms_the_unicast_branch_with_the_attempt_and_instant_the_backend_named()
      {
-        let call_id = some_call();
-        let resolve = resolution(
+        for target in [
+            ResolveTarget::Call(some_call()),
             ResolveTarget::Unclaimed {
-                call_id,
+                call_id: some_call(),
                 attempt: AttemptNumber::FIRST,
             },
-            Next::RetryAt(at(1_800_000_001_000_000)),
-        );
+        ] {
+            let call_id = match &target {
+                ResolveTarget::Call(call_id) | ResolveTarget::Unclaimed { call_id, .. } => *call_id,
+                ResolveTarget::Attempt(_) | ResolveTarget::Branch { .. } => unreachable!(),
+            };
+            let resolve = resolution(target, Next::RetryAt(at(RETRY_AT)));
 
-        let armed = armed_by_resolve(&resolve, &Transition::Applied(moved(Made::New)));
+            let armed = armed_by_resolve(
+                &resolve,
+                &Transition::Applied(retrying(Made::New, 4, RETRY_AT + 7)),
+            );
 
-        assert_eq!(
-            armed,
-            Some(ArmedRetry {
-                call_id,
-                branch: Branch::Unicast,
-                at: at(1_800_000_001_000_000),
-            })
-        );
+            assert_eq!(
+                armed,
+                Some(ArmedRetry {
+                    call_id,
+                    branch: Branch::Unicast,
+                    attempt: number(4),
+                    at: at(RETRY_AT + 7),
+                }),
+                "the instant is the Backend's, not the one the resolution asked for"
+            );
+        }
     }
 
     #[test]
-    fn a_resolution_of_a_call_arms_the_unicast_branch() {
-        let call_id = some_call();
-        let resolve = resolution(
-            ResolveTarget::Call(call_id),
-            Next::RetryAt(at(1_800_000_002_000_000)),
-        );
-
-        let armed = armed_by_resolve(&resolve, &Transition::Applied(moved(Made::New)));
-
-        assert_eq!(
-            armed,
-            Some(ArmedRetry {
-                call_id,
-                branch: Branch::Unicast,
-                at: at(1_800_000_002_000_000),
-            })
-        );
-    }
-
-    #[test]
-    fn a_resolution_of_a_broadcast_branch_arms_that_branch_and_no_other() {
+    fn a_resolution_of_a_broadcast_branch_or_attempt_arms_that_branch_and_no_other() {
         let call_id = some_call();
         let branch = Branch::Group(eu_group());
-        let resolve = resolution(
+        for target in [
             ResolveTarget::Branch {
                 call_id,
                 branch: branch.clone(),
                 attempt: AttemptNumber::FIRST,
             },
-            Next::RetryAt(at(1_800_000_003_000_000)),
-        );
+            ResolveTarget::Attempt(attempt(call_id, branch.clone(), 1)),
+        ] {
+            let resolve = resolution(target, Next::RetryAt(at(RETRY_AT)));
 
-        let armed = armed_by_resolve(&resolve, &Transition::Applied(moved(Made::New)));
+            let armed = armed_by_resolve(
+                &resolve,
+                &Transition::Applied(retrying(Made::New, 2, RETRY_AT)),
+            );
 
-        assert_eq!(
-            armed,
-            Some(ArmedRetry {
-                call_id,
-                branch,
-                at: at(1_800_000_003_000_000),
-            })
-        );
-    }
-
-    #[test]
-    fn a_resolution_of_an_attempt_arms_the_branch_the_attempt_belongs_to() {
-        let call_id = some_call();
-        let branch = Branch::Group(eu_group());
-        let resolve = resolution(
-            ResolveTarget::Attempt(attempt(call_id, branch.clone(), 2)),
-            Next::RetryAt(at(1_800_000_004_000_000)),
-        );
-
-        let armed = armed_by_resolve(&resolve, &Transition::Applied(moved(Made::New)));
-
-        assert_eq!(
-            armed,
-            Some(ArmedRetry {
-                call_id,
-                branch,
-                at: at(1_800_000_004_000_000),
-            })
-        );
+            assert_eq!(
+                armed,
+                Some(ArmedRetry {
+                    call_id,
+                    branch: branch.clone(),
+                    attempt: number(2),
+                    at: at(RETRY_AT),
+                })
+            );
+        }
     }
 
     #[test]
     fn a_resolution_the_backend_found_stale_arms_nothing() {
         let resolve = resolution(
             ResolveTarget::Call(some_call()),
-            Next::RetryAt(at(1_800_000_001_000_000)),
+            Next::RetryAt(at(RETRY_AT)),
         );
 
         assert_eq!(armed_by_resolve(&resolve, &Transition::Stale), None);
     }
 
     #[test]
-    fn a_resolution_that_schedules_no_retry_arms_nothing() {
-        let call_id = some_call();
-        let applied = Transition::Applied(moved(Made::New));
-        for next in [
-            Next::Final,
-            Next::Redeliver {
-                queue_expires_at: at(1_800_000_001_000_000),
-                span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
-            },
-            Next::Stop {
-                pending_outcome: unavailable(),
-            },
-            Next::StopAndRetryAt(at(1_800_000_001_000_000)),
-        ] {
-            let resolve = resolution(ResolveTarget::Call(call_id), next.clone());
+    fn a_resolution_the_backend_applied_without_a_retry_arms_nothing_whatever_it_asked_for() {
+        let resolve = resolution(
+            ResolveTarget::Call(some_call()),
+            Next::RetryAt(at(RETRY_AT)),
+        );
+        let redelivered = {
+            let mut moved = moved(Made::New);
+            moved.call.led_to = LedTo::Redelivery { group: eu_group() };
+            moved
+        };
 
+        for answer in [moved(Made::New), redelivered] {
             assert_eq!(
-                armed_by_resolve(&resolve, &applied),
+                armed_by_resolve(&resolve, &Transition::Applied(answer.clone())),
                 None,
-                "{next:?} is no retry that is due once its call backs off"
+                "{:?} schedules no retry",
+                answer.call.led_to
             );
         }
     }
 
     #[test]
-    fn a_result_whose_completion_the_backend_accepted_with_a_retry_arms_the_branch_of_its_attempt()
-    {
-        let call_id = some_call();
-        let branch = Branch::Group(eu_group());
-        let ended = attempt(call_id, branch.clone(), 1);
-        let completion = Completion::Accepted {
-            is_final: false,
-            moved: moved(Made::New),
-        };
-
-        let armed = armed_by_completion(
-            &ended,
-            &Next::RetryAt(at(1_800_000_005_000_000)),
-            &completion,
+    fn a_replayed_resolution_arms_nothing() {
+        let resolve = resolution(
+            ResolveTarget::Call(some_call()),
+            Next::RetryAt(at(RETRY_AT)),
         );
 
         assert_eq!(
-            armed,
-            Some(ArmedRetry {
-                call_id,
-                branch,
-                at: at(1_800_000_005_000_000),
-            })
-        );
-    }
-
-    #[test]
-    fn a_completion_that_is_a_replay_of_one_already_made_arms_nothing() {
-        let ended = attempt(some_call(), Branch::Unicast, 1);
-        let completion = Completion::Accepted {
-            is_final: false,
-            moved: moved(Made::Replay),
-        };
-
-        assert_eq!(
-            armed_by_completion(
-                &ended,
-                &Next::RetryAt(at(1_800_000_005_000_000)),
-                &completion
+            armed_by_resolve(
+                &resolve,
+                &Transition::Applied(retrying(Made::Replay, 2, RETRY_AT))
             ),
             None
         );
     }
 
     #[test]
-    fn a_completion_the_backend_did_not_apply_arms_nothing() {
-        let ended = attempt(some_call(), Branch::Unicast, 1);
-        let next = Next::RetryAt(at(1_800_000_005_000_000));
+    fn a_completion_that_led_to_a_retry_arms_the_branch_of_its_attempt() {
+        let call_id = some_call();
+        let branch = Branch::Group(eu_group());
+        let ended = attempt(call_id, branch.clone(), 1);
+        let completion = Completion::Accepted {
+            is_final: false,
+            moved: retrying(Made::New, 2, RETRY_AT),
+        };
 
         assert_eq!(
-            armed_by_completion(&ended, &next, &Completion::AlreadyCompleted),
-            None
+            armed_by_completion(&ended, &completion),
+            Some(ArmedRetry {
+                call_id,
+                branch,
+                attempt: number(2),
+                at: at(RETRY_AT),
+            })
         );
-        assert_eq!(armed_by_completion(&ended, &next, &Completion::Gone), None);
     }
 
     #[test]
-    fn a_completion_that_schedules_no_retry_arms_nothing() {
+    fn a_completion_that_is_a_replay_arms_nothing() {
+        let ended = attempt(some_call(), Branch::Unicast, 1);
+        let completion = Completion::Accepted {
+            is_final: false,
+            moved: retrying(Made::Replay, 2, RETRY_AT),
+        };
+
+        assert_eq!(armed_by_completion(&ended, &completion), None);
+    }
+
+    #[test]
+    fn a_completion_the_backend_did_not_apply_arms_nothing() {
+        let ended = attempt(some_call(), Branch::Unicast, 1);
+
+        assert_eq!(
+            armed_by_completion(&ended, &Completion::AlreadyCompleted),
+            None
+        );
+        assert_eq!(armed_by_completion(&ended, &Completion::Gone), None);
+    }
+
+    #[test]
+    fn a_completion_the_backend_accepted_without_a_retry_arms_nothing() {
         let ended = attempt(some_call(), Branch::Unicast, 1);
         let completion = Completion::Accepted {
             is_final: true,
             moved: moved(Made::New),
         };
 
-        assert_eq!(armed_by_completion(&ended, &Next::Final, &completion), None);
+        assert_eq!(armed_by_completion(&ended, &completion), None);
     }
 }
 
@@ -366,6 +356,8 @@ impl Node {
         ArmedRetry {
             call_id: self.fixture.call_id,
             branch: Branch::Unicast,
+            attempt: AttemptNumber::try_from(2)
+                .expect("the retry of the first attempt is the second"),
             at: self.retry_at(),
         }
     }
@@ -706,6 +698,7 @@ mod the_timer {
                 timers.arm(ArmedRetry {
                     call_id: first_call.fixture.call_id,
                     branch: second_branch,
+                    attempt: AttemptNumber::FIRST,
                     at: at(due.unix_micros() + 1_000_000),
                 });
                 first_call.until_sleeping(2).await
@@ -760,6 +753,51 @@ mod the_timer {
             after,
             (Some(CallState::Backoff), true, 0),
             "one failed dispatch, no local retry loop, the entry for the reaper"
+        );
+    }
+}
+
+mod the_timer_of_a_retry_that_was_replaced {
+    use super::*;
+
+    #[tokio::test]
+    async fn does_nothing_when_the_branch_backs_off_again_for_a_later_attempt() {
+        let node = Node::backing_off().await;
+        let stale = node.armed();
+        node.fixture.backend.set_members(&create(), Vec::new());
+        node.advance_to(stale.at);
+        let call = node.call().await;
+        let again = node
+            .dispatcher()
+            .dispatch(&call)
+            .await
+            .expect("the reaper's dispatch finds no group and ends the attempt");
+        assert!(
+            matches!(again, Dispatched::Retried(_)),
+            "the call backs off for its third attempt, was {again:?}"
+        );
+        node.fixture.backend.take_calls();
+        let (timers, queue) = retry_timers();
+
+        timers.arm(stale);
+        drop(timers);
+        node.dispatcher().serve_retry_timers(queue).await;
+
+        let calls: Vec<String> = node
+            .fixture
+            .backend
+            .take_calls()
+            .iter()
+            .map(|call| format!("{call:?}"))
+            .collect();
+        let sent: Vec<&String> = calls
+            .iter()
+            .filter(|call| call.starts_with("Dispatch") || call.starts_with("Resolve"))
+            .collect();
+        assert_eq!(
+            (node.state(), sent),
+            (Some(CallState::Backoff), Vec::<&String>::new()),
+            "a timer of the second attempt's retry sends nothing for the third, whose backoff is not due"
         );
     }
 }

@@ -150,7 +150,10 @@ pub async fn f331_a_failure_of_an_unclaimed_attempt_that_backs_off_is_stale_unti
     let backed_off = eu_backed_off(&fixture).await?;
     let id = backed_off.call.call_id;
     let before = record_of(backend, &id).await?;
-    for next in [Next::Final, Next::RetryAt(later(backed_off.retry_at, BACKOFF))] {
+    for next in [
+        Next::Final,
+        Next::RetryAt(later(backed_off.retry_at, BACKOFF)),
+    ] {
         assert_eq!(
             backend.resolve(branch_failure(id, "eu", 2, next)).await?,
             Transition::Stale,
@@ -158,7 +161,11 @@ pub async fn f331_a_failure_of_an_unclaimed_attempt_that_backs_off_is_stale_unti
             backed_off.retry_at
         );
     }
-    assert_eq!(record_of(backend, &id).await?, before, "the call is untouched");
+    assert_eq!(
+        record_of(backend, &id).await?,
+        before,
+        "the call is untouched"
+    );
 
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();

@@ -122,6 +122,8 @@ async fn a_retry_a_resolution_scheduled_and_the_backend_applied_arms_its_timer()
         vec![ArmedRetry {
             call_id: world.call_id,
             branch: Branch::Unicast,
+            attempt: AttemptNumber::try_from(2)
+                .expect("the retry of the first attempt is the second"),
             at: retry_at,
         }]
     );
@@ -196,6 +198,8 @@ async fn a_result_the_backend_accepted_with_a_retry_arms_the_timer_of_its_branch
         vec![ArmedRetry {
             call_id: world.call_id,
             branch: Branch::Unicast,
+            attempt: AttemptNumber::try_from(2)
+                .expect("the retry of the first attempt is the second"),
             at: retry_at,
         }]
     );

@@ -7,8 +7,8 @@ use std::time::Duration;
 use futures_util::StreamExt as _;
 use futures_util::future::{AbortHandle, Abortable};
 use futures_util::stream::FuturesUnordered;
-use ostrel_backend::types::{Completion, Made, Next, Resolve, ResolveTarget, Transition};
-use ostrel_proto::identifiers::{AttemptRef, Branch, CallId, Ts};
+use ostrel_backend::types::{Completion, Next, Resolve, ResolveTarget, Transition};
+use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, Ts};
 use tokio::sync::mpsc;
 
 use super::{DispatchError, Dispatched, Dispatcher};
@@ -19,30 +19,16 @@ use crate::node_clock::instant_after;
 pub struct ArmedRetry {
     pub call_id: CallId,
     pub branch: Branch,
+    pub attempt: AttemptNumber,
     pub at: Ts,
 }
 
-/// The retry a result's completion scheduled, when it did: the Backend accepted the completion as new, and the
-/// continuation was a retry. A replay made nothing, so it is left to the node that made the completion.
-pub fn armed_by_completion(
-    attempt: &AttemptRef,
-    next: &Next,
-    completion: &Completion,
-) -> Option<ArmedRetry> {
-    let Next::RetryAt(at) = next else {
-        return None;
-    };
-    match completion {
-        Completion::Accepted { moved, .. } if moved.made == Made::New => Some(ArmedRetry {
-            call_id: attempt.call_id,
-            branch: attempt.branch.clone(),
-            at: *at,
-        }),
-        Completion::Accepted { .. } | Completion::AlreadyCompleted | Completion::Gone => None,
-    }
+/// The retry a result's completion scheduled, when it did.
+pub fn armed_by_completion(_attempt: &AttemptRef, _completion: &Completion) -> Option<ArmedRetry> {
+    None
 }
 
-/// The retry a resolution scheduled, when it did: the Backend applied it and the continuation was a retry.
+/// The retry a resolution scheduled, when it did.
 pub fn armed_by_resolve(resolve: &Resolve, transition: &Transition) -> Option<ArmedRetry> {
     let (Next::RetryAt(at), Transition::Applied(_)) = (&resolve.next, transition) else {
         return None;
@@ -59,6 +45,7 @@ pub fn armed_by_resolve(resolve: &Resolve, transition: &Transition) -> Option<Ar
     Some(ArmedRetry {
         call_id,
         branch,
+        attempt: AttemptNumber::FIRST,
         at: *at,
     })
 }
@@ -100,8 +87,8 @@ impl RetryTimers {
     }
 
     /// Starts the timer of the retry a completion scheduled, if it did.
-    pub fn after_completion(&self, attempt: &AttemptRef, next: &Next, completion: &Completion) {
-        if let Some(retry) = armed_by_completion(attempt, next, completion) {
+    pub fn after_completion(&self, attempt: &AttemptRef, completion: &Completion) {
+        if let Some(retry) = armed_by_completion(attempt, completion) {
             self.arm(retry);
         }
     }
