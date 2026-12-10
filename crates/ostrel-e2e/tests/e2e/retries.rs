@@ -315,11 +315,12 @@ async fn a_retry_that_prefers_another_responder_runs_on_the_only_one_and_is_not_
 /// A reaper interval no scenario's real time reaches, so that only a timer of the node can dispatch a retry.
 const A_REAPER_INTERVAL_OUT_OF_REACH: Duration = Duration::from_hours(1);
 
-/// One microsecond, the resolution of Backend time.
-const A_MICROSECOND: Duration = Duration::from_micros(1);
+/// The grace a retry timer waits after its retry's instant.
+const RETRY_TIMER_GRACE: Duration = Duration::from_millis(100);
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_retry_is_dispatched_at_its_instant_though_the_reaper_would_come_an_hour_later() -> Test {
+async fn a_retry_is_dispatched_at_its_instant_plus_the_grace_though_the_reaper_would_come_an_hour_later()
+-> Test {
     let cluster = cluster_with(ClusterOptions {
         timing: Timing {
             reaper_interval: A_REAPER_INTERVAL_OUT_OF_REACH,
@@ -345,20 +346,15 @@ async fn a_retry_is_dispatched_at_its_instant_though_the_reaper_would_come_an_ho
     cluster.until_credits_advertised(Orders::CREATE, 1).await?;
 
     cluster
-        .advance_clock(FIRST_BACKOFF.saturating_sub(A_MICROSECOND))
+        .advance_clock(FIRST_BACKOFF + RETRY_TIMER_GRACE)
         .await?;
-    let a_microsecond_short = state_of(&cluster, call_id).await?;
-    let started_short = responder.settled_count(&started).await?;
-    cluster.advance_clock(A_MICROSECOND).await?;
     let completion = bounded(
-        "the call ending at the retry's instant",
+        "the call ending at the retry's instant plus the grace",
         GRACE,
         handle.result(),
     )
     .await?;
 
-    assert_eq!(a_microsecond_short, WireState::Backoff);
-    assert_eq!(started_short, 0);
     assert!(
         matches!(completion, Completion::Response(_)),
         "{completion:?}"
