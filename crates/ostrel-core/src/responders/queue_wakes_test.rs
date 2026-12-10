@@ -593,19 +593,30 @@ async fn registrations_that_share_channels_cost_the_backend_one_subscription() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_subscription_the_backend_ended_ends_the_feeds_and_is_asked_for_again() {
+async fn a_subscription_the_hub_could_not_open_again_ends_the_feed_and_is_asked_for_by_the_registration()
+ {
     let mut node = Node::new();
     node.register(R1, "eu", &[CREATE], true).await;
+    node.backend.fail(FailingMethod::Subscribe, 1);
+    let serving = tokio::spawn({
+        let wakes = Arc::clone(&node.wakes);
+        let backend = Arc::clone(&node.backend);
+        async move { wakes.serve(&*backend).await }
+    });
     node.backend.end_subscriptions();
-    node.wakes
-        .dispatch_ready(&mut std::task::Context::from_waker(
-            futures_util::task::noop_waker_ref(),
-        ));
-    let ended = node
-        .held
-        .get_mut(&reg(R1))
-        .and_then(|held| held.feed.as_mut())
-        .map(|feed| feed.next().now_or_never());
+    let mut ended = None;
+    let mut yields = 0;
+    while ended != Some(Some(None)) {
+        yields += 1;
+        assert!(yields < 1000, "the feed never ended");
+        tokio::task::yield_now().await;
+        ended = node
+            .held
+            .get_mut(&reg(R1))
+            .and_then(|held| held.feed.as_mut())
+            .map(|feed| feed.next().now_or_never());
+    }
+    serving.abort();
     node.enqueue(CREATE, queue("eu"));
     let while_ended = node.woken();
 

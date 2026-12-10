@@ -3513,6 +3513,20 @@ mod queue_wakes {
         pump(fixture);
     }
 
+    /// Lets the node's wake loop read what the Backend delivered and subscribe again to what it ended, until it
+    /// has nothing left to do without time passing.
+    async fn serve_until_quiet(fixture: &Fixture) {
+        tokio::select! {
+            biased;
+            () = fixture.wakes.serve(&fixture.backend) => {}
+            () = async {
+                for _ in 0..50 {
+                    tokio::task::yield_now().await;
+                }
+            } => {}
+        }
+    }
+
     /// What the node's pump does: reads the notifications the Backend delivered and wakes the registrations.
     fn pump(fixture: &Fixture) {
         fixture
@@ -4172,8 +4186,9 @@ mod queue_wakes {
             .expect("the Session holds it");
         reopen_once(&fixture, &mut held).await;
 
+        fixture.backend.fail(FailingMethod::Subscribe, 1);
         fixture.backend.end_subscriptions();
-        pump(&fixture);
+        serve_until_quiet(&fixture).await;
         let while_ended = woken(&mut held);
         let warnings_once_ended = log.text().matches("WARN").count();
         fixture.backend.fail(FailingMethod::Subscribe, 1);

@@ -48,9 +48,10 @@ pub enum ClaimOutcome {
 pub struct QueueWakes {
     clock: Arc<dyn Clock>,
     state: Mutex<State>,
-    /// Held while the Backend is asked for a subscription, so that two registrations never subscribe to one
-    /// channel twice.
-    opening: tokio::sync::Mutex<()>,
+    /// Signalled when a subscription was asked for and finished, whether it opened or not.
+    opened: tokio::sync::Notify,
+    /// Signalled when the Backend ended a subscription the hub opens again.
+    ended: tokio::sync::Notify,
 }
 
 struct State {
@@ -61,6 +62,10 @@ struct State {
     /// The registration woken last for an op in a group, after which the next pick for it starts.
     last_woken: HashMap<(OpId, GroupName), RegId>,
     batches: Vec<Batch>,
+    /// The channels some task is asking the Backend to subscribe to, which no other asks for.
+    opening: Vec<Channel>,
+    /// The channels of the subscriptions the Backend ended, which the hub opens again.
+    ended: Vec<Vec<Channel>>,
     pump: Option<Waker>,
 }
 
@@ -131,7 +136,8 @@ impl QueueWakes {
         Self {
             clock: Arc::clone(&clock),
             state: Mutex::new(State::new(Arc::clone(&clock))),
-            opening: tokio::sync::Mutex::new(()),
+            opened: tokio::sync::Notify::new(),
+            ended: tokio::sync::Notify::new(),
         }
     }
 
@@ -172,8 +178,9 @@ impl QueueWakes {
     }
 
     /// Subscribes to what `channels` the node holds no subscription to yet, for at most
-    /// [`QueueWatch::OPEN_BOUND`], and gives the registration its feed. A registration the node no longer
-    /// holds gets none.
+    /// [`QueueWatch::OPEN_BOUND`] in all, and gives the registration its feed. A channel another registration is
+    /// already subscribing to is waited for and not asked for twice, and no registration waits for a subscription
+    /// to channels it does not need. A registration the node no longer holds gets no feed.
     pub async fn open_feed(
         self: &Arc<Self>,
         backend: &dyn Backend,
@@ -181,26 +188,7 @@ impl QueueWakes {
         channels: &[Channel],
     ) -> Reopened {
         let reg_id = ticket.reg_id;
-        let _opening = self.opening.lock().await;
-        let missing: Vec<Channel> = {
-            let state = self.state();
-            channels
-                .iter()
-                .filter(|channel| !state.is_open(channel))
-                .cloned()
-                .collect()
-        };
-        if !missing.is_empty() {
-            let events = QueueWatch::subscribe(backend, &missing).await?;
-            let mut state = self.state();
-            state.batches.push(Batch {
-                channels: missing,
-                events,
-            });
-            if let Some(pump) = state.pump.take() {
-                pump.wake();
-            }
-        }
+        self.open_channels(backend, channels).await?;
         let mut state = self.state();
         let generation = state.issue();
         let Some(slot) = state
@@ -219,9 +207,51 @@ impl QueueWakes {
         }))
     }
 
-    /// Reads what the node's subscriptions have ready and wakes the registrations it names, then asks to be
-    /// polled again when the subscriptions have more. Never completes: the node runs it beside its Sessions.
-    pub async fn serve(&self, _backend: &dyn Backend) {
+    /// Has the Backend subscribe the node to the `channels` it holds no subscription to, within
+    /// [`QueueWatch::OPEN_BOUND`] in all.
+    async fn open_channels(
+        &self,
+        backend: &dyn Backend,
+        channels: &[Channel],
+    ) -> Result<(), String> {
+        let opening = async {
+            loop {
+                let finished = self.opened.notified();
+                tokio::pin!(finished);
+                finished.as_mut().enable();
+                let (own, awaited) = self.state().claim_to_open(channels);
+                if !own.is_empty() {
+                    let attempt = Opening {
+                        wakes: self,
+                        channels: &own,
+                    };
+                    let events = backend
+                        .subscribe(&own)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    self.state().opened(&own, events);
+                    drop(attempt);
+                    continue;
+                }
+                if awaited.is_empty() {
+                    return Ok(());
+                }
+                finished.await;
+            }
+        };
+        match tokio::time::timeout(QueueWatch::OPEN_BOUND, opening).await {
+            Ok(result) => result,
+            Err(_elapsed) => Err("the Backend did not subscribe it in time".to_owned()),
+        }
+    }
+
+    /// Reads what the node's subscriptions have ready and wakes the registrations it names, and subscribes again
+    /// to what the Backend ended. Never completes: the node runs it beside its Sessions.
+    pub async fn serve(&self, backend: &dyn Backend) {
+        tokio::join!(self.pump(), self.reopen_ended(backend));
+    }
+
+    async fn pump(&self) {
         let mut timer: Option<(Ts, Sleep<'_>)> = None;
         std::future::poll_fn(|context| {
             let mut due = self.dispatch_ready(context);
@@ -242,12 +272,35 @@ impl QueueWakes {
         .await;
     }
 
+    /// Opens again each subscription the Backend ended, and then wakes one registration per group of its
+    /// channels, since calls may have been queued meanwhile. Where the Backend does not subscribe again, the
+    /// feeds of its registrations end and the registrations ask for the subscription at their next tick.
+    async fn reopen_ended(&self, backend: &dyn Backend) {
+        loop {
+            self.ended.notified().await;
+            let ended = std::mem::take(&mut self.state().ended);
+            futures_util::future::join_all(ended.iter().map(|channels| async move {
+                let opened = self.open_channels(backend, channels).await;
+                let mut state = self.state();
+                if opened.is_ok() {
+                    state.reopened(channels);
+                } else {
+                    state.end_feeds_of(channels);
+                }
+            }))
+            .await;
+        }
+    }
+
     /// Reads the notifications the node's subscriptions have ready and wakes the registrations they name.
     ///
     /// Passes on the wakes held for [`Self::WAKE_HOLD`] without a claim, and returns when the next one is due.
     pub fn dispatch_ready(&self, context: &mut Context<'_>) -> Option<Ts> {
         let mut state = self.state();
         state.dispatch(context);
+        if !state.ended.is_empty() {
+            self.ended.notify_one();
+        }
         state.release_due()
     }
 
@@ -309,6 +362,23 @@ impl Drop for Enrollment {
     }
 }
 
+/// A subscription a task is asking the Backend for: a task that stops waiting for it, for any reason, leaves the
+/// channels free for the next one to ask.
+struct Opening<'a> {
+    wakes: &'a QueueWakes,
+    channels: &'a [Channel],
+}
+
+impl Drop for Opening<'_> {
+    fn drop(&mut self) {
+        self.wakes
+            .state()
+            .opening
+            .retain(|channel| !self.channels.contains(channel));
+        self.wakes.opened.notify_waiters();
+    }
+}
+
 /// Names the enrollment that asks for a feed, so that a Session that was replaced cannot take the feed of the
 /// Session that replaced it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -364,6 +434,8 @@ impl State {
             issued: 0,
             last_woken: HashMap::new(),
             batches: Vec::new(),
+            opening: Vec::new(),
+            ended: Vec::new(),
             pump: None,
         }
     }
@@ -377,6 +449,74 @@ impl State {
     fn hand_on(&mut self, reg_id: &RegId, replaced: &Slot) {
         for wake in replaced.owed() {
             self.pass(reg_id, &replaced.group, &wake);
+        }
+    }
+
+    /// Marks the channels of `channels` nobody holds a subscription to or is asking for as being asked for, and
+    /// returns them, with the ones another task is asking for.
+    fn claim_to_open(&mut self, channels: &[Channel]) -> (Vec<Channel>, Vec<Channel>) {
+        let mut own = Vec::new();
+        let mut awaited = Vec::new();
+        for channel in channels {
+            if self.is_open(channel) || own.contains(channel) {
+                continue;
+            }
+            if self.opening.contains(channel) {
+                awaited.push(channel.clone());
+            } else {
+                own.push(channel.clone());
+            }
+        }
+        self.opening.extend(own.iter().cloned());
+        (own, awaited)
+    }
+
+    /// The subscription to `channels` the Backend gave is read by the node's pump from now on.
+    fn opened(&mut self, channels: &[Channel], events: EventStream) {
+        self.opening.retain(|channel| !channels.contains(channel));
+        self.batches.push(Batch {
+            channels: channels.to_vec(),
+            events,
+        });
+        if let Some(pump) = self.pump.take() {
+            pump.wake();
+        }
+    }
+
+    /// A subscription the hub opened again: the calls queued while there was none are looked for by waking one
+    /// registration per group of each channel.
+    fn reopened(&mut self, channels: &[Channel]) {
+        let mut woken: Vec<(OpId, GroupName)> = Vec::new();
+        for channel in channels {
+            let Channel::Queue { op, group } = channel else {
+                continue;
+            };
+            for group in self.groups_of(op, group) {
+                if !woken.contains(&(op.clone(), group.clone())) {
+                    woken.push((op.clone(), group.clone()));
+                    self.pick(
+                        &group,
+                        Wake {
+                            op: op.clone(),
+                            tried: 0,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    /// The groups a call queued in `queue` for `op` may be claimed by: its own, or those of the registrations
+    /// that serve `op` where the queue is the unassigned one.
+    fn groups_of(&self, op: &OpId, queue: &QueueGroup) -> BTreeSet<GroupName> {
+        match queue {
+            QueueGroup::Group(name) => BTreeSet::from([name.clone()]),
+            QueueGroup::Unassigned => self
+                .slots
+                .values()
+                .filter(|slot| slot.ops.contains(op))
+                .map(|slot| slot.group.clone())
+                .collect(),
         }
     }
 
@@ -428,7 +568,9 @@ impl State {
         }
         for index in ended.into_iter().rev() {
             let batch = self.batches.remove(index);
-            self.end_feeds_of(&batch.channels);
+            if batch.channels.iter().any(|channel| self.wanted(channel)) {
+                self.ended.push(batch.channels);
+            }
         }
     }
 
@@ -459,16 +601,7 @@ impl State {
         let Event::Enqueued { op, group } = event else {
             return;
         };
-        let groups: BTreeSet<GroupName> = match group {
-            QueueGroup::Group(name) => BTreeSet::from([name.clone()]),
-            QueueGroup::Unassigned => self
-                .slots
-                .values()
-                .filter(|slot| slot.ops.contains(op))
-                .map(|slot| slot.group.clone())
-                .collect(),
-        };
-        for group in groups {
+        for group in self.groups_of(op, group) {
             self.pick(
                 &group,
                 Wake {
