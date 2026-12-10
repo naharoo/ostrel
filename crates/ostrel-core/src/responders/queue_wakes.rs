@@ -49,6 +49,8 @@ pub struct QueueWakes {
 #[derive(Default)]
 struct State {
     slots: BTreeMap<RegId, Slot>,
+    /// The last number given to an enrollment or a feed, which are never given twice.
+    issued: u64,
     /// The registration woken last for an op in a group, after which the next pick for it starts.
     last_woken: HashMap<(OpId, GroupName), RegId>,
     batches: Vec<Batch>,
@@ -62,6 +64,8 @@ struct Batch {
 }
 
 struct Slot {
+    /// The enrollment the slot belongs to: no other changes it or takes it away.
+    owner: u64,
     group: GroupName,
     ops: Vec<OpId>,
     credited: bool,
@@ -108,12 +112,17 @@ impl QueueWakes {
     /// The most notifications one read of a subscription takes before the rest of the node's work gets a turn.
     pub const READ_PER_POLL: usize = QueueWatch::READ_PER_POLL;
 
-    /// Puts a registration among those a notification may wake. It has no credit and no feed yet.
+    /// Puts a registration among those a notification may wake. It has no credit and no feed yet. An
+    /// enrollment of the same `reg_id` that is still held is replaced: the wake it held goes to the next
+    /// registration, and from now on it changes nothing.
     #[must_use]
     pub fn enroll(self: &Arc<Self>, reg_id: RegId, group: &GroupName, ops: &[OpId]) -> Enrollment {
-        self.state().slots.insert(
+        let mut state = self.state();
+        let owner = state.issue();
+        let replaced = state.slots.insert(
             reg_id,
             Slot {
+                owner,
                 group: group.clone(),
                 ops: ops.to_vec(),
                 credited: false,
@@ -124,9 +133,13 @@ impl QueueWakes {
                 waker: None,
             },
         );
+        if let Some(replaced) = replaced {
+            state.hand_on(&reg_id, &replaced);
+        }
         Enrollment {
             wakes: Arc::clone(self),
             reg_id,
+            owner,
         }
     }
 
@@ -160,15 +173,16 @@ impl QueueWakes {
             }
         }
         let mut state = self.state();
+        let generation = state.issue();
         let Some(slot) = state.slots.get_mut(&reg_id) else {
             return Err("the Session no longer holds the registration".to_owned());
         };
         slot.feed_state = FeedState::Open;
-        slot.feed += 1;
+        slot.feed = generation;
         Ok(Box::pin(Feed {
             wakes: Arc::clone(self),
             reg_id,
-            generation: slot.feed,
+            generation,
         }))
     }
 
@@ -202,28 +216,31 @@ impl QueueWakes {
 pub struct Enrollment {
     wakes: Arc<QueueWakes>,
     reg_id: RegId,
+    owner: u64,
 }
 
 impl Enrollment {
     /// Whether the registration has a credit to claim with, which only a registration that has one is woken.
     pub fn credited(&self, credited: bool) {
-        self.wakes.state().set_credited(&self.reg_id, credited);
+        self.wakes
+            .state()
+            .set_credited(&self.reg_id, self.owner, credited);
     }
 
     /// The registration is about to claim: the wake it holds is its claim.
     pub fn claim_began(&self) {
-        self.wakes.state().begin(&self.reg_id);
+        self.wakes.state().begin(&self.reg_id, self.owner);
     }
 
     /// The claim ended with `outcome`.
     pub fn claim_ended(&self, outcome: ClaimOutcome) {
-        self.wakes.state().end(&self.reg_id, outcome);
+        self.wakes.state().end(&self.reg_id, self.owner, outcome);
     }
 }
 
 impl Drop for Enrollment {
     fn drop(&mut self) {
-        self.wakes.state().leave(&self.reg_id);
+        self.wakes.state().leave(&self.reg_id, self.owner);
     }
 }
 
@@ -251,6 +268,18 @@ impl Drop for Feed {
 }
 
 impl State {
+    fn issue(&mut self) -> u64 {
+        self.issued += 1;
+        self.issued
+    }
+
+    /// Gives the wakes a replaced slot held to the registrations that can still take them.
+    fn hand_on(&mut self, reg_id: &RegId, replaced: &Slot) {
+        for wake in replaced.phase.owed() {
+            self.pass(reg_id, &replaced.group, &wake);
+        }
+    }
+
     fn is_open(&self, channel: &Channel) -> bool {
         self.batches
             .iter()
@@ -410,8 +439,12 @@ impl State {
         tail.chain(head).collect()
     }
 
-    fn set_credited(&mut self, reg_id: &RegId, credited: bool) {
-        let Some(slot) = self.slots.get_mut(reg_id) else {
+    fn set_credited(&mut self, reg_id: &RegId, owner: u64, credited: bool) {
+        let Some(slot) = self
+            .slots
+            .get_mut(reg_id)
+            .filter(|slot| slot.owner == owner)
+        else {
             return;
         };
         slot.credited = credited;
@@ -426,8 +459,12 @@ impl State {
         }
     }
 
-    fn begin(&mut self, reg_id: &RegId) {
-        let Some(slot) = self.slots.get_mut(reg_id) else {
+    fn begin(&mut self, reg_id: &RegId, owner: u64) {
+        let Some(slot) = self
+            .slots
+            .get_mut(reg_id)
+            .filter(|slot| slot.owner == owner)
+        else {
             return;
         };
         slot.unread = false;
@@ -442,8 +479,12 @@ impl State {
         slot.phase = Phase::Claiming { wake, again: None };
     }
 
-    fn end(&mut self, reg_id: &RegId, outcome: ClaimOutcome) {
-        let Some(slot) = self.slots.get_mut(reg_id) else {
+    fn end(&mut self, reg_id: &RegId, owner: u64, outcome: ClaimOutcome) {
+        let Some(slot) = self
+            .slots
+            .get_mut(reg_id)
+            .filter(|slot| slot.owner == owner)
+        else {
             return;
         };
         let Phase::Claiming { wake, again } = std::mem::replace(&mut slot.phase, Phase::Idle)
@@ -488,19 +529,19 @@ impl State {
         );
     }
 
-    fn leave(&mut self, reg_id: &RegId) {
+    fn leave(&mut self, reg_id: &RegId, owner: u64) {
+        if self
+            .slots
+            .get(reg_id)
+            .is_none_or(|slot| slot.owner != owner)
+        {
+            return;
+        }
         let Some(slot) = self.slots.remove(reg_id) else {
             return;
         };
         self.last_woken.retain(|_, last| last != reg_id);
-        let owed: Vec<Wake> = match slot.phase {
-            Phase::Idle => Vec::new(),
-            Phase::Woken(wake) => vec![wake],
-            Phase::Claiming { wake, again } => wake.into_iter().chain(again).collect(),
-        };
-        for wake in &owed {
-            self.pass(reg_id, &slot.group, wake);
-        }
+        self.hand_on(reg_id, &slot);
         let unwanted: Vec<usize> = self
             .batches
             .iter()
@@ -553,6 +594,17 @@ impl State {
         }
         slot.waker = Some(context.waker().clone());
         Poll::Pending
+    }
+}
+
+impl Phase {
+    /// The wakes a registration in this phase still owes a claim for.
+    fn owed(&self) -> Vec<Wake> {
+        match self {
+            Self::Idle => Vec::new(),
+            Self::Woken(wake) => vec![wake.clone()],
+            Self::Claiming { wake, again } => wake.iter().chain(again).cloned().collect(),
+        }
     }
 }
 

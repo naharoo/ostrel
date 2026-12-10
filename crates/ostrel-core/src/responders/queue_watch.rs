@@ -62,7 +62,6 @@ impl QueueWatch {
     /// subscribe to and the registration polls.
     #[must_use]
     pub fn of_registration(
-        wakes: &Arc<QueueWakes>,
         subscriptions: &Subscriptions,
         reg_id: RegId,
         group: &GroupName,
@@ -72,9 +71,13 @@ impl QueueWatch {
             .iter()
             .flat_map(|op| subscriptions.of_registration(op, group))
             .collect();
-        let mut watch = Self::closed(reg_id, group.clone(), ops.to_vec(), channels);
-        watch.enrollment = Some(wakes.enroll(reg_id, group, ops));
-        watch
+        Self::closed(reg_id, group.clone(), ops.to_vec(), channels)
+    }
+
+    /// Enrolls the registration among the wakes of its node, once the Backend holds it: a registration the
+    /// Backend refused never touches the enrollment of the one that holds the same `reg_id`.
+    pub fn enroll_in(&mut self, wakes: &Arc<QueueWakes>) {
+        self.enrollment = Some(wakes.enroll(self.reg_id, &self.group, &self.ops));
     }
 
     /// The enrollment of the registration among the wakes of its node, where it has one.

@@ -663,7 +663,8 @@ async fn the_watch_of_a_registration_reads_the_wake_the_node_gave_it() {
         ostrel_proto::identifiers::NodeId::generate(),
     );
     let mut watch =
-        QueueWatch::of_registration(&wakes, &subscriptions, reg(R1), &group("eu"), &[op(CREATE)]);
+        QueueWatch::of_registration(&subscriptions, reg(R1), &group("eu"), &[op(CREATE)]);
+    watch.enroll_in(&wakes);
     let channels = watch
         .reopen_request()
         .expect("a closed watch asks for its feed");

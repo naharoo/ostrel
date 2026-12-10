@@ -319,8 +319,7 @@ impl<'a> ResponderSessions<'a> {
         )
         .map_err(RegisterError::Refused)?;
         let lease_expires_at = self.lease_end()?;
-        let queues = QueueWatch::of_registration(
-            &self.queue_wakes,
+        let mut queues = QueueWatch::of_registration(
             &self.subscriptions,
             accepted.reg_id,
             &accepted.group,
@@ -350,6 +349,7 @@ impl<'a> ResponderSessions<'a> {
                 | BackendError::Invalid { .. }
                 | BackendError::Internal { .. }) => RegisterError::Backend(other),
             })?;
+        queues.enroll_in(&self.queue_wakes);
         held.hold(accepted.reg_id, accepted.capacity);
         held.watch_queues(&accepted.reg_id, queues);
         self.ask_for_a_wake(&accepted.ops);
