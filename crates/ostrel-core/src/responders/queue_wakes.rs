@@ -15,10 +15,12 @@ use ostrel_proto::identifiers::{GroupName, OpId, RegId};
 use super::queue_watch::{QueueWatch, Reopened};
 
 /// What a claim of a registration came to, as far as waking the others goes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClaimOutcome {
     /// It took at least one invocation: the queue may hold more, so the next registration is woken.
     Took,
+    /// It took invocations of these ops, once each: the queues of those ops may hold more.
+    TookFrom(Vec<OpId>),
     /// It took nothing yet but stopped at the bound of a turn with entries left to read, which it goes on from
     /// at its next turn: the queue is not empty, so the next registration is woken as for `Took`.
     Unfinished,
@@ -513,7 +515,7 @@ impl State {
             slot.wake();
         }
         match outcome {
-            ClaimOutcome::Took | ClaimOutcome::Unfinished => {
+            ClaimOutcome::Took | ClaimOutcome::TookFrom(_) | ClaimOutcome::Unfinished => {
                 for op in ops {
                     self.last_woken.insert((op.clone(), group.clone()), *reg_id);
                     self.pick(&group, Wake { op, tried: 0 });

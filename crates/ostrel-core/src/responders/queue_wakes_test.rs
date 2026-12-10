@@ -789,3 +789,30 @@ async fn a_repeat_that_replays_nothing_wakes_no_one_more_and_leaves_the_registra
 
     assert_eq!(node.woken(), ids(&[R1]));
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_claim_that_took_from_one_op_wakes_no_registration_of_the_ops_it_did_not_take_from() {
+    let mut node = Node::new();
+    node.register(R1, "eu", &[CREATE, LOOKUP], true).await;
+    node.register(R2, "eu", &[LOOKUP], true).await;
+
+    node.enqueue(CREATE, queue("eu"));
+    let first = node.woken();
+    node.claim(R1, ClaimOutcome::TookFrom(vec![op(CREATE)]));
+
+    assert_eq!((first, node.woken()), (ids(&[R1]), ids(&[])));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_claim_that_took_from_two_ops_wakes_the_next_registration_of_each_once() {
+    let mut node = Node::new();
+    node.register(R1, "eu", &[CREATE, LOOKUP], true).await;
+    node.register(R2, "eu", &[CREATE], true).await;
+    node.register(R3, "eu", &[LOOKUP], true).await;
+
+    node.enqueue(CREATE, queue("eu"));
+    let first = node.woken();
+    node.claim(R1, ClaimOutcome::TookFrom(vec![op(CREATE), op(LOOKUP)]));
+
+    assert_eq!((first, node.woken()), (ids(&[R1]), ids(&[R2, R3])));
+}
