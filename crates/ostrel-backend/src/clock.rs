@@ -44,6 +44,17 @@ pub async fn wait_on(clock: &dyn Clock, after: Duration) {
     }
 }
 
+/// The system time of an instant, for the rules that evaluate against a wall clock rather than Backend time.
+#[expect(
+    clippy::expect_used,
+    reason = "Ts::try_from rejects an instant before the Unix epoch, so its micros are never negative"
+)]
+pub fn system_time(ts: Ts) -> SystemTime {
+    let micros = u64::try_from(ts.unix_micros())
+        .expect("a Ts is never before the Unix epoch, which its only constructor rejects");
+    SystemTime::UNIX_EPOCH + Duration::from_micros(micros)
+}
+
 /// Backend time read from the host's system clock.
 ///
 /// Its [`Clock::sleep_until`] for an instant ahead needs a tokio runtime with its timer enabled and panics when

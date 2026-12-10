@@ -39,11 +39,10 @@ mod request;
 pub(crate) mod test_support;
 
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use bytes::Bytes;
 use ostrel_backend::types::{PutRevision, RevisionWrite};
-use ostrel_backend::{Backend, BackendError, Clock};
+use ostrel_backend::{Backend, BackendError, Clock, system_time};
 use ostrel_config::OwnershipRule;
 use ostrel_proto::identifiers::{ContractPackage, OpId};
 
@@ -235,8 +234,12 @@ impl ContractPipeline {
         request: &PushRequest,
     ) -> Result<Validated, PipelineError> {
         let linked = link(&request.descriptor_set, &request.package)?;
-        self.ownership
-            .authorize(principal, &request.package, request.mode, SystemTime::now())?;
+        self.ownership.authorize(
+            principal,
+            &request.package,
+            request.mode,
+            system_time(self.clock.wall_now()),
+        )?;
         let package = check_naming(&request.package, linked.pool())?;
         let read = read_contract_ops(linked.pool(), &package, self.rules.policy());
         if let Some(errors) = OptionsErrors::new(read.errors) {

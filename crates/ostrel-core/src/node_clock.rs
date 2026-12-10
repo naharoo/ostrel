@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use ostrel_backend::{Backend, BackendError, Clock};
-pub use ostrel_backend::{instant_after, wait_on};
+pub use ostrel_backend::{instant_after, system_time, wait_on};
 use ostrel_proto::identifiers::Ts;
 use tokio::time::Instant;
 
@@ -391,17 +391,6 @@ pub mod forced_refresh {
 /// before the Unix epoch, so their difference always fits.
 fn offset(backend_now: Ts, local_now: Ts) -> i64 {
     backend_now.unix_micros() - local_now.unix_micros()
-}
-
-/// The system time of an instant, for the rules that evaluate against a wall clock rather than Backend time.
-#[expect(
-    clippy::expect_used,
-    reason = "Ts::try_from rejects an instant before the Unix epoch, so its micros are never negative"
-)]
-pub fn system_time(ts: Ts) -> SystemTime {
-    let micros = u64::try_from(ts.unix_micros())
-        .expect("a Ts is never before the Unix epoch, which its only constructor rejects");
-    SystemTime::UNIX_EPOCH + Duration::from_micros(micros)
 }
 
 #[cfg(test)]

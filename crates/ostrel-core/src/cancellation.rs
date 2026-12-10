@@ -1,9 +1,7 @@
 //! Cancelling a call, for every party attached to it.
 
-use std::time::SystemTime;
-
 use ostrel_backend::types::{CallRecord, CallSelector, CancelRequest};
-use ostrel_backend::{Backend, BackendError, Clock};
+use ostrel_backend::{Backend, BackendError, Clock, system_time};
 use ostrel_config::ListenerConfig;
 use ostrel_proto::identifiers::{CallId, OpId};
 use ostrel_proto::ostrel::gateway::v1::{Outcome, RejectReason};
@@ -148,7 +146,7 @@ impl<'a> Cancellations<'a> {
     ) -> Result<CancelResult, CallRefused> {
         if let Err(not_authorized) =
             self.authz
-                .authorize_cancel(party, call_id, record, SystemTime::now())
+                .authorize_cancel(party, call_id, record, system_time(self.clock.wall_now()))
         {
             log_refusal(&not_authorized);
             return Ok(CancelResult::NotFound);
@@ -214,10 +212,12 @@ impl<'a> Cancellations<'a> {
         else {
             return Ok(CancelResult::NotFound);
         };
-        if let Err(not_authorized) =
-            self.authz
-                .authorize_cancel(party, held.call_id, &record, SystemTime::now())
-        {
+        if let Err(not_authorized) = self.authz.authorize_cancel(
+            party,
+            held.call_id,
+            &record,
+            system_time(self.clock.wall_now()),
+        ) {
             log_refusal(&not_authorized);
             return Ok(CancelResult::NotFound);
         }
