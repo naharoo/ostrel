@@ -74,6 +74,14 @@ pub struct RetryTimerQueue {
     armed: mpsc::UnboundedReceiver<ArmedRetry>,
 }
 
+impl RetryTimerQueue {
+    /// The retries armed since the last call, in the order they were armed.
+    #[cfg(test)]
+    pub(crate) fn armed_so_far(&mut self) -> Vec<ArmedRetry> {
+        std::iter::from_fn(|| self.armed.try_recv().ok()).collect()
+    }
+}
+
 /// The two halves of a node's retry timers.
 pub fn retry_timers() -> (RetryTimers, RetryTimerQueue) {
     let (armed_tx, armed_rx) = mpsc::unbounded_channel();

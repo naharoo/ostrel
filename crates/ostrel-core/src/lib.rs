@@ -20,6 +20,7 @@ pub mod progress_timeout;
 pub mod quotas;
 pub mod reapers;
 pub mod responders;
+pub mod retry_arming_backend;
 pub mod retry_decision;
 pub mod sdk_support;
 pub mod span_id_draw;
