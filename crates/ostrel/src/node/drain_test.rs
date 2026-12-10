@@ -1,7 +1,7 @@
 use std::future::Future;
 use std::io;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ostrel_backend::conformance::FaultyBackend;
 use ostrel_backend::types::NodeInfo;
@@ -96,7 +96,7 @@ impl Node {
         ));
         let latest: &'static LatestRevisions =
             Box::leak(Box::new(LatestRevisions::new(Arc::clone(&rules))));
-        let readiness = Arc::new(Readiness::starting());
+        let readiness = Arc::new(Readiness::starting(Arc::new(ostrel_backend::SystemClock)));
         for check in ReadinessCheck::ALL {
             readiness.satisfy(check);
         }
@@ -233,7 +233,7 @@ async fn a_drain_marks_the_node_not_ready_before_anything_else() {
     let drained = Node::new().await.drained(Duration::from_secs(30)).await;
 
     assert_eq!(
-        drained.readiness.failing(Instant::now()),
+        drained.readiness.failing(),
         vec![ReadinessCheck::NotDraining]
     );
 }
@@ -473,34 +473,30 @@ async fn a_task_a_switch_abandons_is_stopped_with_it() {
     assert_eq!(was_dropped.await, Ok(()));
 }
 
-/// A node whose every check holds, and the instant its Backend answered at: judge it at that instant.
-fn a_ready_node() -> (Arc<Readiness>, Instant) {
-    let answered_at = Instant::now();
-    let readiness = Arc::new(Readiness::starting());
+/// A node whose every check holds, its Backend having just answered on the clock it is judged on.
+fn a_ready_node() -> Arc<Readiness> {
+    let readiness = Arc::new(Readiness::starting(Arc::new(ostrel_backend::SystemClock)));
     for check in ReadinessCheck::ALL {
         readiness.satisfy(check);
     }
-    readiness.backend_answered(answered_at);
-    (readiness, answered_at)
+    readiness.backend_answered();
+    readiness
 }
 
 #[tokio::test]
 async fn a_task_that_ends_while_the_node_serves_makes_the_node_not_ready() {
-    let (readiness, answered_at) = a_ready_node();
+    let readiness = a_ready_node();
     let mut switch = Switch::watched_by(Arc::clone(&readiness));
 
     switch.run("the wake loop", async {});
     assert!(!switch.joined(Duration::MAX).await);
 
-    assert_eq!(
-        readiness.failing(answered_at),
-        [ReadinessCheck::TasksRunning]
-    );
+    assert_eq!(readiness.failing(), [ReadinessCheck::TasksRunning]);
 }
 
 #[tokio::test]
 async fn a_task_that_panics_makes_the_node_not_ready() {
-    let (readiness, answered_at) = a_ready_node();
+    let readiness = a_ready_node();
     let mut switch = Switch::watched_by(Arc::clone(&readiness));
 
     switch.run("the stop notice follower", async {
@@ -508,15 +504,12 @@ async fn a_task_that_panics_makes_the_node_not_ready() {
     });
     assert!(!switch.joined(Duration::MAX).await);
 
-    assert_eq!(
-        readiness.failing(answered_at),
-        [ReadinessCheck::TasksRunning]
-    );
+    assert_eq!(readiness.failing(), [ReadinessCheck::TasksRunning]);
 }
 
 #[tokio::test]
 async fn a_task_that_ends_because_its_switch_was_flipped_leaves_the_node_ready() {
-    let (readiness, answered_at) = a_ready_node();
+    let readiness = a_ready_node();
     let mut switch = Switch::watched_by(Arc::clone(&readiness));
     let stop = switch.signal();
     switch.run("the wake loop", stop);
@@ -524,18 +517,18 @@ async fn a_task_that_ends_because_its_switch_was_flipped_leaves_the_node_ready()
     switch.flip();
     assert!(!switch.joined(Duration::MAX).await);
 
-    assert_eq!(readiness.failing(answered_at), []);
+    assert_eq!(readiness.failing(), []);
 }
 
 #[tokio::test]
 async fn tasks_that_are_still_running_leave_the_node_ready() {
-    let (readiness, answered_at) = a_ready_node();
+    let readiness = a_ready_node();
     let mut switch = Switch::watched_by(Arc::clone(&readiness));
     let stop = switch.signal();
     switch.run("the wake loop", stop);
     tokio::task::yield_now().await;
 
-    assert_eq!(readiness.failing(answered_at), []);
+    assert_eq!(readiness.failing(), []);
     switch.flip();
     assert!(!switch.joined(Duration::MAX).await);
 }

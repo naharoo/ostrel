@@ -1,24 +1,35 @@
 use std::time::Duration;
 
+use ostrel_backend::ManualClock;
+use ostrel_proto::identifiers::Ts;
+
 use super::*;
 
-/// Meets the condition, which for the Backend's means that it answered at `now`.
-fn satisfy(readiness: &Readiness, check: ReadinessCheck, now: Instant) {
+const A_MICROSECOND: Duration = Duration::from_micros(1);
+
+fn a_clock() -> Arc<ManualClock> {
+    Arc::new(ManualClock::new(
+        Ts::try_from(1_800_000_000_000_000).expect("an instant"),
+    ))
+}
+
+/// Meets the condition, which for the Backend's means that it answered now.
+fn satisfy(readiness: &Readiness, check: ReadinessCheck) {
     if check == ReadinessCheck::BackendReachable {
-        readiness.backend_answered(now);
+        readiness.backend_answered();
     } else {
         readiness.satisfy(check);
     }
 }
 
-/// A node that has passed every step of its startup.
-fn ready() -> (Readiness, Instant) {
-    let now = Instant::now();
-    let readiness = Readiness::starting();
+/// A node that has passed every step of its startup, and the clock it is judged on.
+fn ready() -> (Readiness, Arc<ManualClock>) {
+    let clock = a_clock();
+    let readiness = Readiness::starting(Arc::clone(&clock) as Arc<dyn Clock>);
     for check in ReadinessCheck::ALL {
-        satisfy(&readiness, check, now);
+        satisfy(&readiness, check);
     }
-    (readiness, now)
+    (readiness, clock)
 }
 
 /// One poll of `waiting` that wakes nobody.
@@ -28,7 +39,7 @@ fn polled_once(waiting: std::pin::Pin<&mut impl Future<Output = ()>>) -> std::ta
 
 #[tokio::test]
 async fn waiting_for_a_condition_does_not_end_while_it_does_not_hold() {
-    let readiness = Readiness::starting();
+    let readiness = Readiness::starting(a_clock());
     readiness.satisfy(ReadinessCheck::ConfigValid);
     let mut waiting = std::pin::pin!(readiness.until_satisfied(ReadinessCheck::ContractsLoaded));
 
@@ -39,7 +50,7 @@ async fn waiting_for_a_condition_does_not_end_while_it_does_not_hold() {
 
 #[tokio::test(start_paused = true)]
 async fn waiting_for_a_condition_ends_once_it_holds() {
-    let readiness = Readiness::starting();
+    let readiness = Readiness::starting(a_clock());
     let mut waiting = std::pin::pin!(readiness.until_satisfied(ReadinessCheck::ContractsLoaded));
     let before = polled_once(waiting.as_mut());
 
@@ -55,7 +66,7 @@ async fn waiting_for_a_condition_ends_once_it_holds() {
 
 #[tokio::test]
 async fn waiting_for_a_condition_that_already_holds_ends_at_once() {
-    let readiness = Readiness::starting();
+    let readiness = Readiness::starting(a_clock());
     readiness.satisfy(ReadinessCheck::ContractsLoaded);
     let mut waiting = std::pin::pin!(readiness.until_satisfied(ReadinessCheck::ContractsLoaded));
 
@@ -66,31 +77,30 @@ async fn waiting_for_a_condition_that_already_holds_ends_at_once() {
 
 #[test]
 fn a_node_that_has_not_started_fails_every_check() {
-    let readiness = Readiness::starting();
+    let readiness = Readiness::starting(a_clock());
 
-    assert_eq!(readiness.failing(Instant::now()), ReadinessCheck::ALL);
+    assert_eq!(readiness.failing(), ReadinessCheck::ALL);
 }
 
 #[test]
 fn a_node_that_passed_every_step_fails_none() {
-    let (readiness, now) = ready();
+    let (readiness, _clock) = ready();
 
-    assert_eq!(readiness.failing(now), []);
+    assert_eq!(readiness.failing(), []);
 }
 
 #[test]
 fn every_check_fails_on_its_own() {
     for withheld in ReadinessCheck::ALL {
-        let now = Instant::now();
-        let readiness = Readiness::starting();
+        let readiness = Readiness::starting(a_clock());
         for check in ReadinessCheck::ALL {
             if check != withheld {
-                satisfy(&readiness, check, now);
+                satisfy(&readiness, check);
             }
         }
 
         assert_eq!(
-            readiness.failing(now),
+            readiness.failing(),
             [withheld],
             "{withheld:?} is the only check that does not hold"
         );
@@ -98,46 +108,73 @@ fn every_check_fails_on_its_own() {
 }
 
 #[test]
-fn a_backend_that_has_not_answered_within_the_freshness_window_fails_its_check() {
-    let (readiness, now) = ready();
+fn a_backend_that_has_not_answered_within_the_freshness_window_of_the_clock_fails_its_check() {
+    let (readiness, clock) = ready();
 
-    assert_eq!(readiness.failing(now + BACKEND_FRESHNESS), []);
+    clock
+        .advance(BACKEND_FRESHNESS)
+        .expect("the test clock stays in range");
+    let at_the_edge = readiness.failing();
+    clock
+        .advance(A_MICROSECOND)
+        .expect("the test clock stays in range");
+    let a_microsecond_past = readiness.failing();
+
     assert_eq!(
-        readiness.failing(now + BACKEND_FRESHNESS + Duration::from_millis(1)),
-        [ReadinessCheck::BackendReachable]
+        (at_the_edge, a_microsecond_past),
+        (Vec::new(), vec![ReadinessCheck::BackendReachable])
     );
 }
 
 #[test]
 fn a_backend_that_answers_again_satisfies_its_check_again() {
-    let (readiness, now) = ready();
-    let stale = now + BACKEND_FRESHNESS + Duration::from_secs(1);
+    let (readiness, clock) = ready();
+    clock
+        .advance(BACKEND_FRESHNESS + Duration::from_secs(1))
+        .expect("the test clock stays in range");
+
+    let went_quiet = readiness.failing();
+    readiness.backend_answered();
+
+    assert_eq!(went_quiet, [ReadinessCheck::BackendReachable]);
+    assert_eq!(readiness.failing(), []);
+}
+
+#[test]
+fn the_instant_the_backend_last_answered_is_the_clock_s_reading_then() {
+    let (readiness, clock) = ready();
+    let first = clock.now();
+    clock
+        .advance(Duration::from_secs(2))
+        .expect("the test clock stays in range");
+    readiness.backend_answered();
 
     assert_eq!(
-        readiness.failing(stale),
-        [ReadinessCheck::BackendReachable],
-        "it went quiet"
+        (
+            first,
+            readiness.backend_answered_at(),
+            Readiness::starting(a_clock()).backend_answered_at()
+        ),
+        (first, Some(clock.now()), None)
     );
-    readiness.backend_answered(stale);
-    assert_eq!(readiness.failing(stale), []);
 }
 
 #[test]
 fn draining_withdraws_the_check_that_says_the_node_is_not_draining() {
-    let (readiness, now) = ready();
+    let (readiness, _clock) = ready();
 
     readiness.withdraw(ReadinessCheck::NotDraining);
 
-    assert_eq!(readiness.failing(now), [ReadinessCheck::NotDraining]);
+    assert_eq!(readiness.failing(), [ReadinessCheck::NotDraining]);
 }
 
 #[test]
 fn satisfying_a_check_twice_satisfies_it_once() {
-    let (readiness, now) = ready();
+    let (readiness, _clock) = ready();
 
     readiness.satisfy(ReadinessCheck::ContractsLoaded);
 
-    assert_eq!(readiness.failing(now), []);
+    assert_eq!(readiness.failing(), []);
 }
 
 #[test]
@@ -157,24 +194,24 @@ fn every_check_is_named_for_the_condition_it_stands_for() {
 
 #[test]
 fn a_task_that_ended_withdraws_the_check_that_says_the_nodes_tasks_run() {
-    let (readiness, now) = ready();
+    let (readiness, _clock) = ready();
 
     readiness.withdraw(ReadinessCheck::TasksRunning);
 
-    assert_eq!(readiness.failing(now), [ReadinessCheck::TasksRunning]);
+    assert_eq!(readiness.failing(), [ReadinessCheck::TasksRunning]);
 }
 
 #[test]
 fn a_node_that_has_not_started_its_tasks_is_not_ready() {
-    let (readiness, now) = ready();
-    let starting = Readiness::starting();
-    starting.backend_answered(now);
+    let (readiness, _clock) = ready();
+    let starting = Readiness::starting(a_clock());
+    starting.backend_answered();
     for check in ReadinessCheck::ALL {
         if check != ReadinessCheck::TasksRunning {
             starting.satisfy(check);
         }
     }
 
-    assert_eq!(starting.failing(now), [ReadinessCheck::TasksRunning]);
-    assert_eq!(readiness.failing(now), []);
+    assert_eq!(starting.failing(), [ReadinessCheck::TasksRunning]);
+    assert_eq!(readiness.failing(), []);
 }

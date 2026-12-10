@@ -212,10 +212,8 @@ async fn starting(
     taken: &mut Taken,
 ) -> Result<Started, StartupAbort> {
     unless_asked_to_stop!(checkpoints, StartStep::Config);
-    let readiness = Arc::new(Readiness::starting());
 
     let checked = start.config(secrets)?;
-    readiness.satisfy(ReadinessCheck::ConfigValid);
     let warmup = JwksWarmup::new(
         checked
             .federation
@@ -233,7 +231,6 @@ async fn starting(
     unless_asked_to_stop!(checkpoints, StartStep::ClientAuth);
 
     let client = start.client_auth(&config, secrets, checked.federation)?;
-    readiness.satisfy(ReadinessCheck::SigningKeysLoaded);
     unless_asked_to_stop!(checkpoints, StartStep::Backend);
 
     let opened = start.open_backend(&config.backend, secrets).await?;
@@ -244,6 +241,9 @@ async fn starting(
     let clock: &'static NodeClock = Box::leak(Box::new(
         NodeClock::sync(start.local_clock(), unmeasured).await?,
     ));
+    let readiness = Arc::new(Readiness::starting(clock.local_shared()));
+    readiness.satisfy(ReadinessCheck::ConfigValid);
+    readiness.satisfy(ReadinessCheck::SigningKeysLoaded);
     let node_id = NodeId::generate();
     telemetry::announce_node(node_id, &config.observability.logs);
     telemetry::warn_about_unsupported(&config.observability);
@@ -271,7 +271,7 @@ async fn starting(
     )));
     taken.lease(lease);
     lease.renew().await?;
-    housekeeping::probe_once(backend, &readiness, std::time::Instant::now()).await?;
+    housekeeping::probe_once(backend, &readiness).await?;
     unless_asked_to_stop!(checkpoints, StartStep::Contracts);
 
     let policy = checked.policy.clone();

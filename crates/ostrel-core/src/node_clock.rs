@@ -1,7 +1,7 @@
 //! The node's clock: the local time and the offset that turns it into Backend time.
 
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use ostrel_backend::{Backend, BackendError, Clock};
 pub use ostrel_backend::{instant_after, system_time, wait_on};

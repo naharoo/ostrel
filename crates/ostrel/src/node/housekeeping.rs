@@ -1,7 +1,7 @@
 //! The loops a node runs for as long as it serves: its reapers, its sweepers, its lease and its warnings.
 
 use std::future::Future;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ostrel_backend::{Backend, BackendError, Clock, wait_on};
 use ostrel_proto::identifiers::NodeId;
@@ -34,14 +34,10 @@ async fn repeat(
 /// mercy of when its last probe happened to land.
 pub const BACKEND_PROBE_INTERVAL: Duration = Duration::from_secs(2);
 
-/// Asks the Backend for its time once and records that it answered at `answered_at`, or answers why it did not.
-pub async fn probe_once(
-    backend: &dyn Backend,
-    readiness: &Readiness,
-    answered_at: Instant,
-) -> Result<(), BackendError> {
+/// Asks the Backend for its time once and records that it answered now, or answers why it did not.
+pub async fn probe_once(backend: &dyn Backend, readiness: &Readiness) -> Result<(), BackendError> {
     let _at = backend.now().await?;
-    readiness.backend_answered(answered_at);
+    readiness.backend_answered();
     Ok(())
 }
 
@@ -54,7 +50,7 @@ pub async fn probe_backend(
 ) {
     let mut stop = std::pin::pin!(stop);
     loop {
-        if let Err(error) = probe_once(backend, readiness, Instant::now()).await {
+        if let Err(error) = probe_once(backend, readiness).await {
             tracing::warn!(%error, "the backend did not answer this node's probe");
         }
         tokio::select! {

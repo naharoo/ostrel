@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use ostrel_backend::conformance::FaultyBackend;
-use ostrel_backend::{ManualClock, SystemClock};
+use ostrel_backend::{ManualClock, SystemClock, instant_after};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_proto::identifiers::Ts;
 
@@ -11,8 +11,8 @@ use super::*;
 use crate::node::readiness::ReadinessCheck;
 
 /// A node that met every condition of its startup but the one a probe of the Backend decides.
-fn readiness_waiting_for_the_backend() -> Readiness {
-    let readiness = Readiness::starting();
+fn readiness_waiting_for_the_backend(clock: &Arc<ManualClock>) -> Readiness {
+    let readiness = Readiness::starting(Arc::clone(clock) as Arc<dyn Clock>);
     for check in ReadinessCheck::ALL {
         if check != ReadinessCheck::BackendReachable {
             readiness.satisfy(check);
@@ -24,32 +24,29 @@ fn readiness_waiting_for_the_backend() -> Readiness {
 #[tokio::test]
 async fn a_probe_the_backend_answers_makes_the_node_ready() {
     let backend = MemoryBackend::new(Arc::new(SystemClock));
-    let readiness = readiness_waiting_for_the_backend();
-    let answered_at = Instant::now();
+    let clock = Arc::new(a_clock());
+    let readiness = readiness_waiting_for_the_backend(&clock);
 
-    let probed = probe_once(&backend, &readiness, answered_at).await;
+    let probed = probe_once(&backend, &readiness).await;
 
     assert_eq!(probed.map_err(|error| error.to_string()), Ok(()));
-    assert_eq!(readiness.failing(answered_at), Vec::new());
+    assert_eq!(readiness.failing(), Vec::new());
 }
 
 #[tokio::test]
 async fn a_probe_the_backend_does_not_answer_leaves_the_node_unready_and_says_why() {
     let backend = FaultyBackend::new(MemoryBackend::new(Arc::new(SystemClock)));
     backend.faults().make_unavailable(1);
-    let readiness = readiness_waiting_for_the_backend();
-    let answered_at = Instant::now();
+    let clock = Arc::new(a_clock());
+    let readiness = readiness_waiting_for_the_backend(&clock);
 
-    let probed = probe_once(&backend, &readiness, answered_at).await;
+    let probed = probe_once(&backend, &readiness).await;
 
     assert_eq!(
         probed.map_err(|error| error.to_string()),
         Err("backend operation not executed".to_owned())
     );
-    assert_eq!(
-        readiness.failing(answered_at),
-        vec![ReadinessCheck::BackendReachable]
-    );
+    assert_eq!(readiness.failing(), vec![ReadinessCheck::BackendReachable]);
 }
 
 const A_MICROSECOND: Duration = Duration::from_micros(1);
@@ -191,7 +188,7 @@ fn latest_revisions() -> LatestRevisions {
 
 fn contracts_loaded(readiness: &Readiness) -> bool {
     !readiness
-        .failing(Instant::now())
+        .failing()
         .contains(&ReadinessCheck::ContractsLoaded)
 }
 
@@ -199,7 +196,7 @@ fn contracts_loaded(readiness: &Readiness) -> bool {
 async fn a_node_is_not_ready_for_contracts_until_its_follower_has_taken_its_subscription() {
     let backend = FaultyBackend::new(MemoryBackend::new(Arc::new(SystemClock)));
     let hold = backend.faults().hold_calls();
-    let readiness = Readiness::starting();
+    let readiness = Readiness::starting(Arc::new(a_clock()));
     let latest = latest_revisions();
     let following = follow_contracts(
         &latest,
@@ -236,4 +233,46 @@ async fn a_node_is_not_ready_for_contracts_until_its_follower_has_taken_its_subs
 #[test]
 fn the_in_memory_backend_is_warned_about_every_ten_minutes() {
     assert_eq!(SINGLE_REPLICA_WARNING_INTERVAL, Duration::from_mins(10));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_probe_loop_probes_at_once_and_then_when_the_clock_reaches_each_interval() {
+    let clock = Arc::new(a_clock());
+    let readiness = readiness_waiting_for_the_backend(&clock);
+    let backend = MemoryBackend::new(Arc::new(SystemClock));
+    let started = clock.now();
+    let stop = tokio::sync::Notify::new();
+    let scenario = async {
+        until_waiting_on(&clock).await;
+        let first = readiness.backend_answered_at();
+        clock
+            .advance(BACKEND_PROBE_INTERVAL - A_MICROSECOND)
+            .expect("the test clock stays in range");
+        let short = (clock.sleepers(), readiness.backend_answered_at());
+        clock
+            .advance(A_MICROSECOND)
+            .expect("the test clock stays in range");
+        until_waiting_on(&clock).await;
+        let second = readiness.backend_answered_at();
+        stop.notify_one();
+        (first, short, second)
+    };
+
+    let (first, short, second) = tokio::join!(
+        probe_backend(&backend, &readiness, async { stop.notified().await }),
+        scenario
+    )
+    .1;
+
+    assert_eq!(first, Some(started), "probed at once");
+    assert_eq!(
+        short,
+        (1, Some(started)),
+        "a microsecond short of the interval the loop still sleeps and has not probed again"
+    );
+    assert_eq!(
+        second,
+        instant_after(started, BACKEND_PROBE_INTERVAL),
+        "probed when the clock reached the interval"
+    );
 }

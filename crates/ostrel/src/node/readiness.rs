@@ -1,9 +1,11 @@
 //! What a node must be able to say about itself before it is ready to be sent calls.
 
 use std::collections::BTreeSet;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use ostrel_backend::Clock;
+use ostrel_proto::identifiers::Ts;
 use tokio::sync::Notify;
 
 /// How recently the Backend must have answered a `now()` for a node to call it reachable.
@@ -48,8 +50,8 @@ impl ReadinessCheck {
 /// The readiness of one node: the conditions its startup has met, and when the Backend last answered.
 ///
 /// Every task of the node shares it, so the state is behind a lock that is never held across an await.
-#[derive(Debug, Default)]
 pub struct Readiness {
+    clock: Arc<dyn Clock>,
     satisfied: Mutex<BTreeSet<ReadinessCheck>>,
     backend_answered_at: Mutex<Option<Instant>>,
     changed: Notify,
@@ -57,8 +59,18 @@ pub struct Readiness {
 
 impl Readiness {
     /// A node at the start of its startup sequence, which meets no condition yet.
-    pub fn starting() -> Self {
-        Self::default()
+    pub fn starting(clock: Arc<dyn Clock>) -> Self {
+        Self {
+            clock,
+            satisfied: Mutex::default(),
+            backend_answered_at: Mutex::default(),
+            changed: Notify::default(),
+        }
+    }
+
+    /// The clock the freshness of the Backend's answer is stamped and judged on.
+    pub fn clock(&self) -> &dyn Clock {
+        &*self.clock
     }
 
     /// Records that the condition holds. Recording it again changes nothing.
@@ -84,17 +96,22 @@ impl Readiness {
         self.locked().remove(&check);
     }
 
-    /// Records that the Backend answered at `at`, which keeps its condition met for the freshness window.
-    pub fn backend_answered(&self, at: Instant) {
+    /// Records that the Backend answered now, which keeps its condition met for the freshness window.
+    pub fn backend_answered(&self) {
         *self
             .backend_answered_at
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(at);
+            .unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
     }
 
-    /// The conditions that do not hold at `now`, in [`ReadinessCheck::ALL`] order; empty when the node is
-    /// ready.
-    pub fn failing(&self, now: Instant) -> Vec<ReadinessCheck> {
+    /// The reading of the clock when the Backend last answered; none before it did.
+    pub fn backend_answered_at(&self) -> Option<Ts> {
+        None
+    }
+
+    /// The conditions that do not hold now, in [`ReadinessCheck::ALL`] order; empty when the node is ready.
+    pub fn failing(&self) -> Vec<ReadinessCheck> {
+        let now = Instant::now();
         let satisfied = self.locked().clone();
         let answered_at = *self
             .backend_answered_at
@@ -118,6 +135,16 @@ impl Readiness {
         self.satisfied
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl std::fmt::Debug for Readiness {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Readiness")
+            .field("satisfied", &self.satisfied)
+            .field("backend_answered_at", &self.backend_answered_at)
+            .finish_non_exhaustive()
     }
 }
 

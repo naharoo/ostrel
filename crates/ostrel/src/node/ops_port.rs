@@ -1,7 +1,6 @@
 //! The ops port: the probes a cluster watches a node with, and the metrics a scraper reads.
 
 use std::sync::Arc;
-use std::time::Instant;
 
 use axum::Json;
 use axum::Router;
@@ -38,7 +37,6 @@ pub struct Scrape {
 struct OpsState {
     readiness: Arc<Readiness>,
     scrape: Scrape,
-    now: fn() -> Instant,
 }
 
 /// The 503 body of a node that is not ready: the conditions that do not hold.
@@ -49,20 +47,11 @@ struct NotReady {
 
 /// The ops port's routes. Nothing here is authenticated: the port is reachable inside the cluster only.
 pub fn router(readiness: Arc<Readiness>, scrape: Scrape) -> Router {
-    router_reading(readiness, scrape, Instant::now)
-}
-
-/// [`router`] with the instant `/readyz` judges the Backend's freshness at supplied by the caller.
-fn router_reading(readiness: Arc<Readiness>, scrape: Scrape, now: fn() -> Instant) -> Router {
     Router::new()
         .route(LIVEZ_PATH, get(livez))
         .route(READYZ_PATH, get(readyz))
         .route(METRICS_PATH, get(metrics))
-        .with_state(OpsState {
-            readiness,
-            scrape,
-            now,
-        })
+        .with_state(OpsState { readiness, scrape })
 }
 
 /// Answers while this process's event loop runs. It reads nothing, least of all the Backend: a node whose
@@ -72,7 +61,7 @@ async fn livez() -> &'static str {
 }
 
 async fn readyz(State(state): State<OpsState>) -> Response {
-    let failing = state.readiness.failing((state.now)());
+    let failing = state.readiness.failing();
     if failing.is_empty() {
         return ALIVE.into_response();
     }
