@@ -101,6 +101,9 @@ pub struct Extra {
     pub sections: Vec<String>,
     /// The labels the node's one data listener exposes; empty leaves the listener on its default label.
     pub listener_expose: Vec<String>,
+    /// How many streams one connection to the node's data listener may carry at once; unset leaves the listener's
+    /// default.
+    pub listener_max_concurrent_streams: Option<u32>,
     /// The `--log-level` the node starts with, where a scenario needs more than the default.
     pub log_level: Option<String>,
     /// How long a node waits for the answer of one Redis command; unset is `REDIS_COMMAND_TIMEOUT_NO_DELAY_REACHES`.
@@ -156,7 +159,7 @@ listeners:
   - name: internal
     kind: grpc
     bind: 127.0.0.1:{data}
-{listener_expose}control:
+{listener_lines}control:
   bind: 127.0.0.1:{control}
 ops:
   bind: 127.0.0.1:{ops}
@@ -203,7 +206,7 @@ housekeeping:
                     .redis_command_timeout
                     .unwrap_or(REDIS_COMMAND_TIMEOUT_NO_DELAY_REACHES)
             ),
-            listener_expose = listener_expose(&self.extra.listener_expose),
+            listener_lines = listener_lines(&self.extra),
             housekeeping_extra = housekeeping_extra(wait_recheck_interval, stop_grace),
             client_lines = self.extra.options.client_lines(SIGNING_KEYS_VAR),
             role_lines = self.extra.options.role_lines(),
@@ -220,12 +223,20 @@ housekeeping:
     }
 }
 
-/// The `expose` key of the data listener, ending its line; none for the listener's default label.
-fn listener_expose(labels: &[String]) -> String {
-    if labels.is_empty() {
-        return String::new();
+/// The keys of the data listener a scenario sets, each ending its line; none leaves the listener's defaults.
+fn listener_lines(extra: &Extra) -> String {
+    let mut lines = String::new();
+    if !extra.listener_expose.is_empty() {
+        lines.extend(["    expose: [", &extra.listener_expose.join(", "), "]\n"]);
     }
-    format!("    expose: [{}]\n", labels.join(", "))
+    if let Some(streams) = extra.listener_max_concurrent_streams {
+        lines.extend([
+            "    max_concurrent_streams_per_connection: ",
+            &streams.to_string(),
+            "\n",
+        ]);
+    }
+    lines
 }
 
 /// The housekeeping keys only a scenario that sets them writes, each already ending its line.

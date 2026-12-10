@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 use std::time::Duration;
 
+use bytes::Bytes;
 use ostrel_backend::types::{
     AttemptProgress, CallFilter, CallState, ExpiryKind, ExpirySubject, GroupInfo, LeaseState,
     RegRenewal, ReportId, StateFilter,
@@ -9,12 +10,15 @@ use ostrel_backend::types::{
 use ostrel_backend::{Backend, Clock, ManualClock};
 use ostrel_config::{CapsConfig, RespondersConfig};
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, NodeId};
-use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode, Progress};
+use ostrel_proto::ostrel::gateway::v1::{
+    ExchangePattern, Executed, OutcomeCode, Progress, RejectReason, TraceContext,
+};
 
 use super::*;
 use crate::responders::credits::{Granted, UnknownRegistration};
 use crate::responders::registration::RegistrationRequest;
 use crate::responders::result::ReportedResult;
+use crate::responders::settings::InstanceLabelsError;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
 use crate::test_support::{
     CallSettings, LOCAL_START_MICROS, SERVED_CONTRACT, access_token, authz_defaults,
@@ -71,9 +75,7 @@ fn instance(session: &str, client_id: &str) -> ResponderInstance {
     ResponderInstance::new(
         SessionId::try_from(session).expect("the test session id is not empty"),
         authenticated(client_id),
-        BTreeMap::from([("zone".to_owned(), "eu-west-1a".to_owned())]),
     )
-    .expect("one short instance label is within the bounds")
 }
 
 /// The Client a responder's `Hello` authenticated as.
@@ -151,6 +153,7 @@ fn request(ops: &[&str]) -> RegistrationRequest {
         capacity: 4,
         descriptor_set: revision.descriptor_set.to_vec(),
         descriptor_hash: revision.meta.content_hash.to_string(),
+        labels: BTreeMap::new(),
     }
 }
 
@@ -163,6 +166,427 @@ fn backend_now(fixture: &Fixture) -> Ts {
 
 fn lease_end(fixture: &Fixture) -> Ts {
     Ts::try_from(backend_now(fixture).unix_micros() + 30_000_000).expect("the lease end is valid")
+}
+
+/// A claimed invocation whose deadlines are the given instants, which only `time_left` reads.
+fn claimed_ending(deadline: Ts, attempt_deadline: Option<Ts>) -> Invocation {
+    Invocation {
+        attempt_ref: AttemptRef {
+            call_id: CallId::generate(),
+            branch: Branch::Unicast,
+            attempt: AttemptNumber::FIRST,
+        },
+        op: CREATE.parse().expect("the test op id is valid"),
+        revision: revision_number(1),
+        attempt_span_id: SpanId::from_nonzero(NonZeroU64::MIN),
+        exchange_pattern: ExchangePattern::RequestResponse,
+        deadline,
+        idempotency_key: None,
+        payload: Bytes::new(),
+        metadata: Bytes::new(),
+        forward: Bytes::new(),
+        trace: TraceContext::default(),
+        lease_expires_at: deadline,
+        tenant: String::new(),
+        declared_errors: Vec::new(),
+        progress_interval: None,
+        attempt_deadline,
+    }
+}
+
+fn after(now: Ts, by: Duration) -> Ts {
+    Ts::try_from(now.unix_micros() + i64::try_from(by.as_micros()).expect("a test span"))
+        .expect("the test instant is valid")
+}
+
+#[tokio::test]
+async fn the_time_left_of_a_claimed_invocation_is_counted_from_the_nodes_backend_time() {
+    let fixture = fixture().await;
+    let now = backend_now(&fixture);
+
+    let (calls_deadline, attempts_own, calls_own_is_nearer) =
+        with_sessions!(&fixture, |sessions| {
+            (
+                sessions.time_left(&claimed_ending(after(now, Duration::from_secs(30)), None)),
+                sessions.time_left(&claimed_ending(
+                    after(now, Duration::from_secs(30)),
+                    Some(after(now, Duration::from_secs(7))),
+                )),
+                sessions.time_left(&claimed_ending(
+                    after(now, Duration::from_secs(4)),
+                    Some(after(now, Duration::from_secs(7))),
+                )),
+            )
+        });
+
+    assert_eq!(
+        (calls_deadline, attempts_own, calls_own_is_nearer),
+        (
+            Some(Duration::from_secs(30)),
+            Some(Duration::from_secs(7)),
+            Some(Duration::from_secs(4))
+        )
+    );
+}
+
+#[tokio::test]
+async fn the_time_left_shrinks_by_what_the_nodes_clock_has_passed_and_is_zero_once_the_instant_came()
+ {
+    let local = local_clock();
+    let fixture = fixture_reading(backend_clock(), Arc::clone(&local)).await;
+    let deadline = after(backend_now(&fixture), Duration::from_secs(10));
+    let claimed = claimed_ending(deadline, None);
+
+    let before = with_sessions!(&fixture, |sessions| { sessions.time_left(&claimed) });
+    local
+        .advance(Duration::from_secs(4))
+        .expect("the test clock stays in range");
+    let later = with_sessions!(&fixture, |sessions| { sessions.time_left(&claimed) });
+    local
+        .advance(Duration::from_secs(6))
+        .expect("the test clock stays in range");
+    let at_the_instant = with_sessions!(&fixture, |sessions| { sessions.time_left(&claimed) });
+    local
+        .advance(Duration::from_secs(1))
+        .expect("the test clock stays in range");
+    let past_it = with_sessions!(&fixture, |sessions| { sessions.time_left(&claimed) });
+
+    assert_eq!(
+        (before, later, at_the_instant, past_it),
+        (
+            Some(Duration::from_secs(10)),
+            Some(Duration::from_secs(6)),
+            Some(Duration::ZERO),
+            Some(Duration::ZERO)
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_node_that_cannot_read_backend_time_tells_no_time_left() {
+    let mut fixture = fixture().await;
+    let local = Arc::new(ManualClock::new(Ts::UNIX_EPOCH));
+    let far_ahead = FakeBackend::new(Arc::new(ManualClock::new(
+        Ts::try_from(i64::MAX - 1).expect("the largest test instant is valid"),
+    )));
+    fixture.clock = NodeClock::sync(Arc::clone(&local) as Arc<dyn Clock>, &far_ahead)
+        .await
+        .expect("the fake Backend answers its time");
+    local
+        .advance(Duration::from_micros(2))
+        .expect("the test clock stays in range");
+    let claimed = claimed_ending(Ts::UNIX_EPOCH, None);
+
+    let left = with_sessions!(&fixture, |sessions| { sessions.time_left(&claimed) });
+
+    assert_eq!(left, None);
+}
+
+fn labelled(ops: &[&str], labels: &[(&str, &str)]) -> RegistrationRequest {
+    RegistrationRequest {
+        labels: labels
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect(),
+        ..request(ops)
+    }
+}
+
+fn many_labels(count: usize) -> Vec<(String, String)> {
+    (0..count)
+        .map(|index| (format!("label-{index:02}"), "v".to_owned()))
+        .collect()
+}
+
+fn labelled_with(ops: &[&str], labels: Vec<(String, String)>) -> RegistrationRequest {
+    RegistrationRequest {
+        labels: labels.into_iter().collect(),
+        ..request(ops)
+    }
+}
+
+fn stored_labels(fixture: &Fixture, registered: &Registered) -> BTreeMap<String, String> {
+    fixture
+        .backend
+        .registration(&registered.reg_id)
+        .expect("the Backend holds the registration")
+        .0
+        .labels
+}
+
+#[tokio::test]
+async fn a_registration_that_declares_no_labels_has_none() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+
+    let unlabelled = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+
+    assert_eq!(stored_labels(&fixture, &unlabelled), BTreeMap::new());
+}
+
+#[tokio::test]
+async fn a_registration_that_declares_labels_has_those_and_one_that_declares_none_has_none() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+
+    let (own, none) = with_sessions!(&fixture, |sessions| {
+        let own = sessions
+            .register(
+                &fixture.instance,
+                &mut held,
+                labelled(&[CREATE], &[("tier", "hot")]),
+            )
+            .await
+            .expect("the registration is accepted");
+        let none = sessions
+            .register(&fixture.instance, &mut held, labelled(&[LOOKUP], &[]))
+            .await
+            .expect("the registration is accepted");
+        (own, none)
+    });
+
+    assert_eq!(
+        (
+            stored_labels(&fixture, &own),
+            stored_labels(&fixture, &none)
+        ),
+        (
+            BTreeMap::from([("tier".to_owned(), "hot".to_owned())]),
+            BTreeMap::new()
+        )
+    );
+}
+
+#[tokio::test]
+async fn two_registrations_of_one_session_declare_one_label_key_with_two_values_and_each_keeps_its_own()
+ {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+
+    let (first, second) = with_sessions!(&fixture, |sessions| {
+        let first = sessions
+            .register(
+                &fixture.instance,
+                &mut held,
+                labelled(&[CREATE], &[("color", "red")]),
+            )
+            .await
+            .expect("the first registration is accepted");
+        let second = sessions
+            .register(
+                &fixture.instance,
+                &mut held,
+                labelled(&[LOOKUP], &[("color", "blue")]),
+            )
+            .await
+            .expect("the second registration is accepted");
+        (first, second)
+    });
+
+    assert_eq!(
+        (
+            stored_labels(&fixture, &first),
+            stored_labels(&fixture, &second)
+        ),
+        (
+            BTreeMap::from([("color".to_owned(), "red".to_owned())]),
+            BTreeMap::from([("color".to_owned(), "blue".to_owned())]),
+        )
+    );
+    assert_eq!(held.count(), 2);
+}
+
+#[tokio::test]
+async fn a_registration_may_carry_as_many_labels_as_an_instance_may() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    let at_the_bound = many_labels(16);
+
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(
+                &fixture.instance,
+                &mut held,
+                labelled_with(&[CREATE], at_the_bound),
+            )
+            .await
+            .expect("sixteen labels are within the bound")
+    });
+
+    assert_eq!(stored_labels(&fixture, &registered).len(), 16);
+}
+
+#[tokio::test]
+async fn a_registration_that_declares_more_labels_than_an_instance_may_carry_is_refused_and_the_other_is_not_affected()
+ {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+
+    let (refused, other) = with_sessions!(&fixture, |sessions| {
+        let refused = sessions
+            .register(
+                &fixture.instance,
+                &mut held,
+                labelled_with(&[CREATE], many_labels(17)),
+            )
+            .await
+            .expect_err("seventeen labels");
+        fixture.backend.take_calls();
+        let other = sessions
+            .register(
+                &fixture.instance,
+                &mut held,
+                labelled(&[LOOKUP], &[("color", "blue")]),
+            )
+            .await
+            .expect("the other registration is accepted");
+        (refused, other)
+    });
+
+    assert!(
+        matches!(
+            &refused,
+            RegisterError::Refused(RegisterRefused::Labels(InstanceLabelsError::TooMany {
+                count: 17,
+                max: 16
+            }))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(held.count(), 1);
+    assert_eq!(
+        stored_labels(&fixture, &other),
+        BTreeMap::from([("color".to_owned(), "blue".to_owned())])
+    );
+}
+
+#[tokio::test]
+async fn a_registration_whose_label_has_no_name_or_is_too_long_is_refused_with_that_error_and_writes_nothing()
+ {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    fixture.backend.take_calls();
+
+    let (nameless, long) = with_sessions!(&fixture, |sessions| {
+        let nameless = sessions
+            .register(
+                &fixture.instance,
+                &mut held,
+                labelled(&[CREATE], &[("", "x")]),
+            )
+            .await
+            .expect_err("a label has a name");
+        let value = "v".repeat(253);
+        let long = sessions
+            .register(
+                &fixture.instance,
+                &mut held,
+                labelled(&[CREATE], &[("long", value.as_str())]),
+            )
+            .await
+            .expect_err("the label is 257 bytes");
+        (nameless, long)
+    });
+
+    assert!(
+        matches!(
+            &nameless,
+            RegisterError::Refused(RegisterRefused::Labels(InstanceLabelsError::EmptyName))
+        ),
+        "{nameless:?}"
+    );
+    assert!(
+        matches!(
+            &long,
+            RegisterError::Refused(RegisterRefused::Labels(InstanceLabelsError::LabelTooLong {
+                name,
+                bytes: 257,
+                max: 256,
+            })) if name == "long"
+        ),
+        "{long:?}"
+    );
+    assert_eq!(fixture.backend.take_calls(), Vec::new());
+    assert_eq!(held.count(), 0);
+}
+
+#[tokio::test]
+async fn a_label_of_exactly_the_longest_length_is_accepted() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    let value = "v".repeat(252);
+
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(
+                &fixture.instance,
+                &mut held,
+                labelled(&[CREATE], &[("long", value.as_str())]),
+            )
+            .await
+            .expect("the label is 256 bytes")
+    });
+
+    assert_eq!(
+        stored_labels(&fixture, &registered).get("long"),
+        Some(&value)
+    );
+}
+
+#[test]
+fn a_refused_label_is_told_to_the_responder_as_an_invalid_argument_naming_what_broke_the_bound() {
+    let refused = RegisterRefused::Labels(InstanceLabelsError::TooMany { count: 17, max: 16 });
+
+    assert_eq!(refused.reason(), RejectReason::InvalidArgument);
+    assert_eq!(
+        refused.violations(),
+        vec!["a responder instance carries 17 labels, more than the 16 allowed".to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn a_resume_re_binds_each_registration_with_its_own_labels_and_refuses_only_the_one_that_breaks_a_bound()
+ {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+
+    let resumed = with_sessions!(&fixture, |sessions| {
+        sessions
+            .resume(
+                &fixture.instance,
+                &mut held,
+                ResumeRequest {
+                    registrations: vec![
+                        labelled_with(&[CREATE], many_labels(17)),
+                        labelled(&[LOOKUP], &[("color", "blue")]),
+                    ],
+                    in_flight: Vec::new(),
+                },
+            )
+            .await
+            .expect("a refused registration does not fail the resume")
+    });
+
+    assert_eq!(resumed.registrations.len(), 2);
+    assert_eq!(
+        resumed.registrations[0],
+        Err(RegisterRefused::Labels(InstanceLabelsError::TooMany {
+            count: 17,
+            max: 16
+        }))
+    );
+    let kept = resumed.registrations[1]
+        .as_ref()
+        .expect("the second registration is re-bound");
+    assert_eq!(
+        stored_labels(&fixture, kept),
+        BTreeMap::from([("color".to_owned(), "blue".to_owned())])
+    );
 }
 
 #[tokio::test]
@@ -204,10 +628,7 @@ async fn a_registration_reaches_the_backend_bound_to_the_session_and_its_node() 
     assert_eq!(stored.group, "eu".parse().unwrap());
     assert_eq!(stored.ops, vec![op(CREATE), op(LOOKUP)]);
     assert_eq!(stored.capacity, 4);
-    assert_eq!(
-        stored.labels,
-        BTreeMap::from([("zone".to_owned(), "eu-west-1a".to_owned())])
-    );
+    assert_eq!(stored.labels, BTreeMap::new());
     assert_eq!(stored.lease_ttl, LEASE_TTL);
     assert_eq!(credits, 4, "a new registration advertises its capacity");
     assert_eq!(expires_at, registered.lease_expires_at);
@@ -2117,25 +2538,6 @@ fn order_payload(id: &str) -> Vec<u8> {
     );
     message.set_field_by_name("id", prost_reflect::Value::String(id.to_owned()));
     prost::Message::encode_to_vec(&message)
-}
-
-#[test]
-fn an_instance_whose_labels_break_their_bounds_opens_no_session() {
-    let refused = ResponderInstance::new(
-        SessionId::try_from("session-1").expect("the session id is not empty"),
-        authenticated("orders-app"),
-        BTreeMap::from([("zone".to_owned(), "z".repeat(300))]),
-    )
-    .expect_err("the label is over the size bound");
-
-    assert_eq!(
-        refused,
-        InstanceLabelsError::LabelTooLong {
-            name: "zone".to_owned(),
-            bytes: 304,
-            max: 256,
-        }
-    );
 }
 
 #[tokio::test]

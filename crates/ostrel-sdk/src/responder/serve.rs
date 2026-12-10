@@ -6,17 +6,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ostrel_proto::identifiers::{ContractPackage, GroupName};
-use ostrel_proto::ostrel::gateway::v1::RejectReason;
 use tokio::sync::oneshot;
 use tokio::time::{Instant, sleep_until};
-use tonic::Code;
 
-use crate::gateway::{Gateway, RpcFailed, is_transient};
+use crate::codes::RejectReason;
+use crate::gateway::{Gateway, RpcFailed};
 use crate::responder::frames::SessionViolation;
-use crate::responder::handlers::Handlers;
+use crate::responder::handlers::{Handlers, HandlersError, IntoHandlers};
 use crate::responder::registration::{Draft, RegistrationError};
 use crate::responder::registrations::Registrations;
 use crate::responder::session::{Broken, Ended, Opening, Responder, Shutdown};
+use crate::rpc_code::RpcCode;
 use crate::token::TokenError;
 
 /// How long a Session that opened with a renewed token must stay open for the node to be taken to accept that
@@ -25,13 +25,16 @@ const RENEWED_TOKEN_HELD: Duration = Duration::from_secs(60);
 
 /// Why a responder stopped serving.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum ServeError {
+    #[error(transparent)]
+    Handlers(#[from] HandlersError),
     #[error(transparent)]
     Registration(#[from] RegistrationError),
     #[error("the responder has no access token: {0}")]
     NoToken(TokenError),
     #[error("the node refused the session {code:?}: {message}")]
-    Refused { code: Code, message: String },
+    Refused { code: RpcCode, message: String },
     #[error(
         "the node refused the registration {}: {}",
         reason.as_str_name(),
@@ -82,16 +85,30 @@ impl Ready {
     }
 }
 
+/// The labels of one registration: those of the whole responder it does not name itself, then its own.
+fn with_responder_labels(
+    responder: &[(String, String)],
+    own: Vec<(String, String)>,
+) -> Vec<(String, String)> {
+    let mut labels: Vec<(String, String)> = responder
+        .iter()
+        .filter(|(name, _)| own.iter().all(|(declared, _)| declared != name))
+        .cloned()
+        .collect();
+    labels.extend(own);
+    labels
+}
+
 /// One registration the program declared: the handlers it serves, and the settings that narrow it.
 struct Declared {
-    handlers: Handlers,
+    handlers: Result<Handlers, HandlersError>,
     draft: Draft,
 }
 
 impl Declared {
-    fn of(handlers: Handlers) -> Self {
+    fn of(handlers: impl IntoHandlers) -> Self {
         Self {
-            handlers,
+            handlers: handlers.into_handlers(),
             draft: Draft::default(),
         }
     }
@@ -106,15 +123,17 @@ pub struct Serve {
     gateway: Arc<Gateway>,
     first: Declared,
     later: Vec<Declared>,
+    responder_labels: Vec<(String, String)>,
     ready: Option<ReadySender>,
 }
 
 impl Serve {
-    pub(crate) fn new(gateway: Arc<Gateway>, handlers: Handlers) -> Self {
+    pub(crate) fn new(gateway: Arc<Gateway>, handlers: impl IntoHandlers) -> Self {
         Self {
             gateway,
             first: Declared::of(handlers),
             later: Vec::new(),
+            responder_labels: Vec::new(),
             ready: None,
         }
     }
@@ -123,7 +142,7 @@ impl Serve {
     /// narrow instead of the one before. It needs a group and a capacity of its own, and shares the one
     /// Session of the others.
     #[must_use]
-    pub fn and_serve(mut self, handlers: Handlers) -> Self {
+    pub fn and_serve(mut self, handlers: impl IntoHandlers) -> Self {
         self.later.push(Declared::of(handlers));
         self
     }
@@ -160,12 +179,21 @@ impl Serve {
         self
     }
 
-    /// One label the responder instance declares about itself, such as its `zone`. A Session says its labels
-    /// once, so a label is declared once for all the registrations of the responder.
+    /// One label the registration declared last carries, such as its `zone`. It is in the `Register` of that
+    /// registration alone.
     #[must_use]
     pub fn label(mut self, name: &str, value: &str) -> Self {
         self.draft()
             .labels
+            .push((name.to_owned(), value.to_owned()));
+        self
+    }
+
+    /// One label every registration of the responder carries, such as its `zone`: the runtime puts it in each
+    /// `Register`, and a registration that declares the same name itself keeps its own value.
+    #[must_use]
+    pub fn responder_label(mut self, name: &str, value: &str) -> Self {
+        self.responder_labels
             .push((name.to_owned(), value.to_owned()));
         self
     }
@@ -198,14 +226,20 @@ impl Serve {
     ) -> Result<(), ServeError> {
         let gateway = self.gateway;
         let ready = self.ready;
+        let responder_labels = self.responder_labels;
         let declared = std::iter::once(self.first)
             .chain(self.later)
-            .map(|declared| (declared.draft, declared.handlers))
-            .collect();
-        let registrations = match Registrations::of(declared) {
+            .map(|declared| {
+                let mut draft = declared.draft;
+                draft.labels = with_responder_labels(&responder_labels, draft.labels);
+                declared.handlers.map(|handlers| (draft, handlers))
+            })
+            .collect::<Result<Vec<_>, HandlersError>>()
+            .map_err(ServeError::from)
+            .and_then(|declared| Registrations::of(declared).map_err(ServeError::from));
+        let registrations = match declared {
             Ok(registrations) => registrations,
             Err(error) => {
-                let error = ServeError::from(error);
                 if let Some(ready) = ready {
                     drop(ready.send(Err(error.clone())));
                 }
@@ -267,19 +301,19 @@ async fn drive(
                 }
                 match broken {
                     Broken::Rpc {
-                        code: Code::Unauthenticated,
+                        code: RpcCode::Unauthenticated,
                         message,
                     } => {
                         if renewed {
                             return Err(ServeError::Refused {
-                                code: Code::Unauthenticated,
+                                code: RpcCode::Unauthenticated,
                                 message,
                             });
                         }
                         renewed = true;
                         gateway.renew_token();
                     }
-                    Broken::Rpc { code, message } if !is_transient(code) => {
+                    Broken::Rpc { code, message } if !code.is_transient() => {
                         return Err(ServeError::Refused { code, message });
                     }
                     Broken::Rpc { .. }
@@ -306,7 +340,7 @@ fn drained_of_everything(shutdown: &Shutdown, responder: &Responder) -> bool {
 /// change is not.
 fn transient(failed: RpcFailed) -> Result<(), ServeError> {
     match failed {
-        RpcFailed::Refused { code, message } if is_transient(code) => {
+        RpcFailed::Refused { code, message } if code.is_transient() => {
             tracing::info!("the node refused the session {code:?}: {message}");
             Ok(())
         }
@@ -317,7 +351,7 @@ fn transient(failed: RpcFailed) -> Result<(), ServeError> {
         }
         RpcFailed::NoToken(cause) => Err(ServeError::NoToken(cause)),
         RpcFailed::Violated(violation) => Err(ServeError::Refused {
-            code: Code::Internal,
+            code: RpcCode::Internal,
             message: violation.to_string(),
         }),
     }

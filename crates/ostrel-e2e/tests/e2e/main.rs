@@ -50,6 +50,7 @@ mod quotas;
 mod raw;
 mod reattach;
 mod redelivery;
+mod refused_streams;
 mod registration;
 mod registrations;
 mod relay;

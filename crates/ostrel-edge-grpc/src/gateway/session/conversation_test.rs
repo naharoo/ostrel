@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use ostrel_core::responders::{
@@ -5,7 +6,7 @@ use ostrel_core::responders::{
     LeaseState, ProgressReport, RegisterError, RegisterRefused, RegistrationError, ReportId,
     ReportedResult, ResultRefused, RevisionNumber, Unauthenticated, UnknownRegistration,
 };
-use ostrel_proto::identifiers::{AttemptRef, CallId, RegId};
+use ostrel_proto::identifiers::{AttemptRef, CallId, RegId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
     AttemptHeartbeat, CancelAck, Deregister, GrantInvocations, Heartbeat, HeartbeatAck, Progress,
     ReAuth, ReAuthOk, RegState, RegisterFailed, Registered, RejectReason, ResultAck, SessionItem,
@@ -15,11 +16,13 @@ use prost_types::Timestamp;
 use tonic::Code;
 
 use super::*;
+use crate::gateway::frame_stream::FRAME_BUFFER;
 use crate::gateway::session::frames::wire_attempt;
 use crate::gateway::test_support::{
     FakeNode, Quiet, ResponderSession, attempt_of, capturing_logs, deadline, hello, hello_listing,
     hello_resuming, invocation as claimed, open_session, refused, reg_id, register,
-    registered as registration, session_frame, session_frame_of_result, session_token, spent_token,
+    registered as registration, registered_with_room_for, session_frame, session_frame_of_result,
+    session_token, spent_token,
 };
 
 /// Long enough for the claims of a Session to come due several times over.
@@ -2318,5 +2321,291 @@ async fn a_session_that_does_not_drain_reopens_the_subscription_at_its_claim_tic
         node.asked().reopened.len(),
         4,
         "one when the registration was answered and one at each of the three ticks"
+    );
+}
+
+/// The instant `micros` microseconds before the deadline of the invocations the fake node claims.
+fn before_the_deadline(micros: i64) -> Ts {
+    Ts::try_from(deadline().unix_micros() - micros).expect("the test instant is valid")
+}
+
+fn seconds(seconds: i64) -> prost_types::Duration {
+    prost_types::Duration { seconds, nanos: 0 }
+}
+
+/// A Session that lists `capabilities`, has read its `Welcome` and holds one registration.
+async fn session_listing(node: &FakeNode, capabilities: &[&str]) -> ResponderSession {
+    node.will_register(Ok(registration()));
+    let mut session = open_session(node, hello_listing(capabilities), &[]).await;
+    session.welcome().await;
+    session
+        .send(session_frame(Client::Register(register())))
+        .await;
+    assert!(matches!(
+        session.next_frame().await.frame,
+        Some(Server::Registered(_))
+    ));
+    session
+}
+
+async fn next_invocation(session: &mut ResponderSession) -> wire::Invocation {
+    let Some(Server::Invocation(invocation)) = session.next_frame().await.frame else {
+        panic!("an invocation frame");
+    };
+    invocation
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_is_told_what_the_attempt_has_left_whatever_its_hello_lists() {
+    let node = FakeNode::new();
+    node.will_claim(Ok(vec![claimed(attempt_of(CallId::generate()))]));
+    let mut session = session_listing(&node, &["resume"]).await;
+
+    session.send(grant(1)).await;
+
+    let invocation = next_invocation(&mut session).await;
+    assert_eq!(invocation.time_left, Some(seconds(30)));
+    assert!(invocation.deadline.is_some(), "the deadline instant stays");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invocation_is_sent_with_no_time_left_where_the_node_cannot_read_backend_time() {
+    let node = FakeNode::new();
+    node.will_not_read_the_time();
+    node.will_claim(Ok(vec![claimed(attempt_of(CallId::generate()))]));
+    let mut session = session_listing(&node, &["resume"]).await;
+
+    session.send(grant(1)).await;
+
+    let invocation = next_invocation(&mut session).await;
+    assert_eq!(invocation.time_left, None);
+    assert!(invocation.deadline.is_some(), "the deadline instant stays");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_attempt_with_a_deadline_of_its_own_is_told_what_is_left_of_the_earlier_one() {
+    let node = FakeNode::new();
+    node.will_claim(Ok(vec![Invocation {
+        attempt_deadline: Some(before_the_deadline(25_000_000)),
+        ..claimed(attempt_of(CallId::generate()))
+    }]));
+    let mut session = session_listing(&node, &["resume"]).await;
+
+    session.send(grant(1)).await;
+
+    assert_eq!(
+        next_invocation(&mut session).await.time_left,
+        Some(seconds(5))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_attempt_past_its_deadline_is_told_zero_never_a_negative_time() {
+    let node = FakeNode::new();
+    node.will_read_the_time(before_the_deadline(-1_000_000));
+    node.will_claim(Ok(vec![claimed(attempt_of(CallId::generate()))]));
+    let mut session = session_listing(&node, &["resume"]).await;
+
+    session.send(grant(1)).await;
+
+    assert_eq!(
+        next_invocation(&mut session).await.time_left,
+        Some(seconds(0))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_redelivered_attempt_is_told_what_it_has_left_when_the_node_sends_it_again() {
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_claim(Ok(vec![claimed(attempt.clone())]));
+    let mut session = session_listing(&node, &["resume"]).await;
+    session.send(grant(1)).await;
+    assert_eq!(
+        next_invocation(&mut session).await.time_left,
+        Some(seconds(30))
+    );
+
+    node.will_read_the_time(before_the_deadline(10_000_000));
+    node.will_claim(Ok(vec![claimed(attempt)]));
+    session.send(grant(1)).await;
+
+    assert_eq!(
+        next_invocation(&mut session).await.time_left,
+        Some(seconds(10))
+    );
+}
+
+/// Claims `how_many` attempts of the same deadline in one go, so that the Session's stream holds the frames of
+/// all but the last and the node waits to write the last one.
+async fn session_waiting_to_write_the_last_of(
+    node: &FakeNode,
+    how_many: usize,
+) -> ResponderSession {
+    let room = u32::try_from(how_many).expect("a few frames");
+    node.will_register(Ok(registered_with_room_for(room)));
+    node.will_claim(Ok((0..how_many)
+        .map(|_| claimed(attempt_of(CallId::generate())))
+        .collect()));
+    let mut session = open_session(node, hello_listing(&["resume"]), &[]).await;
+    session.welcome().await;
+    session
+        .send(session_frame(Client::Register(wire::Register {
+            capacity: room,
+            ..register()
+        })))
+        .await;
+    assert!(matches!(
+        session.next_frame().await.frame,
+        Some(Server::Registered(_))
+    ));
+    session.send(grant(room)).await;
+    node.until_the_time_was_read(how_many - 1).await;
+    session
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invocation_the_node_had_to_wait_to_write_is_told_the_time_left_when_it_is_written() {
+    let node = FakeNode::new();
+    let mut session = session_waiting_to_write_the_last_of(&node, FRAME_BUFFER + 1).await;
+
+    node.will_read_the_time(before_the_deadline(10_000_000));
+    let mut times_left = Vec::new();
+    for _ in 0..=FRAME_BUFFER {
+        times_left.push(next_invocation(&mut session).await.time_left);
+    }
+
+    assert_eq!(
+        (times_left.first(), times_left.last()),
+        (Some(&Some(seconds(30))), Some(&Some(seconds(10))))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_attempt_of_a_call_is_told_its_own_time_left() {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    let first = attempt_of(call_id);
+    let retry = AttemptRef {
+        attempt: 2.try_into().expect("an attempt number"),
+        ..first.clone()
+    };
+    node.will_claim(Ok(vec![Invocation {
+        attempt_deadline: Some(before_the_deadline(20_000_000)),
+        ..claimed(first)
+    }]));
+    node.will_claim(Ok(vec![Invocation {
+        attempt_deadline: Some(before_the_deadline(2_000_000)),
+        ..claimed(retry)
+    }]));
+    let mut session = session_listing(&node, &["resume"]).await;
+
+    session.send(grant(1)).await;
+    let one = next_invocation(&mut session).await;
+    session.send(grant(1)).await;
+    let two = next_invocation(&mut session).await;
+
+    assert_eq!(
+        (one.time_left, two.time_left),
+        (Some(seconds(10)), Some(seconds(28)))
+    );
+}
+
+fn red() -> wire::Register {
+    wire::Register {
+        labels: [("color".to_owned(), "red".to_owned())]
+            .into_iter()
+            .collect(),
+        ..register()
+    }
+}
+
+async fn labels_the_core_was_asked_to_register(
+    node: &FakeNode,
+    capabilities: &[&str],
+    frame: wire::Register,
+) -> Vec<BTreeMap<String, String>> {
+    node.will_register(Ok(registration()));
+    let mut session = open_session(node, hello_listing(capabilities), &[]).await;
+    session.welcome().await;
+    session.send(session_frame(Client::Register(frame))).await;
+    assert!(matches!(
+        session.next_frame().await.frame,
+        Some(Server::Registered(_))
+    ));
+    node.asked()
+        .registered
+        .iter()
+        .map(|request| request.labels.clone())
+        .collect()
+}
+
+fn the_color_red() -> BTreeMap<String, String> {
+    BTreeMap::from([("color".to_owned(), "red".to_owned())])
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_register_with_no_labels_declares_none() {
+    let node = FakeNode::new();
+
+    assert_eq!(
+        labels_the_core_was_asked_to_register(&node, &["resume"], register()).await,
+        vec![BTreeMap::new()]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_register_reaches_the_core_with_its_labels_whatever_its_hello_lists() {
+    let node = FakeNode::new();
+
+    assert_eq!(
+        labels_the_core_was_asked_to_register(&node, &["resume"], red()).await,
+        vec![the_color_red()]
+    );
+}
+
+async fn labels_the_core_was_asked_to_resume(
+    node: &FakeNode,
+    capabilities: &[&str],
+) -> Vec<BTreeMap<String, String>> {
+    node.will_watch_closed_queues(reg_id());
+    node.will_resume(Ok(ostrel_core::responders::Resumed {
+        registrations: vec![Ok(registration())],
+        attempts: Vec::new(),
+    }));
+    let wire::session_client_frame::Frame::Hello(hello) =
+        hello_listing(capabilities).frame.expect("a frame")
+    else {
+        unreachable!("hello_listing builds a Hello");
+    };
+    let mut session = open_session(
+        node,
+        session_frame(wire::session_client_frame::Frame::Hello(wire::Hello {
+            resume: Some(wire::Resume {
+                previous_session_id: "s_before".to_owned(),
+                registrations: vec![red()],
+                in_flight: Vec::new(),
+            }),
+            ..hello
+        })),
+        &[],
+    )
+    .await;
+    session.welcome().await;
+    node.asked()
+        .resumed
+        .iter()
+        .flat_map(|resume| resume.registrations.iter())
+        .map(|request| request.labels.clone())
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resume_re_binds_each_registration_with_its_labels_whatever_its_hello_lists() {
+    let node = FakeNode::new();
+
+    assert_eq!(
+        labels_the_core_was_asked_to_resume(&node, &["resume"]).await,
+        vec![the_color_red()]
     );
 }

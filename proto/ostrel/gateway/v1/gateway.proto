@@ -112,6 +112,7 @@ message AttachHeader {
   google.protobuf.Duration timeout = 2;               // attachment deadline (tightened to op timeout)
   TraceContext trace = 3;
   string on_behalf_of = 4;                            // optional; the creating client may always attach
+  string expected_op = 5;                             // optional: the op the party expects the call to be of; empty expects none
 }
 
 message CancelRequest {
@@ -161,7 +162,8 @@ message Hello {
   string sdk_version = 2;                // semver
   string protocol = 3;                   // "ostrel.gateway.v1"
   repeated string capabilities = 4;      // SDK capability names
-  map<string, string> instance_labels = 5;
+  reserved 5;
+  reserved "instance_labels";
   Resume resume = 6;
 }
 message Resume { string previous_session_id = 1; repeated Register registrations = 2; repeated AttemptRef in_flight = 3; }
@@ -173,6 +175,7 @@ message Register {
   uint32 capacity = 5;
   bytes descriptor_set = 6;              // canonical FileDescriptorSet of the ONE contract all `ops` belong to
   string descriptor_hash = 7;
+  map<string, string> labels = 8;        // the labels of this registration, and the only place labels travel
 }
 message Deregister { string reg_id = 1; }
 message GrantInvocations { string reg_id = 1; uint32 n = 2; }   // additive
@@ -256,6 +259,7 @@ message Invocation {
   string response_type = 21;                         // fully-qualified response message type
   StreamLimits stream = 22;                          // streaming ops only
   string reg_id = 23;                                // the registration the attempt was claimed through
+  google.protobuf.Duration time_left = 24;           // what the attempt has left when the node hands this frame to the connection; unset where the node could not read Backend time
 }
 message StreamLimits { uint32 window_items = 1; uint64 window_bytes = 2; uint64 max_item_bytes = 3; uint64 max_items = 4; }
 message Identity { string id = 1; google.protobuf.Struct attributes = 2; map<string, string> labels = 3; }

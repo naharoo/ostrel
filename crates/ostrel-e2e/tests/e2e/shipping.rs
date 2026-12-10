@@ -34,7 +34,7 @@ async fn route_answers_the_label_of_its_parcel_in_the_group_the_caller_names() -
             parcel_id: "p-2".to_owned(),
         })
         .target_group("warehouse".parse()?)
-        .timeout(ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES.try_into()?)
+        .timeout(ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES)
         .await?;
 
     assert_eq!(label.number, label_number("p-2"));

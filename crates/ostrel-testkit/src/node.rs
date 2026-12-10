@@ -197,15 +197,13 @@ impl Node {
     /// A client of the node, authenticated as `client_id`, which a dev node admits without a credential.
     pub async fn client_as(&self, client_id: ClientId) -> Result<Client, ClientError> {
         let endpoint = self.endpoint();
-        Client::connect(&Config {
-            token_endpoint: endpoint.serving_tokens(),
+        Client::connect(&Config::new(
             endpoint,
-            credentials: Credentials::ClientSecret {
+            Credentials::ClientSecret {
                 client_id,
                 secret: unused_secret(),
             },
-            certificate_authority: None,
-        })
+        ))
         .await
     }
 

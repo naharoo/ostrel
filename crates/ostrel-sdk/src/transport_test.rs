@@ -7,9 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ostrel_proto::ostrel::gateway::v1::gateway_server::{Gateway, GatewayServer};
 use ostrel_proto::ostrel::gateway::v1::{
-    CallState, CallStatus, CancelResponse, Executed, InvokeServerFrame, Outcome, OutcomeCode,
-    SessionClientFrame, SessionServerFrame, Welcome, cancel_request, invoke_server_frame,
-    session_client_frame, session_server_frame,
+    CallStatus, CancelResponse, InvokeServerFrame, Outcome, SessionClientFrame, SessionServerFrame,
+    Welcome, cancel_request, invoke_server_frame, session_client_frame, session_server_frame,
 };
 use tokio::net::TcpListener;
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -20,10 +19,13 @@ use tonic::{Request, Response, Status, Streaming};
 use super::*;
 use crate::call::Call;
 use crate::client::Client;
+use crate::codes::{CallState, Executed, OutcomeCode};
 use crate::config::{ClientId, ClientSecret, Config, Credentials};
 use crate::conversation::Read;
 use crate::gateway::Following;
 use crate::outcome::{Completion, Interruption, StreamBroken};
+use crate::resubmission::proves_never_written;
+use crate::rpc_code::RpcCode;
 use crate::test_support::{at, responded};
 use crate::token::{ClientTokens, EndpointAnswer, TokenError, TokenSource};
 
@@ -419,6 +421,7 @@ async fn an_invoke_carries_its_header_the_caller_s_token_and_the_sdk_it_comes_fr
         Call::of(OP.parse().expect("an op id"), b"the request".to_vec()).header(),
         token(),
         Following::Result,
+        Link::Shared,
     )
     .await
     .expect("the node answers");
@@ -452,6 +455,7 @@ async fn an_invoke_and_an_attach_of_a_reader_of_branches_list_the_broadcast_capa
         Call::of(OP.parse().expect("an op id"), b"the request".to_vec()).header(),
         token(),
         Following::Branches,
+        Link::Shared,
     )
     .await
     .expect("the node answers");
@@ -484,8 +488,7 @@ async fn a_session_carries_the_responder_s_hello_the_token_and_the_capabilities_
     let (received, address) = served(node).await;
     let rpcs = connected(address).await;
 
-    let hello =
-        crate::responder::frames::hello(&crate::responder::labels::InstanceLabels::default(), None);
+    let hello = crate::responder::frames::hello(None);
     let mut session = (rpcs.session)(hello, token())
         .await
         .expect("the node accepts the session");
@@ -609,6 +612,30 @@ async fn an_rpc_of_a_caller_whose_node_is_gone_is_unavailable() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_invoke_that_could_not_connect_proves_the_request_was_never_written_on_either_link() {
+    let (_held, address) = refusing();
+    let rpcs = connected(address).await;
+
+    for link in [Link::Shared, Link::Fresh] {
+        let refused = (rpcs.invoke)(
+            Call::of(OP.parse().expect("an op id"), b"the request".to_vec()).header(),
+            token(),
+            Following::Result,
+            link,
+        )
+        .await
+        .map(drop)
+        .expect_err("nothing serves that port");
+
+        assert_eq!(refused.code(), tonic::Code::Unavailable, "{link:?}");
+        assert!(
+            proves_never_written(&refused),
+            "{link:?}: a refused connection is one no byte of the request reached: {refused:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn detaching_carries_a_detach_frame_to_the_node_and_closes_the_stream() {
     let (node, mut detaches) = FakeNode::new();
     let (_received, address) = served(node).await;
@@ -617,6 +644,7 @@ async fn detaching_carries_a_detach_frame_to_the_node_and_closes_the_stream() {
         Call::of(OP.parse().expect("an op id"), b"the request".to_vec()).header(),
         token(),
         Following::Result,
+        Link::Shared,
     )
     .await
     .expect("the node answers");
@@ -930,7 +958,7 @@ async fn a_cancel_whose_connection_the_peer_resets_is_refused_unavailable() {
         matches!(
             &refused,
             crate::gateway::RpcFailed::Refused {
-                code: tonic::Code::Unavailable,
+                code: RpcCode::Unavailable,
                 ..
             }
         ),
@@ -953,7 +981,7 @@ async fn a_keyed_call_the_node_answers_cancelled_is_submitted_once_and_reaches_t
         failure.interruption(),
         Some(&Interruption::BeforeAccepted {
             cause: StreamBroken::Rpc {
-                code: tonic::Code::Cancelled,
+                code: RpcCode::Cancelled,
                 message: "the node answered this status".to_owned()
             }
         })
@@ -963,4 +991,388 @@ async fn a_keyed_call_the_node_answers_cancelled_is_submitted_once_and_reaches_t
         1,
         "an answer of the node is not a break to submit again after"
     );
+}
+
+/// What a scripted peer does with the request that arrives, in the order requests arrive on any connection.
+enum Treatment {
+    /// Resets the stream `REFUSED_STREAM` once the request's headers were read.
+    Refuse,
+    /// Resets the stream with `reason` once the request's headers were read.
+    ResetWith(h2::Reason),
+    /// Answers the rpc with a gRPC status and nothing else.
+    Answer(tonic::Code, &'static str),
+    /// Closes the connection once the request's headers were read.
+    Cut,
+    /// Sends `GOAWAY` with `reason` once the request's headers were read; its last stream id is the request's.
+    GoAway(h2::Reason),
+}
+
+/// An HTTP/2 peer on a port of its own that treats each request as the test scripted, and records on which
+/// connection (counted from zero, in accept order) each request arrived. A request is recorded before it is
+/// treated, so a client that has its answer has had every earlier request counted.
+struct ScriptedPeer {
+    address: SocketAddr,
+    seen: Arc<Mutex<Vec<usize>>>,
+    headers: Arc<Mutex<Vec<http::HeaderMap>>>,
+}
+
+impl ScriptedPeer {
+    fn serving(treatments: Vec<Treatment>) -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the test's own port");
+        listener
+            .set_nonblocking(true)
+            .expect("the test's own listener");
+        let address = listener.local_addr().expect("the test's own address");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let headers = Arc::new(Mutex::new(Vec::new()));
+        let script = Arc::new(Mutex::new(VecDeque::from(treatments)));
+        let recorded = Arc::clone(&seen);
+        let recorded_headers = Arc::clone(&headers);
+        tokio::spawn(async move {
+            let listener = TcpListener::from_std(listener).expect("the test's own listener");
+            let mut connections = 0_usize;
+            while let Ok((stream, _client)) = listener.accept().await {
+                let connection = connections;
+                connections += 1;
+                tokio::spawn(Self::serve(
+                    connection,
+                    stream,
+                    Arc::clone(&script),
+                    Arc::clone(&recorded),
+                    Arc::clone(&recorded_headers),
+                ));
+            }
+        });
+        Self {
+            address,
+            seen,
+            headers,
+        }
+    }
+
+    async fn serve(
+        connection: usize,
+        stream: tokio::net::TcpStream,
+        script: Arc<Mutex<VecDeque<Treatment>>>,
+        seen: Arc<Mutex<Vec<usize>>>,
+        headers: Arc<Mutex<Vec<http::HeaderMap>>>,
+    ) {
+        let Ok(mut served) = h2::server::handshake(stream).await else {
+            return;
+        };
+        while let Some(Ok((request, mut respond))) = served.accept().await {
+            headers
+                .lock()
+                .expect("the test's own record")
+                .push(request.headers().clone());
+            seen.lock().expect("the test's own record").push(connection);
+            let treatment = script
+                .lock()
+                .expect("the test's own script")
+                .pop_front()
+                .unwrap_or(Treatment::Answer(tonic::Code::Aborted, "no treatment left"));
+            match treatment {
+                Treatment::Refuse => respond.send_reset(h2::Reason::REFUSED_STREAM),
+                Treatment::ResetWith(reason) => respond.send_reset(reason),
+                Treatment::Answer(code, message) => {
+                    let answer = http::Response::builder()
+                        .header("content-type", "application/grpc")
+                        .header("grpc-status", (code as i32).to_string())
+                        .header("grpc-message", message)
+                        .body(())
+                        .expect("a response");
+                    respond
+                        .send_response(answer, true)
+                        .expect("the stream is open");
+                }
+                Treatment::Cut => return,
+                Treatment::GoAway(reason) => served.abrupt_shutdown(reason),
+            }
+        }
+    }
+
+    /// The headers of each request, in the order they arrived.
+    fn headers(&self) -> Vec<http::HeaderMap> {
+        self.headers.lock().expect("the test's own record").clone()
+    }
+
+    /// The connection each request arrived on, in the order they arrived.
+    fn seen(&self) -> Vec<usize> {
+        self.seen.lock().expect("the test's own record").clone()
+    }
+}
+
+fn answered_not_found() -> Treatment {
+    Treatment::Answer(tonic::Code::NotFound, "the second attempt's answer")
+}
+
+fn not_found() -> Interruption {
+    Interruption::BeforeAccepted {
+        cause: StreamBroken::Rpc {
+            code: RpcCode::NotFound,
+            message: "the second attempt's answer".to_owned(),
+        },
+    }
+}
+
+fn unkeyed_call() -> Call {
+    Call::of(OP.parse().expect("an op id"), b"the request".to_vec())
+}
+
+async fn started(client: &Client, call: Call) -> crate::outcome::Failure {
+    tokio::time::timeout(NODE_PATIENCE, client.start(call))
+        .await
+        .expect("the call ends at its last answer")
+        .expect_err("no peer of these tests accepts a call")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_the_peer_refused_is_submitted_again_on_a_fresh_connection_and_ends_as_that_ends()
+{
+    for call in [unkeyed_call(), keyed_call()] {
+        let peer = ScriptedPeer::serving(vec![Treatment::Refuse, answered_not_found()]);
+        let client = client_of(peer.address).await;
+
+        let failure = started(&client, call).await;
+
+        assert_eq!(failure.interruption(), Some(&not_found()));
+        assert_eq!(
+            peer.seen(),
+            vec![0, 1],
+            "the second request is on a connection other than the one that refused the first"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_the_peer_refuses_twice_ends_unavailable_after_exactly_two_requests() {
+    let peer = ScriptedPeer::serving(vec![
+        Treatment::Refuse,
+        Treatment::Refuse,
+        answered_not_found(),
+    ]);
+    let client = client_of(peer.address).await;
+
+    let failure = started(&client, unkeyed_call()).await;
+
+    assert_eq!(failure.code(), OutcomeCode::Unavailable);
+    assert_eq!(failure.executed(), Executed::Unknown);
+    assert_eq!(peer.seen(), vec![0, 1]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_the_peer_reset_with_another_reason_is_not_submitted_again() {
+    let peer = ScriptedPeer::serving(vec![
+        Treatment::ResetWith(h2::Reason::INTERNAL_ERROR),
+        answered_not_found(),
+    ]);
+    let client = client_of(peer.address).await;
+
+    let failure = started(&client, unkeyed_call()).await;
+
+    assert_eq!(failure.code(), OutcomeCode::Unavailable);
+    assert_eq!(failure.executed(), Executed::Unknown);
+    assert_eq!(peer.seen(), vec![0]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_the_peer_cut_after_the_request_arrived_is_not_submitted_again() {
+    let peer = ScriptedPeer::serving(vec![Treatment::Cut, answered_not_found()]);
+    let client = client_of(peer.address).await;
+
+    let failure = started(&client, unkeyed_call()).await;
+
+    assert_eq!(failure.code(), OutcomeCode::Unavailable);
+    assert_eq!(failure.executed(), Executed::Unknown);
+    assert_eq!(peer.seen(), vec![0]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_goaway_refusing_streams_after_the_request_arrived_is_not_submitted_again() {
+    let peer = ScriptedPeer::serving(vec![
+        Treatment::GoAway(h2::Reason::REFUSED_STREAM),
+        answered_not_found(),
+    ]);
+    let client = client_of(peer.address).await;
+
+    let failure = started(&client, unkeyed_call()).await;
+
+    assert_eq!(failure.code(), OutcomeCode::Unavailable);
+    assert_eq!(failure.executed(), Executed::Unknown);
+    assert_eq!(
+        peer.seen(),
+        vec![0],
+        "a GOAWAY reaches streams the node processed, so it proves nothing about this request"
+    );
+}
+
+const FRAME_HEADER_LEN: usize = 9;
+const HTTP2_PREFACE_LEN: usize = 24;
+const DATA_FRAME: u8 = 0;
+const HEADERS_FRAME: u8 = 1;
+const SETTINGS_FRAME: u8 = 4;
+const GOAWAY_FRAME: u8 = 7;
+
+/// A peer that speaks just enough HTTP/2 to read the first request of each connection to its message and answer
+/// it with a `GOAWAY(REFUSED_STREAM)` that names no stream as processed, which the client reports on the stream
+/// itself. It keeps the socket open until the client closes it, so that no reset of a close discards the `GOAWAY`.
+struct GoAwayPeer {
+    address: SocketAddr,
+    requests: Arc<AtomicUsize>,
+}
+
+impl GoAwayPeer {
+    fn serving() -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the test's own port");
+        listener
+            .set_nonblocking(true)
+            .expect("the test's own listener");
+        let address = listener.local_addr().expect("the test's own address");
+        let requests = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&requests);
+        tokio::spawn(async move {
+            let listener = TcpListener::from_std(listener).expect("the test's own listener");
+            while let Ok((stream, _client)) = listener.accept().await {
+                tokio::spawn(Self::refuse_first_request(stream, Arc::clone(&counted)));
+            }
+        });
+        Self { address, requests }
+    }
+
+    async fn refuse_first_request(mut stream: tokio::net::TcpStream, requests: Arc<AtomicUsize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let mut preface = [0_u8; HTTP2_PREFACE_LEN];
+        let mut settings = vec![0, 0, 0, SETTINGS_FRAME, 0, 0, 0, 0, 0];
+        if stream.read_exact(&mut preface).await.is_err()
+            || stream.write_all(&settings).await.is_err()
+        {
+            return;
+        }
+        let mut opened = false;
+        loop {
+            let mut header = [0_u8; FRAME_HEADER_LEN];
+            if stream.read_exact(&mut header).await.is_err() {
+                return;
+            }
+            let length =
+                usize::from(header[0]) << 16 | usize::from(header[1]) << 8 | usize::from(header[2]);
+            let mut payload = vec![0_u8; length];
+            if stream.read_exact(&mut payload).await.is_err() {
+                return;
+            }
+            if header[3] == HEADERS_FRAME {
+                requests.fetch_add(1, Ordering::SeqCst);
+                opened = true;
+            }
+            if opened && header[3] == DATA_FRAME {
+                break;
+            }
+        }
+        settings.clear();
+        settings.extend([0, 0, 8, GOAWAY_FRAME, 0, 0, 0, 0, 0]);
+        settings.extend(0_u32.to_be_bytes());
+        settings.extend(u32::from(h2::Reason::REFUSED_STREAM).to_be_bytes());
+        if stream.write_all(&settings).await.is_err() || stream.flush().await.is_err() {
+            return;
+        }
+        let mut rest = Vec::new();
+        drop(stream.read_to_end(&mut rest).await);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_goaway_that_says_the_stream_was_refused_is_not_submitted_again() {
+    let peer = GoAwayPeer::serving();
+    let client = client_of(peer.address).await;
+
+    let failure = started(&client, unkeyed_call()).await;
+
+    assert_eq!(
+        failure.interruption(),
+        Some(&Interruption::BeforeAccepted {
+            cause: StreamBroken::Rpc {
+                code: RpcCode::Unavailable,
+                message: "h2 protocol error: http2 error".to_owned()
+            }
+        }),
+        "the client was told of the GOAWAY, which a reset of the connection would have replaced with an io error"
+    );
+    assert_eq!(failure.code(), OutcomeCode::Unavailable);
+    assert_eq!(failure.executed(), Executed::Unknown);
+    assert_eq!(
+        peer.requests.load(Ordering::SeqCst),
+        1,
+        "only a reset of the stream proves it was not processed, a GOAWAY proves nothing"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_keyed_call_refused_then_cut_on_its_fresh_connection_is_submitted_again_and_ends_as_that_ends()
+ {
+    let peer = ScriptedPeer::serving(vec![
+        Treatment::Refuse,
+        Treatment::Cut,
+        answered_not_found(),
+    ]);
+    let client = client_of(peer.address).await;
+
+    let failure = started(&client, keyed_call()).await;
+
+    assert_eq!(failure.interruption(), Some(&not_found()));
+    assert_eq!(
+        peer.seen(),
+        vec![0, 1, 0],
+        "the refused request, its second sending cut on a connection of its own, and the next submission back on the shared one"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_keyed_call_every_sending_of_which_the_peer_refuses_is_written_eight_times_and_no_more() {
+    let peer = ScriptedPeer::serving(
+        (0..9)
+            .map(|_sending| Treatment::Refuse)
+            .chain([answered_not_found()])
+            .collect(),
+    );
+    let client = client_of(peer.address).await;
+
+    let failure = started(&client, keyed_call()).await;
+
+    assert_eq!(failure.code(), OutcomeCode::Unavailable);
+    assert_eq!(failure.executed(), Executed::Unknown);
+    assert_eq!(
+        peer.seen().len(),
+        8,
+        "four submissions, each written once more when proved never written"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_second_sending_on_a_fresh_connection_carries_the_headers_of_the_first() {
+    let peer = ScriptedPeer::serving(vec![Treatment::Refuse, answered_not_found()]);
+    let client = client_of(peer.address).await;
+
+    let failure = started(&client, unkeyed_call()).await;
+
+    assert_eq!(failure.interruption(), Some(&not_found()));
+    assert_eq!(peer.seen(), vec![0, 1]);
+    let identity = |headers: &http::HeaderMap| {
+        ["authorization", SDK, CAPABILITIES_OF_SDK].map(|name| {
+            headers
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned)
+        })
+    };
+    let sent = peer.headers();
+    assert_eq!(
+        identity(&sent[0]),
+        [
+            Some("Bearer at-1".to_owned()),
+            Some(format!("{SDK_NAME}/{SDK_VERSION}")),
+            Some(capabilities_of(Following::Result).to_owned()),
+        ]
+    );
+    assert_eq!(identity(&sent[1]), identity(&sent[0]));
 }

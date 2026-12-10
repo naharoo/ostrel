@@ -16,7 +16,7 @@ use ostrel_sdk::{
     Attachment, CallState, CancelReason, Completion, Executed, OutcomeCode, StatusRead,
 };
 use ostrel_testkit::billing_contract::{self, Invoices};
-use ostrel_testkit::example_contract;
+use ostrel_testkit::example_contract::{self, Orders};
 use prost::Message as _;
 
 use crate::support::{
@@ -336,6 +336,89 @@ async fn a_caller_that_detached_finds_the_result_by_attaching_through_another_no
 
     assert_eq!(invoice_of(completion)?, invoice_number(&order));
     responder.exactly(&format!("started {order}"), 1).await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_attach_expecting_another_op_than_the_calls_is_refused_while_the_call_runs_and_after_it_ended()
+-> Test {
+    let cluster = cluster_serving_contracts(2).await?;
+    let mut responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let gate = Behaviour::Gate("held".to_owned());
+    let handle = accepted(&caller, move_call(&gate, "mixed-up", CALL_TIMEOUT)?).await?;
+    let call_id = handle.call_id();
+    responder
+        .event(
+            "the handler starting",
+            &format!("started {}", gate.order_id("mixed-up")),
+            GRACE,
+        )
+        .await?;
+    let other = cluster.client(1).await?;
+    let cancel = Orders::CANCEL.parse()?;
+    let wrong_op_detail = format!(
+        "the call is of {}, not of the expected {}",
+        Orders::MOVE,
+        Orders::CANCEL
+    );
+    let refusal =
+        |attached| -> Result<(OutcomeCode, Executed, String, String), Box<dyn std::error::Error>> {
+            match attached {
+                Ok(Attachment::Ended(Completion::Failed(failure))) => Ok((
+                    failure.code(),
+                    failure.executed(),
+                    failure.detail_code().to_owned(),
+                    failure.detail().to_owned(),
+                )),
+                other => Err(format!("the attach was not refused: {other:?}").into()),
+            }
+        };
+
+    let while_running = refusal(other.attach_expecting(&cancel, call_id, None).await)?;
+    let attaching_as_its_op = other
+        .attach_expecting(&Orders::MOVE.parse()?, call_id, None)
+        .await;
+
+    assert_eq!(
+        while_running,
+        (
+            OutcomeCode::IdempotencyConflict,
+            Executed::No,
+            "ATTACH_OP_MISMATCH".to_owned(),
+            wrong_op_detail.clone()
+        )
+    );
+    let Ok(Attachment::Running(joined)) = attaching_as_its_op else {
+        return Err(format!("the call of that op is joined: {attaching_as_its_op:?}").into());
+    };
+    responder.release("held").await?;
+    let joined_result = bounded("the joined result", GRACE, joined.result()).await?;
+    let own_result = bounded("the result of the caller", GRACE, handle.result()).await?;
+    let after_it_ended = refusal(other.attach_expecting(&cancel, call_id, None).await)?;
+
+    assert!(
+        matches!(joined_result, Completion::Response(_)),
+        "{joined_result:?}"
+    );
+    assert!(
+        matches!(own_result, Completion::Response(_)),
+        "{own_result:?}"
+    );
+    assert_eq!(
+        after_it_ended,
+        (
+            OutcomeCode::IdempotencyConflict,
+            Executed::No,
+            "ATTACH_OP_MISMATCH".to_owned(),
+            wrong_op_detail
+        ),
+        "a call that ended answers no result of its own to an attach expecting another op"
+    );
+    responder
+        .exactly(&format!("started {}", gate.order_id("mixed-up")), 1)
+        .await?;
     Ok(())
 }
 

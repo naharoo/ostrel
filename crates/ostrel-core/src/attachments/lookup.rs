@@ -14,6 +14,9 @@ use ostrel_proto::ostrel::gateway::v1::{
 
 pub use ostrel_backend::types::{CallState, TtlError};
 
+/// The detail code of the refusal of an attach that expected another op than the call's.
+const ATTACH_OP_MISMATCH: &str = "ATTACH_OP_MISMATCH";
+
 /// The detail a caller gets instead of anything the node knows about a record it cannot read, or about a
 /// Backend that failed.
 const INTERNAL: &str = "internal error";
@@ -143,6 +146,13 @@ pub enum CallRefused {
     /// when any attachment of its own runs out.
     #[error("backend time is out of range, so no attachment to call {call_id} has a deadline")]
     BackendTimeOutOfRange { call_id: CallId },
+    /// The party expected the call to be of another op than the one it is of.
+    #[error("call {call_id} is of op {actual}, not of the expected op {expected}")]
+    OtherOp {
+        call_id: CallId,
+        expected: Box<OpId>,
+        actual: Box<OpId>,
+    },
     #[error("the record of call {call_id} names no op id")]
     OpNotAnOpId { call_id: CallId },
     #[error("the record of call {call_id} has no policy snapshot")]
@@ -167,6 +177,11 @@ impl CallRefused {
     pub fn outcome(&self) -> Outcome {
         match self {
             Self::NotFound { .. } => rejected(RejectReason::NotFound, UNKNOWN_CALL.to_owned()),
+            Self::OtherOp {
+                call_id,
+                expected,
+                actual,
+            } => other_op_outcome(*call_id, expected, actual),
             Self::Deadline { error, .. } => {
                 rejected(RejectReason::InvalidArgument, error.to_string())
             }
@@ -204,6 +219,37 @@ pub(crate) fn result_expired_outcome(
         attempts,
         call_id: call_id.to_string(),
         ..Outcome::default()
+    }
+}
+
+/// What a party is told when it expected another op than the call's: the attach rule has admitted it, so it
+/// may be told which op the call is of. The call itself is untouched.
+fn other_op_outcome(call_id: CallId, expected: &OpId, actual: &OpId) -> Outcome {
+    Outcome {
+        code: OutcomeCode::IdempotencyConflict.into(),
+        executed: Executed::No.into(),
+        detail: format!("the call is of {actual}, not of the expected {expected}"),
+        detail_code: ATTACH_OP_MISMATCH.to_owned(),
+        call_id: call_id.to_string(),
+        ..Outcome::default()
+    }
+}
+
+/// The record's op is the one the party expected, or the refusal that says it is not.
+pub(super) fn ensure_op(
+    call_id: CallId,
+    record: &CallRecord,
+    expected: &OpId,
+) -> Result<(), CallRefused> {
+    let actual = op_of(call_id, &record.init.op_id)?;
+    if &actual == expected {
+        Ok(())
+    } else {
+        Err(CallRefused::OtherOp {
+            call_id,
+            expected: Box::new(expected.clone()),
+            actual: Box::new(actual),
+        })
     }
 }
 
@@ -281,6 +327,18 @@ impl PartialEq for CallRefused {
                     error: their_error,
                 },
             ) => ours == theirs && our_error == their_error,
+            (
+                Self::OtherOp {
+                    call_id: ours,
+                    expected: our_expected,
+                    actual: our_actual,
+                },
+                Self::OtherOp {
+                    call_id: theirs,
+                    expected: their_expected,
+                    actual: their_actual,
+                },
+            ) => ours == theirs && our_expected == their_expected && our_actual == their_actual,
             (
                 Self::UnknownDispatch {
                     call_id: ours,

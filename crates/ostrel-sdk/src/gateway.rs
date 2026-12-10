@@ -11,12 +11,15 @@ use ostrel_proto::ostrel::gateway::v1::{
     SessionServerFrame,
 };
 use tokio::sync::mpsc::Sender;
-use tokio::time::Duration;
+use tokio::time::{Duration, Instant};
 use tonic::{Code, Status};
+
+use crate::rpc_code::RpcCode;
 
 use crate::backoff::ReconnectBackoff;
 use crate::conversation::Conversation;
 use crate::outcome::{Interruption, ProtocolViolation, StreamBroken};
+use crate::resubmission::proves_never_written;
 use crate::snapshot::CallSnapshot;
 use crate::token::{AccessToken, ClientTokens, TokenError};
 
@@ -41,6 +44,27 @@ pub(crate) type Opening<Request> = Arc<
         + Sync,
 >;
 
+/// An rpc that opens a call's stream, which also says which connection the request is written on.
+pub(crate) type Invoking = Arc<
+    dyn Fn(
+            CallHeader,
+            AccessToken,
+            Following,
+            Link,
+        ) -> Pin<Box<dyn Future<Output = Result<Conversation, Status>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// Which connection an `Invoke` is written on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Link {
+    /// The connection every rpc of the client shares.
+    Shared,
+    /// A connection made for this request alone, so that it is not the one that refused an earlier one.
+    Fresh,
+}
+
 /// What the handle that reads a call's stream can follow, which is what the rpc that opened the stream lists
 /// in its capabilities: a node sends a Broadcast's branch frames only to a stream that can read them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,7 +79,7 @@ pub(crate) enum Following {
 /// connection; a test answers them directly.
 #[derive(Clone)]
 pub(crate) struct GatewayRpcs {
-    pub(crate) invoke: Opening<CallHeader>,
+    pub(crate) invoke: Invoking,
     pub(crate) attach: Opening<AttachHeader>,
     pub(crate) cancel: Rpc<CancelRequest, CallStatus>,
     pub(crate) call_status: Rpc<GetCallRequest, CallStatus>,
@@ -80,9 +104,10 @@ impl SessionStream {
 
 /// Why an rpc on the gateway answered no result.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum RpcFailed {
     #[error("the gateway answered {code:?}: {message}")]
-    Refused { code: Code, message: String },
+    Refused { code: RpcCode, message: String },
     #[error("the caller has no access token: {0}")]
     NoToken(TokenError),
     #[error("the gateway broke the call protocol: {0}")]
@@ -111,35 +136,6 @@ impl RpcFailed {
             Self::NoToken(cause) => Interruption::AttachUnauthenticated { cause },
             other @ (Self::Refused { .. } | Self::Violated(_)) => other.before_accepted(),
         }
-    }
-}
-
-/// Whether an rpc the gateway refused with `code` is worth another attempt, which decides whether a
-/// re-attach waits and tries again or reports the refusal to the caller.
-///
-/// A node never writes `CANCELLED` itself: a transport reports it for a connection that was dropped under an
-/// rpc, as a node that restarts does, and `refused` reads that as `UNAVAILABLE`. One that arrives without a
-/// transport error was written by something between the caller and the node, and is as worth another attempt
-/// as `UNAVAILABLE`.
-pub(crate) fn is_transient(code: Code) -> bool {
-    match code {
-        Code::Cancelled
-        | Code::Unknown
-        | Code::DeadlineExceeded
-        | Code::ResourceExhausted
-        | Code::Aborted
-        | Code::Internal
-        | Code::Unavailable => true,
-        Code::Ok
-        | Code::InvalidArgument
-        | Code::NotFound
-        | Code::AlreadyExists
-        | Code::PermissionDenied
-        | Code::FailedPrecondition
-        | Code::OutOfRange
-        | Code::Unimplemented
-        | Code::DataLoss
-        | Code::Unauthenticated => false,
     }
 }
 
@@ -184,14 +180,61 @@ impl Gateway {
         self.tokens.token().await.map(|_first| ())
     }
 
-    /// Opens the call's `Invoke` stream.
+    /// Opens the call's `Invoke` stream. A request proved never written is submitted once more on a connection
+    /// of its own, while the call's own deadline leaves room, with the header it had less the time already
+    /// spent; any other failure ends the rpc as it is.
     pub(crate) async fn invoke(
         &self,
         header: CallHeader,
         following: Following,
     ) -> Result<Conversation, RpcFailed> {
-        self.authenticated(|token| (self.rpcs.invoke)(header.clone(), token, following))
-            .await
+        let started = Instant::now();
+        let mut renewed = false;
+        let first = self
+            .invoke_on(header.clone(), following, Link::Shared, &mut renewed)
+            .await;
+        match first {
+            Err(Attempt::Refused(status)) if proves_never_written(&status) => {
+                match Self::with_time_left(header, started) {
+                    Some(header) => self
+                        .invoke_on(header, following, Link::Fresh, &mut renewed)
+                        .await
+                        .map_err(Attempt::failed),
+                    None => Err(refused(&status)),
+                }
+            }
+            other => other.map_err(Attempt::failed),
+        }
+    }
+
+    async fn invoke_on(
+        &self,
+        header: CallHeader,
+        following: Following,
+        link: Link,
+        renewed: &mut bool,
+    ) -> Result<Conversation, Attempt> {
+        self.attempt(
+            |token| (self.rpcs.invoke)(header.clone(), token, following, link),
+            renewed,
+        )
+        .await
+    }
+
+    /// `header` with its timeout cut to what is left of it since `started`, or nothing once none is left. The
+    /// time is counted on the monotonic clock, so no step of the wall clock lengthens it, and what is left is
+    /// never above the timeout the caller gave.
+    fn with_time_left(mut header: CallHeader, started: Instant) -> Option<CallHeader> {
+        if let Some(timeout) = header
+            .timeout
+            .and_then(|timeout| Duration::try_from(timeout).ok())
+        {
+            let left = timeout
+                .checked_sub(started.elapsed())
+                .filter(|left| !left.is_zero())?;
+            header.timeout = Some(prost_types::Duration::try_from(left).ok()?);
+        }
+        Some(header)
     }
 
     /// Opens an `Attach` stream on the call the header names.
@@ -245,20 +288,38 @@ impl Gateway {
         Start: Fn(AccessToken) -> Running,
         Running: Future<Output = Result<Answer, Status>>,
     {
-        let token = self.token().await?;
+        self.attempt(start, &mut false)
+            .await
+            .map_err(Attempt::failed)
+    }
+
+    /// One sending of an rpc. `renewed` tells whether the token was already renewed in the submission this
+    /// sending belongs to, and is set when this one renews it: a submission renews its token once, whatever
+    /// the number of its sendings.
+    async fn attempt<Answer, Start, Running>(
+        &self,
+        start: Start,
+        renewed: &mut bool,
+    ) -> Result<Answer, Attempt>
+    where
+        Start: Fn(AccessToken) -> Running,
+        Running: Future<Output = Result<Answer, Status>>,
+    {
+        let token = self.token().await.map_err(Attempt::NoToken)?;
         match start(token).await {
             Ok(answer) => Ok(answer),
-            Err(status) if status.code() == Code::Unauthenticated => {
+            Err(status) if status.code() == Code::Unauthenticated && !*renewed => {
+                *renewed = true;
                 self.renew_token();
-                let renewed = self.token().await?;
-                start(renewed).await.map_err(|status| refused(&status))
+                let token = self.token().await.map_err(Attempt::NoToken)?;
+                start(token).await.map_err(Attempt::Refused)
             }
-            Err(status) => Err(refused(&status)),
+            Err(status) => Err(Attempt::Refused(status)),
         }
     }
 
-    async fn token(&self) -> Result<AccessToken, RpcFailed> {
-        self.tokens.token().await.map_err(RpcFailed::NoToken)
+    async fn token(&self) -> Result<AccessToken, TokenError> {
+        self.tokens.token().await
     }
 
     /// Drops the held token. The lock keeps two rpcs that were refused together from each dropping the
@@ -266,6 +327,22 @@ impl Gateway {
     pub(crate) fn renew_token(&self) {
         let _renewing = self.renewing.lock();
         self.tokens.renew();
+    }
+}
+
+/// How one attempt at an rpc failed, with the status the channel returned kept whole so that what it proves can
+/// be read from it.
+enum Attempt {
+    NoToken(TokenError),
+    Refused(Status),
+}
+
+impl Attempt {
+    fn failed(self) -> RpcFailed {
+        match self {
+            Self::NoToken(cause) => RpcFailed::NoToken(cause),
+            Self::Refused(status) => refused(&status),
+        }
     }
 }
 
@@ -280,9 +357,9 @@ pub(crate) fn carries_transport_error(status: &Status) -> bool {
 fn refused(status: &Status) -> RpcFailed {
     RpcFailed::Refused {
         code: if carries_transport_error(status) {
-            Code::Unavailable
+            RpcCode::Unavailable
         } else {
-            status.code()
+            RpcCode::of(status.code())
         },
         message: status.message().to_owned(),
     }

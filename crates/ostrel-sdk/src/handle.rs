@@ -18,10 +18,10 @@ use ostrel_proto::ostrel::gateway::v1::{
 };
 use tokio::time::{Duration, sleep, timeout};
 
-use crate::call::CancelReason;
+use crate::call::{CancelReason, CancelReasonError};
 use crate::conversation::Ended;
 use crate::conversation::{AcceptedCall, Conversation, ProgressReport, Read};
-use crate::gateway::{Following, Gateway, RpcFailed, is_transient, remaining};
+use crate::gateway::{Following, Gateway, RpcFailed, remaining};
 use crate::outcome::{
     Completion, Failure, Interruption, ProtocolViolation, ServerFrameKind, StreamBroken,
 };
@@ -126,11 +126,28 @@ impl CallHandle {
         cancel(&self.gateway, &self.call, reason).await
     }
 
+    /// [`CallHandle::cancel`] for a reason given as text, which is refused when it is longer than the
+    /// gateway keeps, before anything is sent.
+    pub async fn cancel_because(&self, reason: &str) -> Result<CallSnapshot, CancelError> {
+        let reason = CancelReason::try_from(reason.to_owned())?;
+        Ok(self.cancel(reason).await?)
+    }
+
     /// Stops waiting for the call without affecting it: it keeps running, and another attachment can wait
     /// for it.
     pub async fn detach(self) {
         self.attachment.stream.detach().await;
     }
+}
+
+/// Why a cancel was not made, or did not get an answer.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum CancelError {
+    #[error("the reason of the cancel is not valid: {0}")]
+    InvalidReason(#[from] CancelReasonError),
+    #[error(transparent)]
+    Rpc(#[from] RpcFailed),
 }
 
 async fn cancel(
@@ -616,6 +633,7 @@ async fn re_attach(
         timeout: prost_types::Duration::try_from(left).ok(),
         trace: None,
         on_behalf_of: String::new(),
+        expected_op: String::new(),
     };
     match timeout(left, gateway.attach(header, following)).await {
         Err(_elapsed) => Err(Retry::Never(Interruption::DeadlinePassed)),
@@ -654,7 +672,7 @@ pub(crate) enum Retry {
 /// pass is, and every other refusal reaches the caller as the interruption it is.
 pub(crate) fn retry_of(failed: RpcFailed) -> Retry {
     match failed {
-        RpcFailed::Refused { code, message } if is_transient(code) => {
+        RpcFailed::Refused { code, message } if code.is_transient() => {
             tracing::debug!("a re-attach the gateway refused {code:?} is tried again: {message}");
             Retry::Again
         }

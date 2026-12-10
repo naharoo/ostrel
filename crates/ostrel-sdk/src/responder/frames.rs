@@ -11,9 +11,9 @@ use ostrel_proto::ostrel::gateway::v1::session_client_frame as client;
 use ostrel_proto::ostrel::gateway::v1::session_server_frame::Frame;
 
 use crate::client::{RESPONDER_CAPABILITIES, SDK_NAME, SDK_VERSION};
+use crate::codes::RejectReason;
 use crate::responder::credits::CreditsError;
 use crate::responder::ctx::{CallDetails, ForwardedToken, Identity, Progress};
-use crate::responder::labels::InstanceLabels;
 use crate::responder::reported::Reported;
 use crate::token::AccessToken;
 
@@ -24,10 +24,7 @@ fn frame(frame: client::Frame) -> wire::SessionClientFrame {
     wire::SessionClientFrame { frame: Some(frame) }
 }
 
-pub(crate) fn hello(
-    labels: &InstanceLabels,
-    resume: Option<wire::Resume>,
-) -> wire::SessionClientFrame {
+pub(crate) fn hello(resume: Option<wire::Resume>) -> wire::SessionClientFrame {
     frame(client::Frame::Hello(wire::Hello {
         sdk: SDK_NAME.to_owned(),
         sdk_version: SDK_VERSION.to_owned(),
@@ -36,7 +33,6 @@ pub(crate) fn hello(
             .iter()
             .map(|capability| (*capability).to_owned())
             .collect(),
-        instance_labels: labels.to_wire(),
         resume,
     }))
 }
@@ -119,7 +115,7 @@ pub(crate) enum Served {
     },
     RegisterFailed {
         reg_ref: String,
-        reason: wire::RejectReason,
+        reason: RejectReason,
         violations: Vec<String>,
     },
     Invocation(Box<Invoked>),
@@ -202,6 +198,8 @@ pub(crate) struct Invoked {
     pub(crate) op: OpId,
     pub(crate) payload: Vec<u8>,
     pub(crate) details: CallDetails,
+    /// What the attempt has left as the node told it, when the node tells it.
+    pub(crate) time_left: Option<Duration>,
 }
 
 /// An invocation the runtime cannot run, and the attempt it can still report as failed when it can tell which
@@ -228,12 +226,15 @@ pub(crate) enum InvocationFault {
     NoDeadline,
     #[error("the deadline of the invocation is no point in time")]
     DeadlineNotATime,
+    #[error("the time the invocation says its attempt has left is negative")]
+    TimeLeftNegative,
     #[error("the invocation names no client identity")]
     NoClient,
 }
 
 /// How the node's frames fail to form a session a responder can serve.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum SessionViolation {
     #[error("a server frame of the session carries no frame")]
     EmptyFrame,
@@ -299,7 +300,7 @@ impl Served {
                 reg_id: reg_id_of(&registered.reg_id)?,
             }),
             Frame::RegisterFailed(failed) => Ok(Self::RegisterFailed {
-                reason: failed.reason(),
+                reason: RejectReason::from_wire(failed.reason),
                 reg_ref: failed.reg_ref,
                 violations: failed.violations,
             }),
@@ -490,6 +491,13 @@ fn invoked(invocation: wire::Invocation) -> Served {
             None => return unreadable(Some(attempt), InvocationFault::DeadlineNotATime),
         }
     }
+    let time_left = match invocation.time_left.map(Duration::try_from) {
+        None => None,
+        Some(Ok(left)) => Some(left),
+        Some(Err(_negative)) => {
+            return unreadable(Some(attempt), InvocationFault::TimeLeftNegative);
+        }
+    };
     let Some(client) = invocation.client else {
         return unreadable(Some(attempt), InvocationFault::NoClient);
     };
@@ -498,6 +506,7 @@ fn invoked(invocation: wire::Invocation) -> Served {
         reg_id,
         op,
         payload: invocation.payload.unwrap_or_default(),
+        time_left,
         details: CallDetails {
             attempt,
             deadline,

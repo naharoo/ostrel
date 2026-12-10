@@ -14,7 +14,7 @@ use ostrel_proto::ostrel::gateway::v1::{
     KeySelector, OutcomeCode as WireCode, cancel_request,
 };
 use ostrel_sdk::{
-    CallState, CancelReason, Completion, Executed, OutcomeCode, RpcFailed, StatusRead,
+    CallState, CancelReason, Completion, Executed, OutcomeCode, RpcCode, RpcFailed, StatusRead,
 };
 use ostrel_testkit::billing_contract::pb as billing;
 use ostrel_testkit::example_contract::Orders;
@@ -654,7 +654,7 @@ async fn the_sdk_cancels_the_callers_own_call_by_key_and_the_same_cancel_again_f
     assert_eq!(
         second,
         Err(RpcFailed::Refused {
-            code: Code::NotFound,
+            code: RpcCode::NotFound,
             message: "unknown call".to_owned()
         })
     );
@@ -709,7 +709,7 @@ async fn the_sdk_cannot_cancel_by_key_the_call_of_another_client_and_that_call_r
     assert_eq!(
         stranger,
         Err(RpcFailed::Refused {
-            code: Code::NotFound,
+            code: RpcCode::NotFound,
             message: "unknown call".to_owned()
         })
     );

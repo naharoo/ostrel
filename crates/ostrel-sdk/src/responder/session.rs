@@ -12,8 +12,8 @@ use ostrel_proto::ostrel::gateway::v1 as wire;
 use tokio::sync::mpsc::Sender;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep_until, timeout};
-use tonic::Code;
 
+use crate::codes::RejectReason;
 use crate::gateway::{Gateway, SessionFrames, SessionStream};
 use crate::responder::attempts::{Ack, Acknowledged, Attempts};
 use crate::responder::ctx::Cancelled;
@@ -23,6 +23,7 @@ use crate::responder::frames::{
 use crate::responder::registrations::{ChargeError, Registrations};
 use crate::responder::reported::Failed;
 use crate::responder::serve::{ReadySender, ServeError};
+use crate::rpc_code::RpcCode;
 use crate::token::{AccessToken, TokenError};
 
 /// The capability a node lists when it takes the progress a handler reports.
@@ -94,7 +95,7 @@ impl Shutdown {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum Broken {
     #[error("the node ended the session {code:?}: {message}")]
-    Rpc { code: Code, message: String },
+    Rpc { code: RpcCode, message: String },
     #[error("the node closed the session")]
     Closed,
     #[error("the node sent no frame for {}s, so it is gone", without_a_frame.as_secs())]
@@ -176,7 +177,7 @@ async fn next_frame(incoming: &mut SessionFrames) -> Result<wire::SessionServerF
     match poll_fn(|context| incoming.as_mut().poll_next(context)).await {
         None => Err(Ended::Broken(Broken::Closed)),
         Some(Err(status)) => Err(Ended::Broken(Broken::Rpc {
-            code: status.code(),
+            code: RpcCode::of(status.code()),
             message: status.message().to_owned(),
         })),
         Some(Ok(frame)) => Ok(frame),
@@ -287,7 +288,7 @@ impl Responder {
         let resume = self.resume();
         Opening {
             resuming: resume.is_some(),
-            hello: frames::hello(self.registrations.labels(), resume),
+            hello: frames::hello(resume),
         }
     }
 
@@ -346,7 +347,9 @@ impl Responder {
             draining: None,
             last_heard: Instant::now(),
         };
-        let ended = self.exchange(&mut live, &mut incoming, shutdown).await;
+        let ended = self
+            .exchange(&mut live, &mut incoming, shutdown, resuming)
+            .await;
         if matches!(ended, Err(Ended::Drained)) {
             settle(live, &mut incoming).await;
         }
@@ -383,9 +386,16 @@ impl Responder {
         live: &mut Live,
         incoming: &mut SessionFrames,
         shutdown: &mut Shutdown,
+        resuming: bool,
     ) -> Result<Infallible, Ended> {
         let interval = live.welcomed.heartbeat_interval();
         let mut beat = interval_at(Instant::now() + interval, interval);
+        // The node publishes a stop only to the Sessions it has open, so what stopped while this responder had
+        // none is told by the first heartbeat, which cannot wait an interval. It waits for the node to confirm
+        // the registrations and for their credits to be granted, because a heartbeat advertises the credits
+        // the responder holds, and one written before them leaves the responder advertising none until the
+        // next.
+        let mut first_beat_owed = resuming;
         beat.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let wake = self.attempts.progress_wake();
         let mut authenticated_with = self.gateway.current_token().await.ok();
@@ -402,6 +412,11 @@ impl Responder {
                 });
             }
             self.flush(live)?;
+            if first_beat_owed && self.registrations.all_confirmed() {
+                first_beat_owed = false;
+                self.beat(live)?;
+                beat.reset();
+            }
             if live.node_done_sending() && self.attempts.is_empty() {
                 return Err(self.finish(live, Ok(())));
             }
@@ -607,7 +622,7 @@ impl Responder {
         &self,
         live: &Live,
         reg_ref: &str,
-        reason: wire::RejectReason,
+        reason: RejectReason,
         violations: Vec<String>,
     ) -> Ended {
         // The refusal is what the responder ends with, whether or not the node still reads the others' giving up.
@@ -638,7 +653,7 @@ impl Responder {
         let attempt = invoked.details.attempt.clone();
         let started = match charged {
             Charged::To(index) => match self.registrations.handler(index, &invoked.op).cloned() {
-                Some(handler) => self.attempts.start(invoked, handler, self.gateway.now()),
+                Some(handler) => self.attempts.start(invoked, handler),
                 None => self.attempts.report_unrunnable(attempt, Failed::NoHandler),
             },
             Charged::ToNone => self

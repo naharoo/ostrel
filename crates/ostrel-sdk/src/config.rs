@@ -31,6 +31,7 @@ const TOKEN_PATH: &str = "/oauth2/token";
 
 /// The configuration of one client, with every setting resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Config {
     pub endpoint: Endpoint,
     pub token_endpoint: Endpoint,
@@ -41,6 +42,33 @@ pub struct Config {
 }
 
 impl Config {
+    /// A configuration built in code: the token endpoint is the one the gateway endpoint serves, and no
+    /// certificate authority replaces the system roots.
+    pub fn new(endpoint: Endpoint, credentials: Credentials) -> Self {
+        Self {
+            token_endpoint: endpoint.serving_tokens(),
+            endpoint,
+            credentials,
+            certificate_authority: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_token_endpoint(self, token_endpoint: Endpoint) -> Self {
+        Self {
+            token_endpoint,
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn with_certificate_authority(self, file: PathBuf) -> Self {
+        Self {
+            certificate_authority: Some(file),
+            ..self
+        }
+    }
+
     /// The configuration of this process, every setting from its environment variable.
     pub fn from_env() -> Result<Self, ConfigError> {
         Settings::default().resolve(&Environment::PROCESS)
@@ -49,6 +77,7 @@ impl Config {
 
 /// The settings given in code, each winning over the environment variable of the same setting.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct Settings {
     pub endpoint: Option<Endpoint>,
     pub token_endpoint: Option<Endpoint>,
@@ -122,6 +151,7 @@ impl Environment<'_> {
 
 /// Why a client cannot be configured.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum ConfigError {
     #[error("`{ENDPOINT}` is required and names the gateway a caller reaches")]
     EndpointMissing,
@@ -235,6 +265,7 @@ impl Settings {
 
 /// How a client authenticates at the token endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AuthMethod {
     /// A client assertion a platform projects into a file, which a trusted external issuer signed.
     Federation,
@@ -283,6 +314,7 @@ impl fmt::Display for AuthMethod {
 
 /// What a client proves its identity with at the token endpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Credentials {
     /// A client assertion read from `assertion_file` at every token request, since a platform reprojects it
     /// before it expires.
@@ -301,6 +333,7 @@ pub enum Credentials {
 pub struct ClientId(String);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum ClientIdError {
     #[error("a client id is empty")]
     Empty,
@@ -340,6 +373,7 @@ impl fmt::Display for ClientId {
 pub struct ClientSecret(String);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum ClientSecretError {
     #[error("a client secret is empty")]
     Empty,
@@ -381,6 +415,7 @@ pub struct Endpoint {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum EndpointError {
     #[error("an endpoint is empty")]
     Empty,

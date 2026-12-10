@@ -209,6 +209,7 @@ impl Call {
 pub struct CallTimeout(prost_types::Duration);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum CallTimeoutError {
     #[error("a call timeout must be longer than no time at all")]
     NotPositive,
@@ -240,6 +241,7 @@ impl TryFrom<Duration> for CallTimeout {
 pub struct UserToken(String);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum UserTokenError {
     #[error("a user token is empty")]
     Empty,
@@ -273,6 +275,7 @@ impl fmt::Debug for UserToken {
 pub struct MetadataName(String);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum MetadataNameError {
     #[error("a metadata name is empty")]
     Empty,
@@ -334,6 +337,7 @@ impl fmt::Display for MetadataName {
 pub struct CancelReason(String);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum CancelReasonError {
     #[error("a cancel reason has {characters} characters, more than {MAX_REASON_CHARACTERS}")]
     TooLong { characters: usize },

@@ -6,10 +6,7 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use ostrel_sdk::{
-    Ctx, DeclaredReply, Handled, Handler, HandlerError, Handlers, HandlersError,
-    UndeclaredResult as _,
-};
+use ostrel_sdk::{Ctx, DeclaredReply, Handled, Handler, HandlerError, Handlers, HandlersError};
 use ostrel_testkit::billing_contract::{InvoicesHandler, InvoicesIssueError, pb as billing};
 use ostrel_testkit::example_contract::{
     NoticesAnnounceError, NoticesConfirmError, NoticesHandler, OrdersAmendError, OrdersCancelError,
@@ -71,6 +68,9 @@ pub enum Behaviour {
     AfterCancelledOnFirstAttempt(String),
     /// Answers once the named gate is released.
     Gate(String),
+    /// Answers once the named gate is released, or says `cancelled` and returns if the attempt is stopped:
+    /// a stop that came before the handler started is seen first, whatever state the gate is in.
+    GateUnlessStopped(String),
     /// Panics with the marker once the named gate is released.
     PanicAfterGate { gate: String, marker: String },
     /// Reports its progress once the `report` gate is released, then answers once the `finish` gate is released,
@@ -100,7 +100,7 @@ pub enum Behaviour {
     /// Fails with an error the handler cannot name as one of the op's declared errors, as a handler does
     /// that hit a database error. Only the shipping ops can fail this way.
     Fail,
-    /// Ends `Invoices/Issue` with `HandlerError::undeclared`, through `.undeclared()?` on the error of its own work. Any
+    /// Ends `Invoices/Issue` with `HandlerError::undeclared`, through `?` on the error of its own work. Any
     /// other op answers.
     FailsUndeclared,
     /// Fails the first attempt with the declared error of `Orders/Create` marked retryable, and answers every
@@ -130,6 +130,7 @@ impl Behaviour {
                 format!("after-cancelled-first:{name}:{tag}")
             }
             Self::Gate(name) => format!("gate:{name}:{tag}"),
+            Self::GateUnlessStopped(name) => format!("gate-unless-stopped:{name}:{tag}"),
             Self::PanicAfterGate { gate, marker } => format!("panic-gate:{gate}:{marker}:{tag}"),
             Self::ReportsProgress { report, finish } => {
                 format!("reports:{report}:{finish}:{tag}")
@@ -165,6 +166,7 @@ impl Behaviour {
                 Self::AfterCancelledOnFirstAttempt(name.to_owned())
             }
             (Some("gate"), Some(name)) => Self::Gate(name.to_owned()),
+            (Some("gate-unless-stopped"), Some(name)) => Self::GateUnlessStopped(name.to_owned()),
             (Some("panic-gate"), Some(gate)) => Self::PanicAfterGate {
                 gate: gate.to_owned(),
                 marker: parts
@@ -249,6 +251,7 @@ impl Behaviour {
             | Self::AfterCancelled(_)
             | Self::AfterCancelledOnFirstAttempt(_)
             | Self::Gate(_)
+            | Self::GateUnlessStopped(_)
             | Self::ReportsProgress { .. }
             | Self::ReportsTwice { .. }
             | Self::DeclaredError
@@ -276,6 +279,7 @@ impl Behaviour {
             Self::Answer
             | Self::Hang
             | Self::Gate(_)
+            | Self::GateUnlessStopped(_)
             | Self::ReportsProgress { .. }
             | Self::ReportsTwice { .. }
             | Self::Panic(_)
@@ -340,14 +344,16 @@ impl Warehouse {
                 }
             }
             Behaviour::Gate(name) => self.gates.wait(&name).await,
+            Behaviour::GateUnlessStopped(name) => {
+                tokio::select! {
+                    biased;
+                    _stopped = ctx.cancelled() => (self.report)("cancelled", order_id),
+                    () = self.gates.wait(&name) => {}
+                }
+            }
             Behaviour::ReportsProgress { report, finish } => {
                 self.gates.wait(&report).await;
-                if ctx
-                    .progress(Some(50), &reported_message(order_id, &self.group))
-                    .is_err()
-                {
-                    (self.report)("progress refused", order_id);
-                }
+                ctx.progress(Some(50), &reported_message(order_id, &self.group));
                 tokio::select! {
                     () = self.gates.wait(&finish) => {}
                     _stopped = ctx.cancelled() => (self.report)("cancelled", order_id),
@@ -363,9 +369,7 @@ impl Warehouse {
                     (&second, SECOND_PERCENT, SECOND_REPORT),
                 ] {
                     self.gates.wait(gate).await;
-                    if ctx.progress(Some(percent), message).is_err() {
-                        (self.report)("progress refused", order_id);
-                    }
+                    ctx.progress(Some(percent), message);
                 }
                 tokio::select! {
                     () = self.gates.wait(&finish) => {}
@@ -428,7 +432,7 @@ fn create_failure<E>(
     stock: fn(pb::InsufficientStock) -> E,
 ) -> Option<HandlerError<E>> {
     let out_of_stock = || {
-        HandlerError::from(stock(pb::InsufficientStock {
+        HandlerError::declared(stock(pb::InsufficientStock {
             sku: "A-1".to_owned(),
             available: 0,
         }))
@@ -447,6 +451,7 @@ fn create_failure<E>(
         | Behaviour::AfterCancelled(_)
         | Behaviour::AfterCancelledOnFirstAttempt(_)
         | Behaviour::Gate(_)
+        | Behaviour::GateUnlessStopped(_)
         | Behaviour::PanicAfterGate { .. }
         | Behaviour::ReportsProgress { .. }
         | Behaviour::ReportsTwice { .. }
@@ -501,6 +506,7 @@ pub fn shipping_reply(parcel_id: &str) -> Handled {
         | Behaviour::AfterCancelled(_)
         | Behaviour::AfterCancelledOnFirstAttempt(_)
         | Behaviour::Gate(_)
+        | Behaviour::GateUnlessStopped(_)
         | Behaviour::ReportsProgress { .. }
         | Behaviour::ReportsTwice { .. }
         | Behaviour::Panic(_)
@@ -631,7 +637,7 @@ impl InvoicesHandler for Warehouse {
     ) -> Result<billing::Invoice, HandlerError<InvoicesIssueError>> {
         self.behave(&ctx, &request.order_id).await;
         if Behaviour::of(&request.order_id) == Behaviour::FailsUndeclared {
-            storage_unavailable(&request.order_id).undeclared::<InvoicesIssueError>()?;
+            storage_unavailable(&request.order_id)?;
         }
         Ok(billing::Invoice {
             number: invoice_number(&request.order_id),

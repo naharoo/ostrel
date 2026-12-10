@@ -1790,7 +1790,7 @@ async fn a_generated_client_is_handed_one_result_per_group_and_collects_what_the
 
     let mut branches = NoticesClient::new(&caller)
         .announce(total(0))
-        .timeout(CallTimeout::try_from(LONG_CALL)?)
+        .timeout(LONG_CALL)
         .branches()
         .await
         .map_err(|failure| format!("{failure:?}"))?;
@@ -1850,7 +1850,7 @@ async fn a_generated_client_that_attached_again_midway_is_handed_no_branch_twice
 
     let mut branches = NoticesClient::new(&caller)
         .announce(total(7))
-        .timeout(CallTimeout::try_from(LONG_CALL)?)
+        .timeout(LONG_CALL)
         .branches()
         .await
         .map_err(|failure| format!("{failure:?}"))?;
@@ -1909,7 +1909,7 @@ async fn a_generated_client_whose_broadcast_ends_in_error_is_given_the_error_and
 
     let mut branches = NoticesClient::new(&caller)
         .announce(total(7))
-        .timeout(CallTimeout::try_from(LONG_CALL)?)
+        .timeout(LONG_CALL)
         .branches()
         .await
         .map_err(|failure| format!("{failure:?}"))?;

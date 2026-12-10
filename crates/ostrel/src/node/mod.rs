@@ -59,7 +59,9 @@ use self::embedding::Port;
 use self::listeners::{ListenerUnsupported, servable};
 use self::metered_backend::MeteredBackend;
 use self::readiness::{Readiness, ReadinessCheck};
-use self::serving::{BindFailed, Connections, ListenFailed, serve_port};
+use self::serving::{
+    BindFailed, CONTROL_AND_OPS_STREAM_LIMIT, Connections, ListenFailed, serve_port,
+};
 use self::start::Start;
 pub use self::startup::StartStep;
 use self::startup::{Checkpoints, Started, Taken, ended};
@@ -336,6 +338,7 @@ async fn starting(
                 invalid_ops: Arc::new(|| latest.invalid_op_count()),
             },
         ),
+        CONTROL_AND_OPS_STREAM_LIMIT,
     );
 
     let control_port = if let (Some(_client), Some(control_auth)) =
@@ -475,6 +478,7 @@ async fn starting(
                     (client, clock),
                     config.auth.client.as_ref(),
                 ),
+                listener.max_concurrent_streams_per_connection,
             ));
         }
     }
@@ -487,7 +491,11 @@ async fn starting(
         .transpose()?;
     let data_ports = data_ports
         .into_iter()
-        .map(|(bound_listener, router)| bound_listener.listen().map(|listener| (listener, router)))
+        .map(|(bound_listener, router, streams)| {
+            bound_listener
+                .listen()
+                .map(|listener| (listener, router, streams))
+        })
         .collect::<Result<Vec<_>, _>>()?;
     if let Some((control_listener, admin_api)) = control_port {
         serve_port(
@@ -496,10 +504,18 @@ async fn starting(
             control_listener,
             &served,
             admin_api,
+            CONTROL_AND_OPS_STREAM_LIMIT,
         );
     }
-    for (listener, router) in data_ports {
-        serve_port(&mut ports, "a data listener", listener, &served, router);
+    for (listener, router, max_concurrent_streams) in data_ports {
+        serve_port(
+            &mut ports,
+            "a data listener",
+            listener,
+            &served,
+            router,
+            max_concurrent_streams,
+        );
     }
 
     taken.handed_to_drain();

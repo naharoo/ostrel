@@ -7,7 +7,7 @@ use ostrel_proto::ostrel::gateway::v1::session_server_frame::Frame;
 use ostrel_proto::ostrel::internal::v1::{CallMetadata, ForwardBlob};
 use prost::Message as _;
 
-use crate::gateway::frames::timestamp;
+use crate::gateway::frames::{timestamp, wire_duration};
 use crate::gateway::session::frames::wire_attempt;
 
 /// Why a node can deliver nothing of a call it claimed an attempt of.
@@ -30,6 +30,7 @@ pub fn invocation(
     claimed: &Invocation,
     reg_id: RegId,
     types: &InvocationTypes,
+    time_left: Option<std::time::Duration>,
 ) -> Result<wire::SessionServerFrame, UnreadableInvocation> {
     let metadata = CallMetadata::decode(claimed.metadata.clone())
         .map_err(|_undecodable| UnreadableInvocation::Metadata)?;
@@ -60,6 +61,7 @@ pub fn invocation(
                 .and_then(|interval| prost_types::Duration::try_from(interval).ok()),
             attempt_deadline: claimed.attempt_deadline.map(timestamp),
             reg_id: reg_id.to_string(),
+            time_left: time_left.map(wire_duration),
             request_type: types.request.clone(),
             response_type: types.response.clone(),
             ..wire::Invocation::default()
