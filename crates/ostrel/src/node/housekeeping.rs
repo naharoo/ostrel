@@ -3,7 +3,7 @@
 use std::future::Future;
 use std::time::{Duration, Instant};
 
-use ostrel_backend::{Backend, BackendError};
+use ostrel_backend::{Backend, BackendError, Clock};
 use ostrel_proto::identifiers::NodeId;
 use ostrel_registry::latest_revisions::LatestRevisions;
 
@@ -65,11 +65,12 @@ pub async fn probe_backend(
 pub async fn follow_contracts(
     latest: &LatestRevisions,
     backend: &dyn Backend,
+    clock: &dyn Clock,
     poll_interval: Duration,
     readiness: &Readiness,
 ) {
     latest
-        .follow_announcing(backend, poll_interval, || {
+        .follow_announcing(backend, clock, poll_interval, || {
             readiness.satisfy(ReadinessCheck::ContractsLoaded);
         })
         .await;

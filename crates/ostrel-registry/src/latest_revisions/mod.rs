@@ -12,7 +12,7 @@ use std::time::Duration;
 use ostrel_backend::types::{
     Channel, ContractChange, ContractChanges, Event, EventStream, RevisionNumber, Seq,
 };
-use ostrel_backend::{Backend, BackendError};
+use ostrel_backend::{Backend, BackendError, Clock};
 use ostrel_proto::identifiers::ContractPackage;
 use tokio::time::MissedTickBehavior;
 
@@ -104,8 +104,9 @@ impl LatestRevisions {
     /// Keeps the node's revisions up to date until the returned future is dropped: syncs at once, on every
     /// `ContractsChanged` notification ahead of the node and every `poll_interval`. A failed sync is logged and
     /// retried at the next poll; without notifications, polling alone keeps the node up to date.
-    pub async fn follow(&self, backend: &dyn Backend, poll_interval: Duration) {
-        self.follow_announcing(backend, poll_interval, || {}).await;
+    pub async fn follow(&self, backend: &dyn Backend, clock: &dyn Clock, poll_interval: Duration) {
+        self.follow_announcing(backend, clock, poll_interval, || {})
+            .await;
     }
 
     /// As [`follow`](Self::follow), and calls `announce` once, when the subscription is taken (or refused) and
@@ -113,9 +114,11 @@ impl LatestRevisions {
     pub async fn follow_announcing(
         &self,
         backend: &dyn Backend,
+        clock: &dyn Clock,
         poll_interval: Duration,
         announce: impl FnOnce(),
     ) {
+        let _ = clock;
         let mut notifications = backend
             .subscribe(&[Channel::Contracts])
             .await

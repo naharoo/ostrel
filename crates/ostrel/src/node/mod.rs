@@ -637,6 +637,7 @@ async fn housekeeping_loops(loops: Loops<'_>) {
             housekeeping::follow_contracts(
                 latest,
                 backend,
+                clock.local(),
                 config.housekeeping.contracts_poll_interval.as_duration(),
                 &readiness,
             ),

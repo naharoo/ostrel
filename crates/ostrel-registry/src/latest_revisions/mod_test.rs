@@ -1,9 +1,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ostrel_backend::BackendError;
 use ostrel_backend::types::{RevisionNumber, Seq};
-use ostrel_proto::identifiers::ContractPackage;
+use ostrel_backend::{BackendError, ManualClock};
+use ostrel_proto::identifiers::{ContractPackage, Ts};
 use prost_reflect::DescriptorPool;
 
 use super::*;
@@ -12,6 +12,19 @@ use crate::pipeline::test_support::{V1, V1_ADDITIVE, orders_set, rules, rules_of
 use crate::test_backend::{FakeBackend, revision_write};
 
 const POLL: Duration = Duration::from_secs(10);
+const A_MILLISECOND: Duration = Duration::from_millis(1);
+
+/// The clock the follower of a test polls by: it stands still until the test moves it.
+fn a_clock() -> Arc<ManualClock> {
+    Arc::new(ManualClock::new(
+        Ts::try_from(1_800_000_000_000_000).expect("an instant"),
+    ))
+}
+
+/// Lets spawned tasks run until the follower waits on `clock` for its next poll.
+async fn until_waiting_for_the_poll(clock: &ManualClock) {
+    until(|| clock.sleepers() == 1).await;
+}
 
 fn revision(number: u32) -> RevisionNumber {
     RevisionNumber::try_from(number).unwrap()
@@ -274,11 +287,16 @@ async fn a_sync_that_cannot_read_the_backend_changes_nothing() {
 #[tokio::test(start_paused = true)]
 async fn following_loads_what_is_there_at_once() {
     let backend = Arc::new(FakeBackend::new());
+    let clock = a_clock();
     backend.store(revision_write(&package(), &orders_set(V1)));
     let revisions = Arc::new(LatestRevisions::new(rules()));
     let follower = tokio::spawn({
-        let (backend, revisions) = (Arc::clone(&backend), Arc::clone(&revisions));
-        async move { revisions.follow(backend.as_ref(), POLL).await }
+        let (backend, revisions, clock) = (
+            Arc::clone(&backend),
+            Arc::clone(&revisions),
+            Arc::clone(&clock),
+        );
+        async move { revisions.follow(backend.as_ref(), &*clock, POLL).await }
     });
 
     until(|| revisions.contract(&package()).is_some()).await;
@@ -288,10 +306,15 @@ async fn following_loads_what_is_there_at_once() {
 #[tokio::test(start_paused = true)]
 async fn a_notification_updates_the_node_before_the_next_poll() {
     let backend = Arc::new(FakeBackend::new());
+    let clock = a_clock();
     let revisions = Arc::new(LatestRevisions::new(rules()));
     let follower = tokio::spawn({
-        let (backend, revisions) = (Arc::clone(&backend), Arc::clone(&revisions));
-        async move { revisions.follow(backend.as_ref(), POLL).await }
+        let (backend, revisions, clock) = (
+            Arc::clone(&backend),
+            Arc::clone(&revisions),
+            Arc::clone(&clock),
+        );
+        async move { revisions.follow(backend.as_ref(), &*clock, POLL).await }
     });
     until(|| backend.contracts_calls() == 1).await;
     let started = tokio::time::Instant::now();
@@ -306,18 +329,27 @@ async fn a_notification_updates_the_node_before_the_next_poll() {
 #[tokio::test(start_paused = true)]
 async fn without_notifications_polling_updates_the_node_within_the_poll_interval() {
     let backend = Arc::new(FakeBackend::new());
+    let clock = a_clock();
     backend.drop_notifications();
     let revisions = Arc::new(LatestRevisions::new(rules()));
     let follower = tokio::spawn({
-        let (backend, revisions) = (Arc::clone(&backend), Arc::clone(&revisions));
-        async move { revisions.follow(backend.as_ref(), POLL).await }
+        let (backend, revisions, clock) = (
+            Arc::clone(&backend),
+            Arc::clone(&revisions),
+            Arc::clone(&clock),
+        );
+        async move { revisions.follow(backend.as_ref(), &*clock, POLL).await }
     });
     until(|| backend.contracts_calls() == 1).await;
 
     backend.store(revision_write(&package(), &orders_set(V1)));
-    tokio::time::advance(POLL.checked_sub(Duration::from_millis(1)).unwrap()).await;
+    until_waiting_for_the_poll(&clock).await;
+    clock.advance(POLL - A_MILLISECOND).unwrap();
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
     let before_the_poll = revisions.contract(&package()).is_some();
-    tokio::time::advance(Duration::from_millis(1)).await;
+    clock.advance(A_MILLISECOND).unwrap();
 
     until(|| revisions.contract(&package()).is_some()).await;
     assert!(!before_the_poll, "nothing was loaded before the poll");
@@ -327,19 +359,26 @@ async fn without_notifications_polling_updates_the_node_within_the_poll_interval
 #[tokio::test(start_paused = true)]
 async fn following_survives_a_backend_that_fails_for_a_while() {
     let backend = Arc::new(FakeBackend::new());
+    let clock = a_clock();
     backend.drop_notifications();
     backend.store(revision_write(&package(), &orders_set(V1)));
     backend.fail_contracts_reads(2);
     let revisions = Arc::new(LatestRevisions::new(rules()));
     let follower = tokio::spawn({
-        let (backend, revisions) = (Arc::clone(&backend), Arc::clone(&revisions));
-        async move { revisions.follow(backend.as_ref(), POLL).await }
+        let (backend, revisions, clock) = (
+            Arc::clone(&backend),
+            Arc::clone(&revisions),
+            Arc::clone(&clock),
+        );
+        async move { revisions.follow(backend.as_ref(), &*clock, POLL).await }
     });
 
     until(|| backend.contracts_calls() == 1).await;
-    tokio::time::advance(POLL).await;
+    until_waiting_for_the_poll(&clock).await;
+    clock.advance(POLL).unwrap();
     until(|| backend.contracts_calls() == 2).await;
-    tokio::time::advance(POLL).await;
+    until_waiting_for_the_poll(&clock).await;
+    clock.advance(POLL).unwrap();
 
     until(|| revisions.contract(&package()).is_some()).await;
     follower.abort();
@@ -348,16 +387,22 @@ async fn following_survives_a_backend_that_fails_for_a_while() {
 #[tokio::test(start_paused = true)]
 async fn following_without_a_subscription_relies_on_polling() {
     let backend = Arc::new(FakeBackend::new());
+    let clock = a_clock();
     backend.refuse_subscriptions();
     let revisions = Arc::new(LatestRevisions::new(rules()));
     let follower = tokio::spawn({
-        let (backend, revisions) = (Arc::clone(&backend), Arc::clone(&revisions));
-        async move { revisions.follow(backend.as_ref(), POLL).await }
+        let (backend, revisions, clock) = (
+            Arc::clone(&backend),
+            Arc::clone(&revisions),
+            Arc::clone(&clock),
+        );
+        async move { revisions.follow(backend.as_ref(), &*clock, POLL).await }
     });
     until(|| backend.contracts_calls() == 1).await;
 
     backend.store(revision_write(&package(), &orders_set(V1)));
-    tokio::time::advance(POLL).await;
+    until_waiting_for_the_poll(&clock).await;
+    clock.advance(POLL).unwrap();
 
     until(|| revisions.contract(&package()).is_some()).await;
     follower.abort();
@@ -366,17 +411,23 @@ async fn following_without_a_subscription_relies_on_polling() {
 #[tokio::test(start_paused = true)]
 async fn when_notifications_end_polling_keeps_the_node_up_to_date() {
     let backend = Arc::new(FakeBackend::new());
+    let clock = a_clock();
     let revisions = Arc::new(LatestRevisions::new(rules()));
     let follower = tokio::spawn({
-        let (backend, revisions) = (Arc::clone(&backend), Arc::clone(&revisions));
-        async move { revisions.follow(backend.as_ref(), POLL).await }
+        let (backend, revisions, clock) = (
+            Arc::clone(&backend),
+            Arc::clone(&revisions),
+            Arc::clone(&clock),
+        );
+        async move { revisions.follow(backend.as_ref(), &*clock, POLL).await }
     });
     until(|| backend.contracts_calls() == 1).await;
     backend.end_subscriptions();
     until(|| backend.dropped_subscriptions() == 1).await;
 
     backend.store(revision_write(&package(), &orders_set(V1)));
-    tokio::time::advance(POLL).await;
+    until_waiting_for_the_poll(&clock).await;
+    clock.advance(POLL).unwrap();
 
     until(|| revisions.contract(&package()).is_some()).await;
     follower.abort();
@@ -385,10 +436,15 @@ async fn when_notifications_end_polling_keeps_the_node_up_to_date() {
 #[tokio::test(start_paused = true)]
 async fn a_notification_the_node_has_already_seen_is_ignored() {
     let backend = Arc::new(FakeBackend::new());
+    let clock = a_clock();
     let revisions = Arc::new(LatestRevisions::new(rules()));
     let follower = tokio::spawn({
-        let (backend, revisions) = (Arc::clone(&backend), Arc::clone(&revisions));
-        async move { revisions.follow(backend.as_ref(), POLL).await }
+        let (backend, revisions, clock) = (
+            Arc::clone(&backend),
+            Arc::clone(&revisions),
+            Arc::clone(&clock),
+        );
+        async move { revisions.follow(backend.as_ref(), &*clock, POLL).await }
     });
     until(|| backend.contracts_calls() == 1).await;
 
@@ -417,19 +473,21 @@ struct Announcements {
 
 fn announcing_follower(
     backend: &Arc<FakeBackend>,
+    clock: &Arc<ManualClock>,
     revisions: &Arc<LatestRevisions>,
     announcements: &Arc<Announcements>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn({
-        let (backend, revisions, announcements) = (
+        let (backend, clock, revisions, announcements) = (
             Arc::clone(backend),
+            Arc::clone(clock),
             Arc::clone(revisions),
             Arc::clone(announcements),
         );
         async move {
             let seen = Arc::clone(&backend);
             revisions
-                .follow_announcing(backend.as_ref(), POLL, move || {
+                .follow_announcing(backend.as_ref(), &*clock, POLL, move || {
                     let before = announcements
                         .made
                         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -454,10 +512,11 @@ fn announced(announcements: &Announcements) -> u32 {
 #[tokio::test(start_paused = true)]
 async fn a_follower_announces_itself_only_once_its_subscription_is_taken() {
     let backend = Arc::new(FakeBackend::new());
+    let clock = a_clock();
     let subscription = backend.hold_subscriptions();
     let revisions = Arc::new(LatestRevisions::new(rules()));
     let announcements = Arc::new(Announcements::default());
-    let follower = announcing_follower(&backend, &revisions, &announcements);
+    let follower = announcing_follower(&backend, &clock, &revisions, &announcements);
     until(|| backend.subscribe_calls() == 1).await;
     for _ in 0..100 {
         tokio::task::yield_now().await;
@@ -485,9 +544,10 @@ async fn a_follower_announces_itself_only_once_its_subscription_is_taken() {
 #[tokio::test(start_paused = true)]
 async fn a_follower_announces_itself_only_once_its_first_sync_ran() {
     let backend = Arc::new(FakeBackend::new());
+    let clock = a_clock();
     let revisions = Arc::new(LatestRevisions::new(rules()));
     let announcements = Arc::new(Announcements::default());
-    let follower = announcing_follower(&backend, &revisions, &announcements);
+    let follower = announcing_follower(&backend, &clock, &revisions, &announcements);
 
     until(|| announced(&announcements) == 1).await;
 
@@ -504,10 +564,11 @@ async fn a_follower_announces_itself_only_once_its_first_sync_ran() {
 #[tokio::test(start_paused = true)]
 async fn a_follower_without_a_subscription_announces_itself_after_its_first_sync() {
     let backend = Arc::new(FakeBackend::new());
+    let clock = a_clock();
     backend.refuse_subscriptions();
     let revisions = Arc::new(LatestRevisions::new(rules()));
     let announcements = Arc::new(Announcements::default());
-    let follower = announcing_follower(&backend, &revisions, &announcements);
+    let follower = announcing_follower(&backend, &clock, &revisions, &announcements);
 
     until(|| announced(&announcements) == 1).await;
 
@@ -523,15 +584,18 @@ async fn a_follower_without_a_subscription_announces_itself_after_its_first_sync
 #[tokio::test(start_paused = true)]
 async fn a_follower_announces_itself_once_however_many_syncs_follow() {
     let backend = Arc::new(FakeBackend::new());
+    let clock = a_clock();
     backend.drop_notifications();
     let revisions = Arc::new(LatestRevisions::new(rules()));
     let announcements = Arc::new(Announcements::default());
-    let follower = announcing_follower(&backend, &revisions, &announcements);
+    let follower = announcing_follower(&backend, &clock, &revisions, &announcements);
     until(|| announced(&announcements) == 1).await;
 
-    tokio::time::advance(POLL).await;
+    until_waiting_for_the_poll(&clock).await;
+    clock.advance(POLL).unwrap();
     until(|| backend.contracts_calls() == 2).await;
-    tokio::time::advance(POLL).await;
+    until_waiting_for_the_poll(&clock).await;
+    clock.advance(POLL).unwrap();
     until(|| backend.contracts_calls() == 3).await;
 
     assert_eq!(announced(&announcements), 1);

@@ -140,7 +140,13 @@ async fn a_node_is_not_ready_for_contracts_until_its_follower_has_taken_its_subs
     let hold = backend.faults().hold_calls();
     let readiness = Readiness::starting();
     let latest = latest_revisions();
-    let following = follow_contracts(&latest, &backend, Duration::from_hours(1), &readiness);
+    let following = follow_contracts(
+        &latest,
+        &backend,
+        &SystemClock,
+        Duration::from_hours(1),
+        &readiness,
+    );
     let watching = async {
         hold.until_calls(1).await;
         let while_held = contracts_loaded(&readiness);
