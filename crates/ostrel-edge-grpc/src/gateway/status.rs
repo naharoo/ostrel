@@ -7,7 +7,9 @@ use ostrel_core::admission::rejection::Rejection;
 use ostrel_core::cancellation::{CancelReason, CancelReasonError};
 use ostrel_core::responders::InvalidProgressReport;
 use ostrel_core::sdk_support::SdkError;
-use ostrel_proto::identifiers::{AttemptNumberError, CallId, GroupNameError, IdError, OpIdError};
+use ostrel_proto::identifiers::{
+    AttemptNumberError, CallId, GroupNameError, IdError, OpId, OpIdError,
+};
 use ostrel_proto::ostrel::gateway::v1::RejectReason;
 use tonic::{Code, Status};
 
@@ -128,6 +130,16 @@ impl fmt::Display for ProtocolViolation {
 /// The call a frame names.
 pub fn parse_call_id(call_id: &str) -> Result<CallId, ProtocolViolation> {
     call_id.parse().map_err(ProtocolViolation::NotACallId)
+}
+
+/// The op an attach expects its call to be of; none when the header names none.
+pub fn parse_expected_op(op: &str) -> Result<Option<OpId>, ProtocolViolation> {
+    if op.is_empty() {
+        return Ok(None);
+    }
+    op.parse()
+        .map(Some)
+        .map_err(ProtocolViolation::NotAnExpectedOpId)
 }
 
 /// The reason a cancel frame gives.

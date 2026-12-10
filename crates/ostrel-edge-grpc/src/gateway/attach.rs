@@ -6,7 +6,7 @@ use ostrel_core::admission::caller::Caller;
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::attachments::Attached;
 use ostrel_core::call_log::CallLogContext;
-use ostrel_proto::identifiers::CallId;
+use ostrel_proto::identifiers::{CallId, OpId};
 use ostrel_proto::ostrel::gateway::v1::{
     AttachClientFrame, AttachHeader, InvokeServerFrame, attach_client_frame,
 };
@@ -20,7 +20,9 @@ use crate::gateway::frame_stream::{
     ClientFrames, FrameSink, FrameStream, frame_channel, next_frame,
 };
 use crate::gateway::frames::{attached, final_outcome, finished_frame};
-use crate::gateway::status::{ProtocolViolation, parse_call_id, parse_cancel_reason};
+use crate::gateway::status::{
+    ProtocolViolation, parse_call_id, parse_cancel_reason, parse_expected_op,
+};
 
 /// Serves one `Attach` of a caller the node authenticated: it reads the attach header and waits on the call
 /// it names for the party, with a deadline of the attachment's own. Only a frame the protocol does not allow
@@ -34,6 +36,8 @@ pub(crate) async fn serve(
 ) -> Result<FrameStream<InvokeServerFrame>, Status> {
     let header = first_header(&mut frames).await?;
     let call_id = parse_call_id(&header.call_id).map_err(|not_a_call| not_a_call.status())?;
+    let expected_op =
+        parse_expected_op(&header.expected_op).map_err(|not_an_op| not_an_op.status())?;
     let (sink, stream) = frame_channel();
     let service = service.clone();
     tokio::spawn(async move {
@@ -41,7 +45,7 @@ pub(crate) async fn serve(
             &service,
             &authenticated,
             header,
-            call_id,
+            (call_id, expected_op),
             (branches, progress),
             frames,
             &sink,
@@ -82,7 +86,7 @@ async fn converse(
     service: &GatewayService,
     authenticated: &AuthenticatedCaller,
     header: AttachHeader,
-    call_id: CallId,
+    named_call: (CallId, Option<OpId>),
     caller_frames: (BranchFrames, ProgressFrames),
     frames: ClientFrames<AttachClientFrame>,
     sink: &FrameSink<InvokeServerFrame>,
@@ -101,7 +105,7 @@ async fn converse(
     wait(
         service,
         party,
-        call_id,
+        named_call,
         timeout,
         caller_frames,
         frames,
@@ -113,7 +117,7 @@ async fn converse(
 async fn wait(
     service: &GatewayService,
     party: Caller,
-    call_id: CallId,
+    (call_id, expected_op): (CallId, Option<OpId>),
     timeout: Option<Duration>,
     (branches, progress): (BranchFrames, ProgressFrames),
     frames: ClientFrames<AttachClientFrame>,
@@ -123,7 +127,7 @@ async fn wait(
         party.clone(),
         call_id,
         timeout,
-        None,
+        expected_op,
         service.authentication.listener().clone(),
     )
     .await

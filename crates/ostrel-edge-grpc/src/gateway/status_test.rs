@@ -135,7 +135,7 @@ fn a_cancel_request_that_names_no_call_is_refused() {
 #[test]
 fn a_key_selector_whose_op_is_not_an_op_id_is_refused_naming_why() {
     let error = ""
-        .parse::<ostrel_proto::identifiers::OpId>()
+        .parse::<OpId>()
         .expect_err("empty");
 
     let status = ProtocolViolation::NotAnOpId(error).status();

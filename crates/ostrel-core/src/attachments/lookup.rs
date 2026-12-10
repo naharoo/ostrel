@@ -14,6 +14,9 @@ use ostrel_proto::ostrel::gateway::v1::{
 
 pub use ostrel_backend::types::{CallState, TtlError};
 
+/// The detail code of the refusal of an attach that expected another op than the call's.
+const ATTACH_OP_MISMATCH: &str = "ATTACH_OP_MISMATCH";
+
 /// The detail a caller gets instead of anything the node knows about a record it cannot read, or about a
 /// Backend that failed.
 const INTERNAL: &str = "internal error";
@@ -174,7 +177,11 @@ impl CallRefused {
     pub fn outcome(&self) -> Outcome {
         match self {
             Self::NotFound { .. } => rejected(RejectReason::NotFound, UNKNOWN_CALL.to_owned()),
-            Self::OtherOp { .. } => rejected(RejectReason::NotFound, UNKNOWN_CALL.to_owned()),
+            Self::OtherOp {
+                call_id,
+                expected,
+                actual,
+            } => other_op_outcome(*call_id, expected, actual),
             Self::Deadline { error, .. } => {
                 rejected(RejectReason::InvalidArgument, error.to_string())
             }
@@ -212,6 +219,37 @@ pub(crate) fn result_expired_outcome(
         attempts,
         call_id: call_id.to_string(),
         ..Outcome::default()
+    }
+}
+
+/// What a party is told when it expected another op than the call's: the attach rule has admitted it, so it
+/// may be told which op the call is of. The call itself is untouched.
+fn other_op_outcome(call_id: CallId, expected: &OpId, actual: &OpId) -> Outcome {
+    Outcome {
+        code: OutcomeCode::IdempotencyConflict.into(),
+        executed: Executed::No.into(),
+        detail: format!("the call is of {actual}, not of the expected {expected}"),
+        detail_code: ATTACH_OP_MISMATCH.to_owned(),
+        call_id: call_id.to_string(),
+        ..Outcome::default()
+    }
+}
+
+/// The record's op is the one the party expected, or the refusal that says it is not.
+pub(super) fn ensure_op(
+    call_id: CallId,
+    record: &CallRecord,
+    expected: &OpId,
+) -> Result<(), CallRefused> {
+    let actual = op_of(call_id, &record.init.op_id)?;
+    if &actual == expected {
+        Ok(())
+    } else {
+        Err(CallRefused::OtherOp {
+            call_id,
+            expected: expected.clone(),
+            actual,
+        })
     }
 }
 
