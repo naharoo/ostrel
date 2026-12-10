@@ -225,17 +225,17 @@ async fn an_attempt_a_welcome_says_ended_while_the_session_was_down_is_stopped_a
             ..welcome()
         }))
         .await;
-    assert_eq!(
-        second.heartbeat().await,
-        wire::Heartbeat::default(),
-        "the attempt that ended is not listed as in flight"
-    );
     second.send(registered("registration")).await;
 
     assert_eq!(
         second.grant().await.n,
         2,
         "the attempt that ended holds no credit"
+    );
+    assert_eq!(
+        second.heartbeat().await,
+        wire::Heartbeat::default(),
+        "the attempt that ended is not listed as in flight"
     );
     assert_eq!(
         observed.lock().expect("the test's own cell").clone(),
@@ -622,11 +622,11 @@ async fn a_responder_that_shuts_down_while_it_has_no_session_drains_on_the_one_i
     let mut second = node.session().await;
     second.hello().await;
     second.send(server::Frame::Welcome(welcome())).await;
-    second.heartbeat().await;
+    second.drain().await;
 
     second.send(registered("registration")).await;
 
-    second.drain().await;
+    second.heartbeat().await;
     gate.add_permits(1);
     let result = second.result().await;
     second.send(result_ack(CALL, 1, true, false)).await;

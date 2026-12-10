@@ -266,16 +266,46 @@ fn heartbeat_of_the_held_attempt() -> wire::Heartbeat {
     }
 }
 
+/// What a resumed responder asks of the node with the credits of the one registration, whose attempt holds
+/// one of the two.
+fn grant_of_the_one_free_credit() -> wire::GrantInvocations {
+    wire::GrantInvocations {
+        reg_id: REG.to_owned(),
+        n: 1,
+    }
+}
+
 #[tokio::test(start_paused = true)]
-async fn a_resumed_session_heartbeats_as_it_opens_before_any_interval_passes() {
+async fn a_resumed_session_heartbeats_once_the_node_confirmed_its_registrations_and_the_credits_were_granted_before_any_interval_passes()
+ {
     let (_running, mut second) = reconnecting_with_an_attempt_in_flight().await;
     let welcomed_at = Instant::now();
     second.send(server::Frame::Welcome(welcome())).await;
+    second.send(registered("registration")).await;
 
+    let grant = second.grant().await;
     let heartbeat = second.heartbeat().await;
 
     assert_eq!(welcomed_at.elapsed(), Duration::ZERO);
+    assert_eq!(grant, grant_of_the_one_free_credit());
     assert_eq!(heartbeat, heartbeat_of_the_held_attempt());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resumed_session_writes_no_heartbeat_before_the_node_confirmed_its_registrations() {
+    let (_running, mut second) = reconnecting_with_an_attempt_in_flight().await;
+    second.send(server::Frame::Welcome(welcome())).await;
+    settled().await;
+    assert_eq!(
+        second.written(),
+        Vec::new(),
+        "the registrations the node has not confirmed hold no credit to advertise"
+    );
+
+    second.send(registered("registration")).await;
+
+    assert_eq!(second.grant().await, grant_of_the_one_free_credit());
+    assert_eq!(second.heartbeat().await, heartbeat_of_the_held_attempt());
 }
 
 #[tokio::test(start_paused = true)]
@@ -283,6 +313,8 @@ async fn after_the_heartbeat_of_a_resume_the_next_comes_one_interval_later() {
     let (_running, mut second) = reconnecting_with_an_attempt_in_flight().await;
     let welcomed_at = Instant::now();
     second.send(server::Frame::Welcome(welcome())).await;
+    second.send(registered("registration")).await;
+    second.grant().await;
     second.heartbeat().await;
     let first_beat = Instant::now();
     second.send(heartbeat_ack(vec![])).await;
@@ -307,10 +339,13 @@ async fn a_responder_that_asked_to_resume_and_is_welcomed_by_a_node_without_the_
         .await;
 
     let register = second.register().await;
+    second.send(registered(&register.reg_ref)).await;
+    let grant = second.grant().await;
     let heartbeat = second.heartbeat().await;
 
     assert_eq!(welcomed_at.elapsed(), Duration::ZERO);
     assert_eq!(register.reg_id, "", "the registration is asked for afresh");
+    assert_eq!(grant, grant_of_the_one_free_credit());
     assert_eq!(heartbeat, heartbeat_of_the_held_attempt());
 }
 
@@ -1140,9 +1175,9 @@ async fn a_session_that_breaks_while_an_attempt_is_in_flight_is_drained_again_on
         .send(server::Frame::Welcome(welcome_listing_drain_ack()))
         .await;
 
-    assert_eq!(second.heartbeat().await, heartbeat_of_the_held_attempt());
     assert_eq!(second.drain().await, wire::Drain {});
     second.send(registered("registration")).await;
+    assert_eq!(second.heartbeat().await, heartbeat_of_the_held_attempt());
     second.send(drained()).await;
     gate.add_permits(1);
     second.result_acking_heartbeats().await;
@@ -2205,7 +2240,6 @@ async fn a_resumed_session_restores_every_registration_and_grants_what_each_has_
     let mut second = node.session().await;
     let hello = second.hello().await;
     second.send(server::Frame::Welcome(welcome())).await;
-    assert_eq!(second.heartbeat().await, heartbeat_of_the_held_attempt());
     second.send(registered_as("registration", REG)).await;
     second
         .send(registered_as("registration-1", REG_BILLING))
@@ -2221,6 +2255,7 @@ async fn a_resumed_session_restores_every_registration_and_grants_what_each_has_
     );
     assert_eq!(second.grant().await, grant_of(REG, 1));
     assert_eq!(second.grant().await, grant_of(REG_BILLING, 1));
+    assert_eq!(second.heartbeat().await, heartbeat_of_the_held_attempt());
     settled().await;
     assert_eq!(second.written(), Vec::new());
 }
@@ -2695,11 +2730,6 @@ async fn a_held_cancellation_the_welcome_of_the_replacing_session_says_is_gone_i
     let (mut second, _resume) = resumed_with(&node, first, gone).await;
 
     assert_eq!(
-        second.heartbeat().await,
-        wire::Heartbeat::default(),
-        "the gone attempt is not listed"
-    );
-    assert_eq!(
         second.grant().await.n,
         1,
         "the credit of a gone attempt is free"
@@ -2707,7 +2737,12 @@ async fn a_held_cancellation_the_welcome_of_the_replacing_session_says_is_gone_i
     assert_eq!(
         second.heartbeat().await,
         wire::Heartbeat::default(),
-        "the next frame after the grant is the periodic heartbeat, which lists no attempt, so nothing was sent for a gone attempt"
+        "the gone attempt is not listed"
+    );
+    assert_eq!(
+        second.heartbeat().await,
+        wire::Heartbeat::default(),
+        "the next frame after the first heartbeat is the periodic one, which lists no attempt, so nothing was sent for a gone attempt"
     );
     assert_eq!(second.written(), Vec::new());
 }
@@ -2917,12 +2952,16 @@ async fn an_invocation_through_a_registration_of_an_earlier_session_the_node_has
     let mut second = node.session().await;
     second.hello().await;
     second.send(server::Frame::Welcome(welcome())).await;
-    assert_eq!(second.heartbeat().await, wire::Heartbeat::default());
 
     second
         .send(invocation_through(REG, CALL, 1, CREATE, b"stale"))
         .await;
     second.send(registered("registration")).await;
+    assert_eq!(
+        second.heartbeat().await,
+        heartbeat_of_the_held_attempt(),
+        "the attempt that failed is in flight until its result is accepted"
+    );
     let stale = second.result().await;
 
     assert_eq!(stale.r#ref, Some(wire_attempt(&attempt(CALL, 1))));
