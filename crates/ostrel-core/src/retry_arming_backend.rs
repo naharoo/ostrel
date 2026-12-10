@@ -129,11 +129,14 @@ impl Backend for RetryArmingBackend {
 
     async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion> {
         let completion = self.inner.complete(a, r, next.clone()).await?;
+        self.timers.after_completion(a, &next, &completion);
         Ok(completion)
     }
 
     async fn resolve(&self, r: Resolve) -> Result<Transition> {
-        self.inner.resolve(r).await
+        let transition = self.inner.resolve(r.clone()).await?;
+        self.timers.after_resolve(&r, &transition);
+        Ok(transition)
     }
 
     async fn progress(&self, p: &[AttemptProgress]) -> Result<Vec<AttemptState>> {
