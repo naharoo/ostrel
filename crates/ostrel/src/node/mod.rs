@@ -32,6 +32,7 @@ use ostrel_core::attachments::Attachments;
 use ostrel_core::call_authz::CallAuthz;
 use ostrel_core::cancellation::Cancellations;
 use ostrel_core::dispatch::group_selection::GroupDraw;
+use ostrel_core::dispatch::retry_timers::{RetryTimerQueue, retry_timers};
 use ostrel_core::dispatch::{Dispatcher, WAITER_CAP, Waiters};
 use ostrel_core::jitter::IntervalJitter;
 use ostrel_core::metrics::{BuildInfo, Metrics};
@@ -39,6 +40,7 @@ use ostrel_core::node_clock::{BACKEND_TIME_REFRESH_INTERVAL, NodeClock};
 use ostrel_core::node_lease::NodeLease;
 use ostrel_core::reapers::Reapers;
 use ostrel_core::responders::{ResponderSessions, wake_channel};
+use ostrel_core::retry_arming_backend::RetryArmingBackend;
 use ostrel_core::retry_decision::BackoffDraw;
 use ostrel_core::sdk_support::SupportWindow;
 use ostrel_core::span_id_draw::SpanIdDraw;
@@ -253,8 +255,11 @@ async fn starting(
             protocol: version::gateway_protocol(),
         },
     ));
+    let (timers, retry_queue) = retry_timers();
+    let arming: &'static dyn Backend =
+        Box::leak(Box::new(RetryArmingBackend::new(unmeasured, timers)));
     let backend: &'static dyn Backend = Box::leak(Box::new(MeteredBackend::new(
-        unmeasured,
+        arming,
         clock,
         Arc::clone(&metrics),
     )));
@@ -310,6 +315,7 @@ async fn starting(
         kind: opened.kind,
         stop: switch.stopper(),
         metrics: Arc::clone(&metrics),
+        retry_queue,
     });
     tokio::pin!(loops);
     let mut housekeeping = Housekeeping::new(switch, loops);
@@ -552,6 +558,7 @@ struct Loops<'a> {
     kind: BackendKind,
     stop: Stopper,
     metrics: Arc<Metrics>,
+    retry_queue: RetryTimerQueue,
 }
 
 /// Every loop a node runs while it serves, driven together until the housekeeping switch is flipped. The
@@ -572,6 +579,7 @@ async fn housekeeping_loops(loops: Loops<'_>) {
         kind,
         stop,
         metrics,
+        retry_queue,
     } = loops;
     let reapers = Reapers::new(
         backend,
@@ -581,6 +589,8 @@ async fn housekeeping_loops(loops: Loops<'_>) {
         IntervalJitter::UNIFORM,
     )
     .measured_by(metrics);
+    let timing_retries = Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM)
+        .backing_off_by(BackoffDraw::UNIFORM);
     let sweepers = Sweepers::new(backend, &config.housekeeping, IntervalJitter::UNIFORM);
     let [
         node_lease,
@@ -623,6 +633,10 @@ async fn housekeeping_loops(loops: Loops<'_>) {
         ),
         stopped(
             clock.follow(backend, BACKEND_TIME_REFRESH_INTERVAL),
+            stop.clone().signal()
+        ),
+        stopped(
+            timing_retries.serve_retry_timers(retry_queue),
             stop.clone().signal()
         ),
         housekeeping::probe_backend(backend, &readiness, stop.clone().signal()),

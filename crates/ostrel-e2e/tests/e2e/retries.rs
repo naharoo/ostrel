@@ -138,7 +138,7 @@ async fn a_calls_failure_after_the_attempts_its_caller_allows_is_the_last_outcom
 -> Test {
     let cluster = cluster_with(retrying(
         1,
-        ostrel_e2e::config_options::RetrySpec {
+        RetrySpec {
             prefer_different_responder: Some(false),
             ..retry_policy()
         },
