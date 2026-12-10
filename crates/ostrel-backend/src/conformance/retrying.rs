@@ -133,10 +133,13 @@ pub(super) fn leading_to(call: CallMove, led_to: LedTo) -> CallMove {
     CallMove { led_to, ..call }
 }
 
-/// The retry of an attempt that ended with the outcome a failing party decided with `code`.
-pub(super) fn retrying_after(code: OutcomeCode) -> LedTo {
+/// The retry of an attempt that ended with the outcome a failing party decided with `code`: the retry is
+/// attempt `attempt` and due at `at`.
+pub(super) fn retrying_after(code: OutcomeCode, attempt: u32, at: Ts) -> LedTo {
     LedTo::Retry {
         outcome: decided(code, ""),
+        attempt: number(attempt),
+        at,
     }
 }
 
@@ -479,7 +482,9 @@ pub async fn f37_a_retry_ends_the_attempt_and_the_call_waits_in_backoff_until_on
                 leading_to(
                     call_moved(CallState::Running, CallState::Backoff, None),
                     LedTo::Retry {
-                        outcome: ended.clone()
+                        outcome: ended.clone(),
+                        attempt: number(2),
+                        at: retry_at
                     }
                 ),
                 vec![attempt_moved(
@@ -667,7 +672,7 @@ pub async fn f84_a_pre_claim_no_responders_or_overloaded_with_a_retry_goes_to_ba
             applied(
                 leading_to(
                     call_moved(CallState::Queued, CallState::Backoff, None),
-                    retrying_after(code)
+                    retrying_after(code, 2, retry_at)
                 ),
                 Vec::new()
             ),
@@ -701,7 +706,7 @@ pub async fn f84_a_pre_claim_no_responders_or_overloaded_with_a_retry_goes_to_ba
         applied(
             leading_to(
                 call_moved(CallState::Waiting, CallState::Backoff, None),
-                retrying_after(OutcomeCode::NoResponders)
+                retrying_after(OutcomeCode::NoResponders, 2, retry_at)
             ),
             Vec::new()
         ),
@@ -726,7 +731,7 @@ pub async fn f84_a_pre_claim_no_responders_or_overloaded_with_a_retry_goes_to_ba
         applied(
             leading_to(
                 call_moved(CallState::Admitted, CallState::Backoff, None),
-                retrying_after(OutcomeCode::NoResponders)
+                retrying_after(OutcomeCode::NoResponders, 2, retry_at)
             ),
             Vec::new()
         ),
@@ -771,7 +776,7 @@ pub async fn f85_a_retry_due_with_no_usable_group_retries_again_or_ends_the_call
         applied(
             leading_to(
                 call_moved(CallState::Backoff, CallState::Backoff, None),
-                retrying_after(OutcomeCode::NoResponders)
+                retrying_after(OutcomeCode::NoResponders, 3, second_retry)
             ),
             Vec::new()
         ),

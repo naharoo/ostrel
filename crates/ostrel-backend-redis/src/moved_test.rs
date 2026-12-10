@@ -114,7 +114,9 @@ fn a_move_that_led_to_a_retry_names_the_outcome_of_the_attempt_retried() {
                 executed: Executed::Unknown.into(),
                 attempts: 3,
                 ..Outcome::default()
-            }
+            },
+            attempt: AttemptNumber::FIRST,
+            at: Ts::UNIX_EPOCH,
         }
     );
     reply.finish().unwrap();

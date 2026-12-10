@@ -66,7 +66,7 @@ pub async fn f191_two_failures_of_one_unclaimed_attempt_apply_once<F: BackendFac
         applied(
             leading_to(
                 call_moved(CallState::Admitted, CallState::Backoff, None),
-                retrying_after(OutcomeCode::NoResponders)
+                retrying_after(OutcomeCode::NoResponders, 2, first_retry)
             ),
             Vec::new()
         ),
@@ -427,7 +427,7 @@ pub async fn f197_a_failure_of_a_waiting_call_is_stale_until_its_wait_has_ended<
         applied(
             leading_to(
                 call_moved(CallState::Waiting, CallState::Backoff, None),
-                retrying_after(OutcomeCode::NoResponders)
+                retrying_after(OutcomeCode::NoResponders, 2, later(wait_until, BACKOFF))
             ),
             Vec::new()
         ),
@@ -610,7 +610,7 @@ pub async fn f203_an_undispatched_broadcast_backs_off_for_a_retry_that_dispatche
                     CallState::Backoff,
                     None
                 ),
-                retrying_after(OutcomeCode::NoResponders)
+                retrying_after(OutcomeCode::NoResponders, 2, first_retry)
             ),
             Vec::new()
         ),
