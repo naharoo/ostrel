@@ -592,6 +592,12 @@ impl ConfigOptions {
         if let Some(ttl) = self.effective_token_ttl() {
             push_line(&mut yaml, 4, &format!("token_ttl: {}ms", ttl.as_millis()));
         }
+        if let Some(rate) = self.token_rate_per_second {
+            push_line(&mut yaml, 4, &format!("token_rate_per_second: {rate}"));
+        }
+        if let Some(burst) = self.token_burst {
+            push_line(&mut yaml, 4, &format!("token_burst: {burst}"));
+        }
         push_line(
             &mut yaml,
             4,
