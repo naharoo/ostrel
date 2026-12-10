@@ -23,7 +23,10 @@ pub enum ClaimOutcome {
     /// It took nothing yet but stopped at the bound of a turn with entries left to read, which it goes on from
     /// at its next turn: the queue is not empty, so the next registration is woken as for `Took`.
     Unfinished,
-    /// It was made and the Backend had nothing for it: the queue is empty for this group.
+    /// It was made, took nothing, and the Backend said it passed over an invocation another registration of the
+    /// group may take (one that avoids this registration's Session): the wake it answered goes on to the next.
+    PassedOver,
+    /// It was made and the Backend had nothing for anyone: the queue is empty for this group.
     TookNothing,
     /// The registration had no credit, no claim to repeat, or is draining: no claim was made.
     NotMade,
@@ -525,7 +528,7 @@ impl State {
                     self.pass(reg_id, &group, &wake);
                 }
             }
-            ClaimOutcome::TookNothing => {}
+            ClaimOutcome::TookNothing | ClaimOutcome::PassedOver => {}
         }
     }
 

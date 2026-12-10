@@ -833,3 +833,65 @@ async fn a_wake_every_registration_already_tried_is_dropped() {
 
     assert_eq!(node.woken(), ids(&[]));
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_woken_registration_whose_claim_passed_over_an_invocation_passes_the_wake_to_the_next() {
+    let mut node = Node::new();
+    node.register(R1, "eu", &[CREATE], true).await;
+    node.register(R2, "eu", &[CREATE], true).await;
+
+    node.enqueue(CREATE, queue("eu"));
+    let first = node.woken();
+    node.claim(R1, ClaimOutcome::PassedOver);
+    let second = node.woken();
+    node.claim(R2, ClaimOutcome::TookNothing);
+
+    assert_eq!(
+        (first, second, node.woken()),
+        (ids(&[R1]), ids(&[R2]), vec![])
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wake_every_registration_passed_over_goes_round_once_and_stops() {
+    let mut node = Node::new();
+    node.register(R1, "eu", &[CREATE], true).await;
+    node.register(R2, "eu", &[CREATE], true).await;
+    node.register(R3, "eu", &[CREATE], true).await;
+
+    node.enqueue(CREATE, queue("eu"));
+    let first = node.woken();
+    node.claim(R1, ClaimOutcome::PassedOver);
+    let second = node.woken();
+    node.claim(R2, ClaimOutcome::PassedOver);
+    let third = node.woken();
+    node.claim(R3, ClaimOutcome::PassedOver);
+
+    assert_eq!(
+        (first, second, third, node.woken()),
+        (ids(&[R1]), ids(&[R2]), ids(&[R3]), vec![])
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_only_registration_that_passed_over_an_invocation_is_not_handed_its_own_wake() {
+    let mut node = Node::new();
+    node.register(R1, "eu", &[CREATE], true).await;
+
+    node.enqueue(CREATE, queue("eu"));
+    let first = node.woken();
+    node.claim(R1, ClaimOutcome::PassedOver);
+
+    assert_eq!((first, node.woken()), (ids(&[R1]), vec![]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_claim_that_passed_over_an_invocation_and_answered_no_wake_wakes_no_one() {
+    let mut node = Node::new();
+    node.register(R1, "eu", &[CREATE], true).await;
+    node.register(R2, "eu", &[CREATE], true).await;
+
+    node.claim(R1, ClaimOutcome::PassedOver);
+
+    assert_eq!(node.woken(), vec![]);
+}

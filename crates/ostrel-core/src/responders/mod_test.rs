@@ -837,6 +837,15 @@ async fn queued_call_expiring_at(
     adjust: impl FnOnce(&mut ostrel_proto::ostrel::internal::v1::PolicySnapshot),
     queue_expires_at: Ts,
 ) -> CallId {
+    queued_call_avoiding(fixture, adjust, queue_expires_at, None).await
+}
+/// A call queued for group `eu` that the Session `avoid_session` may not claim while it is a second old.
+async fn queued_call_avoiding(
+    fixture: &Fixture,
+    adjust: impl FnOnce(&mut ostrel_proto::ostrel::internal::v1::PolicySnapshot),
+    queue_expires_at: Ts,
+    avoid_session: Option<SessionId>,
+) -> CallId {
     use ostrel_backend::types::{DispatchSpec, NewCall, Target};
     use ostrel_proto::ostrel::Dispatch;
     use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
@@ -885,7 +894,7 @@ async fn queued_call_expiring_at(
                 },
                 attempt: AttemptNumber::FIRST,
                 queue_expires_at,
-                avoid_session: None,
+                avoid_session,
                 collect: None,
             },
         )
@@ -4249,6 +4258,62 @@ mod queue_wakes {
         assert_eq!(
             (claimed, claim_requests(&fixture).len()),
             (vec![(reg(&ids[0]), 1), (reg(&ids[1]), 0)], 2)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_retry_that_avoids_the_session_of_the_registration_the_wake_reached_is_taken_by_the_other_session()
+     {
+        let fixture = notifying_fixture().await;
+        let mut avoiding = SessionRegistrations::default();
+        let mut other = SessionRegistrations::default();
+        granted_registrations(&fixture, &mut avoiding, &[FIRST]).await;
+        let other_instance = instance("session-2", "orders-app");
+        with_sessions!(&fixture, |sessions| {
+            sessions
+                .register(&other_instance, &mut other, named(SECOND, "eu", &[CREATE]))
+                .await
+                .expect("the registration is accepted");
+        });
+        reopen_once(&fixture, &mut other).await;
+        other
+            .grant_more(&reg(SECOND), 1)
+            .expect("the Session holds it");
+        let call_id = queued_call_avoiding(
+            &fixture,
+            |_policy| {},
+            Ts::try_from(LOCAL_START_MICROS + 3_600_000_000).expect("the test expiry is valid"),
+            Some(fixture.instance.session_id.clone()),
+        )
+        .await;
+        enqueue(&fixture, CREATE, eu()).await;
+
+        let first = woken(&mut avoiding);
+        let passed_over = with_sessions!(&fixture, |sessions| {
+            sessions
+                .claim(&fixture.instance, &mut avoiding, &reg(FIRST))
+                .await
+                .expect("the claim is answered")
+        });
+        let second = woken(&mut other);
+        let taken = with_sessions!(&fixture, |sessions| {
+            sessions
+                .claim(&other_instance, &mut other, &reg(SECOND))
+                .await
+                .expect("the claim is answered")
+        });
+
+        assert_eq!(
+            (
+                first,
+                passed_over.len(),
+                second,
+                taken
+                    .iter()
+                    .map(|invocation| invocation.attempt_ref.call_id)
+                    .collect::<Vec<_>>(),
+            ),
+            (Some(reg(FIRST)), 0, Some(reg(SECOND)), vec![call_id])
         );
     }
 
