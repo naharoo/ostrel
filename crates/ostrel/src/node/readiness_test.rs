@@ -211,9 +211,9 @@ fn a_backend_that_answers_again_satisfies_its_check_again() {
 }
 
 #[test]
-fn the_instant_the_backend_last_answered_is_the_clock_s_reading_then() {
+fn the_instant_the_backend_last_answered_is_the_clock_s_monotonic_reading_then() {
     let (readiness, clock) = ready();
-    let first = clock.now();
+    let first = clock.monotonic_now();
     clock
         .advance(Duration::from_secs(2))
         .expect("the test clock stays in range");
@@ -225,7 +225,7 @@ fn the_instant_the_backend_last_answered_is_the_clock_s_reading_then() {
             readiness.backend_answered_at(),
             Readiness::starting(a_clock()).backend_answered_at()
         ),
-        (first, Some(clock.now()), None)
+        (first, Some(clock.monotonic_now()), None)
     );
 }
 

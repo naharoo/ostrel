@@ -5,7 +5,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ostrel_backend::Clock;
-use ostrel_proto::identifiers::Ts;
 use tokio::sync::Notify;
 
 /// How recently the Backend must have answered a `now()` for a node to call it reachable.
@@ -53,7 +52,7 @@ impl ReadinessCheck {
 pub struct Readiness {
     clock: Arc<dyn Clock>,
     satisfied: Mutex<BTreeSet<ReadinessCheck>>,
-    backend_answered_at: Mutex<Option<Ts>>,
+    backend_answered_at: Mutex<Option<Duration>>,
     changed: Notify,
 }
 
@@ -68,7 +67,8 @@ impl Readiness {
         }
     }
 
-    /// The clock the freshness of the Backend's answer is stamped and judged on.
+    /// The clock the freshness of the Backend's answer is stamped and judged on, by its monotonic reading, so a
+    /// step of the host's wall clock neither ages nor freshens an answer.
     pub fn clock(&self) -> &dyn Clock {
         &*self.clock
     }
@@ -101,11 +101,11 @@ impl Readiness {
         *self
             .backend_answered_at
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(self.clock.now());
+            .unwrap_or_else(PoisonError::into_inner) = Some(self.clock.monotonic_now());
     }
 
-    /// The reading of the clock when the Backend last answered; none before it did.
-    pub fn backend_answered_at(&self) -> Option<Ts> {
+    /// The monotonic reading of the clock when the Backend last answered; none before it did.
+    pub fn backend_answered_at(&self) -> Option<Duration> {
         *self
             .backend_answered_at
             .lock()
@@ -114,7 +114,7 @@ impl Readiness {
 
     /// The conditions that do not hold now, in [`ReadinessCheck::ALL`] order; empty when the node is ready.
     pub fn failing(&self) -> Vec<ReadinessCheck> {
-        let now = self.clock.now();
+        let now = self.clock.monotonic_now();
         let satisfied = self.locked().clone();
         let backend_is_fresh = self
             .backend_answered_at()
@@ -138,11 +138,10 @@ impl Readiness {
     }
 }
 
-/// Whether an answer at `at` still counts at `now`. An answer stamped after `now` (the clock never goes back, so
-/// only a reading taken before a probe's stamp can see one) counts.
-fn answered_within_the_window(at: Ts, now: Ts) -> bool {
-    let window = i64::try_from(BACKEND_FRESHNESS.as_micros()).unwrap_or(i64::MAX);
-    now.unix_micros().saturating_sub(at.unix_micros()) <= window
+/// Whether an answer at `at` still counts at `now`. An answer stamped after `now` (the reading never goes back,
+/// so only a reading taken before a probe's stamp can see one) counts.
+fn answered_within_the_window(at: Duration, now: Duration) -> bool {
+    now.saturating_sub(at) <= BACKEND_FRESHNESS
 }
 
 impl std::fmt::Debug for Readiness {

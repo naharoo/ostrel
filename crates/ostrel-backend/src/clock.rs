@@ -154,7 +154,7 @@ impl<S: TimeSources> TrackedClock<S> {
     }
 
     fn monotonic(&self) -> Duration {
-        Duration::from_micros(u64::try_from(self.read().unix_micros()).unwrap_or(0))
+        self.sources.monotonic()
     }
 
     fn sleep_until(&self, until: Ts) -> Sleep<'_> {

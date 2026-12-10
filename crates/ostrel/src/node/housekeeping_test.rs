@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use ostrel_backend::conformance::FaultyBackend;
-use ostrel_backend::{ManualClock, SystemClock, instant_after};
+use ostrel_backend::{ManualClock, SystemClock};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_proto::identifiers::Ts;
 
@@ -240,7 +240,7 @@ async fn the_probe_loop_probes_at_once_and_then_when_the_clock_reaches_each_inte
     let clock = Arc::new(a_clock());
     let readiness = readiness_waiting_for_the_backend(&clock);
     let backend = MemoryBackend::new(Arc::new(SystemClock));
-    let started = clock.now();
+    let started = clock.monotonic_now();
     let stop = tokio::sync::Notify::new();
     let scenario = async {
         until_waiting_on(&clock).await;
@@ -276,7 +276,7 @@ async fn the_probe_loop_probes_at_once_and_then_when_the_clock_reaches_each_inte
     );
     assert_eq!(
         second,
-        instant_after(started, BACKEND_PROBE_INTERVAL),
+        Some(started + BACKEND_PROBE_INTERVAL),
         "probed when the clock reached the interval"
     );
 }
