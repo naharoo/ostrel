@@ -72,7 +72,7 @@ pub use crate::outcome::{
     ProtocolViolation, RejectReason, ServerFrameKind, StreamBroken,
 };
 pub use crate::responder::attributes::{AttributeValue, Attributes};
-pub use crate::responder::ctx::{Cancelled, Ctx, ForwardedToken, Identity, ProgressError};
+pub use crate::responder::ctx::{Cancelled, Ctx, ForwardedToken, Identity};
 pub use crate::responder::frames::SessionViolation;
 pub use crate::responder::handler_error::HandlerError;
 pub use crate::responder::handlers::{

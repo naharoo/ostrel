@@ -125,8 +125,7 @@ pub(crate) struct Progress {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum ProgressError {
+pub(crate) enum ProgressError {
     #[error("a progress of {percent} percent is more than {MAX_PERCENT}")]
     PercentOver100 { percent: u8 },
     #[error(

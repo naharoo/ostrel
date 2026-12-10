@@ -479,19 +479,6 @@ fn cancelled_is_matched_with_a_wildcard_arm() {
 }
 
 #[test]
-fn progress_error_is_matched_with_a_wildcard_arm() {
-    type E = sdk::ProgressError;
-    fn read(value: Option<&E>) -> u8 {
-        match value {
-            None => 0,
-            Some(E::PercentOver100 { .. } | E::MessageTooLong { .. }) => 1,
-            Some(_) => 2,
-        }
-    }
-    assert_eq!(read(None), 0);
-}
-
-#[test]
 fn session_violation_is_matched_with_a_wildcard_arm() {
     type E = sdk::SessionViolation;
     fn read(value: Option<&E>) -> u8 {
