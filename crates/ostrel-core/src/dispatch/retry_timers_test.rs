@@ -693,6 +693,42 @@ mod the_timer {
     }
 
     #[tokio::test]
+    async fn arming_a_branch_for_a_later_instant_replaces_its_timer() {
+        let node = Node::backing_off().await;
+        let due = node.retry_at();
+        let later = ArmedRetry {
+            at: at(due.unix_micros() + 1_000_000),
+            ..node.armed()
+        };
+        let (timers, queue) = retry_timers();
+
+        let (sleeping_past_the_first, dispatches_at_the_later) = node
+            .timed(queue, async {
+                timers.arm(node.armed());
+                timers.arm(later.clone());
+                assert!(
+                    node.until_sleeping(1).await,
+                    "two arms of one branch leave one sleeping timer"
+                );
+                node.advance_to(fires_at(due));
+                let sleeping_past_the_first = node.until_sleeping(1).await;
+                node.advance_to(fires_at(later.at));
+                assert!(
+                    node.until_state(CallState::Queued).await,
+                    "the replacement dispatches the retry at its own instant"
+                );
+                (sleeping_past_the_first, node.dispatches())
+            })
+            .await;
+
+        assert!(
+            sleeping_past_the_first,
+            "the first timer was replaced, so the instant it was armed for wakes nothing"
+        );
+        assert_eq!(dispatches_at_the_later, 1);
+    }
+
+    #[tokio::test]
     async fn times_the_retries_of_different_calls_apart() {
         let first_call = Node::backing_off().await;
         let second_branch = Branch::Group(eu_group());
