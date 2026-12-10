@@ -23,7 +23,7 @@ use crate::node_clock::NodeClock;
 use crate::test_backend::{FailingMethod, FakeCall, TransitionReply};
 use crate::test_support::{
     CREATE, CallFixture, CallSettings, LOCAL_START_MICROS, authz_defaults, caller, calling_client,
-    cel_compiler, listener, local_clock, op,
+    cel_compiler, listener, local_clock, op, until_waiting_on,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -87,6 +87,30 @@ impl Node {
         self.local
             .advance(by)
             .expect("the test clock stays in range");
+    }
+
+    /// Waits for the attachment, moving the clocks by a poll interval each time it waits, until it answers.
+    async fn waited_through(&self, attachment: &Attachment) -> Result<Finished, CallRefused> {
+        let attachments = self.attachments();
+        let mut waiting = std::pin::pin!(attachments.wait(attachment));
+        loop {
+            tokio::select! {
+                biased;
+                answered = &mut waiting => return answered,
+                () = until_waiting_on(&self.local, "the attachment") => self.advance(POLL_INTERVAL),
+            }
+        }
+    }
+
+    /// How many times the Backend was asked for the call since the last time this was asked.
+    fn reads_of_the_call(&self) -> usize {
+        let call_id = self.call_id();
+        self.fixture
+            .backend
+            .take_calls()
+            .iter()
+            .filter(|call| matches!(call, FakeCall::Call { call_id: read } if *read == call_id))
+            .count()
     }
 }
 
@@ -672,8 +696,7 @@ async fn an_attachment_waits_through_stale_deadlines_until_an_outcome_exists() {
         .script_resolves([TransitionReply::Stale, TransitionReply::Stale]);
 
     let finished = node
-        .attachments()
-        .wait(&attachment)
+        .waited_through(&attachment)
         .await
         .expect("the deadline finally decides the outcome");
 
@@ -2156,3 +2179,51 @@ async fn an_attach_on_a_listener_that_hides_the_calls_op_is_not_found_whatever_o
         assert_eq!(hidden, Err(CallRefused::NotFound { call_id }), "{what}");
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_attachment_that_waits_reads_its_call_again_when_the_clock_reaches_the_poll_interval() {
+    let node = Node::running().await;
+    let attachment = Attachment::new(node.call_id(), node.fixture.deadline);
+    let attachments = node.attachments();
+    let scenario = async {
+        until_waiting_on(&node.local, "the attachment").await;
+        let mut reads = vec![node.reads_of_the_call()];
+        node.advance(POLL_INTERVAL - A_MICROSECOND);
+        reads.push(node.reads_of_the_call());
+        assert_eq!(
+            node.local.sleepers(),
+            1,
+            "the attachment is still waiting, unwoken"
+        );
+        node.advance(A_MICROSECOND);
+        until_waiting_on(&node.local, "the attachment after its second read").await;
+        reads.push(node.reads_of_the_call());
+        node.fixture
+            .backend
+            .complete(
+                &node.fixture.attempt,
+                AttemptResult::Ok {
+                    result: Bytes::from_static(b"the order"),
+                },
+                Next::Final,
+            )
+            .await
+            .expect("the responder's result completes the call");
+        node.advance(POLL_INTERVAL);
+        reads
+    };
+
+    let (finished, reads) = tokio::join!(attachments.wait(&attachment), scenario);
+
+    assert_eq!(
+        reads,
+        vec![1, 0, 1],
+        "one read at the start, none a microsecond short of the poll interval, one at it"
+    );
+    assert_eq!(
+        finished.expect("the call answers the attachment").response,
+        Bytes::from_static(b"the order")
+    );
+}
+
+const A_MICROSECOND: Duration = Duration::from_micros(1);

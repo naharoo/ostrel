@@ -526,3 +526,45 @@ mod local_clock_of_a_process {
         assert_eq!(clock.local_now(), ts(LOCAL_START_MICROS + 7_000_000));
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_on_a_clock_ends_when_the_clock_reaches_its_instant() {
+    let clock = local_clock();
+    let one_microsecond = Duration::from_micros(1);
+    let after = Duration::from_secs(5);
+    let waiting = wait_on(&*clock, after);
+    let mut waiting = std::pin::pin!(waiting);
+    let mut polled_by = std::task::Context::from_waker(std::task::Waker::noop());
+
+    let started = waiting.as_mut().poll(&mut polled_by);
+    clock.advance(after - one_microsecond).unwrap();
+    let a_microsecond_short = waiting.as_mut().poll(&mut polled_by);
+    clock.advance(one_microsecond).unwrap();
+    let at_the_instant = waiting.as_mut().poll(&mut polled_by);
+
+    assert_eq!(
+        (started, a_microsecond_short, at_the_instant),
+        (
+            std::task::Poll::Pending,
+            std::task::Poll::Pending,
+            std::task::Poll::Ready(())
+        )
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_that_would_end_past_the_largest_time_never_ends() {
+    let clock = Arc::new(ManualClock::new(ts(i64::MAX - 1)));
+    let waiting = wait_on(&*clock, Duration::from_secs(1));
+    let mut waiting = std::pin::pin!(waiting);
+    let mut polled_by = std::task::Context::from_waker(std::task::Waker::noop());
+
+    let first = waiting.as_mut().poll(&mut polled_by);
+    clock.advance(Duration::from_micros(1)).unwrap();
+    let after_the_clock_moved = waiting.as_mut().poll(&mut polled_by);
+
+    assert_eq!(
+        (first, after_the_clock_moved),
+        (std::task::Poll::Pending, std::task::Poll::Pending)
+    );
+}
