@@ -103,6 +103,80 @@ pub async fn f191_two_failures_of_one_unclaimed_attempt_apply_once<F: BackendFac
     Ok(())
 }
 
+pub async fn f331_a_failure_of_an_unclaimed_attempt_that_backs_off_is_stale_until_the_retry_is_due<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let first_retry = later(conformance_start(), BACKOFF);
+    let second_retry = later(first_retry, BACKOFF);
+    for before_due in [conformance_start(), earlier(first_retry, ONE_MICROSECOND)] {
+        let fixture = ConformanceFixture::new(factory).await?;
+        let backend = fixture.backend();
+        let call = admitted(backend).await?;
+        backend
+            .resolve(unclaimed_failure(
+                call.call_id,
+                1,
+                OutcomeCode::NoResponders,
+                Next::RetryAt(first_retry),
+            ))
+            .await?;
+        fixture.clock().set(before_due)?;
+        let before = record_of(backend, &call.call_id).await?;
+        for next in [Next::Final, Next::RetryAt(second_retry)] {
+            assert_eq!(
+                backend
+                    .resolve(unclaimed_failure(
+                        call.call_id,
+                        2,
+                        OutcomeCode::NoResponders,
+                        next
+                    ))
+                    .await?,
+                Transition::Stale,
+                "a failure at {before_due:?} of the retry due at {first_retry:?} is stale"
+            );
+        }
+        assert_eq!(
+            record_of(backend, &call.call_id).await?,
+            before,
+            "the call is untouched"
+        );
+    }
+
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = admitted(backend).await?;
+    backend
+        .resolve(unclaimed_failure(
+            call.call_id,
+            1,
+            OutcomeCode::NoResponders,
+            Next::RetryAt(first_retry),
+        ))
+        .await?;
+    fixture.clock().set(first_retry)?;
+    let at_due = backend
+        .resolve(unclaimed_failure(
+            call.call_id,
+            2,
+            OutcomeCode::NoResponders,
+            Next::RetryAt(second_retry),
+        ))
+        .await?;
+    assert!(
+        matches!(at_due, Transition::Applied(_)),
+        "a failure at the instant the retry is due applies, got {at_due:?}"
+    );
+    assert_eq!(
+        standing(&branch_of(backend, &call.call_id).await?),
+        (CallState::Backoff, 3, 2, 0, None, None),
+        "the second retry was counted"
+    );
+    Ok(())
+}
+
 pub async fn f192_a_failure_at_or_after_the_deadline_is_stale<F: BackendFactory>(
     factory: &F,
 ) -> Result<(), ConformanceError> {

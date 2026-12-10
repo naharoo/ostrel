@@ -442,6 +442,7 @@ pub use unclaimed_failures::{
     f192_a_failure_at_or_after_the_deadline_is_stale,
     f193_a_failure_of_an_attempt_that_is_not_the_current_one_is_stale,
     f194_a_failure_of_a_call_with_no_unclaimed_attempt_is_stale,
+    f331_a_failure_of_an_unclaimed_attempt_that_backs_off_is_stale_until_the_retry_is_due,
     f197_a_failure_of_a_waiting_call_is_stale_until_its_wait_has_ended,
     f198_a_failure_of_an_unclaimed_attempt_is_stale_for_a_call_in_any_other_state,
     f203_an_undispatched_broadcast_backs_off_for_a_retry_that_dispatches_it_again,
@@ -798,6 +799,7 @@ macro_rules! run_conformance {
             f328_a_claim_that_finds_nothing_for_anyone_says_it_passed_over_nothing,
             f329_a_claim_that_took_one_invocation_and_passed_over_another_says_both,
             f330_a_claim_sent_again_answers_what_the_first_answered_it_passed_over,
+            f331_a_failure_of_an_unclaimed_attempt_that_backs_off_is_stale_until_the_retry_is_due,
         );
     };
     ($factory:expr; $($test:ident),+ $(,)?) => {
