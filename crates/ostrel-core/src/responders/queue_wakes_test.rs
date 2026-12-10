@@ -281,7 +281,7 @@ async fn a_claim_that_took_something_wakes_the_next_registration_and_one_that_to
 
     node.enqueue(CREATE, queue("eu"));
     let first = node.woken();
-    node.claim(R1, ClaimOutcome::Took);
+    node.claim(R1, ClaimOutcome::Took(vec![op(CREATE)]));
     let second = node.woken();
     node.claim(R2, ClaimOutcome::TookNothing);
     let third = node.woken();
@@ -298,7 +298,7 @@ async fn a_claim_that_took_something_wakes_the_next_for_each_op_the_registration
 
     node.enqueue(CREATE, queue("eu"));
     let _first = node.woken();
-    node.claim(R1, ClaimOutcome::Took);
+    node.claim(R1, ClaimOutcome::Took(vec![op(CREATE), op(LOOKUP)]));
 
     assert_eq!(node.woken(), ids(&[R2, R3]));
 }
@@ -495,7 +495,7 @@ async fn a_claim_that_was_not_woken_and_took_something_wakes_the_next_registrati
     node.register(R1, "eu", &[CREATE], true).await;
     node.register(R2, "eu", &[CREATE], true).await;
 
-    node.claim(R1, ClaimOutcome::Took);
+    node.claim(R1, ClaimOutcome::Took(vec![op(CREATE)]));
 
     assert_eq!(
         node.woken(),
@@ -701,7 +701,7 @@ async fn a_registration_that_spends_its_last_credit_in_its_claim_still_wakes_the
     let first = node.woken();
     node.claim_began(R1);
     node.credited(R1, false);
-    node.claim_ended(R1, ClaimOutcome::Took);
+    node.claim_ended(R1, ClaimOutcome::Took(vec![op(CREATE)]));
 
     assert_eq!((first, node.woken()), (ids(&[R1]), ids(&[R2])));
 }
@@ -795,24 +795,11 @@ async fn a_claim_that_took_from_one_op_wakes_no_registration_of_the_ops_it_did_n
     let mut node = Node::new();
     node.register(R1, "eu", &[CREATE, LOOKUP], true).await;
     node.register(R2, "eu", &[LOOKUP], true).await;
+    node.register(R3, "eu", &[CREATE], true).await;
 
     node.enqueue(CREATE, queue("eu"));
     let first = node.woken();
-    node.claim(R1, ClaimOutcome::TookFrom(vec![op(CREATE)]));
+    node.claim(R1, ClaimOutcome::Took(vec![op(CREATE)]));
 
-    assert_eq!((first, node.woken()), (ids(&[R1]), ids(&[])));
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_claim_that_took_from_two_ops_wakes_the_next_registration_of_each_once() {
-    let mut node = Node::new();
-    node.register(R1, "eu", &[CREATE, LOOKUP], true).await;
-    node.register(R2, "eu", &[CREATE], true).await;
-    node.register(R3, "eu", &[LOOKUP], true).await;
-
-    node.enqueue(CREATE, queue("eu"));
-    let first = node.woken();
-    node.claim(R1, ClaimOutcome::TookFrom(vec![op(CREATE), op(LOOKUP)]));
-
-    assert_eq!((first, node.woken()), (ids(&[R1]), ids(&[R2, R3])));
+    assert_eq!((first, node.woken()), (ids(&[R1]), ids(&[R3])));
 }

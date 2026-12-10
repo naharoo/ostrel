@@ -17,10 +17,9 @@ use super::queue_watch::{QueueWatch, Reopened};
 /// What a claim of a registration came to, as far as waking the others goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClaimOutcome {
-    /// It took at least one invocation: the queue may hold more, so the next registration is woken.
-    Took,
-    /// It took invocations of these ops, once each: the queues of those ops may hold more.
-    TookFrom(Vec<OpId>),
+    /// It took invocations of these ops, each listed once: the queues of those ops may hold more, so the next
+    /// registration of each is woken.
+    Took(Vec<OpId>),
     /// It took nothing yet but stopped at the bound of a turn with entries left to read, which it goes on from
     /// at its next turn: the queue is not empty, so the next registration is woken as for `Took`.
     Unfinished,
@@ -515,18 +514,22 @@ impl State {
             slot.wake();
         }
         match outcome {
-            ClaimOutcome::Took | ClaimOutcome::TookFrom(_) | ClaimOutcome::Unfinished => {
-                for op in ops {
-                    self.last_woken.insert((op.clone(), group.clone()), *reg_id);
-                    self.pick(&group, Wake { op, tried: 0 });
-                }
-            }
+            ClaimOutcome::Took(taken) => self.wake_next_for(reg_id, &group, taken),
+            ClaimOutcome::Unfinished => self.wake_next_for(reg_id, &group, ops),
             ClaimOutcome::NotMade | ClaimOutcome::Failed => {
                 if let Some(wake) = wake {
                     self.pass(reg_id, &group, &wake);
                 }
             }
             ClaimOutcome::TookNothing => {}
+        }
+    }
+
+    /// Wakes the registration after `waker` for each op, which it has just claimed from.
+    fn wake_next_for(&mut self, waker: &RegId, group: &GroupName, ops: Vec<OpId>) {
+        for op in ops {
+            self.last_woken.insert((op.clone(), group.clone()), *waker);
+            self.pick(group, Wake { op, tried: 0 });
         }
     }
 

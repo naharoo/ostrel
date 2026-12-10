@@ -638,7 +638,13 @@ impl<'a> ResponderSessions<'a> {
             }
         }
         let outcome = if !invocations.is_empty() {
-            ClaimOutcome::Took
+            let mut taken: Vec<OpId> = Vec::new();
+            for invocation in &invocations {
+                if !taken.contains(&invocation.op) {
+                    taken.push(invocation.op.clone());
+                }
+            }
+            ClaimOutcome::Took(taken)
         } else if held.is_continuing(reg_id) {
             ClaimOutcome::Unfinished
         } else if failed {
