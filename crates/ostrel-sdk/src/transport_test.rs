@@ -1208,12 +1208,14 @@ async fn a_goaway_refusing_streams_after_the_request_arrived_is_not_submitted_ag
 
 const FRAME_HEADER_LEN: usize = 9;
 const HTTP2_PREFACE_LEN: usize = 24;
+const DATA_FRAME: u8 = 0;
 const HEADERS_FRAME: u8 = 1;
 const SETTINGS_FRAME: u8 = 4;
 const GOAWAY_FRAME: u8 = 7;
 
-/// A peer that speaks just enough HTTP/2 to answer the first `HEADERS` frame of each connection with a
-/// `GOAWAY(REFUSED_STREAM)` that names no stream as processed, which the client reports on the stream itself.
+/// A peer that speaks just enough HTTP/2 to read the first request of each connection to its message and answer
+/// it with a `GOAWAY(REFUSED_STREAM)` that names no stream as processed, which the client reports on the stream
+/// itself. It keeps the socket open until the client closes it, so that no reset of a close discards the `GOAWAY`.
 struct GoAwayPeer {
     address: SocketAddr,
     requests: Arc<AtomicUsize>,
@@ -1247,6 +1249,7 @@ impl GoAwayPeer {
         {
             return;
         }
+        let mut opened = false;
         loop {
             let mut header = [0_u8; FRAME_HEADER_LEN];
             if stream.read_exact(&mut header).await.is_err() {
@@ -1260,14 +1263,21 @@ impl GoAwayPeer {
             }
             if header[3] == HEADERS_FRAME {
                 requests.fetch_add(1, Ordering::SeqCst);
-                settings.clear();
-                settings.extend([0, 0, 8, GOAWAY_FRAME, 0, 0, 0, 0, 0]);
-                settings.extend(0_u32.to_be_bytes());
-                settings.extend(u32::from(h2::Reason::REFUSED_STREAM).to_be_bytes());
-                drop(stream.write_all(&settings).await);
-                return;
+                opened = true;
+            }
+            if opened && header[3] == DATA_FRAME {
+                break;
             }
         }
+        settings.clear();
+        settings.extend([0, 0, 8, GOAWAY_FRAME, 0, 0, 0, 0, 0]);
+        settings.extend(0_u32.to_be_bytes());
+        settings.extend(u32::from(h2::Reason::REFUSED_STREAM).to_be_bytes());
+        if stream.write_all(&settings).await.is_err() || stream.flush().await.is_err() {
+            return;
+        }
+        let mut rest = Vec::new();
+        drop(stream.read_to_end(&mut rest).await);
     }
 }
 
@@ -1278,6 +1288,16 @@ async fn a_goaway_that_says_the_stream_was_refused_is_not_submitted_again() {
 
     let failure = started(&client, unkeyed_call()).await;
 
+    assert_eq!(
+        failure.interruption(),
+        Some(&Interruption::BeforeAccepted {
+            cause: StreamBroken::Rpc {
+                code: RpcCode::Unavailable,
+                message: "h2 protocol error: http2 error".to_owned()
+            }
+        }),
+        "the client was told of the GOAWAY, which a reset of the connection would have replaced with an io error"
+    );
     assert_eq!(failure.code(), OutcomeCode::Unavailable);
     assert_eq!(failure.executed(), Executed::Unknown);
     assert_eq!(
