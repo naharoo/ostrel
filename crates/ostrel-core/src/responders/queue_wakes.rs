@@ -232,6 +232,12 @@ impl Enrollment {
         self.wakes.state().begin(&self.reg_id, self.owner);
     }
 
+    /// The registration is about to repeat a claim whose answer was lost: the Backend replays the answer it
+    /// recorded and reads no queue, so the wake the registration holds is not used by it.
+    pub fn claim_repeated(&self) {
+        self.wakes.state().begin(&self.reg_id, self.owner);
+    }
+
     /// The claim ended with `outcome`.
     pub fn claim_ended(&self, outcome: ClaimOutcome) {
         self.wakes.state().end(&self.reg_id, self.owner, outcome);

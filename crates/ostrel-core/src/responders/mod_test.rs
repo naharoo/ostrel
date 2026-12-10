@@ -4370,6 +4370,40 @@ mod queue_wakes {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_repeat_of_a_claim_whose_answer_was_lost_replays_and_passes_the_wake_on() {
+        let fixture = notifying_fixture().await;
+        let mut held = SessionRegistrations::default();
+        granted_registrations(&fixture, &mut held, &[FIRST, SECOND]).await;
+        fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
+        let lost = with_sessions!(&fixture, |sessions| {
+            sessions
+                .claim(&fixture.instance, &mut held, &reg(FIRST))
+                .await
+        });
+        queued_call(&fixture).await;
+        enqueue(&fixture, CREATE, eu()).await;
+        let first = woken(&mut held);
+
+        let replayed = with_sessions!(&fixture, |sessions| {
+            sessions
+                .claim(&fixture.instance, &mut held, &reg(FIRST))
+                .await
+                .expect("the repeat is replayed")
+        });
+
+        assert_eq!(
+            (
+                lost.is_err(),
+                first,
+                replayed.len(),
+                woken(&mut held),
+                held.unanswered_claims()
+            ),
+            (true, Some(reg(FIRST)), 0, Some(reg(SECOND)), vec![])
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_claim_that_stops_at_the_bound_of_a_turn_goes_on_next_turn_and_wakes_the_next_registration()
      {
         let (fixture, mut held, first) = registered_behind(4 * 256 + 1, 2).await;

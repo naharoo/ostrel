@@ -136,6 +136,10 @@ impl Node {
         self.held[&reg(id)].enrollment.claim_began();
     }
 
+    fn claim_repeated(&self, id: &str) {
+        self.held[&reg(id)].enrollment.claim_repeated();
+    }
+
     fn claim_ended(&self, id: &str, outcome: ClaimOutcome) {
         self.held[&reg(id)].enrollment.claim_ended(outcome);
     }
@@ -752,6 +756,35 @@ async fn a_replaced_enrollment_changes_nothing_of_the_one_that_replaced_it() {
     replaced.enrollment.credited(false);
     replaced.enrollment.claim_began();
     replaced.enrollment.claim_ended(ClaimOutcome::Failed);
+    node.enqueue(CREATE, queue("eu"));
+
+    assert_eq!(node.woken(), ids(&[R1]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_registration_that_repeats_an_unanswered_claim_passes_its_wake_on_at_once() {
+    let mut node = Node::new();
+    node.register(R1, "eu", &[CREATE], true).await;
+    node.register(R2, "eu", &[CREATE], true).await;
+
+    node.enqueue(CREATE, queue("eu"));
+    let first = node.woken();
+    node.claim_repeated(R1);
+
+    assert_eq!((first, node.woken()), (ids(&[R1]), ids(&[R2])));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_repeat_that_replays_nothing_wakes_no_one_more_and_leaves_the_registration_idle() {
+    let mut node = Node::new();
+    node.register(R1, "eu", &[CREATE], true).await;
+    node.register(R2, "eu", &[CREATE], true).await;
+    node.enqueue(CREATE, queue("eu"));
+    node.woken();
+    node.claim_repeated(R1);
+    node.woken();
+    node.claim_ended(R1, ClaimOutcome::TookNothing);
+
     node.enqueue(CREATE, queue("eu"));
 
     assert_eq!(node.woken(), ids(&[R1]));
