@@ -533,6 +533,7 @@ async fn an_attachment_whose_own_deadline_passes_leaves_its_call_untouched() {
                 code: OutcomeCode::DeadlineExceeded.into(),
                 executed: Executed::Unknown.into(),
                 call_id: node.call_id().to_string(),
+                attempts: 1,
                 ..Outcome::default()
             },
             response: Bytes::new(),

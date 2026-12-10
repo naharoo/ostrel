@@ -62,7 +62,9 @@ pub(crate) fn step(
         None => {}
     }
     match attachment.remaining(now) {
-        None => Step::GaveUp { attempts: 0 },
+        None => Step::GaveUp {
+            attempts: progress.attempts,
+        },
         Some(left) => Step::Poll {
             after: left.min(poll_interval),
         },
@@ -90,8 +92,9 @@ fn answer_to_pending(
     if is_the_call_deadlines(pending) {
         return own_time_ends_with_the_call.then(decided);
     }
-    (own_time_ends_with_the_call && now >= progress.deadline)
-        .then_some(Step::GaveUp { attempts: 0 })
+    (own_time_ends_with_the_call && now >= progress.deadline).then_some(Step::GaveUp {
+        attempts: progress.attempts,
+    })
 }
 
 #[cfg(test)]

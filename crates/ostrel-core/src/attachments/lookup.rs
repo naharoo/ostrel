@@ -357,10 +357,21 @@ impl Found {
                 progress: record.progress.clone(),
                 pending_outcome,
                 pending_branches,
-                attempts: 0,
+                attempts: unicast.map_or(0, attempts_made),
             },
         })
     }
+}
+
+/// The attempts a branch has made: the number of the last attempt a dispatch or a redelivery created. A retry
+/// that is scheduled and not dispatched yet is not one.
+fn attempts_made(branch: &BranchRecord) -> u32 {
+    branch
+        .dispatched
+        .iter()
+        .map(|dispatched| dispatched.attempt.get())
+        .max()
+        .unwrap_or(0)
 }
 
 /// The state a call in progress is reported in, and what it has decided: a unicast call decides with its one

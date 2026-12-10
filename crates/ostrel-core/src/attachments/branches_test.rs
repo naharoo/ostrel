@@ -1081,7 +1081,7 @@ async fn a_party_past_its_own_deadline_gets_no_report_though_its_record_holds_on
         polled,
         Polled {
             branches: Vec::new(),
-            waiting: Waiting::Answered(Finished::of_outcome(gave_up(fixture.call_id, 0))),
+            waiting: Waiting::Answered(Finished::of_outcome(gave_up(fixture.call_id, 1))),
             progress: None,
         }
     );
