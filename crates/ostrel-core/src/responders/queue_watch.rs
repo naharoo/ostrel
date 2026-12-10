@@ -1,6 +1,7 @@
 //! A registration is woken when a call is queued for it, instead of at its next poll.
 
 use std::fmt;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -8,6 +9,7 @@ use ostrel_backend::Backend;
 use ostrel_backend::types::{Channel, Event, EventStream, QueueGroup};
 use ostrel_proto::identifiers::{GroupName, OpId, RegId};
 
+use super::queue_wakes::{Enrollment, QueueWakes};
 use crate::subscriptions::Subscriptions;
 
 /// The answer to a subscription the Session asked for again: the stream, or why the Backend gave none.
@@ -29,6 +31,9 @@ pub struct QueueWatch {
     reopening: bool,
     /// Whether the registration was said to poll, so that one outage is one warning.
     said_it_polls: bool,
+    /// The registration's place among the wakes of its node, which gives it its notifications: none for a
+    /// watch a test feeds by hand.
+    enrollment: Option<Enrollment>,
 }
 
 impl fmt::Debug for QueueWatch {
@@ -57,6 +62,7 @@ impl QueueWatch {
     /// subscribe to and the registration polls.
     #[must_use]
     pub fn of_registration(
+        wakes: &Arc<QueueWakes>,
         subscriptions: &Subscriptions,
         reg_id: RegId,
         group: &GroupName,
@@ -66,7 +72,15 @@ impl QueueWatch {
             .iter()
             .flat_map(|op| subscriptions.of_registration(op, group))
             .collect();
-        Self::closed(reg_id, group.clone(), ops.to_vec(), channels)
+        let mut watch = Self::closed(reg_id, group.clone(), ops.to_vec(), channels);
+        watch.enrollment = Some(wakes.enroll(reg_id, group, ops));
+        watch
+    }
+
+    /// The enrollment of the registration among the wakes of its node, where it has one.
+    #[must_use]
+    pub fn enrollment(&self) -> Option<&Enrollment> {
+        self.enrollment.as_ref()
     }
 
     /// A watch of `channels` that holds no subscription yet, which [`Self::reopen_request`] asks for. Public only
@@ -82,6 +96,7 @@ impl QueueWatch {
             events: None,
             reopening: false,
             said_it_polls: false,
+            enrollment: None,
         }
     }
 
@@ -149,6 +164,7 @@ impl QueueWatch {
             events: Some(events),
             reopening: false,
             said_it_polls: false,
+            enrollment: None,
         }
     }
 

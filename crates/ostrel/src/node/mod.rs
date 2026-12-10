@@ -425,6 +425,7 @@ async fn starting(
         ports.run("the wake loop", async move {
             tokio::select! {
                 () = sessions.serve_wakes(wake_queue) => {}
+                () = sessions.serve_queue_wakes() => {}
                 () = waking => {}
             }
         });

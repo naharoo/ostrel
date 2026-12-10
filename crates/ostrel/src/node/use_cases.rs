@@ -105,7 +105,9 @@ fn declaring_types(sessions: &'static ResponderSessions<'static>) -> DeclareInvo
 
 /// The subscriptions a Session asks for again when a registration's queue watch is closed.
 fn reopening_queue_watches(sessions: &'static ResponderSessions<'static>) -> ReopenQueueWatch {
-    Arc::new(move |channels| Box::pin(async move { sessions.reopen_queue_watch(&channels).await }))
+    Arc::new(move |reg_id, channels| {
+        Box::pin(async move { sessions.reopen_queue_watch(reg_id, &channels).await })
+    })
 }
 
 /// The result a Session reports for one of its attempts, recorded and freed of the capacity the attempt held.

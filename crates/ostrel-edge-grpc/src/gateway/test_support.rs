@@ -1115,7 +1115,7 @@ impl FakeNode {
 
     fn reopening(&self) -> ReopenQueueWatch {
         let node = self.clone();
-        Arc::new(move |channels| {
+        Arc::new(move |_reg_id, channels| {
             let node = node.clone();
             Box::pin(async move {
                 node.asked().reopened.push(channels);

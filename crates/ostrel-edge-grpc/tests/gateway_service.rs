@@ -379,7 +379,7 @@ fn responder_use_cases() -> Fixture<ResponderUseCases> {
         complete: Arc::new(|session, _attempt, _reported| {
             Box::pin(async move { (session, Ok(())) })
         }),
-        reopen: Arc::new(|_channels| {
+        reopen: Arc::new(|_reg_id, _channels| {
             Box::pin(async { Err("these tests hold no queue watch".to_owned()) })
         }),
         draw_report_id: Arc::new(|| ReportId::from_nonzero(NonZeroU64::MIN)),

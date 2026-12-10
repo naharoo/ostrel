@@ -1,0 +1,574 @@
+//! The one wake of a queue: a node receives each notification of a queue once and wakes a single registration
+//! of each group that may claim from it, instead of every registration of the group.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Bound;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll, Waker};
+
+use futures_core::Stream;
+use ostrel_backend::Backend;
+use ostrel_backend::types::{Channel, Event, EventStream, QueueGroup};
+use ostrel_proto::identifiers::{GroupName, OpId, RegId};
+
+use super::queue_watch::{QueueWatch, Reopened};
+
+/// What a claim of a registration came to, as far as waking the others goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaimOutcome {
+    /// It took at least one invocation: the queue may hold more, so the next registration is woken.
+    Took,
+    /// It took nothing yet but stopped at the bound of a turn with entries left to read, which it goes on from
+    /// at its next turn: the queue is not empty, so the next registration is woken as for `Took`.
+    Unfinished,
+    /// It was made and the Backend had nothing for it: the queue is empty for this group.
+    TookNothing,
+    /// The registration had no credit, no claim to repeat, or is draining: no claim was made.
+    NotMade,
+    /// The Backend failed it, so it is not known what it took: the registration repeats it at its next tick.
+    Failed,
+}
+
+/// The node's wake of the registrations that wait for calls queued in their group's queue or in the
+/// unassigned queue of an op. One per node, shared by every Session.
+///
+/// On a notification it wakes one registration per op and group that has credits and an open feed, in turn.
+/// A claim that took something wakes the next registration of its group; a claim that took nothing wakes no
+/// one. A wake that cannot end in a claim, because the registration has no credit left, drains, lost its
+/// Session, or its claim failed, is passed to the next registration, each tried once. What is left to the poll
+/// is listed in the decision that introduced this type.
+#[derive(Default)]
+pub struct QueueWakes {
+    state: Mutex<State>,
+    /// Held while the Backend is asked for a subscription, so that two registrations never subscribe to one
+    /// channel twice.
+    opening: tokio::sync::Mutex<()>,
+}
+
+#[derive(Default)]
+struct State {
+    slots: BTreeMap<RegId, Slot>,
+    /// The registration woken last for an op in a group, after which the next pick for it starts.
+    last_woken: HashMap<(OpId, GroupName), RegId>,
+    batches: Vec<Batch>,
+    pump: Option<Waker>,
+}
+
+/// The Backend's subscription to some channels, read by the node's pump.
+struct Batch {
+    channels: Vec<Channel>,
+    events: EventStream,
+}
+
+struct Slot {
+    group: GroupName,
+    ops: Vec<OpId>,
+    credited: bool,
+    /// Whether the registration reads a feed now: a registration that does not cannot be woken promptly.
+    feed_state: FeedState,
+    /// Which feed the registration reads: a feed that is not the latest reads nothing and detaches nothing.
+    feed: u64,
+    phase: Phase,
+    /// Whether the wake of `Phase::Woken` was not read from the feed yet.
+    unread: bool,
+    waker: Option<Waker>,
+}
+
+/// Whether a registration reads a feed: a registration that does not cannot be woken promptly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FeedState {
+    Closed,
+    Open,
+    /// The Backend subscription the feed came from has ended.
+    Ended,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Wake {
+    op: OpId,
+    /// How many registrations of the chain already had this wake and passed it on.
+    tried: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Phase {
+    Idle,
+    /// Woken: its claim is owed.
+    Woken(Wake),
+    /// A claim is in flight. `wake` is the wake it answers; `again` is one that arrived meanwhile, which the
+    /// claim in flight may not have seen, so another claim follows it.
+    Claiming {
+        wake: Option<Wake>,
+        again: Option<Wake>,
+    },
+}
+
+impl QueueWakes {
+    /// The most notifications one read of a subscription takes before the rest of the node's work gets a turn.
+    pub const READ_PER_POLL: usize = QueueWatch::READ_PER_POLL;
+
+    /// Puts a registration among those a notification may wake. It has no credit and no feed yet.
+    #[must_use]
+    pub fn enroll(self: &Arc<Self>, reg_id: RegId, group: &GroupName, ops: &[OpId]) -> Enrollment {
+        self.state().slots.insert(
+            reg_id,
+            Slot {
+                group: group.clone(),
+                ops: ops.to_vec(),
+                credited: false,
+                feed_state: FeedState::Closed,
+                feed: 0,
+                phase: Phase::Idle,
+                unread: false,
+                waker: None,
+            },
+        );
+        Enrollment {
+            wakes: Arc::clone(self),
+            reg_id,
+        }
+    }
+
+    /// Subscribes to what `channels` the node holds no subscription to yet, for at most
+    /// [`QueueWatch::OPEN_BOUND`], and gives the registration its feed. A registration the node no longer
+    /// holds gets none.
+    pub async fn open_feed(
+        self: &Arc<Self>,
+        backend: &dyn Backend,
+        reg_id: RegId,
+        channels: &[Channel],
+    ) -> Reopened {
+        let _opening = self.opening.lock().await;
+        let missing: Vec<Channel> = {
+            let state = self.state();
+            channels
+                .iter()
+                .filter(|channel| !state.is_open(channel))
+                .cloned()
+                .collect()
+        };
+        if !missing.is_empty() {
+            let events = QueueWatch::subscribe(backend, &missing).await?;
+            let mut state = self.state();
+            state.batches.push(Batch {
+                channels: missing,
+                events,
+            });
+            if let Some(pump) = state.pump.take() {
+                pump.wake();
+            }
+        }
+        let mut state = self.state();
+        let Some(slot) = state.slots.get_mut(&reg_id) else {
+            return Err("the Session no longer holds the registration".to_owned());
+        };
+        slot.feed_state = FeedState::Open;
+        slot.feed += 1;
+        Ok(Box::pin(Feed {
+            wakes: Arc::clone(self),
+            reg_id,
+            generation: slot.feed,
+        }))
+    }
+
+    /// Reads what the node's subscriptions have ready and wakes the registrations it names, then asks to be
+    /// polled again when the subscriptions have more. Never completes: the node runs it beside its Sessions.
+    pub async fn serve(&self) {
+        std::future::poll_fn(|context| {
+            self.dispatch_ready(context);
+            Poll::<()>::Pending
+        })
+        .await;
+    }
+
+    /// Reads the notifications the node's subscriptions have ready and wakes the registrations they name.
+    pub fn dispatch_ready(&self, context: &mut Context<'_>) {
+        self.state().dispatch(context);
+    }
+
+    /// Wakes the registrations a notification for a queue names.
+    pub fn enqueued(&self, event: &Event) {
+        self.state().wake_queue(event);
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A registration's place among the wakes of its node. Dropping it takes the registration out, and passes on a
+/// wake it held.
+pub struct Enrollment {
+    wakes: Arc<QueueWakes>,
+    reg_id: RegId,
+}
+
+impl Enrollment {
+    /// Whether the registration has a credit to claim with, which only a registration that has one is woken.
+    pub fn credited(&self, credited: bool) {
+        self.wakes.state().set_credited(&self.reg_id, credited);
+    }
+
+    /// The registration is about to claim: the wake it holds is its claim.
+    pub fn claim_began(&self) {
+        self.wakes.state().begin(&self.reg_id);
+    }
+
+    /// The claim ended with `outcome`.
+    pub fn claim_ended(&self, outcome: ClaimOutcome) {
+        self.wakes.state().end(&self.reg_id, outcome);
+    }
+}
+
+impl Drop for Enrollment {
+    fn drop(&mut self) {
+        self.wakes.state().leave(&self.reg_id);
+    }
+}
+
+/// The wakes of one registration, as the stream a watch reads.
+struct Feed {
+    wakes: Arc<QueueWakes>,
+    reg_id: RegId,
+    generation: u64,
+}
+
+impl Stream for Feed {
+    type Item = Event;
+
+    fn poll_next(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Event>> {
+        self.wakes
+            .state()
+            .poll_feed(&self.reg_id, self.generation, context)
+    }
+}
+
+impl Drop for Feed {
+    fn drop(&mut self) {
+        self.wakes.state().detach(&self.reg_id, self.generation);
+    }
+}
+
+impl State {
+    fn is_open(&self, channel: &Channel) -> bool {
+        self.batches
+            .iter()
+            .any(|batch| batch.channels.contains(channel))
+    }
+
+    fn wanted(&self, channel: &Channel) -> bool {
+        let Channel::Queue { op, group } = channel else {
+            return false;
+        };
+        self.slots.values().any(|slot| {
+            slot.ops.contains(op)
+                && match group {
+                    QueueGroup::Group(name) => *name == slot.group,
+                    QueueGroup::Unassigned => true,
+                }
+        })
+    }
+
+    fn dispatch(&mut self, context: &mut Context<'_>) {
+        self.pump = Some(context.waker().clone());
+        let mut events = Vec::new();
+        let mut ended = Vec::new();
+        for (index, batch) in self.batches.iter_mut().enumerate() {
+            let mut read = 0;
+            loop {
+                if read == QueueWakes::READ_PER_POLL {
+                    context.waker().wake_by_ref();
+                    break;
+                }
+                match batch.events.as_mut().poll_next(context) {
+                    Poll::Ready(Some(event)) => {
+                        events.push(event);
+                        read += 1;
+                    }
+                    Poll::Ready(None) => {
+                        ended.push(index);
+                        break;
+                    }
+                    Poll::Pending => break,
+                }
+            }
+        }
+        for event in &events {
+            self.wake_queue(event);
+        }
+        for index in ended.into_iter().rev() {
+            let batch = self.batches.remove(index);
+            self.end_feeds_of(&batch.channels);
+        }
+    }
+
+    /// The feeds that came from a subscription the Backend ended end too, so that their registrations ask for
+    /// the subscription again at their next tick.
+    fn end_feeds_of(&mut self, channels: &[Channel]) {
+        for slot in self.slots.values_mut() {
+            let affected = channels.iter().any(|channel| match channel {
+                Channel::Queue { op, group } => {
+                    slot.ops.contains(op)
+                        && match group {
+                            QueueGroup::Group(name) => *name == slot.group,
+                            QueueGroup::Unassigned => true,
+                        }
+                }
+                Channel::Contracts | Channel::Membership | Channel::Call(_) | Channel::Node(_) => {
+                    false
+                }
+            });
+            if affected {
+                slot.feed_state = FeedState::Ended;
+                slot.wake();
+            }
+        }
+    }
+
+    fn wake_queue(&mut self, event: &Event) {
+        let Event::Enqueued { op, group } = event else {
+            return;
+        };
+        let groups: BTreeSet<GroupName> = match group {
+            QueueGroup::Group(name) => BTreeSet::from([name.clone()]),
+            QueueGroup::Unassigned => self
+                .slots
+                .values()
+                .filter(|slot| slot.ops.contains(op))
+                .map(|slot| slot.group.clone())
+                .collect(),
+        };
+        for group in groups {
+            self.pick(
+                &group,
+                Wake {
+                    op: op.clone(),
+                    tried: 0,
+                },
+            );
+        }
+    }
+
+    /// Wakes one registration of `group` for `wake.op`: the first that is idle, in turn after the one woken
+    /// last. When every registration with credits is busy claiming, the first of those claims again once its
+    /// claim ends, and when each already has a wake coming nothing is added.
+    fn pick(&mut self, group: &GroupName, wake: Wake) {
+        let candidates = self.candidates(group, &wake.op);
+        if wake.tried >= candidates.len() {
+            return;
+        }
+        let idle = candidates.iter().find(|reg_id| {
+            self.slots
+                .get(reg_id)
+                .is_some_and(|slot| slot.phase == Phase::Idle)
+        });
+        let chosen = idle.or_else(|| {
+            candidates.iter().find(|reg_id| {
+                self.slots
+                    .get(reg_id)
+                    .is_some_and(|slot| matches!(slot.phase, Phase::Claiming { again: None, .. }))
+            })
+        });
+        let Some(&chosen) = chosen else {
+            return;
+        };
+        self.last_woken
+            .insert((wake.op.clone(), group.clone()), chosen);
+        if let Some(slot) = self.slots.get_mut(&chosen) {
+            match &mut slot.phase {
+                Phase::Claiming { again, .. } => *again = Some(wake),
+                phase @ (Phase::Idle | Phase::Woken(_)) => {
+                    *phase = Phase::Woken(wake);
+                    slot.unread = true;
+                    slot.wake();
+                }
+            }
+        }
+    }
+
+    /// The registrations of `group` that serve `op`, have credits and read a feed, in the order a pick goes
+    /// through them: after the one woken last, and round again.
+    fn candidates(&self, group: &GroupName, op: &OpId) -> Vec<RegId> {
+        let eligible = |(reg_id, slot): (&RegId, &Slot)| {
+            (slot.group == *group && slot.ops.contains(op) && slot.can_be_woken())
+                .then_some(*reg_id)
+        };
+        let after = self
+            .last_woken
+            .get(&(op.clone(), group.clone()))
+            .map_or(Bound::Unbounded, |last| Bound::Excluded(*last));
+        let last = self.last_woken.get(&(op.clone(), group.clone()));
+        let tail = self
+            .slots
+            .range((after, Bound::Unbounded))
+            .filter_map(eligible);
+        let head = last
+            .into_iter()
+            .flat_map(|last| self.slots.range(..=*last))
+            .filter_map(eligible);
+        tail.chain(head).collect()
+    }
+
+    fn set_credited(&mut self, reg_id: &RegId, credited: bool) {
+        let Some(slot) = self.slots.get_mut(reg_id) else {
+            return;
+        };
+        slot.credited = credited;
+        if credited {
+            return;
+        }
+        if let Phase::Woken(wake) = slot.phase.clone() {
+            slot.phase = Phase::Idle;
+            slot.unread = false;
+            let group = slot.group.clone();
+            self.pass(reg_id, &group, &wake);
+        }
+    }
+
+    fn begin(&mut self, reg_id: &RegId) {
+        let Some(slot) = self.slots.get_mut(reg_id) else {
+            return;
+        };
+        slot.unread = false;
+        let wake = match std::mem::replace(&mut slot.phase, Phase::Idle) {
+            Phase::Woken(wake) => Some(wake),
+            Phase::Idle => None,
+            Phase::Claiming { wake, again } => {
+                slot.phase = Phase::Claiming { wake, again };
+                return;
+            }
+        };
+        slot.phase = Phase::Claiming { wake, again: None };
+    }
+
+    fn end(&mut self, reg_id: &RegId, outcome: ClaimOutcome) {
+        let Some(slot) = self.slots.get_mut(reg_id) else {
+            return;
+        };
+        let Phase::Claiming { wake, again } = std::mem::replace(&mut slot.phase, Phase::Idle)
+        else {
+            return;
+        };
+        let group = slot.group.clone();
+        let ops = slot.ops.clone();
+        if let Some(again) = again {
+            slot.phase = Phase::Woken(again);
+            slot.unread = true;
+            slot.wake();
+        }
+        match outcome {
+            ClaimOutcome::Took | ClaimOutcome::Unfinished => {
+                for op in ops {
+                    self.last_woken.insert((op.clone(), group.clone()), *reg_id);
+                    self.pick(&group, Wake { op, tried: 0 });
+                }
+            }
+            ClaimOutcome::NotMade | ClaimOutcome::Failed => {
+                if let Some(wake) = wake {
+                    self.pass(reg_id, &group, &wake);
+                }
+            }
+            ClaimOutcome::TookNothing => {}
+        }
+    }
+
+    /// Gives a wake `passer` could not use to the next registration, which has not had it yet. A passer that
+    /// can still be woken has had it, so it counts among the ones that tried; one that cannot is no longer
+    /// among the ones the wake goes round.
+    fn pass(&mut self, passer: &RegId, group: &GroupName, wake: &Wake) {
+        let tried =
+            wake.tried + usize::from(self.slots.get(passer).is_some_and(Slot::can_be_woken));
+        self.pick(
+            group,
+            Wake {
+                op: wake.op.clone(),
+                tried,
+            },
+        );
+    }
+
+    fn leave(&mut self, reg_id: &RegId) {
+        let Some(slot) = self.slots.remove(reg_id) else {
+            return;
+        };
+        self.last_woken.retain(|_, last| last != reg_id);
+        let owed: Vec<Wake> = match slot.phase {
+            Phase::Idle => Vec::new(),
+            Phase::Woken(wake) => vec![wake],
+            Phase::Claiming { wake, again } => wake.into_iter().chain(again).collect(),
+        };
+        for wake in &owed {
+            self.pass(reg_id, &slot.group, wake);
+        }
+        let unwanted: Vec<usize> = self
+            .batches
+            .iter()
+            .enumerate()
+            .filter(|(_, batch)| !batch.channels.iter().any(|channel| self.wanted(channel)))
+            .map(|(index, _)| index)
+            .collect();
+        for index in unwanted.into_iter().rev() {
+            drop(self.batches.remove(index));
+        }
+    }
+
+    fn detach(&mut self, reg_id: &RegId, generation: u64) {
+        let Some(slot) = self
+            .slots
+            .get_mut(reg_id)
+            .filter(|slot| slot.feed == generation)
+        else {
+            return;
+        };
+        slot.feed_state = FeedState::Closed;
+        if let Phase::Woken(wake) = slot.phase.clone() {
+            slot.phase = Phase::Idle;
+            slot.unread = false;
+            let group = slot.group.clone();
+            self.pass(reg_id, &group, &wake);
+        }
+    }
+
+    fn poll_feed(
+        &mut self,
+        reg_id: &RegId,
+        generation: u64,
+        context: &mut Context<'_>,
+    ) -> Poll<Option<Event>> {
+        let Some(slot) = self.slots.get_mut(reg_id) else {
+            return Poll::Ready(None);
+        };
+        if slot.feed_state == FeedState::Ended || slot.feed != generation {
+            return Poll::Ready(None);
+        }
+        if slot.unread
+            && let Phase::Woken(wake) = &slot.phase
+        {
+            slot.unread = false;
+            return Poll::Ready(Some(Event::Enqueued {
+                op: wake.op.clone(),
+                group: QueueGroup::Group(slot.group.clone()),
+            }));
+        }
+        slot.waker = Some(context.waker().clone());
+        Poll::Pending
+    }
+}
+
+impl Slot {
+    /// Whether a wake would reach the registration in time to claim: it has a credit and reads a feed.
+    fn can_be_woken(&self) -> bool {
+        self.credited && self.feed_state == FeedState::Open
+    }
+
+    fn wake(&mut self) {
+        if let Some(waker) = self.waker.take() {
+            waker.wake();
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "queue_wakes_test.rs"]
+mod queue_wakes_test;

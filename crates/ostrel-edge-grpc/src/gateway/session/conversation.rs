@@ -247,7 +247,7 @@ fn ask_for_reopens(
     reopening: &mut HashMap<TaskId, RegId>,
 ) {
     for (reg_id, channels) in session.registrations.reopen_requests() {
-        let subscribing = (service.responders.reopen)(channels);
+        let subscribing = (service.responders.reopen)(reg_id, channels);
         let task = reopens.spawn(async move { (reg_id, subscribing.await) });
         reopening.insert(task.id(), reg_id);
     }

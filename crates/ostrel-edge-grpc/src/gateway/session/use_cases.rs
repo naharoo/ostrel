@@ -82,7 +82,8 @@ pub type DeclareInvocationTypes =
     Arc<dyn Fn(OpId, RevisionNumber) -> Answer<InvocationTypes> + Send + Sync>;
 /// Subscribes to the channels of a registration's queues again, for at most the bound a subscription is given.
 /// The Session's loop runs it beside its frames, never inside a claim.
-pub type ReopenQueueWatch = Arc<dyn Fn(Vec<BackendChannel>) -> Answer<Reopened> + Send + Sync>;
+pub type ReopenQueueWatch =
+    Arc<dyn Fn(RegId, Vec<BackendChannel>) -> Answer<Reopened> + Send + Sync>;
 /// An id for a progress report the node has just received from a responder, drawn once for the report.
 pub type DrawReportId = Arc<dyn Fn() -> ReportId + Send + Sync>;
 pub type CompleteAttempt = Arc<
