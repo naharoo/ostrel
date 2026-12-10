@@ -1,0 +1,215 @@
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+use std::time::Duration;
+
+use ostrel_backend::types::ExpiryKind;
+use ostrel_backend::{Clock, ManualClock, instant_after, wait_on};
+use ostrel_proto::identifiers::Ts;
+
+use super::*;
+
+const WAIT: Duration = Duration::from_secs(10);
+
+fn clock() -> ManualClock {
+    ManualClock::new(Ts::try_from(1_000_000_000_i64).unwrap())
+}
+
+fn poll<F: Future>(future: std::pin::Pin<&mut F>) -> Poll<F::Output> {
+    future.poll(&mut Context::from_waker(Waker::noop()))
+}
+
+fn armed(generation: u64, asleep: bool) -> Armed {
+    Armed { generation, asleep }
+}
+
+#[test]
+fn a_wait_nobody_polled_is_not_announced() {
+    let waits = Waits::new();
+    let clock = clock();
+    let wait = pin!(waits.announced("loop", wait_on(&clock, WAIT)));
+    drop(wait);
+
+    assert_eq!(waits.snapshot(), BTreeMap::new());
+}
+
+#[test]
+fn a_wait_registered_with_the_clock_is_asleep_at_its_first_generation() {
+    let waits = Waits::new();
+    let clock = clock();
+    let mut wait = pin!(waits.announced("loop", wait_on(&clock, WAIT)));
+
+    assert_eq!(poll(wait.as_mut()), Poll::Pending);
+
+    assert_eq!(
+        waits.snapshot(),
+        BTreeMap::from([("loop".to_owned(), armed(1, true))])
+    );
+    assert_eq!(clock.sleepers(), 1);
+}
+
+#[test]
+fn the_clock_reaching_the_wait_ends_the_sleep_before_the_loop_runs_again() {
+    let waits = Waits::new();
+    let clock = clock();
+    let mut wait = pin!(waits.announced("loop", wait_on(&clock, WAIT)));
+    assert_eq!(poll(wait.as_mut()), Poll::Pending);
+
+    clock.advance(WAIT).unwrap();
+
+    assert_eq!(
+        waits.snapshot(),
+        BTreeMap::from([("loop".to_owned(), armed(1, false))]),
+        "a harness that read the loop as asleep after the move would move the clock again before the loop read it"
+    );
+    assert_eq!(poll(wait.as_mut()), Poll::Ready(()));
+}
+
+#[test]
+fn a_clock_that_stops_short_of_the_wait_leaves_the_loop_asleep() {
+    let waits = Waits::new();
+    let clock = clock();
+    let mut wait = pin!(waits.announced("loop", wait_on(&clock, WAIT)));
+    assert_eq!(poll(wait.as_mut()), Poll::Pending);
+
+    clock.advance(WAIT - Duration::from_micros(1)).unwrap();
+
+    assert_eq!(
+        waits.snapshot(),
+        BTreeMap::from([("loop".to_owned(), armed(1, true))])
+    );
+}
+
+#[test]
+fn the_next_wait_of_a_label_is_its_next_generation() {
+    let waits = Waits::new();
+    let clock = clock();
+    {
+        let mut first = pin!(waits.announced("loop", wait_on(&clock, WAIT)));
+        assert_eq!(poll(first.as_mut()), Poll::Pending);
+        clock.advance(WAIT).unwrap();
+        assert_eq!(poll(first.as_mut()), Poll::Ready(()));
+    }
+    let mut second = pin!(waits.announced("loop", wait_on(&clock, WAIT)));
+    assert_eq!(poll(second.as_mut()), Poll::Pending);
+
+    assert_eq!(
+        waits.snapshot(),
+        BTreeMap::from([("loop".to_owned(), armed(2, true))])
+    );
+}
+
+#[test]
+fn a_wait_the_clock_reached_already_never_sleeps() {
+    let waits = Waits::new();
+    let clock = clock();
+    let mut wait = pin!(waits.announced("loop", wait_on(&clock, Duration::ZERO)));
+
+    assert_eq!(poll(wait.as_mut()), Poll::Ready(()));
+
+    assert_eq!(waits.snapshot(), BTreeMap::new());
+}
+
+#[test]
+fn a_wait_dropped_before_the_clock_reached_it_is_not_asleep() {
+    let waits = Waits::new();
+    let clock = clock();
+    {
+        let mut wait = pin!(waits.announced("loop", wait_on(&clock, WAIT)));
+        assert_eq!(poll(wait.as_mut()), Poll::Pending);
+    }
+
+    assert_eq!(
+        waits.snapshot(),
+        BTreeMap::from([("loop".to_owned(), armed(1, false))])
+    );
+}
+
+/// Registers a sleep with the clock and moves the clock past it before it answers pending, as a move that
+/// lands between the registering of a wait and its being announced does.
+struct MovedWhileRegistering<'a> {
+    clock: &'a ManualClock,
+    sleep: Option<ostrel_backend::Sleep<'a>>,
+}
+
+impl Future for MovedWhileRegistering<'_> {
+    type Output = ();
+
+    fn poll(mut self: std::pin::Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
+        let clock = self.clock;
+        let registered = self.sleep.is_some();
+        let sleep = self
+            .sleep
+            .get_or_insert_with(|| clock.sleep_until(instant_after(clock.now(), WAIT).unwrap()));
+        let polled = sleep.as_mut().poll(context);
+        if !registered {
+            clock.advance(WAIT).unwrap();
+            return Poll::Pending;
+        }
+        polled
+    }
+}
+
+#[test]
+fn a_move_between_registering_the_wait_and_announcing_it_leaves_the_loop_not_asleep() {
+    let waits = Waits::new();
+    let clock = clock();
+    let mut wait = pin!(waits.announced(
+        "loop",
+        MovedWhileRegistering {
+            clock: &clock,
+            sleep: None
+        }
+    ));
+
+    assert_eq!(poll(wait.as_mut()), Poll::Pending);
+
+    assert_eq!(
+        waits.snapshot(),
+        BTreeMap::from([("loop".to_owned(), armed(1, false))]),
+        "the clock reached the wait before it was announced, so announcing it asleep would be false"
+    );
+    assert_eq!(poll(wait.as_mut()), Poll::Ready(()));
+}
+
+#[test]
+fn loops_of_different_labels_are_announced_apart() {
+    let waits = Waits::new();
+    let clock = clock();
+    let mut one = pin!(waits.announced("one", wait_on(&clock, WAIT)));
+    let mut other = pin!(waits.announced("other", wait_on(&clock, WAIT * 2)));
+    assert_eq!(poll(one.as_mut()), Poll::Pending);
+    assert_eq!(poll(other.as_mut()), Poll::Pending);
+
+    clock.advance(WAIT).unwrap();
+
+    assert_eq!(
+        waits.snapshot(),
+        BTreeMap::from([
+            ("one".to_owned(), armed(1, false)),
+            ("other".to_owned(), armed(1, true)),
+        ])
+    );
+}
+
+#[test]
+fn the_label_of_a_reaper_names_its_kind() {
+    assert_eq!(
+        reaper_label(ExpiryKind::AttemptLease),
+        "reaper:attempt_lease"
+    );
+    assert_eq!(reaper_label(ExpiryKind::Wait), "reaper:wait");
+}
+
+#[test]
+fn the_wait_of_the_process_is_announced_in_its_own_set() {
+    let clock = clock();
+    let label = "armed_waits_test_process_wait";
+    let mut wait = pin!(announced(&label, wait_on(&clock, WAIT)));
+    assert_eq!(poll(wait.as_mut()), Poll::Pending);
+
+    assert_eq!(
+        Waits::process().snapshot().get(label).copied(),
+        Some(armed(1, true))
+    );
+}

@@ -1,6 +1,7 @@
 //! The use cases of the call lifecycle.
 
 pub mod admission;
+pub mod armed_waits;
 pub mod attachments;
 pub mod attempt_end;
 pub mod attempt_lease;
