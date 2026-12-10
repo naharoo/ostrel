@@ -273,11 +273,10 @@ async fn a_redis_that_stops_answering_for_longer_than_a_lease_takes_every_nodes_
     Ok(())
 }
 
-/// How long a claim of a reaper hides the entry it claimed from every other reaper. A claim that a node sent
-/// into the outage and gave up on is applied by the Backend once it answers again, and hides the entries that
-/// were due by then although no node holds them.
-const REAPER_CLAIM_HOLD: Duration = Duration::from_secs(30);
-
+/// What ends a call after `outage_longer_than_a_lease` is the pass of the attempt lease reaper that the move woke
+/// into its held claim: the Backend answers that claim once the relays release it, and the entry it returns is
+/// the lapsed attempt. Nothing moves the clock again, so no claim hold passes and no other pass starts; the call
+/// ends within the harness's own bound or the behaviour is missing.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_at_most_once_call_whose_responder_lives_through_an_outage_longer_than_a_lease_ends_responder_lost_once_the_reapers_run_again()
 -> Test {
@@ -293,7 +292,7 @@ async fn an_at_most_once_call_whose_responder_lives_through_an_outage_longer_tha
 
     outage_longer_than_a_lease(&cluster).await?;
     let call_id = handle.call_id();
-    let ended = until("the call ended", REAPER_CLAIM_HOLD + GRACE * 2, || async {
+    let ended = until("the call ended", GRACE, || async {
         let status = recorded(&cluster, 1, call_id).await.ok()?;
         status.outcome.is_some().then_some(status)
     })
@@ -325,7 +324,7 @@ async fn an_at_least_once_call_whose_responder_lives_through_an_outage_longer_th
 
     outage_longer_than_a_lease(&cluster).await?;
     responder
-        .until_count(&started, 2, REAPER_CLAIM_HOLD + GRACE * 2)
+        .until_count(&started, 2, GRACE)
         .await?;
     responder.release("held").await?;
     let call_id = handle.call_id();
