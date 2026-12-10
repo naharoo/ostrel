@@ -17,6 +17,7 @@ use prost::Message as _;
 use serde_json::{Value, json};
 use tokio::process::Command;
 
+use crate::armed_loops::asleep_after;
 use crate::config_options::{ADMIN_SUBJECT, OptionsError, SigningKey};
 use crate::issuer::{Issuer, IssuerError};
 use crate::node::{ExitError, Launch, Node, StartError};
@@ -35,7 +36,7 @@ use crate::session_fence::{Dead, Ended, LiveSession, the_one_live_session};
 use crate::shared_clock::{
     CLOCK_FILE_NAME, CLOCK_FILE_VAR, CLOCK_TOKEN_VAR, ClockFile, ClockFileError,
 };
-use crate::wait::{GRACE, Stalled, until};
+use crate::wait::{GRACE, Stalled, bounded, until};
 use ostrel_proto::identifiers::Ts;
 
 /// The environment variable the CLI reads its control token from.
@@ -419,77 +420,145 @@ impl Cluster {
         u64::try_from((since_epoch + offset).as_micros()).map_err(io_error)
     }
 
-    /// Moves the clock by the longest wait of a reaper and waits for every running node to have one more pass of
-    /// the reaper of `kind` over than its counter read when this was called, twice: a loop reads the clock when
-    /// its pass is over, so a move made before that would never be reached. That makes two more passes over. A node's reaper passes
-    /// when the clock reaches its tick, and the clock stands still between moves, so a pass needs the move; the
-    /// first of the two passes may have claimed before this call, and the second claimed after it and is over
-    /// itself, its claimed entries handled. Whatever was due when this was called, a reaper has had its chance
-    /// to handle and has handled. The counter is read from the node at the call, not from its log.
-    ///
-    /// Time moves by two longest waits (2.4 s at the default interval) on a manual clock; a cluster on the
-    /// system clock passes on its own.
-    pub async fn until_reapers_passed(&self, kind: ExpiryKind) -> Result<(), ClusterError> {
-        let label = ostrel_core::metrics::expiry_kind_label(kind);
-        let mut wanted = Vec::with_capacity(self.nodes.len());
-        for node in &self.nodes {
-            wanted.push(match node.pid() {
-                Some(_) => Some(passes_over(&node.metrics().await?, label) + 2),
-                None => None,
-            });
-        }
-        let wait = longest_reaper_wait(self.launch.timing.reaper_interval);
-        for round in [1, 2] {
-            if self.clock.is_some() {
-                self.advance_clock(wait).await?;
-            }
-            for (node, wanted) in self.nodes.iter().zip(&wanted) {
-                let Some(wanted) = wanted else { continue };
-                let wanted = wanted - 2 + round;
-                until("a node's reaper passing", GRACE, || async {
-                    match node.metrics().await {
-                        Ok(text) => (node.pid().is_none() || passes_over(&text, label) >= wanted)
-                            .then_some(()),
-                        Err(_unreachable) => node.pid().is_none().then_some(()),
-                    }
-                })
-                .await?;
-            }
-        }
-        Ok(())
+    /// Answers once the loop `label` of `node` sleeps on its wait, with the generation it sleeps at. A loop is
+    /// asleep from the moment its wait is registered with the clock until a move reaches it, and a move
+    /// acknowledged is a move whose woken loops read as awake, so a loop that reads asleep here has finished
+    /// every pass it began and will pass only when the clock is moved by its wait.
+    pub async fn until_asleep(&self, node: usize, label: &str) -> Result<u64, ClusterError> {
+        self.until_asleep_after(node, label, 0).await
     }
 
-    /// Moves the clock twice by the longest wait of a sweeper, and answers once every running node has begun two
-    /// more passes of its sweeper of `kind` than its counter read when this was called, as
-    /// [`Cluster::until_reapers_passed`] does for a reaper: the first of the two began after this call and the
-    /// second only once it had ended. The Backend expires its own records, so a sweeper waits ten intervals
-    /// and time moves by twice the longest of them (24 s at the default interval).
+    /// Answers once the loop `label` of `node` sleeps on its wait at a later generation than `after`: it was
+    /// woken by a move, passed, and has read the clock again, so the next move is one it waits for.
+    pub async fn until_asleep_after(
+        &self,
+        node: usize,
+        label: &str,
+        after: u64,
+    ) -> Result<u64, ClusterError> {
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        let token = self.node(node).launch_token();
+        Ok(
+            until("a node's loop asleep on its wait", GRACE, || async move {
+                asleep_after(&clock.loops(token).ok()?, label, after)
+            })
+            .await?,
+        )
+    }
+
+    /// As [`Cluster::until_asleep_after`] for every running node; a node that exited is skipped, and so is a
+    /// node that exits while it is waited for.
+    async fn until_every_node_asleep_after(
+        &self,
+        label: &str,
+        after: &[Option<u64>],
+    ) -> Result<Vec<Option<u64>>, ClusterError> {
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        let mut asleep = Vec::with_capacity(self.nodes.len());
+        for (node, after) in self.nodes.iter().zip(after) {
+            let Some(after) = after else {
+                asleep.push(None);
+                continue;
+            };
+            let token = node.launch_token();
+            asleep.push(
+                until("a node's loop asleep on its wait", GRACE, || async move {
+                    if node.pid().is_none() {
+                        return Some(None);
+                    }
+                    asleep_after(&clock.loops(token).ok()?, label, *after).map(Some)
+                })
+                .await?,
+            );
+        }
+        Ok(asleep)
+    }
+
+    /// Moves the clock by the longest wait of a reaper of `kind` and answers once the reaper of every running
+    /// node has passed, handled what it claimed and read the clock again: a reaper is moved while it sleeps,
+    /// never while it is inside a pass, and a move that reaches it is the one its pass follows. Every pass
+    /// claimed after this call, since the reaper was asleep at the first move. A pass that claims nothing
+    /// because its claim failed or deferred an entry is not counted by the node and uses up its move: the clock
+    /// is moved again once the reaper sleeps again. A cluster on the system clock passes on its own, and is
+    /// waited for.
+    pub async fn until_reapers_passed(&self, kind: ExpiryKind) -> Result<(), ClusterError> {
+        let counted = ostrel_core::metrics::expiry_kind_label(kind);
+        self.moving_until_passed(
+            &ostrel_core::armed_waits::reaper_label(kind).to_string(),
+            longest_reaper_wait(self.launch.timing.reaper_interval),
+            |text| passes_over(text, counted),
+        )
+        .await
+    }
+
+    /// As [`Cluster::until_reapers_passed`] for the sweeper of `kind`. The Backend expires its own records, so
+    /// a sweeper waits ten intervals and time moves by the longest of them (12 s at the default interval).
     pub async fn until_sweeps_passed(&self, kind: SweepKind) -> Result<(), ClusterError> {
-        let label = ostrel_core::metrics::sweep_kind_label(kind);
+        let counted = ostrel_core::metrics::sweep_kind_label(kind);
+        self.moving_until_passed(
+            ostrel_core::armed_waits::SWEEPER_LABEL,
+            longest_sweeper_wait(self.launch.timing.sweep_interval),
+            |text| sweeps_over(text, counted),
+        )
+        .await
+    }
+
+    async fn moving_until_passed(
+        &self,
+        label: &str,
+        wait: Duration,
+        passes: impl Fn(&str) -> usize,
+    ) -> Result<(), ClusterError> {
+        if self.clock.is_none() {
+            return self.until_passed_on_the_system_clock(&passes).await;
+        }
+        let mut asleep: Vec<Option<u64>> = self
+            .nodes
+            .iter()
+            .map(|node| node.pid().map(|_pid| 0))
+            .collect();
+        asleep = self.until_every_node_asleep_after(label, &asleep).await?;
         let mut wanted = Vec::with_capacity(self.nodes.len());
-        for node in &self.nodes {
-            wanted.push(match node.pid() {
-                Some(_) => Some(sweeps_over(&node.metrics().await?, label) + 2),
+        for (node, asleep) in self.nodes.iter().zip(&asleep) {
+            wanted.push(match asleep {
+                Some(_) => passes_of(node, &passes).await?.map(|passes| passes + 1),
                 None => None,
             });
         }
-        let wait = longest_sweeper_wait(self.launch.timing.sweep_interval);
-        for round in [1, 2] {
-            if self.clock.is_some() {
+        bounded("every node's loop passing", GRACE, async {
+            loop {
                 self.advance_clock(wait).await?;
+                asleep = self.until_every_node_asleep_after(label, &asleep).await?;
+                let mut all_passed = true;
+                for (node, wanted) in self.nodes.iter().zip(&wanted) {
+                    let Some(wanted) = wanted else { continue };
+                    all_passed &= passes_of(node, &passes)
+                        .await?
+                        .is_none_or(|passes| passes >= *wanted);
+                }
+                if all_passed {
+                    return Ok::<(), ClusterError>(());
+                }
             }
-            for (node, wanted) in self.nodes.iter().zip(&wanted) {
-                let Some(wanted) = wanted else { continue };
-                let wanted = wanted - 2 + round;
-                until("a node's sweeper passing", GRACE, || async {
-                    match node.metrics().await {
-                        Ok(text) => (node.pid().is_none() || sweeps_over(&text, label) >= wanted)
-                            .then_some(()),
-                        Err(_unreachable) => node.pid().is_none().then_some(()),
-                    }
-                })
-                .await?;
-            }
+        })
+        .await?
+    }
+
+    async fn until_passed_on_the_system_clock(
+        &self,
+        passes: &impl Fn(&str) -> usize,
+    ) -> Result<(), ClusterError> {
+        for node in &self.nodes {
+            let Some(base) = passes_of(node, passes).await? else {
+                continue;
+            };
+            until("a node's loop passing", GRACE, || async {
+                match passes_of(node, passes).await {
+                    Ok(Some(passes)) => (passes >= base + 2).then_some(()),
+                    Ok(None) | Err(_) => node.pid().is_none().then_some(()),
+                }
+            })
+            .await?;
         }
         Ok(())
     }
@@ -1122,4 +1191,16 @@ async fn started_together(
         nodes.push(node);
     }
     Ok(nodes)
+}
+
+/// How many passes `node` has made, by `passes` over its metrics; none for a node that exited.
+async fn passes_of(
+    node: &Node,
+    passes: &impl Fn(&str) -> usize,
+) -> Result<Option<usize>, ClusterError> {
+    match node.metrics().await {
+        Ok(text) => Ok(Some(passes(&text))),
+        Err(_unreachable) if node.pid().is_none() => Ok(None),
+        Err(unreachable) => Err(ClusterError::from(unreachable)),
+    }
 }

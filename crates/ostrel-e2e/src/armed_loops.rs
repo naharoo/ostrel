@@ -22,7 +22,8 @@ pub fn encode(loops: &BTreeMap<String, Armed>) -> String {
     loops
         .iter()
         .map(|(label, armed)| format!("{} {} {label}\n", armed.generation, u8::from(armed.asleep)))
-        .collect()
+        .collect::<Vec<_>>()
+        .concat()
 }
 
 /// The loops a published text holds.
