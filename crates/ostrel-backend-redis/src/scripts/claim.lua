@@ -40,11 +40,13 @@ if earlier then
     for _, attempt in ipairs(claim.attempts) do
       table.insert(rows, invocation_row(attempt[1], attempt[2], tonumber(attempt[3])))
     end
-    return {'claimed', tonumber(claim.lease_expires_at), rows, claim.continuation}
+    return {'claimed', tonumber(claim.lease_expires_at), rows, claim.continuation, claim.passed_over and 1 or 0}
   end
 end
 
 local rows, claimed, next_continuation = {}, {}, ''
+-- Whether the claim met an invocation that only its Session is kept from: another registration of its group may take it.
+local kept_from_the_session = false
 
 
 -- An invocation is stale once its branch is no longer queued at its attempt; it is deleted where it is found.
@@ -234,8 +236,13 @@ local function claimable_head(op, queue_group)
         call_id = invocation[1], branch = invocation[2], attempt = tonumber(invocation[3]), op = op}
       scan.head = head
       return head
-    elseif not pass(scan, entry) then
-      return nil
+    else
+      if tonumber(invocation[4]) > now and is_avoided(invocation) and is_allowed(invocation[7]) then
+        kept_from_the_session = true
+      end
+      if not pass(scan, entry) then
+        return nil
+      end
     end
   end
 end
@@ -347,6 +354,7 @@ if registration[1] == session and tonumber(registration[2]) > now then
 end
 
 redis.call('SET', claim_key, cjson.encode({request = request, claimed_at = digits(now),
-  lease_expires_at = digits(lease_expires_at), attempts = claimed, continuation = next_continuation}))
+  lease_expires_at = digits(lease_expires_at), attempts = claimed, continuation = next_continuation,
+  passed_over = kept_from_the_session}))
 set_native_expiry(claim_key, now + replay_window)
-return {'claimed', lease_expires_at, rows, next_continuation}
+return {'claimed', lease_expires_at, rows, next_continuation, kept_from_the_session and 1 or 0}

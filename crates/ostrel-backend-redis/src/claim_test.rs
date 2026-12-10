@@ -67,6 +67,7 @@ fn claimed(rows: Vec<Value>) -> Value {
         Value::Int(31_000),
         Value::Array(rows),
         text(""),
+        Value::Int(0),
     ])
 }
 
@@ -76,6 +77,7 @@ fn claimed_at_the_bound(rows: Vec<Value>) -> Value {
         Value::Int(31_000),
         Value::Array(rows),
         text(CONTINUATION),
+        Value::Int(0),
     ])
 }
 
@@ -189,6 +191,7 @@ fn claimed_with_lease_ending_at(rows: Vec<Value>, micros: i64) -> Value {
         Value::Int(micros),
         Value::Array(rows),
         text(""),
+        Value::Int(0),
     ])
 }
 
@@ -306,6 +309,35 @@ fn a_claim_that_stopped_at_the_bound_answers_its_continuation_and_one_that_did_n
             None
         )
     );
+}
+
+#[test]
+fn a_reply_says_whether_the_claim_passed_over_an_invocation_another_registration_may_take() {
+    for (flag, expected) in [(0, false), (1, true)] {
+        let reply = Value::Array(vec![
+            text("claimed"),
+            Value::Int(31_000),
+            Value::Array(Vec::new()),
+            text(""),
+            Value::Int(flag),
+        ]);
+
+        assert_eq!(answer(reply).unwrap().passed_over, expected, "flag {flag}");
+    }
+}
+
+#[test]
+fn a_reply_without_its_passed_over_flag_is_unexpected() {
+    let reply = Value::Array(vec![
+        text("claimed"),
+        Value::Int(31_000),
+        Value::Array(Vec::new()),
+        text(""),
+    ]);
+
+    let error = answer(reply).unwrap_err();
+
+    assert!(matches!(error, BackendError::Internal { .. }), "{error:?}");
 }
 
 #[test]

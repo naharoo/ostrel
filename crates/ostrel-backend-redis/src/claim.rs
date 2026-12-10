@@ -101,12 +101,13 @@ impl<'r> Claiming<'r> {
                     .map(|row| invocation(row, lease_expires_at, self.lease_ttl.duration()))
                     .collect();
                 let continuation = reply.text()?;
+                let passed_over = reply.int()? == 1;
                 reply.finish()?;
                 let continuation = ClaimContinuation::try_from(continuation).ok();
                 Ok(Claimed {
                     invocations: invocations?,
                     continuation,
-                    passed_over: false,
+                    passed_over,
                 })
             }
             "not_served" => Err(self.continuation_not_served()),
