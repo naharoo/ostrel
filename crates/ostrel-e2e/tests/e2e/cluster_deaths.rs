@@ -3,10 +3,12 @@
 use std::time::Duration;
 
 use ostrel_backend::types::ExpiryKind;
+use ostrel_core::reapers::Reapers;
 use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::interference::Interventions;
 use ostrel_e2e::node_config::Timing;
 use ostrel_e2e::proxy::Proxy;
+use ostrel_e2e::reaper_passes::longest_reaper_wait;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -108,21 +110,26 @@ async fn three_nodes_reaping_one_lost_responder_make_one_transition_between_them
         &[("method", "claim_expired")],
     )
     .await?;
-    until("every node reaping twice more", GRACE, || async {
-        let passes = per_node(
-            &cluster,
-            "ostrel_backend_requests_seconds_count",
-            &[("method", "claim_expired")],
-        )
-        .await
-        .ok()?;
-        passes
-            .iter()
-            .zip(&passes_when_ended)
-            .all(|(now, then)| now - then >= 2.0)
-            .then_some(())
-    })
-    .await?;
+    let wait = longest_reaper_wait(cluster.timing().reaper_interval);
+    let kinds = f64::from(u32::try_from(Reapers::KINDS.len())?);
+    for round in 1..=2_u32 {
+        cluster.advance_clock(wait).await?;
+        until("every node reaping once more", GRACE, || async {
+            let passes = per_node(
+                &cluster,
+                "ostrel_backend_requests_seconds_count",
+                &[("method", "claim_expired")],
+            )
+            .await
+            .ok()?;
+            passes
+                .iter()
+                .zip(&passes_when_ended)
+                .all(|(now, then)| now - then >= f64::from(round) * kinds)
+                .then_some(())
+        })
+        .await?;
+    }
 
     let failure = failed(completion)?;
     assert_eq!(
@@ -237,6 +244,9 @@ async fn a_reaper_claim_whose_answer_was_lost_is_repeated_and_ends_the_call_with
     for launch in &launches {
         interventions.disarm(launch)?;
     }
+    cluster
+        .advance_clock(longest_reaper_wait(cluster.timing().reaper_interval))
+        .await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
     let failure = failed(completion)?;

@@ -16,7 +16,7 @@ use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::proxy::Proxy;
-use ostrel_e2e::reaper_passes::passes_over;
+use ostrel_e2e::reaper_passes::{longest_reaper_wait, passes_over};
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::ostrel::gateway::v1::{
@@ -115,14 +115,27 @@ async fn the_waiter_of_the_admitting_node_alone_serves_an_at_most_once_call_when
     Ok(())
 }
 
-/// Answers once the `Wait` reaper of `node` has made two passes that began after this was called, the first of
-/// which may have claimed before it: whatever was due then, a pass has had its chance to handle.
-async fn until_the_wait_reaper_passed_twice(cluster: &Cluster, node: usize) -> Test {
+/// Moves the clock by `by` and answers once the `Wait` reaper of `node` has made two passes after the counter was
+/// read: whatever was due at the move, a pass has had its chance to handle. The clock stands still between its
+/// moves, so the first pass is the move's and the second needs the clock moved by the longest wait of the
+/// reaper once the first is over; no node reads either move, since one of them is held.
+async fn moving_until_the_wait_reaper_passed_twice(
+    cluster: &Cluster,
+    node: usize,
+    by: Duration,
+) -> Test {
     let label = ostrel_core::metrics::expiry_kind_label(ExpiryKind::Wait);
-    let wanted = passes_over(&cluster.node(node).metrics().await?, label) + 2;
+    let first = passes_over(&cluster.node(node).metrics().await?, label) + 1;
+    cluster.move_clock(by)?;
+    until("the Wait reaper passing", GRACE, || async {
+        let text = cluster.node(node).metrics().await.ok()?;
+        (passes_over(&text, label) >= first).then_some(())
+    })
+    .await?;
+    cluster.move_clock(longest_reaper_wait(cluster.timing().reaper_interval))?;
     until("the Wait reaper passing twice", GRACE, || async {
         let text = cluster.node(node).metrics().await.ok()?;
-        (passes_over(&text, label) >= wanted).then_some(())
+        (passes_over(&text, label) > first).then_some(())
     })
     .await?;
     Ok(())
@@ -172,8 +185,8 @@ async fn a_survivor_serves_the_call_of_an_admitting_node_that_is_gone(gone: Gone
     let registering = relay(&cluster, 1)?;
     bounded("the wake held", GRACE, registering.until_holding()).await?;
     let registered = cluster.redis.registrations(Orders::MOVE).await?;
-    cluster.move_clock(RECHECK + Duration::from_mins(1))?;
-    until_the_wait_reaper_passed_twice(&cluster, 2).await?;
+    moving_until_the_wait_reaper_passed_twice(&cluster, 2, RECHECK + Duration::from_mins(1))
+        .await?;
     let before = recorded(&cluster, 2, call_id).await?.state();
     cluster.move_clock(RECHECK)?;
     until_in(&cluster, 2, call_id, WireState::Queued).await?;

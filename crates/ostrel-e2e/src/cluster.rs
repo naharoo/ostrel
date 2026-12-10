@@ -419,8 +419,9 @@ impl Cluster {
         u64::try_from((since_epoch + offset).as_micros()).map_err(io_error)
     }
 
-    /// Moves the clock twice by the longest wait of a reaper, then answers once every running node has two more
-    /// passes of the reaper of `kind` over than its counter read when this was called. A node's reaper passes
+    /// Moves the clock by the longest wait of a reaper and waits for every running node to have one more pass of
+    /// the reaper of `kind` over than its counter read when this was called, twice: a loop reads the clock when
+    /// its pass is over, so a move made before that would never be reached. That makes two more passes over. A node's reaper passes
     /// when the clock reaches its tick, and the clock stands still between moves, so a pass needs the move; the
     /// first of the two passes may have claimed before this call, and the second claimed after it and is over
     /// itself, its claimed entries handled. Whatever was due when this was called, a reaper has had its chance
@@ -437,22 +438,23 @@ impl Cluster {
                 None => None,
             });
         }
-        if self.clock.is_some() {
-            let wait = longest_reaper_wait(self.launch.timing.reaper_interval);
-            self.advance_clock(wait).await?;
-            self.advance_clock(wait).await?;
-        }
-        for (node, wanted) in self.nodes.iter().zip(wanted) {
-            let Some(wanted) = wanted else { continue };
-            until("a node's reaper passing twice", GRACE, || async {
-                match node.metrics().await {
-                    Ok(text) => {
-                        (node.pid().is_none() || passes_over(&text, label) >= wanted).then_some(())
+        let wait = longest_reaper_wait(self.launch.timing.reaper_interval);
+        for round in [1, 2] {
+            if self.clock.is_some() {
+                self.advance_clock(wait).await?;
+            }
+            for (node, wanted) in self.nodes.iter().zip(&wanted) {
+                let Some(wanted) = wanted else { continue };
+                let wanted = wanted - 2 + round;
+                until("a node's reaper passing", GRACE, || async {
+                    match node.metrics().await {
+                        Ok(text) => (node.pid().is_none() || passes_over(&text, label) >= wanted)
+                            .then_some(()),
+                        Err(_unreachable) => node.pid().is_none().then_some(()),
                     }
-                    Err(_unreachable) => node.pid().is_none().then_some(()),
-                }
-            })
-            .await?;
+                })
+                .await?;
+            }
         }
         Ok(())
     }
@@ -471,22 +473,23 @@ impl Cluster {
                 None => None,
             });
         }
-        if self.clock.is_some() {
-            let wait = longest_sweeper_wait(self.launch.timing.sweep_interval);
-            self.advance_clock(wait).await?;
-            self.advance_clock(wait).await?;
-        }
-        for (node, wanted) in self.nodes.iter().zip(wanted) {
-            let Some(wanted) = wanted else { continue };
-            until("a node's sweeper passing twice", GRACE, || async {
-                match node.metrics().await {
-                    Ok(text) => {
-                        (node.pid().is_none() || sweeps_over(&text, label) >= wanted).then_some(())
+        let wait = longest_sweeper_wait(self.launch.timing.sweep_interval);
+        for round in [1, 2] {
+            if self.clock.is_some() {
+                self.advance_clock(wait).await?;
+            }
+            for (node, wanted) in self.nodes.iter().zip(&wanted) {
+                let Some(wanted) = wanted else { continue };
+                let wanted = wanted - 2 + round;
+                until("a node's sweeper passing", GRACE, || async {
+                    match node.metrics().await {
+                        Ok(text) => (node.pid().is_none() || sweeps_over(&text, label) >= wanted)
+                            .then_some(()),
+                        Err(_unreachable) => node.pid().is_none().then_some(()),
                     }
-                    Err(_unreachable) => node.pid().is_none().then_some(()),
-                }
-            })
-            .await?;
+                })
+                .await?;
+            }
         }
         Ok(())
     }
