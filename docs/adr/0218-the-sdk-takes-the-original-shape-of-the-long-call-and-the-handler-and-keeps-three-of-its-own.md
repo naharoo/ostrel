@@ -22,6 +22,15 @@ did that for the builders).
   several ops share a response and none shares the errors it declares. The untyped `Client::start`,
   `Client::attach` and `Call::of` stay as the lower level and leave the spec's example. Two ops whose
   methods would meet (`Create`, `AttachCreate`) are refused by the generator.
+- `attach_<op>(call_id)` names its op in the attach header (`expected_op`), through
+  `Client::attach_expecting`; `Client::attach` names none. The node, once the attach rule admits the party
+  and before it reads the result of the call, refuses a call of another op with `IDEMPOTENCY_CONFLICT`
+  (the code the outcome table gives a request that contradicts what is stored), `executed` `NO`, detail
+  code `ATTACH_OP_MISMATCH`, naming both ops: a party that may attach may see the call's result, so it may
+  see the op, while a party refused is answered `NOT_FOUND` first and learns nothing. A call that had ended
+  is refused the same way, so no `Final` of another op's result is ever decoded as this op's. The check
+  lives on the node because the stored record already has the op and a `Final` of an ended call carries
+  no `Accepted` to hold it.
 - A handler returns with `?` on any `std::error::Error` of its own work: the call ends
   `RESPONDER_FAILED` and the error with its causes goes to the responder's log. A declared error is built
   only from a value of the op's union, with `.into()` or `?`: the generated union implements `From` for

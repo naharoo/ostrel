@@ -42,7 +42,7 @@ Legend — *Level*: A = attempt-level (produced by a responder attempt), C = cal
 | `CANCELLED` | C | Explicit cancel ([§17](17-cancellation-detach-attach.md)), or a broadcast branch stopped because the collect policy was satisfied (`COLLECT_SATISFIED`). `executed` per [§12.5](12-outcomes.md). | NO / UNKNOWN | release (after the stop completes, [§11.10](11-call-lifecycle.md)) | never |
 | `STREAM_INTERRUPTED` | C | A node under either side of a stream died, drained, or a Session carrying the stream dropped. | UNKNOWN | n/a | never |
 | `INCOMPLETE` | C | Broadcast collect policy not satisfied; branch outcomes included. | per branches | cache full set | never (branches retry individually) |
-| `IDEMPOTENCY_CONFLICT` | C | Same idempotency key (in scope) with a different request hash. | NO | unchanged | never |
+| `IDEMPOTENCY_CONFLICT` | C | Same idempotency key (in scope) with a different request hash. [SD] Also an attach that expected another op than the call's (`detail_code: ATTACH_OP_MISMATCH`, [§17.4](17-cancellation-detach-attach.md)). | NO | unchanged | never |
 | `RESULT_EXPIRED` | C | Duplicate/attach found the call completed but its result is not retained (too large to cache, or retention elapsed). Contains original final code in `detail_code`. | YES/UNKNOWN (of original) | unchanged | never |
 | `INTERNAL` [SD] | C | Unexpected Ostrel error, or an ambiguous backend failure during admission (`BACKEND_AMBIGUOUS`, call_id returned for attach, [§11.1](11-call-lifecycle.md)), or undecryptable payload (`KEY_UNAVAILABLE`). | UNKNOWN | release (or unchanged if the record's state is unknown) | never |
 
