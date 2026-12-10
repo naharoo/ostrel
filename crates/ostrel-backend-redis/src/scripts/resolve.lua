@@ -146,6 +146,10 @@ if kind == 'queue_expired' then
   return end_call(false)
 end
 
+if kind == 'reselect' then
+  return {'stale'}
+end
+
 -- A waiting call whose wait has ended completes, unless the deadline has come too: then the deadline handling
 -- decides.
 if kind == 'wait_expired' then

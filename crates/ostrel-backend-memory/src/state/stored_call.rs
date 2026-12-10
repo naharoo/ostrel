@@ -290,6 +290,7 @@ impl StoredCall {
             outcome: None,
             attempts: Vec::new(),
             queued_group: None,
+            passed_over: Vec::new(),
         };
         Self {
             admitted,
@@ -778,6 +779,16 @@ impl StoredCall {
             .filter(|_| *attempt_ref == self.current_attempt())?;
         (place.expires_at <= now && now < self.admitted.deadline).then_some(())?;
         Some(self.end_unclaimed(source, next, now))
+    }
+
+    pub(crate) fn reselect(
+        &mut self,
+        _attempt_ref: &AttemptRef,
+        _group: &GroupName,
+        _queue_expires_at: Ts,
+        _now: Ts,
+    ) -> Option<CallEffects> {
+        None
     }
 
     fn complete(

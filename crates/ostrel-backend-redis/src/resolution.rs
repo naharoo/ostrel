@@ -1,6 +1,6 @@
 use ostrel_backend::types::{Next, NextError, Resolve, ResolveReason, ResolveTarget, Transition};
 use ostrel_backend::{BackendError, Result};
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId};
+use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, Ts};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 use redis::Value;
 
@@ -36,6 +36,12 @@ pub(crate) enum ResolveError {
         reason: &'static str,
         expected: &'static str,
     },
+    #[error(
+        "a reselection moves the invocation of a unicast call's attempt, and {branch:?} is a branch of a Broadcast"
+    )]
+    ReselectedBranch { branch: Branch },
+    #[error(transparent)]
+    ReselectionTime(#[from] ostrel_backend::types::BeyondTimeRange),
     #[error("a queue expiry ends its attempt OVERLOADED or NO_RESPONDERS, not {code}")]
     NotAQueueExpiryOutcome { code: &'static str },
     #[error(transparent)]
@@ -54,6 +60,8 @@ impl From<ResolveError> for BackendError {
             | ResolveError::WrongTarget { .. }
             | ResolveError::WrongContinuation { .. }
             | ResolveError::NotAQueueExpiryOutcome { .. }
+            | ResolveError::ReselectedBranch { .. }
+            | ResolveError::ReselectionTime(_)
             | ResolveError::Outcome(_)
             | ResolveError::Continuation(_) => Self::Invalid {
                 detail: error.to_string(),
@@ -75,6 +83,7 @@ enum Resolution {
     AttemptTimedOut(AttemptRef, Followed),
     ProgressMissed(AttemptRef, Followed),
     QueueExpired(AttemptRef, DecidedOutcome, Continuation),
+    Reselect(AttemptRef, GroupName, Ts),
     WaitExpired(CallId, Continuation),
 }
 
@@ -155,6 +164,7 @@ impl Resolving {
             Resolution::QueueExpired(attempt, ..) => {
                 ("queue_expired", attempt.call_id, Some(attempt))
             }
+            Resolution::Reselect(attempt, ..) => ("reselect", attempt.call_id, Some(attempt)),
             Resolution::WaitExpired(call_id, _) => ("wait_expired", *call_id, None),
         };
         let args = ScriptArgs::new().text(kind).text(call_id);
@@ -175,13 +185,21 @@ impl Resolving {
                     .map_or("", |executed| executed.as_str_name()),
             )
             .text(self.stop_reason().unwrap_or(""));
-        self.continuation().push_args(args)
+        let args = self.continuation().push_args(args);
+        match &self.0 {
+            Resolution::Reselect(_, group, queue_expires_at) => {
+                args.text(group).text(*queue_expires_at)
+            }
+            _ => args.text("").text(""),
+        }
     }
 
     /// What follows: the continuation the core sent, or for a resolution that takes none the one it implies.
     fn continuation(&self) -> Continuation {
         match &self.0 {
-            Resolution::Deadline(_) | Resolution::StopGraceEnded(_) => Continuation::Final,
+            Resolution::Deadline(_) | Resolution::StopGraceEnded(_) | Resolution::Reselect(..) => {
+                Continuation::Final
+            }
             Resolution::FailCall(_, _, continuation)
             | Resolution::FailUnclaimed(_, _, _, continuation)
             | Resolution::FailBranch(_, _, _, _, continuation)
@@ -207,7 +225,8 @@ impl Resolving {
             | Resolution::FailAttempt(attempt, ..)
             | Resolution::AttemptTimedOut(attempt, _)
             | Resolution::ProgressMissed(attempt, _)
-            | Resolution::QueueExpired(attempt, ..) => attempt.call_id,
+            | Resolution::QueueExpired(attempt, ..)
+            | Resolution::Reselect(attempt, ..) => attempt.call_id,
         }
     }
 
@@ -218,6 +237,11 @@ impl Resolving {
         let transition = match tag.as_str() {
             "applied" => Transition::Applied(moved(&mut reply, self.call_id())?),
             "stale" => Transition::Stale,
+            "invalid" => {
+                return Err(BackendError::Invalid {
+                    detail: reply.text()?,
+                });
+            }
             _ => return Err(reply.unknown_tag(&tag)),
         };
         reply.finish()?;
@@ -229,6 +253,7 @@ impl Resolving {
         match &self.0 {
             Resolution::Deadline(_) => (Some(OutcomeCode::DeadlineExceeded), &[]),
             Resolution::WaitExpired(..) => (Some(OutcomeCode::NoResponders), &[]),
+            Resolution::Reselect(..) => (None, &[]),
             Resolution::AttemptLost(..) => (Some(OutcomeCode::ResponderLost), &[]),
             Resolution::StopGraceEnded(_) => (None, &[]),
             Resolution::FailCall(_, outcome, _)
@@ -257,7 +282,8 @@ impl Resolving {
             | Resolution::WaitExpired(..)
             | Resolution::AttemptTimedOut(..)
             | Resolution::ProgressMissed(..)
-            | Resolution::QueueExpired(..) => None,
+            | Resolution::QueueExpired(..)
+            | Resolution::Reselect(..) => None,
         }
     }
 
@@ -273,6 +299,7 @@ impl Resolving {
             | Resolution::StopGraceEnded(_)
             | Resolution::FailAttempt(..)
             | Resolution::QueueExpired(..)
+            | Resolution::Reselect(..)
             | Resolution::WaitExpired(..) => None,
         }
     }
@@ -287,6 +314,7 @@ enum Reason {
     StopGraceExpired,
     Fail(Outcome),
     QueueExpired(Outcome),
+    QueueReselected(GroupName, Ts),
     WaitExpired,
 }
 
@@ -308,6 +336,10 @@ impl Reason {
             ResolveReason::StopGraceExpired => Ok(Self::StopGraceExpired),
             ResolveReason::Fail { outcome } => Ok(Self::Fail(outcome.clone())),
             ResolveReason::QueueExpired { outcome } => Ok(Self::QueueExpired(outcome.clone())),
+            ResolveReason::QueueReselected {
+                group,
+                queue_expires_at,
+            } => Ok(Self::QueueReselected(group.clone(), *queue_expires_at)),
             ResolveReason::WaitExpired => Ok(Self::WaitExpired),
             ResolveReason::CollectSatisfied => Err(ResolveError::CollectIsTheBackends),
             ResolveReason::StreamInterrupted | ResolveReason::StreamIdle => {
@@ -325,6 +357,7 @@ impl Reason {
             Self::StopGraceExpired => "StopGraceExpired",
             Self::Fail(_) => "Fail",
             Self::QueueExpired(_) => "QueueExpired",
+            Self::QueueReselected(..) => "QueueReselected",
             Self::WaitExpired => "WaitExpired",
         }
     }
@@ -402,6 +435,16 @@ impl Reason {
                     continuation,
                 ))
             }
+            (Self::QueueReselected(group, queue_expires_at), Target::Attempt(attempt)) => {
+                final_only()?;
+                if attempt.branch != Branch::Unicast {
+                    return Err(ResolveError::ReselectedBranch {
+                        branch: attempt.branch,
+                    });
+                }
+                ostrel_backend::types::check_time_range(queue_expires_at)?;
+                Ok(Resolution::Reselect(attempt, group, queue_expires_at))
+            }
             (Self::WaitExpired, Target::Call(call_id)) => Ok(Resolution::WaitExpired(
                 call_id,
                 continuation(takes_final_or_retry, FINAL_OR_RETRY)?,
@@ -415,7 +458,8 @@ impl Reason {
                 | Self::StopGraceExpired
                 | Self::AttemptTimedOut
                 | Self::ProgressMissed
-                | Self::QueueExpired(_),
+                | Self::QueueExpired(_)
+                | Self::QueueReselected(..),
                 Target::Call(_) | Target::Branch(..) | Target::Unclaimed(..),
             ) => Err(wrong_target(AN_ATTEMPT)),
         }

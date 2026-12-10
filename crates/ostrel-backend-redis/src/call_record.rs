@@ -212,6 +212,7 @@ fn branch(mut row: Fields, call_id: &str) -> Result<BranchRecord> {
         outcome,
         attempts,
         queued_group,
+        passed_over: Vec::new(),
     })
 }
 

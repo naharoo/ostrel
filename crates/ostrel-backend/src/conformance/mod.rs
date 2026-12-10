@@ -46,6 +46,7 @@ mod progress_time;
 mod quotas;
 #[cfg(test)]
 mod recording_backend;
+mod reselection;
 mod resolution;
 mod results;
 mod retrying;
@@ -292,6 +293,16 @@ pub use quotas::{
     f148_a_lost_answer_never_consumes_a_quota_twice,
     f149_sweep_deletes_the_rate_state_that_cannot_throttle_any_more,
     f199_a_keyed_call_refused_by_a_full_concurrency_key_writes_no_call_no_record_and_no_answer,
+};
+pub use reselection::{
+    f319_a_reselected_invocation_leaves_the_queue_of_its_group_for_the_queue_of_another_whole,
+    f320_a_reselection_is_stale_before_the_queue_expiry_at_the_deadline_after_a_claim_for_another_attempt_and_when_sent_again,
+    f321_an_invocation_claimed_before_its_queue_expiry_is_not_reselected_and_one_reselected_before_it_cannot_be_claimed_from_its_old_group,
+    f322_a_reselection_that_names_a_branch_the_same_or_no_group_queue_a_continuation_or_a_time_out_of_range_is_invalid_and_writes_nothing,
+    f323_every_group_an_invocation_left_is_kept_in_order_and_a_new_attempt_starts_with_none,
+    f324_a_reselection_moves_the_queue_entry_to_the_new_expiry_and_an_acknowledgement_of_the_old_one_leaves_it,
+    f325_a_reselection_announces_the_invocation_to_the_group_it_entered,
+    f326_twenty_reselections_of_one_invocation_apply_once,
 };
 pub use resolution::{
     f40_a_resolution_whose_target_has_moved_on_is_stale,
@@ -768,6 +779,14 @@ macro_rules! run_conformance {
             f279_a_report_id_of_one_attempt_is_a_new_report_on_the_next_attempt_of_the_branch,
             f280_the_branches_of_a_broadcast_that_report_with_one_id_make_two_reports,
             f281_a_retry_dispatched_while_the_attempt_it_stopped_still_stops_has_an_id_of_its_own,
+            f319_a_reselected_invocation_leaves_the_queue_of_its_group_for_the_queue_of_another_whole,
+            f320_a_reselection_is_stale_before_the_queue_expiry_at_the_deadline_after_a_claim_for_another_attempt_and_when_sent_again,
+            f321_an_invocation_claimed_before_its_queue_expiry_is_not_reselected_and_one_reselected_before_it_cannot_be_claimed_from_its_old_group,
+            f322_a_reselection_that_names_a_branch_the_same_or_no_group_queue_a_continuation_or_a_time_out_of_range_is_invalid_and_writes_nothing,
+            f323_every_group_an_invocation_left_is_kept_in_order_and_a_new_attempt_starts_with_none,
+            f324_a_reselection_moves_the_queue_entry_to_the_new_expiry_and_an_acknowledgement_of_the_old_one_leaves_it,
+            f325_a_reselection_announces_the_invocation_to_the_group_it_entered,
+            f326_twenty_reselections_of_one_invocation_apply_once,
         );
     };
     ($factory:expr; $($test:ident),+ $(,)?) => {

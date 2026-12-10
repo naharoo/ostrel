@@ -4,7 +4,7 @@ use ostrel_backend::types::{
     AttemptRecord, CallRecord, CallState, CallSummary, CancelMark, CancelResult, Completion, Moved,
     NewCall, Next, StoredResult,
 };
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, Ts};
+use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, GroupName, Ts};
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, Outcome};
 
 use super::call_effects::CallEffects;
@@ -214,6 +214,19 @@ impl Stored {
         match self {
             Self::Unicast(stored) => stored.expire_queued(attempt_ref, source, next, now),
             Self::Broadcast(stored) => stored.expire_queued(attempt_ref, source, next, now),
+        }
+    }
+
+    pub(crate) fn reselect(
+        &mut self,
+        attempt_ref: &AttemptRef,
+        group: &GroupName,
+        queue_expires_at: Ts,
+        now: Ts,
+    ) -> Option<CallEffects> {
+        match self {
+            Self::Unicast(stored) => stored.reselect(attempt_ref, group, queue_expires_at, now),
+            Self::Broadcast(_) => None,
         }
     }
 

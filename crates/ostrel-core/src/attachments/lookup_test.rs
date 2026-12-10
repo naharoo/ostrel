@@ -47,6 +47,7 @@ fn record(call_id: CallId, state: CallState) -> CallRecord {
         branches: vec![BranchRecord {
             dispatched: Vec::new(),
             queued_group: None,
+            passed_over: Vec::new(),
             branch: Branch::Unicast,
             state,
             current_attempt: AttemptNumber::FIRST,

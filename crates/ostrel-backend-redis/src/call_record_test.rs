@@ -191,6 +191,7 @@ fn unicast_branch(state: CallState) -> BranchRecord {
     BranchRecord {
         dispatched: Vec::new(),
         queued_group: None,
+        passed_over: Vec::new(),
         branch: Branch::Unicast,
         state,
         current_attempt: AttemptNumber::FIRST,
@@ -251,6 +252,7 @@ fn reads_the_group_whose_queue_holds_the_invocation_of_a_queued_branch() {
             CallState::Queued,
             BranchRecord {
                 queued_group: Some("eu".parse().expect("the group name is valid")),
+                passed_over: Vec::new(),
                 ..unicast_branch(CallState::Queued)
             }
         ))

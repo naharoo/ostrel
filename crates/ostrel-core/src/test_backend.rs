@@ -2077,6 +2077,7 @@ impl FakeBackend {
                 vec![BranchRecord {
                     dispatched: stored.dispatched_of(&Branch::Unicast),
                     queued_group: stored.queued_in.as_ref().map(|(group, _)| group.clone()),
+                    passed_over: Vec::new(),
                     branch: Branch::Unicast,
                     state: stored.state,
                     current_attempt: stored.current_attempt,
@@ -2097,6 +2098,7 @@ impl FakeBackend {
                     .map(|(group, branch)| BranchRecord {
                         dispatched: stored.dispatched_of(&Branch::Group(group.clone())),
                         queued_group: branch.queued_until.map(|_| group.clone()),
+                        passed_over: Vec::new(),
                         branch: Branch::Group(group.clone()),
                         state: branch.state,
                         current_attempt: branch.current_attempt,
