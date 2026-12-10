@@ -386,21 +386,25 @@ impl State {
         }
     }
 
-    /// Wakes one registration of `group` for `wake.op`: the first that is idle, in turn after the one woken
-    /// last. When every registration with credits is busy claiming, the first of those claims again once its
-    /// claim ends, and when each already has a wake coming nothing is added.
+    /// Wakes one registration of `group` for `wake.op` among those that did not have the wake yet, which are
+    /// the first of the turn after the one woken last: the first that is idle. When each of those is busy
+    /// claiming, the first of them claims again once its claim ends, and when each already has a wake coming
+    /// nothing is added.
     fn pick(&mut self, group: &GroupName, wake: Wake) {
         let candidates = self.candidates(group, &wake.op);
-        if wake.tried >= candidates.len() {
+        let Some(untried) = candidates.get(..candidates.len().saturating_sub(wake.tried)) else {
+            return;
+        };
+        if untried.is_empty() {
             return;
         }
-        let idle = candidates.iter().find(|reg_id| {
+        let idle = untried.iter().find(|reg_id| {
             self.slots
                 .get(reg_id)
                 .is_some_and(|slot| slot.phase == Phase::Idle)
         });
         let chosen = idle.or_else(|| {
-            candidates.iter().find(|reg_id| {
+            untried.iter().find(|reg_id| {
                 self.slots
                     .get(reg_id)
                     .is_some_and(|slot| matches!(slot.phase, Phase::Claiming { again: None, .. }))
