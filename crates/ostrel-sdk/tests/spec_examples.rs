@@ -90,3 +90,38 @@ fn the_responder_blocks_of_the_spec_are_the_compiled_example_and_the_streaming_h
 -> Result<(), Box<dyn Error>> {
     assert_blocks("## 30.7 ", RESPONDER_EXAMPLE, UNCOMPILED_RESPONDER)
 }
+
+#[test]
+fn every_fence_of_rust_is_a_rust_block_whatever_the_rest_of_its_info_string_says() {
+    let spec = [
+        "## 30.5 Callers",
+        "```rust",
+        "plain();",
+        "```",
+        "```rs",
+        "short();",
+        "```",
+        "```rust,ignore",
+        "ignored();",
+        "```",
+        "``` rust",
+        "spaced();",
+        "```",
+        "```sh",
+        "not_rust();",
+        "```",
+        "```",
+        "unlabelled();",
+        "```",
+        "## 30.6 Next",
+        "```rust",
+        "other_section();",
+        "```",
+    ]
+    .join("\n");
+
+    assert_eq!(
+        rust_blocks(&spec, "## 30.5 "),
+        ["plain();", "short();", "ignored();", "spaced();"]
+    );
+}
