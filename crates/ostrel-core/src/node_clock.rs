@@ -391,6 +391,15 @@ pub fn instant_after(from: Ts, after: Duration) -> Option<Ts> {
         .and_then(|micros| Ts::try_from(micros).ok())
 }
 
+/// Waits on `clock` for `after` from its reading now, which on a clock that stands still ends when the clock
+/// is moved there. A wait that would end past the largest time there is never ends.
+pub async fn wait_on(clock: &dyn Clock, after: Duration) {
+    match instant_after(clock.now(), after) {
+        Some(until) => clock.sleep_until(until).await,
+        None => std::future::pending().await,
+    }
+}
+
 /// The offset between Backend time and the node's local time, in microseconds. Both instants are not
 /// before the Unix epoch, so their difference always fits.
 fn offset(backend_now: Ts, local_now: Ts) -> i64 {

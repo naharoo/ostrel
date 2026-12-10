@@ -2,11 +2,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ostrel_backend::ManualClock;
 use ostrel_backend::types::{
     Channel, Event, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, NodeInfo, Registration,
     SessionId,
 };
-use ostrel_backend::ManualClock;
 use ostrel_proto::identifiers::{OpId, RegId, Ts};
 
 use super::*;

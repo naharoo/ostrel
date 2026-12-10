@@ -7,6 +7,8 @@ use ostrel_backend::types::{ExpiryId, ExpiryKind, NodeInfo};
 use ostrel_backend::{Backend, BackendError, Clock};
 use ostrel_proto::identifiers::NodeId;
 
+use crate::node_clock::wait_on;
+
 /// How often a node renews its own lease.
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -47,7 +49,6 @@ impl<'a> NodeLease<'a> {
     /// A renewal that fails is logged and left to the next one: the lease outlives two of them, and a node
     /// whose Backend stays unreachable is one the cluster is right to give up on.
     pub async fn hold(&self, stop: impl Future<Output = ()>) {
-        let _ = self.clock;
         let mut stop = std::pin::pin!(stop);
         loop {
             if let Err(error) = self.renew().await {
@@ -55,7 +56,7 @@ impl<'a> NodeLease<'a> {
             }
             tokio::select! {
                 () = &mut stop => return,
-                () = tokio::time::sleep(HEARTBEAT_INTERVAL) => {}
+                () = wait_on(self.clock, HEARTBEAT_INTERVAL) => {}
             }
         }
     }
