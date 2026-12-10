@@ -7,7 +7,7 @@ use std::time::Duration;
 use futures_util::StreamExt as _;
 use futures_util::future::{AbortHandle, Abortable};
 use futures_util::stream::FuturesUnordered;
-use ostrel_backend::types::{Completion, Next, Resolve, ResolveTarget, Transition};
+use ostrel_backend::types::{Completion, LedTo, Made, Moved, Resolve, ResolveTarget, Transition};
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, Ts};
 use tokio::sync::mpsc;
 
@@ -23,14 +23,18 @@ pub struct ArmedRetry {
     pub at: Ts,
 }
 
-/// The retry a result's completion scheduled, when it did.
-pub fn armed_by_completion(_attempt: &AttemptRef, _completion: &Completion) -> Option<ArmedRetry> {
-    None
+/// The retry the Backend made of a result's completion, when it made one: the answer is the Backend's own, so
+/// a replay, a refusal and an answer that led to anything but a retry arm nothing.
+pub fn armed_by_completion(attempt: &AttemptRef, completion: &Completion) -> Option<ArmedRetry> {
+    let Completion::Accepted { moved, .. } = completion else {
+        return None;
+    };
+    armed_by_move(attempt.call_id, attempt.branch.clone(), moved)
 }
 
-/// The retry a resolution scheduled, when it did.
+/// The retry the Backend made of a resolution, when it made one.
 pub fn armed_by_resolve(resolve: &Resolve, transition: &Transition) -> Option<ArmedRetry> {
-    let (Next::RetryAt(at), Transition::Applied(_)) = (&resolve.next, transition) else {
+    let Transition::Applied(moved) = transition else {
         return None;
     };
     let (call_id, branch) = match &resolve.target {
@@ -42,10 +46,17 @@ pub fn armed_by_resolve(resolve: &Resolve, transition: &Transition) -> Option<Ar
             (*call_id, Branch::Unicast)
         }
     };
-    Some(ArmedRetry {
+    armed_by_move(call_id, branch, moved)
+}
+
+fn armed_by_move(call_id: CallId, branch: Branch, moved: &Moved) -> Option<ArmedRetry> {
+    let LedTo::Retry { attempt, at, .. } = &moved.call.led_to else {
+        return None;
+    };
+    (moved.made == Made::New).then(|| ArmedRetry {
         call_id,
         branch,
-        attempt: AttemptNumber::FIRST,
+        attempt: *attempt,
         at: *at,
     })
 }
@@ -102,19 +113,15 @@ impl RetryTimers {
 }
 
 impl Dispatcher<'_> {
-    /// Dispatches the retry `branch` of the call waits for, as the timer of this node does at the retry's
-    /// time. It dispatches nothing where the call has moved on (ended, cancelled, or dispatched by another
-    /// timer or a reaper) and leaves a retry that is not due, or a call at its deadline, to the Backend's
-    /// dispatch, which answers stale; the `RetryDue` entry is the reaper's, and a dispatch that took effect
-    /// removes it.
-    pub async fn retry_timer_due(
-        &self,
-        call_id: CallId,
-        branch: &Branch,
-    ) -> Result<Dispatched, DispatchError> {
-        match self.backing_off_call(call_id, branch).await? {
-            Some(call) => self.dispatch(&call).await,
-            None => Ok(Dispatched::Stale),
+    /// Dispatches the retry `retry` names, as the timer of this node does at the retry's time. It dispatches
+    /// nothing where the call has moved on: ended, cancelled, dispatched by another timer or a reaper, or
+    /// backing off for a later attempt than the one the timer was armed for, whose retry is not this one's.
+    /// A retry that is not due, or a call at its deadline, is left to the Backend's dispatch, which answers
+    /// stale; the `RetryDue` entry is the reaper's, and a dispatch that took effect removes it.
+    pub async fn retry_timer_due(&self, retry: &ArmedRetry) -> Result<Dispatched, DispatchError> {
+        match self.backing_off_call(retry.call_id, &retry.branch).await? {
+            Some(call) if call.attempt() == retry.attempt => self.dispatch(&call).await,
+            Some(_) | None => Ok(Dispatched::Stale),
         }
     }
 
@@ -160,7 +167,7 @@ impl Dispatcher<'_> {
         if !self.sleep_until_backend_time(retry.at).await {
             return;
         }
-        match self.retry_timer_due(retry.call_id, &retry.branch).await {
+        match self.retry_timer_due(&retry).await {
             Ok(dispatched) => {
                 tracing::debug!(?dispatched, call_id = %retry.call_id, "a retry timer fired");
             }

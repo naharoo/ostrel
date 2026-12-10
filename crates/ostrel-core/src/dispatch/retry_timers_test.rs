@@ -812,7 +812,8 @@ mod racing_the_reaper {
         let (entry, _) = node.retry_entry().expect("a retry waits");
         let gate = node.fixture.backend.hold_next_call_read();
         let this_node = node.dispatcher();
-        let timer = this_node.retry_timer_due(node.fixture.call_id, &Branch::Unicast);
+        let armed = node.armed();
+        let timer = this_node.retry_timer_due(&armed);
         let reaper = async {
             bounded_entry(&gate).await;
             let outcome = this_node
@@ -842,7 +843,7 @@ mod racing_the_reaper {
         let timer = async {
             bounded_entry(&gate).await;
             let outcome = this_node
-                .retry_timer_due(node.fixture.call_id, &Branch::Unicast)
+                .retry_timer_due(&node.armed())
                 .await
                 .expect("the timer dispatches");
             gate.release();
@@ -864,11 +865,12 @@ mod racing_the_reaper {
         let gate = node.fixture.backend.hold_next_call_read();
         let this_node = node.dispatcher();
         let other_node = node.dispatcher();
-        let slow = this_node.retry_timer_due(node.fixture.call_id, &Branch::Unicast);
+        let armed = node.armed();
+        let slow = this_node.retry_timer_due(&armed);
         let quick = async {
             bounded_entry(&gate).await;
             let outcome = other_node
-                .retry_timer_due(node.fixture.call_id, &Branch::Unicast)
+                .retry_timer_due(&node.armed())
                 .await
                 .expect("the first timer dispatches");
             gate.release();
@@ -896,7 +898,7 @@ mod the_due_retry {
 
         let dispatched = node
             .dispatcher()
-            .retry_timer_due(node.fixture.call_id, &Branch::Unicast)
+            .retry_timer_due(&node.armed())
             .await
             .expect("the Backend answers stale");
 
@@ -920,7 +922,7 @@ mod the_due_retry {
 
         let dispatched = node
             .dispatcher()
-            .retry_timer_due(node.fixture.call_id, &Branch::Unicast)
+            .retry_timer_due(&node.armed())
             .await
             .expect("the timer finds the call moved on");
 
@@ -942,10 +944,7 @@ mod the_due_retry {
             .backend
             .script_dispatches([TransitionReply::NotExecuted]);
 
-        let failed = node
-            .dispatcher()
-            .retry_timer_due(node.fixture.call_id, &Branch::Unicast)
-            .await;
+        let failed = node.dispatcher().retry_timer_due(&node.armed()).await;
 
         assert!(
             matches!(failed, Err(DispatchError::Backend(_))),

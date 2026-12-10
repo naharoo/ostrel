@@ -1601,7 +1601,12 @@ impl FakeBackend {
         if let (Next::RetryAt(retry_at), false, true) =
             (next, reported.wins, stored.pending_outcome.is_none())
         {
-            let moved = back_off(&mut state, attempt_ref.call_id, *retry_at);
+            let moved = back_off(
+                &mut state,
+                attempt_ref.call_id,
+                *retry_at,
+                reported.outcome.clone(),
+            );
             let completion = Completion::Accepted {
                 is_final: false,
                 moved,
@@ -2329,7 +2334,15 @@ fn resolve_stop_of_attempt(
             let held = state.expiry.get(&lease).cloned();
             state.expiry.remove(&timeout);
             stop_live_attempt(state, call_id, timer.reason, now);
-            let ended = back_off(state, call_id, *retry_at);
+            let ended = back_off(
+                state,
+                call_id,
+                *retry_at,
+                Outcome {
+                    code: OutcomeCode::DeadlineExceeded.into(),
+                    ..Outcome::default()
+                },
+            );
             if let Some(held) = held {
                 state.expiry.insert(lease, held);
             }
@@ -2426,7 +2439,15 @@ fn resolve_attempt_lost(
         return Transition::Applied(moved(left, left, None));
     }
     match next {
-        Next::RetryAt(retry_at) => Transition::Applied(back_off(state, call_id, *retry_at)),
+        Next::RetryAt(retry_at) => Transition::Applied(back_off(
+            state,
+            call_id,
+            *retry_at,
+            Outcome {
+                code: OutcomeCode::ResponderLost.into(),
+                ..Outcome::default()
+            },
+        )),
         Next::Redeliver {
             queue_expires_at,
             span_id,
@@ -3050,11 +3071,16 @@ fn resolve_retry(state: &mut FakeState, resolve: &Resolve, retry_at: Ts, now: Ts
     if !applicable {
         return Transition::Stale;
     }
-    Transition::Applied(back_off(state, call_id, retry_at))
+    let (ResolveReason::Fail { outcome } | ResolveReason::QueueExpired { outcome }) =
+        &resolve.reason
+    else {
+        return Transition::Stale;
+    };
+    Transition::Applied(back_off(state, call_id, retry_at, outcome.clone()))
 }
 
 /// The call's current attempt ended, and the call waits in `BACKOFF` until `retry_at` for the next one.
-fn back_off(state: &mut FakeState, call_id: CallId, retry_at: Ts) -> Moved {
+fn back_off(state: &mut FakeState, call_id: CallId, retry_at: Ts, retried_after: Outcome) -> Moved {
     let stored = state
         .admitted
         .get_mut(&call_id)
@@ -3083,7 +3109,13 @@ fn back_off(state: &mut FakeState, call_id: CallId, retry_at: Ts) -> Moved {
         .remove(&(ExpiryKind::Dispatch, ExpirySubject::Call(call_id)));
     let id = ExpiryId::try_from(format!("{call_id}|")).expect("a call id is never empty");
     state.expiry.insert(retry_due_key(call_id), (id, retry_at));
-    moved(left, CallState::Backoff, None)
+    let mut backing_off = moved(left, CallState::Backoff, None);
+    backing_off.call.led_to = LedTo::Retry {
+        outcome: retried_after,
+        attempt: next,
+        at: retry_at,
+    };
+    backing_off
 }
 
 /// `cancel` of a unicast call selected by its call id.
