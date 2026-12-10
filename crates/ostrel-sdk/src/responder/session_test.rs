@@ -2956,12 +2956,8 @@ async fn an_invocation_through_a_registration_of_an_earlier_session_the_node_has
     second
         .send(invocation_through(REG, CALL, 1, CREATE, b"stale"))
         .await;
+    settled().await;
     second.send(registered("registration")).await;
-    assert_eq!(
-        second.heartbeat().await,
-        heartbeat_of_the_held_attempt(),
-        "the attempt that failed is in flight until its result is accepted"
-    );
     let stale = second.result().await;
 
     assert_eq!(stale.r#ref, Some(wire_attempt(&attempt(CALL, 1))));
@@ -2973,6 +2969,11 @@ async fn an_invocation_through_a_registration_of_an_earlier_session_the_node_has
         }
     );
     assert_eq!(second.grant().await, grant_of(REG, 2));
+    assert_eq!(
+        second.heartbeat().await,
+        heartbeat_of_the_held_attempt(),
+        "the attempt that failed is in flight until its result is accepted"
+    );
     second
         .send(invocation_through(REG, OTHER_CALL, 1, CREATE, b"served"))
         .await;

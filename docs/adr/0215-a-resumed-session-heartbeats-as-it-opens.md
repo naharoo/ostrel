@@ -13,9 +13,11 @@ Nothing is deployed, so the cadence the spec describes may change.
 
 ## Decision
 
-A responder that opened a Session with a `Resume` in its `Hello` writes a `Heartbeat` as soon as it has
-written the `Register` frames the `Welcome` asks of it, and keeps its cadence from that instant: the next
-heartbeat is one `heartbeat_interval` later. The heartbeat lists the attempts in flight as every heartbeat
+A responder that opened a Session with a `Resume` in its `Hello` writes a `Heartbeat` as soon as the node has
+confirmed every registration it holds and the credits of each have been granted, and keeps its cadence from
+that instant: the next heartbeat is one `heartbeat_interval` later. A heartbeat advertises the credits the
+responder holds, so one written before the confirmations and the grants leaves the responder advertising no
+credit, and a call that waits for none ends `OVERLOADED`, until the next heartbeat. The heartbeat lists the attempts in flight as every heartbeat
 does. A first Session, which carries no `Resume`, is unchanged: its first heartbeat comes one interval after
 the `Welcome`. The condition is that the `Hello` asked to resume, not that the node listed `resume`: a node
 that does not list it registers the responder afresh, and the handlers of its earlier Session still run.

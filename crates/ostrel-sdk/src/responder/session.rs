@@ -389,12 +389,13 @@ impl Responder {
         resuming: bool,
     ) -> Result<Infallible, Ended> {
         let interval = live.welcomed.heartbeat_interval();
-        if resuming {
-            // The node publishes a stop only to the Sessions it has open, so what stopped while this responder
-            // had none is told by the first heartbeat, which cannot wait an interval.
-            self.beat(live)?;
-        }
         let mut beat = interval_at(Instant::now() + interval, interval);
+        // The node publishes a stop only to the Sessions it has open, so what stopped while this responder had
+        // none is told by the first heartbeat, which cannot wait an interval. It waits for the node to confirm
+        // the registrations and for their credits to be granted, because a heartbeat advertises the credits
+        // the responder holds, and one written before them leaves the responder advertising none until the
+        // next.
+        let mut first_beat_owed = resuming;
         beat.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let wake = self.attempts.progress_wake();
         let mut authenticated_with = self.gateway.current_token().await.ok();
@@ -411,6 +412,11 @@ impl Responder {
                 });
             }
             self.flush(live)?;
+            if first_beat_owed && self.registrations.all_confirmed() {
+                first_beat_owed = false;
+                self.beat(live)?;
+                beat.reset();
+            }
             if live.node_done_sending() && self.attempts.is_empty() {
                 return Err(self.finish(live, Ok(())));
             }
