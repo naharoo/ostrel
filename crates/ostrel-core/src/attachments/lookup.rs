@@ -357,7 +357,10 @@ impl Found {
                 progress: record.progress.clone(),
                 pending_outcome,
                 pending_branches,
-                attempts: unicast.map_or(0, attempts_made),
+                attempts: unicast.map_or_else(
+                    || record.branches.iter().map(attempts_made).sum(),
+                    attempts_made,
+                ),
             },
         })
     }
