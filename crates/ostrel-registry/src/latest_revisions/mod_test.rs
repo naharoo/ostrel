@@ -350,14 +350,47 @@ async fn without_notifications_polling_updates_the_node_within_the_poll_interval
                 .expect("the interval is longer"),
         )
         .unwrap();
-    for _ in 0..100 {
-        tokio::task::yield_now().await;
-    }
-    let before_the_poll = revisions.contract(&package()).is_some();
+    let asleep_a_millisecond_short = clock.sleepers();
     clock.advance(A_MILLISECOND).unwrap();
+    let asleep_at_the_interval = clock.sleepers();
 
     until(|| revisions.contract(&package()).is_some()).await;
-    assert!(!before_the_poll, "nothing was loaded before the poll");
+    assert_eq!(
+        (asleep_a_millisecond_short, asleep_at_the_interval),
+        (1, 0),
+        "the move wakes the wait of the poll when it reaches the interval, and not a millisecond before"
+    );
+    follower.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_notification_does_not_move_the_next_poll() {
+    let backend = Arc::new(FakeBackend::new());
+    let clock = a_clock();
+    let revisions = Arc::new(LatestRevisions::new(rules()));
+    let follower = tokio::spawn({
+        let (backend, revisions, clock) = (
+            Arc::clone(&backend),
+            Arc::clone(&revisions),
+            Arc::clone(&clock),
+        );
+        async move { revisions.follow(backend.as_ref(), &*clock, POLL).await }
+    });
+    until(|| backend.contracts_calls() == 1).await;
+    until_waiting_for_the_poll(&clock).await;
+    clock.advance(POLL / 2).unwrap();
+
+    backend.store(revision_write(&package(), &orders_set(V1)));
+    until(|| backend.contracts_calls() == 2).await;
+    until_waiting_for_the_poll(&clock).await;
+    clock.advance(POLL / 2).unwrap();
+    let asleep_at_the_interval_of_the_first_poll = clock.sleepers();
+
+    until(|| backend.contracts_calls() == 3).await;
+    assert_eq!(
+        asleep_at_the_interval_of_the_first_poll, 0,
+        "the poll comes one interval after the previous poll, whatever notification was handled meanwhile"
+    );
     follower.abort();
 }
 
