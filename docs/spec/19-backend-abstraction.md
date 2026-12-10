@@ -104,7 +104,7 @@ pub trait Backend: Send + Sync + 'static {
         // Transition::Applied(Moved) | Stale — a dispatch sent again finds the call queued already: Stale
     async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed>;
         // ClaimRequest{claim_id, reg_id, session_id, node_id, max: u32, lease_ttl, continuation: Option<ClaimContinuation>}; the attempts the claim
-        // starts take the span ids their invocations were dispatched with. Claimed{invocations, continuation}: a claim passes over
+        // starts take the span ids their invocations were dispatched with. Claimed{invocations, continuation, passed_over}: a claim passes over
         // (skips, or deletes as stale) at most CLAIM_PASS_BOUND = 256 [SD] entries of each queue it reads, an entry it takes is
         // never counted, and it says when it stopped at the bound, with a continuation, so that more may be claimable [SD]. One
         // script is bounded by the queues of the registration times 256 entries passed over [SD]. The Backend keeps no position
@@ -116,7 +116,7 @@ pub trait Backend: Send + Sync + 'static {
         // claim answers no continuation or fills the credits; a claim that fails drops the continuation, and a claim whose answer is
         // unknown is repeated with its own continuation and goes on from the one it then answers; a turn makes at most
         // `CLAIM_CHAIN_BOUND` claims [SD]. Within one chain no entry is read twice. The continuation is part of the request's identity: a replay returns the same answer, continuation included, and
-        // the same claim_id with another continuation, or none, is a conflict of the claim id; a continuation that is garbled, was
+        // the same claim_id with another continuation, or none, is a conflict of the claim id; `passed_over` says whether the claim passed over a queued invocation, not yet past its queue expiry, that only the claim's Session is kept from (`avoid_session`, for a second), which another registration of the group may take, and is false for an empty queue, an expired entry, an entry only another group may claim and an entry a group limit holds back; a replay answers it as the first send did [SD]; a continuation that is garbled, was
         // handed out for another registration, or names a queue the registration does not serve (an op it does not serve, or
         // the queue of another group), is Invalid and nothing is written [SD].
         // pops eligible queued invocations of the registration's (op, group) queues and the ops' unassigned

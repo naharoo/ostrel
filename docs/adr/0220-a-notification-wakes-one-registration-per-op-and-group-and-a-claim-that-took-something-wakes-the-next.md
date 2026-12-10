@@ -29,8 +29,10 @@ registration.
 - **A claim that took something wakes the next.** It reports what it came to. `Took` (it took an invocation) and
   `Unfinished` (it stopped at the bound of a turn, [ADR 0199](0199-a-claim-chain-is-at-most-four-claims-a-turn-and-the-continuation-is-the-registrations-next-claim.md),
   and goes on from its continuation at its next turn, as it did) wake, for each op the registration serves, the next
-  registration of its group. A claim that took nothing wakes no one. A claim is any claim, whether a wake, a poll
-  or a grant started it.
+  registration of its group. A claim that took nothing and passed over nothing wakes no one: the queue is empty for
+  the group. A claim that took nothing but passed over an invocation another registration of its group may take (the
+  claim's answer says so, `Claimed::passed_over`: an invocation that avoids its Session) passes the wake it answered on,
+  as a registration that cannot use it does. A claim is any claim, whether a wake, a poll or a grant started it.
 - **A wake that cannot end in a claim is passed on.** A registration that has no credit left, whose responder drains,
   whose watch or Session is gone, whose claim made nothing (`NotMade`) or failed (`NotExecuted`, ambiguous or
   internal: the registration repeats an ambiguous claim at its next tick as before) gives its wake to the next
@@ -53,8 +55,12 @@ registration.
   candidate, as it claimed at its poll before. Other registrations of the group with a wake are woken meanwhile.
 - A wake that every registration with credits passed on (the Backend failed each claim): each tried once, then the
   poll.
-- A queue that still holds entries this group cannot claim (`avoid_session`, `group_max_in_flight`, entries expiring):
-  a claim that took nothing wakes no one, so those wait for the poll as before.
+- A queue that still holds entries this group cannot claim (`group_max_in_flight`, entries only another group may
+  claim, entries expiring): they are the same for every registration of the group, so a claim that took nothing wakes
+  no one and they wait for the poll as before. An entry that avoids the Session of the registration the wake reached
+  is not among them: the claim says it passed over it and the wake goes on to the next registration, each once. When
+  no other registration of the group has credits, the entry waits for the next wake or the poll once its second is
+  over.
 - A wake owed to a registration whose Session is busy with a frame waits for that Session's turn, and the other
   registrations are not woken for it meanwhile; the poll of the others does not shorten it. Only the Session's own
   loop, bounded by the work of one frame, is waited for.

@@ -157,3 +157,7 @@ F323 every group an invocation left is kept in order in `passed_over`, and a new
 F324 a reselection moves the `Queue` entry to the new expiry, and an acknowledgement of the entry a reaper claimed before it leaves the moved one
 F325 a reselection announces the invocation to the group it entered
 F326 twenty reselections of one invocation apply once
+F327 a claim over an invocation that avoids its Session takes nothing and says it passed over, one microsecond before the invocation is a second old as at once, and takes it and says nothing once it is a second old
+F328 a claim that finds nothing for anyone (an empty queue, an invocation only another group may claim, an invocation whose queue expiry has come) says it passed over nothing
+F329 a claim that took one invocation and passed over another that avoids its Session says both
+F330 a claim sent again answers what the first send answered, passing over included, and starts no attempt
