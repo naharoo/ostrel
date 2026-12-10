@@ -126,13 +126,14 @@ impl State {
                 started.push(self.start_attempt(claimer, queued));
             }
         }
+        let passed_over = sweep.met_an_invocation_kept_from_the_session();
         let continuation = sweep
             .finish()
             .map(|positions| encode(&registration.reg_id, &positions));
         Claimed {
             invocations: started,
             continuation,
-            passed_over: false,
+            passed_over,
         }
     }
 
