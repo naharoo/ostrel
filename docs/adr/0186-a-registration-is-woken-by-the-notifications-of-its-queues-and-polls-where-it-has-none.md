@@ -1,6 +1,6 @@
 # 0186. A registration is woken by the notifications of its queues and polls where it has none
 
-- Status: Accepted
+- Status: Accepted; amended by [0220](0220-a-notification-wakes-one-registration-per-op-and-group-and-a-claim-that-took-something-wakes-the-next.md)
 - Date: 2026-12-09
 
 ## Context

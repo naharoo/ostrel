@@ -207,7 +207,7 @@ File names are `NNNN-kebab-case-title.md`.
 | 0183 | Never assigned: the number was skipped, and numbers are never reused | n/a |
 | [0184](0184-a-seed-chooses-what-chaos-hits-and-at-which-observed-point-and-never-when.md) | A seed chooses what chaos hits and at which observed point, and never when | Accepted |
 | [0185](0185-a-node-sets-no-delay-on-every-connection-a-listener-accepts.md) | A node sets no-delay on every connection a listener accepts | Accepted |
-| [0186](0186-a-registration-is-woken-by-the-notifications-of-its-queues-and-polls-where-it-has-none.md) | A registration is woken by the notifications of its queues and polls where it has none | Accepted |
+| [0186](0186-a-registration-is-woken-by-the-notifications-of-its-queues-and-polls-where-it-has-none.md) | A registration is woken by the notifications of its queues and polls where it has none | Accepted; amended by [0220](0220-a-notification-wakes-one-registration-per-op-and-group-and-a-claim-that-took-something-wakes-the-next.md) |
 | [0187](0187-the-backoff-draw-of-a-node-is-injected-into-everything-that-ends-an-attempt.md) | The backoff draw of a node is injected into everything that ends an attempt | Accepted |
 | [0188](0188-the-benchmark-harness-limits-each-node-to-two-cpus-repeats-every-benchmark-and-measures-connections.md) | The benchmark harness limits each node to two CPUs, repeats every benchmark and measures connections | Accepted |
 | [0189](0189-the-end-to-end-job-runs-in-three-shards-of-nextests-count-partition.md) | The end-to-end job runs in three shards of nextest's count partition | Accepted |
@@ -228,3 +228,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0204](0204-an-op-quota-named-like-a-cluster-quota-that-covers-the-op-warns-at-a-push.md) | An op quota named like a cluster quota that covers the op warns at a push | Accepted |
 | [0205](0205-config-check-prints-its-warnings-on-the-error-stream-and-exits-zero.md) | `config check` prints its warnings on the error stream and exits zero | Accepted |
 | [0219](0219-an-invocation-no-registration-claimed-within-its-queue-expiry-is-selected-a-group-again-avoiding-the-groups-that-did-not-claim-it.md) | An invocation no registration claimed within its queue expiry is selected a group again, avoiding the groups that did not claim it | Accepted |
+| [0220](0220-a-notification-wakes-one-registration-per-op-and-group-and-a-claim-that-took-something-wakes-the-next.md) | A notification wakes one registration per op and group, and a claim that took something wakes the next | Accepted |
