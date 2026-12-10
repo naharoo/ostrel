@@ -206,7 +206,7 @@ impl Client {
     /// written, below, is not a submission): a second submission could run the caller's op twice. The failure says `UNAVAILABLE` with an execution of `UNKNOWN`, and the
     /// caller decides. A request proved never written (the connection could not be made, or the node reset its
     /// stream `REFUSED_STREAM`) is sent once more on a connection of its own whatever the call is, and that sending
-    /// counts toward none of the `SUBMISSIONS`: a keyed call reaches the network at most twice that many times.
+    /// counts toward none of the `SUBMISSIONS`, and a token the gateway refused is renewed once in a submission: a submission is sent at most three times, a keyed call at most three times `SUBMISSIONS`.
     pub async fn start(&self, call: Call) -> Result<Attachment, Failure> {
         self.start_following(call, Following::Result).await
     }

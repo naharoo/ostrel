@@ -189,14 +189,15 @@ impl Gateway {
         following: Following,
     ) -> Result<Conversation, RpcFailed> {
         let started = Instant::now();
+        let mut renewed = false;
         let first = self
-            .invoke_on(header.clone(), following, Link::Shared)
+            .invoke_on(header.clone(), following, Link::Shared, &mut renewed)
             .await;
         match first {
             Err(Attempt::Refused(status)) if proves_never_written(&status) => {
                 match Self::with_time_left(header, started) {
                     Some(header) => self
-                        .invoke_on(header, following, Link::Fresh)
+                        .invoke_on(header, following, Link::Fresh, &mut renewed)
                         .await
                         .map_err(Attempt::failed),
                     None => Err(refused(&status)),
@@ -211,9 +212,13 @@ impl Gateway {
         header: CallHeader,
         following: Following,
         link: Link,
+        renewed: &mut bool,
     ) -> Result<Conversation, Attempt> {
-        self.attempt(|token| (self.rpcs.invoke)(header.clone(), token, following, link))
-            .await
+        self.attempt(
+            |token| (self.rpcs.invoke)(header.clone(), token, following, link),
+            renewed,
+        )
+        .await
     }
 
     /// `header` with its timeout cut to what is left of it since `started`, or nothing once none is left. The
@@ -283,10 +288,19 @@ impl Gateway {
         Start: Fn(AccessToken) -> Running,
         Running: Future<Output = Result<Answer, Status>>,
     {
-        self.attempt(start).await.map_err(Attempt::failed)
+        self.attempt(start, &mut false)
+            .await
+            .map_err(Attempt::failed)
     }
 
-    async fn attempt<Answer, Start, Running>(&self, start: Start) -> Result<Answer, Attempt>
+    /// One sending of an rpc. `renewed` tells whether the token was already renewed in the submission this
+    /// sending belongs to, and is set when this one renews it: a submission renews its token once, whatever
+    /// the number of its sendings.
+    async fn attempt<Answer, Start, Running>(
+        &self,
+        start: Start,
+        renewed: &mut bool,
+    ) -> Result<Answer, Attempt>
     where
         Start: Fn(AccessToken) -> Running,
         Running: Future<Output = Result<Answer, Status>>,
@@ -294,10 +308,11 @@ impl Gateway {
         let token = self.token().await.map_err(Attempt::NoToken)?;
         match start(token).await {
             Ok(answer) => Ok(answer),
-            Err(status) if status.code() == Code::Unauthenticated => {
+            Err(status) if status.code() == Code::Unauthenticated && !*renewed => {
+                *renewed = true;
                 self.renew_token();
-                let renewed = self.token().await.map_err(Attempt::NoToken)?;
-                start(renewed).await.map_err(Attempt::Refused)
+                let token = self.token().await.map_err(Attempt::NoToken)?;
+                start(token).await.map_err(Attempt::Refused)
             }
             Err(status) => Err(Attempt::Refused(status)),
         }
