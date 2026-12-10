@@ -1,0 +1,43 @@
+//! Which housekeeping loops of a node are asleep, as the node tells the scenario that moves its clock.
+//!
+//! A scenario moves the clock of a node to make a loop pass, and must move it while that loop sleeps on its
+//! wait: a loop that reads the clock after the move sets its next wait beyond it, and nothing moves the clock
+//! again. The node publishes, per loop, how often it went to sleep (its generation) and whether it sleeps now;
+//! the file is written after each move is adopted and before it is acknowledged, so a scenario that has seen a
+//! move acknowledged reads every loop the move woke as awake, whether or not the loop has run again.
+
+use std::collections::BTreeMap;
+
+use ostrel_core::armed_waits::Armed;
+
+/// Why a published file cannot be read.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("the line `{line}` of the published loops is no generation, no 0 or 1, and a label")]
+pub struct Unreadable {
+    pub line: String,
+}
+
+/// The text a node publishes for `loops`: a line of generation, `1` if asleep and `0` if not, and the label.
+pub fn encode(loops: &BTreeMap<String, Armed>) -> String {
+    String::new()
+}
+
+/// The loops a published text holds.
+pub fn decode(text: &str) -> Result<BTreeMap<String, Armed>, Unreadable> {
+    Ok(BTreeMap::new())
+}
+
+/// The generation the loop `label` sleeps at, if it sleeps.
+pub fn asleep_at(loops: &BTreeMap<String, Armed>, label: &str) -> Option<u64> {
+    None
+}
+
+/// The generation the loop `label` sleeps at, if it sleeps and went to sleep after generation `after`: the
+/// loop that was asleep at `after` was woken by a move, passed, and has read the clock again.
+pub fn asleep_after(loops: &BTreeMap<String, Armed>, label: &str, after: u64) -> Option<u64> {
+    None
+}
+
+#[cfg(test)]
+#[path = "armed_loops_test.rs"]
+mod armed_loops_test;
