@@ -59,6 +59,8 @@ pub enum RawError {
     Stalled(#[from] Stalled),
     #[error("the stream is closed")]
     Closed,
+    #[error("the node answered a frame or ended the stream where a refusal was expected")]
+    NotRefused,
 }
 
 /// A connection to a gateway listener and the access token every rpc of it carries.
@@ -220,14 +222,21 @@ impl<Out, In> RawStream<Out, In> {
         sending.send(frame).await.map_err(|_ended| RawError::Closed)
     }
 
-    /// Writes `frame` to an rpc the node refuses, and answers the status it refused with.
+    /// Writes `frame` to an rpc the node refuses at its headers, and answers the status it refused with.
+    /// The node may refuse before the frame is written, which closes the stream under the write; the
+    /// refusal is the same either way, so a write that found the stream closed is read past, and only the
+    /// answer decides.
     pub async fn refusal_after_sending(
         &mut self,
         frame: Out,
         within: Duration,
     ) -> Result<Status, RawError> {
-        drop((frame, within));
-        Err(RawError::Closed)
+        drop(self.send(frame).await);
+        match self.next(within).await {
+            Err(RawError::Status(status)) => Ok(status),
+            Err(other) => Err(other),
+            Ok(_answered) => Err(RawError::NotRefused),
+        }
     }
 
     /// Ends what the scenario writes, as a client that half-closes does. The node's frames can still be read.

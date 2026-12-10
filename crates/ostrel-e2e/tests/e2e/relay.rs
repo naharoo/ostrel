@@ -114,12 +114,8 @@ async fn a_stream_through_the_relay_ends_with_the_status_the_node_refused_it_wit
     let unauthenticated = RawClient::with_token(&relay.endpoint(), "not-a-token")?;
     let mut call = unauthenticated.invoke();
 
-    call.send(header("relay-3")).await?;
-    let refused = call.next(GRACE).await;
+    let status = call.refusal_after_sending(header("relay-3"), GRACE).await?;
 
-    let Err(RawError::Status(status)) = refused else {
-        return Err(format!("the stream answered {refused:?}").into());
-    };
     assert_eq!(status.code(), Code::Unauthenticated);
     assert_eq!(status.message(), "the client access token is not valid");
     Ok(())
