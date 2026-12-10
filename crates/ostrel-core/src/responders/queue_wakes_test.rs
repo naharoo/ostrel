@@ -59,7 +59,13 @@ impl Node {
     }
 
     /// A registration of `group_name` for `ops` that asked for its feed and has `credited`.
-    async fn register(&mut self, id: &str, group_name: &str, ops: &[&str], credited: bool) {
+    async fn register(
+        &mut self,
+        id: &str,
+        group_name: &str,
+        ops: &[&str],
+        credited: bool,
+    ) -> Option<Held> {
         let ops: Vec<OpId> = ops.iter().map(|name| op(name)).collect();
         let enrollment = self.wakes.enroll(reg(id), &group(group_name), &ops);
         let subscriptions = Subscriptions::of_node(
@@ -82,7 +88,7 @@ impl Node {
                 enrollment,
                 feed: Some(feed),
             },
-        );
+        )
     }
 
     /// A registration that never asked for its feed.
@@ -706,4 +712,46 @@ async fn a_claim_that_stopped_at_the_bound_of_a_turn_wakes_the_next_registration
     node.claim(R1, ClaimOutcome::Unfinished);
 
     assert_eq!((first, node.woken()), (ids(&[R1]), ids(&[R2])));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_enrollment_of_a_registration_replaces_the_first_and_the_first_leaving_takes_nothing()
+ {
+    let mut node = Node::new();
+    node.register(R1, "eu", &[CREATE], true).await;
+    let replaced = node.register(R1, "eu", &[CREATE], true).await;
+    drop(replaced);
+
+    node.enqueue(CREATE, queue("eu"));
+
+    assert_eq!(node.woken(), ids(&[R1]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_wake_a_replaced_enrollment_held_goes_to_the_next_registration() {
+    let mut node = Node::new();
+    node.register(R1, "eu", &[CREATE], true).await;
+    node.register(R2, "eu", &[CREATE], true).await;
+    node.enqueue(CREATE, queue("eu"));
+
+    let replaced = node.register(R1, "eu", &[CREATE], true).await;
+
+    assert_eq!((replaced.is_some(), node.woken()), (true, ids(&[R2])));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_replaced_enrollment_changes_nothing_of_the_one_that_replaced_it() {
+    let mut node = Node::new();
+    node.register(R1, "eu", &[CREATE], true).await;
+    let replaced = node
+        .register(R1, "eu", &[CREATE], true)
+        .await
+        .expect("the first enrollment was replaced");
+
+    replaced.enrollment.credited(false);
+    replaced.enrollment.claim_began();
+    replaced.enrollment.claim_ended(ClaimOutcome::Failed);
+    node.enqueue(CREATE, queue("eu"));
+
+    assert_eq!(node.woken(), ids(&[R1]));
 }

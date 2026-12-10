@@ -3575,6 +3575,72 @@ mod queue_wakes {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_registration_the_session_registers_again_is_still_woken() {
+        let fixture = notifying_fixture().await;
+        let mut held = SessionRegistrations::default();
+        register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
+        register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
+        held.grant_more(&reg(FIRST), 1)
+            .expect("the Session holds it");
+
+        enqueue(&fixture, CREATE, eu()).await;
+
+        assert_eq!(woken(&mut held), Some(reg(FIRST)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_registration_resumed_by_a_new_session_of_the_node_is_woken_when_the_old_session_ends()
+     {
+        let fixture = notifying_fixture().await;
+        let mut old = SessionRegistrations::default();
+        register_all(&fixture, &mut old, &[(FIRST, "eu", &[CREATE])]).await;
+        let mut resumed = SessionRegistrations::default();
+        register_all(&fixture, &mut resumed, &[(FIRST, "eu", &[CREATE])]).await;
+        resumed
+            .grant_more(&reg(FIRST), 1)
+            .expect("the Session holds it");
+
+        drop(old);
+        enqueue(&fixture, CREATE, eu()).await;
+
+        assert_eq!(woken(&mut resumed), Some(reg(FIRST)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_register_another_client_had_refused_leaves_the_owner_woken() {
+        let fixture = notifying_fixture().await;
+        let mut owner = SessionRegistrations::default();
+        register_all(&fixture, &mut owner, &[(FIRST, "eu", &[CREATE])]).await;
+        owner
+            .grant_more(&reg(FIRST), 1)
+            .expect("the Session holds it");
+        let mut stranger_held = SessionRegistrations::default();
+
+        let refused = with_sessions_any_client_serves!(&fixture, |sessions| {
+            sessions
+                .register(
+                    &stranger(),
+                    &mut stranger_held,
+                    named(FIRST, "eu", &[CREATE]),
+                )
+                .await
+                .expect_err("the reg_id belongs to another client")
+        });
+        drop(stranger_held);
+        enqueue(&fixture, CREATE, eu()).await;
+
+        assert!(
+            matches!(
+                &refused,
+                RegisterError::Refused(RegisterRefused::RegIdTaken { reg_id })
+                    if *reg_id == reg(FIRST)
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(woken(&mut owner), Some(reg(FIRST)));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_call_queued_for_no_group_yet_wakes_the_registrations_that_may_claim_it() {
         let fixture = notifying_fixture().await;
         let mut held = SessionRegistrations::default();
