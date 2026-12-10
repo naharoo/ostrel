@@ -126,6 +126,76 @@ fn a_backend_that_has_not_answered_within_the_freshness_window_of_the_clock_fail
     );
 }
 
+/// A clock whose time follows the host's wall clock, as the system clock's does, and whose monotonic reading does
+/// not.
+struct HostClock {
+    time: Mutex<Ts>,
+    monotonic: Mutex<Duration>,
+}
+
+impl HostClock {
+    fn step_wall_forward(&self, by: Duration) {
+        let mut time = self.time.lock().unwrap();
+        *time = Ts::try_from(time.unix_micros() + i64::try_from(by.as_micros()).unwrap()).unwrap();
+    }
+
+    fn pass(&self, by: Duration) {
+        *self.monotonic.lock().unwrap() += by;
+    }
+}
+
+impl Clock for HostClock {
+    fn now(&self) -> Ts {
+        *self.time.lock().unwrap()
+    }
+
+    fn monotonic_now(&self) -> Duration {
+        *self.monotonic.lock().unwrap()
+    }
+
+    fn sleep_until(&self, _until: Ts) -> ostrel_backend::Sleep<'_> {
+        Box::pin(std::future::pending())
+    }
+}
+
+/// A node that has passed every step of its startup on a host clock, which has read ten seconds of monotonic time.
+fn ready_on_a_host_clock() -> (Readiness, Arc<HostClock>) {
+    let clock = Arc::new(HostClock {
+        time: Mutex::new(Ts::try_from(1_800_000_000_000_000).expect("an instant")),
+        monotonic: Mutex::new(Duration::from_secs(10)),
+    });
+    let readiness = Readiness::starting(Arc::clone(&clock) as Arc<dyn Clock>);
+    for check in ReadinessCheck::ALL {
+        satisfy(&readiness, check);
+    }
+    (readiness, clock)
+}
+
+#[test]
+fn a_host_wall_clock_stepped_forward_does_not_age_a_backend_that_answered_a_moment_ago() {
+    let (readiness, clock) = ready_on_a_host_clock();
+
+    clock.step_wall_forward(Duration::from_hours(1));
+    clock.pass(A_MICROSECOND);
+
+    assert_eq!(readiness.failing(), []);
+}
+
+#[test]
+fn a_backend_that_stays_quiet_past_the_window_of_the_monotonic_reading_fails_its_check() {
+    let (readiness, clock) = ready_on_a_host_clock();
+
+    clock.pass(BACKEND_FRESHNESS);
+    let at_the_edge = readiness.failing();
+    clock.pass(A_MICROSECOND);
+    let a_microsecond_past = readiness.failing();
+
+    assert_eq!(
+        (at_the_edge, a_microsecond_past),
+        (Vec::new(), vec![ReadinessCheck::BackendReachable])
+    );
+}
+
 #[test]
 fn a_backend_that_answers_again_satisfies_its_check_again() {
     let (readiness, clock) = ready();

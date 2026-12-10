@@ -21,6 +21,13 @@ pub trait Clock: Send + Sync {
         self.now()
     }
 
+    /// The time since an arbitrary origin, on a reading that never steps: only what is measured as a span
+    /// between two readings of it (how long ago something happened) may use it, never a comparison with a time
+    /// from elsewhere. A clock that only moves when it is moved reads its own time.
+    fn monotonic_now(&self) -> Duration {
+        Duration::from_micros(u64::try_from(self.now().unix_micros()).unwrap_or(0))
+    }
+
     /// Completes once this clock reads `until` or later, and at once when it already does.
     fn sleep_until(&self, until: Ts) -> Sleep<'_>;
 }
@@ -146,6 +153,10 @@ impl<S: TimeSources> TrackedClock<S> {
             .expect("system time is within the backend time range")
     }
 
+    fn monotonic(&self) -> Duration {
+        Duration::from_micros(u64::try_from(self.read().unix_micros()).unwrap_or(0))
+    }
+
     fn sleep_until(&self, until: Ts) -> Sleep<'_> {
         let remaining = until
             .unix_micros()
@@ -179,6 +190,10 @@ impl Clock for SystemClock {
 
     fn wall_now(&self) -> Ts {
         HOST.wall()
+    }
+
+    fn monotonic_now(&self) -> Duration {
+        HOST.monotonic()
     }
 
     /// Sleeps on the runtime's timer for the span from now to `until`, once: a runtime whose timer is paused

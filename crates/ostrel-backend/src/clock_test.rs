@@ -179,6 +179,22 @@ fn a_clock_with_no_wall_clock_of_its_own_reads_the_same_wall_time_as_its_time() 
 }
 
 #[test]
+fn a_manual_clock_reads_its_own_time_as_its_monotonic_reading() {
+    let clock = ManualClock::new(ts(7_000_000));
+    let first = clock.monotonic_now();
+
+    clock.advance(Duration::from_micros(3)).unwrap();
+
+    assert_eq!(
+        (first, clock.monotonic_now()),
+        (
+            Duration::from_micros(7_000_000),
+            Duration::from_micros(7_000_003)
+        )
+    );
+}
+
+#[test]
 fn system_clock_reads_the_system_time() {
     let before = ts_from_system_time(SystemTime::now()).unwrap();
 
@@ -260,6 +276,26 @@ mod tracking {
         sources.set_wall(START + 5_000_000);
 
         assert_eq!(micros(&clock), 10_005_000_000);
+    }
+
+    #[test]
+    fn the_monotonic_reading_ignores_a_wall_clock_stepped_forward() {
+        let (sources, clock) = clock_at_start();
+        micros(&clock);
+        let before = clock.monotonic();
+
+        sources.pass(Duration::from_micros(1));
+        sources.set_wall(START + 3_600_000_000);
+        let after = clock.monotonic();
+
+        assert_eq!(
+            (before, after, micros(&clock)),
+            (
+                Duration::ZERO,
+                Duration::from_micros(1),
+                10_000_000_000 + 3_600_000_000
+            )
+        );
     }
 
     #[test]
