@@ -146,8 +146,37 @@ if kind == 'queue_expired' then
   return end_call(false)
 end
 
+-- A queued unicast invocation whose queue expiry has come, and whose deadline has not, moves to the queue of another
+-- group as one step: the attempt, its span and the deadline stay, the group it leaves is kept, and its `Queue` entry
+-- is due at the new expiry.
 if kind == 'reselect' then
-  return {'stale'}
+  if call.broadcast or call.state ~= 'QUEUED' or number ~= call.current_attempt or not call.inv then
+    return {'stale'}
+  end
+  local left, to, queue_expires_at = call.group, ARGV[12], ARGV[13]
+  local expires_at = tonumber(redis.call('HGET', keys.inv(call.inv), 'expires_at'))
+  if not expires_at or now < expires_at or now >= call.deadline then
+    return {'stale'}
+  end
+  if left == '*' then
+    return {'invalid', 'the invocation waits in the unassigned queue, which belongs to no group'}
+  end
+  if left == to then
+    return {'invalid', 'the invocation already waits in the queue of group ' .. to}
+  end
+  local passed = decoded(redis.call('HGET', call.key, branch_field(call.branch, 'passed'))) or {}
+  table.insert(passed, left)
+  redis.call('ZREM', keys.queue(call.op, left), call.inv)
+  redis.call('DEL', keys.inv(call.inv))
+  local inv_id = string.format('%016.0f', redis.call('INCR', keys.invs_seq()))
+  redis.call('HSET', keys.inv(inv_id), 'call_id', call.id, 'branch', call.branch, 'attempt', digits(number),
+    'enqueued_at', digits(now), 'expires_at', queue_expires_at, 'avoid_session', '')
+  redis.call('ZADD', keys.queue(call.op, to), now, inv_id)
+  redis.call('ZADD', keys.expiry('Queue'), queue_expires_at, attempt_id(call.id, call.branch, number))
+  redis.call('HSET', call.key, branch_field(call.branch, 'inv'), inv_id, branch_field(call.branch, 'group'), to,
+    branch_field(call.branch, 'passed'), cjson.encode(passed))
+  publish(channels.queue(call.op, to), {event = 'Enqueued', op = call.op, group = to})
+  return {'applied', moved()}
 end
 
 -- A waiting call whose wait has ended completes, unless the deadline has come too: then the deadline handling

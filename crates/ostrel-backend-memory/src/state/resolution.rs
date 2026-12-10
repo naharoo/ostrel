@@ -5,7 +5,7 @@ use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 
 use super::State;
 use super::outcomes::{DecidedOutcomeError, decided};
-use super::stored_call::{AttemptEnd, AttemptStop, Followed};
+use super::stored_call::{AttemptEnd, AttemptStop, Followed, ReselectRefusal};
 use crate::error::{MemoryBackendError, UnsupportedFeature};
 
 /// Why the in-memory Backend refuses a resolution before looking at its target.
@@ -32,6 +32,8 @@ pub(crate) enum ResolveError {
     )]
     ReselectedBranch { branch: Branch },
     #[error(transparent)]
+    Reselection(#[from] ReselectRefusal),
+    #[error(transparent)]
     ReselectionTime(#[from] ostrel_backend::types::BeyondTimeRange),
     #[error("a queue expiry ends its attempt OVERLOADED or NO_RESPONDERS, not {code}")]
     NotAQueueExpiryOutcome { code: &'static str },
@@ -52,6 +54,7 @@ impl From<ResolveError> for BackendError {
             | ResolveError::WrongContinuation { .. }
             | ResolveError::NotAQueueExpiryOutcome { .. }
             | ResolveError::ReselectedBranch { .. }
+            | ResolveError::Reselection(_)
             | ResolveError::ReselectionTime(_)
             | ResolveError::Outcome(_)
             | ResolveError::Continuation(_) => Self::Invalid {
@@ -116,10 +119,12 @@ impl State {
                 .calls
                 .get_mut(&attempt_ref.call_id, now)
                 .and_then(|stored| stored.expire_queued(&attempt_ref, &outcome, &next, now)),
-            Resolution::Reselect(attempt_ref, group, queue_expires_at) => self
-                .calls
-                .get_mut(&attempt_ref.call_id, now)
-                .and_then(|stored| stored.reselect(&attempt_ref, &group, queue_expires_at, now)),
+            Resolution::Reselect(attempt_ref, group, queue_expires_at) => {
+                match self.calls.get_mut(&attempt_ref.call_id, now) {
+                    Some(stored) => stored.reselect(&attempt_ref, &group, queue_expires_at, now)?,
+                    None => None,
+                }
+            }
             Resolution::ExpireWait(call_id, next) => self
                 .calls
                 .get_mut(&call_id, now)

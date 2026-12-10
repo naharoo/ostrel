@@ -98,6 +98,7 @@ fn branch_row_pending(state: &str, outcome: Value, attempts: Vec<Value>, pending
         pending,
         no_outcome(),
         Value::Array(Vec::new()),
+        Value::Array(Vec::new()),
     ])
 }
 
@@ -107,7 +108,9 @@ fn queued_branch_row(group: &str) -> Value {
     };
     fields.pop();
     fields.pop();
+    fields.pop();
     fields.push(texts(&[group]));
+    fields.push(Value::Array(Vec::new()));
     fields.push(Value::Array(Vec::new()));
     Value::Array(fields)
 }
@@ -229,6 +232,42 @@ fn reads_an_admitted_call_with_its_unicast_branch() {
             &record,
             CallState::Admitted,
             unicast_branch(CallState::Admitted)
+        ))
+    );
+}
+
+#[test]
+fn reads_the_groups_a_queued_invocation_was_moved_out_of_in_the_order_it_left_them() {
+    let record = sample_call().record;
+    let Value::Array(mut fields) = queued_branch_row("gamma") else {
+        unreachable!("a branch row is an array")
+    };
+    let dispatched = fields.pop().unwrap();
+    fields.pop();
+    fields.push(Value::Array(vec![texts(&["beta"]), texts(&["alpha"])]));
+    fields.push(dispatched);
+
+    let stored = stored_call(call_reply(
+        &record,
+        "QUEUED",
+        no_outcome(),
+        Value::Array(fields),
+    ))
+    .unwrap();
+
+    assert_eq!(
+        stored,
+        Some(record_of(
+            &record,
+            CallState::Queued,
+            BranchRecord {
+                queued_group: Some("gamma".parse().expect("the group name is valid")),
+                passed_over: vec![
+                    "beta".parse().expect("the group name is valid"),
+                    "alpha".parse().expect("the group name is valid"),
+                ],
+                ..unicast_branch(CallState::Queued)
+            }
         ))
     );
 }

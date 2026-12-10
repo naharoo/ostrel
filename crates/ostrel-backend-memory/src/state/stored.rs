@@ -12,7 +12,9 @@ use super::call_snapshot::CallSnapshot;
 use super::dedup::Settlement;
 use super::outcomes::ReportedResult;
 use super::stored_broadcast::StoredBroadcast;
-use super::stored_call::{AttemptEnd, AttemptStop, Observed, Renewal, Renewed, StoredCall, Waited};
+use super::stored_call::{
+    AttemptEnd, AttemptStop, Observed, Renewal, Renewed, ReselectRefusal, StoredCall, Waited,
+};
 
 /// A call as stored: a unicast call, which is its one branch, or a Broadcast, which has one branch per group.
 #[derive(Debug)]
@@ -223,10 +225,10 @@ impl Stored {
         group: &GroupName,
         queue_expires_at: Ts,
         now: Ts,
-    ) -> Option<CallEffects> {
+    ) -> Result<Option<CallEffects>, ReselectRefusal> {
         match self {
             Self::Unicast(stored) => stored.reselect(attempt_ref, group, queue_expires_at, now),
-            Self::Broadcast(_) => None,
+            Self::Broadcast(_) => Ok(None),
         }
     }
 

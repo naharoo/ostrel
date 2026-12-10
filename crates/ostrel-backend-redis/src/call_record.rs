@@ -194,6 +194,16 @@ fn branch(mut row: Fields, call_id: &str) -> Result<BranchRecord> {
         group_field.finish()?;
         Some(group)
     };
+    let passed_over = row
+        .nested()?
+        .rows()?
+        .into_iter()
+        .map(|mut group| {
+            let name = group.parse()?;
+            group.finish()?;
+            Ok(name)
+        })
+        .collect::<Result<_>>()?;
     let dispatched = row
         .nested()?
         .rows()?
@@ -212,7 +222,7 @@ fn branch(mut row: Fields, call_id: &str) -> Result<BranchRecord> {
         outcome,
         attempts,
         queued_group,
-        passed_over: Vec::new(),
+        passed_over,
     })
 }
 
