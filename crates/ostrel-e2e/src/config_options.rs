@@ -370,6 +370,10 @@ pub struct ConfigOptions {
     /// The lifetime of the access tokens. Unset, a cluster on a manual clock gets
     /// [`TOKENS_OUT_OF_REACH_OF_THE_CLOCK`] and any other the config's own.
     pub token_ttl: Option<Duration>,
+    /// The steady rate of the token endpoint's limits. Unset leaves the config's own.
+    pub token_rate_per_second: Option<u32>,
+    /// How many token requests the endpoint admits at one instant. Unset leaves the config's own.
+    pub token_burst: Option<u32>,
     pub signing_keys: Vec<SigningKey>,
     pub federation: Option<Federation>,
     /// Principals besides the cluster's own admin. With none, every valid control token is an admin's.
@@ -415,6 +419,8 @@ impl Default for ConfigOptions {
             clients: vec![ClientSpec::registered()],
             authz: Authz::default(),
             token_ttl: None,
+            token_rate_per_second: None,
+            token_burst: None,
             signing_keys: vec![SigningKey::first(KeyStatus::Active)],
             federation: None,
             control_principals: Vec::new(),
