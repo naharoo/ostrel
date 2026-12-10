@@ -773,16 +773,16 @@ mod racing_the_reaper {
         node.advance_to(node.retry_at());
         let (entry, _) = node.retry_entry().expect("a retry waits");
         let gate = node.fixture.backend.hold_next_call_read();
-        let dispatcher = node.dispatcher();
-        let timer = dispatcher.retry_timer_due(node.fixture.call_id, &Branch::Unicast);
+        let this_node = node.dispatcher();
+        let timer = this_node.retry_timer_due(node.fixture.call_id, &Branch::Unicast);
         let reaper = async {
             bounded_entry(&gate).await;
-            let dispatched = dispatcher
+            let outcome = this_node
                 .retry_due(&entry, node.fixture.call_id, &Branch::Unicast)
                 .await
                 .expect("the reaper dispatches");
             gate.release();
-            dispatched
+            outcome
         };
 
         let (timer, reaper) = tokio::join!(timer, reaper);
@@ -799,16 +799,16 @@ mod racing_the_reaper {
         node.advance_to(node.retry_at());
         let (entry, _) = node.retry_entry().expect("a retry waits");
         let gate = node.fixture.backend.hold_next_call_read();
-        let dispatcher = node.dispatcher();
-        let reaper = dispatcher.retry_due(&entry, node.fixture.call_id, &Branch::Unicast);
+        let this_node = node.dispatcher();
+        let reaper = this_node.retry_due(&entry, node.fixture.call_id, &Branch::Unicast);
         let timer = async {
             bounded_entry(&gate).await;
-            let dispatched = dispatcher
+            let outcome = this_node
                 .retry_timer_due(node.fixture.call_id, &Branch::Unicast)
                 .await
                 .expect("the timer dispatches");
             gate.release();
-            dispatched
+            outcome
         };
 
         let (reaper, timer) = tokio::join!(reaper, timer);
@@ -824,17 +824,17 @@ mod racing_the_reaper {
         let node = Node::backing_off().await;
         node.advance_to(node.retry_at());
         let gate = node.fixture.backend.hold_next_call_read();
-        let dispatcher = node.dispatcher();
+        let this_node = node.dispatcher();
         let other_node = node.dispatcher();
-        let slow = dispatcher.retry_timer_due(node.fixture.call_id, &Branch::Unicast);
+        let slow = this_node.retry_timer_due(node.fixture.call_id, &Branch::Unicast);
         let quick = async {
             bounded_entry(&gate).await;
-            let dispatched = other_node
+            let outcome = other_node
                 .retry_timer_due(node.fixture.call_id, &Branch::Unicast)
                 .await
                 .expect("the first timer dispatches");
             gate.release();
-            dispatched
+            outcome
         };
 
         let (slow, quick) = tokio::join!(slow, quick);

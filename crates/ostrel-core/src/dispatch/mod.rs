@@ -207,8 +207,21 @@ impl<'a> Dispatcher<'a> {
         call_id: CallId,
         branch: &Branch,
     ) -> Result<Dispatched, DispatchError> {
+        match self.backing_off_call(call_id, branch).await? {
+            Some(call) => self.dispatch(&call).await,
+            None => self.acknowledge_retry(entry).await,
+        }
+    }
+
+    /// The call whose `branch` backs off for a retry, as the record says; none where the call is gone or its
+    /// branch has moved on.
+    async fn backing_off_call(
+        &self,
+        call_id: CallId,
+        branch: &Branch,
+    ) -> Result<Option<DispatchableCall>, DispatchError> {
         let Some(record) = self.backend.call(&call_id).await? else {
-            return self.acknowledge_retry(entry).await;
+            return Ok(None);
         };
         let backing_off = record
             .branches
@@ -216,10 +229,9 @@ impl<'a> Dispatcher<'a> {
             .find(|candidate| candidate.branch == *branch)
             .is_some_and(|candidate| candidate.state == CallState::Backoff);
         if !backing_off {
-            return self.acknowledge_retry(entry).await;
+            return Ok(None);
         }
-        let call = DispatchableCall::of_branch(call_id, &record, branch)?;
-        self.dispatch(&call).await
+        Ok(Some(DispatchableCall::of_branch(call_id, &record, branch)?))
     }
 
     /// Ends the attempt with its pre-claim outcome, which the retry rule of the call's policy may turn into a

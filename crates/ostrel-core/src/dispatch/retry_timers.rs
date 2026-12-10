@@ -1,11 +1,18 @@
 //! The retry timer of a node: the node that ends an attempt with a retry waits for the retry's time and
 //! dispatches it, so that the retry does not wait for a reaper's next pass.
 
-use ostrel_backend::types::{Completion, Next, Resolve, Transition};
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use futures_util::StreamExt as _;
+use futures_util::future::{AbortHandle, Abortable};
+use futures_util::stream::FuturesUnordered;
+use ostrel_backend::types::{Completion, Made, Next, Resolve, ResolveTarget, Transition};
 use ostrel_proto::identifiers::{AttemptRef, Branch, CallId, Ts};
 use tokio::sync::mpsc;
 
 use super::{DispatchError, Dispatched, Dispatcher};
+use crate::node_clock::instant_after;
 
 /// A retry a transition of this node scheduled: the branch of the call that backs off, and when it is due.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,18 +22,45 @@ pub struct ArmedRetry {
     pub at: Ts,
 }
 
-/// The retry a result's completion scheduled, when it did.
+/// The retry a result's completion scheduled, when it did: the Backend accepted the completion as new, and the
+/// continuation was a retry. A replay made nothing, so it is left to the node that made the completion.
 pub fn armed_by_completion(
-    _attempt: &AttemptRef,
-    _next: &Next,
-    _completion: &Completion,
+    attempt: &AttemptRef,
+    next: &Next,
+    completion: &Completion,
 ) -> Option<ArmedRetry> {
-    None
+    let Next::RetryAt(at) = next else {
+        return None;
+    };
+    match completion {
+        Completion::Accepted { moved, .. } if moved.made == Made::New => Some(ArmedRetry {
+            call_id: attempt.call_id,
+            branch: attempt.branch.clone(),
+            at: *at,
+        }),
+        Completion::Accepted { .. } | Completion::AlreadyCompleted | Completion::Gone => None,
+    }
 }
 
-/// The retry a resolution scheduled, when it did.
-pub fn armed_by_resolve(_resolve: &Resolve, _transition: &Transition) -> Option<ArmedRetry> {
-    None
+/// The retry a resolution scheduled, when it did: the Backend applied it and the continuation was a retry.
+pub fn armed_by_resolve(resolve: &Resolve, transition: &Transition) -> Option<ArmedRetry> {
+    let (Next::RetryAt(at), Transition::Applied(_)) = (&resolve.next, transition) else {
+        return None;
+    };
+    let (call_id, branch) = match &resolve.target {
+        ResolveTarget::Attempt(attempt) => (attempt.call_id, attempt.branch.clone()),
+        ResolveTarget::Branch {
+            call_id, branch, ..
+        } => (*call_id, branch.clone()),
+        ResolveTarget::Call(call_id) | ResolveTarget::Unclaimed { call_id, .. } => {
+            (*call_id, Branch::Unicast)
+        }
+    };
+    Some(ArmedRetry {
+        call_id,
+        branch,
+        at: *at,
+    })
 }
 
 /// What the transitions of a node hand to its retry timers.
@@ -74,19 +108,96 @@ impl RetryTimers {
 
 impl Dispatcher<'_> {
     /// Dispatches the retry `branch` of the call waits for, as the timer of this node does at the retry's
-    /// time: nothing is dispatched where the call has moved on.
+    /// time. It dispatches nothing where the call has moved on (ended, cancelled, or dispatched by another
+    /// timer or a reaper) and leaves a retry that is not due, or a call at its deadline, to the Backend's
+    /// dispatch, which answers stale; the `RetryDue` entry is the reaper's, and a dispatch that took effect
+    /// removes it.
     pub async fn retry_timer_due(
         &self,
-        _call_id: CallId,
-        _branch: &Branch,
+        call_id: CallId,
+        branch: &Branch,
     ) -> Result<Dispatched, DispatchError> {
-        Ok(Dispatched::Stale)
+        match self.backing_off_call(call_id, branch).await? {
+            Some(call) => self.dispatch(&call).await,
+            None => Ok(Dispatched::Stale),
+        }
     }
 
     /// Runs the timers of the retries `queue` hands over until the returned future is dropped, which drops
     /// every timer that still sleeps without dispatching it.
+    ///
+    /// A timer holds nothing but its call's identity and instant: no lock, no credit and no Session. A branch
+    /// has one timer, so arming it again replaces the first, and a timer ends at its dispatch, which a retry
+    /// does not outlive its call's deadline. The timers of a node are therefore bounded by the branches that
+    /// back off after an attempt this node ended, and a retry the loop never saw is the reaper's.
     pub async fn serve_retry_timers(&self, mut queue: RetryTimerQueue) {
-        while queue.armed.recv().await.is_some() {}
+        let mut sleeping = FuturesUnordered::new();
+        let mut handles: BTreeMap<(CallId, Branch), (u64, AbortHandle)> = BTreeMap::new();
+        let mut generation = 0_u64;
+        let mut arming = true;
+        while arming || !sleeping.is_empty() {
+            tokio::select! {
+                armed = queue.armed.recv(), if arming => {
+                    let Some(retry) = armed else {
+                        arming = false;
+                        continue;
+                    };
+                    generation += 1;
+                    let key = (retry.call_id, retry.branch.clone());
+                    let (handle, registration) = AbortHandle::new_pair();
+                    if let Some((_, replaced)) = handles.insert(key.clone(), (generation, handle)) {
+                        replaced.abort();
+                    }
+                    let timer = Abortable::new(self.fire(retry), registration);
+                    sleeping.push(async move { (key, generation, timer.await) });
+                }
+                Some((key, timed, _)) = sleeping.next(), if !sleeping.is_empty() => {
+                    if handles.get(&key).is_some_and(|(held, _)| *held == timed) {
+                        handles.remove(&key);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Waits for the retry's instant, then dispatches it. A failure is the reaper's to finish.
+    async fn fire(&self, retry: ArmedRetry) {
+        if !self.sleep_until_backend_time(retry.at).await {
+            return;
+        }
+        match self.retry_timer_due(retry.call_id, &retry.branch).await {
+            Ok(dispatched) => {
+                tracing::debug!(?dispatched, call_id = %retry.call_id, "a retry timer fired");
+            }
+            Err(error) => tracing::warn!(
+                %error,
+                call_id = %retry.call_id,
+                "a retry timer could not dispatch its retry; the reaper does"
+            ),
+        }
+    }
+
+    /// Sleeps on the node's clock until Backend time reaches `at`, reading the offset again after each sleep
+    /// since it can move; false when Backend time cannot be read or the sleep cannot be expressed.
+    async fn sleep_until_backend_time(&self, at: Ts) -> bool {
+        loop {
+            let Ok(now) = self.clock.backend_now() else {
+                return false;
+            };
+            let remaining = at.unix_micros().saturating_sub(now.unix_micros());
+            let Ok(remaining) = u64::try_from(remaining) else {
+                return true;
+            };
+            if remaining == 0 {
+                return true;
+            }
+            let Some(wake_at) =
+                instant_after(self.clock.local_now(), Duration::from_micros(remaining))
+            else {
+                return false;
+            };
+            self.clock.local().sleep_until(wake_at).await;
+        }
     }
 }
 
