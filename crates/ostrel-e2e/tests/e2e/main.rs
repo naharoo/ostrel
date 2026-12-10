@@ -69,6 +69,7 @@ mod shipping;
 mod support;
 mod targeting;
 mod token_endpoint;
+mod token_limits;
 mod tokens;
 mod undeclared_errors;
 mod valkey;
