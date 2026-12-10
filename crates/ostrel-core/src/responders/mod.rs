@@ -252,7 +252,7 @@ impl<'a> ResponderSessions<'a> {
     /// Reads the notifications of the queues and wakes the registrations they name, for as long as the node
     /// runs.
     pub async fn serve_queue_wakes(&self) {
-        self.queue_wakes.serve().await;
+        self.queue_wakes.serve(self.backend).await;
     }
 
     /// The id of a progress report the node has just received from a responder, which stays with the report for

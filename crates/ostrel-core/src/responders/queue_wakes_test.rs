@@ -9,7 +9,7 @@ use ostrel_proto::identifiers::{GroupName, OpId, RegId};
 use super::{ClaimOutcome, Enrollment, FeedTicket, QueueWakes};
 use crate::responders::queue_watch::QueueWatch;
 use crate::subscriptions::Subscriptions;
-use crate::test_backend::{FakeBackend, FakeCall};
+use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
 use crate::test_support::backend_clock;
 
 const CREATE: &str = "acme.orders.v1.Orders/Create";
@@ -44,14 +44,14 @@ struct Held {
 struct Node {
     wakes: Arc<QueueWakes>,
     clock: Arc<ManualClock>,
-    backend: FakeBackend,
+    backend: Arc<FakeBackend>,
     held: BTreeMap<RegId, Held>,
 }
 
 impl Node {
     fn new() -> Self {
         let clock = backend_clock();
-        let backend = FakeBackend::new(Arc::clone(&clock));
+        let backend = Arc::new(FakeBackend::new(Arc::clone(&clock)));
         backend.notifying();
         Self {
             wakes: Arc::new(QueueWakes::new(Arc::clone(&clock) as Arc<dyn Clock>)),
@@ -81,7 +81,7 @@ impl Node {
             .collect();
         let feed = self
             .wakes
-            .open_feed(&self.backend, enrollment.feed_ticket(), &channels)
+            .open_feed(&*self.backend, enrollment.feed_ticket(), &channels)
             .await
             .expect("the node gives the registration its feed");
         enrollment.credited(credited);
@@ -622,7 +622,7 @@ async fn a_subscription_the_backend_ended_ends_the_feeds_and_is_asked_for_again(
     let again = node
         .wakes
         .open_feed(
-            &node.backend,
+            &*node.backend,
             node.held[&reg(R1)].enrollment.feed_ticket(),
             &channels,
         )
@@ -643,7 +643,7 @@ async fn a_feed_of_a_registration_the_node_no_longer_holds_is_refused() {
 
     let refused = node
         .wakes
-        .open_feed(&node.backend, FeedTicket::unowned(reg(R1)), &[])
+        .open_feed(&*node.backend, FeedTicket::unowned(reg(R1)), &[])
         .await
         .err();
 
@@ -795,7 +795,7 @@ async fn the_feed_a_replaced_enrollment_asks_for_is_refused_and_the_feed_of_the_
 
     let refused = node
         .wakes
-        .open_feed(&node.backend, replaced.enrollment.feed_ticket(), &channels)
+        .open_feed(&*node.backend, replaced.enrollment.feed_ticket(), &channels)
         .await
         .err();
     node.enqueue(CREATE, queue("eu"));
@@ -933,7 +933,8 @@ async fn the_hub_that_serves_arms_a_timer_on_its_clock_for_a_held_wake_and_passe
     node.register(R2, "eu", &[CREATE], true).await;
     let serving = tokio::spawn({
         let wakes = Arc::clone(&node.wakes);
-        async move { wakes.serve().await }
+        let backend = Arc::clone(&node.backend);
+        async move { wakes.serve(&*backend).await }
     });
     node.enqueue(CREATE, queue("eu"));
     let first = node.woken();
@@ -954,6 +955,176 @@ async fn the_hub_that_serves_arms_a_timer_on_its_clock_for_a_held_wake_and_passe
     serving.abort();
 
     assert_eq!((first, second), (ids(&[R1]), ids(&[R2])));
+}
+
+/// A failure bound on paused time: only reached by a wait that never ends.
+const BOUND: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn channels_of(operation: &str) -> Vec<Channel> {
+    vec![
+        Channel::Queue {
+            op: op(operation),
+            group: queue("eu"),
+        },
+        Channel::Queue {
+            op: op(operation),
+            group: QueueGroup::Unassigned,
+        },
+    ]
+}
+
+fn subscribes(node: &Node) -> usize {
+    node.backend
+        .take_calls()
+        .into_iter()
+        .filter(|call| matches!(call, FakeCall::Subscribe(_)))
+        .count()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_subscription_held_open_for_one_channel_does_not_delay_the_feed_of_a_registration_whose_channels_are_open()
+ {
+    let mut node = Node::new();
+    node.register(R2, "eu", &[LOOKUP], true).await;
+    let gate = node.backend.hold_next_subscribe();
+    let holding = node.wakes.enroll(reg(R1), &group("eu"), &[op(CREATE)]);
+    let opening = tokio::spawn({
+        let wakes = Arc::clone(&node.wakes);
+        let backend = Arc::clone(&node.backend);
+        let ticket = holding.feed_ticket();
+        async move {
+            wakes
+                .open_feed(&*backend, ticket, &channels_of(CREATE))
+                .await
+                .is_ok()
+        }
+    });
+    tokio::time::timeout(BOUND, gate.entered())
+        .await
+        .expect("the subscription of the first registration was asked for");
+
+    let second = tokio::time::timeout(
+        std::time::Duration::from_millis(1),
+        node.wakes.open_feed(
+            &*node.backend,
+            node.held[&reg(R2)].enrollment.feed_ticket(),
+            &channels_of(LOOKUP),
+        ),
+    )
+    .await
+    .map(|opened| opened.is_ok());
+    gate.release();
+
+    assert_eq!(
+        (second.ok(), opening.await.expect("the task ended")),
+        (Some(true), true)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn registrations_that_open_a_shared_channel_together_cost_the_backend_one_subscription() {
+    let node = Node::new();
+    let gate = node.backend.hold_next_subscribe();
+    let first = node.wakes.enroll(reg(R1), &group("eu"), &[op(CREATE)]);
+    let second = node.wakes.enroll(reg(R2), &group("eu"), &[op(CREATE)]);
+    let open = |ticket: FeedTicket| {
+        let wakes = Arc::clone(&node.wakes);
+        let backend = Arc::clone(&node.backend);
+        tokio::spawn(async move {
+            wakes
+                .open_feed(&*backend, ticket, &channels_of(CREATE))
+                .await
+                .is_ok()
+        })
+    };
+    let opening_first = open(first.feed_ticket());
+    tokio::time::timeout(BOUND, gate.entered())
+        .await
+        .expect("the subscription was asked for");
+    let opening_second = open(second.feed_ticket());
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    gate.release();
+
+    assert_eq!(
+        (
+            opening_first.await.expect("the task ended"),
+            opening_second.await.expect("the task ended"),
+            subscribes(&node)
+        ),
+        (true, true, 1)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_subscription_the_backend_ended_is_opened_again_by_the_hub_and_wakes_one_registration_of_the_group()
+ {
+    let mut node = Node::new();
+    node.register(R1, "eu", &[CREATE], true).await;
+    node.register(R2, "eu", &[CREATE], true).await;
+    subscribes(&node);
+    let serving = tokio::spawn({
+        let wakes = Arc::clone(&node.wakes);
+        let backend = Arc::clone(&node.backend);
+        async move { wakes.serve(&*backend).await }
+    });
+
+    node.backend.end_subscriptions();
+    let mut reopened = 0;
+    let mut yields = 0;
+    while reopened == 0 {
+        yields += 1;
+        assert!(yields < 1000, "the hub never subscribed again");
+        tokio::task::yield_now().await;
+        reopened += subscribes(&node);
+    }
+    let woken = node.woken();
+    let still_open: Vec<bool> = node
+        .held
+        .values_mut()
+        .filter_map(|held| held.feed.as_mut())
+        .map(|feed| feed.next().now_or_never().is_none())
+        .collect();
+    serving.abort();
+
+    assert_eq!(
+        (reopened, woken, still_open),
+        (1, ids(&[R1]), vec![true, true])
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_subscription_the_hub_could_not_open_again_ends_the_feeds_so_that_the_registrations_ask_for_it()
+ {
+    let mut node = Node::new();
+    node.register(R1, "eu", &[CREATE], true).await;
+    node.backend.fail(FailingMethod::Subscribe, 1);
+    let serving = tokio::spawn({
+        let wakes = Arc::clone(&node.wakes);
+        let backend = Arc::clone(&node.backend);
+        async move { wakes.serve(&*backend).await }
+    });
+
+    node.backend.end_subscriptions();
+    let mut ended = None;
+    let mut yields = 0;
+    while ended != Some(Some(None)) {
+        yields += 1;
+        assert!(yields < 1000, "the feed never ended");
+        tokio::task::yield_now().await;
+        ended = node
+            .held
+            .get_mut(&reg(R1))
+            .and_then(|held| held.feed.as_mut())
+            .map(|feed| feed.next().now_or_never());
+        if ended.is_none() {
+            break;
+        }
+    }
+    serving.abort();
+
+    assert_eq!(ended, Some(Some(None)));
 }
 
 #[tokio::test(start_paused = true)]

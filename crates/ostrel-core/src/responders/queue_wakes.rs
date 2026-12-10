@@ -221,7 +221,7 @@ impl QueueWakes {
 
     /// Reads what the node's subscriptions have ready and wakes the registrations it names, then asks to be
     /// polled again when the subscriptions have more. Never completes: the node runs it beside its Sessions.
-    pub async fn serve(&self) {
+    pub async fn serve(&self, _backend: &dyn Backend) {
         let mut timer: Option<(Ts, Sleep<'_>)> = None;
         std::future::poll_fn(|context| {
             let mut due = self.dispatch_ready(context);
