@@ -17,15 +17,13 @@ The rule to decide by: every party of one call is told the same terminal outcome
 2. **A declared error stays.** A retryable `APP_ERROR` with no retry left is a result the handler produced. It stays the pending outcome, and the call completes with it, so a party of a later own deadline reads it where the party of the call deadline was told `DEADLINE_EXCEEDED`. This is the one case where two parties can be told different outcomes; it keeps the produced result, as the rule says.
 3. **Before the deadline nothing changes.** The end of the stopping attempt one microsecond before the deadline completes the call with the end of the other attempt; a cancel before the deadline keeps it too ([ADR 0126](0126-the-call-deadline-ends-the-yielding-of-a-timers-pending-outcome-and-a-cancel-after-it-replaces-nothing.md) item 5 for a cancel). A cancel at or after the deadline is recorded and decides nothing but what the deadline decides.
 4. **A winning result still wins.** An `OK` or non-retryable declared error the stopping attempt produces after the deadline completes the call whatever was pending or replaced.
-5. **A Broadcast branch** with its own pending outcome follows the same rule in both Backends; the conformance cases cover a unicast call.
+5. **A Broadcast branch** with its own pending outcome follows the same rule in both Backends; the conformance cases cover a unicast call (F299 to F303, F308, F309) and a branch (F316 to F318), the end by a queue expiry (`OVERLOADED`, `NO_RESPONDERS`) among the ends of both.
 
 Both Backends mark the pending outcome of another attempt's end when they record it, and the deadline, the end of an attempt and a cancel read the mark (conformance F299 to F303).
 
 ## Consequences
 
 A caller of a later own deadline is told the same `DEADLINE_EXCEEDED` as the party of the call deadline for a lost responder or a crashed handler, instead of the end of the second attempt. The reason of that end is no longer reachable from the outcome; the attempts and the stop reason are in the call record.
-
-A Broadcast branch in this state has no conformance case: no helper builds a retrying branch, and the code is shared with the unicast call in the memory Backend and a separate loop in Redis (a row in the deferred list).
 
 ## Alternatives considered
 

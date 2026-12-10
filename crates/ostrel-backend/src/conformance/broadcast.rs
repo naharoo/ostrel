@@ -1,9 +1,15 @@
 //! Broadcast: one branch per group, each a unicast call of its own, and the counting rule of the Collect Policy
 //! that decides the call from the ends of its branches, in the step that ends the branch that decides it.
 
+mod branch_deadline;
 mod branch_results;
 mod progress;
 
+pub use self::branch_deadline::{
+    f316_at_the_call_deadline_the_pending_end_of_another_attempt_of_a_branch_that_is_no_result_becomes_deadline_exceeded,
+    f317_at_the_call_deadline_the_pending_end_of_another_attempt_of_a_branch_that_is_a_produced_result_stays,
+    f318_one_microsecond_before_the_call_deadline_the_end_of_the_stopping_attempt_ends_the_branch_with_the_end_of_another_attempt,
+};
 pub use self::branch_results::{
     f232_the_results_of_the_branches_that_ended_are_readable_while_the_broadcast_runs_in_the_order_of_the_dispatch,
     f233_a_branch_that_retried_is_read_once_with_its_final_outcome_and_not_while_it_backs_off,
