@@ -27,6 +27,7 @@ pub type AttachToCall = Arc<
             Caller,
             CallId,
             Option<Duration>,
+            Option<OpId>,
             ListenerConfig,
         ) -> Answer<Result<Attached, CallRefused>>
         + Send

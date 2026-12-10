@@ -641,6 +641,79 @@ async fn a_running_call_is_attached_by_its_id_and_waited_on_as_the_op_types_it()
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_typed_attach_names_the_op_it_decodes_the_call_as_in_its_header()
+-> Result<(), Box<dyn Error>> {
+    let node = connected(Script {
+        at_once: vec![answered_with(&created())],
+        after_release: Vec::new(),
+    })
+    .await?;
+    let orders = OrdersClient::new(&node.client);
+
+    within(
+        "the attach of create",
+        PATIENCE,
+        orders.attach_create(call_id()?),
+    )
+    .await??;
+    within(
+        "the attach of move",
+        PATIENCE,
+        orders.attach_move(call_id()?),
+    )
+    .await??;
+
+    assert_eq!(
+        node.node
+            .attaches
+            .lock()
+            .map_err(|_poisoned| "the attaches are poisoned")?
+            .iter()
+            .map(|header| header.expected_op.clone())
+            .collect::<Vec<_>>(),
+        [CREATE, "acme.orders.v1.Orders/Move"]
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_typed_attach_to_a_call_of_another_op_is_the_refusal_of_the_node_and_decodes_nothing()
+-> Result<(), Box<dyn Error>> {
+    let node = connected(Script {
+        at_once: vec![invoke_server_frame::Frame::Final(Final {
+            outcome: Some(Outcome {
+                code: OutcomeCode::IdempotencyConflict.into(),
+                executed: Executed::No.into(),
+                detail: "the call is of acme.orders.v1.Orders/Move, not of the expected acme.orders.v1.Orders/Create"
+                    .to_owned(),
+                detail_code: "ATTACH_OP_MISMATCH".to_owned(),
+                call_id: CALL.to_owned(),
+                ..Outcome::default()
+            }),
+            payload: Vec::new(),
+            branches: Vec::new(),
+        })],
+        after_release: Vec::new(),
+    })
+    .await?;
+
+    let attachment = within(
+        "the attach",
+        PATIENCE,
+        OrdersClient::new(&node.client).attach_create(call_id()?),
+    )
+    .await??;
+
+    let OrdersCreateAttachment::Ended(Err(CallError::Ostrel(failure))) = attachment else {
+        return Err(format!("the refusal did not reach the caller: {attachment:?}").into());
+    };
+    assert_eq!(failure.code(), SdkOutcomeCode::IdempotencyConflict);
+    assert_eq!(failure.executed(), SdkExecuted::No);
+    assert_eq!(failure.detail_code(), "ATTACH_OP_MISMATCH");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_call_that_had_ended_is_attached_as_the_error_its_op_declares()
 -> Result<(), Box<dyn Error>> {
     let node = connected(Script {

@@ -457,7 +457,7 @@ pub(crate) struct Asked {
     /// The claims the node gave up, in order.
     pub(crate) given_up: Vec<GivenUpClaim>,
     pub(crate) admitted: Vec<AdmissionRequest>,
-    pub(crate) attached: Vec<(String, CallId, Option<Duration>)>,
+    pub(crate) attached: Vec<(String, CallId, Option<Duration>, Option<OpId>)>,
     pub(crate) polled: Vec<Attachment>,
     /// The attachment and the groups already given of each poll that also reads branches, in order.
     pub(crate) branch_polled: Vec<(Attachment, BTreeSet<String>)>,
@@ -1255,13 +1255,16 @@ impl FakeNode {
                         .expect("the test programmed an admission")
                 })
             }),
-            attach: Arc::new(move |party, call_id, timeout, listener| {
+            attach: Arc::new(move |party, call_id, timeout, expected_op, listener| {
                 let node = attaching.clone();
                 Box::pin(async move {
                     node.asked().listeners_of_named_calls.push(listener.name);
-                    node.asked()
-                        .attached
-                        .push((party.client.id.clone(), call_id, timeout));
+                    node.asked().attached.push((
+                        party.client.id.clone(),
+                        call_id,
+                        timeout,
+                        expected_op,
+                    ));
                     node.programmed()
                         .attaches
                         .pop_front()

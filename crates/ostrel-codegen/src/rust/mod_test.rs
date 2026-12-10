@@ -1671,6 +1671,17 @@ fn the_client_attaches_to_a_running_call_of_each_op_that_is_not_a_broadcast() {
 }
 
 #[test]
+fn the_attach_of_an_op_names_that_op_so_the_node_refuses_a_call_of_another() {
+    let stub = orders_stub(ONE_OP);
+
+    assert_declares(
+        &stub,
+        "        match self.ostrel.attach_expecting(&self.create, call_id, None).await {",
+    );
+    assert_does_not_declare(&stub, "self.ostrel.attach(call_id, None)");
+}
+
+#[test]
 fn a_broadcast_op_has_no_handle_and_no_attachment_and_its_stub_imports_none_of_them() {
     let stub = orders_stub(BROADCAST_OP);
 

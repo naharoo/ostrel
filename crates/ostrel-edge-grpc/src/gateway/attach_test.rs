@@ -177,7 +177,7 @@ async fn an_attachment_whose_caller_stopped_reading_is_not_waited_on() {
 
     assert_eq!(
         node.asked().attached,
-        vec![(CLIENT.to_owned(), call_id, None)]
+        vec![(CLIENT.to_owned(), call_id, None, None)]
     );
     assert!(
         node.asked().polled.is_empty(),
@@ -237,7 +237,7 @@ async fn an_attachment_to_a_running_call_is_accepted_and_then_final() {
     assert!(attach.ended().await, "the rpc completes OK after its final");
     assert_eq!(
         node.asked().attached,
-        vec![(CLIENT.to_owned(), call_id, None)]
+        vec![(CLIENT.to_owned(), call_id, None, None)]
     );
 }
 
@@ -416,7 +416,8 @@ async fn an_attachment_waits_the_timeout_its_header_asks_for() {
         vec![(
             CLIENT.to_owned(),
             call_id,
-            Some(Duration::from_millis(5_500))
+            Some(Duration::from_millis(5_500)),
+            None
         )]
     );
 }
@@ -780,5 +781,91 @@ async fn an_attachment_that_lists_progress_is_sent_the_latest_report_once_the_fi
     assert!(
         matches!(last.frame, Some(Frame::Final(_))),
         "the same report is sent once, not again by the wake that reads it again: {last:?}"
+    );
+}
+
+const AMEND: &str = "acme.orders.v1.Orders/Amend";
+const CREATE: &str = "acme.orders.v1.Orders/Create";
+
+fn expecting(call_id: CallId, op: &str) -> AttachHeader {
+    AttachHeader {
+        call_id: call_id.to_string(),
+        expected_op: op.to_owned(),
+        ..AttachHeader::default()
+    }
+}
+
+#[tokio::test]
+async fn an_attach_that_names_the_op_it_expects_asks_the_node_for_a_call_of_that_op() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_attach(Ok(Attached::Waiting(Attachment::new(call_id, deadline()))));
+
+    let attach = attach(&node, header(expecting(call_id, AMEND))).await;
+    drop(attach.server);
+    conversation_ended(&attach.client).await;
+
+    assert_eq!(
+        node.asked().attached,
+        vec![(
+            CLIENT.to_owned(),
+            call_id,
+            None,
+            Some(AMEND.parse().expect("an op id"))
+        )]
+    );
+}
+
+#[tokio::test]
+async fn an_attach_that_names_no_op_asks_the_node_for_a_call_of_any_op() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_attach(Ok(Attached::Waiting(Attachment::new(call_id, deadline()))));
+
+    let attach = attach(&node, header(to_call(call_id))).await;
+    drop(attach.server);
+    conversation_ended(&attach.client).await;
+
+    assert_eq!(
+        node.asked().attached,
+        vec![(CLIENT.to_owned(), call_id, None, None)]
+    );
+}
+
+#[tokio::test]
+async fn an_attach_whose_expected_op_is_not_an_op_id_fails_the_rpc_and_joins_no_call() {
+    let node = FakeNode::new();
+
+    let refused = attach(&node, header(expecting(CallId::generate(), "not an op"))).await;
+
+    let status = refused.refusal();
+    assert_eq!(status.code(), Code::InvalidArgument);
+    assert_eq!(
+        status.message(),
+        "the op an attach expects is not an op id: OpId must separate the service from the method with `/`"
+    );
+    assert!(node.asked().attached.is_empty());
+}
+
+#[tokio::test]
+async fn an_attach_the_node_refuses_for_another_op_ends_with_that_refusal_and_sends_nothing_of_the_call()
+ {
+    let call_id = CallId::generate();
+    let refused = CallRefused::OtherOp {
+        call_id,
+        expected: AMEND.parse().expect("an op id"),
+        actual: CREATE.parse().expect("an op id"),
+    };
+    let outcome = refused.outcome();
+    let node = FakeNode::new();
+    node.will_attach(Err(refused));
+
+    let mut attach = attach(&node, header(expecting(call_id, AMEND))).await;
+
+    assert_eq!(attach.next_frame().await, final_outcome(outcome, &[]));
+    assert!(attach.ended().await, "the rpc completes OK after its final");
+    assert!(
+        node.asked().polled.is_empty(),
+        "the call is not read for a party that was refused"
     );
 }

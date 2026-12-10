@@ -143,6 +143,13 @@ pub enum CallRefused {
     /// when any attachment of its own runs out.
     #[error("backend time is out of range, so no attachment to call {call_id} has a deadline")]
     BackendTimeOutOfRange { call_id: CallId },
+    /// The party expected the call to be of another op than the one it is of.
+    #[error("call {call_id} is of op {actual}, not of the expected op {expected}")]
+    OtherOp {
+        call_id: CallId,
+        expected: OpId,
+        actual: OpId,
+    },
     #[error("the record of call {call_id} names no op id")]
     OpNotAnOpId { call_id: CallId },
     #[error("the record of call {call_id} has no policy snapshot")]
@@ -167,6 +174,7 @@ impl CallRefused {
     pub fn outcome(&self) -> Outcome {
         match self {
             Self::NotFound { .. } => rejected(RejectReason::NotFound, UNKNOWN_CALL.to_owned()),
+            Self::OtherOp { .. } => rejected(RejectReason::NotFound, UNKNOWN_CALL.to_owned()),
             Self::Deadline { error, .. } => {
                 rejected(RejectReason::InvalidArgument, error.to_string())
             }
@@ -281,6 +289,18 @@ impl PartialEq for CallRefused {
                     error: their_error,
                 },
             ) => ours == theirs && our_error == their_error,
+            (
+                Self::OtherOp {
+                    call_id: ours,
+                    expected: our_expected,
+                    actual: our_actual,
+                },
+                Self::OtherOp {
+                    call_id: theirs,
+                    expected: their_expected,
+                    actual: their_actual,
+                },
+            ) => ours == theirs && our_expected == their_expected && our_actual == their_actual,
             (
                 Self::UnknownDispatch {
                     call_id: ours,

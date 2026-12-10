@@ -237,7 +237,7 @@ impl Node {
                     let answer = admit.clone();
                     Box::pin(async move { answer.unwrap_or(Err(AdmissionError::Unavailable)) })
                 }),
-                attach: Arc::new(move |_party, call_id, _timeout, _listener| {
+                attach: Arc::new(move |_party, call_id, _timeout, _expected_op, _listener| {
                     let answer = attach.clone();
                     Box::pin(async move { answer.ok_or(CallRefused::NotFound { call_id }) })
                 }),

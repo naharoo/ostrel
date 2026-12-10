@@ -157,7 +157,7 @@ impl OrdersClient {
         &self,
         call_id: ostrel_sdk::identifiers::CallId,
     ) -> Result<OrdersCreateAttachment, CallError<OrdersCreateError>> {
-        match self.ostrel.attach(call_id, None).await {
+        match self.ostrel.attach_expecting(&self.create, call_id, None).await {
             Ok(Attachment::Running(handle)) => Ok(OrdersCreateAttachment::Running(OrdersCreateHandle {
                 inner: handle,
                 progress: ProgressObserver::default(),
@@ -185,7 +185,7 @@ impl OrdersClient {
         &self,
         call_id: ostrel_sdk::identifiers::CallId,
     ) -> Result<OrdersAmendAttachment, CallError<OrdersAmendError>> {
-        match self.ostrel.attach(call_id, None).await {
+        match self.ostrel.attach_expecting(&self.amend, call_id, None).await {
             Ok(Attachment::Running(handle)) => Ok(OrdersAmendAttachment::Running(OrdersAmendHandle {
                 inner: handle,
                 progress: ProgressObserver::default(),
@@ -213,7 +213,7 @@ impl OrdersClient {
         &self,
         call_id: ostrel_sdk::identifiers::CallId,
     ) -> Result<OrdersRestockAttachment, CallError<OrdersRestockError>> {
-        match self.ostrel.attach(call_id, None).await {
+        match self.ostrel.attach_expecting(&self.restock, call_id, None).await {
             Ok(Attachment::Running(handle)) => Ok(OrdersRestockAttachment::Running(OrdersRestockHandle {
                 inner: handle,
                 progress: ProgressObserver::default(),
@@ -242,7 +242,7 @@ impl OrdersClient {
         &self,
         call_id: ostrel_sdk::identifiers::CallId,
     ) -> Result<OrdersCancelAttachment, CallError<OrdersCancelError>> {
-        match self.ostrel.attach(call_id, None).await {
+        match self.ostrel.attach_expecting(&self.cancel, call_id, None).await {
             Ok(Attachment::Running(handle)) => Ok(OrdersCancelAttachment::Running(OrdersCancelHandle {
                 inner: handle,
                 progress: ProgressObserver::default(),
@@ -270,7 +270,7 @@ impl OrdersClient {
         &self,
         call_id: ostrel_sdk::identifiers::CallId,
     ) -> Result<OrdersReserveAttachment, CallError<OrdersReserveError>> {
-        match self.ostrel.attach(call_id, None).await {
+        match self.ostrel.attach_expecting(&self.reserve, call_id, None).await {
             Ok(Attachment::Running(handle)) => Ok(OrdersReserveAttachment::Running(OrdersReserveHandle {
                 inner: handle,
                 progress: ProgressObserver::default(),
@@ -298,7 +298,7 @@ impl OrdersClient {
         &self,
         call_id: ostrel_sdk::identifiers::CallId,
     ) -> Result<OrdersTrackAttachment, CallError<OrdersTrackError>> {
-        match self.ostrel.attach(call_id, None).await {
+        match self.ostrel.attach_expecting(&self.track, call_id, None).await {
             Ok(Attachment::Running(handle)) => Ok(OrdersTrackAttachment::Running(OrdersTrackHandle {
                 inner: handle,
                 progress: ProgressObserver::default(),
@@ -326,7 +326,7 @@ impl OrdersClient {
         &self,
         call_id: ostrel_sdk::identifiers::CallId,
     ) -> Result<OrdersMoveAttachment, CallError<OrdersMoveError>> {
-        match self.ostrel.attach(call_id, None).await {
+        match self.ostrel.attach_expecting(&self.r#move, call_id, None).await {
             Ok(Attachment::Running(handle)) => Ok(OrdersMoveAttachment::Running(OrdersMoveHandle {
                 inner: handle,
                 progress: ProgressObserver::default(),
@@ -1962,7 +1962,7 @@ impl QuotesClient {
         &self,
         call_id: ostrel_sdk::identifiers::CallId,
     ) -> Result<QuotesCreateAttachment, CallError<QuotesCreateError>> {
-        match self.ostrel.attach(call_id, None).await {
+        match self.ostrel.attach_expecting(&self.create, call_id, None).await {
             Ok(Attachment::Running(handle)) => Ok(QuotesCreateAttachment::Running(QuotesCreateHandle {
                 inner: handle,
                 progress: ProgressObserver::default(),
@@ -1990,7 +1990,7 @@ impl QuotesClient {
         &self,
         call_id: ostrel_sdk::identifiers::CallId,
     ) -> Result<QuotesPriceAttachment, CallError<QuotesPriceError>> {
-        match self.ostrel.attach(call_id, None).await {
+        match self.ostrel.attach_expecting(&self.price, call_id, None).await {
             Ok(Attachment::Running(handle)) => Ok(QuotesPriceAttachment::Running(QuotesPriceHandle {
                 inner: handle,
                 progress: ProgressObserver::default(),
@@ -2550,7 +2550,7 @@ impl LedgerClient {
         &self,
         call_id: ostrel_sdk::identifiers::CallId,
     ) -> Result<LedgerPostAttachment, CallError<LedgerPostError>> {
-        match self.ostrel.attach(call_id, None).await {
+        match self.ostrel.attach_expecting(&self.post, call_id, None).await {
             Ok(Attachment::Running(handle)) => Ok(LedgerPostAttachment::Running(LedgerPostHandle {
                 inner: handle,
                 progress: ProgressObserver::default(),
@@ -2578,7 +2578,7 @@ impl LedgerClient {
         &self,
         call_id: ostrel_sdk::identifiers::CallId,
     ) -> Result<LedgerNoteAttachment, CallError<LedgerNoteError>> {
-        match self.ostrel.attach(call_id, None).await {
+        match self.ostrel.attach_expecting(&self.note, call_id, None).await {
             Ok(Attachment::Running(handle)) => Ok(LedgerNoteAttachment::Running(LedgerNoteHandle {
                 inner: handle,
                 progress: ProgressObserver::default(),
@@ -2606,7 +2606,7 @@ impl LedgerClient {
         &self,
         call_id: ostrel_sdk::identifiers::CallId,
     ) -> Result<LedgerCountAttachment, CallError<LedgerCountError>> {
-        match self.ostrel.attach(call_id, None).await {
+        match self.ostrel.attach_expecting(&self.count, call_id, None).await {
             Ok(Attachment::Running(handle)) => Ok(LedgerCountAttachment::Running(LedgerCountHandle {
                 inner: handle,
                 progress: ProgressObserver::default(),
@@ -2634,7 +2634,7 @@ impl LedgerClient {
         &self,
         call_id: ostrel_sdk::identifiers::CallId,
     ) -> Result<LedgerSettleAttachment, CallError<LedgerSettleError>> {
-        match self.ostrel.attach(call_id, None).await {
+        match self.ostrel.attach_expecting(&self.settle, call_id, None).await {
             Ok(Attachment::Running(handle)) => Ok(LedgerSettleAttachment::Running(LedgerSettleHandle {
                 inner: handle,
                 progress: ProgressObserver::default(),
@@ -2662,7 +2662,7 @@ impl LedgerClient {
         &self,
         call_id: ostrel_sdk::identifiers::CallId,
     ) -> Result<LedgerCloseAttachment, CallError<LedgerCloseError>> {
-        match self.ostrel.attach(call_id, None).await {
+        match self.ostrel.attach_expecting(&self.close, call_id, None).await {
             Ok(Attachment::Running(handle)) => Ok(LedgerCloseAttachment::Running(LedgerCloseHandle {
                 inner: handle,
                 progress: ProgressObserver::default(),

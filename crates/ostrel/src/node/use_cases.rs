@@ -35,10 +35,10 @@ pub fn call_use_cases(parts: CallParts) -> CallUseCases {
     } = parts;
     CallUseCases {
         admit: Arc::new(move |request| Box::pin(admission.admit(request))),
-        attach: Arc::new(move |party, call_id, timeout, listener| {
+        attach: Arc::new(move |party, call_id, timeout, expected_op, listener| {
             Box::pin(async move {
                 attachments
-                    .attach(&party, call_id, timeout, &listener)
+                    .attach(&party, call_id, timeout, expected_op.as_ref(), &listener)
                     .await
             })
         }),

@@ -123,6 +123,7 @@ async fn wait(
         party.clone(),
         call_id,
         timeout,
+        None,
         service.authentication.listener().clone(),
     )
     .await

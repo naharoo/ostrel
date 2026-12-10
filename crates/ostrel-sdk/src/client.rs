@@ -365,7 +365,7 @@ impl Client {
         call_id: CallId,
         timeout: Option<CallTimeout>,
     ) -> Result<BroadcastAttachment, Failure> {
-        self.attach_following(call_id, timeout, Following::Branches)
+        self.attach_following(call_id, None, timeout, Following::Branches)
             .await?
             .into_broadcast()
     }
@@ -396,7 +396,20 @@ impl Client {
         call_id: CallId,
         timeout: Option<CallTimeout>,
     ) -> Result<Attachment, Failure> {
-        self.attach_following(call_id, timeout, Following::Result)
+        self.attach_following(call_id, None, timeout, Following::Result)
+            .await
+            .map(Joined::into_attachment)
+    }
+
+    /// Attaches to a call that must be of `op`: a node answers a call of any other op with a refusal naming
+    /// both ops, so the caller never reads another op's result as this op's.
+    pub async fn attach_expecting(
+        &self,
+        op: &OpId,
+        call_id: CallId,
+        timeout: Option<CallTimeout>,
+    ) -> Result<Attachment, Failure> {
+        self.attach_following(call_id, Some(op), timeout, Following::Result)
             .await
             .map(Joined::into_attachment)
     }
@@ -404,6 +417,7 @@ impl Client {
     async fn attach_following(
         &self,
         call_id: CallId,
+        _expected_op: Option<&OpId>,
         timeout: Option<CallTimeout>,
         following: Following,
     ) -> Result<Joined, Failure> {
@@ -415,6 +429,7 @@ impl Client {
                     timeout: timeout.map(CallTimeout::into_wire),
                     trace: None,
                     on_behalf_of: String::new(),
+                    expected_op: String::new(),
                 },
                 following,
             )

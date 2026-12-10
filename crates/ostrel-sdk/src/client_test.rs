@@ -428,6 +428,79 @@ async fn attaching_to_a_call_no_node_knows_answers_the_refusal() -> Result<(), F
 }
 
 #[tokio::test(start_paused = true)]
+async fn attaching_expecting_an_op_names_it_in_the_header() -> Result<(), Failure> {
+    let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::Silent(vec![accepted(
+        call_id(),
+        at(DEADLINE),
+    )])]);
+    let client = client(&fake, issuing());
+
+    client
+        .attach_expecting(&OP.parse().expect("an op id"), call_id(), None)
+        .await?;
+
+    let attachments = fake.attachments();
+    assert_eq!(attachments.len(), 1);
+    assert_eq!(attachments[0].call_id, CALL);
+    assert_eq!(attachments[0].expected_op, OP);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn attaching_expecting_no_op_names_none_in_the_header() -> Result<(), Failure> {
+    let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::Silent(vec![accepted(
+        call_id(),
+        at(DEADLINE),
+    )])]);
+    let client = client(&fake, issuing());
+
+    client.attach(call_id(), None).await?;
+
+    assert_eq!(fake.attachments()[0].expected_op, "");
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_attach_the_node_refused_for_another_op_reaches_the_caller_as_that_failure()
+-> Result<(), Failure> {
+    use ostrel_proto::ostrel::gateway::v1::{Final, Outcome};
+    let refusal = Frame::Final(Final {
+        outcome: Some(Outcome {
+            code: OutcomeCode::IdempotencyConflict.into(),
+            executed: Executed::No.into(),
+            detail: "the call is of acme.orders.v1.Orders/Create, not of the expected acme.orders.v1.Orders/Amend".to_owned(),
+            detail_code: "ATTACH_OP_MISMATCH".to_owned(),
+            call_id: CALL.to_owned(),
+            ..Outcome::default()
+        }),
+        payload: Vec::new(),
+        branches: Vec::new(),
+    });
+    let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::Closing(vec![refusal])]);
+    let client = client(&fake, issuing());
+
+    let attachment = client
+        .attach_expecting(
+            &"acme.orders.v1.Orders/Amend".parse().expect("an op id"),
+            call_id(),
+            None,
+        )
+        .await?;
+
+    let Attachment::Ended(Completion::Failed(failure)) = attachment else {
+        panic!("a call of another op is refused, got {attachment:?}");
+    };
+    assert_eq!(failure.code(), OutcomeCode::IdempotencyConflict);
+    assert_eq!(failure.executed(), Executed::No);
+    assert_eq!(failure.detail_code(), "ATTACH_OP_MISMATCH");
+    assert_eq!(
+        failure.detail(),
+        "the call is of acme.orders.v1.Orders/Create, not of the expected acme.orders.v1.Orders/Amend"
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
 async fn cancelling_a_call_by_its_id_reaches_the_gateway() -> Result<(), RpcFailed> {
     let fake = FakeGateway::answering(Vec::new()).reporting(vec![Ok(CallStatus {
         call_id: CALL.to_owned(),

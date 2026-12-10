@@ -112,6 +112,7 @@ message AttachHeader {
   google.protobuf.Duration timeout = 2;               // attachment deadline (tightened to op timeout)
   TraceContext trace = 3;
   string on_behalf_of = 4;                            // optional; the creating client may always attach
+  string expected_op = 5;                             // optional: the op the party expects the call to be of; empty expects none
 }
 
 message CancelRequest {

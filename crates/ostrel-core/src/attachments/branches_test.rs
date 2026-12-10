@@ -598,6 +598,7 @@ async fn an_attach_to_a_call_in_progress_knows_whether_it_is_a_broadcast_from_th
             &calling_client(),
             fleet.call_id,
             None,
+            None,
             &listener("internal"),
         )
         .await
@@ -614,6 +615,7 @@ async fn an_attach_to_a_call_in_progress_knows_whether_it_is_a_broadcast_from_th
         .attach(
             &calling_client(),
             fixture.call_id,
+            None,
             None,
             &listener("internal"),
         )

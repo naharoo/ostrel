@@ -26,6 +26,7 @@ pub enum ProtocolViolation {
     ReasonNotAReason(CancelReasonError),
     NoSelector,
     NotAnOpId(OpIdError),
+    NotAnExpectedOpId(OpIdError),
     FirstFrameNotHello,
     NoHello,
     FrameBeforeWelcome,
@@ -80,6 +81,9 @@ impl fmt::Display for ProtocolViolation {
             Self::NoSelector => f.write_str("the cancel request names no call"),
             Self::NotAnOpId(error) => {
                 write!(f, "the op of a key selector is not an op id: {error}")
+            }
+            Self::NotAnExpectedOpId(error) => {
+                write!(f, "the op an attach expects is not an op id: {error}")
             }
             Self::ReasonNotAReason(error) => {
                 write!(f, "the cancel reason is not one a call keeps: {error}")

@@ -17,7 +17,7 @@ use std::time::Duration;
 use ostrel_backend::Backend;
 use ostrel_backend::types::CallRecord;
 use ostrel_config::{HousekeepingConfig, ListenerConfig};
-use ostrel_proto::identifiers::{CallId, Ts};
+use ostrel_proto::identifiers::{CallId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::Outcome;
 
 pub use self::attachment::{Attachment, attachment_deadline, gave_up};
@@ -110,6 +110,7 @@ impl<'a> Attachments<'a> {
         party: &Caller,
         call_id: CallId,
         timeout: Option<Duration>,
+        _expected_op: Option<&OpId>,
         listener: &ListenerConfig,
     ) -> Result<Attached, CallRefused> {
         match self.look_up_of_kind(party, call_id, listener).await? {

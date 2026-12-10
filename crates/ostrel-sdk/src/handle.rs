@@ -633,6 +633,7 @@ async fn re_attach(
         timeout: prost_types::Duration::try_from(left).ok(),
         trace: None,
         on_behalf_of: String::new(),
+        expected_op: String::new(),
     };
     match timeout(left, gateway.attach(header, following)).await {
         Err(_elapsed) => Err(Retry::Never(Interruption::DeadlinePassed)),

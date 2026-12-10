@@ -229,7 +229,7 @@ async fn attaching_to_a_call_that_does_not_exist_answers_that_it_is_not_there() 
     let node = node().await;
     let call_id = CallId::generate();
 
-    let attached = (node.calls.attach)(party(), call_id, None, listener()).await;
+    let attached = (node.calls.attach)(party(), call_id, None, None, listener()).await;
 
     assert_eq!(attached, Err(CallRefused::NotFound { call_id }));
 }
