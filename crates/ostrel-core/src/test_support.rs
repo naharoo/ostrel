@@ -43,6 +43,7 @@ use protox::file::{
 use serde_json::json;
 
 use crate::admission::caller::Caller;
+use crate::dispatch::{GroupDraw, Reselection};
 use crate::test_backend::FakeBackend;
 
 /// The local clock of the node under test: 2027-01-15T08:00:00Z.
@@ -1515,3 +1516,8 @@ pub(crate) fn branch_targets(groups: Vec<GroupName>) -> Vec<BranchTarget> {
         })
         .collect()
 }
+
+/// How a test's node selects a group again for an invocation nobody claimed: the first candidate, a claim grace
+/// of five seconds after the Backend's time.
+pub(crate) const RESELECTING_THE_FIRST: Reselection<'static> =
+    Reselection::new(&GroupDraw { below: &|_bound| 0 }, Duration::from_secs(5));

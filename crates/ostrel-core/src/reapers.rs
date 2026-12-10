@@ -330,7 +330,14 @@ impl<'a> Reapers<'a> {
                 Handled::DeadlineReached(deadline_due(self.backend, id, *call_id).await?)
             }
             (ExpiryKind::Queue, ExpirySubject::Attempt(attempt)) => Handled::QueueExpired(
-                expire_unclaimed(self.backend, id, attempt, &self.dispatcher.backoff()).await?,
+                expire_unclaimed(
+                    self.backend,
+                    id,
+                    attempt,
+                    &self.dispatcher.backoff(),
+                    &self.dispatcher.reselection(),
+                )
+                .await?,
             ),
             (ExpiryKind::AttemptLease, ExpirySubject::Attempt(attempt)) => {
                 Handled::AttemptLeaseEnded(

@@ -1156,9 +1156,15 @@ async fn the_queue_expiry_of_a_branch_looks_only_at_the_group_of_that_branch() {
         .expect("the branch has a Queue entry")
         .0;
 
-    let expired = expire_unclaimed(&fixture.backend, &entry, &queued, &BackoffDraw::UNIFORM)
-        .await
-        .expect("the expiry is handled");
+    let expired = expire_unclaimed(
+        &fixture.backend,
+        &entry,
+        &queued,
+        &BackoffDraw::UNIFORM,
+        &crate::test_support::RESELECTING_THE_FIRST,
+    )
+    .await
+    .expect("the expiry is handled");
 
     assert_eq!(expired, QueueExpiry::Ended(PreClaimOutcome::NoResponders));
 }

@@ -865,9 +865,15 @@ async fn an_at_least_once_wait_that_ends_ends_the_first_attempt_queued_for_any_g
     backend_time.advance(WAIT).unwrap();
     fixture.backend.take_calls();
 
-    expire_unclaimed(&fixture.backend, &entry, &attempt, &BackoffDraw::UNIFORM)
-        .await
-        .expect("the queue expiry ends the call");
+    expire_unclaimed(
+        &fixture.backend,
+        &entry,
+        &attempt,
+        &BackoffDraw::UNIFORM,
+        &crate::test_support::RESELECTING_THE_FIRST,
+    )
+    .await
+    .expect("the queue expiry ends the call");
 
     assert_eq!(
         resolutions(&fixture),

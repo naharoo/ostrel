@@ -307,6 +307,8 @@ struct StoredCall {
     result: Option<StoredResult>,
     /// The group its invocation waits in while the call is `QUEUED`, and when the invocation leaves the queue.
     queued_in: Option<(GroupName, Ts)>,
+    /// The groups whose queues held the invocation until its queue expiry and which moved it on.
+    passed_over: Vec<GroupName>,
     /// The attempt a responder claimed; a call of the core loop has at most one.
     attempt: Option<StoredAttempt>,
     /// How many times the call's attempt was redelivered to its group.
@@ -1153,6 +1155,7 @@ impl FakeBackend {
                 completed_at: None,
                 result: None,
                 queued_in: None,
+                passed_over: Vec::new(),
                 attempt: None,
                 redeliveries: 0,
                 retries: 0,
@@ -1699,6 +1702,7 @@ impl FakeBackend {
         stored.begun = spec.attempt.get();
         stored.wait_until = None;
         stored.queued_in = group.map(|group| (group, spec.queue_expires_at));
+        stored.passed_over.clear();
         if let Target::Group { span_id, .. } | Target::Unassigned { span_id, .. } = &spec.target {
             stored.keep_span_id(&Branch::Unicast, spec.attempt, *span_id);
         }
@@ -1971,6 +1975,13 @@ impl FakeBackend {
             drop(state);
             return self.refused(why);
         }
+        if let ResolveReason::QueueReselected {
+            group,
+            queue_expires_at,
+        } = &resolve.reason
+        {
+            return resolve_reselection(&mut state, resolve, group, *queue_expires_at, now);
+        }
         if let Some(branch) = branch_ended_unclaimed(&state, resolve) {
             return Ok(resolve_branch(&mut state, &branch, &resolve.next, now));
         }
@@ -2077,7 +2088,7 @@ impl FakeBackend {
                 vec![BranchRecord {
                     dispatched: stored.dispatched_of(&Branch::Unicast),
                     queued_group: stored.queued_in.as_ref().map(|(group, _)| group.clone()),
-                    passed_over: Vec::new(),
+                    passed_over: stored.passed_over.clone(),
                     branch: Branch::Unicast,
                     state: stored.state,
                     current_attempt: stored.current_attempt,
@@ -2425,6 +2436,7 @@ fn resolve_attempt_lost(
             stored.state = CallState::Queued;
             stored.attempt = None;
             stored.queued_in = Some((group, *queue_expires_at));
+            stored.passed_over.clear();
             state.expiry.remove(&(
                 ExpiryKind::AttemptLease,
                 ExpirySubject::Attempt(attempt.clone()),
@@ -2762,6 +2774,67 @@ fn refusal_of(resolve: &Resolve) -> Option<&'static str> {
         return Some("a pre-claim failure that names no attempt");
     }
     None
+}
+
+/// `resolve(QueueReselected)` as the conformance suite specifies it for a unicast call: the queued invocation
+/// of the current attempt moves to the queue of `group` once its queue expiry has come and the deadline has not,
+/// and the group it left is remembered.
+fn resolve_reselection(
+    state: &mut FakeState,
+    resolve: &Resolve,
+    group: &GroupName,
+    queue_expires_at: Ts,
+    now: Ts,
+) -> Result<Transition> {
+    let invalid = |detail: &str| BackendError::Invalid {
+        detail: detail.to_owned(),
+    };
+    let ResolveTarget::Attempt(attempt) = &resolve.target else {
+        return Err(invalid("a reselection applies to an attempt"));
+    };
+    if !matches!(resolve.next, Next::Final) || attempt.branch != Branch::Unicast {
+        return Err(invalid(
+            "a reselection takes no continuation and moves a unicast invocation",
+        ));
+    }
+    let Some(stored) = state.admitted.get_mut(&attempt.call_id).filter(|stored| {
+        stored.state == CallState::Queued && stored.current_attempt == attempt.attempt
+    }) else {
+        return Ok(Transition::Stale);
+    };
+    let Some((left, expires_at)) = stored.queued_in.clone() else {
+        return Err(invalid("the invocation waits in the unassigned queue"));
+    };
+    if !(expires_at <= now && now < stored.call.deadline) {
+        return Ok(Transition::Stale);
+    }
+    if left == *group {
+        return Err(invalid("the invocation already waits in that group"));
+    }
+    stored.passed_over.push(left);
+    stored.queued_in = Some((group.clone(), queue_expires_at));
+    let op = stored.call.op.clone();
+    schedule_attempt_entry(
+        &mut state.expiry,
+        ExpiryKind::Queue,
+        attempt.clone(),
+        queue_expires_at,
+    );
+    state.publish(
+        Channel::Queue {
+            op: op.clone(),
+            group: ostrel_backend::types::QueueGroup::Group(group.clone()),
+        },
+        Event::Enqueued {
+            op,
+            group: ostrel_backend::types::QueueGroup::Group(group.clone()),
+        },
+    );
+    Ok(Transition::Applied(moved(
+        CallState::Queued,
+        CallState::Queued,
+        None,
+    )))
 }
 
 /// Whether a failure of `attempt` applies to the call: it is the current one of a call that has claimed nothing

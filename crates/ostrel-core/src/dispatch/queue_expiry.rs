@@ -1,5 +1,7 @@
 //! The expiry of an invocation nobody claimed.
 
+use std::time::Duration;
+
 use ostrel_backend::types::{CallRecord, pinned_group};
 use ostrel_backend::types::{
     ExpiryId, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget, Transition,
@@ -7,23 +9,40 @@ use ostrel_backend::types::{
 use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::{AttemptRef, Branch, CallId, GroupName, GroupNameError, OpIdError};
 
-use super::group_selection::{GroupSelection, GroupSelectionError};
+use super::group_selection::{GroupDraw, GroupSelection, GroupSelectionError};
 use super::op_of;
 use super::pre_claim::PreClaimOutcome;
 use crate::attempt_end::{allows_retries, next_after};
 use crate::retry_decision::BackoffDraw;
 
 /// What the expiry of an unclaimed invocation did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueueExpiry {
     /// The attempt ended with the outcome of an invocation nobody claimed.
     Ended(PreClaimOutcome),
     /// The attempt ended with the outcome of an invocation nobody claimed, and its call waits for the retry its
     /// policy asks for.
     Retried(PreClaimOutcome),
+    /// No registration of the group claimed the invocation, and another live group of the op was selected for it:
+    /// it waits in that group's queue as the same attempt.
+    Reselected { group: GroupName },
     /// The invocation has moved on, or Backend time has reached the call's deadline, which then decides the
     /// outcome alone. The entry is acknowledged and nothing else changed.
     Stale,
+}
+
+/// What a node needs to select a group again for an invocation nobody claimed: the draw of its group selection
+/// and the claim grace the new queue expiry is a grace after.
+#[derive(Clone, Copy)]
+pub struct Reselection<'a> {
+    draw: &'a GroupDraw<'a>,
+    claim_grace: Duration,
+}
+
+impl<'a> Reselection<'a> {
+    pub const fn new(draw: &'a GroupDraw<'a>, claim_grace: Duration) -> Self {
+        Self { draw, claim_grace }
+    }
 }
 
 /// Why the expiry of an invocation could not be handled. The entry stays due in every case, so a reaper claims
@@ -64,7 +83,9 @@ pub async fn expire_unclaimed(
     entry: &ExpiryId,
     attempt: &AttemptRef,
     draw: &BackoffDraw<'_>,
+    reselection: &Reselection<'_>,
 ) -> Result<QueueExpiry, QueueExpiryError> {
+    let _ = reselection;
     let call_id = attempt.call_id;
     let Some(record) = backend.call(&call_id).await? else {
         return acknowledge(backend, entry).await;

@@ -22,7 +22,7 @@ use ostrel_proto::identifiers::{Branch, CallId, GroupName, OpId, OpIdError, Ts};
 pub use self::dispatchable_call::{DispatchPlan, DispatchableCall, NotDispatchable};
 pub use self::group_selection::{GroupDraw, GroupSelection, GroupSelectionError};
 pub use self::pre_claim::PreClaimOutcome;
-pub use self::queue_expiry::{QueueExpiry, QueueExpiryError, expire_unclaimed};
+pub use self::queue_expiry::{QueueExpiry, QueueExpiryError, Reselection, expire_unclaimed};
 pub use self::waiters::{WAITER_CAP, Waiters};
 use crate::attempt_end::next_after;
 use crate::node_clock::{NodeClock, instant_after};
@@ -122,6 +122,11 @@ impl<'a> Dispatcher<'a> {
     /// The draw of the ids of the spans of the attempts of this dispatcher's node, which its reapers follow.
     pub fn span_ids(&self) -> SpanIdDraw<'a> {
         self.span_ids
+    }
+
+    /// What the reapers of this dispatcher's node select a group again with: its group draw and its claim grace.
+    pub fn reselection(&self) -> Reselection<'_> {
+        Reselection::new(&self.draw, self.claim_grace)
     }
 
     /// The draw of the backoff of the retries of this dispatcher's node, which its reapers follow.

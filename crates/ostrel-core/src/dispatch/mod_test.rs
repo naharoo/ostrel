@@ -1782,9 +1782,15 @@ mod retries {
             .clock
             .advance(Duration::from_secs(5))
             .expect("the test clock stays in range");
-        let expiry = expire_unclaimed(&fixture.backend, &queued, &attempt, &BackoffDraw::UNIFORM)
-            .await
-            .expect("the expiry is handled");
+        let expiry = expire_unclaimed(
+            &fixture.backend,
+            &queued,
+            &attempt,
+            &BackoffDraw::UNIFORM,
+            &crate::test_support::RESELECTING_THE_FIRST,
+        )
+        .await
+        .expect("the expiry is handled");
         fixture
             .clock
             .advance(Duration::from_secs(1))
@@ -1922,9 +1928,15 @@ mod retries {
             ))
             .expect("the test clock stays in range");
 
-        let expiry = expire_unclaimed(&fixture.backend, &queued, &attempt, &BackoffDraw::UNIFORM)
-            .await
-            .expect("the expiry is handled");
+        let expiry = expire_unclaimed(
+            &fixture.backend,
+            &queued,
+            &attempt,
+            &BackoffDraw::UNIFORM,
+            &crate::test_support::RESELECTING_THE_FIRST,
+        )
+        .await
+        .expect("the expiry is handled");
         assert_eq!(
             expiry,
             QueueExpiry::Retried(PreClaimOutcome::NoResponders),
@@ -2013,9 +2025,15 @@ mod retries {
             .expiry_entry(ExpiryKind::Queue, &ExpirySubject::Attempt(retry.clone()))
             .expect("the dispatched retry has a Queue entry");
 
-        let expiry = expire_unclaimed(&fixture.backend, &queued, &retry, &BackoffDraw::UNIFORM)
-            .await
-            .expect("the expiry is handled");
+        let expiry = expire_unclaimed(
+            &fixture.backend,
+            &queued,
+            &retry,
+            &BackoffDraw::UNIFORM,
+            &crate::test_support::RESELECTING_THE_FIRST,
+        )
+        .await
+        .expect("the expiry is handled");
 
         assert_eq!(expiry, QueueExpiry::Retried(PreClaimOutcome::Overloaded));
         assert_eq!(
@@ -2064,9 +2082,15 @@ mod retries {
             .expect("the dispatched retry has a Queue entry");
         fixture.backend.take_calls();
 
-        let expiry = expire_unclaimed(&fixture.backend, &queued, &retry, &BackoffDraw::UNIFORM)
-            .await
-            .expect("the expiry is handled");
+        let expiry = expire_unclaimed(
+            &fixture.backend,
+            &queued,
+            &retry,
+            &BackoffDraw::UNIFORM,
+            &crate::test_support::RESELECTING_THE_FIRST,
+        )
+        .await
+        .expect("the expiry is handled");
 
         assert_eq!(expiry, QueueExpiry::Ended(PreClaimOutcome::Overloaded));
         assert!(
