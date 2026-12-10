@@ -38,9 +38,13 @@ did that for the builders).
   take the handlers or the result of making them, and `run` answers the error of the making
   (`ServeError::Handlers`) before it reaches the node.
 - A Broadcast `collect()` answers `Result<Collected, CollectFailed>` with accessors, where the original
-  showed a `Collected { outcome, branches }` of public fields. A call decided with an error has no
-  response to put in `outcome`, and its branches must survive it; the accessors keep the order of the
-  dispatch from being built by a caller. `branches()` is the stream of typed branches the original showed.
+  showed a `Collected { outcome, branches }` of public fields. The type is generated into the crate of the
+  caller, where `#[non_exhaustive]` protects nothing, so public fields would let any code build one and
+  claim an order of dispatch the SDK never produced; the accessors keep the fields private. The
+  original's `outcome` held the response or the error of a call decided either way; here a call decided with
+  an error is `CollectFailed`, which keeps its branches, so that `?` carries the error out of `collect()`
+  and the response is the only thing `Collected` holds. `branches()` is the stream of typed branches the
+  original showed.
 - The refused progress report is logged once per invocation, not once per call: a retried attempt is
   another invocation with its own context.
 
