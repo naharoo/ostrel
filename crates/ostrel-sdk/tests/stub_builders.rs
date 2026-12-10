@@ -14,7 +14,9 @@ use ostrel_proto::ostrel::gateway::v1::{
     SessionClientFrame, SessionServerFrame, invoke_client_frame, invoke_server_frame,
 };
 use ostrel_sdk::{CallError, Client, ClientId, ClientSecret, Config, Credentials, Interruption};
-use ostrel_testkit::example_contract::{OrdersClient, OrdersMoveCall, pb};
+use ostrel_testkit::example_contract::{
+    NoticesAnnounceCall, NoticesClient, OrdersClient, OrdersMoveCall, pb,
+};
 use ostrel_testkit::stall::{PATIENCE, within};
 use tokio::net::TcpListener;
 use tonic::transport::Server;
@@ -318,5 +320,164 @@ async fn valid_plain_values_reach_the_node_in_the_header_of_the_call() -> Result
             .map(String::as_str),
         Some("eu")
     );
+    Ok(())
+}
+
+/// The values that make a call invalid, and what the refusal says of each.
+const INVALID_VALUES: [(&str, &str); 3] = [
+    (
+        "a user token that is empty",
+        "the user token of the call is not valid: a user token is empty",
+    ),
+    (
+        "a timeout of no time",
+        "the timeout of the call is not valid: a call timeout must be longer than no time at all",
+    ),
+    (
+        "a reserved metadata name",
+        "the metadata name of the call is not valid: the name is one Ostrel keeps for itself and never forwards",
+    ),
+];
+
+fn made_invalid_by<Call>(
+    case: &str,
+    call: Call,
+    on_behalf_of: impl FnOnce(Call, &str) -> Call,
+    timeout: impl FnOnce(Call, Duration) -> Call,
+    metadata: impl FnOnce(Call, &str, &str) -> Call,
+) -> Call {
+    match case {
+        "a user token that is empty" => on_behalf_of(call, ""),
+        "a timeout of no time" => timeout(call, Duration::ZERO),
+        _ => metadata(call, "ostrel-region", "eu"),
+    }
+}
+
+fn the_detail_of(failure: &ostrel_sdk::Failure) -> Result<&str, Box<dyn Error>> {
+    match failure.interruption() {
+        Some(Interruption::InvalidRequest { detail }) => Ok(detail),
+        other => Err(format!("the call ended with {other:?}").into()),
+    }
+}
+
+fn notices_request() -> pb::Total {
+    pb::Total::default()
+}
+
+fn announce_made_invalid(case: &str, call: NoticesAnnounceCall) -> NoticesAnnounceCall {
+    made_invalid_by(
+        case,
+        call,
+        NoticesAnnounceCall::on_behalf_of,
+        NoticesAnnounceCall::timeout,
+        NoticesAnnounceCall::metadata,
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_started_call_with_an_invalid_value_is_refused_before_anything_is_sent()
+-> Result<(), Box<dyn Error>> {
+    for (case, detail) in INVALID_VALUES {
+        let (client, node) = connected().await?;
+        let call = made_invalid_by(
+            case,
+            OrdersClient::new(&client).r#move(request()),
+            OrdersMoveCall::on_behalf_of,
+            OrdersMoveCall::timeout,
+            OrdersMoveCall::metadata,
+        );
+
+        let refused = within("the refused start", PATIENCE, call.start()).await?;
+        within(
+            "the valid start",
+            PATIENCE,
+            OrdersClient::new(&client).r#move(request()).start(),
+        )
+        .await??;
+
+        let Err(CallError::Ostrel(failure)) = refused else {
+            return Err(format!("{case}: the start was not refused: {refused:?}").into());
+        };
+        assert_eq!(the_detail_of(&failure)?, detail, "{case}");
+        assert_eq!(
+            read(&node)?.len(),
+            1,
+            "{case}: only the valid start was sent"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_branches_of_a_broadcast_with_an_invalid_value_are_refused_before_anything_is_sent()
+-> Result<(), Box<dyn Error>> {
+    for (case, detail) in INVALID_VALUES {
+        let (client, node) = connected().await?;
+        let call = announce_made_invalid(
+            case,
+            NoticesClient::new(&client).announce(notices_request()),
+        );
+
+        let refused = within("the refused branches", PATIENCE, call.branches()).await?;
+        within(
+            "the valid branches",
+            PATIENCE,
+            NoticesClient::new(&client)
+                .announce(notices_request())
+                .branches(),
+        )
+        .await??;
+
+        let Err(CallError::Ostrel(failure)) = refused else {
+            return Err(format!("{case}: the branches were not refused").into());
+        };
+        assert_eq!(the_detail_of(&failure)?, detail, "{case}");
+        assert_eq!(
+            read(&node)?.len(),
+            1,
+            "{case}: only the valid call was sent"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_collection_of_a_broadcast_with_an_invalid_value_is_refused_before_anything_is_sent()
+-> Result<(), Box<dyn Error>> {
+    for (case, detail) in INVALID_VALUES {
+        let (client, node) = connected().await?;
+        let call = announce_made_invalid(
+            case,
+            NoticesClient::new(&client).announce(notices_request()),
+        );
+
+        let refused = within("the refused collection", PATIENCE, call.collect()).await?;
+        within(
+            "the valid branches",
+            PATIENCE,
+            NoticesClient::new(&client)
+                .announce(notices_request())
+                .branches(),
+        )
+        .await??;
+
+        let Err(failed) = refused else {
+            return Err(format!("{case}: the collection was not refused").into());
+        };
+        let (error, branches) = failed.into_parts();
+        let CallError::Ostrel(failure) = error else {
+            return Err(format!("{case}: the collection failed with {error:?}").into());
+        };
+        assert_eq!(the_detail_of(&failure)?, detail, "{case}");
+        assert!(
+            branches.is_empty(),
+            "{case}: no branch of a call that was never sent"
+        );
+        assert_eq!(
+            read(&node)?.len(),
+            1,
+            "{case}: only the valid call was sent"
+        );
+    }
     Ok(())
 }
