@@ -4,7 +4,7 @@
 
 use ostrel_backend::Result;
 use ostrel_backend::types::{AttemptMove, AttemptPhase, CallMove, LedTo, Made, Moved};
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, CallId, Ts};
+use ostrel_proto::identifiers::{AttemptRef, CallId};
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use redis::Value;
 
@@ -58,8 +58,8 @@ fn led_to(mut row: Fields) -> Result<LedTo> {
                 outcome: outcome.ok_or_else(|| {
                     row.unexpected("the outcome of the attempt retried", &Value::Nil)
                 })?,
-                attempt: AttemptNumber::FIRST,
-                at: Ts::UNIX_EPOCH,
+                attempt: row.attempt_number()?,
+                at: row.ts()?,
             }
         }
         "redelivery" => LedTo::Redelivery {

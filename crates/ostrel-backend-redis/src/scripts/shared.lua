@@ -738,8 +738,8 @@ end
 -- Sends the call to BACKOFF with its next attempt due at `at`: the attempt that ended, or never started, is followed
 -- by the next number. `retried_after` is the outcome of that attempt.
 local function back_off(call, at, retried_after)
-  led_to = {'retry', retried_outcome_row(retried_after)}
   local following, retries = call.current_attempt + 1, call.retries + 1
+  led_to = {'retry', retried_outcome_row(retried_after), following, tonumber(at)}
   set_branch_state(call, 'BACKOFF')
   redis.call('HSET', call.key, branch_field(call.branch, 'begun'), digits(call.begun),
     branch_field(call.branch, 'current_attempt'), digits(following), branch_field(call.branch, 'retries'), digits(retries),

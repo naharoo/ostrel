@@ -729,13 +729,13 @@ impl StoredCall {
     /// Sends the call to `BACKOFF` with its next attempt due at `at`: the attempt that ended, or never started,
     /// is followed by the next number.
     fn back_off(&mut self, at: Ts, retried_after: Outcome, effects: &mut CallEffects) {
-        self.latest_led_to = LedTo::Retry {
-            outcome: retried_after,
-            attempt: AttemptNumber::FIRST,
-            at: Ts::UNIX_EPOCH,
-        };
         self.waiting = None;
         self.branch.current_attempt = following(self.branch.current_attempt);
+        self.latest_led_to = LedTo::Retry {
+            outcome: retried_after,
+            attempt: self.branch.current_attempt,
+            at,
+        };
         self.branch.retries += 1;
         self.branch.state = CallState::Backoff;
         self.retry_due = Some(at);
