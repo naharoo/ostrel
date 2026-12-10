@@ -233,14 +233,19 @@ pub struct Claimed {
     /// Present exactly when the claim stopped at the bound: the next claim of the registration that carries it
     /// goes on from there.
     pub continuation: Option<ClaimContinuation>,
+    /// Whether the claim passed over a queued invocation that its registration may not take but another
+    /// registration of its group may: one that avoids its Session. An empty queue, an entry whose queue expiry
+    /// has come and an entry only another group may claim are not passed over in this sense.
+    pub passed_over: bool,
 }
 
 impl Claimed {
-    /// A claim that read every queue it needed to.
+    /// A claim that read every queue it needed to and passed over nothing.
     pub fn complete(invocations: Vec<Invocation>) -> Self {
         Self {
             invocations,
             continuation: None,
+            passed_over: false,
         }
     }
 

@@ -1509,6 +1509,7 @@ impl FakeBackend {
                 Claimed {
                     invocations,
                     continuation,
+                    passed_over: false,
                 }
             }
             None => Claimed::default(),

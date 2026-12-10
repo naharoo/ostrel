@@ -106,6 +106,7 @@ impl<'r> Claiming<'r> {
                 Ok(Claimed {
                     invocations: invocations?,
                     continuation,
+                    passed_over: false,
                 })
             }
             "not_served" => Err(self.continuation_not_served()),

@@ -132,6 +132,7 @@ impl State {
         Claimed {
             invocations: started,
             continuation,
+            passed_over: false,
         }
     }
 

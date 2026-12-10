@@ -15,6 +15,7 @@ mod cancel_by_key;
 mod cancellation;
 mod claim;
 mod claim_bound;
+mod claim_passed_over;
 mod completion;
 mod continuations;
 mod contracts;
@@ -137,6 +138,12 @@ pub use claim::{
     f80_claim_invocations_replayed_by_claim_id_returns_the_same_invocations,
     f117_claim_takes_only_for_the_claimers_live_registration_and_rejects_bad_requests,
     f118_a_claimed_invocation_carries_the_call_and_records_its_attempt_running,
+};
+pub use claim_passed_over::{
+    f327_a_claim_over_an_invocation_that_avoids_its_session_takes_nothing_and_says_it_passed_over,
+    f328_a_claim_that_finds_nothing_for_anyone_says_it_passed_over_nothing,
+    f329_a_claim_that_took_one_invocation_and_passed_over_another_says_both,
+    f330_a_claim_sent_again_answers_what_the_first_answered_it_passed_over,
 };
 pub use completion::{
     f34_the_first_result_of_an_attempt_wins, f36_a_result_after_the_final_one_is_already_completed,
@@ -787,6 +794,10 @@ macro_rules! run_conformance {
             f324_a_reselection_moves_the_queue_entry_to_the_new_expiry_and_an_acknowledgement_of_the_old_one_leaves_it,
             f325_a_reselection_announces_the_invocation_to_the_group_it_entered,
             f326_twenty_reselections_of_one_invocation_apply_once,
+            f327_a_claim_over_an_invocation_that_avoids_its_session_takes_nothing_and_says_it_passed_over,
+            f328_a_claim_that_finds_nothing_for_anyone_says_it_passed_over_nothing,
+            f329_a_claim_that_took_one_invocation_and_passed_over_another_says_both,
+            f330_a_claim_sent_again_answers_what_the_first_answered_it_passed_over,
         );
     };
     ($factory:expr; $($test:ident),+ $(,)?) => {
