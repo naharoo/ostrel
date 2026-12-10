@@ -4,10 +4,11 @@ use std::future::Future;
 use std::time::Duration;
 
 use ostrel_backend::{Backend, BackendError, Clock, wait_on};
+use ostrel_core::armed_waits::{BACKEND_PROBE_LABEL, announced};
 use ostrel_proto::identifiers::NodeId;
 use ostrel_registry::latest_revisions::LatestRevisions;
 
-use super::readiness::{Readiness, ReadinessCheck};
+use super::readiness::{BACKEND_FRESHNESS, Readiness, ReadinessCheck};
 
 /// How often a node on the in-memory Backend repeats that it is the only replica that Backend can serve.
 pub const SINGLE_REPLICA_WARNING_INTERVAL: Duration = Duration::from_mins(10);
@@ -34,6 +35,11 @@ async fn repeat(
 /// mercy of when its last probe happened to land.
 pub const BACKEND_PROBE_INTERVAL: Duration = Duration::from_secs(2);
 
+const _: () = assert!(
+    BACKEND_PROBE_INTERVAL.as_nanos() < BACKEND_FRESHNESS.as_nanos(),
+    "a probe must come well within the freshness window, on the one clock that stamps and judges it"
+);
+
 /// Asks the Backend for its time once and records that it answered now, or answers why it did not.
 pub async fn probe_once(backend: &dyn Backend, readiness: &Readiness) -> Result<(), BackendError> {
     let _at = backend.now().await?;
@@ -55,7 +61,7 @@ pub async fn probe_backend(
         }
         tokio::select! {
             () = &mut stop => return,
-            () = tokio::time::sleep(BACKEND_PROBE_INTERVAL) => {}
+            () = announced(&BACKEND_PROBE_LABEL, wait_on(readiness.clock(), BACKEND_PROBE_INTERVAL)) => {}
         }
     }
 }

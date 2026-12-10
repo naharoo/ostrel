@@ -37,6 +37,9 @@ pub const SWEEPER_LABEL: &str = "sweeper";
 /// The label of the loop that renews the lease of the node.
 pub const NODE_LEASE_HEARTBEAT_LABEL: &str = "node-lease-heartbeat";
 
+/// The label of the loop that probes the Backend to keep the readiness of the node current.
+pub const BACKEND_PROBE_LABEL: &str = "backend-probe";
+
 /// Awaits `wait`, announced under `label` in the set of the process. Without the `test-clock` feature it only
 /// awaits `wait`.
 pub async fn announced<F: Future>(label: &dyn Display, wait: F) -> F::Output {
