@@ -20,9 +20,13 @@ many requests are admitted at one instant). They sit beside `token_ttl` and foll
 **Absent means the default, never no limit.** Absent keys are 20 and 40. A zero is refused by validation with
 `must be greater than zero`. A rate above 1,000,000 a second is refused with `must be at most 1000000`: the node
 reads time in whole microseconds, and a faster rate would round the spacing of requests to nothing, which is no limit
-by a number that looks like a large one. A negative or overflowing integer fails the parse (`invalid u32`). A zero
-that bypassed validation reads as the default in the node's limits, so no value of the section switches the limit
-off.
+by a number that looks like a large one. A burst is refused above 10,000 and above 60 seconds of the rate
+(`token_burst <= token_rate_per_second * 60`) with `must be at most N`, N the lower of the two ceilings [SD]: a burst
+of billions at one request a second would be a limit that admits everything for a century. A negative or overflowing
+integer fails the parse (`invalid u32`). The limiter's constructors apply the same rule, which has one home
+(`token_limit_violations`): a value validation refuses is refused again by `RateLimit::new` and
+`TokenEndpointLimits::from_config` with a typed error that names the keys, and the node aborts its start on it before
+it reads a secret. A zero is never read as the default, and no path builds a limiter with a zero emission interval.
 
 **What a bucket is keyed by.** Two buckets, both at the configured rate, each checked as the spec says. The source
 bucket is keyed by the source address: the connection's peer, unless the peer is in the listener's `trusted_proxies`,
