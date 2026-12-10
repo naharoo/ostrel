@@ -191,8 +191,10 @@ fn through_relays_on_a_manual_clock() -> ClusterOptions {
 }
 
 /// Holds the Backend commands of every node, moves the clock past a lease while they are held and releases
-/// them: the outage is longer than a lease because the clock says so, and it ends on the release. Answers
-/// the liveness of the first node, read while its Backend was held.
+/// them: the outage is longer than a lease because the clock says so, and it ends on the release. A node's
+/// clock stands still between moves, so the freshness window of its readiness lapses only once the clock
+/// is moved: readiness is read down after the move and before the release. Answers the liveness of the
+/// first node, read while its Backend was held.
 async fn outage_longer_than_a_lease(
     cluster: &Cluster,
 ) -> Result<Option<u16>, Box<dyn std::error::Error>> {
@@ -212,9 +214,9 @@ async fn outage_longer_than_a_lease(
             .then_some(())
     })
     .await?;
+    let reached = cluster.move_clock(cluster.timing().lease_ttl + Duration::from_secs(1))?;
     until_every_node_is(cluster, false).await?;
     let alive_while_held = cluster.node(0).live_status().await?;
-    let reached = cluster.move_clock(cluster.timing().lease_ttl + Duration::from_secs(1))?;
     for relay in &relays {
         relay.release();
     }

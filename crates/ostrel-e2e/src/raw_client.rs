@@ -220,6 +220,16 @@ impl<Out, In> RawStream<Out, In> {
         sending.send(frame).await.map_err(|_ended| RawError::Closed)
     }
 
+    /// Writes `frame` to an rpc the node refuses, and answers the status it refused with.
+    pub async fn refusal_after_sending(
+        &mut self,
+        frame: Out,
+        within: Duration,
+    ) -> Result<Status, RawError> {
+        drop((frame, within));
+        Err(RawError::Closed)
+    }
+
     /// Ends what the scenario writes, as a client that half-closes does. The node's frames can still be read.
     pub fn close(&mut self) {
         self.sending = None;

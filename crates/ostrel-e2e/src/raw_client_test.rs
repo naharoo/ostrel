@@ -108,6 +108,97 @@ async fn an_rpc_the_node_refuses_reports_the_status_it_refused_with() {
     );
 }
 
+fn refused_unauthenticated() -> Status {
+    Status::unauthenticated("the client access token is not valid")
+}
+
+#[tokio::test]
+async fn a_refusal_the_node_made_before_the_frame_was_written_is_read_as_its_status() {
+    let (sender, receiver) = mpsc::channel::<InvokeClientFrame>(4);
+    let (answer, answering) = oneshot::channel();
+    let mut stream: RawStream<InvokeClientFrame, InvokeServerFrame> =
+        RawStream::from_parts(sender, answering);
+    answer
+        .send(Err(refused_unauthenticated()))
+        .expect("the stream is waiting");
+    drop(receiver);
+    let closed = stream.send(detach()).await;
+    assert!(
+        matches!(closed, Err(RawError::Closed)),
+        "the order this test holds open: the frame meets an rpc that has ended: {closed:?}"
+    );
+
+    let refusal = stream
+        .refusal_after_sending(detach(), Duration::from_secs(5))
+        .await;
+
+    let status = refusal.expect("the refusal is read though the frame could not be written");
+    assert_eq!(
+        (status.code(), status.message()),
+        (
+            Code::Unauthenticated,
+            "the client access token is not valid"
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_refusal_the_node_made_after_the_frame_was_written_is_read_as_its_status() {
+    let (sender, mut receiver) = mpsc::channel::<InvokeClientFrame>(4);
+    let (answer, answering) = oneshot::channel();
+    let mut stream: RawStream<InvokeClientFrame, InvokeServerFrame> =
+        RawStream::from_parts(sender, answering);
+    answer
+        .send(Err(refused_unauthenticated()))
+        .expect("the stream is waiting");
+
+    let refusal = stream
+        .refusal_after_sending(detach(), Duration::from_secs(5))
+        .await;
+
+    let status = refusal.expect("the refusal is read");
+    assert_eq!(
+        (status.code(), status.message()),
+        (
+            Code::Unauthenticated,
+            "the client access token is not valid"
+        )
+    );
+    assert_eq!(receiver.recv().await, Some(detach()));
+}
+
+#[tokio::test]
+async fn an_rpc_that_ends_without_a_status_is_no_refusal() {
+    let (sender, _receiver) = mpsc::channel::<InvokeClientFrame>(4);
+    let (answer, answering) = oneshot::channel();
+    let mut stream: RawStream<InvokeClientFrame, InvokeServerFrame> =
+        RawStream::from_parts(sender, answering);
+    drop(answer);
+
+    let refusal = stream
+        .refusal_after_sending(detach(), Duration::from_secs(5))
+        .await;
+
+    assert!(matches!(refusal, Err(RawError::Closed)), "{refusal:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_rpc_the_node_never_answers_is_no_refusal_and_stalls() {
+    let (sender, _receiver) = mpsc::channel::<InvokeClientFrame>(4);
+    let (_answer, answering) = oneshot::channel();
+    let mut stream: RawStream<InvokeClientFrame, InvokeServerFrame> =
+        RawStream::from_parts(sender, answering);
+
+    let refusal = stream
+        .refusal_after_sending(detach(), Duration::from_secs(3))
+        .await;
+
+    assert!(
+        matches!(&refusal, Err(RawError::Stalled(stalled)) if stalled.what == "the next frame of the stream" && stalled.within == Duration::from_secs(3)),
+        "{refusal:?}"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_rpc_the_node_does_not_answer_stalls_naming_what_it_waited_for() {
     let (sender, _receiver) = mpsc::channel::<InvokeClientFrame>(4);
