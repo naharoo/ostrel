@@ -1136,7 +1136,10 @@ fn start_method(service: &Service, op: &Op) -> Vec<String> {
         format!(
             "            Ok(Attachment::Running(inner)) => Ok({handle} {{ inner, progress }}),"
         ),
-        "            Ok(Attachment::Ended(_ended)) => Err(interrupted(Interruption::Protocol("
+        "            Ok(Attachment::Ended(Completion::Failed(failure))) => {".to_owned(),
+        "                Err(CallError::Ostrel(failure))".to_owned(),
+        "            }".to_owned(),
+        "            Ok(Attachment::Ended(_decided)) => Err(interrupted(Interruption::Protocol("
             .to_owned(),
         "                ProtocolViolation::CompletedBeforeAccepted,".to_owned(),
         "            ))),".to_owned(),
