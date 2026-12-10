@@ -429,7 +429,7 @@ impl Client {
                     timeout: timeout.map(CallTimeout::into_wire),
                     trace: None,
                     on_behalf_of: String::new(),
-                    expected_op: expected_op.map(ToString::to_string).unwrap_or_default(),
+                    expected_op: expected_op.map_or_default(ToString::to_string),
                 },
                 following,
             )
