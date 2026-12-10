@@ -2317,6 +2317,105 @@ async fn the_fake_claims_nothing_for_another_group_another_session_or_a_passed_q
     assert_eq!(expired, Claimed::default());
 }
 
+async fn queued_avoiding(backend: &FakeBackend, group: &str) -> (NewCall, Registration) {
+    let session = session_id();
+    let registration = registration(RegId::generate(), &session, group, vec![create()], 4);
+    backend.register(registration.clone()).await.unwrap();
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+    backend
+        .dispatch(
+            &call.call_id,
+            DispatchSpec {
+                avoid_session: Some(session),
+                ..spec(group, call.deadline)
+            },
+        )
+        .await
+        .unwrap();
+    (call, registration)
+}
+
+#[tokio::test]
+async fn the_fake_keeps_an_invocation_from_the_avoided_session_for_one_second_and_says_it_passed_over()
+ {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let (call, avoided) = queued_avoiding(&backend, "eu").await;
+    let claim_of = |id: &str| claim(avoided.reg_id, &avoided.session_id, id, 4);
+
+    let at_once = backend.claim_invocations(claim_of("c-1")).await.unwrap();
+    clock
+        .advance(Duration::from_secs(1) - Duration::from_micros(1))
+        .unwrap();
+    let just_before = backend.claim_invocations(claim_of("c-2")).await.unwrap();
+    clock.advance(Duration::from_micros(1)).unwrap();
+    let after_a_second = backend.claim_invocations(claim_of("c-3")).await.unwrap();
+
+    assert_eq!(
+        (at_once.invocations.len(), at_once.passed_over),
+        (0, true),
+        "passed over at once"
+    );
+    assert_eq!(
+        (just_before.invocations.len(), just_before.passed_over),
+        (0, true),
+        "and one microsecond before it is a second old"
+    );
+    assert_eq!(
+        (
+            after_a_second
+                .invocations
+                .iter()
+                .map(|invocation| invocation.attempt_ref.call_id)
+                .collect::<Vec<_>>(),
+            after_a_second.passed_over
+        ),
+        (vec![call.call_id], false),
+        "taken once it is a second old, with nothing passed over"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_gives_an_invocation_that_avoids_a_session_to_another_session_at_once() {
+    let backend = FakeBackend::new(backend_clock());
+    let (call, _) = queued_avoiding(&backend, "eu").await;
+    let other_session = SessionId::try_from("session-2").unwrap();
+    let other = registration(RegId::generate(), &other_session, "eu", vec![create()], 4);
+    backend.register(other.clone()).await.unwrap();
+
+    let claimed = backend
+        .claim_invocations(claim(other.reg_id, &other_session, "c-1", 4))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        (
+            claimed
+                .invocations
+                .iter()
+                .map(|invocation| invocation.attempt_ref.call_id)
+                .collect::<Vec<_>>(),
+            claimed.passed_over
+        ),
+        (vec![call.call_id], false)
+    );
+}
+
+#[tokio::test]
+async fn the_fake_replays_what_a_claim_passed_over() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let (_, avoided) = queued_avoiding(&backend, "eu").await;
+    let sent = claim(avoided.reg_id, &avoided.session_id, "c-1", 4);
+    let first = backend.claim_invocations(sent.clone()).await.unwrap();
+    clock.advance(Duration::from_secs(1)).unwrap();
+
+    let again = backend.claim_invocations(sent).await.unwrap();
+
+    assert_eq!((first.passed_over, again), (true, first));
+}
+
 #[tokio::test]
 async fn the_fake_refuses_a_claim_of_no_invocation() {
     let backend = FakeBackend::new(backend_clock());
