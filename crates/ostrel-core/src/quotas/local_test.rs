@@ -2410,121 +2410,123 @@ async fn a_call_let_through_a_full_share_that_is_not_admitted_holds_no_slot() {
 const BEYOND_A_LATE_READING: i64 = 10 * SECOND + 1;
 
 #[test]
-fn a_reading_that_comes_back_after_a_jump_ahead_is_decided_where_it_is_with_the_rates_as_they_stood()
+fn a_reading_that_comes_back_after_a_jump_ahead_is_decided_at_the_latest_and_refills_nothing_until_readings_pass_it()
  {
-    let demand = [rate_demand("limited", 1.0, 1)];
+    let demand = [rate_demand("limited", 1.0, 10)];
     let mut ledger = LocalLedger::default();
-    reserve(&mut ledger, &demand, CallId::generate(), at(100 * SECOND)).unwrap();
-    reserve(
-        &mut ledger,
-        &demand,
-        CallId::generate(),
-        at(100 * SECOND + 3_600 * SECOND),
-    )
-    .unwrap();
+    let drained: Vec<_> = (0..10)
+        .map(|_| reserve(&mut ledger, &demand, CallId::generate(), at(100 * SECOND)))
+        .collect();
+    assert_eq!(drained, vec![Ok(()); 10], "the burst is let in");
 
     let back = reserve(
         &mut ledger,
         &demand,
         CallId::generate(),
-        at(101 * SECOND + SECOND / 2),
+        at(100 * SECOND - 20 * SECOND),
     );
-    let a_second_later = reserve(
+    let half_a_second_on = reserve(
         &mut ledger,
         &demand,
         CallId::generate(),
-        at(102 * SECOND + SECOND / 2),
+        at(100 * SECOND + SECOND / 2),
     );
+    let a_second_on = reserve(&mut ledger, &demand, CallId::generate(), at(101 * SECOND));
 
     assert_eq!(
         back,
         Err(refusal("limited", Duration::from_secs(1))),
-        "the state of the jump is not refilled by the time that never passed"
+        "a reading twenty seconds behind is decided at the latest: the lag refills nothing"
     );
     assert_eq!(
-        a_second_later,
+        half_a_second_on,
+        Err(refusal("limited", Duration::from_millis(500))),
+        "half a second of the node's own time refills half an interval, not the lag"
+    );
+    assert_eq!(
+        a_second_on,
         Ok(()),
-        "one interval of its own time refills it"
+        "a whole interval of the node's own time refills one"
     );
 }
 
 #[test]
-fn a_node_whose_time_came_back_after_a_jump_admits_no_more_than_the_burst_the_state_held() {
-    let demand = [rate_demand("limited", 1.0, 3)];
+fn a_node_whose_time_oscillates_across_a_jump_admits_no_more_than_one_clock_would() {
+    let demand = [rate_demand("limited", 1.0, 1)];
+    let jumped = 100 * SECOND + 3_600 * SECOND;
     let mut ledger = LocalLedger::default();
-    reserve(
+    reserve(&mut ledger, &demand, CallId::generate(), at(jumped)).unwrap();
+
+    let readings: Vec<_> = (0..10)
+        .map(|round| {
+            let behind = at(100 * SECOND + round * 30 * SECOND);
+            reserve(&mut ledger, &demand, CallId::generate(), behind)
+        })
+        .collect();
+    let past_the_jump = reserve(
         &mut ledger,
         &demand,
         CallId::generate(),
-        at(100 * SECOND + 3_600 * SECOND),
-    )
-    .unwrap();
-
-    let at_the_return: Vec<_> = (0..4)
-        .map(|_| reserve(&mut ledger, &demand, CallId::generate(), at(101 * SECOND)))
-        .collect();
+        at(jumped + SECOND),
+    );
 
     assert_eq!(
-        at_the_return,
-        vec![
-            Ok(()),
-            Ok(()),
-            Err(refusal("limited", Duration::from_secs(1))),
-            Err(refusal("limited", Duration::from_secs(1))),
-        ],
-        "the call at the jump took one of three, so two more are let in at the return, and no third"
+        readings,
+        vec![Err(refusal("limited", Duration::from_secs(1))); 10],
+        "readings behind the jump refill nothing, however often they come back and forth"
+    );
+    assert_eq!(
+        past_the_jump,
+        Ok(()),
+        "one interval after the jump refills one"
     );
 }
 
 #[test]
-fn a_reading_exactly_a_late_reading_behind_is_decided_with_the_latest_and_one_microsecond_further_is_a_return()
- {
+fn a_reading_more_than_a_late_reading_behind_the_latest_is_warned_of_once_per_episode() {
+    let (logs, _guard) = crate::test_support::logging();
     let demand = [rate_demand("limited", 1.0, 1)];
     let latest = 1_000 * SECOND;
-    let mut late = LocalLedger::default();
-    reserve(&mut late, &demand, CallId::generate(), at(latest)).unwrap();
-    let mut returned = LocalLedger::default();
-    reserve(&mut returned, &demand, CallId::generate(), at(latest)).unwrap();
+    let mut ledger = LocalLedger::default();
+    reserve(&mut ledger, &demand, CallId::generate(), at(latest)).unwrap();
+    let warnings = |logs: &crate::test_support::Logs| logs.lines_with("behind the latest").len();
 
-    let exactly = reserve(
-        &mut late,
+    let _exactly = reserve(
+        &mut ledger,
         &demand,
         CallId::generate(),
         at(latest - 10 * SECOND),
     );
-    let beyond = reserve(
-        &mut returned,
+    let after_exactly = warnings(&logs);
+    let _beyond = reserve(
+        &mut ledger,
+        &demand,
+        CallId::generate(),
+        at(latest - BEYOND_A_LATE_READING),
+    );
+    let _further = reserve(
+        &mut ledger,
+        &demand,
+        CallId::generate(),
+        at(latest - 2 * BEYOND_A_LATE_READING),
+    );
+    let first_episode = warnings(&logs);
+    let _caught_up = reserve(
+        &mut ledger,
+        &demand,
+        CallId::generate(),
+        at(latest + 2 * SECOND),
+    );
+    let _again = reserve(
+        &mut ledger,
         &demand,
         CallId::generate(),
         at(latest - BEYOND_A_LATE_READING),
     );
 
     assert_eq!(
-        exactly,
-        Err(refusal("limited", Duration::from_secs(1))),
-        "decided as arriving with the latest, whose rate it has not refilled"
+        (after_exactly, first_episode, warnings(&logs)),
+        (0, 1, 2),
+        "no warning at exactly the late reading, one for an episode however many readings it holds, and one for the next"
     );
-    assert_eq!(
-        beyond,
-        Err(refusal("limited", Duration::from_secs(1))),
-        "decided where it is, with the state shifted back by the jump: a full interval still to wait"
-    );
-    let later_exactly = reserve(
-        &mut late,
-        &demand,
-        CallId::generate(),
-        at(latest - 10 * SECOND + SECOND),
-    );
-    let later_beyond = reserve(
-        &mut returned,
-        &demand,
-        CallId::generate(),
-        at(latest - BEYOND_A_LATE_READING + SECOND),
-    );
-    assert_eq!(
-        later_exactly,
-        Err(refusal("limited", Duration::from_secs(1))),
-        "a late reading's own time does not refill the rate: the ledger decides at the latest"
-    );
-    assert_eq!(later_beyond, Ok(()), "a returned reading's own time does");
 }
