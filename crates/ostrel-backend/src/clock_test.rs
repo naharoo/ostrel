@@ -729,7 +729,9 @@ fn a_wait_on_a_clock_ends_when_the_clock_reaches_its_instant() {
     let mut polled_by = Context::from_waker(Waker::noop());
 
     let started = waiting.as_mut().poll(&mut polled_by);
-    clock.advance(after - one_microsecond).unwrap();
+    clock
+        .advance(after.checked_sub(one_microsecond).unwrap())
+        .unwrap();
     let a_microsecond_short = waiting.as_mut().poll(&mut polled_by);
     clock.advance(one_microsecond).unwrap();
     let at_the_instant = waiting.as_mut().poll(&mut polled_by);

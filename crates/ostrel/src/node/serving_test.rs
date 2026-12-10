@@ -1317,7 +1317,13 @@ async fn a_port_that_cannot_accept_tries_again_when_the_clock_reaches_the_pause(
     let scenario = async {
         until_waiting_on(&clock).await;
         let mut seen = vec![attempts.load(std::sync::atomic::Ordering::SeqCst)];
-        clock.advance(ACCEPT_RETRY - a_microsecond).unwrap();
+        clock
+            .advance(
+                ACCEPT_RETRY
+                    .checked_sub(a_microsecond)
+                    .expect("the interval is longer"),
+            )
+            .unwrap();
         seen.push(attempts.load(std::sync::atomic::Ordering::SeqCst));
         assert_eq!(clock.sleepers(), 1, "the port is still waiting, unwoken");
         clock.advance(a_microsecond).unwrap();

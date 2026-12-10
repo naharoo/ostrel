@@ -344,7 +344,12 @@ async fn without_notifications_polling_updates_the_node_within_the_poll_interval
 
     backend.store(revision_write(&package(), &orders_set(V1)));
     until_waiting_for_the_poll(&clock).await;
-    clock.advance(POLL - A_MILLISECOND).unwrap();
+    clock
+        .advance(
+            POLL.checked_sub(A_MILLISECOND)
+                .expect("the interval is longer"),
+        )
+        .unwrap();
     for _ in 0..100 {
         tokio::task::yield_now().await;
     }

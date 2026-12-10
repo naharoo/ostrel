@@ -2188,7 +2188,11 @@ async fn an_attachment_that_waits_reads_its_call_again_when_the_clock_reaches_th
     let scenario = async {
         until_waiting_on(&node.local, "the attachment").await;
         let mut reads = vec![node.reads_of_the_call()];
-        node.advance(POLL_INTERVAL - A_MICROSECOND);
+        node.advance(
+            POLL_INTERVAL
+                .checked_sub(A_MICROSECOND)
+                .expect("the interval is longer"),
+        );
         reads.push(node.reads_of_the_call());
         assert_eq!(
             node.local.sleepers(),

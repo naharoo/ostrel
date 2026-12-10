@@ -215,7 +215,11 @@ async fn a_held_lease_is_renewed_when_the_clock_reaches_each_heartbeat() {
         let mut seen = vec![heartbeats(&fixture.backend)];
         fixture
             .local
-            .advance(HEARTBEAT_INTERVAL - A_MICROSECOND)
+            .advance(
+                HEARTBEAT_INTERVAL
+                    .checked_sub(A_MICROSECOND)
+                    .expect("the interval is longer"),
+            )
             .expect("in range");
         seen.push(heartbeats(&fixture.backend));
         assert_eq!(
@@ -228,7 +232,11 @@ async fn a_held_lease_is_renewed_when_the_clock_reaches_each_heartbeat() {
         seen.push(heartbeats(&fixture.backend));
         fixture
             .local
-            .advance(HEARTBEAT_INTERVAL - A_MICROSECOND)
+            .advance(
+                HEARTBEAT_INTERVAL
+                    .checked_sub(A_MICROSECOND)
+                    .expect("the interval is longer"),
+            )
             .expect("in range");
         seen.push(heartbeats(&fixture.backend));
         fixture.local.advance(A_MICROSECOND).expect("in range");

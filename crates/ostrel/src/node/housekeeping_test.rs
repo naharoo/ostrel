@@ -79,13 +79,25 @@ async fn a_repeated_warning_is_given_at_once_and_then_when_the_clock_reaches_eac
     let scenario = async {
         until_waiting_on(&clock).await;
         let mut seen = vec![given.load(Ordering::Relaxed)];
-        clock.advance(every - A_MICROSECOND).unwrap();
+        clock
+            .advance(
+                every
+                    .checked_sub(A_MICROSECOND)
+                    .expect("the interval is longer"),
+            )
+            .unwrap();
         seen.push(given.load(Ordering::Relaxed));
         assert_eq!(clock.sleepers(), 1, "the warning is still waiting, unwoken");
         clock.advance(A_MICROSECOND).unwrap();
         until_waiting_on(&clock).await;
         seen.push(given.load(Ordering::Relaxed));
-        clock.advance(every - A_MICROSECOND).unwrap();
+        clock
+            .advance(
+                every
+                    .checked_sub(A_MICROSECOND)
+                    .expect("the interval is longer"),
+            )
+            .unwrap();
         seen.push(given.load(Ordering::Relaxed));
         clock.advance(A_MICROSECOND).unwrap();
         until_waiting_on(&clock).await;
