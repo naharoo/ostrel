@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+use ostrel_core::sweepers::NATIVE_EXPIRY_FACTOR;
+
 use crate::metrics::parse;
 
 const REAPER_PASSES: &str = "ostrel_reaper_passes_total";
@@ -23,12 +25,12 @@ pub fn sweeps_over(text: &str, kind: &str) -> usize {
 
 /// The longest a reaper waits between two passes: its interval and the fifth of it that its jitter adds.
 pub fn longest_reaper_wait(interval: Duration) -> Duration {
-    interval
+    interval.saturating_add(interval / 5)
 }
 
 /// The longest a sweeper waits between two passes on a Backend that expires its own records, as Redis does.
 pub fn longest_sweeper_wait(interval: Duration) -> Duration {
-    interval
+    longest_reaper_wait(interval.saturating_mul(NATIVE_EXPIRY_FACTOR))
 }
 
 #[expect(

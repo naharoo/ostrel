@@ -27,7 +27,7 @@ pub const SWEPT: [SweepKind; 6] = [
 ];
 
 /// How much longer a node waits between sweeps on a Backend that expires its own records.
-const NATIVE_EXPIRY_FACTOR: u32 = 10;
+pub const NATIVE_EXPIRY_FACTOR: u32 = 10;
 
 /// What one pass of the sweepers deleted, and the record families it could not sweep. A failure is reported
 /// rather than returned, because the kinds of one pass are independent: one that fails must not keep the

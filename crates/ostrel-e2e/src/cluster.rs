@@ -26,7 +26,7 @@ use crate::node_config::{
 use crate::ports::Ports;
 use crate::proxy::Proxy;
 use crate::raw_client::{RawClient, RawError};
-use crate::reaper_passes::{passes_over, sweeps_over};
+use crate::reaper_passes::{longest_reaper_wait, longest_sweeper_wait, passes_over, sweeps_over};
 use crate::redis::{Limits, Redis, RedisUnavailable, Server};
 use crate::registration_credits::{renewed, served};
 use crate::responder_args::ResponderArgs;
@@ -419,11 +419,15 @@ impl Cluster {
         u64::try_from((since_epoch + offset).as_micros()).map_err(io_error)
     }
 
-    /// Answers once every running node has two more passes of the reaper of `kind` over than its counter read
-    /// when this was called: a node's reaper of one kind runs one pass at a time, so the first of the two may
-    /// have claimed before this call, and the second claimed only once the first was over, after it, and is over
-    /// itself, its claimed entries handled. Whatever was due when this was called, a reaper has had its chance to
-    /// handle and has handled. The counter is read from the node at the call, not from its log.
+    /// Moves the clock twice by the longest wait of a reaper, then answers once every running node has two more
+    /// passes of the reaper of `kind` over than its counter read when this was called. A node's reaper passes
+    /// when the clock reaches its tick, and the clock stands still between moves, so a pass needs the move; the
+    /// first of the two passes may have claimed before this call, and the second claimed after it and is over
+    /// itself, its claimed entries handled. Whatever was due when this was called, a reaper has had its chance
+    /// to handle and has handled. The counter is read from the node at the call, not from its log.
+    ///
+    /// Time moves by two longest waits (2.4 s at the default interval) on a manual clock; a cluster on the
+    /// system clock passes on its own.
     pub async fn until_reapers_passed(&self, kind: ExpiryKind) -> Result<(), ClusterError> {
         let label = ostrel_core::metrics::expiry_kind_label(kind);
         let mut wanted = Vec::with_capacity(self.nodes.len());
@@ -432,6 +436,11 @@ impl Cluster {
                 Some(_) => Some(passes_over(&node.metrics().await?, label) + 2),
                 None => None,
             });
+        }
+        if self.clock.is_some() {
+            let wait = longest_reaper_wait(self.launch.timing.reaper_interval);
+            self.advance_clock(wait).await?;
+            self.advance_clock(wait).await?;
         }
         for (node, wanted) in self.nodes.iter().zip(wanted) {
             let Some(wanted) = wanted else { continue };
@@ -448,9 +457,11 @@ impl Cluster {
         Ok(())
     }
 
-    /// Answers once every running node has begun two more passes of its sweeper of `kind` than its counter read
-    /// when this was called, as [`Cluster::until_reapers_passed`] does for a reaper: the first of the two began
-    /// after this call and the second only once it had ended.
+    /// Moves the clock twice by the longest wait of a sweeper, and answers once every running node has begun two
+    /// more passes of its sweeper of `kind` than its counter read when this was called, as
+    /// [`Cluster::until_reapers_passed`] does for a reaper: the first of the two began after this call and the
+    /// second only once it had ended. The Backend expires its own records, so a sweeper waits ten intervals
+    /// and time moves by twice the longest of them (24 s at the default interval).
     pub async fn until_sweeps_passed(&self, kind: SweepKind) -> Result<(), ClusterError> {
         let label = ostrel_core::metrics::sweep_kind_label(kind);
         let mut wanted = Vec::with_capacity(self.nodes.len());
@@ -459,6 +470,11 @@ impl Cluster {
                 Some(_) => Some(sweeps_over(&node.metrics().await?, label) + 2),
                 None => None,
             });
+        }
+        if self.clock.is_some() {
+            let wait = longest_sweeper_wait(self.launch.timing.sweep_interval);
+            self.advance_clock(wait).await?;
+            self.advance_clock(wait).await?;
         }
         for (node, wanted) in self.nodes.iter().zip(wanted) {
             let Some(wanted) = wanted else { continue };
