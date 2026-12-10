@@ -122,6 +122,66 @@ async fn an_rpc_the_gateway_answers_unauthenticated_runs_once_more_with_a_renewe
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_submission_refused_unauthenticated_then_never_written_then_unauthenticated_again_ends_unauthenticated_after_three_sendings()
+ {
+    let issued = Arc::new(Mutex::new(0));
+    let fake = FakeGateway::answering(vec![
+        Answer::Refused(Code::Unauthenticated, "the token expired"),
+        Answer::NeverWritten,
+        Answer::Refused(Code::Unauthenticated, "the renewed token too"),
+        Answer::Closing(vec![responded(b"never asked")]),
+    ]);
+    let gateway = gateway(fake.rpcs(), issuing_tokens(&issued));
+
+    let refused = gateway
+        .invoke(CallHeader::default(), Following::Result)
+        .await
+        .expect_err("the token is renewed once in a submission");
+
+    assert_eq!(
+        refused,
+        RpcFailed::Refused {
+            code: RpcCode::Unauthenticated,
+            message: "the renewed token too".to_owned()
+        }
+    );
+    assert_eq!(
+        fake.tokens(),
+        vec!["at-1".to_owned(), "at-2".to_owned(), "at-2".to_owned()]
+    );
+    assert_eq!(
+        fake.links(),
+        vec![Link::Shared, Link::Shared, Link::Fresh],
+        "the sending after the renewal is on the connection of the refused one, the third on a connection of its own"
+    );
+    assert_eq!(*issued.lock().expect("the test's own count"), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_submission_never_written_then_refused_unauthenticated_on_its_fresh_connection_is_sent_a_third_time_with_a_renewed_token()
+-> Result<(), RpcFailed> {
+    let issued = Arc::new(Mutex::new(0));
+    let fake = FakeGateway::answering(vec![
+        Answer::NeverWritten,
+        Answer::Refused(Code::Unauthenticated, "the token expired"),
+        Answer::Closing(vec![responded(b"the response")]),
+    ]);
+    let gateway = gateway(fake.rpcs(), issuing_tokens(&issued));
+
+    gateway
+        .invoke(CallHeader::default(), Following::Result)
+        .await?;
+
+    assert_eq!(
+        fake.tokens(),
+        vec!["at-1".to_owned(), "at-1".to_owned(), "at-2".to_owned()]
+    );
+    assert_eq!(fake.links(), vec![Link::Shared, Link::Fresh, Link::Fresh]);
+    assert_eq!(*issued.lock().expect("the test's own count"), 2);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_second_unauthenticated_answer_reaches_the_caller_rather_than_looping() {
     let issued = Arc::new(Mutex::new(0));
     let fake = FakeGateway::answering(vec![

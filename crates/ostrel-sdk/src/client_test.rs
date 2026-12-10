@@ -1689,6 +1689,52 @@ async fn a_resubmission_the_gateway_refuses_as_unauthenticated_carries_a_renewed
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_keyed_call_reaches_the_network_at_most_twelve_times_three_for_each_of_four_submissions()
+{
+    let one_submission = || {
+        [
+            Answer::Refused(Code::Unauthenticated, "the token expired"),
+            Answer::NeverWritten,
+            Answer::Closing(Vec::new()),
+        ]
+    };
+    let fake = FakeGateway::answering(
+        (0..4)
+            .flat_map(|_submission| one_submission())
+            .chain([Answer::Closing(vec![
+                accepted_attaching(call_id(), at(DEADLINE)),
+                responded(b"never asked"),
+            ])])
+            .collect(),
+    );
+    let (tokens, asked) = answering_in_turn(
+        (1..=5)
+            .map(|number| Ok(issued(&format!("at-{number}"), 900)))
+            .collect(),
+    );
+    let client = client_with_tokens_waiting(&fake, tokens, Duration::from_secs(1));
+
+    let failure = within_real_time(
+        "a call that every sending fails ends instead of being waited on for ever",
+        client.start(keyed()),
+    )
+    .await
+    .expect_err("no sending of the call is accepted");
+
+    assert_eq!(failure.code(), OutcomeCode::Unavailable);
+    assert_eq!(failure.executed(), Executed::Unknown);
+    assert_eq!(
+        fake.tokens(),
+        vec![
+            "at-1", "at-2", "at-2", "at-2", "at-3", "at-3", "at-3", "at-4", "at-4", "at-4", "at-5",
+            "at-5"
+        ],
+        "twelve sendings, and the token renewed once in each submission"
+    );
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 5);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_resubmission_the_gateway_refuses_as_unauthenticated_twice_reaches_the_caller_and_is_not_tried_again()
  {
     let fake = FakeGateway::answering(vec![
