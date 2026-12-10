@@ -192,9 +192,15 @@ async fn a_call_whose_redeliveries_are_used_up_waits_in_backoff_before_its_next_
     assert_eq!(ended.attempts, 3);
     first.exactly(&started, 1).await?;
     second.exactly(&started, 1).await?;
-    assert!(
-        summed(&cluster, REAPER_CLAIMS, RETRY_DUE).await? >= 1.0,
-        "the third attempt was a retry that came due"
+    assert_eq!(
+        summed(
+            &cluster,
+            "ostrel_retries_total",
+            &[("outcome", "RESPONDER_LOST")]
+        )
+        .await?,
+        1.0,
+        "the third attempt was a retry, once the redeliveries were used up"
     );
     Ok(())
 }
