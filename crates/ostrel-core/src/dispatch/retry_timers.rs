@@ -14,6 +14,9 @@ use tokio::sync::mpsc;
 use super::{DispatchError, Dispatched, Dispatcher};
 use crate::node_clock::instant_after;
 
+/// How long after its instant a retry timer wakes: the Backend's own reaper owns the retry until then.
+pub const RETRY_TIMER_GRACE: Duration = Duration::from_millis(100);
+
 /// A retry a transition of this node scheduled: the branch of the call that backs off, and when it is due.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArmedRetry {

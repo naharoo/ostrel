@@ -38,6 +38,12 @@ const LONG: CallSettings = CallSettings {
     result_retention: Duration::from_secs(3600),
 };
 
+/// The instant at which the timer of a retry due at `due` wakes: the grace after it.
+fn fires_at(due: Ts) -> Ts {
+    at(due.unix_micros()
+        + i64::try_from(RETRY_TIMER_GRACE.as_micros()).expect("the grace is a few microseconds"))
+}
+
 fn create() -> OpId {
     crate::test_support::op(CREATE)
 }
@@ -433,7 +439,7 @@ mod the_timer {
     use super::*;
 
     #[tokio::test]
-    async fn dispatches_the_retry_when_the_clock_reaches_its_instant_and_not_before() {
+    async fn dispatches_the_retry_when_the_clock_reaches_its_instant_plus_the_grace_and_not_before() {
         let node = Node::backing_off().await;
         let due = node.retry_at();
         let (timers, queue) = retry_timers();
@@ -445,13 +451,13 @@ mod the_timer {
                     node.until_sleeping(1).await,
                     "the timer sleeps for the instant"
                 );
-                node.advance_to(at(due.unix_micros() - 1));
+                node.advance_to(at(fires_at(due).unix_micros() - 1));
                 assert!(
                     node.until_sleeping(1).await,
-                    "a microsecond before the instant the timer still sleeps"
+                    "a microsecond before the instant plus the grace the timer still sleeps"
                 );
                 let before = (node.state(), node.dispatches());
-                node.advance_to(due);
+                node.advance_to(fires_at(due));
                 assert!(
                     node.until_state(CallState::Queued).await,
                     "the timer dispatches the retry at its instant"
@@ -498,7 +504,7 @@ mod the_timer {
                 node.until_sleeping(1).await,
                 "the timer sleeps for the instant"
             );
-            node.advance_to(due);
+            node.advance_to(fires_at(due));
             assert!(
                 node.until_state(CallState::Queued).await,
                 "the retry is dispatched"
@@ -531,7 +537,7 @@ mod the_timer {
                     .backend
                     .set_record(node.fixture.call_id, record);
                 node.fixture.backend.take_calls();
-                node.advance_to(due);
+                node.advance_to(fires_at(due));
                 assert!(node.until_read().await, "the timer woke and read the call");
                 node.dispatches()
             })
@@ -555,7 +561,7 @@ mod the_timer {
                 );
                 node.fixture.backend.lose_record(node.fixture.call_id);
                 node.fixture.backend.take_calls();
-                node.advance_to(due);
+                node.advance_to(fires_at(due));
                 assert!(node.until_read().await, "the timer woke and read the call");
                 node.dispatches()
             })
@@ -624,7 +630,7 @@ mod the_timer {
             0,
             "no timer sleeps once the timers stopped"
         );
-        node.advance_to(due);
+        node.advance_to(fires_at(due));
         assert_eq!(node.dispatches(), 0, "a stopped node dispatches nothing");
         assert_eq!(node.state(), Some(CallState::Backoff));
     }
@@ -642,7 +648,7 @@ mod the_timer {
             );
         })
         .await;
-        node.advance_to(due);
+        node.advance_to(fires_at(due));
         let (entry, _) = node.retry_entry().expect("the retry's entry stays");
 
         let dispatched = node
@@ -673,7 +679,7 @@ mod the_timer {
                     node.until_sleeping(1).await,
                     "three arms of one branch leave one sleeping timer"
                 );
-                node.advance_to(due);
+                node.advance_to(fires_at(due));
                 assert!(
                     node.until_state(CallState::Queued).await,
                     "the retry is dispatched"
@@ -725,7 +731,7 @@ mod the_timer {
                     "the timer sleeps for the instant"
                 );
                 node.fixture.backend.take_calls();
-                node.advance_to(due);
+                node.advance_to(fires_at(due));
                 for _ in 0..YIELDS_BEFORE_GIVING_UP {
                     if node
                         .fixture
