@@ -29,13 +29,28 @@ own records) before it waits for two more passes in the counters. A scenario who
 (a rate quota's retry-after) subtracts what the barrier moved. A scenario that advances the clock for another reason
 and expects a pass without a barrier names its reaper interval and advances to it.
 
-Still on the runtime's timer after this decision, each moving in its own stage: the attachment poll; the heartbeat of
-a node's lease; the responder credit timings; the claim hold and the handling window of a reaper pass
-(`HANDLING_WINDOW`, measured on the monotonic clock); the claim replay window of the responders; the cancel
-authorisation's and the registry pipeline's readings of the wall clock; the registry poll; the keepalive and claim
-intervals of the gateway; the single-replica warning of the in-memory Backend; the freshness window of `/readyz`; the
-node clock's refresh cadence and failed-read delay; the pause of a port after an accept error. The timers ADR 0176
-leaves on the runtime for good are unchanged.
+The same stage moved the other timers that a node can wait on its own clock: the heartbeat of a node's lease
+(`NodeLease::hold`), the poll of an attachment that waits (`Attachments::wait`), the poll of the latest revisions
+(`LatestRevisions::follow`, which counts its next poll from the instant the previous one fired, so a notification
+does not move it), the repeat of the single-replica warning of the in-memory Backend (`node/housekeeping.rs`; the
+in-memory adapter holds no clock of the node and logs nothing, the warning is the node's loop) and the pause of a
+port after an accept error that belongs to no connection (`node/serving.rs`). Each waits through `wait_on`, which
+lives beside the `Clock` port in `ostrel-backend` and is re-exported by `ostrel-core`, and each ends at once when
+its loop is stopped. The scenario that stalled when the lease heartbeat was first moved did not stall again.
+
+Still on the runtime's timer after this decision, each with the reason or the stage that takes it: the responder
+credit timings and the claim hold; the claim replay window of the responders and the handling window of a reaper
+pass (`HANDLING_WINDOW`, measured on the monotonic clock), which a branch rewriting the claim loop owns; the cancel
+authorisation's and the registry pipeline's readings of the wall clock; the keepalive and claim intervals and the
+poll sleep of the gateway's streams (`ostrel-edge-grpc`), which cannot be moved before the crate is given a way to
+wait on the node's clock that does not name the `Clock` port (the architecture rules keep the crate off
+`ostrel-backend`) and its tests, which assert exact elapsed time of tokio's paused clock, are moved to a clock they
+hold; the freshness window of `/readyz` together with the probe cadence that stamps it, which must move as one
+(a window read on the node's clock and stamped by a probe on the runtime's timer turns `/readyz` to 503 for the
+real time between a move of the clock and the next probe); the node clock's refresh cadence and its failed-read
+delay, which bound the real-time drift between the node's clock and the Backend's, so a cadence counted on the
+clock being corrected never fires while that clock stands still, which is when the drift cannot be seen. The timers
+ADR 0176 leaves on the runtime for good are unchanged.
 
 ## Consequences
 
