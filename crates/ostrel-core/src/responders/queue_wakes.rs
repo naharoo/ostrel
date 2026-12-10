@@ -6,10 +6,11 @@ use std::ops::Bound;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
 use futures_core::Stream;
-use ostrel_backend::Backend;
 use ostrel_backend::types::{Channel, Event, EventStream, QueueGroup};
+use ostrel_backend::{Backend, Clock};
 use ostrel_proto::identifiers::{GroupName, OpId, RegId};
 
 use super::queue_watch::{QueueWatch, Reopened};
@@ -43,8 +44,8 @@ pub enum ClaimOutcome {
 /// wake on. A wake that cannot end in a claim, because the registration has no credit left, drains, lost its
 /// Session, or its claim failed, is passed to the next registration, each tried once. What is left to the poll
 /// is listed in the decision that introduced this type.
-#[derive(Default)]
 pub struct QueueWakes {
+    clock: Arc<dyn Clock>,
     state: Mutex<State>,
     /// Held while the Backend is asked for a subscription, so that two registrations never subscribe to one
     /// channel twice.
@@ -114,6 +115,20 @@ enum Phase {
 }
 
 impl QueueWakes {
+    /// How long a registration holds a wake before it goes on to the next registration, if the registration has
+    /// not begun its claim by then: a Session whose loop is busy must not keep a call waiting for the poll.
+    pub const WAKE_HOLD: Duration = Duration::from_millis(100);
+
+    /// The wake of a node whose waits are made on `clock`.
+    #[must_use]
+    pub fn new(clock: Arc<dyn Clock>) -> Self {
+        Self {
+            clock,
+            state: Mutex::new(State::default()),
+            opening: tokio::sync::Mutex::new(()),
+        }
+    }
+
     /// The most notifications one read of a subscription takes before the rest of the node's work gets a turn.
     pub const READ_PER_POLL: usize = QueueWatch::READ_PER_POLL;
 

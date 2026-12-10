@@ -219,7 +219,7 @@ impl<'a> ResponderSessions<'a> {
             caps: caps.clone(),
             node_id,
             subscriptions: Subscriptions::of_node(backend.capabilities(), node_id),
-            queue_wakes: Arc::new(QueueWakes::default()),
+            queue_wakes: Arc::new(QueueWakes::new(clock.local_shared())),
             waking: None,
             backoff: BackoffDraw::UNIFORM,
             span_ids: SpanIdDraw::RANDOM,

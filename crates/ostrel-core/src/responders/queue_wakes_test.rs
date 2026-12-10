@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use futures_util::{FutureExt as _, StreamExt as _};
-use ostrel_backend::Backend as _;
 use ostrel_backend::types::{Channel, Event, EventStream, QueueGroup, Seq};
+use ostrel_backend::{Backend as _, Clock, ManualClock};
 use ostrel_proto::identifiers::{GroupName, OpId, RegId};
 
 use super::{ClaimOutcome, Enrollment, FeedTicket, QueueWakes};
@@ -43,16 +43,19 @@ struct Held {
 /// A node with the registrations of the test, each with the feed the node gives it once it asked for it.
 struct Node {
     wakes: Arc<QueueWakes>,
+    clock: Arc<ManualClock>,
     backend: FakeBackend,
     held: BTreeMap<RegId, Held>,
 }
 
 impl Node {
     fn new() -> Self {
-        let backend = FakeBackend::new(backend_clock());
+        let clock = backend_clock();
+        let backend = FakeBackend::new(Arc::clone(&clock));
         backend.notifying();
         Self {
-            wakes: Arc::new(QueueWakes::default()),
+            wakes: Arc::new(QueueWakes::new(Arc::clone(&clock) as Arc<dyn Clock>)),
+            clock,
             backend,
             held: BTreeMap::new(),
         }
@@ -663,8 +666,9 @@ async fn the_subscription_of_the_last_registration_to_leave_is_let_go() {
 
 #[tokio::test(start_paused = true)]
 async fn the_watch_of_a_registration_reads_the_wake_the_node_gave_it() {
-    let wakes = Arc::new(QueueWakes::default());
-    let backend = FakeBackend::new(backend_clock());
+    let clock = backend_clock();
+    let wakes = Arc::new(QueueWakes::new(Arc::clone(&clock) as Arc<dyn Clock>));
+    let backend = FakeBackend::new(clock);
     backend.notifying();
     let subscriptions = Subscriptions::of_node(
         backend.capabilities(),
@@ -803,6 +807,152 @@ async fn the_feed_a_replaced_enrollment_asks_for_is_refused_and_the_feed_of_the_
             ids(&[R1])
         )
     );
+}
+
+const HOLD: std::time::Duration = QueueWakes::WAKE_HOLD;
+const A_MICROSECOND: std::time::Duration = std::time::Duration::from_micros(1);
+
+impl Node {
+    /// What the node's pump does when the subscriptions of the node have nothing and time has passed.
+    fn pump(&self) {
+        self.wakes
+            .dispatch_ready(&mut std::task::Context::from_waker(
+                futures_util::task::noop_waker_ref(),
+            ));
+    }
+
+    fn pass(&self, by: std::time::Duration) {
+        self.clock.advance(by).expect("test time stays in range");
+        self.pump();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wake_held_for_the_whole_hold_without_a_claim_goes_to_the_next_registration() {
+    let mut node = Node::new();
+    node.register(R1, "eu", &[CREATE], true).await;
+    node.register(R2, "eu", &[CREATE], true).await;
+    node.enqueue(CREATE, queue("eu"));
+    let first = node.woken();
+
+    node.pass(HOLD);
+
+    assert_eq!((first, node.woken()), (ids(&[R1]), ids(&[R2])));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wake_held_for_a_microsecond_less_than_the_hold_stays_with_its_registration() {
+    let mut node = Node::new();
+    node.register(R1, "eu", &[CREATE], true).await;
+    node.register(R2, "eu", &[CREATE], true).await;
+    node.enqueue(CREATE, queue("eu"));
+    let first = node.woken();
+
+    node.pass(HOLD - A_MICROSECOND);
+    let before = node.woken();
+    node.pass(A_MICROSECOND);
+
+    assert_eq!(
+        (first, before, node.woken()),
+        (ids(&[R1]), vec![], ids(&[R2]))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wake_whose_claim_began_in_time_is_never_passed_on_by_the_hold() {
+    let mut node = Node::new();
+    node.register(R1, "eu", &[CREATE], true).await;
+    node.register(R2, "eu", &[CREATE], true).await;
+    node.enqueue(CREATE, queue("eu"));
+    let first = node.woken();
+    node.pass(HOLD - A_MICROSECOND);
+    node.claim_began(R1);
+
+    node.pass(HOLD);
+
+    assert_eq!((first, node.woken()), (ids(&[R1]), vec![]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wake_every_registration_held_for_the_whole_hold_goes_round_once_and_stops() {
+    let mut node = Node::new();
+    node.register(R1, "eu", &[CREATE], true).await;
+    node.register(R2, "eu", &[CREATE], true).await;
+    node.enqueue(CREATE, queue("eu"));
+    let first = node.woken();
+    node.pass(HOLD);
+    let second = node.woken();
+    node.pass(HOLD);
+    let third = node.woken();
+    node.pass(HOLD);
+
+    assert_eq!(
+        (first, second, third, node.woken()),
+        (ids(&[R1]), ids(&[R2]), vec![], vec![])
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_registration_that_claims_after_its_wake_was_passed_on_does_not_pass_it_on_again() {
+    let mut node = Node::new();
+    node.register(R1, "eu", &[CREATE], true).await;
+    node.register(R2, "eu", &[CREATE], true).await;
+    node.register(R3, "eu", &[CREATE], true).await;
+    node.enqueue(CREATE, queue("eu"));
+    node.woken();
+    node.pass(HOLD);
+    let second = node.woken();
+
+    node.claim(R1, ClaimOutcome::NotMade);
+
+    assert_eq!((second, node.woken()), (ids(&[R2]), vec![]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_registration_that_claims_after_its_wake_was_passed_on_and_took_something_wakes_the_next()
+{
+    let mut node = Node::new();
+    node.register(R1, "eu", &[CREATE], true).await;
+    node.register(R2, "eu", &[CREATE], true).await;
+    node.enqueue(CREATE, queue("eu"));
+    node.woken();
+    node.pass(HOLD);
+    node.woken();
+
+    node.claim(R1, ClaimOutcome::Took(vec![op(CREATE)]));
+
+    assert_eq!(node.woken(), ids(&[R2]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_hub_that_serves_arms_a_timer_on_its_clock_for_a_held_wake_and_passes_it_when_the_clock_reaches_it()
+ {
+    let mut node = Node::new();
+    node.register(R1, "eu", &[CREATE], true).await;
+    node.register(R2, "eu", &[CREATE], true).await;
+    let serving = tokio::spawn({
+        let wakes = Arc::clone(&node.wakes);
+        async move { wakes.serve().await }
+    });
+    node.enqueue(CREATE, queue("eu"));
+    let first = node.woken();
+    let mut yields = 0;
+    while node.clock.sleepers() == 0 {
+        yields += 1;
+        assert!(yields < 1000, "the hub never waited on its clock");
+        tokio::task::yield_now().await;
+    }
+    node.clock.advance(HOLD).expect("test time stays in range");
+    let mut second = Vec::new();
+    while second.is_empty() {
+        yields += 1;
+        assert!(yields < 2000, "the hub never passed the held wake on");
+        tokio::task::yield_now().await;
+        second = node.woken();
+    }
+    serving.abort();
+
+    assert_eq!((first, second), (ids(&[R1]), ids(&[R2])));
 }
 
 #[tokio::test(start_paused = true)]

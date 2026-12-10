@@ -59,13 +59,14 @@ async fn fixture_reading(backend_time: Arc<ManualClock>, local: Arc<ManualClock>
         .await
         .expect("the fake Backend answers its time");
     backend.take_calls();
+    let wakes = Arc::new(QueueWakes::new(clock.local_shared()));
     Fixture {
         backend,
         latest,
         clock,
         node_id: NodeId::generate(),
         instance: instance("session-1", "orders-app"),
-        wakes: Arc::new(QueueWakes::default()),
+        wakes,
     }
 }
 
@@ -2190,13 +2191,14 @@ async fn the_now_of_a_serve_rule_is_the_wall_time_of_the_clock() {
     let clock = NodeClock::sync(local as Arc<dyn Clock>, &backend)
         .await
         .expect("the fake Backend answers its time");
+    let wakes = Arc::new(QueueWakes::new(clock.local_shared()));
     let fixture = Fixture {
         backend,
         latest,
         clock,
         node_id: NodeId::generate(),
         instance: instance("session-1", "orders-app"),
-        wakes: Arc::new(QueueWakes::default()),
+        wakes,
     };
     let mut authz = config().auth.authz;
     authz.default_serve =
@@ -2225,13 +2227,14 @@ async fn a_lease_that_would_end_beyond_backend_time_refuses_the_registration() {
     let clock = NodeClock::sync(Arc::clone(&local) as Arc<dyn Clock>, &backend)
         .await
         .expect("the fake Backend answers its time");
+    let wakes = Arc::new(QueueWakes::new(clock.local_shared()));
     let fixture = Fixture {
         backend,
         latest,
         clock,
         node_id: NodeId::generate(),
         instance: instance("session-1", "orders-app"),
-        wakes: Arc::new(QueueWakes::default()),
+        wakes,
     };
     let mut held = SessionRegistrations::default();
 
