@@ -229,13 +229,13 @@ impl Enrollment {
 
     /// The registration is about to claim: the wake it holds is its claim.
     pub fn claim_began(&self) {
-        self.wakes.state().begin(&self.reg_id, self.owner);
+        self.wakes.state().begin(&self.reg_id, self.owner, false);
     }
 
     /// The registration is about to repeat a claim whose answer was lost: the Backend replays the answer it
     /// recorded and reads no queue, so the wake the registration holds is not used by it.
     pub fn claim_repeated(&self) {
-        self.wakes.state().begin(&self.reg_id, self.owner);
+        self.wakes.state().begin(&self.reg_id, self.owner, true);
     }
 
     /// The claim ended with `outcome`.
@@ -465,7 +465,7 @@ impl State {
         }
     }
 
-    fn begin(&mut self, reg_id: &RegId, owner: u64) {
+    fn begin(&mut self, reg_id: &RegId, owner: u64, repeating: bool) {
         let Some(slot) = self
             .slots
             .get_mut(reg_id)
@@ -474,6 +474,7 @@ impl State {
             return;
         };
         slot.unread = false;
+        let group = slot.group.clone();
         let wake = match std::mem::replace(&mut slot.phase, Phase::Idle) {
             Phase::Woken(wake) => Some(wake),
             Phase::Idle => None,
@@ -482,7 +483,14 @@ impl State {
                 return;
             }
         };
-        slot.phase = Phase::Claiming { wake, again: None };
+        let owed = if repeating { None } else { wake.clone() };
+        slot.phase = Phase::Claiming {
+            wake: owed,
+            again: None,
+        };
+        if let Some(wake) = wake.filter(|_| repeating) {
+            self.pass(reg_id, &group, &wake);
+        }
     }
 
     fn end(&mut self, reg_id: &RegId, owner: u64, outcome: ClaimOutcome) {

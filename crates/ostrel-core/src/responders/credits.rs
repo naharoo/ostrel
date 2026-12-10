@@ -145,8 +145,16 @@ impl SessionRegistrations {
 
     /// The registration is about to claim, which is the claim the wake it holds is for.
     pub fn claim_began(&self, reg_id: &RegId) {
+        let repeating = self
+            .held
+            .get(reg_id)
+            .is_some_and(|held| held.unanswered.is_some());
         if let Some(enrollment) = self.enrollment_of(reg_id) {
-            enrollment.claim_began();
+            if repeating {
+                enrollment.claim_repeated();
+            } else {
+                enrollment.claim_began();
+            }
         }
     }
 
