@@ -67,7 +67,6 @@ Cheap now and breaking afterwards, because each changes a public type that users
 |---|---|
 | Admission rejections the end-to-end suite cannot reach | Each needs a contract or a config no scenario has: an op the listener does not expose (`NOT_FOUND`), an op marked invalid (`POLICY_INVALID`), a request from an SDK below the supported window (`SDK_UNSUPPORTED`), and a revision that was removed (a contract is never removed, and `descriptor_hash` is for diagnostics only). The refusals by name other than the idempotency key (quotas, retries, waiting, `AT_LEAST_ONCE`, Broadcast, a progress requirement, payload encryption) have no scenario here, because the work package that lifts each refusal writes the end-to-end test of the op it serves. |
 | A typed answer of a contract push | `Node::push` of `ostrel-testkit` answers the human line `through_control` of `ostrel` returns, and its tests assert that wording. `ostrel` exposes the parsed content hash and diff summary nowhere public, so the typed answer needs `through_control` to return them (and the CLI to print from them). |
-| The local rate decision after a Backend time that jumped ahead | A node decides a local rate quota at the latest Backend time it has read, and that only moves forward: a reading that jumps ahead and returns leaves the node's rate decisions at the jumped instant until real time catches up. Correcting it needs the node to tell a jump from a late reading. |
 
 ## Rules that sit in the wrong crate
 

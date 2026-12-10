@@ -129,6 +129,18 @@ impl RateKey {
         })
     }
 
+    /// Moves every arrival and every floor `lag` microseconds earlier, so the key's arrival time moves with them.
+    fn shift_back(&mut self, lag: i64) {
+        for entry in &mut self.entries {
+            match entry {
+                RateEntry::Settled(run) => run.floor = run.floor.saturating_sub(lag),
+                RateEntry::Unsettled(arrival) => {
+                    arrival.at_micros = arrival.at_micros.saturating_sub(lag);
+                }
+            }
+        }
+    }
+
     fn holds(&self, call_id: CallId) -> bool {
         self.entries.iter().any(
             |entry| matches!(entry, RateEntry::Unsettled(arrival) if arrival.call_id == call_id),
@@ -231,7 +243,7 @@ impl LocalLedger {
         now: Ts,
         until: Ts,
     ) -> Result<(), Refusal> {
-        let now = self.latest.map_or(now, |latest| latest.max(now));
+        let now = self.decision_time(now);
         self.latest = Some(now);
         self.settle_waited_out(now);
         self.forget_rates_passed(now);
@@ -301,6 +313,26 @@ impl LocalLedger {
                 .insert(call_id, Slot { settled: false });
         }
         Ok(())
+    }
+
+    /// The time a call arriving at `now` is decided at: with the latest arrival for a reading that is late, and
+    /// at `now` itself for a later one. A reading behind the latest by more than [`LATE_READING`] is Backend time
+    /// coming back after a jump ahead, which the ledger followed: every rate is shifted back by the span the
+    /// reading lagged, so that what each had left when the jump was followed is what it has left now, and the
+    /// time that never passed refills none of them. No rate has more left than before, so the node admits no more
+    /// than its share; it admits less only until its own readings have passed the time the shift gave back.
+    fn decision_time(&mut self, now: Ts) -> Ts {
+        let Some(latest) = self.latest.filter(|latest| *latest > now) else {
+            return now;
+        };
+        let lag = latest.unix_micros().saturating_sub(now.unix_micros());
+        if lag <= i64::try_from(LATE_READING.as_micros()).unwrap_or(i64::MAX) {
+            return latest;
+        }
+        for key in self.rates.values_mut() {
+            key.shift_back(lag);
+        }
+        now
     }
 
     /// One admission of the call is no longer awaiting an answer, which may still come as it ran: what the call
