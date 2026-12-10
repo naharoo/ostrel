@@ -261,6 +261,8 @@ $dir" ;;
 cmd_gate() {
   [ "$GATE" = "off" ] && return 0
   have cargo || return 0
+  # Where the gate command's program is absent, the gate runs elsewhere (a build container).
+  [ -z "$GATE_CMD" ] || have "${GATE_CMD%% *}" || return 0
   local state print target out runner
   [ -n "$(changed_rust_paths)" ] || return 0
   state="$(state_dir)"
