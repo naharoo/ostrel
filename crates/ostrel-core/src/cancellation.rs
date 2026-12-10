@@ -3,7 +3,7 @@
 use std::time::SystemTime;
 
 use ostrel_backend::types::{CallRecord, CallSelector, CancelRequest};
-use ostrel_backend::{Backend, BackendError};
+use ostrel_backend::{Backend, BackendError, Clock};
 use ostrel_config::ListenerConfig;
 use ostrel_proto::identifiers::{CallId, OpId};
 use ostrel_proto::ostrel::gateway::v1::{Outcome, RejectReason};
@@ -74,12 +74,17 @@ impl PartialEq for KeyCancelRefused {
 /// asks the Backend to stop the call.
 pub struct Cancellations<'a> {
     backend: &'a dyn Backend,
+    clock: &'a dyn Clock,
     authz: CallAuthz<'a>,
 }
 
 impl<'a> Cancellations<'a> {
-    pub fn new(backend: &'a dyn Backend, authz: CallAuthz<'a>) -> Self {
-        Self { backend, authz }
+    pub fn new(backend: &'a dyn Backend, clock: &'a dyn Clock, authz: CallAuthz<'a>) -> Self {
+        Self {
+            backend,
+            clock,
+            authz,
+        }
     }
 
     /// Requests on `party`'s behalf that the call stop. A call none of whose attempts was claimed completes

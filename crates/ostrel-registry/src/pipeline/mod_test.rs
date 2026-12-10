@@ -1,6 +1,8 @@
+use std::time::Duration;
+
 use bytes::Bytes;
-use ostrel_backend::BackendError;
 use ostrel_backend::types::{CallState, RevisionMeta, RevisionNumber, RevisionWrite, Seq};
+use ostrel_backend::{BackendError, ManualClock};
 use ostrel_proto::canonical_descriptor_set::{ContentHash, canonicalize};
 use ostrel_proto::identifiers::ContractPackage;
 use ostrel_proto::identifiers::Ts;
@@ -42,8 +44,12 @@ impl Cluster {
         Self {
             backend: FakeBackend::new(),
             revisions: LatestRevisions::new(rules_of(config)),
-            pipeline: ContractPipeline::new(rules_of(config), &config.registry.ownership)
-                .expect("test ownership rules compile"),
+            pipeline: ContractPipeline::new(
+                rules_of(config),
+                &config.registry.ownership,
+                Arc::new(ManualClock::new(Ts::UNIX_EPOCH)),
+            )
+            .expect("test ownership rules compile"),
         }
     }
 
@@ -1217,5 +1223,54 @@ fn pipeline_error_messages_name_the_step_that_failed() {
             "another push changed the contracts twice while this one ran (change sequence 4); push again",
             "ownership: no registry.ownership prefix matches globex.v1, so only an admin may push it",
         ]
+    );
+}
+
+const OWNERSHIP_OPENS_AT_MICROS: i64 = 1_893_456_000_000_000;
+
+fn ownership_opening_in_2030() -> ClusterConfig {
+    ClusterConfig::from_yaml(&CLUSTER_YAML.replace(
+        "'team-orders' in control.groups",
+        "now >= timestamp('2030-01-01T00:00:00Z')",
+    ))
+    .expect("the test config parses")
+}
+
+#[tokio::test]
+async fn an_ownership_rule_reads_the_wall_time_of_the_clock_the_pipeline_was_given() {
+    let config = ownership_opening_in_2030();
+    let opens = Ts::try_from(OWNERSHIP_OPENS_AT_MICROS).expect("the instant is valid");
+    let clock = Arc::new(ManualClock::new(
+        Ts::try_from(OWNERSHIP_OPENS_AT_MICROS - 1).expect("the instant is valid"),
+    ));
+    let cluster = Cluster {
+        backend: FakeBackend::new(),
+        revisions: LatestRevisions::new(rules_of(&config)),
+        pipeline: ContractPipeline::new(
+            rules_of(&config),
+            &config.registry.ownership,
+            Arc::clone(&clock) as Arc<dyn Clock>,
+        )
+        .expect("test ownership rules compile"),
+    };
+
+    let a_microsecond_short = cluster.check(&orders_team(), &request(V1)).await;
+    clock
+        .advance(Duration::from_micros(1))
+        .expect("the test clock stays in range");
+    let at_the_instant = cluster.check(&orders_team(), &request(V1)).await;
+
+    assert_eq!(clock.now(), opens);
+    assert!(
+        matches!(
+            &a_microsecond_short,
+            Err(PipelineError::Ownership(OwnershipError::NotOwner { package, prefix }))
+                if package == "acme.orders.v1" && prefix == "acme.orders."
+        ),
+        "a microsecond before the rule opens the push is refused as not owned: {a_microsecond_short:?}"
+    );
+    assert!(
+        at_the_instant.is_ok(),
+        "at the instant the rule opens the push is let through: {at_the_instant:?}"
     );
 }

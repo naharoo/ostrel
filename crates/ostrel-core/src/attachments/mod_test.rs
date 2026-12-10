@@ -755,6 +755,7 @@ async fn an_attachment_of_a_cancelled_call_gets_its_outcome_without_waiting_for_
     let attachment = Attachment::new(node.call_id(), node.fixture.deadline);
     Cancellations::new(
         &node.fixture.backend,
+        &*node.fixture.clock,
         CallAuthz::new(&node.fixture.latest, &node.cel, &node.defaults),
     )
     .cancel(
@@ -981,6 +982,7 @@ async fn a_cancel_through_the_node_answers_at_once_a_party_that_waited_on_a_pend
 
     Cancellations::new(
         &node.fixture.backend,
+        &*node.fixture.clock,
         CallAuthz::new(&node.fixture.latest, &node.cel, &node.defaults),
     )
     .cancel(
@@ -1508,6 +1510,7 @@ async fn the_answer_to_a_cancel_of_a_call_whose_cancel_was_recorded_says_it_is_c
     let node = Node::running().await;
     Cancellations::new(
         &node.fixture.backend,
+        &*node.fixture.clock,
         CallAuthz::new(&node.fixture.latest, &node.cel, &node.defaults),
     )
     .cancel(

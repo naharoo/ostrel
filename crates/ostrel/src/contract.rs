@@ -260,8 +260,12 @@ pub async fn offline(
         checked.config.listeners.clone(),
         checked.config.quotas.clone(),
     ));
-    let pipeline = ContractPipeline::new(Arc::clone(&rules), &checked.config.registry.ownership)
-        .map_err(ContractRefused::Ownership)?;
+    let pipeline = ContractPipeline::new(
+        Arc::clone(&rules),
+        &checked.config.registry.ownership,
+        Arc::new(SystemClock),
+    )
+    .map_err(ContractRefused::Ownership)?;
     let backend = MemoryBackend::new(Arc::new(SystemClock));
     let latest = LatestRevisions::new(rules);
     let report = pipeline

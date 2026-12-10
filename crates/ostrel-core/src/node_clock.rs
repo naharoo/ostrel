@@ -82,6 +82,11 @@ impl NodeClock {
         &*self.local
     }
 
+    /// The clock the node's local time is read from, shared with what outlives a borrow of the node.
+    pub fn local_shared(&self) -> Arc<dyn Clock> {
+        Arc::clone(&self.local)
+    }
+
     /// Backend time as the node reads it: its local time plus the offset.
     pub fn backend_now(&self) -> Result<Ts, BackendTimeOutOfRange> {
         let local = self.local_now();

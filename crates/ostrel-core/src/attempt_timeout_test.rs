@@ -460,6 +460,7 @@ async fn cancel_as(fixture: &CallFixture, party: &Caller) -> Result<CancelResult
     let defaults = authz_defaults();
     Cancellations::new(
         &fixture.backend,
+        &*fixture.clock,
         CallAuthz::new(&fixture.latest, &cel, &defaults),
     )
     .cancel(party, fixture.call_id, &cancel_reason())

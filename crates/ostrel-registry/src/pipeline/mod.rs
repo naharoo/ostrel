@@ -43,7 +43,7 @@ use std::time::SystemTime;
 
 use bytes::Bytes;
 use ostrel_backend::types::{PutRevision, RevisionWrite};
-use ostrel_backend::{Backend, BackendError};
+use ostrel_backend::{Backend, BackendError, Clock};
 use ostrel_config::OwnershipRule;
 use ostrel_proto::identifiers::{ContractPackage, OpId};
 
@@ -141,6 +141,7 @@ pub enum PipelineError {
 pub struct ContractPipeline {
     rules: Arc<ContractRules>,
     ownership: Ownership,
+    clock: Arc<dyn Clock>,
 }
 
 /// A contract that passed every step before the breaking-change check.
@@ -154,9 +155,14 @@ impl ContractPipeline {
     pub fn new(
         rules: Arc<ContractRules>,
         ownership: &[OwnershipRule],
+        clock: Arc<dyn Clock>,
     ) -> Result<Self, OwnershipRuleError> {
         let ownership = Ownership::compile(ownership, rules.cel())?;
-        Ok(Self { rules, ownership })
+        Ok(Self {
+            rules,
+            ownership,
+            clock,
+        })
     }
 
     /// Runs every step against the latest revisions in the Backend, writing nothing.
