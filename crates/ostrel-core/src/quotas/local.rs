@@ -25,6 +25,11 @@ use crate::quotas::definition::QuotaTerms;
 /// How long a node keeps the count of live nodes it read.
 pub const NODE_COUNT_REFRESH: Duration = Duration::from_secs(10);
 
+/// How far behind the latest arrival a reading of Backend time may be and still be a late reading of a task that
+/// was descheduled between reading the clock and reserving: it is decided as arriving with the latest one. A
+/// reading further behind is Backend time coming back after a jump ahead.
+pub const LATE_READING: Duration = Duration::from_secs(10);
+
 /// What one node of `nodes` may admit of a quota.
 pub fn share(terms: &QuotaTerms, nodes: NonZeroU32) -> QuotaTerms {
     match *terms {
