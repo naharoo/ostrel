@@ -38,8 +38,9 @@ pub enum ClaimOutcome {
 /// unassigned queue of an op. One per node, shared by every Session.
 ///
 /// On a notification it wakes one registration per op and group that has credits and an open feed, in turn.
-/// A claim that took something wakes the next registration of its group; a claim that took nothing wakes no
-/// one. A wake that cannot end in a claim, because the registration has no credit left, drains, lost its
+/// A claim that took something wakes the next registration of its group; a claim that took nothing and passed
+/// over nothing wakes no one, and one that passed over an invocation another registration may take passes its
+/// wake on. A wake that cannot end in a claim, because the registration has no credit left, drains, lost its
 /// Session, or its claim failed, is passed to the next registration, each tried once. What is left to the poll
 /// is listed in the decision that introduced this type.
 #[derive(Default)]
@@ -523,12 +524,12 @@ impl State {
         match outcome {
             ClaimOutcome::Took(taken) => self.wake_next_for(reg_id, &group, taken),
             ClaimOutcome::Unfinished => self.wake_next_for(reg_id, &group, ops),
-            ClaimOutcome::NotMade | ClaimOutcome::Failed => {
+            ClaimOutcome::NotMade | ClaimOutcome::Failed | ClaimOutcome::PassedOver => {
                 if let Some(wake) = wake {
                     self.pass(reg_id, &group, &wake);
                 }
             }
-            ClaimOutcome::TookNothing | ClaimOutcome::PassedOver => {}
+            ClaimOutcome::TookNothing => {}
         }
     }
 

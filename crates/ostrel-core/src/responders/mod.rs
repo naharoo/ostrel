@@ -612,6 +612,7 @@ impl<'a> ResponderSessions<'a> {
         let mut invocations = Vec::new();
         let mut made = 0_u32;
         let mut failed = false;
+        let mut passed_over = false;
         while made < CLAIM_CHAIN_BOUND && (made == 0 || held.is_continuing(reg_id)) {
             let pending = match held.pending_claim(&instance.session_id, reg_id) {
                 Ok(Some(pending)) => pending,
@@ -625,7 +626,10 @@ impl<'a> ResponderSessions<'a> {
             };
             made += 1;
             match self.claim_once(instance, held, reg_id, pending).await {
-                Ok(Some(more)) => invocations.extend(more.invocations),
+                Ok(Some(more)) => {
+                    passed_over |= more.passed_over;
+                    invocations.extend(more.invocations);
+                }
                 Ok(None) => {
                     failed = true;
                     break;
@@ -651,6 +655,8 @@ impl<'a> ResponderSessions<'a> {
             ClaimOutcome::Failed
         } else if made == 0 {
             ClaimOutcome::NotMade
+        } else if passed_over {
+            ClaimOutcome::PassedOver
         } else {
             ClaimOutcome::TookNothing
         };
