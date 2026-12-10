@@ -267,6 +267,9 @@ const A_MICROSECOND: Duration = Duration::from_micros(1);
 /// passes at the instant its wait ends and not a microsecond before, then again a whole wait after the start of
 /// that pass.
 async fn passes_when_the_clock_reaches_its_wait(jitter: IntervalJitter<'static>, wait: Duration) {
+    let just_short = wait
+        .checked_sub(A_MICROSECOND)
+        .expect("a wait is longer than a microsecond");
     let fixture = swept().await;
     let clock = local_clock();
     let sweepers = sweepers(&fixture.backend, &clock, jitter);
@@ -275,13 +278,13 @@ async fn passes_when_the_clock_reaches_its_wait(jitter: IntervalJitter<'static>,
         until_waiting_on(&clock, "the sweeper").await;
         let mut passes = Vec::new();
         passes.push(sweeps(&fixture.backend));
-        clock.advance(wait - A_MICROSECOND).unwrap();
+        clock.advance(just_short).unwrap();
         passes.push(sweeps(&fixture.backend));
         assert_eq!(clock.sleepers(), 1, "the sweeper is still waiting, unwoken");
         clock.advance(A_MICROSECOND).unwrap();
         until_waiting_on(&clock, "the sweeper after its first pass").await;
         passes.push(sweeps(&fixture.backend));
-        clock.advance(wait - A_MICROSECOND).unwrap();
+        clock.advance(just_short).unwrap();
         passes.push(sweeps(&fixture.backend));
         assert_eq!(clock.sleepers(), 1, "the sweeper is still waiting, unwoken");
         clock.advance(A_MICROSECOND).unwrap();

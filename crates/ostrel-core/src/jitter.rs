@@ -3,6 +3,10 @@
 use std::num::NonZeroU64;
 use std::time::Duration;
 
+use ostrel_backend::Clock;
+
+use crate::node_clock::instant_after;
+
 /// How far a jittered wait may fall either side of its interval, as a percentage of that interval.
 const JITTER_PERCENT: u128 = 20;
 
@@ -34,6 +38,15 @@ pub fn jittered(interval: Duration, jitter: &IntervalJitter<'_>) -> Duration {
     let drawn = u128::from((jitter.below)(bound) % bound);
     let shortest = micros.saturating_sub(reach);
     Duration::from_micros(u64::try_from(shortest.saturating_add(drawn)).unwrap_or(u64::MAX))
+}
+
+/// Waits on `clock` for a jittered `interval` from its reading now. A wait that would end past the largest time
+/// there is never ends.
+pub async fn wait_a_jittered(clock: &dyn Clock, interval: Duration, jitter: &IntervalJitter<'_>) {
+    match instant_after(clock.now(), jittered(interval, jitter)) {
+        Some(until) => clock.sleep_until(until).await,
+        None => std::future::pending().await,
+    }
 }
 
 #[cfg(test)]

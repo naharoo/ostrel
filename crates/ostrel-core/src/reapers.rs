@@ -19,7 +19,7 @@ use crate::call_log::CallLogContext;
 use crate::dispatch::{
     DispatchError, Dispatched, Dispatcher, QueueExpiry, QueueExpiryError, expire_unclaimed,
 };
-use crate::jitter::{IntervalJitter, jittered};
+use crate::jitter::{IntervalJitter, wait_a_jittered};
 use crate::metrics::Metrics;
 use crate::node_lease::node_lost;
 use crate::progress_timeout::{SilentAttempt, stop_silent_attempt};
@@ -160,7 +160,7 @@ impl<'a> Reapers<'a> {
                     self.release_held(kind).await;
                     return;
                 }
-                () = tokio::time::sleep(jittered(self.interval, &self.jitter)) => {}
+                () = wait_a_jittered(self.dispatcher.local_clock(), self.interval, &self.jitter) => {}
             }
             match self.pass(kind).await {
                 Ok(pass) => tracing::debug!(?pass, "a reaper handled what was due"),

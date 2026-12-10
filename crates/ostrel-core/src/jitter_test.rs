@@ -1,6 +1,9 @@
 use std::cell::Cell;
 use std::num::NonZeroU64;
+use std::task::Poll;
 use std::time::Duration;
+
+use ostrel_proto::identifiers::Ts;
 
 use super::*;
 
@@ -128,4 +131,35 @@ fn an_interval_no_jitter_fits_around_waits_the_longest_time_a_wait_can() {
         Duration::from_micros(u64::MAX),
         "a wait saturates rather than wrapping into a short one"
     );
+}
+
+#[tokio::test]
+async fn a_wait_waits_on_the_clock_until_the_jittered_interval_from_its_reading() {
+    let clock = ostrel_backend::ManualClock::new(Ts::try_from(1_000_000).unwrap());
+    let jitter = shortest();
+    let mut wait = std::pin::pin!(wait_a_jittered(&clock, INTERVAL, &jitter));
+
+    assert_eq!(futures_poll(&mut wait), Poll::Pending);
+    assert_eq!(clock.sleepers(), 1);
+    clock
+        .advance(SHORTEST.checked_sub(Duration::from_micros(1)).unwrap())
+        .unwrap();
+    assert_eq!(futures_poll(&mut wait), Poll::Pending);
+    clock.advance(Duration::from_micros(1)).unwrap();
+    assert_eq!(futures_poll(&mut wait), Poll::Ready(()));
+}
+
+#[tokio::test]
+async fn a_wait_that_would_end_past_the_largest_time_never_ends() {
+    let clock = ostrel_backend::ManualClock::new(Ts::try_from(i64::MAX).unwrap());
+    let jitter = shortest();
+    let mut wait = std::pin::pin!(wait_a_jittered(&clock, INTERVAL, &jitter));
+
+    assert_eq!(futures_poll(&mut wait), Poll::Pending);
+    assert_eq!(clock.sleepers(), 0, "no instant to wait for exists");
+}
+
+fn futures_poll(wait: &mut std::pin::Pin<&mut impl Future<Output = ()>>) -> Poll<()> {
+    wait.as_mut()
+        .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
 }

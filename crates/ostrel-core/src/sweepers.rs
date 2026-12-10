@@ -7,7 +7,7 @@ use ostrel_backend::types::{Capabilities, SweepKind};
 use ostrel_backend::{Backend, BackendError, Clock};
 use ostrel_config::HousekeepingConfig;
 
-use crate::jitter::{IntervalJitter, jittered};
+use crate::jitter::{IntervalJitter, wait_a_jittered};
 
 /// The record families the core loop's calls leave behind: a terminal call and the result it kept once their
 /// retention has passed, the registrations and nodes whose leases ran out, the Dedup Records and the answers to
@@ -55,7 +55,6 @@ pub fn sweep_interval(capabilities: &Capabilities, housekeeping: &HousekeepingCo
 /// sweeps on its own schedule and two that sweep at once delete each record once.
 pub struct Sweepers<'a> {
     backend: &'a dyn Backend,
-    #[expect(dead_code, reason = "the tick moves onto it in the next change")]
     clock: &'a dyn Clock,
     batch: u32,
     interval: Duration,
@@ -85,7 +84,7 @@ impl<'a> Sweepers<'a> {
         loop {
             tokio::select! {
                 () = &mut stop => return,
-                () = tokio::time::sleep(jittered(self.interval, &self.jitter)) => {}
+                () = wait_a_jittered(self.clock, self.interval, &self.jitter) => {}
             }
             let pass = self.pass().await;
             tracing::debug!(?pass, "a sweep deleted what nothing reads any more");

@@ -1052,7 +1052,8 @@ async fn a_reaper_whose_batch_is_zero_is_refused_by_the_backend() {
 const A_MICROSECOND: Duration = Duration::from_micros(1);
 /// The interval of the test config, a fifth shorter and longer than which its jittered waits fall.
 const SHORTEST_WAIT: Duration = Duration::from_millis(800);
-const LONGEST_WAIT: Duration = Duration::from_millis(1200);
+const A_MICROSECOND_SHORT_OF_THE_SHORTEST: Duration = Duration::from_micros(799_999);
+const A_MICROSECOND_SHORT_OF_THE_LONGEST: Duration = Duration::from_micros(1_199_999);
 
 impl Node {
     /// How many claims of `kind` the Backend received since the last time this was asked.
@@ -1104,7 +1105,7 @@ async fn every_reaper_waits_on_the_clock_and_passes_when_the_clock_reaches_its_i
         let scenario = async {
             until_waiting_on(&node.local, &format!("the {kind} reaper")).await;
             let mut claims = vec![node.claims_of(kind)];
-            node.advance(SHORTEST_WAIT - A_MICROSECOND);
+            node.advance(A_MICROSECOND_SHORT_OF_THE_SHORTEST);
             claims.push(node.claims_of(kind));
             assert_eq!(
                 node.local.sleepers(),
@@ -1114,7 +1115,7 @@ async fn every_reaper_waits_on_the_clock_and_passes_when_the_clock_reaches_its_i
             node.advance(A_MICROSECOND);
             until_waiting_on(&node.local, &format!("the {kind} reaper after its pass")).await;
             claims.push(node.claims_of(kind));
-            node.advance(SHORTEST_WAIT - A_MICROSECOND);
+            node.advance(A_MICROSECOND_SHORT_OF_THE_SHORTEST);
             claims.push(node.claims_of(kind));
             assert_eq!(
                 node.local.sleepers(),
@@ -1151,7 +1152,7 @@ async fn a_reaper_whose_jitter_is_longest_passes_when_the_clock_reaches_the_inte
     let stop = tokio::sync::Notify::new();
     let scenario = async {
         until_waiting_on(&node.local, "the reaper").await;
-        node.advance(LONGEST_WAIT - A_MICROSECOND);
+        node.advance(A_MICROSECOND_SHORT_OF_THE_LONGEST);
         let short = node.claims();
         assert_eq!(
             node.local.sleepers(),
