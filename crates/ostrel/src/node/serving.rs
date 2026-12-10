@@ -15,7 +15,7 @@ use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder;
 use hyper_util::server::graceful::GracefulShutdown;
-use ostrel_backend::Clock;
+use ostrel_backend::{Clock, wait_on};
 use ostrel_config::HostPort;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::watch;
@@ -285,7 +285,7 @@ where
             Err(error) if is_of_one_connection(&error) => {}
             Err(error) => {
                 tracing::warn!(%error, "a port of this node could not accept a connection");
-                tokio::time::sleep(ACCEPT_RETRY).await;
+                wait_on(clock, ACCEPT_RETRY).await;
             }
         }
     }
