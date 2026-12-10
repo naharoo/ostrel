@@ -3,13 +3,15 @@
 
 use std::time::Duration;
 
-use ostrel_e2e::cluster::{Cluster, ClusterOptions};
+use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::node_config::{Extra, Timing};
-use ostrel_e2e::wait::{GRACE, bounded, until};
+use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use ostrel_testkit::billing_contract::Invoices;
 
-use crate::support::{LONG_CALL, Test, accepted, cluster_with, invoice_of, issue_call, options};
+use crate::support::{
+    LONG_CALL, Test, accepted, cluster_with, invoice_of, issue_call, options, until_logged,
+};
 
 /// Far beyond what any scenario waits, so a call that ends in time was claimed on a notification.
 const POLL_FAR_AWAY: Duration = Duration::from_mins(10);
@@ -73,24 +75,5 @@ async fn a_call_queued_for_an_idle_responder_on_another_node_reaches_it_without_
 
     assert_eq!(invoice_of(completion?)?, invoice_number(&order));
     responder.exactly(&format!("started {order}"), 1).await?;
-    Ok(())
-}
-
-async fn until_logged(
-    cluster: &Cluster,
-    node: usize,
-    what: &'static str,
-    message: &str,
-    field: &str,
-    value: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
-    until(what, GRACE, || async {
-        cluster
-            .node(node)
-            .logs
-            .says(message, field, value)
-            .then_some(())
-    })
-    .await?;
     Ok(())
 }
