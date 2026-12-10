@@ -38,19 +38,25 @@ port after an accept error that belongs to no connection (`node/serving.rs`). Ea
 lives beside the `Clock` port in `ostrel-backend` and is re-exported by `ostrel-core`, and each ends at once when
 its loop is stopped. The scenario that stalled when the lease heartbeat was first moved did not stall again.
 
+The stage after it moved the two readings of the wall clock and the last timer that could move with the node's own
+clock. The cancel authorisation (`Cancellations`) and the registry pipeline's ownership rule (`ContractPipeline`) read
+`Clock::wall_now` of the clock they are given, the node's local clock in the node and the system clock in
+`ostrel contract`, and the token endpoint's limiter takes its time from the closure the composition root hands the
+routes, which reads the node's clock. The freshness window of `/readyz` and the probe that stamps it are on one
+clock: `Readiness` holds the node's clock, stamps and judges on it, and the probe loop waits on it through
+`wait_on`, announced as `backend-probe`; the probe interval is shorter than the window, which a constant assertion
+pins. ADR 0224 records the decisions of that stage.
+
 Still on the runtime's timer after this decision, each with the reason or the stage that takes it: the responder
 credit timings and the claim hold; the claim replay window of the responders and the handling window of a reaper
-pass (`HANDLING_WINDOW`, measured on the monotonic clock), which a branch rewriting the claim loop owns; the cancel
-authorisation's and the registry pipeline's readings of the wall clock; the keepalive and claim intervals and the
-poll sleep of the gateway's streams (`ostrel-edge-grpc`), which cannot be moved before the crate is given a way to
-wait on the node's clock that does not name the `Clock` port (the architecture rules keep the crate off
-`ostrel-backend`) and its tests, which assert exact elapsed time of tokio's paused clock, are moved to a clock they
-hold; the freshness window of `/readyz` together with the probe cadence that stamps it, which must move as one
-(a window read on the node's clock and stamped by a probe on the runtime's timer turns `/readyz` to 503 for the
-real time between a move of the clock and the next probe); the node clock's refresh cadence and its failed-read
-delay, which bound the real-time drift between the node's clock and the Backend's, so a cadence counted on the
-clock being corrected never fires while that clock stands still, which is when the drift cannot be seen. The timers
-ADR 0176 leaves on the runtime for good are unchanged.
+pass (`HANDLING_WINDOW`, measured on the monotonic clock), which a branch rewriting the claim loop owns; the keepalive
+and claim intervals and the poll sleep of the gateway's streams (`ostrel-edge-grpc`), which cannot be moved before
+the crate is given a way to wait on the node's clock that does not name the `Clock` port (the architecture rules
+keep the crate off `ostrel-backend`) and its tests, which assert exact elapsed time of tokio's paused clock, are
+moved to a clock they hold; the node clock's refresh cadence and its failed-read delay, which bound the real-time
+drift between the node's clock and the Backend's, so a cadence counted on the clock being corrected never fires
+while that clock stands still, which is when the drift cannot be seen. The timers ADR 0176 leaves on the runtime for
+good are unchanged.
 
 ## Consequences
 

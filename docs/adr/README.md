@@ -237,3 +237,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0217](0217-the-builders-of-a-generated-call-take-plain-values-and-refuse-an-invalid-one-when-the-call-is-awaited.md) | The builders of a generated call take plain values and refuse an invalid one when the call is awaited | Accepted |
 | [0218](0218-the-sdk-takes-the-original-shape-of-the-long-call-and-the-handler-and-keeps-three-of-its-own.md) | The SDK takes the original shape of the long call and the handler, and keeps three of its own | Accepted |
 | [0221](0221-the-ticks-of-the-reapers-and-the-sweepers-wait-on-the-clock-port.md) | The ticks of the reapers and the sweepers wait on the Clock port | Accepted |
+| [0224](0224-the-token-endpoints-limits-are-configured-by-two-keys-and-bucketed-by-source-address-and-claimed-client-id.md) | The token endpoint's limits are configured by two keys and bucketed by source address and claimed client id | Accepted |
