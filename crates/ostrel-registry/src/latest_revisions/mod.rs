@@ -12,9 +12,8 @@ use std::time::Duration;
 use ostrel_backend::types::{
     Channel, ContractChange, ContractChanges, Event, EventStream, RevisionNumber, Seq,
 };
-use ostrel_backend::{Backend, BackendError, Clock};
+use ostrel_backend::{Backend, BackendError, Clock, instant_after};
 use ostrel_proto::identifiers::ContractPackage;
-use tokio::time::MissedTickBehavior;
 
 use crate::ContractRules;
 use older::{CAPACITY, OlderRevisions};
@@ -102,8 +101,8 @@ impl LatestRevisions {
     }
 
     /// Keeps the node's revisions up to date until the returned future is dropped: syncs at once, on every
-    /// `ContractsChanged` notification ahead of the node and every `poll_interval`. A failed sync is logged and
-    /// retried at the next poll; without notifications, polling alone keeps the node up to date.
+    /// `ContractsChanged` notification ahead of the node and every `poll_interval` of `clock`. A failed sync is
+    /// logged and retried at the next poll; without notifications, polling alone keeps the node up to date.
     pub async fn follow(&self, backend: &dyn Backend, clock: &dyn Clock, poll_interval: Duration) {
         self.follow_announcing(backend, clock, poll_interval, || {})
             .await;
@@ -118,7 +117,6 @@ impl LatestRevisions {
         poll_interval: Duration,
         announce: impl FnOnce(),
     ) {
-        let _ = clock;
         let mut notifications = backend
             .subscribe(&[Channel::Contracts])
             .await
@@ -126,15 +124,16 @@ impl LatestRevisions {
                 tracing::warn!(%error, "no contracts notifications; relying on polling");
             })
             .ok();
-        let mut polls = tokio::time::interval(poll_interval);
-        polls.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        polls.tick().await;
+        let mut next_poll = instant_after(clock.now(), poll_interval);
         self.sync_or_log(backend).await;
         announce();
         loop {
             let mut notifications_ended = false;
             tokio::select! {
-                _ = polls.tick() => self.sync_or_log(backend).await,
+                () = until(clock, next_poll) => {
+                    next_poll = instant_after(clock.now(), poll_interval);
+                    self.sync_or_log(backend).await;
+                }
                 event = next_event(notifications.as_mut()) => {
                     if let Some(Event::ContractsChanged { seq }) = event {
                         if seq > self.seq() {
@@ -303,3 +302,11 @@ fn log_invalid_ops(revision: &LoadedRevision) {
 #[cfg(test)]
 #[path = "mod_test.rs"]
 mod mod_test;
+
+/// Waits until `clock` reads `instant`; never ends for no instant, which is one past the largest time there is.
+async fn until(clock: &dyn Clock, instant: Option<ostrel_proto::identifiers::Ts>) {
+    match instant {
+        Some(instant) => clock.sleep_until(instant).await,
+        None => future::pending().await,
+    }
+}
