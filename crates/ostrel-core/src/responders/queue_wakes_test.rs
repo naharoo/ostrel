@@ -803,3 +803,33 @@ async fn a_claim_that_took_from_one_op_wakes_no_registration_of_the_ops_it_did_n
 
     assert_eq!((first, node.woken()), (ids(&[R1]), ids(&[R3])));
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_wake_passed_on_reaches_a_registration_that_is_claiming_before_one_that_already_tried() {
+    let mut node = Node::new();
+    node.register(R1, "eu", &[CREATE], true).await;
+    node.register(R2, "eu", &[CREATE], true).await;
+    node.claim_began(R2);
+
+    node.enqueue(CREATE, queue("eu"));
+    let first = node.woken();
+    node.claim(R1, ClaimOutcome::NotMade);
+    node.claim_ended(R2, ClaimOutcome::TookNothing);
+
+    assert_eq!((first, node.woken()), (ids(&[R1]), ids(&[R2])));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wake_every_registration_already_tried_is_dropped() {
+    let mut node = Node::new();
+    node.register(R1, "eu", &[CREATE], true).await;
+    node.register(R2, "eu", &[CREATE], true).await;
+
+    node.enqueue(CREATE, queue("eu"));
+    node.woken();
+    node.claim(R1, ClaimOutcome::NotMade);
+    node.woken();
+    node.claim(R2, ClaimOutcome::NotMade);
+
+    assert_eq!(node.woken(), ids(&[]));
+}
