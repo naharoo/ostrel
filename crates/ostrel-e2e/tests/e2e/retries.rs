@@ -343,7 +343,9 @@ async fn a_retry_is_dispatched_at_its_instant_though_the_reaper_would_come_an_ho
     cluster.until_serving(&caller).await?;
     cluster.until_credits_advertised(Orders::CREATE, 1).await?;
 
-    cluster.advance_clock(FIRST_BACKOFF - A_MICROSECOND).await?;
+    cluster
+        .advance_clock(FIRST_BACKOFF.saturating_sub(A_MICROSECOND))
+        .await?;
     let a_microsecond_short = state_of(&cluster, call_id).await?;
     let started_short = responder.settled_count(&started).await?;
     cluster.advance_clock(A_MICROSECOND).await?;
