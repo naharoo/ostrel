@@ -180,7 +180,11 @@ impl QueueWakes {
         }
         let mut state = self.state();
         let generation = state.issue();
-        let Some(slot) = state.slots.get_mut(&reg_id) else {
+        let Some(slot) = state
+            .slots
+            .get_mut(&reg_id)
+            .filter(|slot| slot.owner == ticket.owner)
+        else {
             return Err("the Session no longer holds the registration".to_owned());
         };
         slot.feed_state = FeedState::Open;
