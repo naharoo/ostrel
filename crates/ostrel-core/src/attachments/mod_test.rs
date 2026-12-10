@@ -2021,8 +2021,8 @@ async fn an_attach_expecting_another_op_than_the_calls_is_refused_naming_both_an
         refused,
         Err(CallRefused::OtherOp {
             call_id: node.call_id(),
-            expected: op(AMEND),
-            actual: op(CREATE),
+            expected: Box::new(op(AMEND)),
+            actual: Box::new(op(CREATE)),
         })
     );
     assert_eq!(
@@ -2064,8 +2064,8 @@ async fn an_attach_expecting_another_op_than_a_finished_calls_is_refused_without
         refused,
         Err(CallRefused::OtherOp {
             call_id: node.call_id(),
-            expected: op(AMEND),
-            actual: op(CREATE),
+            expected: Box::new(op(AMEND)),
+            actual: Box::new(op(CREATE)),
         })
     );
     assert_eq!(

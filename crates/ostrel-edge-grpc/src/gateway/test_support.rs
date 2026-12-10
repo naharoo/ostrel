@@ -62,7 +62,8 @@ use crate::gateway::session::use_cases::{
     Resume as ResumeUseCase, Session, StoppedAttempt, TimeLeftOfInvocation,
 };
 use crate::gateway::use_cases::{
-    CallUseCases, LookUpAfterCancel, PollAttachmentWithProgress, RequestCancelOnListener, WatchCall,
+    AttachToCall, CallUseCases, LookUpAfterCancel, PollAttachmentWithProgress,
+    RequestCancelOnListener, WatchCall,
 };
 use crate::oauth::test_support::{NOW, at, client_auth};
 use ostrel_core::responders::time_left::time_left;
@@ -1055,6 +1056,26 @@ impl FakeNode {
         })
     }
 
+    fn attaching(&self) -> AttachToCall {
+        let node = self.clone();
+        Arc::new(move |party, call_id, timeout, expected_op, listener| {
+            let node = node.clone();
+            Box::pin(async move {
+                node.asked().listeners_of_named_calls.push(listener.name);
+                node.asked().attached.push((
+                    party.client.id.clone(),
+                    call_id,
+                    timeout,
+                    expected_op,
+                ));
+                node.programmed()
+                    .attaches
+                    .pop_front()
+                    .expect("the test programmed an attach")
+            })
+        })
+    }
+
     fn watching(&self) -> WatchCall {
         let node = self.clone();
         Arc::new(move |call_id| {
@@ -1236,7 +1257,7 @@ impl FakeNode {
 
     fn use_cases(&self) -> CallUseCases {
         let admitting = self.clone();
-        let attaching = self.clone();
+        let attaching = self.attaching();
         let polling = self.clone();
         let reading_branches = self.clone();
         let looking_up = self.clone();
@@ -1255,22 +1276,7 @@ impl FakeNode {
                         .expect("the test programmed an admission")
                 })
             }),
-            attach: Arc::new(move |party, call_id, timeout, expected_op, listener| {
-                let node = attaching.clone();
-                Box::pin(async move {
-                    node.asked().listeners_of_named_calls.push(listener.name);
-                    node.asked().attached.push((
-                        party.client.id.clone(),
-                        call_id,
-                        timeout,
-                        expected_op,
-                    ));
-                    node.programmed()
-                        .attaches
-                        .pop_front()
-                        .expect("the test programmed an attach")
-                })
-            }),
+            attach: attaching,
             poll: Arc::new(move |attachment| {
                 let node = polling.clone();
                 Box::pin(async move {

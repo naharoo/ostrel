@@ -150,8 +150,8 @@ pub enum CallRefused {
     #[error("call {call_id} is of op {actual}, not of the expected op {expected}")]
     OtherOp {
         call_id: CallId,
-        expected: OpId,
-        actual: OpId,
+        expected: Box<OpId>,
+        actual: Box<OpId>,
     },
     #[error("the record of call {call_id} names no op id")]
     OpNotAnOpId { call_id: CallId },
@@ -247,8 +247,8 @@ pub(super) fn ensure_op(
     } else {
         Err(CallRefused::OtherOp {
             call_id,
-            expected: expected.clone(),
-            actual,
+            expected: Box::new(expected.clone()),
+            actual: Box::new(actual),
         })
     }
 }

@@ -844,7 +844,10 @@ async fn an_attach_whose_expected_op_is_not_an_op_id_fails_the_rpc_and_joins_no_
         status.message(),
         "the op an attach expects is not an op id: OpId must separate the service from the method with `/`"
     );
-    assert!(node.asked().attached.is_empty());
+    assert!(
+        node.asked().attached.is_empty(),
+        "a refused attach joins no call"
+    );
 }
 
 #[tokio::test]
@@ -853,8 +856,8 @@ async fn an_attach_the_node_refuses_for_another_op_ends_with_that_refusal_and_se
     let call_id = CallId::generate();
     let refused = CallRefused::OtherOp {
         call_id,
-        expected: AMEND.parse().expect("an op id"),
-        actual: CREATE.parse().expect("an op id"),
+        expected: Box::new(AMEND.parse().expect("an op id")),
+        actual: Box::new(CREATE.parse().expect("an op id")),
     };
     let outcome = refused.outcome();
     let node = FakeNode::new();

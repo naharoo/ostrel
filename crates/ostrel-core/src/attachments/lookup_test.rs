@@ -630,8 +630,8 @@ fn a_refusal_for_another_op_is_an_idempotency_conflict_that_executed_nothing_and
     let call_id = CallId::generate();
     let refused = CallRefused::OtherOp {
         call_id,
-        expected: "acme.orders.v1.Orders/Amend".parse().expect("an op id"),
-        actual: "acme.orders.v1.Orders/Create".parse().expect("an op id"),
+        expected: Box::new("acme.orders.v1.Orders/Amend".parse().expect("an op id")),
+        actual: Box::new("acme.orders.v1.Orders/Create".parse().expect("an op id")),
     };
 
     assert_eq!(
