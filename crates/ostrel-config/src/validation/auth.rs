@@ -36,6 +36,21 @@ pub fn token_limit_violations(rate_per_second: u32, burst: u32) -> Vec<Violation
         );
     }
     report.positive("auth.client.token_burst", burst);
+    let burst_ceiling = if rate_per_second == 0 {
+        MAX_TOKEN_BURST
+    } else {
+        rate_per_second
+            .saturating_mul(MAX_TOKEN_BURST_SECONDS)
+            .min(MAX_TOKEN_BURST)
+    };
+    if burst > burst_ceiling {
+        report.push(
+            "auth.client.token_burst",
+            ViolationKind::TooLarge {
+                limit: u64::from(burst_ceiling),
+            },
+        );
+    }
     report.0
 }
 

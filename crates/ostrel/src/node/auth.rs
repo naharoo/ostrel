@@ -41,6 +41,7 @@ pub fn client_auth(
     let Some(client) = &config.auth.client else {
         return Ok(None);
     };
+    let limits = TokenEndpointLimits::from_config(client)?;
     let keys = client
         .signing_keys
         .resolve(secrets)
@@ -54,6 +55,6 @@ pub fn client_auth(
             AccessTokens::new(settings, keys),
             federation,
         )),
-        limits: Arc::new(TokenEndpointLimits::from_config(client)?),
+        limits: Arc::new(limits),
     }))
 }

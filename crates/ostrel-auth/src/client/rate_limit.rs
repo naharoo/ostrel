@@ -5,6 +5,8 @@ use std::num::NonZeroU32;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use ostrel_config::token_limit_violations;
+
 /// Below this many tracked keys a limiter never prunes, so small key sets cost no scans.
 const PRUNE_THRESHOLD: usize = 1024;
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
@@ -46,8 +48,15 @@ struct LimiterState<K> {
 }
 
 impl RateLimit {
+    /// The limit of `per_second` requests on average and `burst` at one instant, or the rules of the token
+    /// endpoint's limits it breaks: no rate or burst the config refuses builds a limit.
     pub fn new(per_second: NonZeroU32, burst: NonZeroU32) -> Result<Self, TokenLimitsRefused> {
-        Ok(Self::of(per_second, burst))
+        let violations = token_limit_violations(per_second.get(), burst.get());
+        if violations.is_empty() {
+            Ok(Self::of(per_second, burst))
+        } else {
+            Err(TokenLimitsRefused { violations })
+        }
     }
 
     /// The emission interval is a whole number of nanoseconds, rounded down; the caller has seen to it that the
