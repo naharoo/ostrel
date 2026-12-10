@@ -16,11 +16,12 @@ use ostrel_proto::ostrel::gateway::v1::{
 };
 use ostrel_sdk::identifiers::CallId;
 use ostrel_sdk::{
-    CallError, CancelError, Client, ClientId, ClientSecret, Config, Credentials, Interruption,
-    OutcomeCode as SdkOutcomeCode,
+    CallError, CancelError, Client, ClientId, ClientSecret, Config, Credentials,
+    Executed as SdkExecuted, Interruption, OutcomeCode as SdkOutcomeCode, ProtocolViolation,
 };
 use ostrel_testkit::example_contract::{
-    OrdersClient, OrdersCreateAttachment, OrdersCreateError, OrdersMoveAttachment, pb,
+    OrdersClient, OrdersCreateAttachment, OrdersCreateError, OrdersCreateHandle,
+    OrdersMoveAttachment, pb,
 };
 use ostrel_testkit::stall::{PATIENCE, within};
 use prost::Message as _;
@@ -713,5 +714,147 @@ async fn the_attachment_of_an_op_without_declared_errors_ends_with_its_own_respo
         return Err(format!("the call did not end with a response: {attachment:?}").into());
     };
     assert_eq!(response, acknowledged);
+    Ok(())
+}
+
+fn the_node_ends_it_before_accepting(code: OutcomeCode, executed: Executed) -> Script {
+    Script {
+        at_once: vec![invoke_server_frame::Frame::Final(Final {
+            outcome: Some(Outcome {
+                code: code.into(),
+                executed: executed.into(),
+                attempts: 1,
+                ..Outcome::default()
+            }),
+            payload: Vec::new(),
+            branches: Vec::new(),
+        })],
+        after_release: Vec::new(),
+    }
+}
+
+async fn start_of_a_call_the_node_ended_before_accepting(
+    code: OutcomeCode,
+    executed: Executed,
+) -> Result<Result<OrdersCreateHandle, CallError<OrdersCreateError>>, Box<dyn Error>> {
+    let node = connected(the_node_ends_it_before_accepting(code, executed)).await?;
+    Ok(within(
+        "the start",
+        PATIENCE,
+        OrdersClient::new(&node.client)
+            .create(create_request())
+            .start(),
+    )
+    .await?)
+}
+
+async fn failure_of_a_start_the_node_ended_before_accepting(
+    code: OutcomeCode,
+    executed: Executed,
+) -> Result<(SdkOutcomeCode, SdkExecuted), Box<dyn Error>> {
+    match start_of_a_call_the_node_ended_before_accepting(code, executed).await? {
+        Err(CallError::Ostrel(failure)) => {
+            if let Some(interruption) = failure.interruption() {
+                return Err(
+                    format!("the failure carries an interruption: {interruption:?}").into(),
+                );
+            }
+            Ok((failure.code(), failure.executed()))
+        }
+        other => {
+            Err(format!("the start did not end with the outcome of the node: {other:?}").into())
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_the_node_rejects_before_accepting_ends_rejected_and_not_executed()
+-> Result<(), Box<dyn Error>> {
+    assert_eq!(
+        failure_of_a_start_the_node_ended_before_accepting(OutcomeCode::Rejected, Executed::No)
+            .await?,
+        (SdkOutcomeCode::Rejected, SdkExecuted::No)
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_the_node_throttles_before_accepting_ends_throttled_and_not_executed()
+-> Result<(), Box<dyn Error>> {
+    assert_eq!(
+        failure_of_a_start_the_node_ended_before_accepting(OutcomeCode::Throttled, Executed::No)
+            .await?,
+        (SdkOutcomeCode::Throttled, SdkExecuted::No)
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_whose_key_conflicts_ends_idempotency_conflict_and_not_executed()
+-> Result<(), Box<dyn Error>> {
+    assert_eq!(
+        failure_of_a_start_the_node_ended_before_accepting(
+            OutcomeCode::IdempotencyConflict,
+            Executed::No
+        )
+        .await?,
+        (SdkOutcomeCode::IdempotencyConflict, SdkExecuted::No)
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_whose_result_expired_ends_result_expired_and_not_executed()
+-> Result<(), Box<dyn Error>> {
+    assert_eq!(
+        failure_of_a_start_the_node_ended_before_accepting(
+            OutcomeCode::ResultExpired,
+            Executed::No
+        )
+        .await?,
+        (SdkOutcomeCode::ResultExpired, SdkExecuted::No)
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_the_node_cannot_serve_ends_unavailable_and_not_executed()
+-> Result<(), Box<dyn Error>> {
+    assert_eq!(
+        failure_of_a_start_the_node_ended_before_accepting(OutcomeCode::Unavailable, Executed::No)
+            .await?,
+        (SdkOutcomeCode::Unavailable, SdkExecuted::No)
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_the_node_fails_internally_before_accepting_ends_internal_with_what_the_node_said()
+-> Result<(), Box<dyn Error>> {
+    assert_eq!(
+        failure_of_a_start_the_node_ended_before_accepting(OutcomeCode::Internal, Executed::No)
+            .await?,
+        (SdkOutcomeCode::Internal, SdkExecuted::No)
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_the_node_ends_with_a_response_before_accepting_is_a_violation_of_the_protocol()
+-> Result<(), Box<dyn Error>> {
+    let ended =
+        start_of_a_call_the_node_ended_before_accepting(OutcomeCode::Ok, Executed::Yes).await?;
+
+    let Err(CallError::Ostrel(failure)) = ended else {
+        return Err(format!("the start did not fail: {ended:?}").into());
+    };
+    assert_eq!(failure.code(), SdkOutcomeCode::Internal);
+    assert_eq!(failure.executed(), SdkExecuted::Unknown);
+    assert_eq!(
+        failure.interruption(),
+        Some(&Interruption::Protocol(
+            ProtocolViolation::CompletedBeforeAccepted
+        ))
+    );
     Ok(())
 }
