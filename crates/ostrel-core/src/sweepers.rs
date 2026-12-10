@@ -4,7 +4,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use ostrel_backend::types::{Capabilities, SweepKind};
-use ostrel_backend::{Backend, BackendError};
+use ostrel_backend::{Backend, BackendError, Clock};
 use ostrel_config::HousekeepingConfig;
 
 use crate::jitter::{IntervalJitter, jittered};
@@ -55,6 +55,8 @@ pub fn sweep_interval(capabilities: &Capabilities, housekeeping: &HousekeepingCo
 /// sweeps on its own schedule and two that sweep at once delete each record once.
 pub struct Sweepers<'a> {
     backend: &'a dyn Backend,
+    #[expect(dead_code, reason = "the tick moves onto it in the next change")]
+    clock: &'a dyn Clock,
     batch: u32,
     interval: Duration,
     jitter: IntervalJitter<'a>,
@@ -63,11 +65,13 @@ pub struct Sweepers<'a> {
 impl<'a> Sweepers<'a> {
     pub fn new(
         backend: &'a dyn Backend,
+        clock: &'a dyn Clock,
         housekeeping: &HousekeepingConfig,
         jitter: IntervalJitter<'a>,
     ) -> Self {
         Self {
             backend,
+            clock,
             batch: housekeeping.sweep_batch,
             interval: sweep_interval(backend.capabilities(), housekeeping),
             jitter,

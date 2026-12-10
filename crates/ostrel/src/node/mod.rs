@@ -596,7 +596,12 @@ async fn housekeeping_loops(loops: Loops<'_>) {
         IntervalJitter::UNIFORM,
     )
     .measured_by(metrics);
-    let sweepers = Sweepers::new(backend, &config.housekeeping, IntervalJitter::UNIFORM);
+    let sweepers = Sweepers::new(
+        backend,
+        clock.local(),
+        &config.housekeeping,
+        IntervalJitter::UNIFORM,
+    );
     let [
         node_lease,
         dispatch,

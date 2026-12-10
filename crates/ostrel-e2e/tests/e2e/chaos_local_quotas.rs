@@ -313,9 +313,9 @@ async fn play_rate(schedule: Schedule, burst: usize) -> Test {
     .await?;
     let before_the_sweeps = cluster.clock_now()?;
     cluster.until_sweeps_passed(SweepKind::Nodes).await?;
-    let swept_by = Duration::from_micros(
-        u64::try_from(cluster.clock_now()?.unix_micros() - before_the_sweeps.unix_micros())?,
-    );
+    let swept_by = Duration::from_micros(u64::try_from(
+        cluster.clock_now()?.unix_micros() - before_the_sweeps.unix_micros(),
+    )?);
 
     let survivor = cluster.client(schedule.survivor()).await?;
     let later = move_call(&Behaviour::Answer, "rate-later", CALL_TIMEOUT)?;

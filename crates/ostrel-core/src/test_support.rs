@@ -1340,6 +1340,19 @@ pub(crate) fn auto_local_clock() -> Arc<AutoClock> {
     ))
 }
 
+/// Yields until exactly one task waits on `clock`, which is when a loop that waits on the clock has reached
+/// its wait, whether its first or the one after a pass. Nothing but the clock can end the wait, so the yields
+/// are a failure bound that says what never happened, and not a duration anything is ordered by.
+pub(crate) async fn until_waiting_on(clock: &ManualClock, who: &str) {
+    for _ in 0..10_000 {
+        if clock.sleepers() == 1 {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("{who} never waited on the clock it was given");
+}
+
 pub(crate) fn local_clock() -> Arc<ManualClock> {
     Arc::new(ManualClock::new(
         Ts::try_from(LOCAL_START_MICROS).expect("test time is valid"),
