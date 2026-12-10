@@ -43,9 +43,10 @@ clock. The cancel authorisation (`Cancellations`) and the registry pipeline's ow
 `Clock::wall_now` of the clock they are given, the node's local clock in the node and the system clock in
 `ostrel contract`, and the token endpoint's limiter takes its time from the closure the composition root hands the
 routes, which reads the node's clock. The freshness window of `/readyz` and the probe that stamps it are on one
-clock: `Readiness` holds the node's clock, stamps and judges on it, and the probe loop waits on it through
-`wait_on`, announced as `backend-probe`; the probe interval is shorter than the window, which a constant assertion
-pins. ADR 0224 records the decisions of that stage.
+clock: `Readiness` holds the node's clock, stamps and judges on its monotonic reading (ADR 0224), and the probe loop
+waits on it through `wait_on`, announced as `backend-probe`; the probe interval is shorter than the window, which a
+constant assertion pins. This overrides the item of ADR 0176 that leaves the readiness probe cadence on the runtime's
+timer for good: the cadence is on the Clock port. ADR 0224 records the decisions of that stage.
 
 Still on the runtime's timer after this decision, each with the reason or the stage that takes it: the responder
 credit timings and the claim hold; the claim replay window of the responders and the handling window of a reaper
