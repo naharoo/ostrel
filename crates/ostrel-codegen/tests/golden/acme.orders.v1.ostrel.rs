@@ -562,7 +562,10 @@ impl OrdersCreateCall {
         let (ostrel, call, progress) = self.prepared()?;
         match ostrel.start(call).await {
             Ok(Attachment::Running(inner)) => Ok(OrdersCreateHandle { inner, progress }),
-            Ok(Attachment::Ended(_ended)) => Err(interrupted(Interruption::Protocol(
+            Ok(Attachment::Ended(Completion::Failed(failure))) => {
+                Err(CallError::Ostrel(failure))
+            }
+            Ok(Attachment::Ended(_decided)) => Err(interrupted(Interruption::Protocol(
                 ProtocolViolation::CompletedBeforeAccepted,
             ))),
             Err(failure) => Err(CallError::Ostrel(failure)),
@@ -788,7 +791,10 @@ impl OrdersAmendCall {
         let (ostrel, call, progress) = self.prepared()?;
         match ostrel.start(call).await {
             Ok(Attachment::Running(inner)) => Ok(OrdersAmendHandle { inner, progress }),
-            Ok(Attachment::Ended(_ended)) => Err(interrupted(Interruption::Protocol(
+            Ok(Attachment::Ended(Completion::Failed(failure))) => {
+                Err(CallError::Ostrel(failure))
+            }
+            Ok(Attachment::Ended(_decided)) => Err(interrupted(Interruption::Protocol(
                 ProtocolViolation::CompletedBeforeAccepted,
             ))),
             Err(failure) => Err(CallError::Ostrel(failure)),
@@ -1011,7 +1017,10 @@ impl OrdersRestockCall {
         let (ostrel, call, progress) = self.prepared()?;
         match ostrel.start(call).await {
             Ok(Attachment::Running(inner)) => Ok(OrdersRestockHandle { inner, progress }),
-            Ok(Attachment::Ended(_ended)) => Err(interrupted(Interruption::Protocol(
+            Ok(Attachment::Ended(Completion::Failed(failure))) => {
+                Err(CallError::Ostrel(failure))
+            }
+            Ok(Attachment::Ended(_decided)) => Err(interrupted(Interruption::Protocol(
                 ProtocolViolation::CompletedBeforeAccepted,
             ))),
             Err(failure) => Err(CallError::Ostrel(failure)),
@@ -1210,7 +1219,10 @@ impl OrdersCancelCall {
         let (ostrel, call, progress) = self.prepared()?;
         match ostrel.start(call).await {
             Ok(Attachment::Running(inner)) => Ok(OrdersCancelHandle { inner, progress }),
-            Ok(Attachment::Ended(_ended)) => Err(interrupted(Interruption::Protocol(
+            Ok(Attachment::Ended(Completion::Failed(failure))) => {
+                Err(CallError::Ostrel(failure))
+            }
+            Ok(Attachment::Ended(_decided)) => Err(interrupted(Interruption::Protocol(
                 ProtocolViolation::CompletedBeforeAccepted,
             ))),
             Err(failure) => Err(CallError::Ostrel(failure)),
@@ -1411,7 +1423,10 @@ impl OrdersReserveCall {
         let (ostrel, call, progress) = self.prepared()?;
         match ostrel.start(call).await {
             Ok(Attachment::Running(inner)) => Ok(OrdersReserveHandle { inner, progress }),
-            Ok(Attachment::Ended(_ended)) => Err(interrupted(Interruption::Protocol(
+            Ok(Attachment::Ended(Completion::Failed(failure))) => {
+                Err(CallError::Ostrel(failure))
+            }
+            Ok(Attachment::Ended(_decided)) => Err(interrupted(Interruption::Protocol(
                 ProtocolViolation::CompletedBeforeAccepted,
             ))),
             Err(failure) => Err(CallError::Ostrel(failure)),
@@ -1606,7 +1621,10 @@ impl OrdersTrackCall {
         let (ostrel, call, progress) = self.prepared()?;
         match ostrel.start(call).await {
             Ok(Attachment::Running(inner)) => Ok(OrdersTrackHandle { inner, progress }),
-            Ok(Attachment::Ended(_ended)) => Err(interrupted(Interruption::Protocol(
+            Ok(Attachment::Ended(Completion::Failed(failure))) => {
+                Err(CallError::Ostrel(failure))
+            }
+            Ok(Attachment::Ended(_decided)) => Err(interrupted(Interruption::Protocol(
                 ProtocolViolation::CompletedBeforeAccepted,
             ))),
             Err(failure) => Err(CallError::Ostrel(failure)),
@@ -1801,7 +1819,10 @@ impl OrdersMoveCall {
         let (ostrel, call, progress) = self.prepared()?;
         match ostrel.start(call).await {
             Ok(Attachment::Running(inner)) => Ok(OrdersMoveHandle { inner, progress }),
-            Ok(Attachment::Ended(_ended)) => Err(interrupted(Interruption::Protocol(
+            Ok(Attachment::Ended(Completion::Failed(failure))) => {
+                Err(CallError::Ostrel(failure))
+            }
+            Ok(Attachment::Ended(_decided)) => Err(interrupted(Interruption::Protocol(
                 ProtocolViolation::CompletedBeforeAccepted,
             ))),
             Err(failure) => Err(CallError::Ostrel(failure)),
@@ -2148,7 +2169,10 @@ impl QuotesCreateCall {
         let (ostrel, call, progress) = self.prepared()?;
         match ostrel.start(call).await {
             Ok(Attachment::Running(inner)) => Ok(QuotesCreateHandle { inner, progress }),
-            Ok(Attachment::Ended(_ended)) => Err(interrupted(Interruption::Protocol(
+            Ok(Attachment::Ended(Completion::Failed(failure))) => {
+                Err(CallError::Ostrel(failure))
+            }
+            Ok(Attachment::Ended(_decided)) => Err(interrupted(Interruption::Protocol(
                 ProtocolViolation::CompletedBeforeAccepted,
             ))),
             Err(failure) => Err(CallError::Ostrel(failure)),
@@ -2372,7 +2396,10 @@ impl QuotesPriceCall {
         let (ostrel, call, progress) = self.prepared()?;
         match ostrel.start(call).await {
             Ok(Attachment::Running(inner)) => Ok(QuotesPriceHandle { inner, progress }),
-            Ok(Attachment::Ended(_ended)) => Err(interrupted(Interruption::Protocol(
+            Ok(Attachment::Ended(Completion::Failed(failure))) => {
+                Err(CallError::Ostrel(failure))
+            }
+            Ok(Attachment::Ended(_decided)) => Err(interrupted(Interruption::Protocol(
                 ProtocolViolation::CompletedBeforeAccepted,
             ))),
             Err(failure) => Err(CallError::Ostrel(failure)),
@@ -2820,7 +2847,10 @@ impl LedgerPostCall {
         let (ostrel, call, progress) = self.prepared()?;
         match ostrel.start(call).await {
             Ok(Attachment::Running(inner)) => Ok(LedgerPostHandle { inner, progress }),
-            Ok(Attachment::Ended(_ended)) => Err(interrupted(Interruption::Protocol(
+            Ok(Attachment::Ended(Completion::Failed(failure))) => {
+                Err(CallError::Ostrel(failure))
+            }
+            Ok(Attachment::Ended(_decided)) => Err(interrupted(Interruption::Protocol(
                 ProtocolViolation::CompletedBeforeAccepted,
             ))),
             Err(failure) => Err(CallError::Ostrel(failure)),
@@ -3020,7 +3050,10 @@ impl LedgerNoteCall {
         let (ostrel, call, progress) = self.prepared()?;
         match ostrel.start(call).await {
             Ok(Attachment::Running(inner)) => Ok(LedgerNoteHandle { inner, progress }),
-            Ok(Attachment::Ended(_ended)) => Err(interrupted(Interruption::Protocol(
+            Ok(Attachment::Ended(Completion::Failed(failure))) => {
+                Err(CallError::Ostrel(failure))
+            }
+            Ok(Attachment::Ended(_decided)) => Err(interrupted(Interruption::Protocol(
                 ProtocolViolation::CompletedBeforeAccepted,
             ))),
             Err(failure) => Err(CallError::Ostrel(failure)),
@@ -3219,7 +3252,10 @@ impl LedgerCountCall {
         let (ostrel, call, progress) = self.prepared()?;
         match ostrel.start(call).await {
             Ok(Attachment::Running(inner)) => Ok(LedgerCountHandle { inner, progress }),
-            Ok(Attachment::Ended(_ended)) => Err(interrupted(Interruption::Protocol(
+            Ok(Attachment::Ended(Completion::Failed(failure))) => {
+                Err(CallError::Ostrel(failure))
+            }
+            Ok(Attachment::Ended(_decided)) => Err(interrupted(Interruption::Protocol(
                 ProtocolViolation::CompletedBeforeAccepted,
             ))),
             Err(failure) => Err(CallError::Ostrel(failure)),
@@ -3418,7 +3454,10 @@ impl LedgerSettleCall {
         let (ostrel, call, progress) = self.prepared()?;
         match ostrel.start(call).await {
             Ok(Attachment::Running(inner)) => Ok(LedgerSettleHandle { inner, progress }),
-            Ok(Attachment::Ended(_ended)) => Err(interrupted(Interruption::Protocol(
+            Ok(Attachment::Ended(Completion::Failed(failure))) => {
+                Err(CallError::Ostrel(failure))
+            }
+            Ok(Attachment::Ended(_decided)) => Err(interrupted(Interruption::Protocol(
                 ProtocolViolation::CompletedBeforeAccepted,
             ))),
             Err(failure) => Err(CallError::Ostrel(failure)),
@@ -3622,7 +3661,10 @@ impl LedgerCloseCall {
         let (ostrel, call, progress) = self.prepared()?;
         match ostrel.start(call).await {
             Ok(Attachment::Running(inner)) => Ok(LedgerCloseHandle { inner, progress }),
-            Ok(Attachment::Ended(_ended)) => Err(interrupted(Interruption::Protocol(
+            Ok(Attachment::Ended(Completion::Failed(failure))) => {
+                Err(CallError::Ostrel(failure))
+            }
+            Ok(Attachment::Ended(_decided)) => Err(interrupted(Interruption::Protocol(
                 ProtocolViolation::CompletedBeforeAccepted,
             ))),
             Err(failure) => Err(CallError::Ostrel(failure)),

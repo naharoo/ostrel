@@ -1604,7 +1604,9 @@ fn a_call_that_is_not_a_broadcast_starts_into_the_handle_of_the_accepted_call() 
          let (ostrel, call, progress) = self.prepared()?;\n        \
          match ostrel.start(call).await {\n            \
          Ok(Attachment::Running(inner)) => Ok(OrdersCreateHandle { inner, progress }),\n            \
-         Ok(Attachment::Ended(_ended)) => Err(interrupted(Interruption::Protocol(\n                \
+         Ok(Attachment::Ended(Completion::Failed(failure))) => {\n                \
+         Err(CallError::Ostrel(failure))\n            }\n            \
+         Ok(Attachment::Ended(_decided)) => Err(interrupted(Interruption::Protocol(\n                \
          ProtocolViolation::CompletedBeforeAccepted,\n            ))),\n            \
          Err(failure) => Err(CallError::Ostrel(failure)),\n        }\n    }",
     );
