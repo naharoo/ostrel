@@ -88,7 +88,7 @@ end
 -- backs off for, before the deadline. The unicast branch of a call is failed as the call is.
 if kind == 'fail_branch' and branch ~= UNICAST then
   if not call.dispatched or call.decided or call.state ~= 'BACKOFF' or number ~= call.current_attempt
-    or now >= call.deadline then
+    or now >= call.deadline or retry_pending(call, now) then
     return {'stale'}
   end
   if upon.kind == 'retry' then
@@ -118,6 +118,9 @@ end
 if kind == 'fail_unclaimed' then
   local unclaimed = call.state == 'ADMITTED' or call.state == 'WAITING' or call.state == 'BACKOFF'
   if call.dispatched or not unclaimed or number ~= call.current_attempt or now >= call.deadline then
+    return {'stale'}
+  end
+  if retry_pending(call, now) then
     return {'stale'}
   end
   if call.state == 'WAITING' and call.wait_until and now < call.wait_until and source.code ~= 'INCOMPLETE' then

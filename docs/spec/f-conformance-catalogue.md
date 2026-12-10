@@ -161,3 +161,4 @@ F327 a claim over an invocation that avoids its Session takes nothing and says i
 F328 a claim that finds nothing for anyone (an empty queue, an invocation only another group may claim, an invocation whose queue expiry has come) says it passed over nothing
 F329 a claim that took one invocation and passed over another that avoids its Session says both
 F330 a claim sent again answers what the first send answered, passing over included, and starts no attempt
+F331 a failure of an unclaimed attempt (of a call or of a Broadcast's branch) that backs off for a retry which is not due is stale, one microsecond before the retry's time as at once, and applies at the retry's time

@@ -725,6 +725,16 @@ local function retried_outcome_row(outcome)
   return {outcome.code, outcome.executed or 'EXECUTED_UNSPECIFIED', tonumber(outcome.attempts or '0'), outcome.details or ''}
 end
 
+-- Whether the branch backs off for a retry that is not due at `now`. The entry's own time is not the retry's once a
+-- reaper has claimed it, so the retry's time is kept on the call.
+local function retry_pending(view, now)
+  if view.state ~= 'BACKOFF' then
+    return false
+  end
+  local due = tonumber(redis.call('HGET', view.key, branch_field(view.branch, 'retry_due')))
+  return due ~= nil and due > now
+end
+
 -- Sends the call to BACKOFF with its next attempt due at `at`: the attempt that ended, or never started, is followed
 -- by the next number. `retried_after` is the outcome of that attempt.
 local function back_off(call, at, retried_after)

@@ -147,6 +147,21 @@ pub async fn f331_a_failure_of_an_unclaimed_attempt_that_backs_off_is_stale_unti
 
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
+    let backed_off = eu_backed_off(&fixture).await?;
+    let id = backed_off.call.call_id;
+    let before = record_of(backend, &id).await?;
+    for next in [Next::Final, Next::RetryAt(later(backed_off.retry_at, BACKOFF))] {
+        assert_eq!(
+            backend.resolve(branch_failure(id, "eu", 2, next)).await?,
+            Transition::Stale,
+            "a failure of a branch that backs off for a retry due at {:?} is stale before then",
+            backed_off.retry_at
+        );
+    }
+    assert_eq!(record_of(backend, &id).await?, before, "the call is untouched");
+
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
     let call = admitted(backend).await?;
     backend
         .resolve(unclaimed_failure(
@@ -292,6 +307,7 @@ pub async fn f193_a_failure_of_an_attempt_that_is_not_the_current_one_is_stale<
         before,
         "the call is untouched"
     );
+    fixture.clock().set(retry_at)?;
     assert_eq!(
         backend
             .resolve(unclaimed_failure(
@@ -314,7 +330,7 @@ pub async fn f193_a_failure_of_an_attempt_that_is_not_the_current_one_is_stale<
             ),
             Vec::new()
         ),
-        "the failure of the current attempt ends the call"
+        "the failure of the current attempt, once its retry is due, ends the call"
     );
     Ok(())
 }
@@ -780,6 +796,7 @@ pub async fn f213_two_failures_of_one_unclaimed_attempt_of_a_branch_apply_once<
     let backed_off = eu_backed_off(&fixture).await?;
     let id = backed_off.call.call_id;
     let next_retry = later(backed_off.retry_at, BACKOFF);
+    fixture.clock().set(backed_off.retry_at)?;
 
     assert!(
         matches!(

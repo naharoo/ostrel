@@ -631,6 +631,7 @@ async fn f236_failure_the_core_decided<F: BackendFactory>(
         )
         .await?;
     let mut events = backend.subscribe(&[Channel::Call(id)]).await?;
+    fixture.clock().set(later(conformance_start(), BACKOFF))?;
     let failed = backend
         .resolve(Resolve {
             reason: fail(OutcomeCode::NoResponders, ""),
