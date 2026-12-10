@@ -859,7 +859,7 @@ async fn a_wake_held_for_a_microsecond_less_than_the_hold_stays_with_its_registr
     node.enqueue(CREATE, queue("eu"));
     let first = node.woken();
 
-    node.pass(HOLD - A_MICROSECOND);
+    node.pass(HOLD.checked_sub(A_MICROSECOND).unwrap());
     let before = node.woken();
     node.pass(A_MICROSECOND);
 
@@ -876,7 +876,7 @@ async fn a_wake_whose_claim_began_in_time_is_never_passed_on_by_the_hold() {
     node.register(R2, "eu", &[CREATE], true).await;
     node.enqueue(CREATE, queue("eu"));
     let first = node.woken();
-    node.pass(HOLD - A_MICROSECOND);
+    node.pass(HOLD.checked_sub(A_MICROSECOND).unwrap());
     node.claim_began(R1);
 
     node.pass(HOLD);

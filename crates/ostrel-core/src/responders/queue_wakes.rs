@@ -134,8 +134,8 @@ impl QueueWakes {
     #[must_use]
     pub fn new(clock: Arc<dyn Clock>) -> Self {
         Self {
-            clock: Arc::clone(&clock),
             state: Mutex::new(State::new(Arc::clone(&clock))),
+            clock,
             opened: tokio::sync::Notify::new(),
             ended: tokio::sync::Notify::new(),
         }
@@ -911,7 +911,7 @@ impl Slot {
     fn owed(&self) -> Vec<Wake> {
         match &self.phase {
             Phase::Woken(_) if self.released => Vec::new(),
-            phase => phase.owed(),
+            Phase::Idle | Phase::Woken(_) | Phase::Claiming { .. } => self.phase.owed(),
         }
     }
 
