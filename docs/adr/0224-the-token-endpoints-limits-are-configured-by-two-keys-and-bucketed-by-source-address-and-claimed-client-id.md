@@ -49,8 +49,11 @@ composition root's closures for tokens, the Admin API and the token endpoint rea
 `SystemTime::now()` is left in the non-test code of `ostrel-core`, `ostrel-registry`, `ostrel` and `ostrel-auth`;
 `ostrel-backend`'s system clock is the one place the host's wall clock is read.
 
-**`/readyz`.** `Readiness` holds the node's clock. The Backend's answer is stamped and judged on it, so the window and
-the cadence of the probe that stamps it cannot be on two clocks. The invariant: the probe interval (2 s) is shorter
+**`/readyz`.** `Readiness` holds the node's clock. The Backend's answer is stamped and judged on its monotonic
+reading (`Clock::monotonic_now`: the system clock backs it with the monotonic time since its origin, a clock that only
+tests move reads its own time), never on `Clock::now`, which on the system clock follows a forward step of the host's
+wall clock: a step of an hour must neither age a healthy Backend into a 503 nor freshen a quiet one. The window and
+the cadence of the probe that stamps it are on one clock. The invariant: the probe interval (2 s) is shorter
 than the freshness window (5 s), on one clock, so `/readyz` cannot turn to 503 between a move of the clock and the
 next probe except for the instant the probe takes to run. A move smaller than the window keeps 200; a move past it
 with the probe held gives 503; the probe released gives 200. The probe loop announces its wait as `backend-probe`.
@@ -58,7 +61,8 @@ with the probe held gives 503; the probe released gives 200. The probe loop anno
 ## Consequences
 
 An operator can tune the limit, and a scenario can pin its number and the instant a slot refills. The lock-out above
-is accepted until the maintainer decides between the two costs. A node on the system clock behaves as before, and on a
+is accepted until the maintainer decides between the two costs. A node on the system clock judges `/readyz` on its monotonic reading, which a step of the host's wall clock does
+not move, and on a
 manual clock `/readyz` is judged by the clock a scenario moves: a move past the window is followed by a probe the
 scenario can order on.
 
