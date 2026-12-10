@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use ostrel_auth::client::{
     AccessTokenSettings, AccessTokenSettingsError, AccessTokens, ClientAuth, ClientRegistry,
-    ClientRegistryError, SigningKeySet, SigningKeysError, expand_clients_files, read_clients_file,
+    ClientRegistryError, SigningKeySet, SigningKeysError, TokenLimitsRefused, expand_clients_files,
+    read_clients_file,
 };
 use ostrel_auth::client::{Federation, TokenEndpointLimits};
 use ostrel_config::{ClusterConfig, SecretResolutionError, SecretSource};
@@ -20,6 +21,8 @@ pub enum ClientAuthUnavailable {
     Registry(#[from] ClientRegistryError),
     #[error("auth.client: {0}")]
     AccessTokens(#[from] AccessTokenSettingsError),
+    #[error("auth.client: {0}")]
+    TokenLimits(#[from] TokenLimitsRefused),
 }
 
 /// The client auth of a node, with the token endpoint's limits every Listener and the control port share.
@@ -51,6 +54,6 @@ pub fn client_auth(
             AccessTokens::new(settings, keys),
             federation,
         )),
-        limits: Arc::new(TokenEndpointLimits::from_config(client)),
+        limits: Arc::new(TokenEndpointLimits::from_config(client)?),
     }))
 }

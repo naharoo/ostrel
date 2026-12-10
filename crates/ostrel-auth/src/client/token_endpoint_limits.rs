@@ -4,7 +4,7 @@ use std::time::SystemTime;
 
 use ostrel_config::ClientAuthConfig;
 
-use super::rate_limit::{RateLimit, RateLimited, RateLimiter};
+use super::rate_limit::{RateLimit, RateLimited, RateLimiter, TokenLimitsRefused};
 
 const DEFAULT_REQUESTS_PER_SECOND: NonZeroU32 = NonZeroU32::new(20).unwrap();
 const DEFAULT_BURST: NonZeroU32 = NonZeroU32::new(40).unwrap();
@@ -18,14 +18,12 @@ pub struct TokenEndpointLimits {
 }
 
 impl TokenEndpointLimits {
-    /// The limits `client` configures.
-    ///
-    /// A zero rate or burst, which validation refuses, is read as the default rather than as no limit.
-    pub fn from_config(client: &ClientAuthConfig) -> Self {
-        Self::new(RateLimit::new(
+    /// The limits `client` configures, or the rules its rate and burst break.
+    pub fn from_config(client: &ClientAuthConfig) -> Result<Self, TokenLimitsRefused> {
+        Ok(Self::new(RateLimit::new(
             NonZeroU32::new(client.token_rate_per_second).unwrap_or(DEFAULT_REQUESTS_PER_SECOND),
             NonZeroU32::new(client.token_burst).unwrap_or(DEFAULT_BURST),
-        ))
+        )?))
     }
 
     pub fn new(limit: RateLimit) -> Self {
@@ -47,7 +45,7 @@ impl TokenEndpointLimits {
 
 impl Default for TokenEndpointLimits {
     fn default() -> Self {
-        Self::new(RateLimit::new(DEFAULT_REQUESTS_PER_SECOND, DEFAULT_BURST))
+        Self::new(RateLimit::of(DEFAULT_REQUESTS_PER_SECOND, DEFAULT_BURST))
     }
 }
 

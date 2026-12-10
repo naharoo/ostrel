@@ -1,4 +1,4 @@
-use super::{Report, UniqueNames, ViolationKind};
+use super::{Report, UniqueNames, Violation, ViolationKind};
 use crate::{AuthConfig, ClientAuthConfig, ControlAuthConfig, TokenIssuer};
 
 pub(super) fn check(auth: &AuthConfig, report: &mut Report) {
@@ -14,14 +14,20 @@ pub(super) fn check(auth: &AuthConfig, report: &mut Report) {
 }
 
 /// The finest steady rate a node spaces: one request a microsecond, the resolution of the time it reads.
-const MAX_TOKEN_RATE_PER_SECOND: u32 = 1_000_000;
+pub const MAX_TOKEN_RATE_PER_SECOND: u32 = 1_000_000;
 
-fn check_client(client: &ClientAuthConfig, report: &mut Report) {
-    report.positive(
-        "auth.client.token_rate_per_second",
-        client.token_rate_per_second,
-    );
-    if client.token_rate_per_second > MAX_TOKEN_RATE_PER_SECOND {
+/// The most requests the token endpoint admits at one instant, whatever the rate.
+pub const MAX_TOKEN_BURST: u32 = 10_000;
+
+/// How many seconds of the steady rate the burst may hold at most.
+pub const MAX_TOKEN_BURST_SECONDS: u32 = 60;
+
+/// The rules of the token endpoint's rate and burst, which validation and the limiter's constructor share so
+/// that no path builds a limit that admits everything.
+pub fn token_limit_violations(rate_per_second: u32, burst: u32) -> Vec<Violation> {
+    let mut report = Report::default();
+    report.positive("auth.client.token_rate_per_second", rate_per_second);
+    if rate_per_second > MAX_TOKEN_RATE_PER_SECOND {
         report.push(
             "auth.client.token_rate_per_second",
             ViolationKind::TooLarge {
@@ -29,7 +35,15 @@ fn check_client(client: &ClientAuthConfig, report: &mut Report) {
             },
         );
     }
-    report.positive("auth.client.token_burst", client.token_burst);
+    report.positive("auth.client.token_burst", burst);
+    report.0
+}
+
+fn check_client(client: &ClientAuthConfig, report: &mut Report) {
+    report.0.extend(token_limit_violations(
+        client.token_rate_per_second,
+        client.token_burst,
+    ));
     let mut federation_names = UniqueNames::default();
     for (index, entry) in client.federation.iter().enumerate() {
         federation_names.check(

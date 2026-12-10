@@ -16,6 +16,13 @@ pub struct RateLimit {
     burst_tolerance: Duration,
 }
 
+/// A rate or burst of the token endpoint that the config rules refuse, which no limit is built from.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("the token endpoint limits are refused: {}", .violations.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))]
+pub struct TokenLimitsRefused {
+    pub violations: Vec<ostrel_config::Violation>,
+}
+
 /// A request over its limit, and how long until the limit admits one again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("rate limited; retry after {retry_after:?}")]
@@ -39,8 +46,13 @@ struct LimiterState<K> {
 }
 
 impl RateLimit {
-    /// The emission interval is a whole number of nanoseconds, rounded down.
-    pub const fn new(per_second: NonZeroU32, burst: NonZeroU32) -> Self {
+    pub fn new(per_second: NonZeroU32, burst: NonZeroU32) -> Result<Self, TokenLimitsRefused> {
+        Ok(Self::of(per_second, burst))
+    }
+
+    /// The emission interval is a whole number of nanoseconds, rounded down; the caller has seen to it that the
+    /// rate is one the rules of the token endpoint's limits allow.
+    pub(super) const fn of(per_second: NonZeroU32, burst: NonZeroU32) -> Self {
         let emission_interval = Duration::from_nanos(NANOS_PER_SECOND / per_second.get() as u64);
         Self {
             emission_interval,

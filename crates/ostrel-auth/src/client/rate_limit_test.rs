@@ -1,6 +1,8 @@
 use std::num::NonZeroU32;
 use std::time::{Duration, SystemTime};
 
+use ostrel_config::ViolationKind;
+
 use super::*;
 
 const START: u64 = 1_800_000_000;
@@ -14,6 +16,69 @@ fn limit(per_second: u32, burst: u32) -> RateLimit {
         NonZeroU32::new(per_second).unwrap(),
         NonZeroU32::new(burst).unwrap(),
     )
+    .unwrap()
+}
+
+fn refused(per_second: u32, burst: u32) -> Vec<(String, ViolationKind)> {
+    RateLimit::new(
+        NonZeroU32::new(per_second).unwrap(),
+        NonZeroU32::new(burst).unwrap(),
+    )
+    .expect_err("the rules refuse this limit")
+    .violations
+    .iter()
+    .map(|violation| (violation.key().to_owned(), violation.kind().clone()))
+    .collect()
+}
+
+#[test]
+fn a_rate_a_node_cannot_space_is_refused_and_no_limit_is_built() {
+    assert_eq!(
+        refused(u32::MAX, 1),
+        [(
+            "auth.client.token_rate_per_second".to_owned(),
+            ViolationKind::TooLarge { limit: 1_000_000 }
+        )]
+    );
+    assert_eq!(
+        refused(1_000_000_001, 1),
+        [(
+            "auth.client.token_rate_per_second".to_owned(),
+            ViolationKind::TooLarge { limit: 1_000_000 }
+        )]
+    );
+}
+
+#[test]
+fn a_burst_over_the_ceiling_of_its_rate_is_refused() {
+    assert_eq!(
+        refused(1, 61),
+        [(
+            "auth.client.token_burst".to_owned(),
+            ViolationKind::TooLarge { limit: 60 }
+        )]
+    );
+    assert_eq!(
+        refused(1_000_000, u32::MAX),
+        [(
+            "auth.client.token_burst".to_owned(),
+            ViolationKind::TooLarge { limit: 10_000 }
+        )]
+    );
+}
+
+#[test]
+fn the_largest_limit_the_rules_allow_is_built() {
+    assert_eq!(
+        RateLimit::new(
+            NonZeroU32::new(1_000_000).unwrap(),
+            NonZeroU32::new(10_000).unwrap()
+        ),
+        Ok(RateLimit::of(
+            NonZeroU32::new(1_000_000).unwrap(),
+            NonZeroU32::new(10_000).unwrap()
+        ))
+    );
 }
 
 fn admit_times(limiter: &RateLimiter<String>, key: &str, times: u32, now: SystemTime) {
