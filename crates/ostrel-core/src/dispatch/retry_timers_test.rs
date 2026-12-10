@@ -439,7 +439,8 @@ mod the_timer {
     use super::*;
 
     #[tokio::test]
-    async fn dispatches_the_retry_when_the_clock_reaches_its_instant_plus_the_grace_and_not_before() {
+    async fn dispatches_the_retry_when_the_clock_reaches_its_instant_plus_the_grace_and_not_before()
+    {
         let node = Node::backing_off().await;
         let due = node.retry_at();
         let (timers, queue) = retry_timers();
@@ -771,7 +772,7 @@ mod the_timer_of_a_retry_that_was_replaced {
         let node = Node::backing_off().await;
         let stale = node.armed();
         node.fixture.backend.set_members(&create(), Vec::new());
-        node.advance_to(stale.at);
+        node.advance_to(fires_at(stale.at));
         let call = node.call().await;
         let again = node
             .dispatcher()
@@ -787,7 +788,9 @@ mod the_timer_of_a_retry_that_was_replaced {
 
         timers.arm(stale);
         drop(timers);
-        node.dispatcher().serve_retry_timers(queue).await;
+        tokio::time::timeout(GATE_GRACE, node.dispatcher().serve_retry_timers(queue))
+            .await
+            .expect("the timer of the replaced retry ends once it has read the call");
 
         let calls: Vec<String> = node
             .fixture

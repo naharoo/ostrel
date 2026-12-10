@@ -167,7 +167,16 @@ impl Dispatcher<'_> {
 
     /// Waits for the retry's instant, then dispatches it. A failure is the reaper's to finish.
     async fn fire(&self, retry: ArmedRetry) {
-        if !self.sleep_until_backend_time(retry.at).await {
+        let wakes_at = Ts::try_from(
+            retry
+                .at
+                .unix_micros()
+                .saturating_add(i64::try_from(RETRY_TIMER_GRACE.as_micros()).unwrap_or(i64::MAX)),
+        );
+        let Ok(wakes_at) = wakes_at else {
+            return;
+        };
+        if !self.sleep_until_backend_time(wakes_at).await {
             return;
         }
         match self.retry_timer_due(&retry).await {
