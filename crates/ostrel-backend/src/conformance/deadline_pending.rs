@@ -7,7 +7,8 @@ use ostrel_proto::identifiers::{AttemptRef, CallId};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::retrying::{
-    ONE_MICROSECOND, TimedOut, branch_of, by_id, cancel_request, deadline_of, lost,
+    ONE_MICROSECOND, TimedOut, branch_of, by_id, cancel_request, deadline_of, dispatch_attempt,
+    lost, queue_expired,
 };
 use super::samples::{ATTEMPT_LEASE_TTL, earlier, later};
 use super::scenarios::{app_error, call_outcome, ok_result, record_of};
@@ -20,37 +21,52 @@ const AFTER_THE_DEADLINE: Duration = Duration::from_secs(1);
 
 /// How attempt 2 ends for good while attempt 1, which a timer stopped, is still stopping.
 #[derive(Clone, Copy)]
-enum AnotherEnd {
+pub(super) enum AnotherEnd {
     HandlerFailed,
     LeaseLost,
     RetryableErrorWithNoRetryLeft,
+    /// The queue of attempt 2 expired before a responder claimed it; the code is the one the expiry decided.
+    QueueExpired(OutcomeCode),
 }
 
 impl AnotherEnd {
-    const ALL: [Self; 3] = [
+    pub(super) const ALL: [Self; 5] = [
         Self::HandlerFailed,
         Self::LeaseLost,
         Self::RetryableErrorWithNoRetryLeft,
+        Self::QueueExpired(OutcomeCode::Overloaded),
+        Self::QueueExpired(OutcomeCode::NoResponders),
     ];
-    const NOT_PRODUCED: [Self; 2] = [Self::HandlerFailed, Self::LeaseLost];
-    const PRODUCED: [Self; 1] = [Self::RetryableErrorWithNoRetryLeft];
+    pub(super) const NOT_PRODUCED: [Self; 4] = [
+        Self::HandlerFailed,
+        Self::LeaseLost,
+        Self::QueueExpired(OutcomeCode::Overloaded),
+        Self::QueueExpired(OutcomeCode::NoResponders),
+    ];
+    pub(super) const PRODUCED: [Self; 1] = [Self::RetryableErrorWithNoRetryLeft];
 
-    fn what(self) -> &'static str {
+    pub(super) fn what(self) -> &'static str {
         match self {
             Self::HandlerFailed => "a handler that failed",
             Self::LeaseLost => "a lost lease",
             Self::RetryableErrorWithNoRetryLeft => "a retryable error with no retry left",
+            Self::QueueExpired(OutcomeCode::Overloaded) => "a queue that expired as OVERLOADED",
+            Self::QueueExpired(_) => "a queue that expired as NO_RESPONDERS",
         }
     }
 
-    fn code(self) -> OutcomeCode {
+    pub(super) fn code(self) -> OutcomeCode {
         match self {
             Self::HandlerFailed => OutcomeCode::ResponderFailed,
             Self::LeaseLost => OutcomeCode::ResponderLost,
             Self::RetryableErrorWithNoRetryLeft => OutcomeCode::AppError,
+            Self::QueueExpired(code) => code,
         }
     }
 }
+
+/// How long attempt 2 waits in its queue before the queue expires.
+pub(super) const QUEUE_WAIT: Duration = Duration::from_secs(5);
 
 /// A call whose attempt 1 a timer stopped and whose attempt 2 ended with `end`: that end is the pending outcome,
 /// the call's deadline is a minute after the start and the clock stands before it.
@@ -66,6 +82,32 @@ impl Standing {
     ) -> Result<Self, ConformanceError> {
         let backend = fixture.backend();
         let stopped = keyed_timed_out(fixture).await?;
+        if let AnotherEnd::QueueExpired(code) = end {
+            fixture.clock().set(stopped.retry_at)?;
+            let expires_at = later(stopped.retry_at, QUEUE_WAIT);
+            let dispatched = backend
+                .dispatch(&stopped.call_id(), dispatch_attempt(2, expires_at))
+                .await?;
+            assert!(
+                matches!(dispatched, Transition::Applied(_)),
+                "the retry dispatches the second attempt: {dispatched:?}"
+            );
+            fixture.clock().set(expires_at)?;
+            let expired = backend
+                .resolve(queue_expired(&stopped.second(), code, Next::Final))
+                .await?;
+            assert!(
+                matches!(expired, Transition::Applied(_)),
+                "the queue of the second attempt expires while the first still stops: {expired:?}"
+            );
+            let held = pending_of(fixture, &stopped.call_id()).await?;
+            assert_eq!(
+                held.code(),
+                code,
+                "the expiry of the queue of attempt 2 is the pending outcome while attempt 1 stops"
+            );
+            return Ok(Self { stopped, held });
+        }
         let second = stopped.second_attempt_claimed(fixture).await?;
         match end {
             AnotherEnd::HandlerFailed => {
@@ -93,6 +135,7 @@ impl Standing {
                     .complete(&second.attempt_ref, app_error(true), Next::Final)
                     .await?;
             }
+            AnotherEnd::QueueExpired(_) => {}
         }
         let held = pending_of(fixture, &stopped.call_id()).await?;
         assert_eq!(
