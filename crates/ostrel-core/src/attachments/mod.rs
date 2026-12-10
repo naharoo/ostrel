@@ -34,7 +34,7 @@ use self::waiting::{Step, step};
 use crate::admission::caller::Caller;
 use crate::call_authz::{CallAuthz, NotAuthorized, log_refusal};
 use crate::call_deadline::{DeadlineReached, reach_deadline};
-use crate::node_clock::NodeClock;
+use crate::node_clock::{NodeClock, wait_on};
 /// What a watch is built from, for a node whose events do not come from a Backend.
 pub use ostrel_backend::types::{
     CallState as BackendCallState, Event as BackendEvent, EventStream,
@@ -291,7 +291,7 @@ impl<'a> Attachments<'a> {
         loop {
             match self.poll(attachment).await? {
                 Waiting::Answered(finished) => return Ok(finished),
-                Waiting::Poll { after } => tokio::time::sleep(after).await,
+                Waiting::Poll { after } => wait_on(self.clock.local(), after).await,
             }
         }
     }
