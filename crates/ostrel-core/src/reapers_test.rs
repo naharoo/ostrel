@@ -725,7 +725,7 @@ async fn the_node_lease_reaper_gives_up_the_lease_of_a_node_that_stopped_heartbe
         version: "0.1.0".to_owned(),
         started_at: node.fixture.clock.now(),
     };
-    NodeLease::new(&node.fixture.backend, dead.clone())
+    NodeLease::new(&node.fixture.backend, &*node.local, dead.clone())
         .renew()
         .await
         .expect("the fake Backend takes the heartbeat");
@@ -757,7 +757,7 @@ async fn the_loss_of_a_node_is_logged_under_a_field_the_node_id_of_the_log_line_
         version: "0.1.0".to_owned(),
         started_at: node.fixture.clock.now(),
     };
-    NodeLease::new(&node.fixture.backend, dead.clone())
+    NodeLease::new(&node.fixture.backend, &*node.local, dead.clone())
         .renew()
         .await
         .expect("the fake Backend takes the heartbeat");

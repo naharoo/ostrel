@@ -262,6 +262,7 @@ async fn starting(
     )));
     let lease: &'static NodeLease<'static> = Box::leak(Box::new(NodeLease::new(
         backend,
+        clock.local(),
         NodeInfo {
             node_id,
             version: version::BINARY_VERSION.to_owned(),

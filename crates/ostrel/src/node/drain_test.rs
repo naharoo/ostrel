@@ -78,6 +78,7 @@ impl Node {
         let node_id = NodeId::generate();
         let lease: &'static NodeLease<'static> = Box::leak(Box::new(NodeLease::new(
             backend,
+            node_clock.local(),
             NodeInfo {
                 node_id,
                 version: "0.1.0".to_owned(),

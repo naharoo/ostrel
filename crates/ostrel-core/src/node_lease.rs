@@ -4,7 +4,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use ostrel_backend::types::{ExpiryId, ExpiryKind, NodeInfo};
-use ostrel_backend::{Backend, BackendError};
+use ostrel_backend::{Backend, BackendError, Clock};
 use ostrel_proto::identifiers::NodeId;
 
 /// How often a node renews its own lease.
@@ -16,12 +16,18 @@ pub const LEASE_TTL: Duration = Duration::from_secs(15);
 /// The lease of one node, which says that the node is alive and keeps it in `nodes()`.
 pub struct NodeLease<'a> {
     backend: &'a dyn Backend,
+    clock: &'a dyn Clock,
     node: NodeInfo,
 }
 
 impl<'a> NodeLease<'a> {
-    pub fn new(backend: &'a dyn Backend, node: NodeInfo) -> Self {
-        Self { backend, node }
+    /// `clock` is the node's local clock, which the heartbeat waits on.
+    pub fn new(backend: &'a dyn Backend, clock: &'a dyn Clock, node: NodeInfo) -> Self {
+        Self {
+            backend,
+            clock,
+            node,
+        }
     }
 
     /// Renews the lease for another `LEASE_TTL`, which also moves the `NodeLease` expiry entry the Backend
@@ -41,6 +47,7 @@ impl<'a> NodeLease<'a> {
     /// A renewal that fails is logged and left to the next one: the lease outlives two of them, and a node
     /// whose Backend stays unreachable is one the cluster is right to give up on.
     pub async fn hold(&self, stop: impl Future<Output = ()>) {
+        let _ = self.clock;
         let mut stop = std::pin::pin!(stop);
         loop {
             if let Err(error) = self.renew().await {
