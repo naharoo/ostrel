@@ -669,6 +669,13 @@ impl Cluster {
         Ok(self.nodes.len() - 1)
     }
 
+    /// Replaces the node at `index`, which was killed, by one started on the options of the cluster.
+    pub async fn restart_killed_node(&mut self, index: usize) -> Result<(), ClusterError> {
+        Err(ClusterError::Io(std::io::Error::other(format!(
+            "restarting node {index} is not built"
+        ))))
+    }
+
     /// Replaces the node at `index` with one started on `signing_keys`, as a rolling restart onto a new key set
     /// does: the old node is asked to drain and must exit zero before the new one starts. Every node started
     /// from now on gets the same keys.
