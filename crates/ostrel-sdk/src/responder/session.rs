@@ -5,6 +5,7 @@ use std::convert::Infallible;
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use ostrel_proto::identifiers::RegId;
@@ -184,6 +185,26 @@ async fn next_frame(incoming: &mut SessionFrames) -> Result<wire::SessionServerF
     }
 }
 
+/// Why a Session whose stream closed ended. A write finds the stream closed when the node ended the Session
+/// and the transport dropped what the responder writes; the status the node ended it with is then already
+/// queued on the incoming half, behind the frames the responder had not read. Only a stream that ended with no
+/// status, or still waits for one, is a closed one.
+fn told_by_the_node(incoming: &mut SessionFrames) -> Broken {
+    let mut context = Context::from_waker(Waker::noop());
+    loop {
+        match incoming.as_mut().poll_next(&mut context) {
+            Poll::Ready(Some(Ok(_unread))) => {}
+            Poll::Ready(Some(Err(status))) => {
+                return Broken::Rpc {
+                    code: RpcCode::of(status.code()),
+                    message: status.message().to_owned(),
+                };
+            }
+            Poll::Ready(None) | Poll::Pending => return Broken::Closed,
+        }
+    }
+}
+
 /// What one open Session knows that the responder does not keep.
 struct Live {
     link: Link,
@@ -338,8 +359,25 @@ impl Responder {
             outgoing,
             mut incoming,
         } = stream;
-        let link = Link { outgoing };
-        let welcomed = frames::first_welcome(next_frame(&mut incoming).await?).map_err(violated)?;
+        let ended = self
+            .carry(Link { outgoing }, &mut incoming, resuming, shutdown)
+            .await;
+        match ended {
+            Err(Ended::Broken(Broken::Closed)) => {
+                Err(Ended::Broken(told_by_the_node(&mut incoming)))
+            }
+            other => other,
+        }
+    }
+
+    async fn carry(
+        &mut self,
+        link: Link,
+        incoming: &mut SessionFrames,
+        resuming: bool,
+        shutdown: &mut Shutdown,
+    ) -> Result<Infallible, Ended> {
+        let welcomed = frames::first_welcome(next_frame(incoming).await?).map_err(violated)?;
         self.begin(&welcomed, resuming, &link)?;
         let mut live = Live {
             link,
@@ -347,11 +385,9 @@ impl Responder {
             draining: None,
             last_heard: Instant::now(),
         };
-        let ended = self
-            .exchange(&mut live, &mut incoming, shutdown, resuming)
-            .await;
+        let ended = self.exchange(&mut live, incoming, shutdown, resuming).await;
         if matches!(ended, Err(Ended::Drained)) {
-            settle(live, &mut incoming).await;
+            settle(live, incoming).await;
         }
         ended
     }
