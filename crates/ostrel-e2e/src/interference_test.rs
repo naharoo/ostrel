@@ -574,3 +574,87 @@ fn a_reported_change_of_the_contracts_names_its_sequence_when_a_subscriber_is_gi
         vec!["reached ContractsChanged 41".to_owned()]
     );
 }
+
+/// Records each `write` call it gets, as a file does, so that a test sees how a line reaches it.
+#[derive(Default)]
+struct Calls(Vec<Vec<u8>>);
+
+impl std::io::Write for Calls {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.push(bytes.to_vec());
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn an_acknowledgement_reaches_the_ack_file_as_one_write_of_the_whole_line() {
+    let dir = Dir::new();
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    let mut file = Calls::default();
+
+    node.say(&mut file, "dropped", "CallChanged")
+        .expect("the line is written");
+
+    assert_eq!(file.0, vec![b"dropped CallChanged\n".to_vec()]);
+}
+
+/// A file that takes at most `limit` bytes of a write, as a full pipe or a signal can make one do.
+struct Short {
+    limit: usize,
+    taken: Vec<u8>,
+}
+
+impl std::io::Write for Short {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let taken = bytes.len().min(self.limit);
+        self.taken.extend_from_slice(&bytes[..taken]);
+        Ok(taken)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn an_acknowledgement_a_short_write_cut_is_still_written_whole() {
+    let dir = Dir::new();
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    let mut file = Short {
+        limit: 3,
+        taken: Vec::new(),
+    };
+
+    node.say(&mut file, "held", "dispatch")
+        .expect("the line is written");
+
+    assert_eq!(file.taken, b"held dispatch\n".to_vec());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stall_of_a_wait_for_the_node_to_say_something_shows_what_the_ack_file_held() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    for number in 0..25 {
+        node.acknowledge("held", &format!("claim {number}"));
+    }
+
+    let stalled = scenario
+        .until_acknowledged(LAUNCH, "dropped CallChanged")
+        .await
+        .expect_err("the node never said it");
+
+    let shown = stalled.to_string();
+    assert!(shown.contains("held claim 24"), "{shown}");
+    assert!(
+        shown.contains("held claim 5\n") || shown.ends_with("held claim 5"),
+        "{shown}"
+    );
+    assert!(!shown.contains("held claim 4\n"), "{shown}");
+    assert!(shown.contains("(5 earlier lines left out)"), "{shown}");
+}

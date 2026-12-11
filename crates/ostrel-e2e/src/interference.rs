@@ -21,7 +21,7 @@
 //! only once the hub has taken the others in.
 
 use std::collections::BTreeSet;
-use std::io::Write as _;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -150,6 +150,8 @@ pub struct FileInterference {
     launch: String,
     /// The `hold-next` directives (`<method> <n>`) that have held their call.
     spent: Arc<Mutex<BTreeSet<String>>>,
+    /// Held while one acknowledgement is written, so that the lines of the ack file are whole.
+    saying: Arc<Mutex<()>>,
 }
 
 impl FileInterference {
@@ -158,6 +160,7 @@ impl FileInterference {
             dir,
             launch: launch.to_owned(),
             spent: Arc::default(),
+            saying: Arc::default(),
         }
     }
 
@@ -205,11 +208,16 @@ impl FileInterference {
             .create(true)
             .append(true)
             .open(ack_file(&self.dir, &self.launch))
-            .and_then(|mut file| writeln!(file, "{what} {subject}"));
+            .and_then(|mut file| self.say(&mut file, what, subject));
         assert!(
             written.is_ok(),
             "the node cannot say that it interfered: {written:?}"
         );
+    }
+
+    /// Writes the line `what subject` to `ack`, which is the ack file opened for appending.
+    fn say(&self, ack: &mut impl Write, what: &str, subject: &str) -> std::io::Result<()> {
+        writeln!(ack, "{what} {subject}")
     }
 }
 
