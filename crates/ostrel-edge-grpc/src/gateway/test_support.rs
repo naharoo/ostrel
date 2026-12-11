@@ -774,6 +774,30 @@ impl FakeNode {
         }
     }
 
+    /// Resolves once the Session has asked for the recording of `count` results in all.
+    pub(crate) async fn until_completions(&self, count: usize) {
+        let waiting = async {
+            loop {
+                let asked = self.asked_something.notified();
+                tokio::pin!(asked);
+                asked.as_mut().enable();
+                if self.asked().completed.len() >= count {
+                    return;
+                }
+                asked.await;
+            }
+        };
+        if tokio::time::timeout(Duration::from_secs(60), waiting)
+            .await
+            .is_err()
+        {
+            panic!(
+                "the Session asked for {count} recordings of a result, but for only {}",
+                self.asked().completed.len()
+            );
+        }
+    }
+
     /// Resolves once a reopen gave `reg_id` the feed of the node's wakes.
     pub(crate) async fn until_fed(&self, reg_id: RegId) {
         let waiting = async {
@@ -1431,6 +1455,7 @@ impl FakeNode {
             let node = node.clone();
             Box::pin(async move {
                 node.asked().completed.push((attempt.clone(), reported));
+                node.asked_something.notify_waiters();
                 let gate = node.programmed().completion_gate.clone();
                 if let Some(gate) = gate {
                     gate.acquire().await.expect("the gate stays open").forget();
@@ -1802,6 +1827,35 @@ impl Drop for Watchdog {
         drop(self.release.take());
         if let Some(thread) = self.thread.take() {
             thread.join().expect("the watchdog thread does not panic");
+        }
+    }
+}
+
+/// Runs the test `body` on a thread of its own, on a runtime of its own with paused time, and fails the test if
+/// it has not ended within the real-time failure bound. A conversation that spins without ever yielding holds
+/// its thread for good, so the bound is kept by the thread that waits for it. The spinning thread is left to
+/// end with the process.
+pub(crate) fn within_real_time_on_a_thread_of_its_own<F>(what: &str, body: fn() -> F)
+where
+    F: Future<Output = ()> + 'static,
+{
+    let (ended, reached) = std::sync::mpsc::channel::<std::thread::Result<()>>();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .expect("a runtime is built");
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(body());
+        }));
+        let _sent = ended.send(outcome);
+    });
+    match reached.recv_timeout(REAL_TIME_FAILURE_BOUND) {
+        Ok(Ok(())) => {}
+        Ok(Err(panicked)) => std::panic::resume_unwind(panicked),
+        Err(_unfinished) => {
+            panic!("{what} did not end within {REAL_TIME_FAILURE_BOUND:?} of real time")
         }
     }
 }

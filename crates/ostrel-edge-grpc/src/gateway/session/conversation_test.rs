@@ -25,7 +25,7 @@ use crate::gateway::test_support::{
     FakeNode, QueuedCalls, Quiet, ResponderSession, attempt_of, capturing_logs, deadline, hello,
     hello_listing, hello_resuming, invocation as claimed, open_session, refused, reg_id, register,
     registered as registration, registered_with_room_for, responder_instance, session_frame,
-    session_frame_of_result, session_token, spent_token,
+    session_frame_of_result, session_token, spent_token, within_real_time_on_a_thread_of_its_own,
 };
 use crate::gateway::waits::Waits;
 
@@ -2727,13 +2727,7 @@ async fn until_the_session_waits() {
 
 /// Lets the Session read what the responder sent and start the recording of results up to `count` of them.
 async fn until_results_are_being_recorded(node: &FakeNode, count: usize) {
-    for _ in 0..10_000 {
-        if node.asked().completed.len() >= count {
-            return;
-        }
-        tokio::task::yield_now().await;
-    }
-    panic!("the Session never asked for {count} recordings of a result");
+    node.until_completions(count).await;
 }
 
 fn accepted(attempt: &AttemptRef) -> Server {
@@ -3029,4 +3023,181 @@ async fn the_grants_that_arrive_while_a_claim_is_held_are_followed_by_one_claim_
         "the claim in flight and one that takes the credits granted meanwhile"
     );
     session.hang_up();
+}
+
+fn reauth_to_a_spent_token() -> wire::SessionClientFrame {
+    session_frame(Client::Reauth(ReAuth {
+        access_token: "a-token-that-is-spent".to_owned(),
+    }))
+}
+
+fn reauth_ok_of_the_spent_token() -> Option<Server> {
+    Some(Server::ReauthOk(ReAuthOk {
+        expires_at: Some(Timestamp::from(spent_token().expires_at())),
+    }))
+}
+
+const UNAUTHENTICATED_STATUS: (Code, &str) = (
+    Code::Unauthenticated,
+    "the session is no longer authenticated",
+);
+
+#[tokio::test(start_paused = true)]
+async fn a_claim_held_open_when_the_node_drains_is_written_before_go_away() {
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_claim(Ok(vec![claimed(attempt.clone())]));
+    let claims = node.will_hold_the_claims();
+    let mut session = registered_session(&node).await;
+    session.send(grant(1)).await;
+    node.until_claims(1).await;
+
+    node.drain();
+    until_the_session_waits().await;
+    claims.open_one();
+
+    assert_eq!(
+        invocation_of(session.next_frame().await).r#ref,
+        Some(wire_attempt(&attempt))
+    );
+    assert_eq!(session.next_frame().await, go_away());
+    assert!(session.ended().await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_result_held_open_when_the_node_drains_is_acknowledged_before_go_away() {
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_complete(Ok(()));
+    let completions = node.will_hold_the_completions();
+    let mut session = registered_session(&node).await;
+    session
+        .send(session_frame_of_result(&attempt, b"done".to_vec()))
+        .await;
+    node.until_completions(1).await;
+
+    node.drain();
+    until_the_session_waits().await;
+    completions.open_one();
+
+    assert_eq!(session.next_frame().await.frame, Some(accepted(&attempt)));
+    assert_eq!(session.next_frame().await, go_away());
+    assert!(session.ended().await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_claim_held_open_when_the_token_runs_out_is_written_before_the_session_closes() {
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_claim(Ok(vec![claimed(attempt.clone())]))
+        .will_renew_token(Ok(spent_token()));
+    let claims = node.will_hold_the_claims();
+    let mut session = registered_session(&node).await;
+    session.send(grant(1)).await;
+    node.until_claims(1).await;
+
+    session.send(reauth_to_a_spent_token()).await;
+    assert_eq!(
+        session.next_frame().await.frame,
+        reauth_ok_of_the_spent_token()
+    );
+    until_the_session_waits().await;
+    claims.open_one();
+
+    assert_eq!(
+        invocation_of(session.next_frame().await).r#ref,
+        Some(wire_attempt(&attempt))
+    );
+    assert_eq!(refused(&session.closed().await), UNAUTHENTICATED_STATUS);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_result_held_open_when_the_token_runs_out_is_acknowledged_before_the_session_closes() {
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_complete(Ok(()))
+        .will_renew_token(Ok(spent_token()));
+    let completions = node.will_hold_the_completions();
+    let mut session = registered_session(&node).await;
+    session
+        .send(session_frame_of_result(&attempt, b"done".to_vec()))
+        .await;
+    node.until_completions(1).await;
+
+    session.send(reauth_to_a_spent_token()).await;
+    assert_eq!(
+        session.next_frame().await.frame,
+        reauth_ok_of_the_spent_token()
+    );
+    until_the_session_waits().await;
+    completions.open_one();
+
+    assert_eq!(session.next_frame().await.frame, Some(accepted(&attempt)));
+    assert_eq!(refused(&session.closed().await), UNAUTHENTICATED_STATUS);
+}
+
+#[test]
+fn a_session_the_responder_half_closed_with_a_continuation_to_go_on_from_ends_once_its_steps_end() {
+    within_real_time_on_a_thread_of_its_own("the half-closed Session", || async {
+        let node = FakeNode::new().claiming_every(Duration::from_hours(24));
+        let attempt = attempt_of(CallId::generate());
+        node.will_claim_stopping_at(Vec::new(), "left-here")
+            .will_complete(Ok(()));
+        let claims = node.will_hold_the_claims();
+        let completions = node.will_hold_the_completions();
+        let mut session = registered_session(&node).await;
+        session.send(grant(2)).await;
+        node.until_claims(1).await;
+        session
+            .send(session_frame_of_result(&attempt, b"done".to_vec()))
+            .await;
+        node.until_completions(1).await;
+        session.hang_up();
+        until_the_session_waits().await;
+
+        claims.open_one();
+        until_the_session_waits().await;
+        completions.open_one();
+
+        assert_eq!(session.next_frame().await.frame, Some(accepted(&attempt)));
+        assert!(session.ended().await);
+    });
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_registration_is_claimed_at_the_tick_while_another_registration_has_a_result_in_flight() {
+    let node = FakeNode::new();
+    let busy = attempt_of(CallId::generate());
+    let late = attempt_of(CallId::generate());
+    node.will_register(Ok(registration()))
+        .will_register(Ok(billing_registered()))
+        .will_complete(Ok(()));
+    let mut session = open_session(&node, hello(), &[]).await;
+    session.welcome().await;
+    session
+        .send(session_frame(Client::Register(register())))
+        .await;
+    session
+        .send(session_frame(Client::Register(billing_register())))
+        .await;
+    session.next_frame().await;
+    session.next_frame().await;
+    session.send(grant_of(&billing_reg_id(), 1)).await;
+    node.until_claims(1).await;
+    until_the_session_waits().await;
+    node.will_claim(Ok(vec![billing_invocation(late.clone())]));
+    let completions = node.will_hold_the_completions();
+    session
+        .send(session_frame_of_result(&busy, b"done".to_vec()))
+        .await;
+    node.until_completions(1).await;
+
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+
+    assert_eq!(
+        invocation_of(session.next_frame().await).r#ref,
+        Some(wire_attempt(&late)),
+        "claimed at the tick while the recording is still held"
+    );
+    completions.open_one();
 }
