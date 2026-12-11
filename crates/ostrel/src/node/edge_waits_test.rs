@@ -35,7 +35,9 @@ async fn asleep_until_the_clock_moves(wait: &Wait, local: &ManualClock) {
         1,
         "the sleep is registered with the clock"
     );
-    local.advance(SLEEP - Duration::from_micros(1)).unwrap();
+    local
+        .advance(SLEEP.saturating_sub(Duration::from_micros(1)))
+        .unwrap();
     let polled = std::future::poll_fn(|context| Poll::Ready(sleeping.as_mut().poll(context))).await;
     assert_eq!(
         polled,

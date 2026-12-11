@@ -324,7 +324,7 @@ impl Node {
     }
 }
 
-fn fixture_authentication() -> Result<CallerAuthentication, Box<dyn std::error::Error>> {
+fn fixture_authentication() -> Fixture<CallerAuthentication> {
     Ok(CallerAuthentication::new(
         listener(),
         caller_auth()?,
