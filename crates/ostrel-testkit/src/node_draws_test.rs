@@ -47,6 +47,9 @@ fn the_lowest_delay(_bound: NonZeroU64) -> u64 {
 const INITIAL_BACKOFF: &str = "10s";
 const DRAWN_DELAY: Duration = Duration::from_secs(5);
 
+/// More than the time after its instant a retry timer wakes, which the node's retry timers keep.
+const TIMER_GRACE: Duration = Duration::from_secs(1);
+
 const FIXED: Draws = Draws {
     backoff: BackoffDraw {
         below: &the_lowest_delay,
@@ -79,6 +82,7 @@ impl Drawing {
                 Box::new(TappedBackend::around(opened, tapped))
             }));
         let mut settings = DevSettings::built_in().on_free_ports();
+        settings.config.housekeeping.reaper_interval = "1h".parse()?;
         let retry = &mut settings.config.defaults.op_policy.retry;
         retry.max_attempts = Some(3);
         retry.backoff.initial = Some(INITIAL_BACKOFF.parse()?);
@@ -347,7 +351,7 @@ async fn the_attempt_dispatched_for_a_retry_carries_the_span_id_the_node_draws()
                     .tap
                     .until(|tap| tap.completed.lock().unwrap().first().map(|_| ()))
                     .await;
-                drawing.clock.advance(DRAWN_DELAY).expect("the clock moves forward");
+                drawing.clock.advance(DRAWN_DELAY + TIMER_GRACE).expect("the clock moves forward");
                 drawing
                     .tap
                     .until(|tap| {
