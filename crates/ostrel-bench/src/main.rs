@@ -266,6 +266,12 @@ async fn measure(
         )?;
     }
     let mut responder = rig.responder("bench", benches::RESPONDER_CAPACITY).await?;
+    let mut more_responders = Vec::new();
+    if name == "unary" {
+        for _ in 1..options.responders {
+            more_responders.push(rig.responder("bench", benches::RESPONDER_CAPACITY).await?);
+        }
+    }
     let measured = match name {
         "unary" => Measured::Rows(benches::unary(&rig, options.calls).await?),
         "connections" => Measured::Held(
@@ -295,5 +301,6 @@ async fn measure(
         _retry => Measured::Rows(benches::retry(&rig.client).await?),
     };
     rig.confirm_limit()?;
+    drop(more_responders);
     Ok(measured)
 }

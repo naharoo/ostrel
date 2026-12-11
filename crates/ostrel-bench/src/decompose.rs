@@ -138,7 +138,10 @@ pub(crate) async fn decomposition(
     let mut lines = Vec::new();
     for in_flight in IN_FLIGHT {
         let rig = Rig::start(backend, options, Settings::default(), node_cpus).await?;
-        let responder = rig.responder("bench", RESPONDER_CAPACITY).await?;
+        let mut responders = Vec::new();
+        for _ in 0..options.responders {
+            responders.push(rig.responder("bench", RESPONDER_CAPACITY).await?);
+        }
         for call in 0..WARM_UP_CALLS {
             timed(
                 &rig.client,
@@ -148,7 +151,7 @@ pub(crate) async fn decomposition(
         }
         lines.extend(window(&rig, in_flight, calls).await?);
         rig.confirm_limit()?;
-        drop(responder);
+        drop(responders);
     }
     Ok(lines)
 }

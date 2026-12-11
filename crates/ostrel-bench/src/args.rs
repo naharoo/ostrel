@@ -100,6 +100,7 @@ impl Options {
                 "--watch-connections" => options.watch_connections = connections(&value)?,
                 "--runs" => options.runs = runs(&value)?,
                 "--connections" => options.connections = connections_to_open(&value)?,
+                "--responders" => options.responders = responders(&value)?,
                 _unknown => return Err(ArgsError::Unknown(flag)),
             }
         }
@@ -155,6 +156,17 @@ fn runs(value: &str) -> Result<usize, ArgsError> {
         Ok(runs) => Ok(runs),
         Err(_not_a_number) => Err(ArgsError::NotANumber {
             flag: "--runs",
+            value: value.to_owned(),
+        }),
+    }
+}
+
+fn responders(value: &str) -> Result<usize, ArgsError> {
+    match value.parse::<usize>() {
+        Ok(0) => Err(ArgsError::NoResponders),
+        Ok(responders) => Ok(responders),
+        Err(_not_a_number) => Err(ArgsError::NotANumber {
+            flag: "--responders",
             value: value.to_owned(),
         }),
     }
