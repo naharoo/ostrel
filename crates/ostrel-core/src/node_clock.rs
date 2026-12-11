@@ -204,7 +204,7 @@ async fn next_refresh(ticks: &mut tokio::time::Interval, follower: &Follower) ->
 /// so that no other test of its binary can cross it.
 #[cfg(feature = "test-clock")]
 pub mod forced_refresh {
-    use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
     use std::sync::{Arc, Condvar, LazyLock, Mutex, PoisonError};
 
     use std::time::Duration;
@@ -227,6 +227,7 @@ pub mod forced_refresh {
         covered: Condvar,
         offset_floor: AtomicI64,
         local_clock: Mutex<Option<Arc<dyn Clock>>>,
+        parked: AtomicUsize,
     }
 
     static PROCESS: LazyLock<Arc<Refreshes>> = LazyLock::new(|| Arc::new(Refreshes::new()));
@@ -241,6 +242,7 @@ pub mod forced_refresh {
                 covered: Condvar::new(),
                 offset_floor: AtomicI64::new(i64::MIN),
                 local_clock: Mutex::new(None),
+                parked: AtomicUsize::new(0),
             }
         }
 
@@ -298,20 +300,24 @@ pub mod forced_refresh {
         }
 
         /// Blocks the calling thread until [`refreshed`](Self::refreshed) reaches `request`; a clock that covers
-        /// a request says so, and the wait ends then.
+        /// a request says so, and the wait ends then. The thread counts as [waiting](Self::waiting) from the moment
+        /// it holds the gate with the request uncovered until it wakes, and the gate is released only by the wait
+        /// itself, so a reader that sees it waiting and then takes the gate sees it parked.
         pub fn wait_refreshed(&self, request: u64) {
             let mut gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
             while self.refreshed() < request {
+                self.parked.fetch_add(1, Ordering::SeqCst);
                 gate = self
                     .covered
                     .wait(gate)
                     .unwrap_or_else(PoisonError::into_inner);
+                self.parked.fetch_sub(1, Ordering::SeqCst);
             }
         }
 
         /// How many threads are parked in [`wait_refreshed`](Self::wait_refreshed) now.
         pub fn waiting(&self) -> usize {
-            0
+            self.parked.load(Ordering::SeqCst)
         }
 
         /// Tells the threads that wait for a refresh that what is covered changed. The gate is taken first, so
