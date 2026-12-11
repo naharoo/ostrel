@@ -3132,7 +3132,9 @@ async fn the_wake_loop_goes_on_serving_requests_after_the_first() {
 #[cfg(feature = "test-clock")]
 mod wake_observed {
     use super::*;
-    use crate::armed_waits::{WAKE_LOOP_LABEL, WAKES_REQUESTED, WAKES_SERVED, Waits};
+    use crate::armed_waits::{
+        WAKE_LOOP_LABEL, WAKES_DROPPED, WAKES_REQUESTED, WAKES_SERVED, Waits,
+    };
 
     fn tally(name: &str) -> u64 {
         Waits::process().tallies().get(name).copied().unwrap_or(0)
@@ -3165,12 +3167,13 @@ mod wake_observed {
     }
 
     #[tokio::test]
-    async fn a_wake_request_the_full_queue_dropped_is_not_counted_as_requested() {
+    async fn a_wake_request_the_full_queue_refused_is_counted_as_requested_and_as_dropped() {
         let fixture = fixture().await;
         with_sessions!(&fixture, |sessions| {
             let (requests, _queue) = wake_channel();
             let sessions = sessions.waking_waiting_calls(&config().housekeeping, requests);
-            let before = tally(WAKES_REQUESTED);
+            let requested_before = tally(WAKES_REQUESTED);
+            let dropped_before = tally(WAKES_DROPPED);
             for _ in 0..=WAKE_QUEUE_LEN {
                 let mut held = SessionRegistrations::default();
                 sessions
@@ -3181,7 +3184,64 @@ mod wake_observed {
 
             assert_eq!(
                 tally(WAKES_REQUESTED),
-                before + u64::try_from(WAKE_QUEUE_LEN).unwrap()
+                requested_before + u64::try_from(WAKE_QUEUE_LEN).unwrap() + 1
+            );
+            assert_eq!(tally(WAKES_DROPPED), dropped_before + 1);
+        });
+    }
+
+    #[tokio::test]
+    async fn a_request_still_in_flight_is_counted_before_it_is_queued() {
+        let (requests, mut queue) = wake_channel();
+        let before = tally(WAKES_REQUESTED);
+
+        requests.count_request();
+
+        assert_eq!(tally(WAKES_REQUESTED), before + 1);
+        assert!(
+            matches!(queue.0.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+            "counting a request queues nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_request_in_flight_keeps_the_served_and_dropped_below_the_requested() {
+        let fixture = fixture().await;
+        with_sessions!(&fixture, |sessions| {
+            let (requests, mut queue) = wake_channel();
+            let sessions = sessions.waking_waiting_calls(&config().housekeeping, requests.clone());
+            let requested_before = tally(WAKES_REQUESTED);
+            let settled_before = tally(WAKES_SERVED) + tally(WAKES_DROPPED);
+            requests.count_request();
+            let mut held = SessionRegistrations::default();
+            sessions
+                .register(&fixture.instance, &mut held, request(&[CREATE]))
+                .await
+                .expect("the registration is accepted");
+
+            assert_eq!(sessions.serve_queued_wakes(&mut queue).await, 1);
+            let while_in_flight = (
+                tally(WAKES_REQUESTED) - requested_before,
+                tally(WAKES_SERVED) + tally(WAKES_DROPPED) - settled_before,
+            );
+            requests
+                .0
+                .try_send(vec![op(CREATE)])
+                .expect("the queue has room");
+            assert_eq!(sessions.serve_queued_wakes(&mut queue).await, 1);
+
+            assert_eq!(
+                while_in_flight,
+                (2, 1),
+                "the registration was answered and its request served while the other is in flight"
+            );
+            assert_eq!(
+                (
+                    tally(WAKES_REQUESTED) - requested_before,
+                    tally(WAKES_SERVED) + tally(WAKES_DROPPED) - settled_before
+                ),
+                (2, 2),
+                "the request in flight is settled once it was queued and served"
             );
         });
     }

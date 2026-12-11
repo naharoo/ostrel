@@ -100,6 +100,9 @@ pub const WAKE_LOOP_LABEL: &str = "wake-queue";
 /// The tally of the wake requests a registration queued.
 pub const WAKES_REQUESTED: &str = "wakes-requested";
 
+/// The tally of the wake requests the full queue refused.
+pub const WAKES_DROPPED: &str = "wakes-dropped";
+
 /// The tally of the wake requests the wake loop served.
 pub const WAKES_SERVED: &str = "wakes-served";
 

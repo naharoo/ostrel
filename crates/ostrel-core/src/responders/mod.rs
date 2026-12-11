@@ -148,6 +148,11 @@ pub const CLAIM_CHAIN_BOUND: u32 = 4;
 #[derive(Debug, Clone)]
 pub struct WakeRequests(mpsc::Sender<Vec<OpId>>);
 
+impl WakeRequests {
+    #[cfg(test)]
+    fn count_request(&self) {}
+}
+
 /// The wake requests of the registrations a node accepted, which one loop serves beside the Sessions.
 #[derive(Debug)]
 pub struct WakeQueue(mpsc::Receiver<Vec<OpId>>);
