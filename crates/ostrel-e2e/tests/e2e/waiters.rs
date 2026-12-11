@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ostrel_backend::types::ExpiryKind;
-use ostrel_core::armed_waits::KEEPALIVE_LABEL;
+use ostrel_core::armed_waits::{KEEPALIVE_LABEL, instance_label};
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::node_config::{Extra, Timing};
@@ -282,6 +282,11 @@ impl Seen {
 /// scenario moves the clock to once the wake is held. The poll of that party and the pass of the waiters are
 /// `RECHECK` away, and its `Wait` entry is not due on the manual clock. What dispatches the later call is the
 /// recheck of the node after it started waiting.
+///
+/// The gate is the keepalive re-read of the earlier call's stream, which the notification is not needed for: the
+/// relay of the admitting node holds every connection of that node from the `Wait`, so the node's own handling of
+/// the notification can be neither seen nor finished while the call is held. What the scenario shows is the
+/// recheck: with it deleted the later call is never dispatched.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_that_starts_waiting_after_the_notification_of_a_registration_is_dispatched_by_the_recheck_of_its_node()
 -> Test {
@@ -321,7 +326,9 @@ async fn a_call_that_starts_waiting_after_the_notification_of_a_registration_is_
         let responder = cluster.responder(1, "warehouse", 1)?;
 
         bounded("the wake held", GRACE, registering.until_holding()).await?;
-        cluster.until_asleep(0, KEEPALIVE_LABEL).await?;
+        cluster
+            .until_asleep(0, &instance_label(KEEPALIVE_LABEL, &earlier.call_id()))
+            .await?;
         cluster.move_clock(cluster.keepalive_interval())?;
         until("the node handling the notification", GRACE, || async {
             (seen.naming(&earlier_id) > before).then_some(())
