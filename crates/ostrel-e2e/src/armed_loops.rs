@@ -65,6 +65,29 @@ fn decoded(line: &str) -> Option<(Slot, Armed)> {
     ))
 }
 
+/// What a node answers to an ask: the loops it announces and the tallies of the steps it counted.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Answer {
+    pub loops: BTreeMap<Slot, Armed>,
+    pub tallies: BTreeMap<String, u64>,
+}
+
+/// The text a node answers with: the lines of [`encode`], a line `# <count> <name>` for each tally and a last line
+/// `end`, which tells a whole answer from one the connection cut short.
+pub fn encode_answer(_answer: &Answer) -> String {
+    String::new()
+}
+
+/// The answer a text holds.
+pub fn decode_answer(_text: &str) -> Result<Answer, Unreadable> {
+    Ok(Answer::default())
+}
+
+/// Whether the tally `name` of `answer` reached `count`; a tally nothing counted is zero.
+pub fn tally_at_least(_answer: &Answer, _name: &str, _count: u64) -> bool {
+    false
+}
+
 /// The generation the loop `label` sleeps at, if it sleeps: when it has several live instances, if every one
 /// sleeps, the earliest generation any of them sleeps at.
 pub fn asleep_at(loops: &BTreeMap<Slot, Armed>, label: &str) -> Option<u64> {

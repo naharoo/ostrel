@@ -32,6 +32,10 @@ pub enum ClockFileError {
     Overflow,
     #[error("the clock cannot be moved: {0}")]
     Move(#[from] ostrel_backend::ManualClockError),
+    #[error("the launch {token} has no probe to ask")]
+    NoProbe { token: String },
+    #[error("the probe of the node failed: {0}")]
+    Probe(#[from] crate::probe::ProbeError),
 }
 
 /// The offset file, as the scenario that moves the clock sees it.
@@ -97,6 +101,28 @@ impl ClockFile {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
             Err(error) => Err(ClockFileError::Io(error.to_string())),
         }
+    }
+
+    /// Records the port the probe of the launch `token` listens on, whole.
+    pub fn write_probe_port(&self, _token: &str, _port: u16) -> Result<(), ClockFileError> {
+        Ok(())
+    }
+
+    /// The port the probe of the launch `token` listens on, if it recorded one.
+    pub fn probe_port(&self, _token: &str) -> Result<Option<u16>, ClockFileError> {
+        Ok(None)
+    }
+
+    /// Asks the node of the launch `token` for its loops and tallies; the answer is taken after the ask.
+    pub fn answer(&self, token: &str) -> Result<crate::armed_loops::Answer, ClockFileError> {
+        Err(ClockFileError::NoProbe {
+            token: token.to_owned(),
+        })
+    }
+
+    /// Tells the node of the launch `token`, if its probe is up, that the offset file changed.
+    pub fn nudge(&self, _token: &str) -> Result<(), ClockFileError> {
+        Ok(())
     }
 
     fn loops_path(&self, token: &str) -> PathBuf {

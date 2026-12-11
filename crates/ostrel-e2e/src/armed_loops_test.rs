@@ -438,3 +438,83 @@ fn only_the_kind_asked_for_is_fresh() {
         None
     );
 }
+
+fn tallies(held: &[(&str, u64)]) -> BTreeMap<String, u64> {
+    held.iter()
+        .map(|(name, count)| ((*name).to_owned(), *count))
+        .collect()
+}
+
+#[test]
+fn an_answer_with_loops_and_tallies_is_read_back_whole() {
+    let answer = Answer {
+        loops: loops(&[("reaper:wait", 3, true), ("wake-queue", 1, false)]),
+        tallies: tallies(&[
+            ("membership-handled:acme.orders.v1.Orders/Create", 2),
+            ("wakes-requested", 5),
+        ]),
+    };
+
+    assert_eq!(decode_answer(&encode_answer(&answer)), Ok(answer));
+}
+
+#[test]
+fn an_answer_of_nothing_is_a_whole_answer() {
+    assert_eq!(encode_answer(&Answer::default()), "end\n");
+    assert_eq!(decode_answer("end\n"), Ok(Answer::default()));
+}
+
+#[test]
+fn an_answer_the_connection_cut_short_is_unreadable_with_no_line() {
+    for cut in ["", "1 1 0 sweeper\n", "# 1 wakes-served\n"] {
+        assert_eq!(
+            decode_answer(cut),
+            Err(Unreadable {
+                line: String::new()
+            }),
+            "{cut:?}"
+        );
+    }
+}
+
+#[test]
+fn a_tally_line_that_is_no_count_and_a_name_is_refused_with_the_line() {
+    for line in ["# x name", "# 1", "# 1 ", "# -1 name", "#1 name", "# "] {
+        let text = format!("{line}\nend\n");
+
+        assert_eq!(
+            decode_answer(&text),
+            Err(Unreadable {
+                line: line.to_owned()
+            }),
+            "{line:?}"
+        );
+    }
+}
+
+#[test]
+fn a_tally_of_a_name_that_holds_spaces_is_read_whole() {
+    let answer = Answer {
+        loops: BTreeMap::new(),
+        tallies: tallies(&[("a name with spaces", 7)]),
+    };
+
+    assert_eq!(decode_answer(&encode_answer(&answer)), Ok(answer));
+}
+
+#[test]
+fn a_tally_at_least_is_read_at_the_count_and_over_it_and_never_under_it() {
+    let answer = Answer {
+        loops: BTreeMap::new(),
+        tallies: tallies(&[("wakes-served", 3)]),
+    };
+
+    assert!(!tally_at_least(&answer, "wakes-served", 4));
+    assert!(tally_at_least(&answer, "wakes-served", 3));
+    assert!(tally_at_least(&answer, "wakes-served", 0));
+    assert!(!tally_at_least(&answer, "wakes-requested", 1));
+    assert!(
+        tally_at_least(&answer, "wakes-requested", 0),
+        "a tally nothing counted is zero"
+    );
+}

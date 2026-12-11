@@ -217,6 +217,55 @@ mod forced_refresh_of_a_process {
 }
 
 #[cfg(feature = "test-clock")]
+mod waiting_for_a_forced_refresh {
+    use super::*;
+
+    /// The most a test waits for a blocked thread to return, which only decides how long a failure takes.
+    const FAILURE_BOUND: Duration = Duration::from_secs(30);
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_thread_that_waits_returns_only_once_every_clock_covered_the_request() {
+        let refreshes = Arc::new(Refreshes::new());
+        let remote = backend_clock();
+        let backend = Arc::new(FakeBackend::new(Arc::clone(&remote)));
+        let clock = Arc::new(
+            NodeClock::sync_with(Arc::clone(&refreshes), local_clock(), &*backend)
+                .await
+                .unwrap(),
+        );
+        let requested = refreshes.request();
+        let waiting = {
+            let refreshes = Arc::clone(&refreshes);
+            tokio::task::spawn_blocking(move || {
+                refreshes.wait_refreshed(requested);
+                refreshes.refreshed()
+            })
+        };
+        let following = {
+            let (clock, backend) = (Arc::clone(&clock), Arc::clone(&backend));
+            tokio::spawn(async move {
+                clock.follow(&*backend, BACKEND_TIME_REFRESH_INTERVAL).await;
+            })
+        };
+
+        let refreshed = tokio::time::timeout(FAILURE_BOUND, waiting)
+            .await
+            .expect("the wait ended once the request was covered")
+            .expect("the waiting thread did not panic");
+        following.abort();
+
+        assert_eq!(refreshed, requested);
+    }
+
+    #[test]
+    fn a_wait_for_a_request_that_was_covered_returns_at_once() {
+        let refreshes = Refreshes::new();
+
+        refreshes.wait_refreshed(0);
+    }
+}
+
+#[cfg(feature = "test-clock")]
 mod forced_refresh_of_every_clock_of_a_process {
     use super::*;
 

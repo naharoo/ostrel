@@ -541,3 +541,111 @@ mod published_loops {
         assert_eq!(published, Some(BTreeMap::new()));
     }
 }
+
+mod probe_of_a_launch {
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+
+    use crate::armed_loops::Answer;
+    use crate::probe::serve;
+
+    use super::*;
+
+    fn tallied(count: u64) -> Answer {
+        Answer {
+            tallies: BTreeMap::from([("steps".to_owned(), count)]),
+            ..Answer::default()
+        }
+    }
+
+    #[test]
+    fn a_launch_that_recorded_no_port_has_none() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path).expect("the file is made");
+
+        assert_eq!(file.probe_port("launch-a"), Ok(None));
+    }
+
+    #[test]
+    fn the_port_a_launch_recorded_is_read_back_under_its_token_only() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path).expect("the file is made");
+
+        file.write_probe_port("launch-a", 41_234)
+            .expect("the port is recorded");
+
+        assert_eq!(file.probe_port("launch-a"), Ok(Some(41_234)));
+        assert_eq!(file.probe_port("launch-b"), Ok(None));
+    }
+
+    #[test]
+    fn a_port_file_that_holds_no_port_is_unreadable() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path.clone()).expect("the file is made");
+        std::fs::write(path.with_file_name("clock-probe-launch-a"), "not a port\n")
+            .expect("the file is written");
+
+        assert_eq!(
+            file.probe_port("launch-a"),
+            Err(ClockFileError::Unreadable {
+                content: "not a port\n".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn a_launch_without_a_probe_cannot_be_asked() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path).expect("the file is made");
+
+        assert_eq!(
+            file.answer("launch-a"),
+            Err(ClockFileError::NoProbe {
+                token: "launch-a".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn a_launch_with_a_probe_answers_from_a_state_read_after_the_ask() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path).expect("the file is made");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
+        let steps = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let source = {
+            let steps = Arc::clone(&steps);
+            Arc::new(move || tallied(steps.load(Ordering::SeqCst)))
+        };
+        let probe = serve(&listener, source, Arc::new(|| {})).expect("the probe serves");
+        file.write_probe_port("launch-a", probe.port())
+            .expect("the port is recorded");
+        steps.store(4, Ordering::SeqCst);
+
+        assert_eq!(file.answer("launch-a"), Ok(tallied(4)));
+    }
+
+    #[test]
+    fn a_nudge_of_a_launch_without_a_probe_is_nothing_to_do_and_with_one_reaches_it() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path).expect("the file is made");
+        assert_eq!(file.nudge("launch-a"), Ok(()));
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
+        let (ran, running) = mpsc::channel();
+        let ran = std::sync::Mutex::new(ran);
+        let advance: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            ran.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .send(())
+                .expect("the test listens");
+        });
+        let probe = serve(&listener, Arc::new(Answer::default), advance).expect("the probe serves");
+        file.write_probe_port("launch-a", probe.port())
+            .expect("the port is recorded");
+
+        assert_eq!(file.nudge("launch-a"), Ok(()));
+
+        running
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the advance ran");
+    }
+}

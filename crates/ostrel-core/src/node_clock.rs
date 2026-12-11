@@ -293,6 +293,9 @@ pub mod forced_refresh {
                 .unwrap_or(0)
         }
 
+        /// Blocks the calling thread until [`refreshed`](Self::refreshed) reaches `request`.
+        pub fn wait_refreshed(&self, _request: u64) {}
+
         pub(super) fn requested_so_far(&self) -> Requested {
             self.requested.load(Ordering::SeqCst)
         }
@@ -335,6 +338,11 @@ pub mod forced_refresh {
     /// The number of the last request that a successful read of every node clock of this process covered.
     pub fn refreshed() -> u64 {
         PROCESS.refreshed()
+    }
+
+    /// Blocks the calling thread until every node clock of this process covered request number `request`.
+    pub fn wait_refreshed(request: u64) {
+        PROCESS.wait_refreshed(request);
     }
 
     /// A node clock that follows Backend time, with the last request a read of its own covered.
