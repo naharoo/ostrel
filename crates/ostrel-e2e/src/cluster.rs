@@ -32,7 +32,7 @@ use crate::redis::{Limits, Redis, RedisUnavailable, Server};
 use crate::registration_credits::{renewed, served};
 use crate::responder_args::ResponderArgs;
 use crate::responder_process::ResponderProcess;
-use crate::session_fence::{Dead, Ended, LiveSession, the_one_live_session};
+use crate::session_fence::{Dead, Ended, LiveSession, Surviving, the_one_live_session};
 use crate::shared_clock::{
     CLOCK_FILE_NAME, CLOCK_FILE_VAR, CLOCK_TOKEN_VAR, ClockFile, ClockFileError,
 };
@@ -90,6 +90,15 @@ pub enum ClusterError {
         call_id: String,
         end: u64,
         reached: u64,
+    },
+    #[error(
+        "the leases of the surviving attempts on {call_id} end at {ends:?} and {wanted} were to end at {floor} or later: the heartbeat did not rebind them"
+    )]
+    SurvivorNotRebound {
+        call_id: String,
+        ends: Vec<u64>,
+        wanted: usize,
+        floor: u64,
     },
     #[error(
         "the Sessions {live:?} hold registrations of the group {group} serving {op} and none has ended: exactly one was to be told as a responder's"
@@ -368,11 +377,28 @@ impl Cluster {
         registrations: usize,
         dead: &[Dead<'_>],
     ) -> Result<(), ClusterError> {
+        self.advance_clock_past_the_lease_keeping(op, registrations, dead, &[])
+            .await
+    }
+
+    /// As [`Cluster::advance_clock_past_the_lease`] for a scenario whose responders that serve `op` also run the
+    /// attempts `surviving`. A heartbeat renews the registrations and then rebinds the leases of the attempts it
+    /// reports, so the wait after each jump also reads each survivor's attempt lease in the Backend and goes on
+    /// once it ends later than any lease it held before the jump could.
+    pub async fn advance_clock_past_the_lease_keeping(
+        &self,
+        op: &str,
+        registrations: usize,
+        dead: &[Dead<'_>],
+        surviving: &[Surviving<'_>],
+    ) -> Result<(), ClusterError> {
         let step = self.launch.timing.lease_ttl / 3 * 2;
         let before = self.redis.registered_sessions(op).await?;
-        self.advance_clock_renewing(step, op, registrations).await?;
+        self.jump_and_wait_for_the_survivors(step, op, registrations, surviving)
+            .await?;
         self.lapsing(dead, step).await?;
-        self.advance_clock_renewing(step, op, registrations).await?;
+        self.jump_and_wait_for_the_survivors(step, op, registrations, surviving)
+            .await?;
         let after = self.redis.registered_sessions(op).await?;
         let new = crate::registration_credits::new_sessions(&before, &after);
         if new.is_empty() {
@@ -383,6 +409,53 @@ impl Cluster {
                 new,
             })
         }
+    }
+
+    async fn jump_and_wait_for_the_survivors(
+        &self,
+        step: Duration,
+        op: &str,
+        registrations: usize,
+        surviving: &[Surviving<'_>],
+    ) -> Result<(), ClusterError> {
+        let step_micros = u64::try_from(step.as_micros()).unwrap_or(u64::MAX);
+        let mut floors = Vec::with_capacity(surviving.len());
+        for survivor in surviving {
+            let latest = self
+                .redis
+                .attempt_lease_ends(survivor.call_id)
+                .await?
+                .into_iter()
+                .max()
+                .unwrap_or_default();
+            floors.push(latest.saturating_add(step_micros));
+        }
+        self.advance_clock_renewing(step, op, registrations).await?;
+        for (survivor, floor) in surviving.iter().zip(floors) {
+            let seen = std::sync::Mutex::new(Vec::new());
+            let waited = until("a surviving attempt's lease rebound", GRACE, || async {
+                let ends = self.redis.attempt_lease_ends(survivor.call_id).await.ok()?;
+                let rebound = crate::session_fence::rebound(&ends, floor, survivor.attempts);
+                *seen
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = ends;
+                rebound.then_some(())
+            })
+            .await;
+            if waited.is_err() {
+                let ends = seen
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                return Err(ClusterError::SurvivorNotRebound {
+                    call_id: survivor.call_id.to_owned(),
+                    ends,
+                    wanted: survivor.attempts,
+                    floor,
+                });
+            }
+        }
+        Ok(())
     }
 
     async fn lapsing(&self, dead: &[Dead<'_>], step: Duration) -> Result<(), ClusterError> {

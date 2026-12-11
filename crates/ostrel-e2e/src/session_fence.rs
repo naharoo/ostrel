@@ -115,8 +115,7 @@ pub fn lease_ends_of(call_id: &str, listing: &[String]) -> Vec<u64> {
 /// after the clock reached the instant `floor` was computed from.
 #[must_use]
 pub fn rebound(ends: &[u64], floor: u64, wanted: usize) -> bool {
-    let _ = (ends, floor, wanted);
-    false
+    ends.iter().filter(|end| **end >= floor).count() >= wanted
 }
 
 #[cfg(test)]
