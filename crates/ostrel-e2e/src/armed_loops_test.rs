@@ -98,3 +98,83 @@ fn a_move_that_lands_before_the_loop_reads_the_clock_again_is_not_the_loop_aslee
 
     assert_eq!(slept_again, vec![None, None, Some(2)]);
 }
+
+fn generations(held: &[(&str, u64)]) -> BTreeMap<String, u64> {
+    held.iter()
+        .map(|(label, generation)| ((*label).to_owned(), *generation))
+        .collect()
+}
+
+#[test]
+fn every_instance_of_a_kind_asleep_is_read_with_the_generation_it_sleeps_at() {
+    let held = loops(&[
+        ("keepalive:a", 2, true),
+        ("keepalive:b", 5, true),
+        ("sweeper", 9, false),
+    ]);
+
+    assert_eq!(
+        every_instance_asleep_after(&held, "keepalive", &BTreeMap::new()),
+        Some(generations(&[("keepalive:a", 2), ("keepalive:b", 5)]))
+    );
+}
+
+#[test]
+fn an_instance_awake_while_another_sleeps_is_not_every_instance_asleep() {
+    let held = loops(&[("keepalive:a", 2, true), ("keepalive:b", 5, false)]);
+
+    assert_eq!(
+        every_instance_asleep_after(&held, "keepalive", &BTreeMap::new()),
+        None
+    );
+}
+
+#[test]
+fn no_live_instance_is_not_every_instance_asleep() {
+    let held = loops(&[("sweeper", 9, true), ("session-claim:s", 1, true)]);
+
+    assert_eq!(
+        every_instance_asleep_after(&held, "keepalive", &BTreeMap::new()),
+        None
+    );
+}
+
+#[test]
+fn an_instance_that_has_not_slept_again_since_the_last_move_is_waited_for() {
+    let held = loops(&[("keepalive:a", 2, true), ("keepalive:b", 3, true)]);
+
+    assert_eq!(
+        every_instance_asleep_after(&held, "keepalive", &generations(&[("keepalive:a", 2)])),
+        None,
+        "a sleeps at the generation it was moved at"
+    );
+    assert_eq!(
+        every_instance_asleep_after(&held, "keepalive", &generations(&[("keepalive:a", 1)])),
+        Some(generations(&[("keepalive:a", 2), ("keepalive:b", 3)])),
+        "a slept again after it was moved at, and b is an instance that was not there"
+    );
+}
+
+#[test]
+fn an_instance_that_ended_since_the_last_move_is_not_waited_for() {
+    let held = loops(&[("keepalive:b", 1, true)]);
+
+    assert_eq!(
+        every_instance_asleep_after(&held, "keepalive", &generations(&[("keepalive:a", 4)])),
+        Some(generations(&[("keepalive:b", 1)]))
+    );
+}
+
+#[test]
+fn a_kind_names_only_its_own_instances() {
+    let held = loops(&[
+        ("keepalive:a", 1, true),
+        ("keepalive-other:a", 1, false),
+        ("keepalive", 1, false),
+    ]);
+
+    assert_eq!(
+        every_instance_asleep_after(&held, "keepalive", &BTreeMap::new()),
+        Some(generations(&[("keepalive:a", 1)]))
+    );
+}

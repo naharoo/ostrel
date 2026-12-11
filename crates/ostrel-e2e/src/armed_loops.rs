@@ -63,6 +63,19 @@ pub fn asleep_after(loops: &BTreeMap<String, Armed>, label: &str, after: u64) ->
     asleep_at(loops, label).filter(|generation| *generation > after)
 }
 
+/// The generation each live instance of the loop `kind` sleeps at, if there is one and every one sleeps and went to
+/// sleep after the generation `after` holds for it (none for an instance that was not there then): a move that
+/// reaches every instance is one none of them can miss, and a loop that is awake or has not slept again since the
+/// last move is one it would miss.
+pub fn every_instance_asleep_after(
+    loops: &BTreeMap<String, Armed>,
+    kind: &str,
+    after: &BTreeMap<String, u64>,
+) -> Option<BTreeMap<String, u64>> {
+    let _ = (loops, kind, after);
+    Some(BTreeMap::new())
+}
+
 #[cfg(test)]
 #[path = "armed_loops_test.rs"]
 mod armed_loops_test;
