@@ -53,7 +53,10 @@ async fn started_and_killed(
     dead: (usize, &str),
 ) -> Test {
     until_started(responders, notice).await?;
-    kill_the_responder_of(cluster, op, dead.1, &mut responders[dead.0]).await
+    let responder = responders
+        .get_mut(dead.0)
+        .ok_or("the responder to kill is no responder")?;
+    kill_the_responder_of(cluster, op, dead.1, responder).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
