@@ -2,6 +2,7 @@
 
 pub mod affinity;
 pub mod args;
+pub mod claim_chain;
 pub mod command_stats;
 pub mod connections;
 pub mod cpu_plan;
