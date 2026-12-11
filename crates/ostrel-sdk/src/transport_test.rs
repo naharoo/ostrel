@@ -565,7 +565,9 @@ async fn the_status_a_node_ended_a_session_with_is_found_by_a_read_that_waits_fo
     let found = read_once(&mut session.incoming);
     let welcome = match found {
         Poll::Ready(Some(Ok(frame))) => frame,
-        other => panic!("the read found {other:?}, not the Welcome the node wrote first"),
+        other @ (Poll::Ready(_) | Poll::Pending) => {
+            panic!("the read found {other:?}, not the Welcome the node wrote first")
+        }
     };
     assert_eq!(
         welcome.frame,
@@ -584,7 +586,9 @@ async fn the_status_a_node_ended_a_session_with_is_found_by_a_read_that_waits_fo
                 )
             );
         }
-        other => panic!("the read found {other:?}, not the status the node ended with"),
+        other @ (Poll::Ready(_) | Poll::Pending) => {
+            panic!("the read found {other:?}, not the status the node ended with")
+        }
     }
 }
 

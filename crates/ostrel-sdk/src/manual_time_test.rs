@@ -158,11 +158,12 @@ fn a_loop_of_timers_already_reached_leaves_the_runtime_a_turn_as_a_real_timer_do
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("a runtime");
-        let _answered = ended.send(runtime.block_on(async {
+        runtime.block_on(async {
             let spinner = tokio::spawn(sleeping_on_a_moment_already_reached(time));
             tokio::task::yield_now().await;
             spinner.abort();
-        }));
+        });
+        let _answered = ended.send(());
     });
 
     answered
