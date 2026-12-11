@@ -247,3 +247,5 @@ File names are `NNNN-kebab-case-title.md`.
 | [0227](0227-the-wake-of-waiting-calls-is-a-named-loop-and-the-steps-without-a-loop-are-counted.md) | The wake of waiting calls is a named loop, and the steps without a loop are counted | Accepted |
 | [0230](0230-a-node-built-with-the-profiling-feature-samples-itself-and-writes-folded-stacks-when-it-ends.md) | A node built with the profiling feature samples itself and writes folded stacks when it ends | Accepted |
 | [0231](0231-the-benchmarks-measure-the-ostrel-binary-built-apart-from-the-test-only-features.md) | The benchmarks measure the ostrel binary, built apart from the test-only features | Accepted |
+| [0232](0232-the-session-conversation-runs-its-backend-steps-concurrently-and-the-loop-alone-books-them.md) | The Session conversation runs its Backend steps concurrently, and the loop alone books them | Accepted |
+| [0233](0233-a-use-case-that-awaits-the-backend-is-three-steps-and-only-the-first-and-last-touch-the-sessions-state.md) | A use case that awaits the Backend is three steps, and only the first and last touch the Session's state | Accepted |
