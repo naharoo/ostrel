@@ -251,7 +251,7 @@ local function schedule_timer(kind, timer, id)
   if timer then
     local due = lease_end(now, tonumber(timer))
     if due then
-      redis.call('ZADD', keys.expiry(kind), due, id)
+      schedule_expiry(kind, due, id)
     end
   end
 end
@@ -269,7 +269,7 @@ local function start_attempt(head, group, labels)
   redis.call('HSET', call, 'state', 'RUNNING', branch_field(head.branch, 'state'), 'RUNNING',
     attempt_field(head.branch, head.attempt), attempt)
   redis.call('HDEL', call, branch_field(head.branch, 'inv'), branch_field(head.branch, 'group'))
-  redis.call('ZADD', keys.expiry('AttemptLease'), lease_expires_at, id)
+  schedule_expiry('AttemptLease', lease_expires_at, id)
   local before = running_of(head.op)
   enter_group(head.op, group, id, lease_expires_at)
   running[head.op] = before + 1

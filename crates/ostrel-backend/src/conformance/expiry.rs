@@ -144,24 +144,10 @@ pub async fn f59_a_claimed_expiry_entry_is_hidden_for_its_claim_ttl_and_reappear
     Ok(())
 }
 
-pub async fn f60_parallel_reapers_never_both_transition_an_expired_entry<F: BackendFactory>(
-    factory: &F,
-) -> Result<(), ConformanceError> {
-    let fixture = ConformanceFixture::new(factory).await?;
-    let backend = fixture.backend();
-    let running = run(&fixture, new_call(&create(), conformance_start())).await?;
-    let queued = new_call(&create(), conformance_start());
-    backend.admit(queued.clone()).await?;
-    backend
-        .dispatch(
-            &queued.call_id,
-            dispatch_to(&group(GROUP), later(conformance_start(), QUEUE_TTL)),
-        )
-        .await?;
-    fixture
-        .clock()
-        .set(later(running.invocation.lease_expires_at, ONE_MICROSECOND))?;
-
+/// The claim that took the due `AttemptLease` entries of two reapers claiming at once, and what it took.
+async fn claimed_by_one_of_two_racing_reapers<B: Backend>(
+    backend: &FaultyBackend<B>,
+) -> Result<(ClaimId, Vec<Expired>), ConformanceError> {
     let first_claim = ClaimId::generate();
     let second_claim = ClaimId::generate();
     let (first_reaper, second_reaper) = tokio::join!(
@@ -181,6 +167,28 @@ pub async fn f60_parallel_reapers_never_both_transition_an_expired_entry<F: Back
     };
     let mut claimed = first_reaper;
     claimed.extend(second_reaper);
+    Ok((claim, claimed))
+}
+
+pub async fn f60_parallel_reapers_never_both_transition_an_expired_entry<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let running = run(&fixture, new_call(&create(), conformance_start())).await?;
+    let queued = new_call(&create(), conformance_start());
+    backend.admit(queued.clone()).await?;
+    backend
+        .dispatch(
+            &queued.call_id,
+            dispatch_to(&group(GROUP), later(conformance_start(), QUEUE_TTL)),
+        )
+        .await?;
+    fixture
+        .clock()
+        .set(later(running.invocation.lease_expires_at, ONE_MICROSECOND))?;
+
+    let (claim, claimed) = claimed_by_one_of_two_racing_reapers(backend).await?;
     assert_eq!(
         subjects(&claimed),
         vec![(

@@ -44,7 +44,7 @@ local function renew(entry)
   record.session = entry.session
   record.node = entry.node
   record.lease_expires_at = digits(entry.lease_expires_at)
-  redis.call('ZADD', keys.expiry('AttemptLease'), entry.lease_expires_at, id)
+  schedule_expiry('AttemptLease', entry.lease_expires_at, id)
   enter_group(call.op, record.group, id, entry.lease_expires_at)
   -- An entry whose report id and attempt are those its branch recorded last is that report sent again: it keeps the
   -- first stamp and re-arms and announces nothing.
@@ -55,7 +55,7 @@ local function renew(entry)
     redis.call('HSET', call.key, 'progress', entry.report, 'progress_at', digits(now), id_field, report_key)
     local due = call.progress_interval and lease_end(now, call.progress_interval)
     if due and not record.stopping then
-      redis.call('ZADD', keys.expiry('Progress'), due, id)
+      schedule_expiry('Progress', due, id)
     end
     if not reported_calls[call.id] then
       reported_calls[call.id] = true

@@ -659,9 +659,10 @@ struct FakeState {
     complete_replies: VecDeque<CompleteReply>,
     /// The claimable expiry index: the entry of each kind about each subject, and when it is due.
     expiry: HashMap<(ExpiryKind, ExpirySubject), (ExpiryId, Ts)>,
-    /// For each entry a claim hides, when it was due before the claim and until when the claim hides it. An
-    /// entry whose time is no longer the hold was moved or created again since, and an acknowledgement leaves it.
-    holds: HashMap<(ExpiryKind, ExpirySubject), (Ts, Ts)>,
+    /// For each entry a claim hides, when it was due before the claim, until when the claim hides it and which
+    /// claim does. An entry whose time is no longer the hold was moved or created again since, and so is one
+    /// another claim holds: an acknowledgement leaves both.
+    holds: HashMap<(ExpiryKind, ExpirySubject), (Ts, Ts, ClaimId)>,
     /// The live claims reapers may repeat or release, by kind and claim id.
     expiry_claims: BTreeMap<(ExpiryKind, ClaimId), FakeExpiryClaim>,
     /// What the transitions published, in order, on the channels that carry it.
@@ -1286,13 +1287,14 @@ impl FakeBackend {
                 let due_at = state
                     .holds
                     .get(&(kind, subject.clone()))
-                    .map_or(now, |(due_at, _)| *due_at);
+                    .map_or(now, |(due_at, _, _)| *due_at);
                 state
                     .expiry
                     .insert((kind, subject.clone()), (id.clone(), hidden_until));
-                state
-                    .holds
-                    .insert((kind, subject.clone()), (due_at, hidden_until));
+                state.holds.insert(
+                    (kind, subject.clone()),
+                    (due_at, hidden_until, key.1.clone()),
+                );
             }
             state.expiry_claims.insert(
                 key,
@@ -1771,8 +1773,8 @@ impl FakeBackend {
             state
                 .holds
                 .get(&key)
-                .filter(|(_, hold)| hold == due_at)
-                .map_or(*due_at, |(before_claim, _)| *before_claim)
+                .filter(|(_, hold, _)| hold == due_at)
+                .map_or(*due_at, |(before_claim, _, _)| *before_claim)
         });
         backing_off && retry_at.is_some_and(|due_at| due_at > now)
     }
@@ -2872,6 +2874,9 @@ fn reselect_in(
     stored.passed_over.push(left);
     stored.queued_in = Some((group.clone(), queue_expires_at));
     let op = stored.call.op.clone();
+    state
+        .holds
+        .remove(&(ExpiryKind::Queue, ExpirySubject::Attempt(attempt.clone())));
     schedule_attempt_entry(
         &mut state.expiry,
         ExpiryKind::Queue,
@@ -3303,7 +3308,7 @@ fn held_by(state: &FakeState, kind: ExpiryKind, claim: &FakeExpiryClaim) -> Vec<
                 && state
                     .holds
                     .get(&key)
-                    .is_some_and(|(_, hold)| *hold == claim.hidden_until)
+                    .is_some_and(|(_, hold, _)| *hold == claim.hidden_until)
         })
         .cloned()
         .collect()
@@ -4481,7 +4486,7 @@ impl Backend for FakeBackend {
     async fn ack_expired(
         &self,
         kind: ExpiryKind,
-        _claim_id: &ClaimId,
+        claim_id: &ClaimId,
         ids: &[ExpiryId],
     ) -> Result<()> {
         self.record(FakeCall::AckExpired {
@@ -4494,7 +4499,9 @@ impl Backend for FakeBackend {
         }
         let FakeState { expiry, holds, .. } = &mut *state;
         expiry.retain(|key @ (entry_kind, _), (id, due_at)| {
-            let still_held = holds.get(key).is_none_or(|(_, hold)| hold == due_at);
+            let still_held = holds
+                .get(key)
+                .is_none_or(|(_, hold, holder)| hold == due_at && holder == claim_id);
             *entry_kind != kind || !ids.contains(id) || !still_held
         });
         Ok(())

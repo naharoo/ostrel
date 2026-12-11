@@ -412,10 +412,10 @@ impl Backend for RedisBackend {
     async fn ack_expired(
         &self,
         kind: ExpiryKind,
-        _claim_id: &ClaimId,
+        claim_id: &ClaimId,
         ids: &[ExpiryId],
     ) -> Result<()> {
-        let Some(ack) = ExpiryAck::new(kind, ids) else {
+        let Some(ack) = ExpiryAck::new(kind, claim_id, ids) else {
             return Ok(());
         };
         acknowledged(self.run(ScriptName::AckExpired, &ack.args()).await?)

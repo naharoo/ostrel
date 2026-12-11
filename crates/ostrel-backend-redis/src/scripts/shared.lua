@@ -88,6 +88,19 @@ local function lease_end(now, ttl)
   return ends
 end
 
+-- Ends the hold a reaper's claim has on an entry of `kind`: the entry is nobody's until the next claim of the kind.
+local function release_hold(kind, id)
+  redis.call('ZREM', keys.expiry_held(kind), id)
+  redis.call('HDEL', keys.expiry_holders(kind), id)
+end
+
+-- Adds the entry of `kind` for `id` or moves it to `due`; the claim that held it no longer does, whatever instant
+-- it was held until.
+local function schedule_expiry(kind, due, id)
+  redis.call('ZADD', keys.expiry(kind), due, id)
+  release_hold(kind, id)
+end
+
 local function publish(channel, event)
   redis.call('PUBLISH', channel, cjson.encode(event))
 end
@@ -693,7 +706,7 @@ local function stop_one(call, attempt, reason, now)
     attempt.record.stopping = {reason = reason, since = digits(now)}
     remove_entries(STOPPED_TIMERS, id)
     if stop_grace_due then
-      redis.call('ZADD', keys.expiry('StopGrace'), stop_grace_due, id)
+      schedule_expiry('StopGrace', stop_grace_due, id)
     end
   end
   save_attempt(call, attempt)
@@ -746,7 +759,7 @@ local function back_off(call, at, retried_after)
     branch_field(call.branch, 'retry_due'), digits(at))
   redis.call('ZREM', keys.expiry('Dispatch'), call.id)
   stop_waiting(call.id, call.op)
-  redis.call('ZADD', keys.expiry('RetryDue'), digits(at), branch_id(call))
+  schedule_expiry('RetryDue', digits(at), branch_id(call))
   call.current_attempt, call.retries = following, retries
   announce_state(call, 'BACKOFF')
 end
@@ -765,7 +778,7 @@ local function enqueue_invocation(call, group, attempt, queue_expires_at, now, a
     redis.call('HSET', keys.inv(inv_id), 'allowed_groups', allowed_groups)
   end
   redis.call('ZADD', keys.queue(call.op, group), now, inv_id)
-  redis.call('ZADD', keys.expiry('Queue'), queue_expires_at, attempt_id(call.id, call.branch, attempt))
+  schedule_expiry('Queue', queue_expires_at, attempt_id(call.id, call.branch, attempt))
   set_branch_state(call, 'QUEUED')
   redis.call('HSET', call.key, branch_field(call.branch, 'current_attempt'), digits(attempt),
     branch_field(call.branch, 'inv'), inv_id, branch_field(call.branch, 'group'), group,

@@ -277,11 +277,23 @@ fn removing_an_absent_entry_changes_nothing() {
 #[test]
 fn an_acked_entry_is_removed_even_while_claimed() {
     let mut expiry = ExpiryState::default();
+    let claim = claim_id("claim");
     let entry = node_lease(NodeId::generate());
     expiry.schedule(entry.clone(), ts(10));
-    claimed(&mut expiry, ExpiryKind::NodeLease, ts(10), batch(5), ts(40));
+    claimed_by(
+        &mut expiry,
+        &claim,
+        ExpiryKind::NodeLease,
+        ts(10),
+        batch(5),
+        ts(40),
+    );
 
-    expiry.ack(ExpiryKind::NodeLease, std::slice::from_ref(entry.id()));
+    expiry.ack(
+        ExpiryKind::NodeLease,
+        &claim,
+        std::slice::from_ref(entry.id()),
+    );
 
     assert_eq!(
         claimed(&mut expiry, ExpiryKind::NodeLease, ts(40), batch(5), ts(70)),
@@ -292,13 +304,25 @@ fn an_acked_entry_is_removed_even_while_claimed() {
 #[test]
 fn acking_removes_only_the_given_entries() {
     let mut expiry = ExpiryState::default();
+    let claim = claim_id("claim");
     let acked = node_lease(NodeId::generate());
     let kept = node_lease(NodeId::generate());
     expiry.schedule(acked.clone(), ts(10));
     expiry.schedule(kept.clone(), ts(10));
-    claimed(&mut expiry, ExpiryKind::NodeLease, ts(10), batch(5), ts(40));
+    claimed_by(
+        &mut expiry,
+        &claim,
+        ExpiryKind::NodeLease,
+        ts(10),
+        batch(5),
+        ts(40),
+    );
 
-    expiry.ack(ExpiryKind::NodeLease, std::slice::from_ref(acked.id()));
+    expiry.ack(
+        ExpiryKind::NodeLease,
+        &claim,
+        std::slice::from_ref(acked.id()),
+    );
 
     assert_eq!(
         subjects(&claimed(
@@ -315,10 +339,15 @@ fn acking_removes_only_the_given_entries() {
 #[test]
 fn an_entry_nobody_claimed_is_not_removed_by_an_ack() {
     let mut expiry = ExpiryState::default();
+    let claim = claim_id("claim");
     let entry = node_lease(NodeId::generate());
     expiry.schedule(entry.clone(), ts(10));
 
-    expiry.ack(ExpiryKind::NodeLease, std::slice::from_ref(entry.id()));
+    expiry.ack(
+        ExpiryKind::NodeLease,
+        &claim,
+        std::slice::from_ref(entry.id()),
+    );
 
     assert_eq!(
         subjects(&claimed(
@@ -335,12 +364,24 @@ fn an_entry_nobody_claimed_is_not_removed_by_an_ack() {
 #[test]
 fn an_entry_scheduled_again_after_its_claim_is_not_removed_by_an_ack() {
     let mut expiry = ExpiryState::default();
+    let claim = claim_id("claim");
     let entry = node_lease(NodeId::generate());
     expiry.schedule(entry.clone(), ts(10));
-    claimed(&mut expiry, ExpiryKind::NodeLease, ts(10), batch(5), ts(40));
+    claimed_by(
+        &mut expiry,
+        &claim,
+        ExpiryKind::NodeLease,
+        ts(10),
+        batch(5),
+        ts(40),
+    );
     expiry.schedule(entry.clone(), ts(20));
 
-    expiry.ack(ExpiryKind::NodeLease, std::slice::from_ref(entry.id()));
+    expiry.ack(
+        ExpiryKind::NodeLease,
+        &claim,
+        std::slice::from_ref(entry.id()),
+    );
 
     assert_eq!(
         subjects(&claimed(
@@ -357,12 +398,24 @@ fn an_entry_scheduled_again_after_its_claim_is_not_removed_by_an_ack() {
 #[test]
 fn an_entry_brought_forward_after_its_claim_is_not_removed_by_an_ack() {
     let mut expiry = ExpiryState::default();
+    let claim = claim_id("claim");
     let entry = node_lease(NodeId::generate());
     expiry.schedule(entry.clone(), ts(10));
-    claimed(&mut expiry, ExpiryKind::NodeLease, ts(10), batch(5), ts(40));
+    claimed_by(
+        &mut expiry,
+        &claim,
+        ExpiryKind::NodeLease,
+        ts(10),
+        batch(5),
+        ts(40),
+    );
     expiry.bring_forward(ExpiryKind::NodeLease, entry.id(), ts(15));
 
-    expiry.ack(ExpiryKind::NodeLease, std::slice::from_ref(entry.id()));
+    expiry.ack(
+        ExpiryKind::NodeLease,
+        &claim,
+        std::slice::from_ref(entry.id()),
+    );
 
     assert_eq!(
         subjects(&claimed(
@@ -377,13 +430,128 @@ fn an_entry_brought_forward_after_its_claim_is_not_removed_by_an_ack() {
 }
 
 #[test]
+fn an_entry_another_claim_took_is_not_removed_by_the_ack_of_the_claim_whose_hold_lapsed() {
+    let mut expiry = ExpiryState::default();
+    let (lapsed, taker) = (claim_id("lapsed"), claim_id("taker"));
+    let entry = node_lease(NodeId::generate());
+    expiry.schedule(entry.clone(), ts(10));
+    claimed_by(
+        &mut expiry,
+        &lapsed,
+        ExpiryKind::NodeLease,
+        ts(10),
+        batch(5),
+        ts(40),
+    );
+    claimed_by(
+        &mut expiry,
+        &taker,
+        ExpiryKind::NodeLease,
+        ts(40),
+        batch(5),
+        ts(70),
+    );
+
+    expiry.ack(
+        ExpiryKind::NodeLease,
+        &lapsed,
+        std::slice::from_ref(entry.id()),
+    );
+
+    assert_eq!(
+        subjects(&claimed_by(
+            &mut expiry,
+            &taker,
+            ExpiryKind::NodeLease,
+            ts(50),
+            batch(5),
+            ts(80)
+        )),
+        subjects(std::slice::from_ref(&entry)),
+        "the entry the taker holds is still its"
+    );
+    expiry.ack(
+        ExpiryKind::NodeLease,
+        &taker,
+        std::slice::from_ref(entry.id()),
+    );
+    assert_eq!(
+        claimed_by(
+            &mut expiry,
+            &taker,
+            ExpiryKind::NodeLease,
+            ts(60),
+            batch(5),
+            ts(90)
+        ),
+        Vec::new(),
+        "the ack of the holder removes it"
+    );
+}
+
+#[test]
+fn an_entry_scheduled_for_the_instant_its_claim_holds_it_until_is_left_by_that_claims_ack_and_release()
+ {
+    let mut expiry = ExpiryState::default();
+    let claim = claim_id("claim");
+    let entry = node_lease(NodeId::generate());
+    expiry.schedule(entry.clone(), ts(10));
+    claimed_by(
+        &mut expiry,
+        &claim,
+        ExpiryKind::NodeLease,
+        ts(10),
+        batch(5),
+        ts(40),
+    );
+    expiry.schedule(entry.clone(), ts(40));
+
+    expiry.ack(
+        ExpiryKind::NodeLease,
+        &claim,
+        std::slice::from_ref(entry.id()),
+    );
+    expiry.release(ExpiryKind::NodeLease, &claim, ts(20));
+
+    assert_eq!(
+        claimed_by(
+            &mut expiry,
+            &claim_id("other"),
+            ExpiryKind::NodeLease,
+            ts(39),
+            batch(5),
+            ts(70)
+        ),
+        Vec::new(),
+        "the release did not make the moved entry due"
+    );
+    assert_eq!(
+        subjects(&claimed_by(
+            &mut expiry,
+            &claim_id("later"),
+            ExpiryKind::NodeLease,
+            ts(40),
+            batch(5),
+            ts(70)
+        )),
+        subjects(&[entry]),
+        "the ack did not remove it"
+    );
+}
+
+#[test]
 fn acking_an_id_under_another_kind_removes_nothing() {
     let mut expiry = ExpiryState::default();
+    let claim = claim_id("claim");
     let call_id = CallId::generate();
     let deadline = call_entry(ExpiryKind::CallDeadline, call_id);
     expiry.schedule(deadline.clone(), ts(10));
 
-    expiry.ack(ExpiryKind::Dispatch, std::slice::from_ref(deadline.id()));
+    expiry.ack(
+        ExpiryKind::Dispatch,
+        &claim,
+        std::slice::from_ref(deadline.id()),
+    );
 
     assert_eq!(
         subjects(&claimed(
@@ -400,15 +568,21 @@ fn acking_an_id_under_another_kind_removes_nothing() {
 #[test]
 fn acking_unknown_ids_or_none_changes_nothing() {
     let mut expiry = ExpiryState::default();
+    let claim = claim_id("claim");
     let entry = node_lease(NodeId::generate());
     expiry.schedule(entry.clone(), ts(10));
 
-    expiry.ack(ExpiryKind::NodeLease, &[]);
+    expiry.ack(ExpiryKind::NodeLease, &claim, &[]);
     expiry.ack(
         ExpiryKind::NodeLease,
+        &claim,
         &[ExpiryId::try_from("unknown").unwrap()],
     );
-    expiry.ack(ExpiryKind::Wait, &[ExpiryId::try_from("unknown").unwrap()]);
+    expiry.ack(
+        ExpiryKind::Wait,
+        &claim,
+        &[ExpiryId::try_from("unknown").unwrap()],
+    );
 
     assert_eq!(
         subjects(&claimed(
@@ -420,6 +594,24 @@ fn acking_unknown_ids_or_none_changes_nothing() {
         )),
         subjects(&[entry])
     );
+}
+
+/// A claim by `claim_id`, hiding until `hidden_until`.
+fn claimed_by(
+    expiry: &mut ExpiryState,
+    claim_id: &ClaimId,
+    kind: ExpiryKind,
+    now: Ts,
+    batch: NonZeroU32,
+    hidden_until: Ts,
+) -> Vec<Expired> {
+    let hold = Duration::from_micros(
+        u64::try_from(hidden_until.unix_micros() - now.unix_micros())
+            .expect("the hold is positive"),
+    );
+    expiry
+        .claim(claim_id.clone(), kind, now, batch, hold, hidden_until)
+        .expect("a new id is never reused")
 }
 
 /// A claim nobody repeats: a new id, hiding until `hidden_until`.

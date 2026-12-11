@@ -175,7 +175,7 @@ if kind == 'reselect' then
   redis.call('HSET', keys.inv(inv_id), 'call_id', call.id, 'branch', call.branch, 'attempt', digits(number),
     'enqueued_at', digits(now), 'expires_at', queue_expires_at, 'avoid_session', '')
   redis.call('ZADD', keys.queue(call.op, to), now, inv_id)
-  redis.call('ZADD', keys.expiry('Queue'), queue_expires_at, attempt_id(call.id, call.branch, number))
+  schedule_expiry('Queue', queue_expires_at, attempt_id(call.id, call.branch, number))
   redis.call('HSET', call.key, branch_field(call.branch, 'inv'), inv_id, branch_field(call.branch, 'group'), to,
     branch_field(call.branch, 'passed'), cjson.encode(passed))
   publish(channels.queue(call.op, to), {event = 'Enqueued', op = call.op, group = to})
