@@ -518,3 +518,27 @@ fn a_tally_at_least_is_read_at_the_count_and_over_it_and_never_under_it() {
         "a tally nothing counted is zero"
     );
 }
+
+#[test]
+fn the_wakes_are_settled_once_the_served_and_the_dropped_reach_the_requested() {
+    let at = |requested, served, dropped| Answer {
+        loops: BTreeMap::new(),
+        tallies: tallies(&[
+            ("wakes-requested", requested),
+            ("wakes-served", served),
+            ("wakes-dropped", dropped),
+        ]),
+    };
+
+    assert!(!wakes_settled(&at(2, 1, 0), 2), "one served of two");
+    assert!(!wakes_settled(&at(2, 0, 1), 2), "one dropped of two");
+    assert!(wakes_settled(&at(2, 1, 1), 2), "one served and one dropped");
+    assert!(wakes_settled(&at(2, 2, 0), 2));
+    assert!(
+        !wakes_settled(&at(3, 1, 0), 3),
+        "a request the scenario read counts however many more came"
+    );
+    assert!(wakes_settled(&at(3, 3, 0), 2), "more than it read is enough");
+    assert!(wakes_settled(&Answer::default(), 0), "nothing was requested");
+    assert!(!wakes_settled(&Answer::default(), 1));
+}

@@ -132,6 +132,12 @@ pub fn tally_at_least(answer: &Answer, name: &str, count: u64) -> bool {
     answer.tallies.get(name).copied().unwrap_or(0) >= count
 }
 
+/// Whether the wake loop served or dropped, in all, at least `requested` of the requests registrations counted.
+pub fn wakes_settled(answer: &Answer, requested: u64) -> bool {
+    let _ = (answer, requested);
+    false
+}
+
 /// The generation the loop `label` sleeps at, if it sleeps: when it has several live instances, if every one
 /// sleeps, the earliest generation any of them sleeps at.
 pub fn asleep_at(loops: &BTreeMap<Slot, Armed>, label: &str) -> Option<u64> {
