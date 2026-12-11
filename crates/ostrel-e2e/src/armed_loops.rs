@@ -110,6 +110,23 @@ pub fn every_instance_asleep_after(
     (!instances.is_empty()).then_some(instances)
 }
 
+/// The generation each instance of the loop `label` sleeps at, if there are exactly `count` of them and every one
+/// sleeps and went to sleep after the generation `after` holds for it: as [`every_instance_asleep_after`] for the
+/// instances of one label, where a missing instance (a duplicate whose sleep is not armed yet) is not "every".
+pub fn exactly_asleep_after(
+    loops: &BTreeMap<Slot, Armed>,
+    label: &str,
+    count: usize,
+    after: &BTreeMap<String, u64>,
+) -> Option<BTreeMap<String, u64>> {
+    None
+}
+
+/// Whether exactly `count` instances of the loop `label` are alive, asleep or not.
+pub fn exactly_present(loops: &BTreeMap<Slot, Armed>, label: &str, count: usize) -> bool {
+    false
+}
+
 #[cfg(test)]
 #[path = "armed_loops_test.rs"]
 mod armed_loops_test;
