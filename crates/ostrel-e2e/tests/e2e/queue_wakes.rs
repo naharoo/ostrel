@@ -3,13 +3,15 @@
 
 use std::time::Duration;
 
-use ostrel_e2e::cluster::{Cluster, ClusterOptions};
+use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::node_config::{Extra, Timing};
-use ostrel_e2e::wait::{GRACE, bounded, until};
+use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use ostrel_testkit::billing_contract::Invoices;
 
-use crate::support::{LONG_CALL, Test, accepted, cluster_with, invoice_of, issue_call, options};
+use crate::support::{
+    LONG_CALL, Test, accepted, cluster_with, invoice_of, issue_call, options, until_logged,
+};
 
 /// Far beyond what any scenario waits, so a call that ends in time was claimed on a notification.
 const POLL_FAR_AWAY: Duration = Duration::from_mins(10);
@@ -76,21 +78,83 @@ async fn a_call_queued_for_an_idle_responder_on_another_node_reaches_it_without_
     Ok(())
 }
 
-async fn until_logged(
-    cluster: &Cluster,
-    node: usize,
-    what: &'static str,
-    message: &str,
-    field: &str,
-    value: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
-    until(what, GRACE, || async {
-        cluster
-            .node(node)
-            .logs
-            .says(message, field, value)
-            .then_some(())
+#[tokio::test(flavor = "multi_thread")]
+async fn three_calls_queued_while_three_responders_of_one_group_are_idle_each_reach_one_of_them_without_the_poll()
+-> Test {
+    let cluster = cluster_with(ClusterOptions {
+        timing: Timing {
+            poll_interval: POLL_FAR_AWAY,
+            reaper_interval: POLL_FAR_AWAY,
+            ..Timing::default()
+        },
+        extra: Extra {
+            log_level: Some("debug".to_owned()),
+            ..Extra::default()
+        },
+        ..options(3)
     })
     .await?;
+    let mut responders = Vec::new();
+    let mut known: Vec<String> = Vec::new();
+    for node in 0..3 {
+        responders.push(cluster.responder(node, "warehouse", 1)?);
+        cluster
+            .until_credits_advertised(Invoices::ISSUE, node + 1)
+            .await?;
+        let listed = cluster.redis.registered_ids(Invoices::ISSUE).await?;
+        let [reg_id] = listed
+            .iter()
+            .filter(|id| !known.contains(id))
+            .collect::<Vec<_>>()[..]
+        else {
+            return Err(format!("one new registration of the op, not {listed:?}").into());
+        };
+        until_logged(
+            &cluster,
+            node,
+            "the queue watch of the responder's registration being open on its node (else it polls, ten minutes away)",
+            "a registration's queue watch is open",
+            "reg_id",
+            reg_id,
+        )
+        .await?;
+        known.push(reg_id.clone());
+    }
+    let caller = cluster.client(0).await?;
+    let orders: Vec<String> = (0..3)
+        .map(|index| Behaviour::Gate("held".to_owned()).order_id(&format!("o-chain-{index}")))
+        .collect();
+
+    let mut accepting = Vec::new();
+    for order in &orders {
+        accepting.push(accepted(&caller, issue_call(order, LONG_CALL)?));
+    }
+    let handles = futures_util::future::try_join_all(accepting).await?;
+    for order in &orders {
+        let started = format!("started {order}");
+        let [first, second, third] = responders.as_slice() else {
+            return Err("three responders".into());
+        };
+        tokio::select! {
+            result = first.event("the order starting on the first responder", &started, GRACE) => result?,
+            result = second.event("the order starting on the second responder", &started, GRACE) => result?,
+            result = third.event("the order starting on the third responder", &started, GRACE) => result?,
+        }
+    }
+    for responder in &mut responders {
+        responder.release("held").await?;
+    }
+
+    for (handle, order) in handles.into_iter().zip(&orders) {
+        let completion = bounded("the call ending", GRACE, handle.result()).await;
+        assert_eq!(invoice_of(completion?)?, invoice_number(order));
+    }
+    let mut started = 0;
+    for responder in &responders {
+        for order in &orders {
+            started += responder.settled_count(&format!("started {order}")).await?;
+        }
+    }
+    assert_eq!(started, 3, "each call was started once, on one responder");
     Ok(())
 }

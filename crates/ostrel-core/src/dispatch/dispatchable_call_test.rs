@@ -76,6 +76,7 @@ fn record(call_id: CallId, policy: Option<PolicySnapshot>) -> CallRecord {
         branches: vec![BranchRecord {
             dispatched: Vec::new(),
             queued_group: None,
+            passed_over: Vec::new(),
             branch: Branch::Unicast,
             state: CallState::Admitted,
             current_attempt: AttemptNumber::FIRST,
@@ -488,6 +489,7 @@ fn branch_on(group: &str, current: u32, attempts: Vec<AttemptRecord>) -> BranchR
     BranchRecord {
         dispatched: Vec::new(),
         queued_group: None,
+        passed_over: Vec::new(),
         branch: Branch::Group(group.parse().expect("the test group name is valid")),
         state: CallState::Backoff,
         current_attempt: AttemptNumber::try_from(current).expect("a test attempt is not zero"),

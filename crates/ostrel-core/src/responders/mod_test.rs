@@ -43,6 +43,7 @@ struct Fixture {
     clock: NodeClock,
     node_id: NodeId,
     instance: ResponderInstance,
+    wakes: Arc<QueueWakes>,
 }
 
 async fn fixture() -> Fixture {
@@ -62,12 +63,14 @@ async fn fixture_reading(backend_time: Arc<ManualClock>, local: Arc<ManualClock>
         .await
         .expect("the fake Backend answers its time");
     backend.take_calls();
+    let wakes = Arc::new(QueueWakes::new(clock.local_shared()));
     Fixture {
         backend,
         latest,
         clock,
         node_id: NodeId::generate(),
         instance: instance("session-1", "orders-app"),
+        wakes,
     }
 }
 
@@ -122,6 +125,7 @@ fn sessions<'a>(
         &caps(),
         fixture.node_id,
     )
+    .waking_queues_by(Arc::clone(&fixture.wakes))
 }
 
 /// Runs `body` with the node's responder use cases, which borrow the compiled rules.
@@ -1255,6 +1259,15 @@ async fn queued_call_expiring_at(
     adjust: impl FnOnce(&mut ostrel_proto::ostrel::internal::v1::PolicySnapshot),
     queue_expires_at: Ts,
 ) -> CallId {
+    queued_call_avoiding(fixture, adjust, queue_expires_at, None).await
+}
+/// A call queued for group `eu` that the Session `avoid_session` may not claim while it is a second old.
+async fn queued_call_avoiding(
+    fixture: &Fixture,
+    adjust: impl FnOnce(&mut ostrel_proto::ostrel::internal::v1::PolicySnapshot),
+    queue_expires_at: Ts,
+    avoid_session: Option<SessionId>,
+) -> CallId {
     use ostrel_backend::types::{DispatchSpec, NewCall, Target};
     use ostrel_proto::ostrel::Dispatch;
     use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
@@ -1303,7 +1316,7 @@ async fn queued_call_expiring_at(
                 },
                 attempt: AttemptNumber::FIRST,
                 queue_expires_at,
-                avoid_session: None,
+                avoid_session,
                 collect: None,
             },
         )
@@ -2580,12 +2593,14 @@ async fn the_now_of_a_serve_rule_is_the_wall_time_of_the_clock() {
     let clock = NodeClock::sync(local as Arc<dyn Clock>, &backend)
         .await
         .expect("the fake Backend answers its time");
+    let wakes = Arc::new(QueueWakes::new(clock.local_shared()));
     let fixture = Fixture {
         backend,
         latest,
         clock,
         node_id: NodeId::generate(),
         instance: instance("session-1", "orders-app"),
+        wakes,
     };
     let mut authz = config().auth.authz;
     authz.default_serve =
@@ -2614,12 +2629,14 @@ async fn a_lease_that_would_end_beyond_backend_time_refuses_the_registration() {
     let clock = NodeClock::sync(Arc::clone(&local) as Arc<dyn Clock>, &backend)
         .await
         .expect("the fake Backend answers its time");
+    let wakes = Arc::new(QueueWakes::new(clock.local_shared()));
     let fixture = Fixture {
         backend,
         latest,
         clock,
         node_id: NodeId::generate(),
         instance: instance("session-1", "orders-app"),
+        wakes,
     };
     let mut held = SessionRegistrations::default();
 
@@ -3895,6 +3912,30 @@ mod queue_wakes {
             )
             .await
             .expect("the fake publishes on a queue channel");
+        pump(fixture);
+    }
+
+    /// Lets the node's wake loop read what the Backend delivered and subscribe again to what it ended, until it
+    /// has nothing left to do without time passing.
+    async fn serve_until_quiet(fixture: &Fixture) {
+        tokio::select! {
+            biased;
+            () = fixture.wakes.serve(&fixture.backend) => {}
+            () = async {
+                for _ in 0..50 {
+                    tokio::task::yield_now().await;
+                }
+            } => {}
+        }
+    }
+
+    /// What the node's pump does: reads the notifications the Backend delivered and wakes the registrations.
+    fn pump(fixture: &Fixture) {
+        fixture
+            .wakes
+            .dispatch_ready(&mut std::task::Context::from_waker(
+                futures_util::task::noop_waker_ref(),
+            ));
     }
 
     /// Registers each, and then does what the Session does as soon as its registrations are answered: asks the
@@ -3953,6 +3994,8 @@ mod queue_wakes {
         let fixture = notifying_fixture().await;
         let mut held = SessionRegistrations::default();
         register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
+        held.grant_more(&reg(FIRST), 1)
+            .expect("the Session holds it");
 
         enqueue(&fixture, CREATE, eu()).await;
 
@@ -3960,10 +4003,78 @@ mod queue_wakes {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_registration_the_session_registers_again_is_still_woken() {
+        let fixture = notifying_fixture().await;
+        let mut held = SessionRegistrations::default();
+        register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
+        register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
+        held.grant_more(&reg(FIRST), 1)
+            .expect("the Session holds it");
+
+        enqueue(&fixture, CREATE, eu()).await;
+
+        assert_eq!(woken(&mut held), Some(reg(FIRST)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_registration_resumed_by_a_new_session_of_the_node_is_woken_when_the_old_session_ends()
+     {
+        let fixture = notifying_fixture().await;
+        let mut old = SessionRegistrations::default();
+        register_all(&fixture, &mut old, &[(FIRST, "eu", &[CREATE])]).await;
+        let mut resumed = SessionRegistrations::default();
+        register_all(&fixture, &mut resumed, &[(FIRST, "eu", &[CREATE])]).await;
+        resumed
+            .grant_more(&reg(FIRST), 1)
+            .expect("the Session holds it");
+
+        drop(old);
+        enqueue(&fixture, CREATE, eu()).await;
+
+        assert_eq!(woken(&mut resumed), Some(reg(FIRST)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_register_another_client_had_refused_leaves_the_owner_woken() {
+        let fixture = notifying_fixture().await;
+        let mut owner = SessionRegistrations::default();
+        register_all(&fixture, &mut owner, &[(FIRST, "eu", &[CREATE])]).await;
+        owner
+            .grant_more(&reg(FIRST), 1)
+            .expect("the Session holds it");
+        let mut stranger_held = SessionRegistrations::default();
+
+        let refused = with_sessions_any_client_serves!(&fixture, |sessions| {
+            sessions
+                .register(
+                    &stranger(),
+                    &mut stranger_held,
+                    named(FIRST, "eu", &[CREATE]),
+                )
+                .await
+                .expect_err("the reg_id belongs to another client")
+        });
+        drop(stranger_held);
+        enqueue(&fixture, CREATE, eu()).await;
+
+        assert!(
+            matches!(
+                &refused,
+                RegisterError::Refused(RegisterRefused::RegIdTaken { reg_id })
+                    if *reg_id == reg(FIRST)
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(woken(&mut owner), Some(reg(FIRST)));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_call_queued_for_no_group_yet_wakes_the_registrations_that_may_claim_it() {
         let fixture = notifying_fixture().await;
         let mut held = SessionRegistrations::default();
         register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
+        held.grant_more(&reg(FIRST), 1)
+            .expect("the Session holds it");
 
         enqueue(&fixture, CREATE, QueueGroup::Unassigned).await;
 
@@ -3980,6 +4091,10 @@ mod queue_wakes {
             &[(FIRST, "eu", &[CREATE]), (SECOND, "eu", &[LOOKUP])],
         )
         .await;
+        held.grant_more(&reg(FIRST), 1)
+            .expect("the Session holds it");
+        held.grant_more(&reg(SECOND), 1)
+            .expect("the Session holds it");
 
         enqueue(&fixture, LOOKUP, eu()).await;
         let first = woken(&mut held);
@@ -4000,6 +4115,10 @@ mod queue_wakes {
             &[(FIRST, "eu", &[CREATE]), (SECOND, "us", &[CREATE])],
         )
         .await;
+        held.grant_more(&reg(FIRST), 1)
+            .expect("the Session holds it");
+        held.grant_more(&reg(SECOND), 1)
+            .expect("the Session holds it");
 
         enqueue(&fixture, CREATE, us()).await;
         let first = woken(&mut held);
@@ -4069,20 +4188,15 @@ mod queue_wakes {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_woken_registration_without_credits_makes_no_claim() {
+    async fn a_registration_without_credits_is_not_woken_and_makes_no_claim_at_its_tick() {
         let fixture = notifying_fixture().await;
         let mut held = SessionRegistrations::default();
         register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
         fixture.backend.take_calls();
 
         enqueue(&fixture, CREATE, eu()).await;
-        let woken_reg = woken(&mut held).expect("the enqueue wakes the registration");
-        with_sessions!(&fixture, |sessions| {
-            sessions
-                .claim(&fixture.instance, &mut held, &woken_reg)
-                .await
-                .expect("a claim without credits is answered with nothing");
-        });
+        let woken_reg = woken(&mut held);
+        claim_once(&fixture, &mut held, FIRST).await;
 
         let claims = fixture
             .backend
@@ -4090,7 +4204,7 @@ mod queue_wakes {
             .into_iter()
             .filter(|call| matches!(call, FakeCall::ClaimInvocations(_)))
             .count();
-        assert_eq!(claims, 0);
+        assert_eq!((woken_reg, claims), (None, 0));
     }
 
     #[tokio::test(start_paused = true)]
@@ -4205,9 +4319,10 @@ mod queue_wakes {
     /// registrations that were still held when their answer arrived.
     async fn reopen_once(fixture: &Fixture, held: &mut SessionRegistrations) -> Vec<RegId> {
         let mut answered = Vec::new();
-        for (reg_id, channels) in held.reopen_requests() {
+        for (ticket, channels) in held.reopen_requests() {
+            let reg_id = ticket.reg_id();
             let outcome = with_sessions!(fixture, |sessions| {
-                sessions.reopen_queue_watch(&channels).await
+                sessions.reopen_queue_watch(ticket, &channels).await
             });
             if held.watch_reopened(&reg_id, outcome) {
                 answered.push(reg_id);
@@ -4236,6 +4351,8 @@ mod queue_wakes {
         fixture.backend.fail(FailingMethod::Subscribe, 1);
         let mut held = SessionRegistrations::default();
         register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
+        held.grant_more(&reg(FIRST), 1)
+            .expect("the Session holds it");
         enqueue(&fixture, CREATE, eu()).await;
         let before = woken(&mut held);
 
@@ -4260,6 +4377,8 @@ mod queue_wakes {
         let gate = fixture.backend.hold_next_subscribe();
         let mut held = SessionRegistrations::default();
         register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
+        held.grant_more(&reg(FIRST), 1)
+            .expect("the Session holds it");
         drop(gate);
 
         let reopened = reopen_once(&fixture, &mut held).await;
@@ -4333,7 +4452,10 @@ mod queue_wakes {
 
         assert_eq!(
             (
-                asked.iter().map(|(reg_id, _)| *reg_id).collect::<Vec<_>>(),
+                asked
+                    .iter()
+                    .map(|(ticket, _)| ticket.reg_id())
+                    .collect::<Vec<_>>(),
                 asked_again.len()
             ),
             (vec![reg(FIRST)], 0)
@@ -4347,9 +4469,9 @@ mod queue_wakes {
         let mut held = SessionRegistrations::default();
         register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
         let asked = held.reopen_requests();
-        let (_reg_id, channels) = asked.first().expect("the closed watch asked");
+        let (ticket, channels) = asked.first().expect("the closed watch asked");
         let outcome = with_sessions!(&fixture, |sessions| {
-            sessions.reopen_queue_watch(channels).await
+            sessions.reopen_queue_watch(*ticket, channels).await
         });
         with_sessions!(&fixture, |sessions| {
             sessions
@@ -4462,9 +4584,13 @@ mod queue_wakes {
         let _installed = crate::test_support::set_logger(subscriber);
         let mut held = SessionRegistrations::default();
         register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
+        held.grant_more(&reg(FIRST), 1)
+            .expect("the Session holds it");
         reopen_once(&fixture, &mut held).await;
 
+        fixture.backend.fail(FailingMethod::Subscribe, 1);
         fixture.backend.end_subscriptions();
+        serve_until_quiet(&fixture).await;
         let while_ended = woken(&mut held);
         let warnings_once_ended = log.text().matches("WARN").count();
         fixture.backend.fail(FailingMethod::Subscribe, 1);
@@ -4485,6 +4611,388 @@ mod queue_wakes {
             (None, 2, 2, 1, 2, Some(reg(FIRST))),
             "{}",
             log.text()
+        );
+    }
+
+    const FOURTH: &str = "r_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e04";
+
+    /// What the claims the node's wakes led to did: each registration that claimed, with how many invocations
+    /// it took, or `None` where the Backend failed the claim. It claims for each wake until none is left.
+    async fn claims_the_wakes_lead_to(
+        fixture: &Fixture,
+        held: &mut SessionRegistrations,
+    ) -> Vec<(RegId, Option<usize>)> {
+        let mut claimed = Vec::new();
+        while let Some(reg_id) = woken(held) {
+            let answer = with_sessions!(fixture, |sessions| {
+                sessions.claim(&fixture.instance, held, &reg_id).await
+            });
+            claimed.push((reg_id, answer.ok().map(|taken| taken.len())));
+        }
+        claimed
+    }
+
+    async fn granted_registrations(
+        fixture: &Fixture,
+        held: &mut SessionRegistrations,
+        ids: &[&str],
+    ) {
+        let requests: Vec<(&str, &str, &[&str])> =
+            ids.iter().map(|id| (*id, "eu", &[CREATE][..])).collect();
+        register_all(fixture, held, &requests).await;
+        for id in ids {
+            held.grant_more(&reg(id), 1).expect("the Session holds it");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_queued_wakes_one_registration_of_a_thousand_and_the_next_finds_nothing() {
+        let fixture = notifying_fixture().await;
+        let ids: Vec<String> = (1..=1000)
+            .map(|n| format!("r_0192f8a4-7b3c-7d2e-9f10-{n:012x}"))
+            .collect();
+        let mut sessions: Vec<SessionRegistrations> = Vec::new();
+        for chunk in ids.chunks(4) {
+            let mut held = SessionRegistrations::default();
+            let chunk: Vec<&str> = chunk.iter().map(String::as_str).collect();
+            granted_registrations(&fixture, &mut held, &chunk).await;
+            sessions.push(held);
+        }
+        fixture.backend.take_calls();
+
+        queued_call(&fixture).await;
+        enqueue(&fixture, CREATE, eu()).await;
+        let mut claimed = Vec::new();
+        loop {
+            let woke = sessions
+                .iter_mut()
+                .enumerate()
+                .find_map(|(index, held)| Some((index, woken(held)?)));
+            let Some((index, reg_id)) = woke else {
+                break;
+            };
+            let held = &mut sessions[index];
+            let taken = with_sessions!(&fixture, |node| {
+                node.claim(&fixture.instance, held, &reg_id).await
+            })
+            .expect("the claim is answered");
+            claimed.push((reg_id, taken.len()));
+        }
+
+        assert_eq!(
+            (claimed, claim_requests(&fixture).len()),
+            (vec![(reg(&ids[0]), 1), (reg(&ids[1]), 0)], 2)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_retry_that_avoids_the_session_of_the_registration_the_wake_reached_is_taken_by_the_other_session()
+     {
+        let fixture = notifying_fixture().await;
+        let mut avoiding = SessionRegistrations::default();
+        let mut other = SessionRegistrations::default();
+        granted_registrations(&fixture, &mut avoiding, &[FIRST]).await;
+        let other_instance = instance("session-2", "orders-app");
+        with_sessions!(&fixture, |sessions| {
+            sessions
+                .register(&other_instance, &mut other, named(SECOND, "eu", &[CREATE]))
+                .await
+                .expect("the registration is accepted");
+        });
+        reopen_once(&fixture, &mut other).await;
+        other
+            .grant_more(&reg(SECOND), 1)
+            .expect("the Session holds it");
+        let call_id = queued_call_avoiding(
+            &fixture,
+            |_policy| {},
+            Ts::try_from(LOCAL_START_MICROS + 3_600_000_000).expect("the test expiry is valid"),
+            Some(fixture.instance.session_id.clone()),
+        )
+        .await;
+        enqueue(&fixture, CREATE, eu()).await;
+
+        let first = woken(&mut avoiding);
+        let passed_over = with_sessions!(&fixture, |sessions| {
+            sessions
+                .claim(&fixture.instance, &mut avoiding, &reg(FIRST))
+                .await
+                .expect("the claim is answered")
+        });
+        let second = woken(&mut other);
+        let taken = with_sessions!(&fixture, |sessions| {
+            sessions
+                .claim(&other_instance, &mut other, &reg(SECOND))
+                .await
+                .expect("the claim is answered")
+        });
+
+        assert_eq!(
+            (
+                first,
+                passed_over.len(),
+                second,
+                taken
+                    .iter()
+                    .map(|invocation| invocation.attempt_ref.call_id)
+                    .collect::<Vec<_>>(),
+            ),
+            (Some(reg(FIRST)), 0, Some(reg(SECOND)), vec![call_id])
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_queued_for_a_targeted_group_wakes_a_registration_of_that_group_which_takes_it()
+    {
+        let fixture = notifying_fixture().await;
+        let mut held = SessionRegistrations::default();
+        register_all(
+            &fixture,
+            &mut held,
+            &[(FIRST, "us", &[CREATE]), (SECOND, "eu", &[CREATE])],
+        )
+        .await;
+        for id in [FIRST, SECOND] {
+            held.grant_more(&reg(id), 1).expect("the Session holds it");
+        }
+        let call_id = queued_call(&fixture).await;
+        enqueue(&fixture, CREATE, eu()).await;
+
+        let woke = woken(&mut held);
+        let taken = with_sessions!(&fixture, |sessions| {
+            sessions
+                .claim(&fixture.instance, &mut held, &reg(SECOND))
+                .await
+                .expect("the claim is answered")
+        });
+        let then = woken(&mut held);
+
+        assert_eq!(
+            (
+                woke,
+                taken
+                    .iter()
+                    .map(|invocation| invocation.attempt_ref.call_id)
+                    .collect::<Vec<_>>(),
+                then
+            ),
+            (Some(reg(SECOND)), vec![call_id], None)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_woken_registration_whose_credit_went_to_a_claim_meanwhile_passes_the_wake_on() {
+        let fixture = notifying_fixture().await;
+        let mut held = SessionRegistrations::default();
+        granted_registrations(&fixture, &mut held, &[FIRST, SECOND]).await;
+        enqueue(&fixture, CREATE, eu()).await;
+        let first = woken(&mut held);
+        let spent = AttemptRef {
+            call_id: CallId::generate(),
+            branch: Branch::Unicast,
+            attempt: AttemptNumber::FIRST,
+        };
+
+        held.claimed(&reg(FIRST), [spent])
+            .expect("the Session holds it");
+
+        assert_eq!(
+            (first, woken(&mut held)),
+            (Some(reg(FIRST)), Some(reg(SECOND)))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_woken_registration_whose_responder_drains_before_it_claims_passes_the_wake_on() {
+        let fixture = notifying_fixture().await;
+        let mut draining = SessionRegistrations::default();
+        let mut staying = SessionRegistrations::default();
+        granted_registrations(&fixture, &mut draining, &[FIRST]).await;
+        granted_registrations(&fixture, &mut staying, &[SECOND]).await;
+        enqueue(&fixture, CREATE, eu()).await;
+        let first = woken(&mut draining);
+
+        draining.stop_credits();
+
+        assert_eq!(
+            (first, woken(&mut staying)),
+            (Some(reg(FIRST)), Some(reg(SECOND)))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_responder_that_drains_is_woken_by_no_queue() {
+        let fixture = notifying_fixture().await;
+        let mut draining = SessionRegistrations::default();
+        granted_registrations(&fixture, &mut draining, &[FIRST]).await;
+        draining.stop_credits();
+
+        enqueue(&fixture, CREATE, eu()).await;
+
+        assert_eq!(woken(&mut draining), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_woken_registration_whose_session_ends_before_it_claims_passes_the_wake_to_another_session()
+     {
+        let fixture = notifying_fixture().await;
+        let mut ending = SessionRegistrations::default();
+        let mut staying = SessionRegistrations::default();
+        granted_registrations(&fixture, &mut ending, &[FIRST]).await;
+        granted_registrations(&fixture, &mut staying, &[SECOND]).await;
+        enqueue(&fixture, CREATE, eu()).await;
+        let first = woken(&mut ending);
+
+        drop(ending);
+
+        assert_eq!(
+            (first, woken(&mut staying)),
+            (Some(reg(FIRST)), Some(reg(SECOND)))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_claim_the_backend_did_not_apply_passes_the_wake_to_the_next_registration() {
+        let fixture = notifying_fixture().await;
+        let mut held = SessionRegistrations::default();
+        granted_registrations(&fixture, &mut held, &[FIRST, SECOND]).await;
+        queued_call(&fixture).await;
+        enqueue(&fixture, CREATE, eu()).await;
+        fixture.backend.fail(FailingMethod::ClaimInvocations, 1);
+
+        let claimed = claims_the_wakes_lead_to(&fixture, &mut held).await;
+
+        assert_eq!(
+            claimed,
+            vec![
+                (reg(FIRST), None),
+                (reg(SECOND), Some(1)),
+                (reg(FIRST), Some(0)),
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_claim_whose_answer_was_lost_passes_the_wake_on_and_is_owed_a_repeat() {
+        let fixture = notifying_fixture().await;
+        let mut held = SessionRegistrations::default();
+        granted_registrations(&fixture, &mut held, &[FIRST, SECOND]).await;
+        queued_call(&fixture).await;
+        enqueue(&fixture, CREATE, eu()).await;
+        fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
+
+        let first = claims_the_wakes_lead_to(&fixture, &mut held).await;
+
+        assert_eq!(
+            (
+                first.first().copied(),
+                first.get(1).copied(),
+                held.unanswered_claims()
+            ),
+            (
+                Some((reg(FIRST), None)),
+                Some((reg(SECOND), Some(0))),
+                vec![reg(FIRST)]
+            )
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_repeat_of_a_claim_whose_answer_was_lost_replays_and_passes_the_wake_on() {
+        let fixture = notifying_fixture().await;
+        let mut held = SessionRegistrations::default();
+        granted_registrations(&fixture, &mut held, &[FIRST, SECOND]).await;
+        fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
+        let lost = with_sessions!(&fixture, |sessions| {
+            sessions
+                .claim(&fixture.instance, &mut held, &reg(FIRST))
+                .await
+        });
+        queued_call(&fixture).await;
+        enqueue(&fixture, CREATE, eu()).await;
+        let first = woken(&mut held);
+
+        let replayed = with_sessions!(&fixture, |sessions| {
+            sessions
+                .claim(&fixture.instance, &mut held, &reg(FIRST))
+                .await
+                .expect("the repeat is replayed")
+        });
+
+        assert_eq!(
+            (
+                lost.is_err(),
+                first,
+                replayed.len(),
+                woken(&mut held),
+                held.unanswered_claims()
+            ),
+            (true, Some(reg(FIRST)), 0, Some(reg(SECOND)), vec![])
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_claim_that_stops_at_the_bound_of_a_turn_goes_on_next_turn_and_wakes_the_next_registration()
+     {
+        let (fixture, mut held, first) = registered_behind(4 * 256 + 1, 2).await;
+        held.release(&first).expect("the Session holds it");
+        let mut held = SessionRegistrations::default();
+        granted_registrations(&fixture, &mut held, &[FIRST, SECOND]).await;
+        fixture.backend.take_calls();
+        enqueue(&fixture, CREATE, eu()).await;
+        let woken_first = woken(&mut held);
+
+        let taken = with_sessions!(&fixture, |sessions| {
+            sessions
+                .claim(&fixture.instance, &mut held, &reg(FIRST))
+                .await
+                .expect("the turn is answered")
+        });
+
+        assert_eq!(
+            (
+                woken_first,
+                taken.len(),
+                held.continuing_claims(),
+                woken(&mut held)
+            ),
+            (Some(reg(FIRST)), 0, vec![reg(FIRST)], Some(reg(SECOND)))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_registrations_of_two_groups_of_one_op_are_each_woken_by_their_own_queue() {
+        let fixture = notifying_fixture().await;
+        let mut held = SessionRegistrations::default();
+        register_all(
+            &fixture,
+            &mut held,
+            &[
+                (FIRST, "eu", &[CREATE]),
+                (SECOND, "eu", &[CREATE]),
+                (THIRD, "us", &[CREATE]),
+                (FOURTH, "us", &[CREATE]),
+            ],
+        )
+        .await;
+        for id in [FIRST, SECOND, THIRD, FOURTH] {
+            held.grant_more(&reg(id), 1).expect("the Session holds it");
+        }
+
+        enqueue(&fixture, CREATE, us()).await;
+        let of_us = woken(&mut held);
+        let none_else = woken(&mut held);
+        claim_once(&fixture, &mut held, THIRD).await;
+        enqueue(&fixture, CREATE, QueueGroup::Unassigned).await;
+        let mut unassigned = Vec::new();
+        while let Some(reg_id) = woken(&mut held) {
+            unassigned.push(reg_id);
+        }
+        unassigned.sort();
+
+        assert_eq!(
+            (of_us, none_else, unassigned),
+            (Some(reg(THIRD)), None, vec![reg(FIRST), reg(FOURTH)])
         );
     }
 }
@@ -4538,6 +5046,7 @@ async fn a_claim_the_node_repeats_after_a_failure_keeps_its_claim_id() {
 async fn claims_made_behind(junk: usize) -> (usize, usize) {
     let clock = backend_clock();
     let fixture = fixture_on(Arc::clone(&clock)).await;
+    fixture.backend.notifying();
     let mut held = SessionRegistrations::default();
     let registered = with_sessions!(&fixture, |sessions| {
         sessions
@@ -4578,6 +5087,7 @@ async fn claims_made_behind(junk: usize) -> (usize, usize) {
 async fn registered_behind(junk: usize, credits: u32) -> (Fixture, SessionRegistrations, RegId) {
     let clock = backend_clock();
     let fixture = fixture_on(Arc::clone(&clock)).await;
+    fixture.backend.notifying();
     let mut held = SessionRegistrations::default();
     let registered = with_sessions!(&fixture, |sessions| {
         sessions
@@ -4674,6 +5184,55 @@ async fn a_chain_is_at_most_four_claims_a_turn_and_the_next_turn_goes_on_from_it
 }
 
 #[tokio::test]
+async fn a_chain_whose_early_claim_passed_over_an_invocation_says_so_though_its_last_claim_passed_over_none()
+ {
+    let clock = backend_clock();
+    let fixture = fixture_on(Arc::clone(&clock)).await;
+    fixture.backend.notifying();
+    let mut held = SessionRegistrations::default();
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+    held.grant_more(&registered.reg_id, 2)
+        .expect("the Session holds it");
+    let far = Ts::try_from(clock.now().unix_micros() + 3_600_000_000).expect("the expiry is valid");
+    queued_call_avoiding(
+        &fixture,
+        |_policy| {},
+        far,
+        Some(fixture.instance.session_id.clone()),
+    )
+    .await;
+    let soon = Ts::try_from(clock.now().unix_micros() + 500_000).expect("the expiry is valid");
+    for _ in 0..ostrel_backend::CLAIM_PASS_BOUND {
+        queued_call_expiring_at(&fixture, |_policy| {}, soon).await;
+    }
+    clock
+        .advance(Duration::from_millis(600))
+        .expect("test time stays in range");
+    fixture.backend.take_calls();
+
+    let (answer, outcome) = with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim_turn(&fixture.instance, &mut held, &registered.reg_id)
+            .await
+    });
+
+    assert_eq!(
+        (
+            answer.expect("the claims are answered").len(),
+            outcome,
+            claim_requests(&fixture).len()
+        ),
+        (0, ClaimOutcome::PassedOver, 2),
+        "the first claim passed over the invocation the Session avoids and stopped at the bound; the second ran out of entries"
+    );
+}
+
+#[tokio::test]
 async fn a_drain_read_between_the_turns_of_a_chain_stops_it() {
     let (fixture, mut held, reg_id) = registered_behind(4 * 256 + 1, 2).await;
     one_turn(&fixture, &mut held, &reg_id).await;
@@ -4744,6 +5303,7 @@ async fn a_claim_that_fails_after_an_earlier_one_of_the_same_call_still_delivers
  {
     let clock = backend_clock();
     let fixture = fixture_on(Arc::clone(&clock)).await;
+    fixture.backend.notifying();
     let mut held = SessionRegistrations::default();
     let registered = with_sessions!(&fixture, |sessions| {
         sessions
@@ -4789,6 +5349,7 @@ async fn a_claim_that_fails_after_an_earlier_one_of_the_same_call_still_delivers
 async fn a_chain_of_two_claims() -> (Fixture, SessionRegistrations, RegId, CallId) {
     let clock = backend_clock();
     let fixture = fixture_on(Arc::clone(&clock)).await;
+    fixture.backend.notifying();
     let mut held = SessionRegistrations::default();
     let registered = with_sessions!(&fixture, |sessions| {
         sessions
@@ -4986,6 +5547,7 @@ async fn a_replayed_claim_of_a_released_registration_that_stopped_at_the_bound_s
  {
     let clock = backend_clock();
     let fixture = fixture_on(Arc::clone(&clock)).await;
+    fixture.backend.notifying();
     let mut held = SessionRegistrations::default();
     let registered = with_sessions!(&fixture, |sessions| {
         sessions

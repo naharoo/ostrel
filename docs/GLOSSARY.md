@@ -143,6 +143,7 @@ Rules:
 | **Invocation** | One delivery of (a branch of) a call to one responder. |
 | **Attempt** | A numbered invocation of a call/branch: `attempt = 1, 2, …`. Identified by **AttemptRef** `(call_id, branch, attempt)`; `branch` is the group name for broadcast and `""` for unicast. |
 | **Retry** | A new attempt started by Ostrel because of the outcome of a previous attempt, per the op's retry policy. |
+| **Retry timer** | The wait on the `Clock` port of the node that ended an attempt with a retry, until the retry's instant, after which the node dispatches it. A fast path beside the `RetryDue` reaper, which stays what guarantees the retry; one per backing-off branch, dropped when the node stops. |
 | **Redelivery** | A new attempt started because the previous attempt's lease expired (`AT_LEAST_ONCE` only). |
 | **Current attempt** | The attempt of a call/branch whose number equals `current_attempt`, the number most recently assigned by first dispatch, a retry schedule or a redelivery. |
 | **Stopping** | State of a running attempt that Ostrel has decided to end (deadline, cancel, attempt/progress timeout, collect satisfied): cancel sent; ends when the handler stops or its lease is lost, optionally bounded by `stop_grace`. |
@@ -158,6 +159,7 @@ Rules:
 | **Wait lease** | The due time of a held call's `Wait` entry while its node holds a waiter for it: two recheck intervals (`wait_recheck_interval`) from the last renewal, capped at the end of the wait. The node renews it at every pass; a node that stops renewing lets it come due, and the `Wait` reaper of any node takes the call over. |
 | **Stop notice** | The notification on `Node(node_id)` that an attempt held by one of the node's Sessions must stop; the node reads the call and sends the responder a `CancelInvocation` (`StopNotice` in code). |
 | **Call watch** | The notification subscription a party waiting on a call holds on `Call(call_id)`, which wakes its reads before the poll interval (`CallWatch` in code). |
+| **Queue wake** | What a node gives one registration of a group on a notification of a queue the group may claim from, so that it claims at once instead of at its poll: one per op and group, passed on by a claim that took something, by a claim that took nothing but passed over an invocation another registration of the group may take, and by a registration that cannot use it (`QueueWakes` in code). |
 | **Queue expiry** | When an unclaimed invocation leaves its queue (`queue_expires_at`), after which its attempt ends with a pre-claim outcome, unless the call's deadline has passed first. |
 | **Wait expiry** | When a waiting call stops waiting for a responder (`wait_until`), after which its attempt ends `NO_RESPONDERS`, unless the call's deadline has passed first. Its `Wait` expiry entry is due at the end of the wait, or earlier at a re-check that makes a reaper look at the call again. |
 | **Executed** | Whether a handler ran: `NO`, `YES`, `UNKNOWN`. |

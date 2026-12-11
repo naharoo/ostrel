@@ -113,8 +113,9 @@ pub async fn f66_methods_retried_after_the_backend_was_unavailable_take_effect_o
         is_injected_unavailability(&unavailable_claim),
         "a claim of expired entries fails while the Backend is unavailable: {unavailable_claim:?}"
     );
+    let claim = ClaimId::generate();
     let claimed = backend
-        .claim_expired(ClaimId::generate(), ExpiryKind::Queue, 10, CLAIM_TTL)
+        .claim_expired(claim.clone(), ExpiryKind::Queue, 10, CLAIM_TTL)
         .await?;
     assert_eq!(
         subjects(&claimed),
@@ -143,13 +144,15 @@ pub async fn f66_methods_retried_after_the_backend_was_unavailable_take_effect_o
         "the retried resolution applies"
     );
     fixture.faults().make_unavailable(1);
-    let unavailable_ack = backend.ack_expired(ExpiryKind::Queue, &ids(&claimed)).await;
+    let unavailable_ack = backend
+        .ack_expired(ExpiryKind::Queue, &claim, &ids(&claimed))
+        .await;
     assert!(
         is_injected_unavailability(&unavailable_ack),
         "an ack fails while the Backend is unavailable: {unavailable_ack:?}"
     );
     backend
-        .ack_expired(ExpiryKind::Queue, &ids(&claimed))
+        .ack_expired(ExpiryKind::Queue, &claim, &ids(&claimed))
         .await?;
     assert_eq!(
         record_of(backend, &call.call_id).await?.outcome,
@@ -362,8 +365,9 @@ pub async fn f68_duplicated_method_invocations_have_no_double_effect<F: BackendF
         )
         .await?;
     fixture.clock().set(later(conformance_start(), QUEUE_TTL))?;
+    let claim = ClaimId::generate();
     let claimed_entries = backend
-        .claim_expired(ClaimId::generate(), ExpiryKind::Queue, 10, CLAIM_TTL)
+        .claim_expired(claim.clone(), ExpiryKind::Queue, 10, CLAIM_TTL)
         .await?;
     faults.duplicate(1);
     assert_eq!(
@@ -375,7 +379,7 @@ pub async fn f68_duplicated_method_invocations_have_no_double_effect<F: BackendF
     );
     faults.duplicate(1);
     backend
-        .ack_expired(ExpiryKind::Queue, &ids(&claimed_entries))
+        .ack_expired(ExpiryKind::Queue, &claim, &ids(&claimed_entries))
         .await?;
     assert_eq!(
         record_of(backend, &expired.call_id).await?.outcome,

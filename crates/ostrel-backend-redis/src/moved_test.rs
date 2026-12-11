@@ -102,6 +102,8 @@ fn a_move_that_led_to_a_retry_names_the_outcome_of_the_attempt_retried() {
     let mut reply = reply_of(row_leading_to(row(vec![
         text("retry"),
         outcome_row("RESPONDER_LOST", "UNKNOWN", 3),
+        Value::Int(2),
+        Value::Int(7),
     ])));
 
     let moved = moved(&mut reply, call_id()).unwrap();
@@ -114,7 +116,9 @@ fn a_move_that_led_to_a_retry_names_the_outcome_of_the_attempt_retried() {
                 executed: Executed::Unknown.into(),
                 attempts: 3,
                 ..Outcome::default()
-            }
+            },
+            attempt: AttemptNumber::try_from(2).unwrap(),
+            at: Ts::try_from(7).unwrap(),
         }
     );
     reply.finish().unwrap();

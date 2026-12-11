@@ -325,8 +325,13 @@ impl Backend for MeteredBackend {
         .await
     }
 
-    async fn ack_expired(&self, kind: ExpiryKind, ids: &[ExpiryId]) -> Result<()> {
-        self.measured("ack_expired", self.inner.ack_expired(kind, ids))
+    async fn ack_expired(
+        &self,
+        kind: ExpiryKind,
+        claim_id: &ClaimId,
+        ids: &[ExpiryId],
+    ) -> Result<()> {
+        self.measured("ack_expired", self.inner.ack_expired(kind, claim_id, ids))
             .await
     }
 

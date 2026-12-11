@@ -10,6 +10,7 @@ pub mod credits;
 pub mod detail;
 pub mod heartbeat;
 pub mod invocation_types;
+pub mod queue_wakes;
 pub mod queue_watch;
 pub mod registration;
 pub mod responder_contract;
@@ -38,6 +39,7 @@ pub use self::credits::{
 };
 pub use self::heartbeat::{AttemptHeartbeat, InvalidProgressReport, ProgressReport};
 pub use self::invocation_types::InvocationTypes;
+pub use self::queue_wakes::{ClaimOutcome, Enrollment, FeedTicket, HandFedWakes, QueueWakes};
 pub use self::queue_watch::{QueueWatch, Reopened};
 pub use self::registration::{
     AcceptedRegistration, RegisterRefused, RegistrationRequest, RegistrationRules,
@@ -48,6 +50,7 @@ pub use self::result::ReportedResult;
 pub use self::serve_rule::{ServeDenied, authorize_serve};
 pub use self::session_token::{SessionToken, Unauthenticated};
 pub use self::settings::{Capacity, InstanceLabels, InstanceLabelsError};
+use crate::dispatch::retry_timers::RetryTimers;
 use crate::dispatch::{Dispatcher, GroupDraw};
 use crate::node_clock::NodeClock;
 use crate::retry_decision::BackoffDraw;
@@ -168,9 +171,11 @@ pub struct ResponderSessions<'a> {
     caps: CapsConfig,
     node_id: NodeId,
     subscriptions: Subscriptions,
+    queue_wakes: Arc<QueueWakes>,
     waking: Option<Waking>,
     backoff: BackoffDraw<'a>,
     span_ids: SpanIdDraw<'a>,
+    retries: RetryTimers,
 }
 
 struct Waking {
@@ -205,10 +210,18 @@ impl<'a> ResponderSessions<'a> {
             caps: caps.clone(),
             node_id,
             subscriptions: Subscriptions::of_node(backend.capabilities(), node_id),
+            queue_wakes: Arc::new(QueueWakes::new(clock.local_shared())),
             waking: None,
             backoff: BackoffDraw::UNIFORM,
             span_ids: SpanIdDraw::RANDOM,
+            retries: RetryTimers::disconnected(),
         }
+    }
+
+    /// Hands the retries the results of this node's responders schedule to `retries`, which a node's timers serve.
+    #[must_use]
+    pub fn arming_retries_on(self, retries: RetryTimers) -> Self {
+        Self { retries, ..self }
     }
 
     /// Draws the jitter of the backoff of the retry a result asks for, and of the calls this node dispatches
@@ -222,6 +235,22 @@ impl<'a> ResponderSessions<'a> {
     #[must_use]
     pub fn drawing_span_ids_by(self, span_ids: SpanIdDraw<'a>) -> Self {
         Self { span_ids, ..self }
+    }
+
+    /// The registrations of this node are woken by `queue_wakes`, which a test shares between the use cases it
+    /// builds one after the other, where a node builds them once.
+    #[must_use]
+    pub fn waking_queues_by(self, queue_wakes: Arc<QueueWakes>) -> Self {
+        Self {
+            queue_wakes,
+            ..self
+        }
+    }
+
+    /// Reads the notifications of the queues and wakes the registrations they name, for as long as the node
+    /// runs.
+    pub async fn serve_queue_wakes(&self) {
+        self.queue_wakes.serve(self.backend).await;
     }
 
     /// The id of a progress report the node has just received from a responder, which stays with the report for
@@ -301,7 +330,7 @@ impl<'a> ResponderSessions<'a> {
         let labels = InstanceLabels::new(request.labels.clone())
             .map_err(|error| RegisterError::Refused(RegisterRefused::Labels(error)))?;
         let lease_expires_at = self.lease_end()?;
-        let queues = QueueWatch::of_registration(
+        let mut queues = QueueWatch::of_registration(
             &self.subscriptions,
             accepted.reg_id,
             &accepted.group,
@@ -331,6 +360,7 @@ impl<'a> ResponderSessions<'a> {
                 | BackendError::Invalid { .. }
                 | BackendError::Internal { .. }) => RegisterError::Backend(other),
             })?;
+        queues.enroll_in(&self.queue_wakes);
         held.hold(accepted.reg_id, accepted.capacity);
         held.watch_queues(&accepted.reg_id, queues);
         self.ask_for_a_wake(&accepted.ops);
@@ -366,7 +396,8 @@ impl<'a> ResponderSessions<'a> {
             &waking.housekeeping,
             GroupDraw::UNIFORM,
         )
-        .backing_off_by(self.backoff);
+        .backing_off_by(self.backoff)
+        .arming_retries_on(self.retries.clone());
         for op in ops {
             if let Err(error) = dispatcher.dispatch_waiting(op).await {
                 tracing::warn!(%op, %error, "the calls waiting for a registered op were not dispatched; their reaper does");
@@ -548,10 +579,17 @@ impl<'a> ResponderSessions<'a> {
         }))
     }
 
-    /// Subscribes to the channels of a registration's queues for at most [`QueueWatch::OPEN_BOUND`], which the
-    /// Session's loop does beside its frames, never inside a claim.
-    pub async fn reopen_queue_watch(&self, channels: &[BackendChannel]) -> Reopened {
-        QueueWatch::subscribe(self.backend, channels).await
+    /// Gives a registration its wakes, subscribing the node to the channels of its queues first where it holds
+    /// no subscription to them, for at most [`QueueWatch::OPEN_BOUND`]. The Session's loop does it beside its
+    /// frames, never inside a claim.
+    pub async fn reopen_queue_watch(
+        &self,
+        ticket: FeedTicket,
+        channels: &[BackendChannel],
+    ) -> Reopened {
+        self.queue_wakes
+            .open_feed(self.backend, ticket, channels)
+            .await
     }
 
     /// Claims as many invocations as the registration has credits, and nothing at all while it has none. Each
@@ -573,27 +611,72 @@ impl<'a> ResponderSessions<'a> {
                 "a claim whose answer stayed unknown past its replay window was given up; the attempts it may have taken end with their leases"
             );
         }
+        held.claim_began(reg_id);
+        let (claimed, outcome) = self.claim_turn(instance, held, reg_id).await;
+        held.claim_ended(reg_id, outcome);
+        claimed
+    }
+
+    /// The claims of one turn of a registration and what they came to for the registrations that may be woken
+    /// next.
+    async fn claim_turn(
+        &self,
+        instance: &ResponderInstance,
+        held: &mut SessionRegistrations,
+        reg_id: &RegId,
+    ) -> (Result<Vec<Invocation>, RegistrationError>, ClaimOutcome) {
         let mut invocations = Vec::new();
         let mut made = 0_u32;
+        let mut failed = false;
+        let mut passed_over = false;
         while made < CLAIM_CHAIN_BOUND && (made == 0 || held.is_continuing(reg_id)) {
-            let Some(pending) = held
-                .pending_claim(&instance.session_id, reg_id)
-                .map_err(RegistrationError::UnknownRegistration)?
-            else {
-                break;
+            let pending = match held.pending_claim(&instance.session_id, reg_id) {
+                Ok(Some(pending)) => pending,
+                Ok(None) => break,
+                Err(unknown) => {
+                    return (
+                        Err(RegistrationError::UnknownRegistration(unknown)),
+                        ClaimOutcome::NotMade,
+                    );
+                }
             };
             made += 1;
             match self.claim_once(instance, held, reg_id, pending).await {
-                Ok(Some(more)) => invocations.extend(more.invocations),
-                Ok(None) => break,
-                Err(error) if made == 1 => return Err(error),
+                Ok(Some(more)) => {
+                    passed_over |= more.passed_over;
+                    invocations.extend(more.invocations);
+                }
+                Ok(None) => {
+                    failed = true;
+                    break;
+                }
+                Err(error) if made == 1 => return (Err(error), ClaimOutcome::Failed),
                 Err(error) => {
                     tracing::warn!(reason = %error, %reg_id, "a claim made again after one that stopped at the bound failed; what the earlier claims took is delivered");
                     break;
                 }
             }
         }
-        Ok(invocations)
+        let outcome = if !invocations.is_empty() {
+            let mut taken: Vec<OpId> = Vec::new();
+            for invocation in &invocations {
+                if !taken.contains(&invocation.op) {
+                    taken.push(invocation.op.clone());
+                }
+            }
+            ClaimOutcome::Took(taken)
+        } else if held.is_continuing(reg_id) {
+            ClaimOutcome::Unfinished
+        } else if failed {
+            ClaimOutcome::Failed
+        } else if made == 0 {
+            ClaimOutcome::NotMade
+        } else if passed_over {
+            ClaimOutcome::PassedOver
+        } else {
+            ClaimOutcome::TookNothing
+        };
+        (Ok(invocations), outcome)
     }
 
     /// One claim call and what the registration records of its answer; `None` for the repeat of a claim whose
@@ -666,6 +749,7 @@ impl<'a> ResponderSessions<'a> {
             attempt,
             reported,
             &self.backoff,
+            &self.retries,
         )
         .await;
         if matches!(

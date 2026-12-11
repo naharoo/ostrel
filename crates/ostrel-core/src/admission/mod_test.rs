@@ -1585,7 +1585,7 @@ async fn a_dispatch_that_fails_after_the_admission_leaves_the_call_to_the_watchd
         GroupDraw { below: &|_bound| 0 },
     );
     let dispatched = reaper
-        .dispatch_due(&entry, admitted.call_id)
+        .dispatch_due(&entry, &crate::test_backend::unclaimed(), admitted.call_id)
         .await
         .expect("the watchdog dispatches the call the admitting node could not");
     assert!(
@@ -1697,7 +1697,10 @@ async fn the_watchdog_finds_nothing_to_do_for_a_call_its_admitting_node_dispatch
         GroupDraw { below: &|_bound| 0 },
     );
 
-    let dispatched = reaper.dispatch_due(&entry, admitted.call_id).await.unwrap();
+    let dispatched = reaper
+        .dispatch_due(&entry, &crate::test_backend::unclaimed(), admitted.call_id)
+        .await
+        .unwrap();
 
     assert_eq!(dispatched, Dispatched::Stale);
     assert_eq!(

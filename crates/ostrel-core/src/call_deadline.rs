@@ -1,7 +1,7 @@
 //! The end a call's own deadline makes of it, from whichever state it is in.
 
 use ostrel_backend::types::{
-    ExpiryId, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget, Transition,
+    ClaimId, ExpiryId, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget, Transition,
 };
 use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::CallId;
@@ -40,12 +40,17 @@ pub async fn reach_deadline(
 pub async fn deadline_due(
     backend: &dyn Backend,
     entry: &ExpiryId,
+    claim_id: &ClaimId,
     call_id: CallId,
 ) -> Result<DeadlineReached, BackendError> {
     let reached = reach_deadline(backend, call_id).await?;
     if reached == DeadlineReached::Stale {
         backend
-            .ack_expired(ExpiryKind::CallDeadline, std::slice::from_ref(entry))
+            .ack_expired(
+                ExpiryKind::CallDeadline,
+                claim_id,
+                std::slice::from_ref(entry),
+            )
             .await?;
     }
     Ok(reached)

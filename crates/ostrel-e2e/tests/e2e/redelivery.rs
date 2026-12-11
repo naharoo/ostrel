@@ -21,7 +21,6 @@ use crate::support::{
 };
 
 const REAPER_CLAIMS: &str = "ostrel_reaper_claims_total";
-const RETRY_DUE: &[(&str, &str)] = &[("kind", "retry_due")];
 const ATTEMPT_LEASE: &[(&str, &str)] = &[("kind", "attempt_lease")];
 
 #[tokio::test(flavor = "multi_thread")]
@@ -69,9 +68,9 @@ async fn a_killed_responders_at_least_once_call_is_redelivered_at_once_and_ends_
         "the lost lease was claimed by a reaper"
     );
     assert_eq!(
-        summed(&cluster, REAPER_CLAIMS, RETRY_DUE).await?,
+        summed(&cluster, "ostrel_retries_total", &[]).await?,
         0.0,
-        "a redelivery waits for no backoff, so no retry came due"
+        "a redelivery waits for no backoff, so no retry was made (a retry timer takes the entry before a reaper claims it)"
     );
     Ok(())
 }
@@ -192,9 +191,15 @@ async fn a_call_whose_redeliveries_are_used_up_waits_in_backoff_before_its_next_
     assert_eq!(ended.attempts, 3);
     first.exactly(&started, 1).await?;
     second.exactly(&started, 1).await?;
-    assert!(
-        summed(&cluster, REAPER_CLAIMS, RETRY_DUE).await? >= 1.0,
-        "the third attempt was a retry that came due"
+    assert_eq!(
+        summed(
+            &cluster,
+            "ostrel_retries_total",
+            &[("outcome", "RESPONDER_LOST")]
+        )
+        .await?,
+        1.0,
+        "the third attempt was a retry, once the redeliveries were used up"
     );
     Ok(())
 }

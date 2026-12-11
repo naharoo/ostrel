@@ -28,7 +28,7 @@ use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 
 use super::{
     AdmitGate, AdmitReply, CompleteReply, FailingMethod, FakeBackend, FakeCall, TransitionReply,
-    continuation_after,
+    continuation_after, unclaimed,
 };
 use crate::test_support::reported;
 use crate::test_support::{
@@ -231,7 +231,9 @@ async fn the_fake_fails_the_heartbeats_and_the_acknowledgements_a_test_makes_fai
     let heartbeat = backend
         .node_heartbeat(&node_info(), Duration::from_secs(15))
         .await;
-    let acknowledgement = backend.ack_expired(ExpiryKind::NodeLease, &[]).await;
+    let acknowledgement = backend
+        .ack_expired(ExpiryKind::NodeLease, &unclaimed(), &[])
+        .await;
 
     assert!(
         matches!(heartbeat, Err(BackendError::NotExecuted { .. })),
@@ -894,7 +896,8 @@ fn unclaimed_failure(call_id: CallId, attempt: u32, next: Next) -> Resolve {
 
 #[tokio::test]
 async fn the_fake_answers_stale_to_a_failure_of_an_attempt_that_is_not_the_current_one() {
-    let backend = FakeBackend::new(backend_clock());
+    let time = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&time));
     let call = dispatchable_call();
     backend.admit(call.clone()).await.unwrap();
     let retry_at = Ts::try_from(backend_now().unix_micros() + 5_000_000).unwrap();
@@ -917,6 +920,7 @@ async fn the_fake_answers_stale_to_a_failure_of_an_attempt_that_is_not_the_curre
     }
 
     assert_eq!(backend.state_of(&call.call_id), Some(CallState::Backoff));
+    time.advance(Duration::from_secs(5)).unwrap();
     assert!(matches!(
         backend
             .resolve(unclaimed_failure(call.call_id, 2, Next::Final))
@@ -1672,20 +1676,36 @@ async fn the_fake_answers_the_transitions_a_test_scripts() {
 
 #[tokio::test]
 async fn the_fake_acknowledges_the_entries_a_reaper_names() {
-    let backend = FakeBackend::new(backend_clock());
-    let call = dispatchable_call();
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let call = with_a_minute(&clock);
     backend.admit(call.clone()).await.unwrap();
-    let (watchdog, _) = backend
+    let (watchdog, due_at) = backend
         .expiry_entry(ExpiryKind::Dispatch, &ExpirySubject::Call(call.call_id))
+        .unwrap();
+    clock.set(due_at).unwrap();
+    let reaper = ClaimId::generate();
+    backend
+        .claim_expired(
+            reaper.clone(),
+            ExpiryKind::Dispatch,
+            10,
+            Duration::from_secs(30),
+        )
+        .await
         .unwrap();
 
     backend
-        .ack_expired(ExpiryKind::CallDeadline, std::slice::from_ref(&watchdog))
+        .ack_expired(
+            ExpiryKind::CallDeadline,
+            &reaper,
+            std::slice::from_ref(&watchdog),
+        )
         .await
         .unwrap();
     let kept = backend.expiry_entry(ExpiryKind::Dispatch, &ExpirySubject::Call(call.call_id));
     backend
-        .ack_expired(ExpiryKind::Dispatch, &[watchdog])
+        .ack_expired(ExpiryKind::Dispatch, &reaper, &[watchdog])
         .await
         .unwrap();
 
@@ -1693,6 +1713,29 @@ async fn the_fake_acknowledges_the_entries_a_reaper_names() {
     assert_eq!(
         backend.expiry_entry(ExpiryKind::Dispatch, &ExpirySubject::Call(call.call_id)),
         None
+    );
+}
+
+#[tokio::test]
+async fn the_fake_leaves_an_entry_nobody_claimed_when_it_is_acknowledged() {
+    let backend = FakeBackend::new(backend_clock());
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+    let (watchdog, due_at) = backend
+        .expiry_entry(ExpiryKind::Dispatch, &ExpirySubject::Call(call.call_id))
+        .unwrap();
+
+    backend
+        .ack_expired(ExpiryKind::Dispatch, &unclaimed(), &[watchdog])
+        .await
+        .unwrap();
+
+    assert_eq!(
+        backend
+            .expiry_entry(ExpiryKind::Dispatch, &ExpirySubject::Call(call.call_id))
+            .map(|(_, due)| due),
+        Some(due_at),
+        "no claim holds the entry, so no acknowledgement removes it, as on the adapters"
     );
 }
 
@@ -2315,6 +2358,105 @@ async fn the_fake_claims_nothing_for_another_group_another_session_or_a_passed_q
     assert_eq!(other_group, Claimed::default());
     assert_eq!(other_session, Claimed::default());
     assert_eq!(expired, Claimed::default());
+}
+
+async fn queued_avoiding(backend: &FakeBackend, group: &str) -> (NewCall, Registration) {
+    let session = session_id();
+    let registration = registration(RegId::generate(), &session, group, vec![create()], 4);
+    backend.register(registration.clone()).await.unwrap();
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+    backend
+        .dispatch(
+            &call.call_id,
+            DispatchSpec {
+                avoid_session: Some(session),
+                ..spec(group, call.deadline)
+            },
+        )
+        .await
+        .unwrap();
+    (call, registration)
+}
+
+#[tokio::test]
+async fn the_fake_keeps_an_invocation_from_the_avoided_session_for_one_second_and_says_it_passed_over()
+ {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let (call, avoided) = queued_avoiding(&backend, "eu").await;
+    let claim_of = |id: &str| claim(avoided.reg_id, &avoided.session_id, id, 4);
+
+    let at_once = backend.claim_invocations(claim_of("c-1")).await.unwrap();
+    clock
+        .advance(Duration::from_secs(1) - Duration::from_micros(1))
+        .unwrap();
+    let just_before = backend.claim_invocations(claim_of("c-2")).await.unwrap();
+    clock.advance(Duration::from_micros(1)).unwrap();
+    let after_a_second = backend.claim_invocations(claim_of("c-3")).await.unwrap();
+
+    assert_eq!(
+        (at_once.invocations.len(), at_once.passed_over),
+        (0, true),
+        "passed over at once"
+    );
+    assert_eq!(
+        (just_before.invocations.len(), just_before.passed_over),
+        (0, true),
+        "and one microsecond before it is a second old"
+    );
+    assert_eq!(
+        (
+            after_a_second
+                .invocations
+                .iter()
+                .map(|invocation| invocation.attempt_ref.call_id)
+                .collect::<Vec<_>>(),
+            after_a_second.passed_over
+        ),
+        (vec![call.call_id], false),
+        "taken once it is a second old, with nothing passed over"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_gives_an_invocation_that_avoids_a_session_to_another_session_at_once() {
+    let backend = FakeBackend::new(backend_clock());
+    let (call, _) = queued_avoiding(&backend, "eu").await;
+    let other_session = SessionId::try_from("session-2").unwrap();
+    let other = registration(RegId::generate(), &other_session, "eu", vec![create()], 4);
+    backend.register(other.clone()).await.unwrap();
+
+    let claimed = backend
+        .claim_invocations(claim(other.reg_id, &other_session, "c-1", 4))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        (
+            claimed
+                .invocations
+                .iter()
+                .map(|invocation| invocation.attempt_ref.call_id)
+                .collect::<Vec<_>>(),
+            claimed.passed_over
+        ),
+        (vec![call.call_id], false)
+    );
+}
+
+#[tokio::test]
+async fn the_fake_replays_what_a_claim_passed_over() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let (_, avoided) = queued_avoiding(&backend, "eu").await;
+    let sent = claim(avoided.reg_id, &avoided.session_id, "c-1", 4);
+    let first = backend.claim_invocations(sent.clone()).await.unwrap();
+    clock.advance(Duration::from_secs(1)).unwrap();
+
+    let again = backend.claim_invocations(sent).await.unwrap();
+
+    assert_eq!((first.passed_over, again), (true, first));
 }
 
 #[tokio::test]
@@ -5427,7 +5569,11 @@ async fn the_fake_leaves_an_entry_moved_after_its_claim_when_it_is_acknowledged(
     );
 
     backend
-        .ack_expired(ExpiryKind::Dispatch, std::slice::from_ref(&id))
+        .ack_expired(
+            ExpiryKind::Dispatch,
+            &unclaimed(),
+            std::slice::from_ref(&id),
+        )
         .await
         .unwrap();
 
@@ -6679,4 +6825,76 @@ async fn the_fake_applies_a_claim_by_id_whose_answer_the_test_loses() {
         1,
         "the lost claim was applied and the repeat returns it"
     );
+}
+
+mod reselection {
+    use super::*;
+
+    async fn queued_unassigned() -> (Arc<ManualClock>, FakeBackend, NewCall, Ts) {
+        let clock = backend_clock();
+        let backend = FakeBackend::new(Arc::clone(&clock));
+        let call = dispatchable_call();
+        backend.admit(call.clone()).await.unwrap();
+        let queue_expires_at = Ts::try_from(backend_now().unix_micros() + 5_000_000).unwrap();
+        let queued = backend
+            .dispatch(
+                &call.call_id,
+                DispatchSpec {
+                    target: Target::Unassigned {
+                        span_id: ostrel_backend::types::SpanId::from_nonzero(
+                            std::num::NonZeroU64::MIN,
+                        ),
+                        allowed_groups: None,
+                    },
+                    ..spec("eu", queue_expires_at)
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(queued, Transition::Applied(_)), "{queued:?}");
+        (clock, backend, call, queue_expires_at)
+    }
+
+    fn reselected(call_id: CallId, queue_expires_at: Ts) -> Resolve {
+        Resolve {
+            reason: ResolveReason::QueueReselected {
+                group: "us".parse().unwrap(),
+                queue_expires_at,
+            },
+            target: ResolveTarget::Attempt(AttemptRef {
+                call_id,
+                branch: Branch::Unicast,
+                attempt: AttemptNumber::FIRST,
+            }),
+            next: Next::Final,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_fake_answers_stale_to_the_reselection_of_an_unassigned_invocation_before_its_expiry()
+     {
+        let (clock, backend, call, queue_expires_at) = queued_unassigned().await;
+        clock.advance(Duration::from_micros(4_999_999)).unwrap();
+        let later = Ts::try_from(queue_expires_at.unix_micros() + 5_000_000).unwrap();
+
+        let answer = backend.resolve(reselected(call.call_id, later)).await;
+
+        assert_eq!(answer.as_ref().ok(), Some(&Transition::Stale), "{answer:?}");
+        assert_eq!(backend.state_of(&call.call_id), Some(CallState::Queued));
+    }
+
+    #[tokio::test]
+    async fn the_fake_answers_invalid_to_the_reselection_of_an_unassigned_invocation_at_its_expiry()
+    {
+        let (clock, backend, call, queue_expires_at) = queued_unassigned().await;
+        clock.advance(Duration::from_secs(5)).unwrap();
+        let later = Ts::try_from(queue_expires_at.unix_micros() + 5_000_000).unwrap();
+
+        let answer = backend.resolve(reselected(call.call_id, later)).await;
+
+        assert!(
+            matches!(answer, Err(BackendError::Invalid { .. })),
+            "{answer:?}"
+        );
+    }
 }

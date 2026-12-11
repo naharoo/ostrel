@@ -537,14 +537,14 @@ async fn a_cancellation_nobody_asked_for_is_a_failed_attempt_that_a_policy_retry
         2.0,
         "both attempts ended as failures, not as cancels"
     );
-    assert!(
+    assert_eq!(
         summed(
             &cluster,
-            "ostrel_reaper_claims_total",
-            &[("kind", "retry_due")]
+            "ostrel_retries_total",
+            &[("outcome", "RESPONDER_FAILED")]
         )
-        .await?
-            >= 1.0,
+        .await?,
+        1.0,
         "the second attempt was a retry after a backoff"
     );
     cluster

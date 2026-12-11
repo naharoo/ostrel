@@ -111,6 +111,9 @@ pub struct InProgress {
     /// The branches of a Broadcast whose outcome is decided while its branches stop, as they stand; none for
     /// a unicast call.
     pub pending_branches: Vec<BranchResult>,
+    /// The attempts the call has made: the number of the last attempt dispatched or redelivered, which is what
+    /// the outcome of the call reports as `attempts`; none for a Broadcast, whose branches each count their own.
+    pub attempts: u32,
 }
 
 /// The outcome a party waiting on a finished call gets, with the response an `OK` kept, or the results of the
@@ -412,9 +415,24 @@ impl Found {
                 progress: record.progress.clone(),
                 pending_outcome,
                 pending_branches,
+                attempts: unicast.map_or_else(
+                    || record.branches.iter().map(attempts_made).sum(),
+                    attempts_made,
+                ),
             },
         })
     }
+}
+
+/// The attempts a branch has made: the number of the last attempt a dispatch or a redelivery created. A retry
+/// that is scheduled and not dispatched yet is not one.
+fn attempts_made(branch: &BranchRecord) -> u32 {
+    branch
+        .dispatched
+        .iter()
+        .map(|dispatched| dispatched.attempt.get())
+        .max()
+        .unwrap_or(0)
 }
 
 /// The state a call in progress is reported in, and what it has decided: a unicast call decides with its one

@@ -86,6 +86,7 @@ fn an_admitted_call_is_stored_admitted_with_one_undispatched_unicast_branch() {
             branches: vec![BranchRecord {
                 dispatched: Vec::new(),
                 queued_group: None,
+                passed_over: Vec::new(),
                 branch: Branch::Unicast,
                 state: CallState::Admitted,
                 current_attempt: AttemptNumber::FIRST,

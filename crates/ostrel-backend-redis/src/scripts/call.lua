@@ -26,12 +26,12 @@ local function attempt_row(number, attempt)
 end
 
 -- The row of the branch `name`: its state, current attempt, retries, redeliveries, outcome, attempts, pending outcome
--- the group whose queue holds its invocation, which is none for the unassigned queue, and the span id of each attempt
--- dispatched.
+-- the group whose queue holds its invocation, which is none for the unassigned queue, the groups the invocation was moved
+-- out of, and the span id of each attempt dispatched.
 local function branch_row(name)
   local branch = redis.call('HMGET', call, branch_field(name, 'state'), branch_field(name, 'current_attempt'),
     branch_field(name, 'retries'), branch_field(name, 'redeliveries'), branch_field(name, 'outcome'),
-    branch_field(name, 'pending'), branch_field(name, 'group'))
+    branch_field(name, 'pending'), branch_field(name, 'group'), branch_field(name, 'passed'))
   local current_attempt = tonumber(branch[2])
   local attempts = {}
   for number = 1, current_attempt do
@@ -47,9 +47,13 @@ local function branch_row(name)
       table.insert(dispatched, {number, span})
     end
   end
+  local passed = {}
+  for _, group in ipairs(decoded(branch[8]) or {}) do
+    table.insert(passed, {group})
+  end
   return {name, branch[1], current_attempt, tonumber(branch[3]), tonumber(branch[4]),
     outcome_row(decoded(branch[5])), attempts, outcome_row(decoded(branch[6])),
-    optional(branch[7] ~= '*' and branch[7], function(group) return {group} end), dispatched}
+    optional(branch[7] ~= '*' and branch[7], function(group) return {group} end), passed, dispatched}
 end
 local extra = redis.call('HMGET', call, 'outcome', 'branches', 'collect', 'decided', 'dispatch')
 local names = decoded(extra[2])

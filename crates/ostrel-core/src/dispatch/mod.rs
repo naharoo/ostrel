@@ -6,13 +6,14 @@ pub mod dispatchable_call;
 pub mod group_selection;
 pub mod pre_claim;
 pub mod queue_expiry;
+pub mod retry_timers;
 mod waiters;
 mod waiting;
 
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    CallRecord, CallState, DispatchSpec, ExpiryId, ExpiryKind, GroupInfo, Next, Resolve,
+    CallRecord, CallState, ClaimId, DispatchSpec, ExpiryId, ExpiryKind, GroupInfo, Next, Resolve,
     ResolveReason, ResolveTarget, Target, Transition,
 };
 use ostrel_backend::{Backend, BackendError};
@@ -22,7 +23,8 @@ use ostrel_proto::identifiers::{Branch, CallId, GroupName, OpId, OpIdError, Ts};
 pub use self::dispatchable_call::{DispatchPlan, DispatchableCall, NotDispatchable};
 pub use self::group_selection::{GroupDraw, GroupSelection, GroupSelectionError};
 pub use self::pre_claim::PreClaimOutcome;
-pub use self::queue_expiry::{QueueExpiry, QueueExpiryError, expire_unclaimed};
+pub use self::queue_expiry::{QueueExpiry, QueueExpiryError, Reselection, expire_unclaimed};
+use self::retry_timers::RetryTimers;
 pub use self::waiters::{WAITER_CAP, Waiters};
 use crate::attempt_end::next_after;
 use crate::node_clock::{NodeClock, instant_after};
@@ -84,6 +86,7 @@ pub struct Dispatcher<'a> {
     backoff: BackoffDraw<'a>,
     span_ids: SpanIdDraw<'a>,
     waiters: Option<&'a Waiters>,
+    retries: RetryTimers,
 }
 
 impl<'a> Dispatcher<'a> {
@@ -102,7 +105,19 @@ impl<'a> Dispatcher<'a> {
             backoff: BackoffDraw::UNIFORM,
             span_ids: SpanIdDraw::RANDOM,
             waiters: None,
+            retries: RetryTimers::disconnected(),
         }
+    }
+
+    /// Hands the retries this dispatcher's transitions schedule to `retries`, which a node's timers serve.
+    #[must_use]
+    pub fn arming_retries_on(self, retries: RetryTimers) -> Self {
+        Self { retries, ..self }
+    }
+
+    /// The timers the retries of this dispatcher's node are armed on, which its reapers follow.
+    pub fn retries(&self) -> &RetryTimers {
+        &self.retries
     }
 
     /// Draws the jitter of the backoff of every retry this dispatcher schedules from `backoff`, which is the
@@ -122,6 +137,11 @@ impl<'a> Dispatcher<'a> {
     /// The draw of the ids of the spans of the attempts of this dispatcher's node, which its reapers follow.
     pub fn span_ids(&self) -> SpanIdDraw<'a> {
         self.span_ids
+    }
+
+    /// What the reapers of this dispatcher's node select a group again with: its group draw and its claim grace.
+    pub fn reselection(&self) -> Reselection<'_> {
+        Reselection::new(&self.draw, self.claim_grace)
     }
 
     /// The draw of the backoff of the retries of this dispatcher's node, which its reapers follow.
@@ -182,13 +202,14 @@ impl<'a> Dispatcher<'a> {
     pub async fn dispatch_due(
         &self,
         entry: &ExpiryId,
+        claim_id: &ClaimId,
         call_id: CallId,
     ) -> Result<Dispatched, DispatchError> {
         let Some(record) = self.backend.call(&call_id).await? else {
-            return self.acknowledge(entry).await;
+            return self.acknowledge(entry, claim_id).await;
         };
         if record.state != CallState::Admitted {
-            return self.acknowledge(entry).await;
+            return self.acknowledge(entry, claim_id).await;
         }
         let call = DispatchableCall::of_record(call_id, &record)?;
         self.dispatch(&call).await
@@ -198,11 +219,25 @@ impl<'a> Dispatcher<'a> {
     pub async fn retry_due(
         &self,
         entry: &ExpiryId,
+        claim_id: &ClaimId,
         call_id: CallId,
         branch: &Branch,
     ) -> Result<Dispatched, DispatchError> {
+        match self.backing_off_call(call_id, branch).await? {
+            Some(call) => self.dispatch(&call).await,
+            None => self.acknowledge_retry(entry, claim_id).await,
+        }
+    }
+
+    /// The call whose `branch` backs off for a retry, as the record says; none where the call is gone or its
+    /// branch has moved on.
+    async fn backing_off_call(
+        &self,
+        call_id: CallId,
+        branch: &Branch,
+    ) -> Result<Option<DispatchableCall>, DispatchError> {
         let Some(record) = self.backend.call(&call_id).await? else {
-            return self.acknowledge_retry(entry).await;
+            return Ok(None);
         };
         let backing_off = record
             .branches
@@ -210,10 +245,9 @@ impl<'a> Dispatcher<'a> {
             .find(|candidate| candidate.branch == *branch)
             .is_some_and(|candidate| candidate.state == CallState::Backoff);
         if !backing_off {
-            return self.acknowledge_retry(entry).await;
+            return Ok(None);
         }
-        let call = DispatchableCall::of_branch(call_id, &record, branch)?;
-        self.dispatch(&call).await
+        Ok(Some(DispatchableCall::of_branch(call_id, &record, branch)?))
     }
 
     /// Ends the attempt with its pre-claim outcome, which the retry rule of the call's policy may turn into a
@@ -262,23 +296,33 @@ impl<'a> Dispatcher<'a> {
             target,
             next,
         };
-        match self.backend.resolve(failed).await? {
+        let transition = self.backend.resolve(failed.clone()).await?;
+        self.retries.after_resolve(&failed, &transition);
+        match transition {
             Transition::Applied(_) if retried => Ok(Dispatched::Retried(outcome)),
             Transition::Applied(_) => Ok(Dispatched::Failed(outcome)),
             Transition::Stale => Ok(Dispatched::Stale),
         }
     }
 
-    async fn acknowledge_retry(&self, entry: &ExpiryId) -> Result<Dispatched, DispatchError> {
+    async fn acknowledge_retry(
+        &self,
+        entry: &ExpiryId,
+        claim_id: &ClaimId,
+    ) -> Result<Dispatched, DispatchError> {
         self.backend
-            .ack_expired(ExpiryKind::RetryDue, std::slice::from_ref(entry))
+            .ack_expired(ExpiryKind::RetryDue, claim_id, std::slice::from_ref(entry))
             .await?;
         Ok(Dispatched::Stale)
     }
 
-    async fn acknowledge(&self, entry: &ExpiryId) -> Result<Dispatched, DispatchError> {
+    async fn acknowledge(
+        &self,
+        entry: &ExpiryId,
+        claim_id: &ClaimId,
+    ) -> Result<Dispatched, DispatchError> {
         self.backend
-            .ack_expired(ExpiryKind::Dispatch, std::slice::from_ref(entry))
+            .ack_expired(ExpiryKind::Dispatch, claim_id, std::slice::from_ref(entry))
             .await?;
         Ok(Dispatched::Stale)
     }

@@ -328,7 +328,7 @@ impl<'a> Attachments<'a> {
             Step::Decided { outcome, branches } => {
                 Some(Finished::of_decision(outcome.clone(), branches.clone()))
             }
-            Step::GaveUp => Some(Finished::of_outcome(gave_up(call_id))),
+            Step::GaveUp { attempts } => Some(Finished::of_outcome(gave_up(call_id, *attempts))),
             Step::Poll { .. } | Step::ReachDeadline => None,
         })
     }

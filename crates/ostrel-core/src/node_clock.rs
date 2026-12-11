@@ -76,6 +76,11 @@ impl NodeClock {
         self.local.wall_now()
     }
 
+    /// The clock the node's local time is read from, and the node's waits are made on, shared.
+    pub fn local_shared(&self) -> Arc<dyn Clock> {
+        Arc::clone(&self.local)
+    }
+
     /// The clock the node's local time is read from, and the node's waits are made on.
     pub fn local(&self) -> &dyn Clock {
         &*self.local

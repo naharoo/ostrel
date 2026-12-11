@@ -20,7 +20,7 @@ use crate::metrics::{BuildInfo, Metrics};
 use crate::node_clock::NodeClock;
 use crate::node_lease::{LEASE_TTL, NodeLease};
 use crate::subscriptions::Subscriptions;
-use crate::test_backend::{FailingMethod, FakeCall, TransitionReply};
+use crate::test_backend::{FailingMethod, FakeCall, TransitionReply, unclaimed};
 use crate::test_support::{
     A_QUARTER_SECOND, CallFixture, CallSettings, a_quarter_second_after, at_least_once,
     authz_defaults, cel_compiler, config, jittered_fully, local_clock, logging, new_call, retrying,
@@ -30,6 +30,8 @@ use crate::test_support::{
 const DISPATCH_GRACE: Duration = Duration::from_secs(5);
 /// The claim grace a dispatch gives a queued invocation, after which its queue expiry is due.
 const CLAIM_GRACE: Duration = Duration::from_secs(5);
+/// The timeout of the calls the fixtures admit by default.
+const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Past the 30 s deadline of the fixture's call.
 const PAST_THE_DEADLINE: Duration = Duration::from_secs(31);
 /// Past the 30 s lease the fixture's responder claimed its attempt with.
@@ -328,6 +330,75 @@ async fn a_pass_leaves_the_entries_it_has_no_time_left_to_handle_to_be_claimed_a
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_pass_whose_claim_still_holds_its_entry_acknowledges_it_under_its_own_claim() {
+    let node = Node::queued().await;
+    node.advance(CLAIM_GRACE);
+    let gate = node.fixture.backend.hold_next_call_read();
+    let reapers = node.reapers();
+
+    let (pass, ()) = tokio::join!(
+        async {
+            reapers
+                .pass(ExpiryKind::Queue)
+                .await
+                .expect("the reaper claims the due queue expiry")
+        },
+        async {
+            gate.entered().await;
+            node.advance(CALL_TIMEOUT.saturating_sub(CLAIM_GRACE));
+            gate.release();
+        }
+    );
+
+    assert_eq!((pass.claimed, pass.failed), (1, 0));
+    assert_eq!(
+        node.fixture.attempt_entry(ExpiryKind::Queue),
+        None,
+        "the deadline had decided, so the Backend answered stale and the pass removed the entry it holds"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pass_whose_claim_lapsed_acknowledges_under_its_own_claim_and_leaves_the_entry_another_claim_took()
+ {
+    let node = Node::queued().await;
+    node.advance(CLAIM_GRACE);
+    let gate = node.fixture.backend.hold_next_call_read();
+    let reapers = node.reapers();
+
+    let (pass, taken) = tokio::join!(
+        async {
+            reapers
+                .pass(ExpiryKind::Queue)
+                .await
+                .expect("the reaper claims the due queue expiry")
+        },
+        async {
+            gate.entered().await;
+            node.advance(CLAIM_TTL);
+            let taken = node.claim(ExpiryKind::Queue).await;
+            gate.release();
+            taken
+        }
+    );
+
+    assert_eq!(
+        taken.len(),
+        1,
+        "another claim takes the entry once the pass's hold lapsed"
+    );
+    assert_eq!(
+        (pass.claimed, pass.failed),
+        (1, 0),
+        "the pass handled its entry; the deadline had decided, so the Backend answered it stale"
+    );
+    assert!(
+        node.fixture.attempt_entry(ExpiryKind::Queue).is_some(),
+        "the stale pass acknowledged under its own claim, which does not hold the entry the other claim took"
+    );
+}
+
 #[tokio::test]
 async fn the_dispatch_reaper_dispatches_a_call_whose_admitting_node_never_did() {
     let node = Node::admitted(CallSettings::default()).await;
@@ -383,6 +454,63 @@ async fn the_queue_reaper_ends_the_attempt_of_an_invocation_nobody_claimed() {
          the attempts made and whether the call executed"
     );
     assert_eq!(node.fixture.attempt_entry(ExpiryKind::Queue), None);
+}
+
+#[tokio::test]
+async fn the_queue_reaper_selects_the_group_its_draw_names_again_and_gives_the_invocation_the_claim_grace_of_its_node()
+ {
+    let node = Node::queued().await;
+    node.advance(CLAIM_GRACE);
+    let create: ostrel_proto::identifiers::OpId = "acme.orders.v1.Orders/Create"
+        .parse()
+        .expect("the test op is valid");
+    let info = |name: &str, registrations: u32, credits: u64| ostrel_backend::types::GroupInfo {
+        group: name.parse().expect("the test group name is valid"),
+        live_registrations: registrations,
+        advertised_credits: credits,
+        running_attempts: 0,
+    };
+    node.fixture.backend.set_members(
+        &create,
+        vec![info("eu", 2, 4), info("us", 3, 9), info("ap", 1, 2)],
+    );
+    let mut config = housekeeping();
+    config.claim_grace = ostrel_config::ConfigDuration::from_secs(7);
+    let second = GroupDraw { below: &|_bound| 1 };
+    let reapers = Reapers::new(
+        &node.fixture.backend,
+        Dispatcher::new(&node.fixture.backend, &node.clock, &config, second),
+        &config,
+        shortest(),
+    );
+    let reselected_at = node.fixture.clock.now();
+
+    let pass = reapers
+        .pass(ExpiryKind::Queue)
+        .await
+        .expect("the reaper claims the due queue expiry");
+
+    let record = node.fixture.record().await;
+    assert_eq!(
+        (
+            pass.claimed,
+            pass.failed,
+            record.branches[0].queued_group.clone(),
+            node.fixture
+                .attempt_entry(ExpiryKind::Queue)
+                .map(|(_, due)| due),
+        ),
+        (
+            1,
+            0,
+            Some("ap".parse().expect("the test group name is valid")),
+            Some(
+                Ts::try_from(reselected_at.unix_micros() + 7_000_000)
+                    .expect("the test instant is valid")
+            ),
+        ),
+        "the draw named the second of us and ap, and the new expiry is the node's claim grace after Backend time"
+    );
 }
 
 #[tokio::test]
@@ -913,7 +1041,7 @@ fn two_reapers_racing_over_one_entry_make_one_transition() {
                             shortest(),
                         );
                         start.wait();
-                        reapers.handle(&claimed[0]).await
+                        reapers.handle(&unclaimed(), &claimed[0]).await
                     })
                 })
             })
@@ -971,7 +1099,7 @@ async fn every_expiry_kind_outside_the_core_loop_is_refused() {
     for (kind, subject) in [(ExpiryKind::StreamIdle, call)] {
         let entry = Expired::new(id.clone(), kind, subject).expect("the subject matches the kind");
 
-        let refused = node.reapers().handle(&entry).await;
+        let refused = node.reapers().handle(&unclaimed(), &entry).await;
 
         assert!(
             matches!(refused, Err(ReaperError::OutsideTheCoreLoop { kind: refused }) if refused == kind),

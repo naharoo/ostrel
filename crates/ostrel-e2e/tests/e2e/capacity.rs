@@ -324,7 +324,7 @@ async fn invocation_among(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_call_queued_in_a_group_whose_responders_are_gone_is_retried_after_no_responders_and_served_by_the_other_group()
+async fn a_call_queued_in_a_group_whose_responders_are_gone_goes_to_the_other_group_at_its_queue_expiry_and_is_served_there_as_its_first_attempt()
 -> Test {
     let mut options = waiting_for_a_credit()?;
     options.extra.options.retry = Some(retry_policy());
@@ -340,24 +340,19 @@ async fn a_call_queued_in_a_group_whose_responders_are_gone_is_retried_after_no_
     grant_credits(&mut us, &us_reg, 1).await?;
     heartbeat_acked(&mut us).await?;
 
-    advance_keeping_alive(&cluster, &mut us, Duration::from_mins(10)).await?;
-    until_in(&cluster, 0, call_id, WireState::Backoff).await?;
-    let backing_off = recorded(&cluster, 0, call_id).await?;
     let written = advance_keeping_alive(&cluster, &mut us, Duration::from_mins(10)).await?;
     let attempt = invocation_among(written, &mut us).await?;
     us.send(order_result_frame(&attempt, "queued-in-eu"))
         .await?;
 
-    assert_eq!(
-        (backing_off.state(), backing_off.outcome),
-        (WireState::Backoff, None),
-        "the queue expiry of the invocation in eu was no responders, which the retry rule retried"
-    );
     bounded("the result", GRACE, handle.result()).await?;
     let ended = recorded(&cluster, 0, call_id).await?;
     let outcome = outcome_of(&ended)?;
     assert_eq!(triple(outcome), (WireCode::Ok, WireExecuted::Yes, ""));
-    assert_eq!(outcome.attempts, 2);
+    assert_eq!(
+        outcome.attempts, 1,
+        "the call was selected a group again at its queue expiry, which made no retry"
+    );
     Ok(())
 }
 

@@ -88,6 +88,19 @@ local function lease_end(now, ttl)
   return ends
 end
 
+-- Ends the hold a reaper's claim has on an entry of `kind`: the entry is nobody's until the next claim of the kind.
+local function release_hold(kind, id)
+  redis.call('ZREM', keys.expiry_held(kind), id)
+  redis.call('HDEL', keys.expiry_holders(kind), id)
+end
+
+-- Adds the entry of `kind` for `id` or moves it to `due`; the claim that held it no longer does, whatever instant
+-- it was held until.
+local function schedule_expiry(kind, due, id)
+  redis.call('ZADD', keys.expiry(kind), due, id)
+  release_hold(kind, id)
+end
+
 local function publish(channel, event)
   redis.call('PUBLISH', channel, cjson.encode(event))
 end
@@ -693,7 +706,7 @@ local function stop_one(call, attempt, reason, now)
     attempt.record.stopping = {reason = reason, since = digits(now)}
     remove_entries(STOPPED_TIMERS, id)
     if stop_grace_due then
-      redis.call('ZADD', keys.expiry('StopGrace'), stop_grace_due, id)
+      schedule_expiry('StopGrace', stop_grace_due, id)
     end
   end
   save_attempt(call, attempt)
@@ -725,18 +738,28 @@ local function retried_outcome_row(outcome)
   return {outcome.code, outcome.executed or 'EXECUTED_UNSPECIFIED', tonumber(outcome.attempts or '0'), outcome.details or ''}
 end
 
+-- Whether the branch backs off for a retry that is not due at `now`. The entry's own time is not the retry's once a
+-- reaper has claimed it, so the retry's time is kept on the call.
+local function retry_pending(view, now)
+  if view.state ~= 'BACKOFF' then
+    return false
+  end
+  local due = tonumber(redis.call('HGET', view.key, branch_field(view.branch, 'retry_due')))
+  return due ~= nil and due > now
+end
+
 -- Sends the call to BACKOFF with its next attempt due at `at`: the attempt that ended, or never started, is followed
 -- by the next number. `retried_after` is the outcome of that attempt.
 local function back_off(call, at, retried_after)
-  led_to = {'retry', retried_outcome_row(retried_after)}
   local following, retries = call.current_attempt + 1, call.retries + 1
+  led_to = {'retry', retried_outcome_row(retried_after), following, tonumber(at)}
   set_branch_state(call, 'BACKOFF')
   redis.call('HSET', call.key, branch_field(call.branch, 'begun'), digits(call.begun),
     branch_field(call.branch, 'current_attempt'), digits(following), branch_field(call.branch, 'retries'), digits(retries),
     branch_field(call.branch, 'retry_due'), digits(at))
   redis.call('ZREM', keys.expiry('Dispatch'), call.id)
   stop_waiting(call.id, call.op)
-  redis.call('ZADD', keys.expiry('RetryDue'), digits(at), branch_id(call))
+  schedule_expiry('RetryDue', digits(at), branch_id(call))
   call.current_attempt, call.retries = following, retries
   announce_state(call, 'BACKOFF')
 end
@@ -746,6 +769,7 @@ end
 -- any) may claim from. A session to avoid may not claim it for a second.
 local function enqueue_invocation(call, group, attempt, queue_expires_at, now, avoid, allowed_groups, span)
   redis.call('HSET', call.key, dispatched_field(call.branch, attempt), span)
+  redis.call('HDEL', call.key, branch_field(call.branch, 'passed'))
   -- Fixed-width ids sort as they were issued, so invocations enqueued at the same time are taken in order.
   local inv_id = string.format('%016.0f', redis.call('INCR', keys.invs_seq()))
   redis.call('HSET', keys.inv(inv_id), 'call_id', call.id, 'branch', call.branch, 'attempt', digits(attempt),
@@ -754,7 +778,7 @@ local function enqueue_invocation(call, group, attempt, queue_expires_at, now, a
     redis.call('HSET', keys.inv(inv_id), 'allowed_groups', allowed_groups)
   end
   redis.call('ZADD', keys.queue(call.op, group), now, inv_id)
-  redis.call('ZADD', keys.expiry('Queue'), queue_expires_at, attempt_id(call.id, call.branch, attempt))
+  schedule_expiry('Queue', queue_expires_at, attempt_id(call.id, call.branch, attempt))
   set_branch_state(call, 'QUEUED')
   redis.call('HSET', call.key, branch_field(call.branch, 'current_attempt'), digits(attempt),
     branch_field(call.branch, 'inv'), inv_id, branch_field(call.branch, 'group'), group,

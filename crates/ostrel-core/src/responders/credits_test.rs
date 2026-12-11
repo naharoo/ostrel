@@ -875,12 +875,14 @@ fn always_woken(reg_id: RegId, op: &str) -> QueueWatch {
         op: op.clone(),
         group: ostrel_backend::types::QueueGroup::Unassigned,
     };
-    QueueWatch::from_events(
+    let mut watch = QueueWatch::new(
         reg_id,
         "eu".parse().expect("the test group is valid"),
         vec![op],
-        Box::pin(futures_util::stream::repeat(event)),
-    )
+        Vec::new(),
+    );
+    watch.reopened(Ok(Box::pin(futures_util::stream::repeat(event))));
+    watch
 }
 
 const OP: &str = "acme.orders.v1.Orders/Create";
