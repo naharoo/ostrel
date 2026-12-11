@@ -32,8 +32,14 @@ impl ClaimChain {
 
     /// One claim made: how long it took, how many invocations it took and whether it answered a continuation.
     pub fn record(&mut self, took: Duration, invocations: usize, continues: bool) -> Step {
-        let _ = (took, invocations, continues);
-        Step::Continue
+        self.claims += 1;
+        self.time += took;
+        match (invocations, continues) {
+            (0, true) => Step::Continue,
+            (0, false) => Step::Nothing,
+            (1, _) => Step::Taken,
+            (more, _) => Step::TookMore(more),
+        }
     }
 
     /// How many claims were made.

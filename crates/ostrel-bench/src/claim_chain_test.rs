@@ -14,10 +14,7 @@ fn a_chain_without_claims_has_none_and_took_no_time() {
 
 #[test]
 fn a_claim_that_took_nothing_and_answered_a_continuation_goes_on() {
-    assert_eq!(
-        ClaimChain::new().record(MS, 0, true),
-        Step::Continue
-    );
+    assert_eq!(ClaimChain::new().record(MS, 0, true), Step::Continue);
 }
 
 #[test]
