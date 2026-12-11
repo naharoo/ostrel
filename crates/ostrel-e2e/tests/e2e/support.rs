@@ -244,11 +244,11 @@ pub(crate) async fn accepted(client: &Client, call: Call) -> Result<CallHandle, 
 }
 
 /// That the responder `call` can only reach has claimed, executed and answered it, ending it `OK`: its
-/// registration has made its first claim, its credit came back, and the node's wake of waiting calls that the
-/// registration asked for has been served. A scenario that reads an absence on that responder (a call it
-/// never started, a call still in backoff) reads it after this, because a registration being ready says only
-/// that the Backend holds it. `call` must be one no other live responder serves, and its order must not be
-/// one the scenario counts.
+/// registration has made its first claim and its credit came back. It does not say that the node's wake of
+/// waiting calls, which the registration asks for and a separate task serves, has run: a scenario that reads an
+/// absence behind it proves what the Backend refuses (a retry dispatched before it is due is answered stale),
+/// not that the wake left a backing-off call alone. `call` must be one no other live responder serves, and its
+/// order must not be one the scenario counts.
 pub(crate) async fn until_the_responder_served(
     client: &Client,
     call: Call,
