@@ -69,8 +69,8 @@ pub struct Waits {
     pub attachment_poll: Wait,
     /// Held, as an instance named by the call, by a call stream for exactly as long as its watch of the call holds
     /// a live subscription: no sleep is asked of it, and a node on a test clock reads its instances as the marks of
-    /// the watches that can wake their party.
-    pub call_watch: Wait,
+    /// the watches that can wake their party. None where no mark is kept.
+    pub call_watch: Option<Wait>,
 }
 
 impl Waits {
@@ -79,7 +79,7 @@ impl Waits {
             keepalive: Wait::on_runtime(),
             claim: Wait::on_runtime(),
             attachment_poll: Wait::on_runtime(),
-            call_watch: Wait::on_runtime(),
+            call_watch: Some(Wait::on_runtime()),
         }
     }
 }

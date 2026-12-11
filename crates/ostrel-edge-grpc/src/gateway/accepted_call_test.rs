@@ -212,7 +212,7 @@ async fn a_call_stream_whose_watch_holds_a_subscription_holds_an_instance_named_
     let watches = HandedWait::new();
     let node = FakeNode::new().waiting_on(Waits {
         attachment_poll: reads.wait(),
-        call_watch: watches.wait(),
+        call_watch: Some(watches.wait()),
         ..Waits::on_runtime()
     });
     node.will_keep_waiting(Duration::from_secs(1), 100);
@@ -231,7 +231,7 @@ async fn a_call_stream_whose_watch_found_no_subscription_holds_no_instance_of_an
     let watches = HandedWait::new();
     let node = FakeNode::new().waiting_on(Waits {
         attachment_poll: reads.wait(),
-        call_watch: watches.wait(),
+        call_watch: Some(watches.wait()),
         ..Waits::on_runtime()
     });
     node.will_keep_waiting(Duration::from_secs(1), 100);
@@ -250,7 +250,7 @@ async fn a_call_stream_whose_subscription_ended_no_longer_holds_its_instance_of_
     let watches = HandedWait::new();
     let node = FakeNode::new().waiting_on(Waits {
         attachment_poll: reads.wait(),
-        call_watch: watches.wait(),
+        call_watch: Some(watches.wait()),
         ..Waits::on_runtime()
     });
     node.will_keep_waiting(Duration::from_secs(1), 100);
@@ -271,7 +271,7 @@ async fn a_call_stream_answered_by_its_first_read_never_holds_an_instance_of_an_
     let call_id = CallId::generate();
     let watches = HandedWait::new();
     let node = FakeNode::new().waiting_on(Waits {
-        call_watch: watches.wait(),
+        call_watch: Some(watches.wait()),
         ..Waits::on_runtime()
     });
     node.will_poll(Ok(Waiting::Answered(Finished {

@@ -19,7 +19,7 @@ pub fn edge_waits(clock: &'static NodeClock) -> Waits {
         keepalive: of_instances(clock, KEEPALIVE_LABEL),
         claim: of_instances(clock, SESSION_CLAIM_LABEL),
         attachment_poll: of_instances(clock, ATTACHMENT_POLL_LABEL),
-        call_watch: of_instances(clock, CALL_WATCH_LABEL),
+        call_watch: Some(of_instances(clock, CALL_WATCH_LABEL)),
     }
 }
 

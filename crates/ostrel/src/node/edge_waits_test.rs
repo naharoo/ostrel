@@ -185,7 +185,11 @@ async fn the_open_watch_of_a_call_stream_is_an_entry_under_its_own_label_until_i
     let waits = waits_on(&local).await;
     let label = "call-watch:edge_waits_test_call_c";
 
-    let held = waits.call_watch.for_instance("edge_waits_test_call_c");
+    let held = waits
+        .call_watch
+        .as_ref()
+        .expect("the node marks open watches")
+        .for_instance("edge_waits_test_call_c");
 
     assert_eq!(
         entries_of(label),
