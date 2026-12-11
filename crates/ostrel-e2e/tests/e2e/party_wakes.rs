@@ -5,11 +5,11 @@
 
 use std::time::Duration;
 
-use ostrel_core::armed_waits::ATTACHMENT_POLL_LABEL;
+use ostrel_core::armed_waits::{ATTACHMENT_POLL_LABEL, CALL_WATCH_LABEL, instance_label};
 use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::interference::Interventions;
 use ostrel_e2e::node_config::Timing;
-use ostrel_e2e::wait::{GRACE, until};
+use ostrel_e2e::wait::GRACE;
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::ostrel::gateway::v1::{
     CancelRequest, Executed as WireExecuted, OutcomeCode as WireCode, cancel_request,
@@ -26,6 +26,8 @@ const REASON: &str = "done with it";
 const POLL_OUT_OF_REACH: Duration = Duration::from_hours(6);
 const PARTY_NODE: usize = 0;
 const RESPONDER_NODE: usize = 1;
+/// The caller and the duplicate attached through its idempotency key.
+const PARTIES: usize = 2;
 
 /// The cancel of the call `call_id` through the node of the responder, not the node of the parties, which then
 /// learn that the call ended only by a notification or by their poll.
@@ -45,24 +47,18 @@ async fn cancelled_through_the_responders_node(
     Ok(())
 }
 
-/// Waits until the node of the parties is subscribed to the channel of the call in Redis. A party opens its watch
-/// within a bound of real time and polls instead where the Backend does not answer in it, so a cancel made before
-/// the subscription would reach no party by notification, and a scenario about the notification would wait for
-/// what no longer comes.
-async fn until_the_call_is_watched(cluster: &ostrel_e2e::cluster::Cluster, call_id: &str) -> Test {
-    until(
-        "the channel of the call having a subscriber",
-        GRACE,
-        || async {
-            let channels = cluster
-                .redis
-                .subscribed_channels(&format!("*{call_id}*"))
-                .await
-                .ok()?;
-            (!channels.is_empty()).then_some(())
-        },
-    )
-    .await?;
+/// Waits until the node of the parties holds the open watch of the call for both of its parties. A party opens its
+/// watch within a bound of real time and polls instead where the Backend does not answer in it: a party whose watch
+/// did not open is never marked, so the wait fails here, saying how many were, and the scenario never goes on to
+/// wait for a notification that no longer comes.
+async fn until_both_parties_watch(cluster: &ostrel_e2e::cluster::Cluster, call_id: &str) -> Test {
+    cluster
+        .until_exactly_instances_live(
+            PARTY_NODE,
+            &instance_label(CALL_WATCH_LABEL, &call_id),
+            PARTIES,
+        )
+        .await?;
     Ok(())
 }
 
@@ -93,7 +89,7 @@ async fn a_cancel_answers_the_caller_and_an_attached_duplicate_by_its_notificati
     let mut duplicate = raw.invoke();
     duplicate.send(create_header_frame(&order)).await?;
     let joined = accepted_frame(&mut duplicate).await?;
-    until_the_call_is_watched(&cluster, &first.call_id).await?;
+    until_both_parties_watch(&cluster, &first.call_id).await?;
 
     cancelled_through_the_responders_node(&cluster, &first.call_id).await?;
     let caller_final = final_of(&mut caller).await?;
@@ -134,7 +130,7 @@ async fn a_cancel_answers_the_caller_and_an_attached_duplicate_by_their_poll_whe
     let mut duplicate = raw.invoke();
     duplicate.send(create_header_frame(&order)).await?;
     let joined = accepted_frame(&mut duplicate).await?;
-    until_the_call_is_watched(&cluster, &first.call_id).await?;
+    until_both_parties_watch(&cluster, &first.call_id).await?;
     let launch = cluster
         .nodes
         .get(PARTY_NODE)
@@ -143,7 +139,11 @@ async fn a_cancel_answers_the_caller_and_an_attached_duplicate_by_their_poll_whe
         .to_owned();
     interventions.drop_notifications(&launch, "CallChanged")?;
     cluster
-        .until_every_instance_asleep(PARTY_NODE, ATTACHMENT_POLL_LABEL)
+        .until_exactly_instances_asleep(
+            PARTY_NODE,
+            &instance_label(ATTACHMENT_POLL_LABEL, &first.call_id),
+            PARTIES,
+        )
         .await?;
 
     cancelled_through_the_responders_node(&cluster, &first.call_id).await?;
