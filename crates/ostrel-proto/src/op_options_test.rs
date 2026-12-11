@@ -1,8 +1,57 @@
-use ostrel_proto::ostrel::{Delivery, Dispatch};
 use prost_reflect::DescriptorPool;
+use protox::Compiler;
+use protox::file::{
+    ChainFileResolver, DescriptorSetFileResolver, File, FileResolver, GoogleFileResolver,
+};
 
 use super::*;
-use crate::contract_descriptor::test_support::{ORDERS_FILE, orders_pool, pool_of};
+use crate::ostrel::{Delivery, Dispatch};
+
+const ORDERS_FILE: &str = "acme/orders/v1/orders.proto";
+
+const ORDERS_HEADER: &str = r#"
+syntax = "proto3";
+package acme.orders.v1;
+import "ostrel/options.proto";
+"#;
+
+struct InlineFiles(Vec<(String, String)>);
+
+impl FileResolver for InlineFiles {
+    fn open_file(&self, name: &str) -> Result<File, protox::Error> {
+        self.0
+            .iter()
+            .find(|(file_name, _)| file_name == name)
+            .map_or_else(
+                || Err(protox::Error::file_not_found(name)),
+                |(_, source)| File::from_source(name, source),
+            )
+    }
+}
+
+fn pool_of(files: &[(&str, &str)]) -> DescriptorPool {
+    let mut resolver = ChainFileResolver::new();
+    resolver.add(InlineFiles(
+        files
+            .iter()
+            .map(|(name, source)| ((*name).to_owned(), (*source).to_owned()))
+            .collect(),
+    ));
+    resolver.add(
+        DescriptorSetFileResolver::decode(FILE_DESCRIPTOR_SET)
+            .expect("Ostrel's descriptor set decodes"),
+    );
+    resolver.add(GoogleFileResolver::new());
+    let mut compiler = Compiler::with_file_resolver(resolver);
+    compiler
+        .open_files(files.iter().map(|(name, _)| *name))
+        .expect("test sources compile");
+    compiler.descriptor_pool()
+}
+
+fn orders_pool(body: &str) -> DescriptorPool {
+    pool_of(&[(ORDERS_FILE, &format!("{ORDERS_HEADER}{body}"))])
+}
 
 const VENDORED_FILE: &str = "vendored/options.proto";
 
@@ -288,4 +337,32 @@ service Orders {
         ),
         (Err(undecodable_abc()), Err(undecodable_abc()))
     );
+}
+
+fn deprecation_of_create(body: &str) -> bool {
+    is_deprecated(&create(&orders_pool(body)))
+}
+
+#[test]
+fn an_rpc_marked_deprecated_is_deprecated() {
+    assert!(deprecation_of_create(
+        "message M {}\nservice Orders { rpc Create(M) returns (M) { option deprecated = true; } }"
+    ));
+}
+
+#[test]
+fn an_rpc_of_a_deprecated_service_is_deprecated() {
+    assert!(deprecation_of_create(
+        "message M {}\nservice Orders { option deprecated = true; rpc Create(M) returns (M); }"
+    ));
+}
+
+#[test]
+fn an_rpc_neither_it_nor_its_service_deprecates_is_not_deprecated() {
+    assert!(!deprecation_of_create(
+        "message M {}\nservice Orders { rpc Create(M) returns (M); }"
+    ));
+    assert!(!deprecation_of_create(
+        "message M {}\nservice Orders { option deprecated = false; rpc Create(M) returns (M) { option deprecated = false; } }"
+    ));
 }

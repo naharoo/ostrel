@@ -5,20 +5,18 @@
 //! stub cannot express — a streaming exchange pattern, a type of another package — is
 //! refused here, so the emitter only ever writes code that compiles.
 
-use std::sync::LazyLock;
-
 use ostrel_proto::canonical_descriptor_set::{
     CanonicalDescriptorSet, CanonicalizeError, canonicalize,
 };
 use ostrel_proto::identifiers::{ContractPackage, ContractPackageError, OpId, OpIdError};
+use ostrel_proto::op_options::{is_deprecated, read_op_options, read_service_defaults};
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_proto::ostrel::{
-    Delivery, Dispatch, FILE_DESCRIPTOR_SET, Idempotency, OpOptions, group_selection, idempotency,
+    Delivery, Dispatch, Idempotency, OpOptions, group_selection, idempotency,
 };
-use prost::Message as _;
 use prost_reflect::prost::DecodeError;
 use prost_reflect::{
-    DescriptorPool, DynamicMessage, ExtensionDescriptor, FieldDescriptor, FileDescriptor, Kind,
+    DescriptorPool, FieldDescriptor, FileDescriptor, Kind,
     MessageDescriptor, MethodDescriptor, ServiceDescriptor,
 };
 
@@ -424,7 +422,7 @@ fn service_of(
     service: &ServiceDescriptor,
     package: &ContractPackage,
 ) -> Result<Service, ContractError> {
-    let defaults = service_defaults(service).map_err(|source| ContractError::ServiceDefaults {
+    let defaults = read_service_defaults(service).map_err(|source| ContractError::ServiceDefaults {
         service: service.full_name().to_owned(),
         source,
     })?;
@@ -490,15 +488,6 @@ fn exchange_pattern(method: &MethodDescriptor) -> ExchangePattern {
         (true, false) => ExchangePattern::StreamRequest,
         (true, true) => ExchangePattern::Channel,
     }
-}
-
-fn is_deprecated(method: &MethodDescriptor) -> bool {
-    let deprecated = |options: DynamicMessage| {
-        options
-            .get_field_by_name("deprecated")
-            .is_some_and(|value| value.as_bool() == Some(true))
-    };
-    deprecated(method.options()) || deprecated(method.parent_service().options())
 }
 
 fn message_type(
@@ -694,78 +683,6 @@ fn merged_idempotency(
         }),
         (Some(idempotency), _) => Some(idempotency),
         (None, default) => default.cloned(),
-    }
-}
-
-/// The `(ostrel.op)` options of an rpc; all fields unset when it sets none.
-///
-/// The options are read by their field numbers in Ostrel's own `ostrel/options.proto`, whatever the
-/// contract's copy of that file declares under them.
-fn read_op_options(method: &MethodDescriptor) -> Result<OpOptions, DecodeError> {
-    extension_of(
-        &method.options(),
-        &OSTREL_OPTIONS.method_options,
-        &OSTREL_OPTIONS.op,
-    )
-}
-
-/// The `(ostrel.service_defaults)` options of a service, read like [`read_op_options`].
-fn service_defaults(service: &ServiceDescriptor) -> Result<OpOptions, DecodeError> {
-    extension_of(
-        &service.options(),
-        &OSTREL_OPTIONS.service_options,
-        &OSTREL_OPTIONS.service_defaults,
-    )
-}
-
-const OP_OPTION: &str = "ostrel.op";
-const SERVICE_DEFAULTS_OPTION: &str = "ostrel.service_defaults";
-
-/// The `OpOptions` an options message holds under `extension`'s field number, read against Ostrel's own
-/// descriptors so a contract's own copy of `ostrel/options.proto` cannot rename them.
-fn extension_of(
-    options: &DynamicMessage,
-    container: &MessageDescriptor,
-    extension: &ExtensionDescriptor,
-) -> Result<OpOptions, DecodeError> {
-    DynamicMessage::decode(container.clone(), options.encode_to_vec().as_slice())?
-        .get_extension(extension)
-        .as_message()
-        .map(DynamicMessage::transcode_to)
-        .transpose()
-        .map(Option::unwrap_or_default)
-}
-
-/// Ostrel's own descriptors of the option messages and of the two extensions that carry them.
-struct OstrelOptions {
-    method_options: MessageDescriptor,
-    service_options: MessageDescriptor,
-    op: ExtensionDescriptor,
-    service_defaults: ExtensionDescriptor,
-}
-
-static OSTREL_OPTIONS: LazyLock<OstrelOptions> = LazyLock::new(ostrel_options);
-
-#[expect(
-    clippy::expect_used,
-    reason = "the descriptor set is generated at build time from ostrel/options.proto and its imports"
-)]
-fn ostrel_options() -> OstrelOptions {
-    let pool = DescriptorPool::decode(FILE_DESCRIPTOR_SET)
-        .expect("the descriptor set Ostrel was compiled from decodes");
-    let message = |name: &str| {
-        pool.get_message_by_name(name)
-            .expect("Ostrel's descriptor set includes descriptor.proto")
-    };
-    let extension = |name: &str| {
-        pool.get_extension_by_name(name)
-            .expect("Ostrel's descriptor set includes ostrel/options.proto")
-    };
-    OstrelOptions {
-        method_options: message("google.protobuf.MethodOptions"),
-        service_options: message("google.protobuf.ServiceOptions"),
-        op: extension(OP_OPTION),
-        service_defaults: extension(SERVICE_DEFAULTS_OPTION),
     }
 }
 

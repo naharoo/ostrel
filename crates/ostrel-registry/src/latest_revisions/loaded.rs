@@ -3,7 +3,8 @@ use std::slice;
 
 use ostrel_backend::types::{Revision, RevisionMeta, RevisionNumber};
 use ostrel_proto::identifiers::{ContractPackage, OpId};
-use prost_reflect::{DescriptorPool, MethodDescriptor};
+use ostrel_proto::op_options::is_deprecated;
+use prost_reflect::DescriptorPool;
 
 use crate::ContractRules;
 use crate::contract_ops::{ContractOp, FailedOp, OptionsError, op_id, read_contract_ops};
@@ -242,15 +243,6 @@ fn unreadable(failed: FailedOp) -> LoadedOp {
             reasons: vec![InvalidReason::Options(failed.errors)],
         }),
     }
-}
-
-fn is_deprecated(method: &MethodDescriptor) -> bool {
-    let deprecated = |options: prost_reflect::DynamicMessage| {
-        options
-            .get_field_by_name("deprecated")
-            .is_some_and(|value| value.as_bool() == Some(true))
-    };
-    deprecated(method.options()) || deprecated(method.parent_service().options())
 }
 
 #[cfg(test)]
