@@ -92,6 +92,9 @@ moving the clock:
 - the evaluation budget of CEL (`ostrel-auth` `cel/budget.rs`): a bound on the work of an evaluation;
 - the reconnect delay of the Redis notifications (`ostrel-backend-redis` `notifications.rs`) and the event wait of the
   conformance suite (`ostrel-backend` `conformance/events.rs`): a real connection and real events;
+- the connection and response timeouts of the Redis connection (`ostrel-backend-redis` `connection.rs`) and the fetch
+  timeout of a JWKS (`ostrel-auth` `client/jwks_fetcher.rs`): each is an I/O bound the client library applies to a
+  real peer, which a clock that stands still would never end, so a hung peer would hang the call that waits on it;
 - the refresh cadence of the node clock and its failed-read delay (`node_clock.rs`), which bound the real-time drift
   between the node's clock and the Backend's, so a cadence counted on the clock being corrected never fires while that
   clock stands still, which is when the drift cannot be seen;
