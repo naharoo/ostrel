@@ -239,7 +239,7 @@ async fn a_node_that_announces_no_instances_hands_waits_that_name_none_and_keeps
         ("session-claim", held[1].sleep(SLEEP)),
         ("attachment-poll", held[2].sleep(SLEEP)),
     ] {
-        let _ = poll_once(&mut wait);
+        assert_eq!(poll_once(&mut wait), Poll::Pending);
         assert_eq!(
             entries_of(&format!("{kind}:edge_waits_test_quiet_a")),
             Vec::new(),
@@ -258,7 +258,7 @@ async fn a_node_that_announces_instances_names_them_and_marks_open_watches() {
 
     let held = waits.keepalive.for_instance("edge_waits_test_loud_a");
     let mut sleeping = held.sleep(SLEEP);
-    let _ = poll_once(&mut sleeping);
+    assert_eq!(poll_once(&mut sleeping), Poll::Pending);
 
     assert_eq!(
         entries_of("keepalive:edge_waits_test_loud_a"),
