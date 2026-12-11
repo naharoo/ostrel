@@ -9,7 +9,7 @@ use ostrel_core::attachments::{
 use ostrel_core::cancellation::CancelReason;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, InvokeServerFrame};
-use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep};
+use tokio::time::sleep;
 use tonic::Status;
 
 use crate::gateway::GatewayService;
@@ -55,11 +55,7 @@ pub(crate) async fn serve<F>(
     (branches, progress): (BranchFrames, ProgressFrames),
     sink: &FrameSink<InvokeServerFrame>,
 ) {
-    let mut keepalives = interval_at(
-        Instant::now() + service.keepalive_interval,
-        service.keepalive_interval,
-    );
-    keepalives.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut keepalive_due = service.waits.keepalive.sleep(service.keepalive_interval);
     let mut drain = service.drain.clone();
     let mut sent = Sent {
         given: Given::of(branches),
@@ -78,7 +74,8 @@ pub(crate) async fn serve<F>(
             () = sleep(after) => {}
             () = watch.changed() => {}
             () = drain.drained() => return sink.end_with(moved()).await,
-            _ = keepalives.tick() => {
+            () = &mut keepalive_due => {
+                keepalive_due = service.waits.keepalive.sleep(service.keepalive_interval);
                 if sink.send(keepalive()).await.is_err() {
                     return;
                 }
