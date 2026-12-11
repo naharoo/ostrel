@@ -287,8 +287,12 @@ impl<'a> ResponderSessions<'a> {
 
     /// Serves the wake requests of `queue` one after the other, for as long as a registration can ask.
     pub async fn serve_wakes(&self, mut queue: WakeQueue) {
-        while let Some(ops) = queue.0.recv().await {
+        while let Some(ops) =
+            crate::armed_waits::announced(&crate::armed_waits::WAKE_LOOP_LABEL, queue.0.recv())
+                .await
+        {
             self.wake_waiting_calls(&ops).await;
+            crate::armed_waits::tally(&crate::armed_waits::WAKES_SERVED);
         }
     }
 
@@ -380,8 +384,11 @@ impl<'a> ResponderSessions<'a> {
         let Some(waking) = &self.waking else {
             return;
         };
-        if let Err(error) = waking.requests.0.try_send(ops.to_vec()) {
-            tracing::warn!(%error, "the calls waiting for a registered op were not asked to be dispatched; their reaper does");
+        match waking.requests.0.try_send(ops.to_vec()) {
+            Ok(()) => crate::armed_waits::tally(&crate::armed_waits::WAKES_REQUESTED),
+            Err(error) => {
+                tracing::warn!(%error, "the calls waiting for a registered op were not asked to be dispatched; their reaper does");
+            }
         }
     }
 

@@ -169,6 +169,7 @@ mod announcing {
     pub struct Waits {
         loops: Loops,
         instances: AtomicU64,
+        tallies: Mutex<BTreeMap<String, u64>>,
     }
 
     impl Waits {
@@ -188,11 +189,13 @@ mod announcing {
         }
 
         /// Adds one to the tally `name`.
-        pub fn tally(&self, _name: &str) {}
+        pub fn tally(&self, name: &str) {
+            *lock(&self.tallies).entry(name.to_owned()).or_default() += 1;
+        }
 
         /// Every tally with its count.
         pub fn tallies(&self) -> BTreeMap<String, u64> {
-            BTreeMap::new()
+            lock(&self.tallies).clone()
         }
 
         /// Registers a loop instance named `label`, which has an entry of its own until the value returned is
