@@ -406,6 +406,160 @@ async fn a_call_that_prefers_groups_is_selected_again_among_the_groups_it_prefer
     );
 }
 
+/// Handles the expiry at the instant the queue expiry comes, selecting again with `reselection`.
+async fn expired_selecting_with(
+    fixture: &Fixture,
+    members: Vec<GroupInfo>,
+    reselection: &Reselection<'_>,
+) -> QueueExpiry {
+    fixture.backend.set_members(&fixture.op, members);
+    fixture
+        .clock
+        .set(due_of(fixture))
+        .expect("Backend time moves forward to the queue expiry");
+    fixture.backend.take_calls();
+    expire_unclaimed(
+        &fixture.backend,
+        &fixture.entry,
+        &crate::test_backend::unclaimed(),
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+        reselection,
+        &RetryTimers::disconnected(),
+    )
+    .await
+    .expect("the queue expiry is handled")
+}
+
+fn reselected(group_name: &str) -> QueueExpiry {
+    QueueExpiry::Reselected {
+        group: group_name.parse().expect("the test group name is valid"),
+    }
+}
+
+fn running(info: GroupInfo, attempts: u64) -> GroupInfo {
+    GroupInfo {
+        running_attempts: attempts,
+        ..info
+    }
+}
+
+/// Gives the call of the fixture a limit of `limit` running attempts for the group `limited`.
+async fn limiting(fixture: &Fixture, limited: &str, limit: u32) {
+    let mut record = fixture
+        .backend
+        .call(&fixture.call_id)
+        .await
+        .expect("the fake answers the record")
+        .expect("the call has a record");
+    let policy = record
+        .init
+        .policy
+        .as_mut()
+        .expect("the call has a policy snapshot");
+    policy.group_max_in_flight = Some(
+        ostrel_proto::ostrel::internal::v1::policy_snapshot::GroupLimits {
+            default_limit: None,
+            per_group: std::collections::HashMap::from([(limited.to_owned(), limit)]),
+        },
+    );
+    fixture.backend.set_record(fixture.call_id, record);
+}
+
+#[tokio::test]
+async fn an_invocation_is_selected_into_a_group_with_room_under_the_limits_of_the_call_before_one_that_is_full()
+ {
+    let fixture = queued().await;
+    limiting(&fixture, "us", 1).await;
+
+    let expired = expired_when_due(
+        &fixture,
+        vec![
+            group("eu", 2, 4),
+            running(group("us", 3, 9), 1),
+            group("ap", 1, 2),
+        ],
+    )
+    .await;
+
+    assert_eq!(
+        expired,
+        reselected("ap"),
+        "us is listed first and advertises more, but its one running attempt fills its limit"
+    );
+}
+
+#[tokio::test]
+async fn an_invocation_is_selected_into_a_full_group_that_advertises_credit_when_no_other_has_room()
+{
+    let fixture = queued().await;
+    limiting(&fixture, "us", 1).await;
+
+    let expired = expired_when_due(
+        &fixture,
+        vec![group("eu", 2, 4), running(group("us", 3, 9), 1)],
+    )
+    .await;
+
+    assert_eq!(
+        expired,
+        reselected("us"),
+        "it waits in the queue of us until a slot frees, which is no worse than ending the attempt"
+    );
+}
+
+#[tokio::test]
+async fn an_invocation_is_not_held_back_from_a_group_below_its_limit() {
+    let fixture = queued().await;
+    limiting(&fixture, "us", 2).await;
+
+    let expired = expired_when_due(
+        &fixture,
+        vec![
+            group("eu", 2, 4),
+            running(group("us", 3, 9), 1),
+            group("ap", 1, 2),
+        ],
+    )
+    .await;
+
+    assert_eq!(expired, reselected("us"), "one running of two leaves room");
+}
+
+#[tokio::test]
+async fn the_draw_of_a_call_that_may_go_to_any_group_names_which_of_the_candidates_it_is_selected_into()
+ {
+    let second = GroupDraw { below: &|_bound| 1 };
+    let fixture = queued().await;
+
+    let expired = expired_selecting_with(
+        &fixture,
+        vec![group("eu", 2, 4), group("us", 3, 9), group("ap", 1, 2)],
+        &Reselection::new(&second, Duration::from_secs(5)),
+    )
+    .await;
+
+    assert_eq!(
+        expired,
+        reselected("ap"),
+        "the group the queue was left is not a candidate, so the candidates are us and ap and the draw gave the second"
+    );
+}
+
+#[tokio::test]
+async fn a_call_that_may_go_to_any_group_whose_queued_group_is_dead_and_whose_other_group_has_no_credit_ends_no_responders()
+ {
+    let fixture = queued().await;
+
+    let expired = expired_when_due(&fixture, vec![group("eu", 0, 0), group("us", 3, 0)]).await;
+
+    assert_eq!(
+        expired,
+        QueueExpiry::Ended(PreClaimOutcome::NoResponders),
+        "us is live but advertises no credit, so it is not selected, and the group the invocation waits in has no registration"
+    );
+}
+
 #[tokio::test]
 async fn a_claim_that_won_the_race_leaves_nothing_to_select_again_and_the_entry_is_acknowledged() {
     let fixture = queued().await;

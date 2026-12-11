@@ -7,7 +7,7 @@ use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, Group
 use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
 
 use super::dedup::concurrently;
-use super::events::await_event;
+use super::events::{await_event, next_event};
 use super::retrying::number;
 use super::samples::{
     DISPATCH_GRACE, attempt_span_id, claim_request, dispatch_to, earlier, group, later, new_call,
@@ -346,6 +346,19 @@ pub async fn f322_a_reselection_that_names_a_branch_the_same_or_no_group_queue_a
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let (call, _) = queued_for(backend, "alpha", &["alpha", "beta"]).await?;
+    let marker_op = op("acme.orders.v1.Orders/Lookup");
+    let mut events = backend
+        .subscribe(&[
+            Channel::Queue {
+                op: call.op.clone(),
+                group: QueueGroup::Group(group("beta")),
+            },
+            Channel::Queue {
+                op: marker_op.clone(),
+                group: QueueGroup::Group(group("beta")),
+            },
+        ])
+        .await?;
     fixture.clock().set(first_expiry())?;
 
     let of_a_branch = AttemptRef {
@@ -396,6 +409,18 @@ pub async fn f322_a_reselection_that_names_a_branch_the_same_or_no_group_queue_a
         (Some(group("alpha")), Vec::new()),
         "an invalid reselection writes nothing"
     );
+    let reaper = ClaimId::generate();
+    let due = backend
+        .claim_expired(reaper.clone(), ExpiryKind::Queue, 10, CLAIM_TTL)
+        .await?;
+    assert_eq!(
+        due.iter()
+            .map(|entry| entry.subject().clone())
+            .collect::<Vec<_>>(),
+        vec![ExpirySubject::Attempt(first_attempt(call.call_id))],
+        "an invalid reselection leaves the Queue entry due where it was, not at the new expiry"
+    );
+    backend.release_expired(ExpiryKind::Queue, &reaper).await?;
 
     let unassigned = new_call(&create(), conformance_start());
     backend.admit(unassigned.clone()).await?;
@@ -426,6 +451,39 @@ pub async fn f322_a_reselection_that_names_a_branch_the_same_or_no_group_queue_a
             Err(BackendError::Invalid { .. })
         ),
         "an invocation of the unassigned queue has no group to leave"
+    );
+    let unassigned_record = record_of(backend, &unassigned.call_id).await?;
+    assert_eq!(
+        where_it_waits(&unassigned_record)?,
+        (None, Vec::new()),
+        "the refused reselection of an unassigned invocation writes nothing"
+    );
+    let due = backend
+        .claim_expired(ClaimId::generate(), ExpiryKind::Queue, 10, CLAIM_TTL)
+        .await?;
+    assert!(
+        due.iter().any(|entry| {
+            *entry.subject() == ExpirySubject::Attempt(first_attempt(unassigned.call_id))
+        }),
+        "the unassigned invocation's Queue entry is still due where it was"
+    );
+
+    let marker = new_call(&marker_op, conformance_start());
+    backend.admit(marker.clone()).await?;
+    backend
+        .dispatch(
+            &marker.call_id,
+            dispatch_to(&group("beta"), later(first_expiry(), ANOTHER_GRACE)),
+        )
+        .await?;
+    let announced = Event::Enqueued {
+        op: marker_op,
+        group: QueueGroup::Group(group("beta")),
+    };
+    assert_eq!(
+        next_event(&mut events).await?,
+        announced,
+        "no refused reselection announced its invocation: the first notification of beta is the marker call's"
     );
     Ok(())
 }

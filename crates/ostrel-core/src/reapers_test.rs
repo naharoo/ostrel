@@ -457,6 +457,63 @@ async fn the_queue_reaper_ends_the_attempt_of_an_invocation_nobody_claimed() {
 }
 
 #[tokio::test]
+async fn the_queue_reaper_selects_the_group_its_draw_names_again_and_gives_the_invocation_the_claim_grace_of_its_node()
+ {
+    let node = Node::queued().await;
+    node.advance(CLAIM_GRACE);
+    let create: ostrel_proto::identifiers::OpId = "acme.orders.v1.Orders/Create"
+        .parse()
+        .expect("the test op is valid");
+    let info = |name: &str, registrations: u32, credits: u64| ostrel_backend::types::GroupInfo {
+        group: name.parse().expect("the test group name is valid"),
+        live_registrations: registrations,
+        advertised_credits: credits,
+        running_attempts: 0,
+    };
+    node.fixture.backend.set_members(
+        &create,
+        vec![info("eu", 2, 4), info("us", 3, 9), info("ap", 1, 2)],
+    );
+    let mut config = housekeeping();
+    config.claim_grace = ostrel_config::ConfigDuration::from_secs(7);
+    let second = GroupDraw { below: &|_bound| 1 };
+    let reapers = Reapers::new(
+        &node.fixture.backend,
+        Dispatcher::new(&node.fixture.backend, &node.clock, &config, second),
+        &config,
+        shortest(),
+    );
+    let reselected_at = node.fixture.clock.now();
+
+    let pass = reapers
+        .pass(ExpiryKind::Queue)
+        .await
+        .expect("the reaper claims the due queue expiry");
+
+    let record = node.fixture.record().await;
+    assert_eq!(
+        (
+            pass.claimed,
+            pass.failed,
+            record.branches[0].queued_group.clone(),
+            node.fixture
+                .attempt_entry(ExpiryKind::Queue)
+                .map(|(_, due)| due),
+        ),
+        (
+            1,
+            0,
+            Some("ap".parse().expect("the test group name is valid")),
+            Some(
+                Ts::try_from(reselected_at.unix_micros() + 7_000_000)
+                    .expect("the test instant is valid")
+            ),
+        ),
+        "the draw named the second of us and ap, and the new expiry is the node's claim grace after Backend time"
+    );
+}
+
+#[tokio::test]
 async fn the_call_deadline_reaper_ends_a_call_at_its_deadline() {
     let node = Node::admitted(CallSettings::default()).await;
     node.advance(PAST_THE_DEADLINE);
