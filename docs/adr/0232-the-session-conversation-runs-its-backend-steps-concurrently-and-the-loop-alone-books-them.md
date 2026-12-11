@@ -99,7 +99,8 @@ Session are inline for the same reason, and the cost of the first is the next pa
 
 **The bound.** One Session has at most `STEPS_IN_FLIGHT` (16) steps in flight, of any kind. At the bound the loop reads no
 frame and begins no claim until a step ends, so the Responder's sends wait on the transport's flow control and the
-queue of work is the transport's, never an unbounded spawn. A step that ends is booked before anything is read, and the
+queue of work is the transport's, never an unbounded spawn. A step that ends is booked before a frame is read when both are ready (the loop's `select` prefers it: a
+latency preference, since no ordering guarantee of this ADR depends on it), and the
 loop starts waiting claims before it reads frames, so reports cannot keep a claim from beginning. 16 is far above what a
 Session needs (a call's recording lasts about 0.5 ms on Redis, so 64 calls in flight need a few steps at a time) and keeps
 the Backend's connections for the other Sessions of the node.
@@ -170,9 +171,11 @@ Responder sends. All of it:
 - **`SessionCredits`** changes the credits of one stream: the loop books it in the Session's state in one turn, as it
   books a grant, and wants the stream's read when a credit made one possible.
 - **Bounds.** Parked and in-flight steps of streams count against their own bound (`STREAM_STEPS_IN_FLIGHT`), not
-  against the 16 shared by results, claims and heartbeats, and a stream's parked frames are capped per stream: a stream
-  at its cap is not read from further, which holds that Responder's frames of that stream back through the transport's
-  flow control, but one slow stream cannot fill the slots a result or a heartbeat needs. Results and heartbeats keep
+  against the 16 shared by results, claims and heartbeats, and a stream's parked frames are capped per stream: the
+  Session is one HTTP/2 stream, so frames cannot be held back per stream by flow control: what bounds a stream is that
+  its parked frames, at the cap, are not begun and the Session reads no further frame while they wait, which also holds
+  back the frames of the others behind them. That head-of-line wait is bounded by the cap and by one Backend call per
+  step, and is accepted; what is guaranteed is that a slow stream cannot fill the slots a result or a heartbeat needs. Results and heartbeats keep
   slots of their own for the same reason.
 - **Ending.** A Session that ends writes the stream frames a step in flight produced as it writes any other, and
   `StreamEnd` of a stream the node loses is the node's reaper's to write, not this loop's.
