@@ -10,10 +10,11 @@ use std::time::Duration;
 use ostrel::dev::settings::DevSettings;
 use ostrel::node::draws::{BackoffDraw, Draws, SpanIdDraw};
 use ostrel::node::embedding::Embedding;
+use ostrel_backend::types::ExpiryKind;
 use ostrel_backend::types::{Next, ReportId, SpanId, Target};
 use ostrel_backend::{Clock, ManualClock, SystemClock};
 use ostrel_core::armed_waits::{
-    ATTACHMENT_POLL_LABEL, KEEPALIVE_LABEL, SESSION_CLAIM_LABEL, Waits,
+    ATTACHMENT_POLL_LABEL, KEEPALIVE_LABEL, SESSION_CLAIM_LABEL, Waits, reaper_label,
 };
 use ostrel_proto::identifiers::Ts;
 use ostrel_proto::ostrel::Jitter;
@@ -505,11 +506,25 @@ async fn the_retry_admission_schedules_for_a_call_no_responder_took_is_dispatche
     Ok(())
 }
 
-/// How long the reaper interval of the node is, and so how far the clock moves for a reaper to pass.
-const REAPER_INTERVAL: Duration = Duration::from_hours(1);
+/// The longest a reaper waits for its next pass on the node's reaper interval of one hour: the interval, moved by
+/// up to a fifth of itself.
+const LONGEST_REAPER_WAIT: Duration = Duration::from_mins(72);
+
+/// Waits until the reaper of `kind` is registered with the node's clock, so that a move of the clock reaches its
+/// pass whatever the draw of its interval.
+async fn until_the_reaper_sleeps(kind: ExpiryKind) {
+    let label = reaper_label(kind).to_string();
+    while !Waits::process()
+        .snapshot()
+        .get(&label)
+        .is_some_and(|armed| armed.asleep)
+    {
+        tokio::task::yield_now().await;
+    }
+}
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_retry_a_reaper_schedules_for_a_call_whose_wait_ended_is_dispatched_by_the_nodes_timer_at_its_instant()
+async fn the_retry_a_reaper_schedules_for_an_invocation_nobody_claimed_is_dispatched_by_the_nodes_timer_at_its_instant()
 -> TestResult {
     let drawing = Drawing::start_with(|settings| {
         let policy = &mut settings.config.defaults.op_policy;
@@ -526,20 +541,26 @@ async fn the_retry_a_reaper_schedules_for_a_call_whose_wait_ended_is_dispatched_
             .into_future(),
     );
     within(
-        "the Backend holding the call waiting",
+        "the reaper of unclaimed invocations asleep",
+        PATIENCE,
+        until_the_reaper_sleeps(ExpiryKind::Queue),
+    )
+    .await?;
+    within(
+        "the Backend queueing the invocation",
         PATIENCE,
         drawing
             .tap
-            .until(|tap| (!tap.waiting.lock().unwrap().is_empty()).then_some(())),
+            .until(|tap| (!tap.dispatches_made.lock().unwrap().is_empty()).then_some(())),
     )
     .await?;
 
     drawing
         .clock
-        .advance(REAPER_INTERVAL + TIMER_GRACE)
+        .advance(LONGEST_REAPER_WAIT)
         .expect("the clock moves forward");
     let ended = within(
-        "the node ending the wait",
+        "the node ending the unclaimed invocation",
         PATIENCE,
         drawing
             .tap
@@ -564,12 +585,13 @@ async fn the_retry_a_reaper_schedules_for_a_call_whose_wait_ended_is_dispatched_
         PATIENCE,
         drawing.tap.until(|tap| {
             let dispatched = tap.dispatched.lock().unwrap();
-            (!dispatched.is_empty()).then(|| dispatched.iter().map(span_of).collect::<Vec<_>>())
+            (dispatched.len() == 2).then(|| dispatched.iter().map(span_of).collect::<Vec<_>>())
         }),
     )
     .await?;
 
-    assert_eq!(dispatched, vec![Some(SpanId::from_nonzero(drawn_id()))]);
+    let id = SpanId::from_nonzero(drawn_id());
+    assert_eq!(dispatched, vec![Some(id), Some(id)]);
     call.abort();
     responder.stop().await?;
     drawing.node.shutdown().await?;

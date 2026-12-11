@@ -31,8 +31,9 @@ pub(crate) struct Tap {
     changed: tokio::sync::Notify,
     pub(crate) admitted: Mutex<Vec<SpanId>>,
     pub(crate) dispatched: Mutex<Vec<Target>>,
-    /// The calls the Backend holds waiting for a Responder, noted once it has made them wait.
-    pub(crate) waiting: Mutex<Vec<CallId>>,
+    /// The dispatches the Backend has made, noted once it has made them, unlike `dispatched`, which notes what
+    /// the node passed it.
+    pub(crate) dispatches_made: Mutex<Vec<Target>>,
     pub(crate) completed: Mutex<Vec<(AttemptRef, Next)>>,
     pub(crate) resolved: Mutex<Vec<Resolve>>,
     pub(crate) reports: Mutex<Vec<ReportId>>,
@@ -150,16 +151,17 @@ impl Backend for TappedBackend {
     }
 
     async fn wait(&self, call: &CallId, until: Ts, recheck_at: Option<Ts>) -> Result<Transition> {
-        let transition = self.inner.wait(call, until, recheck_at).await?;
-        recorded(&self.tap.waiting).push(*call);
-        self.tap.changed.notify_waiters();
-        Ok(transition)
+        self.inner.wait(call, until, recheck_at).await
     }
 
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {
-        recorded(&self.tap.dispatched).push(d.target.clone());
+        let target = d.target.clone();
+        recorded(&self.tap.dispatched).push(target.clone());
         self.tap.changed.notify_waiters();
-        self.inner.dispatch(call, d).await
+        let transition = self.inner.dispatch(call, d).await?;
+        recorded(&self.tap.dispatches_made).push(target);
+        self.tap.changed.notify_waiters();
+        Ok(transition)
     }
 
     async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed> {
