@@ -15,9 +15,9 @@ use prost::Message as _;
 use prost_types::FileDescriptorSet;
 
 use crate::support::{
-    BILLING_PACKAGE, LONGEST_CALL, Test, accepted, cluster_serving_contracts, cluster_with, failed,
-    invoice_of, issue_call, move_call, on_a_manual_clock, options, recorded, triple,
-    until_the_responder_served,
+    BILLING_PACKAGE, LONGEST_CALL, Test, accepted, cluster_serving_contracts, cluster_with,
+    dispatches_of, failed, invoice_of, issue_call, move_call, on_a_manual_clock, options, recorded,
+    triple, until_the_responder_served,
 };
 
 const CALL_TIMEOUT: Duration = ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES;
@@ -141,11 +141,13 @@ async fn a_killed_responder_process_ends_its_call_responder_lost_within_a_lease_
         (failure.code(), failure.executed(), failure.detail_code()),
         (OutcomeCode::ResponderLost, Executed::Unknown, "")
     );
+    let dispatches_before = dispatches_of(&cluster, 2).await?;
     let replacement = cluster.responder(2, "warehouse", 4)?;
     replacement.until_ready(GRACE).await?;
     until_the_responder_served(
         &cluster,
         2,
+        dispatches_before,
         &caller,
         issue_call(&Behaviour::Answer.order_id("after-the-loss"), LONGEST_CALL)?,
     )

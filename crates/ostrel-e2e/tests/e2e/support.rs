@@ -243,45 +243,64 @@ pub(crate) async fn accepted(client: &Client, call: Call) -> Result<CallHandle, 
     }
 }
 
-/// That the wake of the calls waiting for the ops of a responder registered on `node` was served, and that the
-/// responder `call` can only reach has then claimed, executed and answered it, ending it `OK`: the registration
-/// queued its wake request before it was answered, so the wake of `node` is waited for first (a request still in
-/// flight cannot satisfy that wait) and a scenario that reads an absence behind this reads what the wake left
-/// alone, not only what the Backend refuses (a retry dispatched before it is due is answered stale). `call` must be
-/// one no other live responder serves, and its order must not be one the scenario counts. A wake that listed a
-/// call that does not wait would ask the Backend to dispatch it, which the Backend refuses as stale: the dispatches
-/// `node` asked of its Backend are read to be none, which is what a correct wake leaves.
-pub(crate) async fn until_the_responder_served(
-    cluster: &Cluster,
-    node: usize,
-    client: &Client,
-    call: Call,
-) -> Result<(), Box<dyn Error>> {
-    cluster.until_wakes_served(node).await?;
-    let handle = accepted(client, call).await?;
-    let completion = bounded("the serving call ending", GRACE, handle.result()).await?;
-    match completion {
-        Completion::Response(_) => {}
-        other @ (Completion::Declared(_) | Completion::Failed(_)) => {
-            return Err(
-                format!("the serving call was expected to answer, and ended {other:?}").into(),
-            );
-        }
-    }
+/// The dispatches `node` has asked its Backend for so far, which a scenario reads before it starts the responder
+/// whose registration wakes the calls waiting for it, to read after the wake that the wake asked for none.
+pub(crate) async fn dispatches_of(cluster: &Cluster, node: usize) -> Result<f64, Box<dyn Error>> {
     let dispatches = per_node(
         cluster,
         "ostrel_backend_requests_seconds_count",
         &[("method", "dispatch")],
     )
     .await?;
-    let on_node = dispatches.get(node).copied();
-    if on_node != Some(0.0) {
+    dispatches
+        .get(node)
+        .copied()
+        .ok_or_else(|| format!("the cluster has no node {node}").into())
+}
+
+/// That the wake of the calls waiting for the ops of a responder registered on `node` was served and left the
+/// calls it found alone: the registration counted its wake request before it was answered, so the wake of `node`
+/// is waited for (a request still in flight cannot satisfy that wait), and the dispatches `node` asked of its
+/// Backend since `dispatches_before` are then none. A wake that listed a call in `BACKOFF` would ask the Backend
+/// to dispatch it, which the Backend refuses as stale and a scenario that reads only the call cannot tell from a
+/// wake that did nothing; the count of the requests is what a correct wake leaves unchanged, provided the
+/// scenario's clock stands still, so that no timer or reaper dispatches in between.
+pub(crate) async fn until_the_wake_left_the_calls_alone(
+    cluster: &Cluster,
+    node: usize,
+    dispatches_before: f64,
+) -> Result<(), Box<dyn Error>> {
+    cluster.until_wakes_served(node).await?;
+    let dispatches_after = dispatches_of(cluster, node).await?;
+    if dispatches_after != dispatches_before {
         return Err(format!(
-            "the wake of node {node} dispatched calls although none waited for a responder: its Backend dispatches were {on_node:?}"
+            "the wake of node {node} asked its Backend to dispatch calls although none waited for a responder: its Backend dispatches went from {dispatches_before} to {dispatches_after}"
         )
         .into());
     }
     Ok(())
+}
+
+/// That the wake of the calls waiting for the ops of a responder registered on `node` was served and left them
+/// alone ([`until_the_wake_left_the_calls_alone`]), and that the responder `call` can only reach has then claimed,
+/// executed and answered it, ending it `OK`. `call` must be one no other live responder serves, and its order
+/// must not be one the scenario counts.
+pub(crate) async fn until_the_responder_served(
+    cluster: &Cluster,
+    node: usize,
+    dispatches_before: f64,
+    client: &Client,
+    call: Call,
+) -> Result<(), Box<dyn Error>> {
+    until_the_wake_left_the_calls_alone(cluster, node, dispatches_before).await?;
+    let handle = accepted(client, call).await?;
+    let completion = bounded("the serving call ending", GRACE, handle.result()).await?;
+    match completion {
+        Completion::Response(_) => Ok(()),
+        other @ (Completion::Declared(_) | Completion::Failed(_)) => {
+            Err(format!("the serving call was expected to answer, and ended {other:?}").into())
+        }
+    }
 }
 
 /// The number of the invoice a call ended with, or the error saying how it ended instead.
