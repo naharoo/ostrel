@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ostrel_backend::types::ExpiryKind;
+use ostrel_core::armed_waits::KEEPALIVE_LABEL;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::node_config::{Extra, Timing};
@@ -277,9 +278,10 @@ impl Seen {
 /// call that waits for the same op from before holds the admitting node's waiter loop to account: the node
 /// handled the notification once the relay sees a command naming the earlier call that it did not see before:
 /// the wake reads the call after the loop listed the waiters of the op, and the call of this scenario has none
-/// then. Nothing else of the node names the earlier call from here on: the poll of the party that waits on it
-/// and the pass of the waiters are `RECHECK` away on real time, and its `Wait` entry is not due on the manual
-/// clock. What dispatches the later call is the recheck of the node after it started waiting.
+/// then. The stream of the party that waits on the earlier call reads it again at its keepalive, which the
+/// scenario moves the clock to once the wake is held. The poll of that party and the pass of the waiters are
+/// `RECHECK` away, and its `Wait` entry is not due on the manual clock. What dispatches the later call is the
+/// recheck of the node after it started waiting.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_that_starts_waiting_after_the_notification_of_a_registration_is_dispatched_by_the_recheck_of_its_node()
 -> Test {
@@ -317,7 +319,10 @@ async fn a_call_that_starts_waiting_after_the_notification_of_a_registration_is_
         .await?;
         let before = seen.naming(&earlier_id);
         let responder = cluster.responder(1, "warehouse", 1)?;
+
         bounded("the wake held", GRACE, registering.until_holding()).await?;
+        cluster.until_asleep(0, KEEPALIVE_LABEL).await?;
+        cluster.move_clock(cluster.keepalive_interval())?;
         until("the node handling the notification", GRACE, || async {
             (seen.naming(&earlier_id) > before).then_some(())
         })

@@ -120,6 +120,23 @@ async fn invocation(session: &mut Session) -> Result<AttemptRef, Box<dyn Error>>
         .ok_or_else(|| "the invocation has no attempt reference".into())
 }
 
+/// Awaits the invocation a Session is given by a claim of the node it is open on: nothing announces a slot that a
+/// group's limit frees to the Sessions that wait for one, so the invocation comes at the claim tick, which is
+/// moved to while the Session's claim loop sleeps.
+async fn given_at_a_claim(
+    cluster: &Cluster,
+    given: impl Future<Output = Result<AttemptRef, Box<dyn Error>>>,
+) -> Result<AttemptRef, Box<dyn Error>> {
+    cluster
+        .moving_while(
+            0,
+            ostrel_core::armed_waits::SESSION_CLAIM_LABEL,
+            cluster.poll_interval(),
+            given,
+        )
+        .await?
+}
+
 /// A cluster whose calls wait for a responder, so that a call to a group without credit is queued.
 fn waiting_for_a_credit() -> Result<ClusterOptions, Box<dyn Error>> {
     let mut options = capacity(None)?;
@@ -406,7 +423,7 @@ async fn a_group_limit_of_one_runs_the_second_call_only_once_the_first_has_ended
     grant_credits(&mut second, &registered[1], 1).await?;
     let given_while_the_first_runs = heartbeat_acked(&mut second).await?;
     first.send(result_frame(&held, "INV-running")).await?;
-    let given_after = invocation(&mut second).await?;
+    let given_after = given_at_a_claim(&cluster, invocation(&mut second)).await?;
     second
         .send(result_frame(&given_after, "INV-waiting"))
         .await?;
@@ -450,7 +467,7 @@ async fn a_group_limit_of_one_holds_for_two_registrations_of_one_session_in_that
     let given_while_the_first_runs = heartbeat_acked(&mut session).await?;
     session.send(result_frame(&held, "INV-running")).await?;
     let acknowledged = next_frame(&mut session).await?;
-    let given_after = invocation(&mut session).await?;
+    let given_after = given_at_a_claim(&cluster, invocation(&mut session)).await?;
     session
         .send(result_frame(&given_after, "INV-waiting"))
         .await?;

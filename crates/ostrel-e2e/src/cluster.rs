@@ -457,6 +457,42 @@ impl Cluster {
         self.advance_clock(by).await
     }
 
+    /// How often a Session claims and a stream reads again a call that said to look again: the `poll_interval`
+    /// the nodes were started with.
+    pub fn poll_interval(&self) -> Duration {
+        self.launch.timing.poll_interval
+    }
+
+    /// How often an open call stream carries a `Keepalive`.
+    pub fn keepalive_interval(&self) -> Duration {
+        self.launch.timing.invoke_keepalive_interval
+    }
+
+    /// Awaits `until`, and meanwhile moves the clock by `by` each time the loop `label` of `node` sleeps on its
+    /// wait at a generation it was not moved at yet, as [`Cluster::advance_clock`] does: a loop of a node on a
+    /// manual clock waits for the move that reaches its wait, so a scenario that needs one more pass of it than
+    /// it can order moves it once the loop sleeps, and again when it sleeps again, until `until` is over.
+    pub async fn moving_while<T>(
+        &self,
+        node: usize,
+        label: &str,
+        by: Duration,
+        until: impl Future<Output = T>,
+    ) -> Result<T, ClusterError> {
+        let mut until = std::pin::pin!(until);
+        let mut generation = 0;
+        loop {
+            tokio::select! {
+                biased;
+                done = &mut until => return Ok(done),
+                asleep = self.until_asleep_after(node, label, generation) => {
+                    generation = asleep?;
+                    self.advance_clock(by).await?;
+                }
+            }
+        }
+    }
+
     /// Answers once the loop `label` of every running node sleeps on its wait, as [`Cluster::until_asleep`] says
     /// for one node.
     pub async fn until_every_node_asleep(&self, label: &str) -> Result<(), ClusterError> {

@@ -9,6 +9,7 @@
 //! decides at once and cancels the branch of the dead group (`COLLECT_SATISFIED`); a policy that needs the dead
 //! group's branch decides when its lease ends.
 
+use ostrel_core::armed_waits::KEEPALIVE_LABEL;
 use ostrel_e2e::chaos::Chaos;
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::raw_client::{RawClient, RawStream};
@@ -556,8 +557,11 @@ async fn play_redelivery(schedule: Schedule) -> Test {
     Ok(())
 }
 
+/// How many keepalives the stream of the caller is moved to before nothing is moved any more.
+const KEEPALIVES: usize = 3;
+
 /// The helper that reads the `Final` frame of a Broadcast stalls with its own bound when nothing decides the
-/// call, though the node writes a keepalive every two seconds: every branch is held, so the call is never
+/// call, though the node writes a keepalive each time the clock is moved by its interval: every branch is held, so the call is never
 /// decided. The outer bound is the failure bound of a helper that does not stall.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_broadcast_nothing_decides_fails_the_wait_for_its_final_frame_at_the_bound_of_the_wait()
@@ -581,12 +585,26 @@ async fn a_broadcast_nothing_decides_fails_the_wait_for_its_final_frame_at_the_b
             .await?;
     }
 
-    let waited = bounded(
-        "the helper failing",
-        GRACE * 3,
-        broadcast_final_within(&mut stream, GRACE),
-    )
-    .await?;
+    let keepalives = async {
+        let mut generation = 0;
+        for _ in 0..KEEPALIVES {
+            generation = cluster
+                .until_asleep_after(schedule.caller_node, KEEPALIVE_LABEL, generation)
+                .await?;
+            cluster.advance_clock(cluster.keepalive_interval()).await?;
+        }
+        Ok::<_, Box<dyn std::error::Error>>(())
+    };
+    let (waited, moved) = tokio::join!(
+        bounded(
+            "the helper failing",
+            GRACE * 3,
+            broadcast_final_within(&mut stream, GRACE),
+        ),
+        keepalives
+    );
+    moved?;
+    let waited = waited?;
     let stalled = waited
         .err()
         .ok_or("a Broadcast nothing decides answered with a Final frame")?;
