@@ -9,3 +9,4 @@ pub mod decomposition;
 pub mod refusal;
 pub mod samples;
 pub mod table;
+pub mod wake_round;
