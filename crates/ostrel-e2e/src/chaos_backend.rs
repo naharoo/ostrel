@@ -31,6 +31,15 @@ pub trait Interference: Send + Sync {
     /// lossy by design: a party that never hears one finds out at its next poll.
     fn delivers(&self, event: &Event) -> bool;
 
+    /// Whether the consumer of a subscription is held: it takes at most one notification out of the subscription
+    /// and delivers none, so that the notifications that follow pile up in the subscription's inbox.
+    fn holds_delivery(&self) -> bool {
+        false
+    }
+
+    /// Says that a subscription took a notification out and holds it back.
+    fn held_delivery(&self) {}
+
     /// Whether the call of Backend method `method` is held before it reaches the Backend, so that it never
     /// answers. Every method of the port is asked about, once for each call: a node whose call is held is then
     /// killed by the scenario, as a node dies mid-step, or the scenario goes on with the calls that follow.

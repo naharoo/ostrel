@@ -406,3 +406,83 @@ fn a_node_told_a_directory_and_no_launch_token_is_refused_and_one_told_no_direct
     assert!(decorator_of(directory, Some(LAUNCH.to_owned())).is_ok());
     assert!(decorator_of(None, None).is_ok());
 }
+
+fn cancel_of(call_id: CallId) -> Event {
+    Event::CancelAttempt {
+        attempt: ostrel_proto::identifiers::AttemptRef {
+            call_id,
+            branch: ostrel_proto::identifiers::Branch::Unicast,
+            attempt: ostrel_proto::identifiers::AttemptNumber::FIRST,
+        },
+        reason: "no longer wanted".to_owned(),
+    }
+}
+
+#[test]
+fn a_node_holds_the_delivery_of_notifications_only_once_the_scenario_armed_it_and_says_so() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    assert!(!node.holds_delivery());
+
+    scenario
+        .hold_delivery(LAUNCH)
+        .expect("the directive is armed");
+    node.held_delivery();
+
+    assert!(node.holds_delivery());
+    assert_eq!(
+        scenario.acknowledged(LAUNCH).expect("the node said"),
+        vec!["held notifications".to_owned()]
+    );
+}
+
+#[test]
+fn holding_the_delivery_of_one_node_holds_no_other_nodes() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let other = FileInterference::of_launch(dir.0.clone(), OTHER_LAUNCH);
+
+    scenario
+        .hold_delivery(LAUNCH)
+        .expect("the directive is armed");
+
+    assert!(!other.holds_delivery());
+}
+
+#[test]
+fn a_reported_kind_names_the_call_of_each_notification_that_reaches_the_node_and_still_delivers_it() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    let (first, second) = (CallId::generate(), CallId::generate());
+    scenario
+        .report_cancels(LAUNCH)
+        .expect("the directive is armed");
+
+    assert!(node.delivers(&cancel_of(first)));
+    assert!(node.delivers(&call_changed()));
+    assert!(node.delivers(&cancel_of(second)));
+
+    assert_eq!(
+        scenario.acknowledged(LAUNCH).expect("the node said"),
+        vec![
+            format!("reached CancelAttempt {first}"),
+            format!("reached CancelAttempt {second}")
+        ]
+    );
+}
+
+#[test]
+fn a_kind_that_is_not_reported_says_nothing_when_it_reaches_the_node() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+
+    assert!(node.delivers(&cancel_of(CallId::generate())));
+
+    assert_eq!(
+        scenario.acknowledged(LAUNCH).expect("nothing was said"),
+        Vec::<String>::new()
+    );
+}

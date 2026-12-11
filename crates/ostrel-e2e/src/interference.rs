@@ -257,6 +257,21 @@ impl Interventions {
         self.arm(launch, &format!("hold-next {method}"))
     }
 
+    /// Has the node of the launch `launch` hold the consumer of its subscriptions: each takes one notification out
+    /// and delivers nothing until [`Self::disarm`], so that the notifications after it pile up in the inbox. The
+    /// node says `held notifications` when a subscription holds one back.
+    pub fn hold_delivery(&self, launch: &str) -> std::io::Result<()> {
+        let _stub = launch;
+        Ok(())
+    }
+
+    /// Has the node of the launch `launch` say `reached CancelAttempt <call id>` for each stop notice that
+    /// reaches its subscribers.
+    pub fn report_cancels(&self, launch: &str) -> std::io::Result<()> {
+        let _stub = launch;
+        Ok(())
+    }
+
     /// A method the Backend does not have would be armed and never applied, so it is refused.
     fn refuse_an_unknown_method(method: &str) -> std::io::Result<()> {
         if HOLDABLE_METHODS.contains(&method) {
