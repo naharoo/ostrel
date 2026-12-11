@@ -67,3 +67,33 @@ async fn the_wait_of_an_instance_records_the_id_and_sleeps_on_the_same_record() 
     handed.end(0);
     sleeping.as_mut().await;
 }
+
+#[tokio::test]
+async fn an_instance_is_held_until_the_last_clone_of_its_wait_is_dropped() {
+    let handed = HandedWait::new();
+    let instance = handed.wait().for_instance("call-1");
+    let clone = instance.clone();
+
+    assert_eq!(handed.held_instances(), vec!["call-1".to_owned()]);
+    drop(instance);
+    assert_eq!(handed.held_instances(), vec!["call-1".to_owned()]);
+    drop(clone);
+
+    assert_eq!(handed.held_instances(), Vec::<String>::new());
+    assert_eq!(handed.instances(), vec!["call-1".to_owned()]);
+    handed.until_no_instance_holds_its_wait().await;
+}
+
+#[tokio::test]
+async fn two_instances_of_one_id_are_held_one_each() {
+    let handed = HandedWait::new();
+    let wait = handed.wait();
+    let first = wait.for_instance("call-1");
+    let second = wait.for_instance("call-1");
+
+    drop(first);
+
+    assert_eq!(handed.held_instances(), vec!["call-1".to_owned()]);
+    drop(second);
+    assert_eq!(handed.held_instances(), Vec::<String>::new());
+}
