@@ -894,14 +894,15 @@ async fn the_attempt_a_registration_dispatches_for_a_waiting_call_carries_the_sp
         .backend
         .take_calls()
         .into_iter()
-        .filter_map(|call| match call {
-            FakeCall::Dispatch { spec, .. } => Some(spec.target),
-            _ => None,
+        .filter_map(|call| {
+            if let FakeCall::Dispatch { spec, .. } = call {
+                Some(spec.target)
+            } else {
+                None
+            }
         })
         .collect();
-    let drawn = ostrel_backend::types::SpanId::from_nonzero(
-        NonZeroU64::new(42).expect("forty-two is not zero"),
-    );
+    let drawn = SpanId::from_nonzero(NonZeroU64::new(42).expect("forty-two is not zero"));
     let ids: Vec<_> = sent
         .iter()
         .map(|target| match target {
