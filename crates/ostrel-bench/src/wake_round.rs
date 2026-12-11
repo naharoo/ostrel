@@ -22,7 +22,14 @@ impl WakeRound {
 
     /// One claim of a registration: when it ended, how long it took and how many invocations it took.
     pub fn record(&mut self, at: Instant, took: Duration, got: usize) {
-        let _ = (at, took, got);
+        self.claims += 1;
+        self.taken += got;
+        self.time += took;
+        if got > 0 {
+            self.first_taken = Some(self.first_taken.map_or(at, |first| first.min(at)));
+        } else {
+            self.claim_found_nothing = true;
+        }
     }
 
     /// How many claims were made.
@@ -53,7 +60,7 @@ impl WakeRound {
     /// empty, which is the claim that wakes no one.
     #[must_use]
     pub fn is_settled(&self) -> bool {
-        false
+        self.taken > 0 && self.claim_found_nothing
     }
 }
 
