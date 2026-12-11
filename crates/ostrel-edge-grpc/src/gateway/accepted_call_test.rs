@@ -196,6 +196,9 @@ async fn the_wait_between_two_reads_of_a_call_is_the_wait_the_stream_was_handed(
         ..Waits::on_runtime()
     });
     node.will_poll(Ok(Waiting::Poll {
+        after: Duration::from_secs(1),
+    }))
+    .will_poll(Ok(Waiting::Poll {
         after: Duration::from_secs(5),
     }))
     .will_poll(Ok(Waiting::Poll {
@@ -227,8 +230,8 @@ async fn the_wait_between_two_reads_of_a_call_is_the_wait_the_stream_was_handed(
     );
     assert_eq!(
         node.asked().polled.len(),
-        3,
-        "the call was read once at the start and once after each wait"
+        4,
+        "the call was read while its watch opened, again before the first wait, and once after each wait"
     );
 }
 

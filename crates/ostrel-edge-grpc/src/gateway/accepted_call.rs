@@ -9,7 +9,6 @@ use ostrel_core::attachments::{
 use ostrel_core::cancellation::CancelReason;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, InvokeServerFrame};
-use tokio::time::sleep;
 use tonic::Status;
 
 use crate::gateway::GatewayService;
@@ -71,7 +70,7 @@ pub(crate) async fn serve<F>(
             Read::Again { after } => after,
         };
         tokio::select! {
-            () = sleep(after) => {}
+            () = service.waits.attachment_poll.sleep(after) => {}
             () = watch.changed() => {}
             () = drain.drained() => return sink.end_with(moved()).await,
             () = &mut keepalive_due => {
