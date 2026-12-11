@@ -391,14 +391,13 @@ fn a_claim_that_took_nothing_still_advances_the_claim_id() {
     );
 }
 
-/// The instant a claim was first tried: one value for the whole test binary, so that two reads agree.
-fn first_try() -> Instant {
-    static FIRST_TRY: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-    *FIRST_TRY.get_or_init(Instant::now)
+/// The monotonic reading when a claim was first tried.
+fn first_try() -> Duration {
+    Duration::from_secs(1_000)
 }
 
-/// The instant `after` the first try of a claim.
-fn after_the_first_try(after: Duration) -> Instant {
+/// The monotonic reading `after` the first try of a claim.
+fn after_the_first_try(after: Duration) -> Duration {
     first_try() + after
 }
 
@@ -744,7 +743,7 @@ fn just_inside_the_window() -> Duration {
         .expect("the window is longer than a microsecond")
 }
 
-fn given_up(held: &mut SessionRegistrations, at: Instant) -> Vec<(RegId, ClaimId)> {
+fn given_up(held: &mut SessionRegistrations, at: Duration) -> Vec<(RegId, ClaimId)> {
     held.give_up_stale_claims(&session(), at)
         .into_iter()
         .map(|given_up| (given_up.reg_id, given_up.claim_id))

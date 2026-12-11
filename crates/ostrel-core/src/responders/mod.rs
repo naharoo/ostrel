@@ -603,7 +603,7 @@ impl<'a> ResponderSessions<'a> {
         held: &mut SessionRegistrations,
         reg_id: &RegId,
     ) -> Result<Vec<Invocation>, RegistrationError> {
-        let now = tokio::time::Instant::now();
+        let now = self.clock.local().monotonic_now();
         for given_up in held.give_up_stale_claims(&instance.session_id, now) {
             tracing::error!(
                 claim_id = %given_up.claim_id,
@@ -688,7 +688,7 @@ impl<'a> ResponderSessions<'a> {
         reg_id: &RegId,
         pending: PendingClaim,
     ) -> Result<Option<Claimed>, RegistrationError> {
-        let now = tokio::time::Instant::now();
+        let now = self.clock.local().monotonic_now();
         let answered = self
             .backend
             .claim_invocations(ostrel_backend::types::ClaimRequest {

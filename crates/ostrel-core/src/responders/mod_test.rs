@@ -1578,23 +1578,18 @@ async fn holding_a_call_to_claim() -> (
     (fixture, local, held, registered.reg_id, call_id)
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_claim_whose_answer_was_lost_is_repeated_as_the_same_claim_up_to_the_edge_of_the_replay_window()
  {
-    let (fixture, _local, mut held, reg_id, call_id) = holding_a_call_to_claim().await;
-    fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
-    with_sessions!(&fixture, |sessions| {
-        sessions
-            .claim(&fixture.instance, &mut held, &reg_id)
-            .await
-            .expect_err("the answer of the claim was lost");
-    });
-    tokio::time::advance(
+    let local = SteppedClock::new();
+    let (fixture, mut held, reg_id, call_id) =
+        holding_a_call_to_claim_reading(Arc::clone(&local)).await;
+    lose_the_answer_of_a_claim(&fixture, &mut held, &reg_id).await;
+    local.pass(
         ostrel_backend::CLAIM_REPLAY_WINDOW
             .checked_sub(Duration::from_micros(1))
             .expect("the window is longer than a microsecond"),
-    )
-    .await;
+    );
 
     let replayed = with_sessions!(&fixture, |sessions| {
         sessions
@@ -1656,18 +1651,14 @@ async fn a_repeat_the_backend_takes_as_a_new_claim_because_its_window_ended_firs
     assert_eq!(held.unanswered_claims(), Vec::new());
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_claim_whose_answer_was_lost_is_given_up_once_the_replay_window_has_passed_and_the_registration_claims_afresh()
  {
-    let (fixture, _local, mut held, reg_id, _call_id) = holding_a_call_to_claim().await;
-    fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
-    with_sessions!(&fixture, |sessions| {
-        sessions
-            .claim(&fixture.instance, &mut held, &reg_id)
-            .await
-            .expect_err("the answer of the claim was lost");
-    });
-    tokio::time::advance(ostrel_backend::CLAIM_REPLAY_WINDOW).await;
+    let local = SteppedClock::new();
+    let (fixture, mut held, reg_id, _call_id) =
+        holding_a_call_to_claim_reading(Arc::clone(&local)).await;
+    lose_the_answer_of_a_claim(&fixture, &mut held, &reg_id).await;
+    local.pass(ostrel_backend::CLAIM_REPLAY_WINDOW);
 
     let afresh = with_sessions!(&fixture, |sessions| {
         sessions
@@ -1687,19 +1678,13 @@ async fn a_claim_whose_answer_was_lost_is_given_up_once_the_replay_window_has_pa
     assert_eq!(held.unanswered_claims(), Vec::new());
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn the_replay_window_of_a_lost_claim_runs_on_monotonic_time_and_not_on_the_local_clock() {
-    let (fixture, local, mut held, reg_id, call_id) = holding_a_call_to_claim().await;
-    fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
-    with_sessions!(&fixture, |sessions| {
-        sessions
-            .claim(&fixture.instance, &mut held, &reg_id)
-            .await
-            .expect_err("the answer of the claim was lost");
-    });
-    local
-        .advance(ostrel_backend::CLAIM_REPLAY_WINDOW)
-        .expect("the local clock stays in range");
+    let local = SteppedClock::new();
+    let (fixture, mut held, reg_id, call_id) =
+        holding_a_call_to_claim_reading(Arc::clone(&local)).await;
+    lose_the_answer_of_a_claim(&fixture, &mut held, &reg_id).await;
+    local.step_wall(ostrel_backend::CLAIM_REPLAY_WINDOW);
 
     let replayed = with_sessions!(&fixture, |sessions| {
         sessions
@@ -1723,18 +1708,14 @@ async fn the_replay_window_of_a_lost_claim_runs_on_monotonic_time_and_not_on_the
     );
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_lost_claim_is_given_up_when_a_window_of_monotonic_time_has_passed_whatever_the_local_clock_says()
  {
-    let (fixture, _local, mut held, reg_id, _call_id) = holding_a_call_to_claim().await;
-    fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
-    with_sessions!(&fixture, |sessions| {
-        sessions
-            .claim(&fixture.instance, &mut held, &reg_id)
-            .await
-            .expect_err("the answer of the claim was lost");
-    });
-    tokio::time::advance(ostrel_backend::CLAIM_REPLAY_WINDOW).await;
+    let local = SteppedClock::new();
+    let (fixture, mut held, reg_id, _call_id) =
+        holding_a_call_to_claim_reading(Arc::clone(&local)).await;
+    lose_the_answer_of_a_claim(&fixture, &mut held, &reg_id).await;
+    local.pass_monotonic_only(ostrel_backend::CLAIM_REPLAY_WINDOW);
 
     let afresh = with_sessions!(&fixture, |sessions| {
         sessions
