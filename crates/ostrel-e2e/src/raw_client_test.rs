@@ -215,6 +215,43 @@ async fn an_rpc_the_node_does_not_answer_stalls_naming_what_it_waited_for() {
 }
 
 #[tokio::test]
+async fn a_read_with_no_bound_of_its_own_reports_the_status_the_rpc_was_refused_with() {
+    let (sender, _receiver) = mpsc::channel::<InvokeClientFrame>(4);
+    let (answer, answering) = oneshot::channel();
+    let mut stream: RawStream<InvokeClientFrame, InvokeServerFrame> =
+        RawStream::from_parts(sender, answering);
+    answer
+        .send(Err(refused_unauthenticated()))
+        .expect("the stream is waiting");
+
+    let next = stream.next_within_the_bound_of_the_caller().await;
+
+    assert!(
+        matches!(&next, Err(RawError::Status(status)) if status.code() == Code::Unauthenticated),
+        "{next:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_read_with_no_bound_of_its_own_ends_only_when_the_caller_gives_up() {
+    let (sender, _receiver) = mpsc::channel::<InvokeClientFrame>(4);
+    let (_answer, answering) = oneshot::channel();
+    let mut stream: RawStream<InvokeClientFrame, InvokeServerFrame> =
+        RawStream::from_parts(sender, answering);
+
+    let waited = tokio::time::timeout(
+        Duration::from_hours(1),
+        stream.next_within_the_bound_of_the_caller(),
+    )
+    .await;
+
+    assert!(
+        waited.is_err(),
+        "a read that bounds itself would have stalled long before the caller's hour: {waited:?}"
+    );
+}
+
+#[tokio::test]
 async fn an_rpc_whose_answer_was_dropped_is_a_closed_stream() {
     let (sender, _receiver) = mpsc::channel::<InvokeClientFrame>(4);
     let (answer, answering) = oneshot::channel();
