@@ -173,6 +173,11 @@ mod sampling {
     }
 
     #[test]
+    fn the_unwinder_the_vdso_and_pthread_are_blocked_and_libc_is_not() {
+        assert_eq!(BLOCKED_LIBRARIES, ["libgcc", "pthread", "vdso"]);
+    }
+
+    #[test]
     fn a_profiler_started_on_a_path_writes_the_stacks_it_sampled_when_it_finishes() {
         let directory =
             std::env::temp_dir().join(format!("ostrel-profiling-{}", uuid::Uuid::now_v7()));

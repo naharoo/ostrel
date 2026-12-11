@@ -16,6 +16,10 @@ pub const OUTPUT_VAR: &str = "OSTREL_PROFILE_OUTPUT";
 #[cfg(feature = "profiling")]
 const SAMPLES_PER_SECOND: i32 = 997;
 
+/// The libraries inside which the profiler never takes a sample.
+#[cfg(feature = "profiling")]
+const BLOCKED_LIBRARIES: &[&str] = &[];
+
 /// Why the environment's request for a profile is refused.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RequestError {
@@ -142,6 +146,7 @@ impl Profiler {
         // which for a network node is its system calls, and left a profile of 21 samples in 1.7 s of load.
         let guard = pprof::ProfilerGuardBuilder::default()
             .frequency(SAMPLES_PER_SECOND)
+            .blocklist(BLOCKED_LIBRARIES)
             .build()
             .map_err(|error| ProfileError::Start(error.to_string()))?;
         Ok(Self { guard, path })
