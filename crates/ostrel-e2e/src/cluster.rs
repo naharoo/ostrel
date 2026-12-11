@@ -17,7 +17,9 @@ use prost::Message as _;
 use serde_json::{Value, json};
 use tokio::process::Command;
 
-use crate::armed_loops::{asleep_after, every_instance_asleep_after};
+use crate::armed_loops::{
+    asleep_after, every_instance_asleep_after, exactly_asleep_after, exactly_present,
+};
 use crate::config_options::{ADMIN_SUBJECT, OptionsError, SigningKey};
 use crate::issuer::{Issuer, IssuerError};
 use crate::node::{ExitError, Launch, Node, StartError};
@@ -534,6 +536,58 @@ impl Cluster {
             "every instance of a node's loop asleep on its wait",
             GRACE,
             || async move { every_instance_asleep_after(&clock.loops(token).ok()?, kind, after) },
+        )
+        .await?)
+    }
+
+    /// Answers once exactly `count` instances of the loop `label` of `node` live (`attachment-poll:<call id>`, one
+    /// per party waiting on the call) and every one sleeps on its wait at a later generation than `after` holds
+    /// for it, with the generation each sleeps at. Fewer instances than `count` is an instance whose sleep is not
+    /// armed yet, which a move would miss, so it is waited for; more is a failure that surfaces as the stall.
+    pub async fn until_exactly_instances_asleep_after(
+        &self,
+        node: usize,
+        label: &str,
+        count: usize,
+        after: &BTreeMap<String, u64>,
+    ) -> Result<BTreeMap<String, u64>, ClusterError> {
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        let token = self.node(node).launch_token();
+        Ok(until(
+            "the wanted number of instances of a node's loop asleep on its wait",
+            GRACE,
+            || async move { exactly_asleep_after(&clock.loops(token).ok()?, label, count, after) },
+        )
+        .await?)
+    }
+
+    /// As [`Cluster::until_exactly_instances_asleep_after`] for the first move.
+    pub async fn until_exactly_instances_asleep(
+        &self,
+        node: usize,
+        label: &str,
+        count: usize,
+    ) -> Result<BTreeMap<String, u64>, ClusterError> {
+        self.until_exactly_instances_asleep_after(node, label, count, &BTreeMap::new())
+            .await
+    }
+
+    /// Answers once exactly `count` instances of `label` live on `node`, asleep or not: the open watches of a call
+    /// (`call-watch:<call id>`), which sleep on nothing.
+    pub async fn until_exactly_instances_live(
+        &self,
+        node: usize,
+        label: &str,
+        count: usize,
+    ) -> Result<(), ClusterError> {
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        let token = self.node(node).launch_token();
+        Ok(until(
+            "the wanted number of instances live on a node",
+            GRACE,
+            || async move {
+                exactly_present(&clock.loops(token).ok()?, label, count).then_some(())
+            },
         )
         .await?)
     }

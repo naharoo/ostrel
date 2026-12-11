@@ -119,12 +119,23 @@ pub fn exactly_asleep_after(
     count: usize,
     after: &BTreeMap<String, u64>,
 ) -> Option<BTreeMap<String, u64>> {
-    None
+    let instances: BTreeMap<String, u64> = loops
+        .iter()
+        .filter(|(slot, _armed)| slot.label == label)
+        .map(|(slot, armed)| {
+            let name = slot.to_string();
+            let moved_at = after.get(&name).copied().unwrap_or(0);
+            let sleeping_since = armed.asleep.then_some(armed.generation);
+            (name, sleeping_since.filter(|at| *at > moved_at))
+        })
+        .map(|(name, at)| at.map(|at| (name, at)))
+        .collect::<Option<_>>()?;
+    (instances.len() == count).then_some(instances)
 }
 
 /// Whether exactly `count` instances of the loop `label` are alive, asleep or not.
 pub fn exactly_present(loops: &BTreeMap<Slot, Armed>, label: &str, count: usize) -> bool {
-    false
+    loops.keys().filter(|slot| slot.label == label).count() == count
 }
 
 #[cfg(test)]

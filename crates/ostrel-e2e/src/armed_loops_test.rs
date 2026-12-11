@@ -251,7 +251,10 @@ fn two_instances_of_one_label_are_waited_for_each_by_its_own_generation() {
 
 #[test]
 fn exactly_the_wanted_instances_of_a_label_asleep_are_read_with_their_generations() {
-    let held = instances(&[("attachment-poll:c_1", 1, 3, true), ("attachment-poll:c_1", 2, 1, true)]);
+    let held = instances(&[
+        ("attachment-poll:c_1", 1, 3, true),
+        ("attachment-poll:c_1", 2, 1, true),
+    ]);
 
     assert_eq!(
         exactly_asleep_after(&held, "attachment-poll:c_1", 2, &BTreeMap::new()),
@@ -288,7 +291,10 @@ fn a_third_instance_is_not_exactly_two_asleep() {
 
 #[test]
 fn an_awake_instance_among_the_wanted_is_not_asleep() {
-    let held = instances(&[("attachment-poll:c_1", 1, 3, true), ("attachment-poll:c_1", 2, 1, false)]);
+    let held = instances(&[
+        ("attachment-poll:c_1", 1, 3, true),
+        ("attachment-poll:c_1", 2, 1, false),
+    ]);
 
     assert_eq!(
         exactly_asleep_after(&held, "attachment-poll:c_1", 2, &BTreeMap::new()),
@@ -298,7 +304,10 @@ fn an_awake_instance_among_the_wanted_is_not_asleep() {
 
 #[test]
 fn each_of_the_wanted_instances_must_have_slept_again_since_its_own_last_move() {
-    let held = instances(&[("attachment-poll:c_1", 1, 3, true), ("attachment-poll:c_1", 2, 1, true)]);
+    let held = instances(&[
+        ("attachment-poll:c_1", 1, 3, true),
+        ("attachment-poll:c_1", 2, 1, true),
+    ]);
 
     assert_eq!(
         exactly_asleep_after(
@@ -327,7 +336,10 @@ fn the_instances_of_another_call_do_not_count_for_this_one() {
 
 #[test]
 fn instances_are_present_whether_they_sleep_or_not_and_only_in_the_exact_number() {
-    let held = instances(&[("call-watch:c_1", 1, 0, false), ("call-watch:c_1", 2, 4, true)]);
+    let held = instances(&[
+        ("call-watch:c_1", 1, 0, false),
+        ("call-watch:c_1", 2, 4, true),
+    ]);
 
     assert!(exactly_present(&held, "call-watch:c_1", 2));
     assert!(!exactly_present(&held, "call-watch:c_1", 1));
