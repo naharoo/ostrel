@@ -24,6 +24,7 @@ arch:
 # Unit, integration and doc tests, without the end-to-end suite
 test:
     cargo nextest run --workspace --all-features --locked --exclude ostrel-e2e --no-tests=warn
+    cargo nextest run --package ostrel --locked --no-tests=warn
     cargo test --doc --workspace --all-features --locked
 
 # Tests of one crate, for example: just test-crate ostrel-core
