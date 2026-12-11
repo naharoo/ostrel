@@ -3585,7 +3585,10 @@ mod on_a_time_source {
         )
         .await;
 
-        assert!(logs.text().contains("the node sent no frame for 10s, so it is gone"));
+        assert!(
+            logs.text()
+                .contains("the node sent no frame for 10s, so it is gone")
+        );
         assert!(first.closed_by_the_sdk().await);
         manual.advance(Duration::from_millis(100));
         let mut second = within_real_time("a new session", node.session()).await;
@@ -3622,7 +3625,8 @@ mod on_a_time_source {
     }
 
     #[tokio::test]
-    async fn a_session_the_node_refuses_to_open_is_tried_again_when_the_source_reaches_the_backoff() {
+    async fn a_session_the_node_refuses_to_open_is_tried_again_when_the_source_reaches_the_backoff()
+    {
         let manual = ManualTime::new();
         let node = FakeNode::new();
         node.refuses(Status::unavailable("restarting"));
@@ -3648,7 +3652,8 @@ mod on_a_time_source {
     }
 
     #[tokio::test]
-    async fn the_deadline_reaches_the_handler_when_the_source_reaches_the_time_the_attempt_had_left() {
+    async fn the_deadline_reaches_the_handler_when_the_source_reaches_the_time_the_attempt_had_left()
+     {
         let manual = ManualTime::new();
         let node = FakeNode::new();
         let _running = running(serving_on(
@@ -3657,7 +3662,9 @@ mod on_a_time_source {
             manual.time(),
         ));
         let mut session = node.session().await;
-        session.established_with(welcome_with_lease(secs(3_600))).await;
+        session
+            .established_with(welcome_with_lease(secs(3_600)))
+            .await;
         session.send(invocation(CALL, 1, CREATE, b"")).await;
         within_real_time(
             "the deadline of the handler asleep",
@@ -3679,8 +3686,7 @@ mod on_a_time_source {
             "no result before the deadline"
         );
         manual.advance(Duration::from_nanos(1));
-        let result =
-            within_real_time("the result", session.result_acking_heartbeats()).await;
+        let result = within_real_time("the result", session.result_acking_heartbeats()).await;
 
         assert_eq!(payload_of(&result), b"the attempt's deadline passed");
     }
@@ -3695,14 +3701,23 @@ mod on_a_time_source {
             ctx.progress(Some(20), "two");
             std::future::pending().await
         });
-        let _running = running(serving_on(&node, handlers(vec![progressing]), manual.time()));
+        let _running = running(serving_on(
+            &node,
+            handlers(vec![progressing]),
+            manual.time(),
+        ));
         let mut session = node.session().await;
-        session.established_with(welcome_with_lease(secs(3_600))).await;
+        session
+            .established_with(welcome_with_lease(secs(3_600)))
+            .await;
 
         session.send(invocation(CALL, 1, CREATE, b"")).await;
         let first = within_real_time("the first progress", session.heartbeat()).await;
         assert_eq!(
-            first.in_flight[0].progress.as_ref().map(|progress| progress.message.as_str()),
+            first.in_flight[0]
+                .progress
+                .as_ref()
+                .map(|progress| progress.message.as_str()),
             Some("one")
         );
         within_real_time(
@@ -3722,22 +3737,27 @@ mod on_a_time_source {
         let second = within_real_time("the second progress", session.heartbeat()).await;
 
         assert_eq!(
-            second.in_flight[0].progress.as_ref().map(|progress| progress.message.as_str()),
+            second.in_flight[0]
+                .progress
+                .as_ref()
+                .map(|progress| progress.message.as_str()),
             Some("two")
         );
     }
 
     #[tokio::test]
-    async fn the_handlers_still_running_are_reported_failed_when_the_source_reaches_the_drain_timeout() {
+    async fn the_handlers_still_running_are_reported_failed_when_the_source_reaches_the_drain_timeout()
+     {
         let manual = ManualTime::new();
         let node = FakeNode::new();
         let gate = Arc::new(Semaphore::new(0));
         let running = running(
-            serving_on(&node, handlers(vec![gated(&gate)]), manual.time())
-                .drain_timeout(secs(60)),
+            serving_on(&node, handlers(vec![gated(&gate)]), manual.time()).drain_timeout(secs(60)),
         );
         let mut session = node.session().await;
-        session.established_with(welcome_with_lease(secs(3_600))).await;
+        session
+            .established_with(welcome_with_lease(secs(3_600)))
+            .await;
         session.send(invocation(CALL, 1, CREATE, b"one")).await;
         settled().await;
 
@@ -3748,7 +3768,10 @@ mod on_a_time_source {
             manual.until_asleep(waits::SESSION_DRAIN, 1),
         )
         .await;
-        assert_eq!(manual.due(waits::SESSION_DRAIN), vec![Moment::START + secs(60)]);
+        assert_eq!(
+            manual.due(waits::SESSION_DRAIN),
+            vec![Moment::START + secs(60)]
+        );
         manual.advance(secs(60) - Duration::from_nanos(1));
         settled().await;
         assert!(
@@ -3759,15 +3782,15 @@ mod on_a_time_source {
             "no result before the drain timeout"
         );
         manual.advance(Duration::from_nanos(1));
-        let result =
-            within_real_time("the result", session.result_acking_heartbeats()).await;
+        let result = within_real_time("the result", session.result_acking_heartbeats()).await;
 
         assert_eq!(failure_of(&result).detail_code, "DRAIN_TIMEOUT");
         drop(running);
     }
 
     #[tokio::test]
-    async fn a_drained_responder_returns_when_the_source_reaches_the_settle_grace_after_its_last_frames() {
+    async fn a_drained_responder_returns_when_the_source_reaches_the_settle_grace_after_its_last_frames()
+     {
         let manual = ManualTime::new();
         let node = FakeNode::new();
         let running = running(serving_on(
@@ -3776,7 +3799,9 @@ mod on_a_time_source {
             manual.time(),
         ));
         let mut session = node.session().await;
-        session.established_with(welcome_with_lease(secs(3_600))).await;
+        session
+            .established_with(welcome_with_lease(secs(3_600)))
+            .await;
         running.shut_down();
         session.drain().await;
         session.deregister().await;
@@ -3785,14 +3810,20 @@ mod on_a_time_source {
             manual.until_asleep(waits::SESSION_SETTLE, 1),
         )
         .await;
-        assert_eq!(manual.due(waits::SESSION_SETTLE), vec![Moment::START + secs(2)]);
+        assert_eq!(
+            manual.due(waits::SESSION_SETTLE),
+            vec![Moment::START + secs(2)]
+        );
 
         manual.advance(secs(2) - Duration::from_nanos(1));
         settled().await;
         assert!(running.is_serving());
         manual.advance(Duration::from_nanos(1));
 
-        assert_eq!(within_real_time("the responder ended", running.ended()).await, Ok(()));
+        assert_eq!(
+            within_real_time("the responder ended", running.ended()).await,
+            Ok(())
+        );
         drop(session);
     }
 }

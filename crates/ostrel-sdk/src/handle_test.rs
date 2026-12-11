@@ -1525,9 +1525,7 @@ mod on_a_time_source {
     use crate::time::{Moment, Time, waits};
 
     fn gateway_on(fake: &Arc<FakeGateway>, backoff: ReconnectBackoff, time: Time) -> Arc<Gateway> {
-        Arc::new(
-            Gateway::new(fake.rpcs(), tokens(), backoff, Arc::new(|| at(NOW))).with_time(time),
-        )
+        Arc::new(Gateway::new(fake.rpcs(), tokens(), backoff, Arc::new(|| at(NOW))).with_time(time))
     }
 
     fn after(wait: Duration) -> ReconnectBackoff {
@@ -1541,7 +1539,7 @@ mod on_a_time_source {
             accepted(call_id(), at(DEADLINE)),
             responded(b"the response"),
         ])]);
-        let gateway = gateway_on(&fake, after(Duration::from_secs(4)), manual.time());
+        let gateway = gateway_on(&fake, after(Duration::from_millis(100)), manual.time());
         let (handle, _signals) = waiting_on(gateway, carrying(Vec::new()));
         let mut result = pin!(handle.result());
         manual
@@ -1549,13 +1547,17 @@ mod on_a_time_source {
             .await;
         assert_eq!(
             manual.due(waits::REATTACH_BACKOFF),
-            vec![Moment::START + Duration::from_secs(4)]
+            vec![Moment::START + Duration::from_millis(100)]
         );
         assert_eq!(fake.attachments().len(), 0);
 
-        manual.advance(Duration::from_secs(4) - Duration::from_nanos(1));
+        manual.advance(Duration::from_millis(100) - Duration::from_nanos(1));
         assert!(poll_now(&mut result).is_pending());
-        assert_eq!(fake.attachments().len(), 0, "not attached before the backoff ended");
+        assert_eq!(
+            fake.attachments().len(),
+            0,
+            "not attached before the backoff ended"
+        );
         manual.advance(Duration::from_nanos(1));
 
         assert_eq!(

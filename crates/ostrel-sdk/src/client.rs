@@ -4,7 +4,7 @@
 use std::fmt;
 use std::num::NonZeroU32;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use ostrel_proto::identifiers::{CallId, OpId};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -17,7 +17,6 @@ use crate::call::{Call, CallTimeout, CancelReason};
 use crate::config::{Config, ConfigError};
 use crate::conversation::{Conversation, Ended, ProgressReport, Read};
 use crate::gateway::{Following, Gateway, RpcFailed, WallClock};
-use crate::time::Time;
 use crate::handle::whole_microseconds;
 use crate::handle::{BroadcastHandle, CallHandle, Collected, decided};
 use crate::outcome::{
@@ -27,9 +26,9 @@ use crate::responder::handlers::IntoHandlers;
 use crate::responder::serve::Serve;
 use crate::rpc_code::RpcCode;
 use crate::snapshot::CallSnapshot;
+use crate::time::{Time, waits};
 use crate::token::{ClientTokens, TokenError};
 use crate::transport::{ConnectError, Connection};
-use tokio::time::{Duration, Instant, sleep, sleep_until, timeout};
 
 /// How many times a call with a key is submitted in all, the first time and every one after a break before
 /// acceptance.
@@ -252,7 +251,16 @@ impl Client {
     ) -> Option<Result<Attachment, Failure>> {
         let opened = match window {
             None => self.open(call, following).await,
-            Some(window) => timeout(window, self.open(call, following)).await.ok()?,
+            Some(window) => self
+                .gateway
+                .time()
+                .timeout(
+                    waits::RESUBMISSION_WINDOW,
+                    window,
+                    self.open(call, following),
+                )
+                .await
+                .ok()?,
         };
         Some(match opened {
             Ok(stream) => self
@@ -266,7 +274,8 @@ impl Client {
     /// Submits a call the node can recognise, again while it broke before acceptance and the window of
     /// resubmission is open. Every bound is measured on the monotonic clock from the first submission.
     async fn start_keyed(&self, call: Call, following: Following) -> Result<Attachment, Failure> {
-        let started = Instant::now();
+        let time = self.gateway.time();
+        let started = time.now();
         let deadline = call
             .timeout_limit()
             .and_then(|limit| started.checked_add(limit));
@@ -274,7 +283,7 @@ impl Client {
         let mut failures = 0_u32;
         let mut last_break = None;
         loop {
-            let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+            let left = deadline.map(|deadline| deadline.saturating_duration_since(time.now()));
             let (next, left) = match left {
                 None => (call.clone(), None),
                 Some(left) => {
@@ -290,10 +299,15 @@ impl Client {
             let window = (failures > 0)
                 .then_some(window_closes)
                 .flatten()
-                .map(|closes| closes.saturating_duration_since(Instant::now()));
+                .map(|closes| closes.saturating_duration_since(time.now()));
             let submitted = match left {
                 None => self.submit_within(next, following, window).await,
-                Some(left) => timeout(left, self.submit_within(next, following, window))
+                Some(left) => time
+                    .timeout(
+                        waits::CALL_DEADLINE,
+                        left,
+                        self.submit_within(next, following, window),
+                    )
                     .await
                     .map_err(|_elapsed| Failure::interrupted(Interruption::DeadlinePassed))?,
             };
@@ -308,13 +322,17 @@ impl Client {
                     let wait = NonZeroU32::new(failures).map_or(Duration::ZERO, |failures| {
                         self.gateway.backoff().after(failures)
                     });
-                    let resume = Instant::now().checked_add(wait);
+                    let resume = time.now().checked_add(wait);
                     let ends = [deadline, window_closes].into_iter().flatten().min();
                     match (resume, ends) {
-                        (Some(resume), Some(ends)) if resume >= ends => sleep_until(ends).await,
-                        _within_the_bounds => sleep(wait).await,
+                        (Some(resume), Some(ends)) if resume >= ends => {
+                            time.sleep_until(waits::RESUBMISSION_BACKOFF, ends).await;
+                        }
+                        _within_the_bounds => {
+                            time.sleep(waits::RESUBMISSION_BACKOFF, wait).await;
+                        }
                     }
-                    let now = Instant::now();
+                    let now = time.now();
                     if deadline.is_some_and(|deadline| now >= deadline) {
                         return Err(Failure::interrupted(Interruption::DeadlinePassed));
                     }

@@ -9,7 +9,9 @@ const WAIT: &str = "sdk-test-wait";
 
 fn is_ready<F: Future>(future: &mut Pin<&mut F>) -> bool {
     matches!(
-        future.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+        future
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop())),
         Poll::Ready(_)
     )
 }
@@ -25,14 +27,25 @@ fn a_moment_adds_a_duration_and_refuses_one_no_moment_is_far_enough_ahead_for() 
         start.checked_add(secs(3)),
         Some(Moment::after_start(secs(3)))
     );
+    assert_eq!(start + secs(3), Moment::after_start(secs(3)));
+}
+
+#[test]
+fn a_moment_goes_no_further_than_the_horizon_of_u64_microseconds() {
+    let horizon = Duration::from_micros(u64::MAX);
     assert_eq!(
-        Moment::after_start(Duration::MAX).checked_add(Duration::from_nanos(1)),
+        Moment::START.checked_add(horizon),
+        Some(Moment::after_start(horizon))
+    );
+    assert_eq!(
+        Moment::START.checked_add(horizon + Duration::from_micros(1)),
         None
     );
-    assert_eq!(start + secs(3), Moment::after_start(secs(3)));
+    assert_eq!(Moment::START.checked_add(Duration::MAX), None);
     assert_eq!(
-        Moment::after_start(Duration::MAX) + secs(1),
-        Moment::after_start(Duration::MAX)
+        Moment::START + Duration::MAX,
+        Moment::after_start(horizon),
+        "an addition that no moment reaches stops at the horizon"
     );
 }
 
@@ -107,7 +120,9 @@ async fn a_timeout_answers_with_what_it_bounded_when_that_is_ready_at_the_limit_
     let manual = ManualTime::new();
     let time = manual.time();
     manual.advance(secs(9));
-    let answered = time.timeout(WAIT, Duration::ZERO, std::future::ready(7)).await;
+    let answered = time
+        .timeout(WAIT, Duration::ZERO, std::future::ready(7))
+        .await;
     assert_eq!(answered, Ok(7));
 }
 

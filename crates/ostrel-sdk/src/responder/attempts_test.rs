@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime};
 
 use ostrel_proto::identifiers::AttemptRef;
 use tokio::sync::Notify;
-use tokio::time::{Instant, advance};
+use tokio::time::{advance, sleep};
 
 use super::*;
 use crate::responder::ctx::{Cancelled, Ctx, Progress};
@@ -775,15 +775,15 @@ async fn the_first_progress_of_an_attempt_is_due_at_once() {
     reporting(&held, 10, "one");
 
     assert_eq!(
-        attempts.next_progress_due(Instant::now()),
-        Some(Instant::now())
+        attempts.next_progress_due(attempts.time.now()),
+        Some(attempts.time.now())
     );
     assert_eq!(
-        attempts.due_progress(Instant::now()),
+        attempts.due_progress(attempts.time.now()),
         vec![(attempt(CALL, 1), progress(10, "one"))]
     );
-    assert_eq!(attempts.due_progress(Instant::now()), Vec::new());
-    assert_eq!(attempts.next_progress_due(Instant::now()), None);
+    assert_eq!(attempts.due_progress(attempts.time.now()), Vec::new());
+    assert_eq!(attempts.next_progress_due(attempts.time.now()), None);
 }
 
 #[tokio::test(start_paused = true)]
@@ -792,7 +792,7 @@ async fn progress_within_a_second_of_the_last_is_held_until_the_second_has_passe
     let mut attempts = Attempts::new();
     let held = attempt_with_a_context(&mut attempts, CALL).await;
     reporting(&held, 10, "one");
-    let first = Instant::now();
+    let first = attempts.time.now();
     attempts.due_progress(first);
 
     advance(Duration::from_millis(100)).await;
@@ -800,16 +800,16 @@ async fn progress_within_a_second_of_the_last_is_held_until_the_second_has_passe
     advance(Duration::from_millis(100)).await;
     reporting(&held, 30, "three");
 
-    assert_eq!(attempts.due_progress(Instant::now()), Vec::new());
+    assert_eq!(attempts.due_progress(attempts.time.now()), Vec::new());
     assert_eq!(
-        attempts.next_progress_due(Instant::now()),
+        attempts.next_progress_due(attempts.time.now()),
         Some(first + Duration::from_secs(1))
     );
     advance(Duration::from_millis(799)).await;
-    assert_eq!(attempts.due_progress(Instant::now()), Vec::new());
+    assert_eq!(attempts.due_progress(attempts.time.now()), Vec::new());
     advance(Duration::from_millis(1)).await;
     assert_eq!(
-        attempts.due_progress(Instant::now()),
+        attempts.due_progress(attempts.time.now()),
         vec![(attempt(CALL, 1), progress(30, "three"))]
     );
 }
@@ -820,13 +820,13 @@ async fn each_attempt_is_coalesced_on_its_own() {
     let one = attempt_with_a_context(&mut attempts, CALL).await;
     let other = attempt_with_a_context(&mut attempts, OTHER_CALL).await;
     reporting(&one, 10, "one");
-    attempts.due_progress(Instant::now());
+    attempts.due_progress(attempts.time.now());
 
     reporting(&one, 20, "one again");
     reporting(&other, 50, "other");
 
     assert_eq!(
-        attempts.due_progress(Instant::now()),
+        attempts.due_progress(attempts.time.now()),
         vec![(attempt(OTHER_CALL, 1), progress(50, "other"))]
     );
 }
@@ -839,8 +839,8 @@ async fn the_progress_of_an_attempt_that_ended_is_not_reported() {
 
     attempts.gone(&attempt(CALL, 1));
 
-    assert_eq!(attempts.due_progress(Instant::now()), Vec::new());
-    assert_eq!(attempts.next_progress_due(Instant::now()), None);
+    assert_eq!(attempts.due_progress(attempts.time.now()), Vec::new());
+    assert_eq!(attempts.next_progress_due(attempts.time.now()), None);
 }
 
 #[tokio::test(start_paused = true)]

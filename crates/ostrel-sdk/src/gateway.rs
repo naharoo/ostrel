@@ -3,7 +3,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use futures_core::Stream;
 use ostrel_proto::ostrel::gateway::v1::{
@@ -11,7 +11,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     SessionServerFrame,
 };
 use tokio::sync::mpsc::Sender;
-use tokio::time::{Duration, Instant};
 use tonic::{Code, Status};
 
 use crate::rpc_code::RpcCode;
@@ -200,14 +199,17 @@ impl Gateway {
         header: CallHeader,
         following: Following,
     ) -> Result<Conversation, RpcFailed> {
-        let started = Instant::now();
+        let started = self.time.now();
         let mut renewed = false;
         let first = self
             .invoke_on(header.clone(), following, Link::Shared, &mut renewed)
             .await;
         let opened = match first {
             Err(Attempt::Refused(status)) if proves_never_written(&status) => {
-                match Self::with_time_left(header, started) {
+                match Self::with_time_left(
+                    header,
+                    self.time.now().saturating_duration_since(started),
+                ) {
                     Some(header) => self
                         .invoke_on(header, following, Link::Fresh, &mut renewed)
                         .await
@@ -234,17 +236,15 @@ impl Gateway {
         .await
     }
 
-    /// `header` with its timeout cut to what is left of it since `started`, or nothing once none is left. The
+    /// `header` with its timeout cut to what is left of it after `spent`, or nothing once none is left. The
     /// time is counted on the monotonic clock, so no step of the wall clock lengthens it, and what is left is
     /// never above the timeout the caller gave.
-    fn with_time_left(mut header: CallHeader, started: Instant) -> Option<CallHeader> {
+    fn with_time_left(mut header: CallHeader, spent: Duration) -> Option<CallHeader> {
         if let Some(timeout) = header
             .timeout
             .and_then(|timeout| Duration::try_from(timeout).ok())
         {
-            let left = timeout
-                .checked_sub(started.elapsed())
-                .filter(|left| !left.is_zero())?;
+            let left = timeout.checked_sub(spent).filter(|left| !left.is_zero())?;
             header.timeout = Some(prost_types::Duration::try_from(left).ok()?);
         }
         Some(header)

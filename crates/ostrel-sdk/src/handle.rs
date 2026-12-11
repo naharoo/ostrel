@@ -8,7 +8,7 @@ use std::num::NonZeroU32;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use futures_core::Stream;
 
@@ -16,7 +16,6 @@ use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
     AttachHeader, BranchResult as WireBranch, CancelRequest, Final, cancel_request,
 };
-use tokio::time::{Duration, sleep, timeout};
 
 use crate::call::{CancelReason, CancelReasonError};
 use crate::conversation::Ended;
@@ -26,6 +25,7 @@ use crate::outcome::{
     Completion, Failure, Interruption, ProtocolViolation, ServerFrameKind, StreamBroken,
 };
 use crate::snapshot::CallSnapshot;
+use crate::time::waits;
 
 /// One stream of a call, and whether Ostrel has already accepted the call on it. An `Invoke` stream is
 /// accepted by the time a handle holds it; an `Attach` stream carries its own `Accepted` first.
@@ -626,7 +626,8 @@ async fn re_attach(
     let drawn = NonZeroU32::new(failures)
         .map_or(Duration::ZERO, |failures| gateway.backoff().after(failures))
         .min(left);
-    sleep(drawn).await;
+    let time = gateway.time();
+    time.sleep(waits::REATTACH_BACKOFF, drawn).await;
     let left = left_of(gateway, call)?;
     let header = AttachHeader {
         call_id: call.call_id().to_string(),
@@ -635,7 +636,14 @@ async fn re_attach(
         on_behalf_of: String::new(),
         expected_op: String::new(),
     };
-    match timeout(left, gateway.attach(header, following)).await {
+    match time
+        .timeout(
+            waits::REATTACH_DEADLINE,
+            left,
+            gateway.attach(header, following),
+        )
+        .await
+    {
         Err(_elapsed) => Err(Retry::Never(Interruption::DeadlinePassed)),
         Ok(Ok(stream)) => Ok(Attachment {
             stream,

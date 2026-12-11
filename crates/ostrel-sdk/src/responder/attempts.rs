@@ -12,13 +12,12 @@ use std::time::Duration;
 use ostrel_proto::identifiers::AttemptRef;
 use tokio::sync::{Notify, watch};
 use tokio::task::{AbortHandle, Id, JoinSet};
-use tokio::time::{Instant, sleep};
 
 use crate::responder::ctx::{Cancelled, Ctx, Progress, ProgressSlot};
 use crate::responder::frames::Invoked;
 use crate::responder::handlers::{Handled, Handler, HandlerFuture};
 use crate::responder::reported::{Failed, Reported};
-use crate::time::Time;
+use crate::time::{Moment, Time, waits};
 
 /// The shortest time between two progress reports of one attempt.
 const PROGRESS_GAP: Duration = Duration::from_secs(1);
@@ -77,7 +76,7 @@ enum State {
 struct Attempt {
     stop: Stop,
     progress: Arc<ProgressSlot>,
-    last_progress_sent: Option<Instant>,
+    last_progress_sent: Option<Moment>,
     task: Option<AbortHandle>,
     state: State,
     /// Whether the node asked the attempt to stop, which the handler's stop reason may not say when this
@@ -111,6 +110,7 @@ async fn run_until_deadline(
     mut running: HandlerFuture,
     stop: Stop,
     left: Option<Duration>,
+    time: Time,
 ) -> Handled {
     let Some(left) = left else {
         return running.await;
@@ -122,7 +122,7 @@ async fn run_until_deadline(
     tokio::select! {
         biased;
         handled = &mut running => handled,
-        () = sleep(left) => {
+        () = time.sleep(waits::HANDLER_DEADLINE, left) => {
             stop_with(&stop, Cancelled::DeadlinePassed);
             running.await
         }
@@ -197,6 +197,7 @@ impl Attempts {
             handler.call(ctx, payload),
             Arc::clone(&entry.stop),
             time_left,
+            self.time.clone(),
         ));
         entry.task = Some(task.clone());
         self.by_task.insert(task.id(), attempt.clone());
@@ -401,12 +402,12 @@ impl Attempts {
 
     /// The progress to send now: at most one report per attempt, and only when the attempt's last was sent
     /// `PROGRESS_GAP` ago.
-    pub(crate) fn due_progress(&mut self, now: Instant) -> Vec<(AttemptRef, Progress)> {
+    pub(crate) fn due_progress(&mut self, now: Moment) -> Vec<(AttemptRef, Progress)> {
         let mut due = Vec::new();
         for (attempt, entry) in &mut self.running {
             let allowed = entry
                 .last_progress_sent
-                .is_none_or(|sent| now.duration_since(sent) >= PROGRESS_GAP);
+                .is_none_or(|sent| now.saturating_duration_since(sent) >= PROGRESS_GAP);
             if matches!(entry.state, State::Running)
                 && allowed
                 && let Some(progress) = entry.progress.take()
@@ -420,7 +421,7 @@ impl Attempts {
     }
 
     /// When the earliest report that is waiting may be sent.
-    pub(crate) fn next_progress_due(&self, now: Instant) -> Option<Instant> {
+    pub(crate) fn next_progress_due(&self, now: Moment) -> Option<Moment> {
         self.running
             .values()
             .filter(|entry| matches!(entry.state, State::Running) && entry.progress.is_waiting())

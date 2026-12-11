@@ -11,7 +11,9 @@ fn secs(seconds: u64) -> Duration {
 
 fn is_ready<F: Future<Output = ()>>(future: &mut Pin<&mut F>) -> bool {
     matches!(
-        future.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+        future
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop())),
         Poll::Ready(())
     )
 }
@@ -54,8 +56,11 @@ fn the_moments_timers_are_due_at_are_listed_earliest_first_by_name() {
     let mut late = time.sleep(WAIT, secs(9));
     let mut early = time.sleep(WAIT, secs(2));
     let mut elsewhere = time.sleep(OTHER, secs(1));
-    let (mut late, mut early, mut elsewhere) =
-        (pin!(late.as_mut()), pin!(early.as_mut()), pin!(elsewhere.as_mut()));
+    let (mut late, mut early, mut elsewhere) = (
+        pin!(late.as_mut()),
+        pin!(early.as_mut()),
+        pin!(elsewhere.as_mut()),
+    );
     assert!(!is_ready(&mut late));
     assert!(!is_ready(&mut early));
     assert!(!is_ready(&mut elsewhere));

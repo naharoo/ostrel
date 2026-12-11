@@ -557,11 +557,11 @@ mod on_a_time_source {
     }
 
     #[tokio::test]
-    async fn a_detach_waits_for_the_gateway_to_close_the_stream_for_exactly_the_grace_and_then_returns() {
+    async fn a_detach_waits_for_the_gateway_to_close_the_stream_for_exactly_the_grace_and_then_returns()
+     {
         let manual = ManualTime::new();
         let (detach, mut signals) = channel(1);
-        let conversation =
-            Conversation::new(then_silent(Vec::new()), detach).timed(manual.time());
+        let conversation = Conversation::new(then_silent(Vec::new()), detach).timed(manual.time());
         let mut detaching = pin!(conversation.detach());
         manual
             .driven_until_asleep(&mut detaching, waits::DETACH_GRACE, 1)

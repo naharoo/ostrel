@@ -12,7 +12,6 @@ use ostrel_proto::identifiers::RegId;
 use ostrel_proto::ostrel::gateway::v1 as wire;
 use tokio::sync::mpsc::Sender;
 use tokio::sync::mpsc::error::TrySendError;
-use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep_until, timeout};
 
 use crate::codes::RejectReason;
 use crate::gateway::{Gateway, SessionFrames, SessionStream};
@@ -25,6 +24,7 @@ use crate::responder::registrations::{ChargeError, Registrations};
 use crate::responder::reported::Failed;
 use crate::responder::serve::{ReadySender, ServeError};
 use crate::rpc_code::RpcCode;
+use crate::time::{Moment, Time, waits};
 use crate::token::{AccessToken, TokenError};
 
 /// The capability a node lists when it takes the progress a handler reports.
@@ -54,8 +54,9 @@ async fn fetched(fetch: &mut Option<TokenFetch>) -> Result<AccessToken, TokenErr
 /// A requested shutdown of the responder, which completes once.
 pub(crate) struct Shutdown {
     signal: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
-    requested_at: Option<Instant>,
+    requested_at: Option<Moment>,
     drain_timeout: Duration,
+    time: Time,
 }
 
 impl Shutdown {
@@ -67,17 +68,25 @@ impl Shutdown {
             signal: Some(Box::pin(signal)),
             requested_at: None,
             drain_timeout,
+            time: Time::runtime(),
         }
     }
 
+    /// This shutdown reading `time`, which its drain timeout is counted on.
+    #[must_use]
+    pub(crate) fn timed(mut self, time: Time) -> Self {
+        self.time = time;
+        self
+    }
+
     /// When the shutdown was requested, which each registration's drain timeout counts from.
-    pub(crate) fn requested_at(&self) -> Option<Instant> {
+    pub(crate) fn requested_at(&self) -> Option<Moment> {
         self.requested_at
     }
 
     /// When the responder stops waiting for its handlers, once a shutdown was requested: the drain timeout of
     /// the registration that waits longest.
-    pub(crate) fn deadline(&self) -> Option<Instant> {
+    pub(crate) fn deadline(&self) -> Option<Moment> {
         self.requested_at.map(|at| at + self.drain_timeout)
     }
 
@@ -88,7 +97,7 @@ impl Shutdown {
         };
         signal.await;
         self.signal = None;
-        self.requested_at = Some(Instant::now());
+        self.requested_at = Some(self.time.now());
     }
 }
 
@@ -168,10 +177,10 @@ impl Link {
 /// Closes what the responder writes and waits for the node to end its side, so that the last frames the
 /// responder wrote, the results of the handlers it stopped and the deregistrations, are on the wire when the
 /// responder returns: a stream dropped at once is cancelled with whatever it still holds.
-async fn settle(live: Live, incoming: &mut SessionFrames) {
+async fn settle(live: Live, incoming: &mut SessionFrames, time: &Time) {
     drop(live);
     let ended = async { while next_frame(incoming).await.is_ok() {} };
-    drop(timeout(SETTLE, ended).await);
+    drop(time.timeout(waits::SESSION_SETTLE, SETTLE, ended).await);
 }
 
 async fn next_frame(incoming: &mut SessionFrames) -> Result<wire::SessionServerFrame, Ended> {
@@ -210,24 +219,24 @@ struct Live {
     link: Link,
     welcomed: Welcomed,
     draining: Option<Draining>,
-    last_heard: Instant,
+    last_heard: Moment,
 }
 
 /// Where a drain stands: each registration waits for its own handlers until its own deadline.
 struct Draining {
-    pending: Vec<(usize, Instant)>,
+    pending: Vec<(usize, Moment)>,
     expired: Vec<usize>,
     /// Whether the node said it claims nothing more for the Session and has sent what it had claimed.
     drained: bool,
 }
 
 impl Draining {
-    fn next_due(&self) -> Option<Instant> {
+    fn next_due(&self) -> Option<Moment> {
         self.pending.iter().map(|(_, due)| *due).min()
     }
 
     /// Moves every registration whose deadline has come to the expired ones.
-    fn expire(&mut self, now: Instant) {
+    fn expire(&mut self, now: Moment) {
         let (due, later): (Vec<_>, Vec<_>) = self
             .pending
             .drain(..)
@@ -383,11 +392,11 @@ impl Responder {
             link,
             welcomed,
             draining: None,
-            last_heard: Instant::now(),
+            last_heard: self.gateway.time().now(),
         };
         let ended = self.exchange(&mut live, incoming, shutdown, resuming).await;
         if matches!(ended, Err(Ended::Drained)) {
-            settle(live, incoming).await;
+            settle(live, incoming, self.gateway.time()).await;
         }
         ended
     }
@@ -425,14 +434,14 @@ impl Responder {
         resuming: bool,
     ) -> Result<Infallible, Ended> {
         let interval = live.welcomed.heartbeat_interval();
-        let mut beat = interval_at(Instant::now() + interval, interval);
+        let time = self.gateway.time().clone();
+        let mut beat = time.interval_at(waits::SESSION_HEARTBEAT, time.now() + interval, interval);
         // The node publishes a stop only to the Sessions it has open, so what stopped while this responder had
         // none is told by the first heartbeat, which cannot wait an interval. It waits for the node to confirm
         // the registrations and for their credits to be granted, because a heartbeat advertises the credits
         // the responder holds, and one written before them leaves the responder advertising none until the
         // next.
         let mut first_beat_owed = resuming;
-        beat.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let wake = self.attempts.progress_wake();
         let mut authenticated_with = self.gateway.current_token().await.ok();
         let mut renewal: Option<TokenFetch> = None;
@@ -457,14 +466,14 @@ impl Responder {
                 return Err(self.finish(live, Ok(())));
             }
             let progress_due = if self.registrations.all_confirmed() {
-                self.attempts.next_progress_due(Instant::now())
+                self.attempts.next_progress_due(time.now())
             } else {
                 None
             };
             let drain_due = live.draining.as_ref().and_then(Draining::next_due);
             tokio::select! {
                 frame = next_frame(incoming) => {
-                    live.last_heard = Instant::now();
+                    live.last_heard = time.now();
                     let served = Served::of(frame?).map_err(violated)?;
                     self.handle(served, live)?;
                 }
@@ -477,10 +486,10 @@ impl Responder {
                     });
                 }
                 token = fetched(&mut renewal) => Self::reauthenticate(token, live, &mut authenticated_with)?,
-                () = sleep_until(progress_due.unwrap_or_else(Instant::now)), if progress_due.is_some() => {}
+                () = time.sleep_until(waits::SESSION_PROGRESS, progress_due.unwrap_or(Moment::START)), if progress_due.is_some() => {}
                 () = wake.notified() => {}
                 () = shutdown.requested(), if live.draining.is_none() => {}
-                () = sleep_until(drain_due.unwrap_or_else(Instant::now)), if drain_due.is_some() => {
+                () = time.sleep_until(waits::SESSION_DRAIN, drain_due.unwrap_or(Moment::START)), if drain_due.is_some() => {
                     if let Some(ended) = self.drain_expired(live) {
                         return Err(ended);
                     }
@@ -494,7 +503,7 @@ impl Responder {
     /// invocations, or when the longest drain timeout comes, whatever the node said.
     fn drain_expired(&mut self, live: &mut Live) -> Option<Ended> {
         let draining = live.draining.as_mut()?;
-        draining.expire(Instant::now());
+        draining.expire(self.gateway.time().now());
         let everyone_expired = draining.pending.is_empty();
         let expired = draining.expired.clone();
         self.attempts.stop_for_drain(|attempt| {
@@ -524,7 +533,7 @@ impl Responder {
                 live.link.send(frames::grant(reg_id, credits))?;
             }
         }
-        for (attempt, progress) in self.attempts.due_progress(Instant::now()) {
+        for (attempt, progress) in self.attempts.due_progress(self.gateway.time().now()) {
             if live.takes_progress() {
                 live.link
                     .send(frames::progress_heartbeat(&attempt, &progress))?;
@@ -545,7 +554,11 @@ impl Responder {
     }
 
     fn beat(&mut self, live: &Live) -> Result<(), Ended> {
-        let silent = live.last_heard.elapsed();
+        let silent = self
+            .gateway
+            .time()
+            .now()
+            .saturating_duration_since(live.last_heard);
         if silent >= live.welcomed.lease_ttl() {
             return Err(Ended::Broken(Broken::Silent {
                 without_a_frame: silent,

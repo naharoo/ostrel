@@ -32,9 +32,14 @@ impl Moment {
         self.0
     }
 
-    /// This moment `by` later, or nothing if no moment is that far ahead.
+    /// This moment `by` later, or nothing if no moment is that far ahead: a reading never passes the horizon, a
+    /// span of `u64::MAX` microseconds, which is the largest span the wire holds in whole microseconds, so a
+    /// deadline beyond it is no deadline at all.
     pub fn checked_add(self, by: Duration) -> Option<Self> {
-        self.0.checked_add(by).map(Self)
+        self.0
+            .checked_add(by)
+            .filter(|ahead| *ahead <= HORIZON)
+            .map(Self)
     }
 
     /// How long after `earlier` this moment is, zero if it is not.
@@ -47,15 +52,18 @@ impl Add<Duration> for Moment {
     type Output = Self;
 
     fn add(self, by: Duration) -> Self {
-        Self(self.0.saturating_add(by))
+        self.checked_add(by).unwrap_or(Self(HORIZON))
     }
 }
+
+/// The latest moment: [`Moment::checked_add`] goes no further.
+const HORIZON: Duration = Duration::from_micros(u64::MAX);
 
 /// The future of a wait, which a source builds lazily: nothing is registered before it is first polled.
 pub type Sleep = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// A timer that was given up on because its wait came first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("the wait ended before what it bounded did")]
 pub struct Elapsed;
 
@@ -228,6 +236,10 @@ impl Interval {
     }
 }
 
+/// How far ahead a wait is that no instant is as far ahead as: about thirty years, the horizon of tokio's own
+/// timers.
+const FAR_FUTURE: Duration = Duration::from_secs(86_400 * 365 * 30);
+
 /// The runtime's clock as a source.
 struct Runtime {
     start: tokio::time::Instant,
@@ -251,7 +263,11 @@ impl TimeSource for Runtime {
     }
 
     fn sleep_until(&self, until: Moment, _wait: &'static str) -> Sleep {
-        Box::pin(tokio::time::sleep_until(self.start + until.0))
+        let at = self
+            .start
+            .checked_add(until.0)
+            .unwrap_or_else(|| tokio::time::Instant::now() + FAR_FUTURE);
+        Box::pin(tokio::time::sleep_until(at))
     }
 }
 

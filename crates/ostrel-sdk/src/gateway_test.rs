@@ -3,6 +3,8 @@ use std::path::PathBuf;
 use ostrel_proto::ostrel::gateway::v1::{CallHeader, CallStatus, CancelRequest, cancel_request};
 use tonic::Code;
 
+use tokio::time::Instant;
+
 use super::*;
 use crate::backoff::ReconnectBackoff;
 use crate::config::{ClientId, ClientSecret, Credentials};

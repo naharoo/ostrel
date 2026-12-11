@@ -4,6 +4,7 @@ use std::time::Duration;
 use ostrel_proto::ostrel::gateway::v1::{
     CallStatus, Credits, KeySelector, cancel_request, invoke_server_frame::Frame,
 };
+use tokio::time::{Instant, sleep, timeout};
 use tonic::Code;
 
 use super::*;
@@ -2220,7 +2221,8 @@ mod on_a_time_source {
     use crate::manual_time::{ManualTime, poll_now};
     use crate::time::{Moment, Time, waits};
 
-    const BACKOFF: Duration = Duration::from_secs(3);
+    /// The first window of the backoff, which a draw above it is cut to.
+    const BACKOFF: Duration = Duration::from_millis(100);
 
     fn client_on(fake: &Arc<FakeGateway>, time: Time, wait: Duration) -> Client {
         let credentials = Credentials::ClientSecret {
@@ -2249,7 +2251,8 @@ mod on_a_time_source {
     }
 
     #[tokio::test]
-    async fn a_resubmission_waits_its_backoff_on_the_source_and_is_written_when_the_source_reaches_it() {
+    async fn a_resubmission_waits_its_backoff_on_the_source_and_is_written_when_the_source_reaches_it()
+     {
         let manual = ManualTime::new();
         let fake = FakeGateway::answering(accepted_after_a_break());
         let client = client_on(&fake, manual.time(), BACKOFF);
@@ -2265,7 +2268,11 @@ mod on_a_time_source {
 
         manual.advance(BACKOFF - Duration::from_nanos(1));
         assert!(poll_now(&mut starting).is_pending());
-        assert_eq!(fake.headers().len(), 1, "not written before the backoff ended");
+        assert_eq!(
+            fake.headers().len(),
+            1,
+            "not written before the backoff ended"
+        );
         manual.advance(Duration::from_nanos(1));
 
         let Poll::Ready(Ok(_attachment)) = poll_now(&mut starting) else {
@@ -2275,7 +2282,8 @@ mod on_a_time_source {
     }
 
     #[tokio::test]
-    async fn a_resubmission_still_opening_when_the_window_closes_is_given_up_with_the_break_the_caller_had() {
+    async fn a_resubmission_still_opening_when_the_window_closes_is_given_up_with_the_break_the_caller_had()
+     {
         let manual = ManualTime::new();
         let fake = FakeGateway::answering(vec![Answer::Closing(Vec::new()), Answer::NeverAnswers]);
         let client = client_on(&fake, manual.time(), Duration::ZERO);
@@ -2303,7 +2311,8 @@ mod on_a_time_source {
     }
 
     #[tokio::test]
-    async fn a_keyed_call_whose_resubmission_is_never_answered_ends_when_the_source_reaches_its_timeout() {
+    async fn a_keyed_call_whose_resubmission_is_never_answered_ends_when_the_source_reaches_its_timeout()
+     {
         let manual = ManualTime::new();
         let fake = FakeGateway::answering(vec![Answer::Closing(Vec::new()), Answer::NeverAnswers]);
         let client = client_on(&fake, manual.time(), BACKOFF);
@@ -2319,10 +2328,10 @@ mod on_a_time_source {
         assert_eq!(
             manual.due(waits::CALL_DEADLINE),
             vec![Moment::START + Duration::from_secs(10)],
-            "the second submission is bounded by what is left of the timeout, which ends where the first began plus ten seconds"
+            "the second submission is bounded by what is left of the timeout, which ends ten seconds after the first began"
         );
 
-        manual.advance(Duration::from_secs(7) - Duration::from_nanos(1));
+        manual.advance(Duration::from_secs(10) - BACKOFF - Duration::from_nanos(1));
         assert!(poll_now(&mut starting).is_pending());
         manual.advance(Duration::from_nanos(1));
 

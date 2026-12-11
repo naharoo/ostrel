@@ -310,13 +310,17 @@ fn ask_endpoint(endpoint: &Endpoint, time: Time) -> AskForToken {
     Arc::new(move |form: TokenForm| {
         let (endpoint, time) = (endpoint.clone(), time.clone());
         Box::pin(async move {
-            time.timeout(waits::TOKEN_REQUEST, TOKEN_REQUEST_TIMEOUT, post(&endpoint, &form))
-                .await
-                .unwrap_or_else(|_elapsed| {
-                    Err(TokenError::endpoint_unreachable(
-                        "the request was not answered in time",
-                    ))
-                })
+            time.timeout(
+                waits::TOKEN_REQUEST,
+                TOKEN_REQUEST_TIMEOUT,
+                post(&endpoint, &form),
+            )
+            .await
+            .unwrap_or_else(|_elapsed| {
+                Err(TokenError::endpoint_unreachable(
+                    "the request was not answered in time",
+                ))
+            })
         })
     })
 }

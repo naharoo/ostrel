@@ -7,11 +7,11 @@ use std::time::Duration;
 
 use ostrel_proto::identifiers::{AttemptRef, ContractPackage, GroupName, OpId, RegId};
 use ostrel_proto::ostrel::gateway::v1 as wire;
-use tokio::time::Instant;
 
 use crate::responder::credits::{Credits, CreditsError};
 use crate::responder::handlers::{Handler, Handlers};
 use crate::responder::registration::{Draft, REG_REF, Registration, RegistrationError};
+use crate::time::Moment;
 
 /// Why an invocation cannot be charged to a registration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -264,7 +264,7 @@ impl Registrations {
     }
 
     /// When each registration stops waiting for its handlers, once a drain was asked for at `asked`.
-    pub(crate) fn drain_deadlines(&self, asked: Instant) -> Vec<(usize, Instant)> {
+    pub(crate) fn drain_deadlines(&self, asked: Moment) -> Vec<(usize, Moment)> {
         self.held
             .iter()
             .enumerate()

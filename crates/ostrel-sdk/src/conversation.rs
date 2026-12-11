@@ -4,7 +4,7 @@
 use std::fmt;
 use std::future::poll_fn;
 use std::pin::Pin;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use futures_core::Stream;
 use ostrel_proto::identifiers::CallId;
@@ -14,13 +14,12 @@ use ostrel_proto::ostrel::gateway::v1::{
     Progress as ProgressFrame,
 };
 use tokio::sync::mpsc::Sender;
-use tokio::time::{Duration, timeout};
 use tonic::Status;
 
 use crate::gateway::carries_transport_error;
 use crate::outcome::{Completion, ProtocolViolation, ServerFrameKind, StreamBroken};
 use crate::rpc_code::RpcCode;
-use crate::time::Time;
+use crate::time::{Time, waits};
 
 /// How often a gateway carries a `Keepalive` on an open call stream
 /// (`housekeeping.invoke_keepalive_interval`).
@@ -115,7 +114,11 @@ impl Conversation {
         loop {
             let silence = self.keepalive_interval * MISSED_KEEPALIVES;
             let next = poll_fn(|context| self.frames.as_mut().poll_next(context));
-            let frame = match timeout(silence, next).await {
+            let frame = match self
+                .time
+                .timeout(waits::KEEPALIVE_SILENCE, silence, next)
+                .await
+            {
                 Err(_elapsed) => {
                     return Err(Ended::Broken(StreamBroken::Silent {
                         without_a_frame: silence,
@@ -174,7 +177,12 @@ impl Conversation {
                 .is_some()
             {}
         };
-        if timeout(DETACH_GRACE, closed).await.is_err() {
+        if self
+            .time
+            .timeout(waits::DETACH_GRACE, DETACH_GRACE, closed)
+            .await
+            .is_err()
+        {
             tracing::debug!("the gateway did not close a call stream after its caller detached");
         }
     }

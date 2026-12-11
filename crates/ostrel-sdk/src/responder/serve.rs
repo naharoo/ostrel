@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use ostrel_proto::identifiers::{ContractPackage, GroupName};
 use tokio::sync::oneshot;
-use tokio::time::{Instant, sleep_until};
 
 use crate::codes::RejectReason;
 use crate::gateway::{Gateway, RpcFailed};
@@ -17,6 +16,7 @@ use crate::responder::registration::{Draft, RegistrationError};
 use crate::responder::registrations::Registrations;
 use crate::responder::session::{Broken, Ended, Opening, Responder, Shutdown};
 use crate::rpc_code::RpcCode;
+use crate::time::{Moment, Time, waits};
 use crate::token::TokenError;
 
 /// How long a Session that opened with a renewed token must stay open for the node to be taken to accept that
@@ -246,7 +246,8 @@ impl Serve {
                 return Err(error);
             }
         };
-        let mut shutdown = Shutdown::new(shutdown, registrations.longest_drain_timeout());
+        let mut shutdown = Shutdown::new(shutdown, registrations.longest_drain_timeout())
+            .timed(gateway.time().clone());
         let mut responder = Responder::new(Arc::clone(&gateway), registrations, ready);
         let ended = drive(&gateway, &mut responder, &mut shutdown).await;
         responder.not_ready(&ended);
@@ -261,19 +262,19 @@ async fn drive(
 ) -> Result<(), ServeError> {
     let mut failures = 0_u32;
     let mut renewed = false;
+    let time = gateway.time();
     loop {
         let deadline = shutdown.deadline();
-        if deadline.is_some_and(|deadline| !responder.has_attempts() || Instant::now() >= deadline)
-        {
+        if deadline.is_some_and(|deadline| !responder.has_attempts() || time.now() >= deadline) {
             return Ok(());
         }
         let Opening { hello, resuming } = responder.opening();
         let opened = tokio::select! {
             opened = gateway.session(hello) => opened,
             () = shutdown.requested() => continue,
-            () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => continue,
+            () = time.sleep_until(waits::RECONNECT_DEADLINE, deadline.unwrap_or(Moment::START)), if deadline.is_some() => continue,
         };
-        let session_opened = Instant::now();
+        let session_opened = time.now();
         let ended = match opened {
             Ok(stream) => responder.serve_session(stream, resuming, shutdown).await,
             Err(failed) => {
@@ -288,7 +289,7 @@ async fn drive(
             Ended::GoAway { wait } => {
                 failures = 0;
                 if !drained_of_everything(shutdown, responder) {
-                    pause(wait, shutdown).await;
+                    pause(time, wait, shutdown).await;
                 }
             }
             Ended::Broken(broken) => {
@@ -296,7 +297,7 @@ async fn drive(
                     failures = 0;
                 }
                 tracing::info!("the responder reconnects: {broken}");
-                if session_opened.elapsed() >= RENEWED_TOKEN_HELD {
+                if time.now().saturating_duration_since(session_opened) >= RENEWED_TOKEN_HELD {
                     renewed = false;
                 }
                 match broken {
@@ -361,18 +362,18 @@ fn transient(failed: RpcFailed) -> Result<(), ServeError> {
 async fn backoff(gateway: &Gateway, failures: &mut u32, shutdown: &mut Shutdown) {
     *failures = failures.saturating_add(1);
     let failed = NonZeroU32::new(*failures).unwrap_or(NonZeroU32::MIN);
-    pause(gateway.backoff().after(failed), shutdown).await;
+    pause(gateway.time(), gateway.backoff().after(failed), shutdown).await;
 }
 
 /// Waits, until a shutdown is requested if that comes first, and never past the moment a responder that
 /// shut down stops waiting for its handlers.
-async fn pause(wait: Duration, shutdown: &mut Shutdown) {
-    let until = Instant::now() + wait;
+async fn pause(time: &Time, wait: Duration, shutdown: &mut Shutdown) {
+    let until = time.now() + wait;
     let until = shutdown
         .deadline()
         .map_or(until, |deadline| until.min(deadline));
     tokio::select! {
-        () = sleep_until(until) => {}
+        () = time.sleep_until(waits::RECONNECT_BACKOFF, until) => {}
         () = shutdown.requested() => {}
     }
 }
