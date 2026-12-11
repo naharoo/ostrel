@@ -1580,3 +1580,59 @@ async fn a_failure_the_backend_answers_stale_leaves_the_waiting_call_rescheduled
     );
     assert_eq!(fixture.record().await.state, CallState::Waiting);
 }
+
+mod arming {
+    use super::*;
+    use crate::dispatch::retry_timers::{ArmedRetry, retry_timers};
+
+    #[tokio::test]
+    async fn the_queue_expiry_of_a_branch_the_policy_retries_arms_the_timer_of_that_branch() {
+        let fixture = admitted(|policy| {
+            retrying(2, &[RetryOn::NoResponders])(policy);
+        })
+        .await;
+        fixture.members(vec![member("eu", 1), member("us", 1)]);
+        fixture
+            .dispatcher()
+            .dispatch(&fixture.call().await)
+            .await
+            .expect("the Broadcast is dispatched");
+        fixture.members(vec![member("us", 1)]);
+        let queued = AttemptRef {
+            call_id: fixture.call_id,
+            branch: Branch::Group(name("eu")),
+            attempt: AttemptNumber::FIRST,
+        };
+        let entry = fixture
+            .backend
+            .expiry_entry(ExpiryKind::Queue, &ExpirySubject::Attempt(queued.clone()))
+            .expect("the branch has a Queue entry")
+            .0;
+        let retry_at = Ts::try_from(fixture.backend.now_micros() + 1_000_000)
+            .expect("the test instant is valid");
+        let (retries, mut queue) = retry_timers();
+
+        let expired = expire_unclaimed(
+            &fixture.backend,
+            &entry,
+            &queued,
+            &BackoffDraw::UNIFORM,
+            &crate::test_support::RESELECTING_THE_FIRST,
+            &retries,
+        )
+        .await
+        .expect("the expiry is handled");
+
+        assert_eq!(expired, QueueExpiry::Retried(PreClaimOutcome::NoResponders));
+        assert_eq!(
+            queue.armed_so_far(),
+            vec![ArmedRetry {
+                call_id: fixture.call_id,
+                branch: Branch::Group(name("eu")),
+                attempt: AttemptNumber::try_from(2)
+                    .expect("the retry of the first attempt is the second"),
+                at: retry_at,
+            }]
+        );
+    }
+}
