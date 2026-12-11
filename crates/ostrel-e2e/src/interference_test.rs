@@ -684,7 +684,11 @@ fn a_pause_of_the_next_call_pauses_one_call_of_its_method_says_so_and_ends_when_
     let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
     scenario.pause_next(LAUNCH, "wait").expect("armed");
 
-    assert_eq!(node.pauses("dispatch"), None, "another method is not paused");
+    assert_eq!(
+        node.pauses("dispatch"),
+        None,
+        "another method is not paused"
+    );
     assert_eq!(node.pauses("wait"), Some("wait 1".to_owned()));
     assert_eq!(node.pauses("wait"), None, "the call after it passes");
     assert!(node.still_paused("wait 1"));
@@ -692,11 +696,15 @@ fn a_pause_of_the_next_call_pauses_one_call_of_its_method_says_so_and_ends_when_
     scenario.release_pauses(LAUNCH).expect("released");
 
     assert!(!node.still_paused("wait 1"));
-    assert_eq!(scenario.acknowledged(LAUNCH).expect("said"), ["paused wait 1"]);
+    assert_eq!(
+        scenario.acknowledged(LAUNCH).expect("said"),
+        ["paused wait 1"]
+    );
 }
 
 #[test]
-fn releasing_the_pauses_leaves_every_other_directive_and_a_node_without_an_arm_file_has_none_to_release() {
+fn releasing_the_pauses_leaves_every_other_directive_and_a_node_without_an_arm_file_has_none_to_release()
+ {
     let dir = Dir::new();
     let scenario = Interventions::in_dir(dir.0.clone());
     scenario
@@ -704,7 +712,9 @@ fn releasing_the_pauses_leaves_every_other_directive_and_a_node_without_an_arm_f
         .expect("nothing to release is no failure");
     scenario.hold_next(LAUNCH, "admit").expect("armed");
     scenario.pause_next(LAUNCH, "wait").expect("armed");
-    scenario.drop_notifications(LAUNCH, "CallChanged").expect("armed");
+    scenario
+        .drop_notifications(LAUNCH, "CallChanged")
+        .expect("armed");
 
     scenario.release_pauses(LAUNCH).expect("released");
 

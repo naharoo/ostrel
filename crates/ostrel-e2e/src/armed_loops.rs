@@ -76,11 +76,12 @@ pub struct Answer {
 /// The text a node answers with: the lines of [`encode`], a line `# <count> <name>` for each tally and a last line
 /// `end`, which tells a whole answer from one the connection cut short.
 pub fn encode_answer(answer: &Answer) -> String {
-    let tallies: String = answer
+    let tallies = answer
         .tallies
         .iter()
         .map(|(name, count)| format!("# {count} {name}\n"))
-        .collect();
+        .collect::<Vec<_>>()
+        .concat();
     format!("{}{tallies}{END}\n", encode(&answer.loops))
 }
 

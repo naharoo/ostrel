@@ -248,13 +248,13 @@ mod waiting_for_a_forced_refresh {
             })
         };
 
-        let refreshed = tokio::time::timeout(FAILURE_BOUND, waiting)
+        let covered_at = tokio::time::timeout(FAILURE_BOUND, waiting)
             .await
             .expect("the wait ended once the request was covered")
             .expect("the waiting thread did not panic");
         following.abort();
 
-        assert_eq!(refreshed, requested);
+        assert_eq!(covered_at, requested);
     }
 
     #[test]

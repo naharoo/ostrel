@@ -37,7 +37,7 @@ pub enum ClockFileError {
     #[error("the launch {token} has no probe to ask")]
     NoProbe { token: String },
     #[error("the probe of the node failed: {0}")]
-    Probe(#[from] crate::probe::ProbeError),
+    Probe(#[from] probe::ProbeError),
 }
 
 /// The offset file, as the scenario that moves the clock sees it.
@@ -201,7 +201,7 @@ const PROBE_PREFIX: &str = "clock-probe-";
 /// went on with a clock that stopped following the scenario would fail the scenario in some other way.
 pub fn serve_probe(
     path: PathBuf,
-    token: String,
+    token: &str,
     clock: Arc<FileClock>,
 ) -> Result<probe::Served, ClockFileError> {
     let file = ClockFile::at(path);
@@ -209,7 +209,7 @@ pub fn serve_probe(
         .map_err(|error| ClockFileError::Io(error.to_string()))?;
     let seen = Arc::new(Mutex::new(None));
     let advance: Arc<dyn Fn() + Send + Sync> = {
-        let (file, token) = (file.clone(), token.clone());
+        let (file, token) = (file.clone(), token.to_owned());
         Arc::new(move || {
             let mut seen = seen
                 .lock()
@@ -228,7 +228,7 @@ pub fn serve_probe(
     });
     let served = probe::serve(&listener, source, Arc::clone(&advance))
         .map_err(|error| ClockFileError::Io(error.to_string()))?;
-    file.write_probe_port(&token, served.port())?;
+    file.write_probe_port(token, served.port())?;
     std::thread::spawn(move || advance());
     Ok(served)
 }

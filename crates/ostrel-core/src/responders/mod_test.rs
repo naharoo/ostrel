@@ -3171,7 +3171,7 @@ mod wake_observed {
             let (requests, _queue) = wake_channel();
             let sessions = sessions.waking_waiting_calls(&config().housekeeping, requests);
             let before = tally(WAKES_REQUESTED);
-            for _ in 0..WAKE_QUEUE_LEN + 1 {
+            for _ in 0..=WAKE_QUEUE_LEN {
                 let mut held = SessionRegistrations::default();
                 sessions
                     .register(&fixture.instance, &mut held, request(&[CREATE]))

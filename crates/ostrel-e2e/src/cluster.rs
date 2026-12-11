@@ -536,12 +536,16 @@ impl Cluster {
     ) -> Result<BTreeMap<String, u64>, ClusterError> {
         let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
         let token = self.node(node).launch_token();
-        Ok(until(
-            "every instance of a node's loop asleep on its wait",
-            GRACE,
-            || async move { every_instance_asleep_after(&clock.answer(token).ok()?.loops, kind, after) },
+        Ok(
+            until(
+                "every instance of a node's loop asleep on its wait",
+                GRACE,
+                || async move {
+                    every_instance_asleep_after(&clock.answer(token).ok()?.loops, kind, after)
+                },
+            )
+            .await?,
         )
-        .await?)
     }
 
     /// Answers once an instance of the loop `kind` of `node` that `known` does not name lives and every such
@@ -579,7 +583,9 @@ impl Cluster {
         Ok(until(
             "the wanted number of instances of a node's loop asleep on its wait",
             GRACE,
-            || async move { exactly_asleep_after(&clock.answer(token).ok()?.loops, label, count, after) },
+            || async move {
+                exactly_asleep_after(&clock.answer(token).ok()?.loops, label, count, after)
+            },
         )
         .await?)
     }
@@ -645,7 +651,7 @@ impl Cluster {
 
     /// The count of the tally `name` of `node` now: the node is asked, and answers from what it counted after it
     /// read the ask, so a step that was finished before this call is in it.
-    pub async fn tally(&self, node: usize, name: &str) -> Result<u64, ClusterError> {
+    pub fn tally(&self, node: usize, name: &str) -> Result<u64, ClusterError> {
         let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
         let answer = clock.answer(self.node(node).launch_token())?;
         Ok(answer.tallies.get(name).copied().unwrap_or(0))
@@ -660,10 +666,12 @@ impl Cluster {
     ) -> Result<(), ClusterError> {
         let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
         let token = self.node(node).launch_token();
-        Ok(until("a node's tally reaching its count", GRACE, || async move {
-            tally_at_least(&clock.answer(token).ok()?, name, count).then_some(())
-        })
-        .await?)
+        Ok(
+            until("a node's tally reaching its count", GRACE, || async move {
+                tally_at_least(&clock.answer(token).ok()?, name, count).then_some(())
+            })
+            .await?,
+        )
     }
 
     /// Answers once the wake loop of `node` served every wake request a registration queued before this call. A
@@ -671,16 +679,14 @@ impl Cluster {
     /// on `node` has a request counted; a request queued after this call is not waited for, and one still in
     /// flight at it is.
     pub async fn until_wakes_served(&self, node: usize) -> Result<(), ClusterError> {
-        let requested = self
-            .tally(node, ostrel_core::armed_waits::WAKES_REQUESTED)
-            .await?;
+        let requested = self.tally(node, ostrel_core::armed_waits::WAKES_REQUESTED)?;
         self.until_tally_at_least(node, ostrel_core::armed_waits::WAKES_SERVED, requested)
             .await
     }
 
     /// The number of membership notifications of `op` that the waiters of `node` finished handling.
-    pub async fn membership_handled(&self, node: usize, op: &str) -> Result<u64, ClusterError> {
-        self.tally(node, &membership_handled_name(op)).await
+    pub fn membership_handled(&self, node: usize, op: &str) -> Result<u64, ClusterError> {
+        self.tally(node, &membership_handled_name(op))
     }
 
     /// Answers once the waiters of `node` finished handling `count` membership notifications of `op` in all.

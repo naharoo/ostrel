@@ -543,7 +543,7 @@ mod probe_of_a_launch {
         assert_eq!(file.nudge("launch-a"), Ok(()));
         let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
         let (ran, running) = mpsc::channel();
-        let ran = std::sync::Mutex::new(ran);
+        let ran = Mutex::new(ran);
         let advance: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
             ran.lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)

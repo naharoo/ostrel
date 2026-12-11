@@ -92,12 +92,8 @@ fn an_ask_is_answered_while_an_advance_is_still_running() {
                 .expect("the test releases the advance");
         })
     };
-    let probe = serve(
-        &listener,
-        Arc::new(|| tallied("steps", 9)),
-        advance,
-    )
-    .expect("the probe serves");
+    let probe =
+        serve(&listener, Arc::new(|| tallied("steps", 9)), advance).expect("the probe serves");
     nudge(probe.port()).expect("the nudge is sent");
     has_entered
         .recv_timeout(FAILURE_BOUND)
@@ -130,7 +126,10 @@ fn a_line_the_probe_does_not_know_is_refused_with_the_line() {
 #[test]
 fn an_ask_whose_connection_is_closed_without_an_answer_is_unreadable() {
     let listener = bound();
-    let port = listener.local_addr().expect("the listener has an address").port();
+    let port = listener
+        .local_addr()
+        .expect("the listener has an address")
+        .port();
     let closing = std::thread::spawn(move || {
         let (mut stream, _peer) = listener.accept().expect("the ask connects");
         let mut line = [0_u8; 6];
@@ -153,7 +152,10 @@ fn an_ask_whose_connection_is_closed_without_an_answer_is_unreadable() {
 #[test]
 fn an_ask_of_a_probe_that_refuses_it_says_so() {
     let listener = bound();
-    let port = listener.local_addr().expect("the listener has an address").port();
+    let port = listener
+        .local_addr()
+        .expect("the listener has an address")
+        .port();
     let refusing = std::thread::spawn(move || {
         let (mut stream, _peer) = listener.accept().expect("the ask connects");
         let mut line = [0_u8; 6];

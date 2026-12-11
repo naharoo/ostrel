@@ -175,7 +175,10 @@ impl FileInterference {
             .filter_map(|line| {
                 let (verb, what) = line.split_once(' ').unwrap_or((line, ""));
                 assert!(
-                    matches!(verb, "drop" | "hold" | "hold-next" | "pause-next" | "report") && !what.is_empty(),
+                    matches!(
+                        verb,
+                        "drop" | "hold" | "hold-next" | "pause-next" | "report"
+                    ) && !what.is_empty(),
                     "the chaos arm file holds `{line}`, which is no directive"
                 );
                 (verb == directive).then(|| what.to_owned())

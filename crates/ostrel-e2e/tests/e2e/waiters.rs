@@ -246,7 +246,7 @@ async fn a_call_that_starts_waiting_after_the_notification_of_a_registration_is_
     let registering = relay(&cluster, 1)?;
     registering.hold_from_redis_command(is_the_wake_listing);
     let caller = cluster.client(0).await?;
-    let handled_before = cluster.membership_handled(0, Orders::MOVE).await?;
+    let handled_before = cluster.membership_handled(0, Orders::MOVE)?;
     assert_eq!(
         handled_before, 0,
         "no responder of the op registered before the scenario"
@@ -255,7 +255,11 @@ async fn a_call_that_starts_waiting_after_the_notification_of_a_registration_is_
     let late_call = move_call(&Behaviour::Answer, "late", LONGEST_CALL)?;
     let admission = {
         let caller = caller.clone();
-        tokio::spawn(async move { accepted(&caller, late_call).await.map_err(|e| e.to_string()) })
+        tokio::spawn(async move {
+            accepted(&caller, late_call)
+                .await
+                .map_err(|e| e.to_string())
+        })
     };
     interventions
         .until_acknowledged(&admitting, &paused_wait)
@@ -274,7 +278,10 @@ async fn a_call_that_starts_waiting_after_the_notification_of_a_registration_is_
 
     assert!(answered(&late_completion), "{late_completion:?}");
     responder
-        .exactly(&format!("started {}", Behaviour::Answer.order_id("late")), 1)
+        .exactly(
+            &format!("started {}", Behaviour::Answer.order_id("late")),
+            1,
+        )
         .await?;
     Ok(())
 }

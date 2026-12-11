@@ -693,9 +693,13 @@ impl Interference for PausesTheFirstCall {
 }
 
 #[tokio::test]
-async fn a_paused_call_goes_on_to_the_backend_once_its_pause_ended_and_the_call_after_it_passes_at_once() {
+async fn a_paused_call_goes_on_to_the_backend_once_its_pause_ended_and_the_call_after_it_passes_at_once()
+ {
     let interference = Arc::new(PausesTheFirstCall::default());
-    let backend = ChaosBackend::new(Box::new(memory()), Arc::clone(&interference) as Arc<dyn Interference>);
+    let backend = ChaosBackend::new(
+        Box::new(memory()),
+        Arc::clone(&interference) as Arc<dyn Interference>,
+    );
     let paused_call = CallId::generate();
     let passing_call = CallId::generate();
 
@@ -704,11 +708,11 @@ async fn a_paused_call_goes_on_to_the_backend_once_its_pause_ended_and_the_call_
         paused.as_mut().now_or_never().is_none(),
         "the first call is paused"
     );
-    let passed = backend
+    let after_it = backend
         .call(&passing_call)
         .now_or_never()
         .expect("the call after the paused one answered at once");
-    assert!(matches!(passed, Ok(None)), "{passed:?}");
+    assert!(matches!(after_it, Ok(None)), "{after_it:?}");
     interference
         .ended
         .store(true, std::sync::atomic::Ordering::SeqCst);

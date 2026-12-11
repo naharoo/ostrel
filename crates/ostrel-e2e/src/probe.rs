@@ -102,9 +102,11 @@ pub fn ask(port: u16) -> Result<Answer, ProbeError> {
     stream
         .set_read_timeout(Some(ANSWER_BOUND))
         .and_then(|()| stream.write_all(format!("{LOOPS}\n").as_bytes()))
-        .map_err(io_error)?;
+        .map_err(|error| io_error(&error))?;
     let mut text = String::new();
-    stream.read_to_string(&mut text).map_err(io_error)?;
+    stream
+        .read_to_string(&mut text)
+        .map_err(|error| io_error(&error))?;
     if let Some(line) = text.strip_prefix(REFUSED) {
         return Err(ProbeError::Refused(line.trim_end().to_owned()));
     }
@@ -115,14 +117,14 @@ pub fn ask(port: u16) -> Result<Answer, ProbeError> {
 pub fn nudge(port: u16) -> Result<(), ProbeError> {
     connect(port)?
         .write_all(format!("{ADVANCE}\n").as_bytes())
-        .map_err(io_error)
+        .map_err(|error| io_error(&error))
 }
 
 fn connect(port: u16) -> Result<TcpStream, ProbeError> {
-    TcpStream::connect(("127.0.0.1", port)).map_err(io_error)
+    TcpStream::connect(("127.0.0.1", port)).map_err(|error| io_error(&error))
 }
 
-fn io_error(error: std::io::Error) -> ProbeError {
+fn io_error(error: &std::io::Error) -> ProbeError {
     ProbeError::Io(error.to_string())
 }
 

@@ -14,34 +14,36 @@ use std::sync::Arc;
 use ostrel_backend::Clock;
 
 use ostrel_e2e::interference::decorator_from_environment;
+use ostrel_e2e::probe::Served;
 use ostrel_e2e::shared_clock::{CLOCK_FILE_VAR, CLOCK_TOKEN_VAR, FileClock, serve_probe};
 
 fn main() -> std::process::ExitCode {
-    if let Some(path) = std::env::var_os(CLOCK_FILE_VAR) {
-        let path = std::path::PathBuf::from(path);
-        let Some(token) = std::env::var(CLOCK_TOKEN_VAR)
-            .ok()
-            .filter(|t| !t.is_empty())
-        else {
-            return failed(&format_args!("{CLOCK_TOKEN_VAR} names no launch"));
-        };
-        let clock = match FileClock::new(path.clone()) {
-            Ok(clock) => Arc::new(clock),
-            Err(error) => return failed(&error),
-        };
-        ostrel_backend_redis::install_process_clock(Arc::clone(&clock) as Arc<dyn Clock>);
-        ostrel_core::node_clock::forced_refresh::install_local_clock(
-            Arc::clone(&clock) as Arc<dyn Clock>
-        );
-        match serve_probe(path, token, clock) {
-            Ok(probe) => std::mem::forget(probe),
-            Err(error) => return failed(&error),
-        }
-    }
+    let _probe = match probe_of_the_clock() {
+        Ok(probe) => probe,
+        Err(error) => return failed(&error),
+    };
     match decorator_from_environment() {
         Ok(decorator) => ostrel::entry::start_decorated(decorator),
         Err(error) => failed(&error),
     }
+}
+
+/// The probe of the clock the environment names, which serves while the node runs; none where it names none.
+fn probe_of_the_clock() -> Result<Option<Served>, Box<dyn std::error::Error>> {
+    let Some(path) = std::env::var_os(CLOCK_FILE_VAR) else {
+        return Ok(None);
+    };
+    let path = std::path::PathBuf::from(path);
+    let token = std::env::var(CLOCK_TOKEN_VAR)
+        .ok()
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| format!("{CLOCK_TOKEN_VAR} names no launch"))?;
+    let clock = Arc::new(FileClock::new(path.clone())?);
+    ostrel_backend_redis::install_process_clock(Arc::clone(&clock) as Arc<dyn Clock>);
+    ostrel_core::node_clock::forced_refresh::install_local_clock(
+        Arc::clone(&clock) as Arc<dyn Clock>
+    );
+    Ok(Some(serve_probe(path, &token, clock)?))
 }
 
 #[expect(
