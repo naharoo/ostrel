@@ -564,7 +564,9 @@ fn a_cap_that_allows_nothing_is_refused() {
 
     assert_eq!(
         no_time.validate(&Timing::default()),
-        Err(OptionsError::ZeroInterval { name: "max_timeout" })
+        Err(OptionsError::ZeroInterval {
+            name: "max_timeout"
+        })
     );
     assert_eq!(
         no_attempt.validate(&Timing::default()),

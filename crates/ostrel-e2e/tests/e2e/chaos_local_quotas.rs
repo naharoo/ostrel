@@ -396,7 +396,8 @@ fn the_committed_seeds_kill_each_node_before_and_after_the_storm_in_every_combin
 /// record beside its own, so it reads three live nodes at least: its share is two again, and the cluster holds
 /// two more calls than the limit says, which is the looseness of the local mode.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_restarted_node_admits_its_share_again_whatever_its_previous_process_still_holds() -> Test {
+async fn a_restarted_node_admits_its_share_again_whatever_its_previous_process_still_holds() -> Test
+{
     const RESTARTED: usize = 1;
     let mut cluster = cluster_with(quota_options(
         2,
@@ -438,7 +439,10 @@ async fn a_restarted_node_admits_its_share_again_whatever_its_previous_process_s
         }
     }
 
-    assert_eq!(admitted, SLOTS_PER_NODE, "the calls the restarted node admitted");
+    assert_eq!(
+        admitted, SLOTS_PER_NODE,
+        "the calls the restarted node admitted"
+    );
     assert_eq!(
         refused,
         vec![throttled(Wait::Zero); SLOTS - SLOTS_PER_NODE],

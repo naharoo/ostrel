@@ -476,7 +476,9 @@ impl ConfigOptions {
             return Err(OptionsError::ZeroGroupLimit);
         }
         if self.caps.max_timeout == Some(Duration::ZERO) {
-            return Err(OptionsError::ZeroInterval { name: "max_timeout" });
+            return Err(OptionsError::ZeroInterval {
+                name: "max_timeout",
+            });
         }
         if self.caps.max_retry_attempts == Some(0) {
             return Err(OptionsError::ZeroLimit {
@@ -714,7 +716,11 @@ impl ConfigOptions {
         }
         push_line(&mut yaml, 0, "caps:");
         if let Some(timeout) = self.caps.max_timeout {
-            push_line(&mut yaml, 2, &format!("max_timeout: {}ms", timeout.as_millis()));
+            push_line(
+                &mut yaml,
+                2,
+                &format!("max_timeout: {}ms", timeout.as_millis()),
+            );
         }
         if let Some(attempts) = self.caps.max_retry_attempts {
             push_line(&mut yaml, 2, &format!("max_retry_attempts: {attempts}"));

@@ -11,9 +11,9 @@
 //! observed and never a guess. While a directive stands it applies to every notification of the kind, not to the
 //! n-th: which of several notifications arrives first at a node is not an order a scenario can fix.
 
+use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ostrel::node::DecorateBackend;
