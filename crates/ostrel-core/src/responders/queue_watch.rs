@@ -5,7 +5,6 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use ostrel_backend::Backend;
 use ostrel_backend::types::{Channel, EventStream};
 use ostrel_proto::identifiers::{GroupName, OpId, RegId};
 
@@ -98,15 +97,6 @@ impl QueueWatch {
             reopening: false,
             said_it_polls: false,
             enrollment: None,
-        }
-    }
-
-    /// Subscribes to `channels` for at most [`Self::OPEN_BOUND`].
-    pub async fn subscribe(backend: &dyn Backend, channels: &[Channel]) -> Reopened {
-        match tokio::time::timeout(Self::OPEN_BOUND, backend.subscribe(channels)).await {
-            Ok(Ok(events)) => Ok(events),
-            Ok(Err(error)) => Err(error.to_string()),
-            Err(_elapsed) => Err("the Backend did not subscribe it in time".to_owned()),
         }
     }
 

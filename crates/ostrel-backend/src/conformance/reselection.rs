@@ -18,9 +18,9 @@ use super::{
     BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend, conformance_start,
 };
 use crate::types::{
-    BranchRecord, CallRecord, CallState, Channel, ClaimId, DispatchSpec, Event, ExpiryKind,
-    ExpirySubject, LedTo, NewCall, Next, QueueGroup, Resolve, ResolveReason, ResolveTarget, Target,
-    Transition,
+    BranchRecord, CallRecord, CallState, Channel, ClaimId, DispatchSpec, Event, EventStream,
+    ExpiryKind, ExpirySubject, LedTo, NewCall, Next, QueueGroup, Resolve, ResolveReason,
+    ResolveTarget, Target, Transition,
 };
 use crate::{Backend, BackendError};
 
@@ -422,6 +422,23 @@ pub async fn f322_a_reselection_that_names_a_branch_the_same_or_no_group_queue_a
     );
     backend.release_expired(ExpiryKind::Queue, &reaper).await?;
 
+    refused_for_an_unassigned_invocation_and_announced_to_none(
+        backend,
+        new_expiry,
+        marker_op,
+        &mut events,
+    )
+    .await
+}
+
+/// An invocation of the unassigned queue has no group to leave: the reselection is refused and writes nothing,
+/// and none of the refused ones announced anything, which the marker call dispatched last shows.
+async fn refused_for_an_unassigned_invocation_and_announced_to_none<B: Backend>(
+    backend: &FaultyBackend<B>,
+    new_expiry: Ts,
+    marker_op: ostrel_proto::identifiers::OpId,
+    events: &mut EventStream,
+) -> Result<(), ConformanceError> {
     let unassigned = new_call(&create(), conformance_start());
     backend.admit(unassigned.clone()).await?;
     backend
@@ -481,7 +498,7 @@ pub async fn f322_a_reselection_that_names_a_branch_the_same_or_no_group_queue_a
         group: QueueGroup::Group(group("beta")),
     };
     assert_eq!(
-        next_event(&mut events).await?,
+        next_event(events).await?,
         announced,
         "no refused reselection announced its invocation: the first notification of beta is the marker call's"
     );
