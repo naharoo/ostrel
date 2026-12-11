@@ -135,6 +135,22 @@ async fn given_at_a_claim(
     bounded("the invocation the claim tick gives", GRACE, given).await?
 }
 
+/// Orders the one move of the claim interval that follows on the call having ended and on every stream of the node
+/// being asleep on its poll. A stream learns of the end of its call from a notification, or, where its watch could
+/// not be opened in the bound it has, at its poll, which waits on the clock that stands still. The move that
+/// reaches the claim loops reaches every poll too, and as the call has ended by then the poll it wakes reads the
+/// result, so one move suffices whichever way the stream learns of it.
+async fn ended_and_read_again_at_a_poll(
+    cluster: &Cluster,
+    call_id: CallId,
+) -> Result<(), Box<dyn Error>> {
+    until_in(cluster, 0, call_id, WireState::Completed).await?;
+    cluster
+        .until_every_instance_asleep(0, ostrel_core::armed_waits::ATTACHMENT_POLL_LABEL)
+        .await?;
+    Ok(())
+}
+
 /// A cluster whose calls wait for a responder, so that a call to a group without credit is queued.
 fn waiting_for_a_credit() -> Result<ClusterOptions, Box<dyn Error>> {
     let mut options = capacity(None)?;
@@ -416,8 +432,9 @@ async fn a_group_limit_of_one_runs_the_second_call_only_once_the_first_has_ended
     grant_credits(&mut second, &registered[1], 1).await?;
     let given_while_the_first_runs = heartbeat_acked(&mut second).await?;
     first.send(result_frame(&held, "INV-running")).await?;
-    let first_result = bounded("the first result", GRACE, running.result()).await?;
+    ended_and_read_again_at_a_poll(&cluster, running.call_id()).await?;
     let given_after = given_at_a_claim(&cluster, invocation(&mut second)).await?;
+    let first_result = bounded("the first result", GRACE, running.result()).await?;
     second
         .send(result_frame(&given_after, "INV-waiting"))
         .await?;
@@ -458,8 +475,9 @@ async fn a_group_limit_of_one_holds_for_two_registrations_of_one_session_in_that
     let given_while_the_first_runs = heartbeat_acked(&mut session).await?;
     session.send(result_frame(&held, "INV-running")).await?;
     let acknowledged = next_frame(&mut session).await?;
-    let first_result = bounded("the first result", GRACE, running.result()).await?;
+    ended_and_read_again_at_a_poll(&cluster, running.call_id()).await?;
     let given_after = given_at_a_claim(&cluster, invocation(&mut session)).await?;
+    let first_result = bounded("the first result", GRACE, running.result()).await?;
     session
         .send(result_frame(&given_after, "INV-waiting"))
         .await?;

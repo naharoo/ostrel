@@ -113,6 +113,15 @@ async fn a_sleep_ends_at_the_instant_it_was_made_plus_its_duration_whenever_it_i
     );
 }
 
+fn entries_of(label: &str) -> Vec<Armed> {
+    Announced::process()
+        .snapshot()
+        .into_iter()
+        .filter(|(slot, _armed)| slot.label == label)
+        .map(|(_slot, armed)| armed)
+        .collect()
+}
+
 fn sleeps_under_its_own_label(wait: &Wait, kind: &str, id: &str) {
     let label = format!("{kind}:{id}");
     let instance = wait.for_instance(id);
@@ -121,18 +130,18 @@ fn sleeps_under_its_own_label(wait: &Wait, kind: &str, id: &str) {
     assert_eq!(poll_once(&mut sleeping), Poll::Pending);
 
     assert_eq!(
-        Announced::process().snapshot().get(&label).copied(),
-        Some(Armed {
+        entries_of(&label),
+        vec![Armed {
             generation: 1,
             asleep: true
-        }),
+        }],
         "the instance is asleep under its own label"
     );
     drop(sleeping);
     drop(instance);
     assert_eq!(
-        Announced::process().snapshot().get(&label).copied(),
-        None,
+        entries_of(&label),
+        Vec::new(),
         "the entry of an instance that ended is gone"
     );
 }

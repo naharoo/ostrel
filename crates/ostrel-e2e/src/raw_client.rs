@@ -250,6 +250,12 @@ impl<Out, In> RawStream<Out, In> {
         bounded(WAITED_FOR_A_FRAME, within, self.read()).await?
     }
 
+    /// As [`RawStream::next`] with no bound of its own, for a caller that bounds the whole wait: one timer then
+    /// decides how long the wait takes, never two ordered against each other.
+    pub async fn next_within_the_bound_of_the_caller(&mut self) -> Result<Option<In>, RawError> {
+        self.read().await
+    }
+
     /// Every frame up to and including the first one `done` accepts, or up to the end of the stream.
     pub async fn collect_until(
         &mut self,

@@ -1,10 +1,13 @@
 use super::*;
 
-fn loops(held: &[(&str, u64, bool)]) -> BTreeMap<String, Armed> {
+fn loops(held: &[(&str, u64, bool)]) -> BTreeMap<Slot, Armed> {
     held.iter()
         .map(|(label, generation, asleep)| {
             (
-                (*label).to_owned(),
+                Slot {
+                    label: (*label).to_owned(),
+                    id: 0,
+                },
                 Armed {
                     generation: *generation,
                     asleep: *asleep,
@@ -33,15 +36,18 @@ fn nothing_published_is_no_loop() {
 #[test]
 fn a_line_that_is_no_loop_is_refused_with_the_line() {
     for line in [
-        "x 1 label",
-        "1 2 label",
-        "1 1",
-        "1 1 ",
+        "x 1 0 label",
+        "1 2 0 label",
+        "1 1 0",
+        "1 1 0 ",
+        "1 1 label",
+        "1 1 x label",
+        "1 1 -1 label",
         "",
         "label",
-        "-1 1 label",
+        "-1 1 0 label",
     ] {
-        let text = format!("1 1 fine\n{line}\n");
+        let text = format!("1 1 0 fine\n{line}\n");
         assert_eq!(
             decode(&text),
             Err(Unreadable {
@@ -176,5 +182,69 @@ fn a_kind_names_only_its_own_instances() {
     assert_eq!(
         every_instance_asleep_after(&held, "keepalive", &BTreeMap::new()),
         Some(generations(&[("keepalive:a", 1)]))
+    );
+}
+
+fn instances(held: &[(&str, u64, u64, bool)]) -> BTreeMap<Slot, Armed> {
+    held.iter()
+        .map(|(label, id, generation, asleep)| {
+            (
+                Slot {
+                    label: (*label).to_owned(),
+                    id: *id,
+                },
+                Armed {
+                    generation: *generation,
+                    asleep: *asleep,
+                },
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn two_instances_of_one_label_are_published_and_read_back_apart() {
+    let held = instances(&[("keepalive:a", 1, 2, true), ("keepalive:a", 2, 0, false)]);
+
+    assert_eq!(decode(&encode(&held)), Ok(held));
+}
+
+#[test]
+fn a_label_with_two_live_instances_is_asleep_only_when_both_sleep() {
+    let one_awake = instances(&[("keepalive:a", 1, 2, true), ("keepalive:a", 2, 0, false)]);
+    let both = instances(&[("keepalive:a", 1, 2, true), ("keepalive:a", 2, 5, true)]);
+
+    assert_eq!(asleep_at(&one_awake, "keepalive:a"), None);
+    assert_eq!(asleep_at(&both, "keepalive:a"), Some(2));
+}
+
+#[test]
+fn a_label_with_two_live_instances_has_slept_again_only_when_both_did() {
+    let both = instances(&[("keepalive:a", 1, 2, true), ("keepalive:a", 2, 5, true)]);
+
+    assert_eq!(asleep_after(&both, "keepalive:a", 1), Some(2));
+    assert_eq!(asleep_after(&both, "keepalive:a", 2), None);
+}
+
+#[test]
+fn two_instances_of_one_label_are_waited_for_each_by_its_own_generation() {
+    let held = instances(&[("keepalive:a", 1, 3, true), ("keepalive:a", 2, 1, true)]);
+
+    assert_eq!(
+        every_instance_asleep_after(
+            &held,
+            "keepalive",
+            &generations(&[("keepalive:a#1", 2), ("keepalive:a#2", 1)])
+        ),
+        None,
+        "the second instance sleeps at the generation it was moved at"
+    );
+    assert_eq!(
+        every_instance_asleep_after(
+            &held,
+            "keepalive",
+            &generations(&[("keepalive:a#1", 2), ("keepalive:a#2", 0)])
+        ),
+        Some(generations(&[("keepalive:a#1", 3), ("keepalive:a#2", 1)]))
     );
 }

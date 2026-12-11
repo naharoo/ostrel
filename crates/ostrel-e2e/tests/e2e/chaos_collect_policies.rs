@@ -557,8 +557,8 @@ async fn play_redelivery(schedule: Schedule) -> Test {
     Ok(())
 }
 
-/// The whole wait of the helper that reads the `Final` frame of a Broadcast: shorter than the bound of each frame
-/// it reads, so that where nothing decides the call it is the whole wait that gives up and says so.
+/// The whole wait of the helper that reads the `Final` frame of a Broadcast. The helper reads each frame with no
+/// bound of its own, so where nothing decides the call it is this wait alone that gives up and says so.
 const THE_WHOLE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The helper that reads the `Final` frame of a Broadcast stalls with its own bound when nothing decides the

@@ -499,12 +499,18 @@ async fn branches_of_groups<Out>(
     Ok(frames)
 }
 
+/// Reads until the `Final` frame, each frame with no bound of its own: the caller bounds the whole wait, so
+/// that only one timer decides when it gives up.
 async fn final_after_branches<Out>(
     stream: &mut RawStream<Out, InvokeServerFrame>,
     frames: &mut Vec<BranchResult>,
 ) -> Result<Final, Box<dyn Error>> {
     loop {
-        match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
+        match stream
+            .next_within_the_bound_of_the_caller()
+            .await?
+            .and_then(|frame| frame.frame)
+        {
             Some(invoke_server_frame::Frame::Final(done)) => return Ok(done),
             Some(invoke_server_frame::Frame::Branch(branch)) => frames.push(branch),
             Some(

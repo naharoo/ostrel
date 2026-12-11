@@ -73,10 +73,11 @@ that moves the node's clock moves both windows. The credits of a registration ar
 [ADR 0220](0220-a-notification-wakes-one-registration-per-op-and-group-and-a-claim-that-took-something-wakes-the-next.md) and
 [ADR 0222](0222-the-node-that-ends-an-attempt-with-a-retry-times-it-on-the-clock-port-and-the-reaper-stays-what-guarantees-it.md) put on the clock are announced as the others are:
 the hub's wait for a held wake under `queue-wake-hold` (`QUEUE_WAKE_HOLD_LABEL`), and each retry timer as an instance
-`retry-timer:<call id>/<branch>#<n>` (`RETRY_TIMER_KIND`), `n` the number of the arming, registered while the timer
-lives and removed when it fires, is replaced by a later arming or stops with the node. The number is in the label so that
-a replaced timer, which is dropped after its replacement began to wait, cannot remove its replacement's entry. A
-scenario that moves the clock to fire a retry timer orders the move on the timers of the node being asleep
+`retry-timer:<call id>/<branch>` (`RETRY_TIMER_KIND`), registered while the timer lives and removed when it fires, is
+replaced by a later arming or stops with the node. Every instance is an entry of its own in the announced loops, keyed
+by its label and an id the registry hands it, so that two live instances of one label (a duplicate stream of one call on
+a node, a replaced timer dropped after its replacement began to wait) never take each other's entry away; a scenario
+that names a label means every live instance of it, asleep. A scenario that moves the clock to fire a retry timer orders the move on the timers of the node being asleep
 (`Cluster::until_every_instance_asleep(node, RETRY_TIMER_KIND)`).
 
 Still on the runtime's timer after this decision, each with its reason, none of them a duration a scenario ends by
@@ -91,6 +92,9 @@ moving the clock:
 - the evaluation budget of CEL (`ostrel-auth` `cel/budget.rs`): a bound on the work of an evaluation;
 - the reconnect delay of the Redis notifications (`ostrel-backend-redis` `notifications.rs`) and the event wait of the
   conformance suite (`ostrel-backend` `conformance/events.rs`): a real connection and real events;
+- the connection and response timeouts of the Redis connection (`ostrel-backend-redis` `connection.rs`) and the fetch
+  timeout of a JWKS (`ostrel-auth` `client/jwks_fetcher.rs`): each is an I/O bound the client library applies to a
+  real peer, which a clock that stands still would never end, so a hung peer would hang the call that waits on it;
 - the refresh cadence of the node clock and its failed-read delay (`node_clock.rs`), which bound the real-time drift
   between the node's clock and the Backend's, so a cadence counted on the clock being corrected never fires while that
   clock stands still, which is when the drift cannot be seen;
