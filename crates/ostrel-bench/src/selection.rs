@@ -16,7 +16,7 @@ pub const BENCHMARKS: [&str; 10] = [
 
 /// A name `--only` gave that is no benchmark.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("`{name}` is not a benchmark: ")]
+#[error("`{name}` is not a benchmark: {}", BENCHMARKS.join(", "))]
 pub struct UnknownBenchmark {
     pub name: String,
 }
@@ -26,8 +26,14 @@ pub struct UnknownBenchmark {
 /// # Errors
 ///
 /// The first name that is none.
-pub fn check(_only: &[String]) -> Result<(), UnknownBenchmark> {
-    Ok(())
+pub fn check(only: &[String]) -> Result<(), UnknownBenchmark> {
+    match only
+        .iter()
+        .find(|name| !BENCHMARKS.contains(&name.as_str()))
+    {
+        Some(name) => Err(UnknownBenchmark { name: name.clone() }),
+        None => Ok(()),
+    }
 }
 
 /// The benchmarks that run only when `--only` names them: `storm` is the second half of `unary`, alone, so that a

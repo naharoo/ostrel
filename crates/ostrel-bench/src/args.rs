@@ -110,6 +110,7 @@ impl Options {
                 _unknown => return Err(ArgsError::Unknown(flag)),
             }
         }
+        crate::selection::check(&options.only)?;
         Ok(options)
     }
 }

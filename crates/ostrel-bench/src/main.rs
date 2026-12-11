@@ -258,11 +258,8 @@ async fn measure(
         }
     }
     let measured = match name {
-        "unary" | "storm" => Measured::Rows(if name == "unary" {
-            benches::unary(&rig, options.calls).await?
-        } else {
-            benches::storm(&rig, options.calls).await?
-        }),
+        "unary" => Measured::Rows(benches::unary(&rig, options.calls).await?),
+        "storm" => Measured::Rows(benches::storm(&rig, options.calls).await?),
         "connections" => Measured::Held(
             held_connections::connections(&rig, &mut responder, options.connections).await?,
         ),
