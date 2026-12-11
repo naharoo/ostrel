@@ -69,6 +69,7 @@ pub(crate) async fn serve<F>(
     else {
         return;
     };
+    let _watch_is_open = service.waits.call_watch.for_instance(attachment.call_id());
     loop {
         let after = match read(service, &attachment, &mut sent, sink).await {
             Read::Answered => return,

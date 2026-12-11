@@ -181,7 +181,10 @@ fn a_hold_of_the_next_call_holds_the_first_call_of_the_method_and_lets_every_lat
     assert!(node.holds("admit"), "the first call is held");
     assert!(!node.holds("admit"), "the second call passes");
     assert!(!node.holds("admit"), "the third call passes");
-    assert_eq!(scenario.acknowledged(LAUNCH).expect("said"), ["held admit 1"]);
+    assert_eq!(
+        scenario.acknowledged(LAUNCH).expect("said"),
+        ["held admit 1"]
+    );
 }
 
 #[test]
@@ -260,7 +263,11 @@ fn two_holds_of_the_next_call_hold_the_first_two_calls() {
 fn a_hold_of_the_next_call_is_not_used_up_by_a_standing_hold_of_another_method() {
     let dir = Dir::new();
     let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
-    std::fs::write(arm_file(&dir.0, LAUNCH), "hold dispatch\nhold-next admit 1\n").expect("armed");
+    std::fs::write(
+        arm_file(&dir.0, LAUNCH),
+        "hold dispatch\nhold-next admit 1\n",
+    )
+    .expect("armed");
 
     assert!(node.holds("dispatch"));
     assert!(node.holds("dispatch"));

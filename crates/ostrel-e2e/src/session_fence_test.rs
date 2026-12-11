@@ -113,7 +113,8 @@ fn the_floor_of_a_jump_is_the_clock_before_it_and_the_step_and_the_lease_ttl() {
 }
 
 #[test]
-fn a_lease_rebound_before_the_jump_is_under_the_floor_whenever_the_scenario_moved_the_clock_since() {
+fn a_lease_rebound_before_the_jump_is_under_the_floor_whenever_the_scenario_moved_the_clock_since()
+{
     let clock_before = 1_000_000;
     let (step, ttl) = (400, 600);
     let floor = rebind_floor(clock_before, step, ttl);
