@@ -402,6 +402,7 @@ async fn starting(
         ));
         let waiting = Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM)
             .backing_off_by(draws.backoff)
+            .drawing_span_ids_by(draws.span_ids)
             .arming_retries_on(retry_timers.clone())
             .holding(waiters);
         let waiters_stop = ports.signal();
@@ -620,13 +621,15 @@ async fn housekeeping_loops(loops: Loops<'_>) {
         backend,
         Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM)
             .backing_off_by(draws.backoff)
+            .drawing_span_ids_by(draws.span_ids)
             .arming_retries_on(retry_timers),
         &config.housekeeping,
         IntervalJitter::UNIFORM,
     )
     .measured_by(metrics);
     let timing_retries = Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM)
-        .backing_off_by(draws.backoff);
+        .backing_off_by(draws.backoff)
+        .drawing_span_ids_by(draws.span_ids);
     let sweepers = Sweepers::new(
         backend,
         clock.local(),
