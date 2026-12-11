@@ -68,7 +68,7 @@ use self::serving::{
 use self::start::Start;
 pub use self::startup::StartStep;
 use self::startup::{Checkpoints, Started, Taken, ended};
-use self::wall_clock::{wall_clock, warmup_clock};
+use self::wall_clock::{steady_clock, wall_clock, warmup_clock};
 use crate::backend::BackendOpenError;
 use crate::cli::Cli;
 use crate::config_check::ConfigProblems;
@@ -734,6 +734,7 @@ fn data_listener(
             TrustedProxies::new(listener.trusted_proxies.clone()),
             wall_clock(clock),
         )
+        .limited_at(steady_clock(clock))
         .into_router(),
     )
 }
