@@ -37,6 +37,22 @@ pub fn instance_label(kind: &str, id: &impl Display) -> String {
     format!("{kind}:{id}")
 }
 
+/// The name `<kind>:<id>`, formatted only where it is used: a build without `test-clock` never formats it.
+pub fn labelled<'a>(kind: &'a str, id: &'a (impl Display + Sync)) -> impl Display + Sync + 'a {
+    Labelled { kind, id }
+}
+
+struct Labelled<'a, T> {
+    kind: &'a str,
+    id: &'a T,
+}
+
+impl<T: Display> Display for Labelled<'_, T> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}:{}", self.kind, self.id)
+    }
+}
+
 /// Registers a loop instance named `label` in the set of the process until the value returned is dropped. Two
 /// instances of one label are two entries.
 pub fn instance(label: &(dyn Display + Sync)) -> Instance {

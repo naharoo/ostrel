@@ -298,7 +298,7 @@ impl<'a> Dispatcher<'a> {
                 event = next_event(&mut events) => match event {
                     Some(Event::MembershipChanged { op }) => {
                         self.membership_changed(&op).await;
-                        crate::armed_waits::tally(&crate::armed_waits::instance_label(
+                        crate::armed_waits::tally(&crate::armed_waits::labelled(
                             crate::armed_waits::MEMBERSHIP_HANDLED_KIND,
                             &op,
                         ));
