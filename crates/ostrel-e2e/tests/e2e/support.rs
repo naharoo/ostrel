@@ -3,6 +3,8 @@
 use std::error::Error;
 use std::time::Duration;
 
+use ostrel_core::armed_waits::RETRY_TIMER_KIND;
+use ostrel_core::dispatch::retry_timers::RETRY_TIMER_GRACE;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::{ConfigOptions, RetrySpec};
 use ostrel_e2e::metrics;
@@ -242,11 +244,11 @@ pub(crate) async fn accepted(client: &Client, call: Call) -> Result<CallHandle, 
 }
 
 /// That the responder `call` can only reach has claimed, executed and answered it, ending it `OK`: its
-/// registration has made its first claim, its credit came back, and the node's wake of waiting calls that the
-/// registration asked for has been served. A scenario that reads an absence on that responder (a call it
-/// never started, a call still in backoff) reads it after this, because a registration being ready says only
-/// that the Backend holds it. `call` must be one no other live responder serves, and its order must not be
-/// one the scenario counts.
+/// registration has made its first claim and its credit came back. It does not say that the node's wake of
+/// waiting calls, which the registration asks for and a separate task serves, has run: a scenario that reads an
+/// absence behind it proves what the Backend refuses (a retry dispatched before it is due is answered stale),
+/// not that the wake left a backing-off call alone. `call` must be one no other live responder serves, and its
+/// order must not be one the scenario counts.
 pub(crate) async fn until_the_responder_served(
     client: &Client,
     call: Call,
@@ -656,6 +658,32 @@ pub(crate) async fn until_attempts_ended(
 /// least half of it and at most all of it. The manual clock stands still between the jumps of a scenario, so a
 /// backoff ends only by a jump that passes it.
 pub(crate) const FIRST_BACKOFF: Duration = Duration::from_mins(10);
+/// How far the clock goes to reach the retry timer of a first retry whatever its draw: the longest first backoff
+/// and the grace the timer waits after the instant of its retry.
+pub(crate) const PAST_THE_FIRST_BACKOFF: Duration = FIRST_BACKOFF.saturating_add(RETRY_TIMER_GRACE);
+
+/// Waits until the reaper of retries that are due sleeps on every node, so that the move of the clock that follows
+/// reaches it: a retry that an attempt's timeout scheduled has no timer, and the reaper applies it only for a move
+/// that finds it asleep. The reaper has no grace, so [`FIRST_BACKOFF`], the longest first backoff, reaches it.
+pub(crate) async fn until_the_retry_reapers_sleep(cluster: &Cluster) -> Result<(), Box<dyn Error>> {
+    cluster
+        .until_every_node_asleep(
+            &ostrel_core::armed_waits::reaper_label(ostrel_backend::types::ExpiryKind::RetryDue)
+                .to_string(),
+        )
+        .await?;
+    Ok(())
+}
+
+/// Waits until the retry timers of the cluster are armed and asleep, so that the move of the clock that follows
+/// reaches the timer of every retry that is backing off: a timer that is awake reads the clock after the move and
+/// sleeps past it, and a timer not yet armed is not there to wait for. Call it once the call is backing off.
+pub(crate) async fn until_the_retry_timers_sleep(cluster: &Cluster) -> Result<(), Box<dyn Error>> {
+    cluster
+        .until_instances_asleep_on_some_node(RETRY_TIMER_KIND)
+        .await?;
+    Ok(())
+}
 /// How long an attempt lease of a [`retrying`] cluster lasts on its manual clock.
 pub(crate) const LEASE_TTL: Duration = Duration::from_mins(15);
 /// `options` with tokens that no jump of the manual clock reaches, for a scenario that moves the clock by a lease.

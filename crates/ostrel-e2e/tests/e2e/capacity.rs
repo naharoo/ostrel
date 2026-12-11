@@ -29,9 +29,9 @@ use crate::session::{
     orders_registration, refusal, register, result_frame,
 };
 use crate::support::{
-    FIRST_BACKOFF, LEASE_TTL, LONG_CALL, LONGEST_CALL, TOKENS_OUT_OF_REACH_OF_THE_CLOCK, Test,
-    accepted, busy_responder_cluster, create_call, invoice_of, issue_call, options, outcome_of,
-    recorded, retry_policy, triple,
+    LEASE_TTL, LONG_CALL, LONGEST_CALL, PAST_THE_FIRST_BACKOFF, TOKENS_OUT_OF_REACH_OF_THE_CLOCK,
+    Test, accepted, busy_responder_cluster, create_call, invoice_of, issue_call, options,
+    outcome_of, recorded, retry_policy, triple, until_the_retry_timers_sleep,
 };
 use crate::waiting::until_in;
 
@@ -244,7 +244,8 @@ async fn a_retry_after_overloaded_reaches_the_group_that_has_credit_by_then() ->
     let backing_off = recorded(&cluster, 0, call_id).await?;
     grant_credits(&mut other, &other_reg, 1).await?;
     heartbeat_acked(&mut other).await?;
-    cluster.advance_clock(FIRST_BACKOFF).await?;
+    until_the_retry_timers_sleep(&cluster).await?;
+    cluster.advance_clock(PAST_THE_FIRST_BACKOFF).await?;
     let attempt = invocation(&mut other).await?;
     other
         .send(result_frame(&attempt, "INV-second-group"))

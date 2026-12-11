@@ -12,6 +12,7 @@ use std::time::Duration;
 use futures_core::Stream;
 
 use ostrel_backend::types::ExpiryKind;
+use ostrel_core::dispatch::retry_timers::RETRY_TIMER_GRACE;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::{ConfigOptions, RetrySpec};
 use ostrel_e2e::frame_relay::{Direction, FrameRelay, Rpc};
@@ -40,6 +41,7 @@ use crate::support::{
     LONG_CALL, PAST_THE_AVOIDING, Test, accepted_frame, assert_frames_are_the_branches_of,
     broadcast_final_of, cancel_frame, cluster_serving_broadcast_with, cluster_serving_contracts,
     options, outcome_of, recorded, retry_policy, retrying, summed, triple, until_attempts_ended,
+    until_the_retry_timers_sleep,
 };
 use crate::waiting::until_in;
 
@@ -683,8 +685,9 @@ async fn past_the_avoiding_of_the_retry_of(
 
 /// How far the first advance goes: half a minute under the least the first retry waits.
 const UNDER_THE_LOWER_BOUND: Duration = Duration::from_secs(270);
-/// How far the second advance goes, which leaves the clock at the backoff and so at the upper bound.
-const TO_THE_UPPER_BOUND: Duration = Duration::from_secs(330);
+/// How far the second advance goes: to the backoff, which is the upper bound, and past the grace its retry timer
+/// waits after it.
+const PAST_THE_UPPER_BOUND: Duration = Duration::from_secs(330).saturating_add(RETRY_TIMER_GRACE);
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_branch_that_fails_retries_alone_and_the_other_branches_run_once() -> Test {
@@ -710,7 +713,8 @@ async fn a_branch_that_fails_retries_alone_and_the_other_branches_run_once() -> 
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     let south_before = branch_record(&cluster, call.call_id, "south").await?;
-    cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
+    until_the_retry_timers_sleep(&cluster).await?;
+    cluster.advance_clock(PAST_THE_UPPER_BOUND).await?;
     past_the_avoiding_of_the_retry_of(&cluster, call.call_id, "south").await?;
     let done = bounded(
         "the Final frame",
@@ -1144,7 +1148,8 @@ async fn a_broadcast_that_found_no_group_and_backs_off_takes_the_group_registere
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     let before = recorded(&cluster, 0, call.call_id).await?.state();
     let started_before = east.settled_count(&format!("started {notice}")).await?;
-    cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
+    until_the_retry_timers_sleep(&cluster).await?;
+    cluster.advance_clock(PAST_THE_UPPER_BOUND).await?;
     let done = bounded(
         "the Final frame",
         GRACE,
@@ -1189,7 +1194,8 @@ async fn a_broadcast_that_finds_no_group_again_when_it_retries_ends_no_responder
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     let before = recorded(&cluster, 0, call.call_id).await?.state();
-    cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
+    until_the_retry_timers_sleep(&cluster).await?;
+    cluster.advance_clock(PAST_THE_UPPER_BOUND).await?;
     let done = bounded(
         "the Final frame",
         GRACE,
@@ -1604,7 +1610,8 @@ async fn a_branch_that_retries_is_sent_once_at_its_end_and_not_for_the_attempt_t
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     let south_before = branch_record(&cluster, call.call_id, "south").await?;
-    cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
+    until_the_retry_timers_sleep(&cluster).await?;
+    cluster.advance_clock(PAST_THE_UPPER_BOUND).await?;
     past_the_avoiding_of_the_retry_of(&cluster, call.call_id, "south").await?;
     let south = bounded("the branch frame", GRACE, next_branch(&mut call.stream)).await??;
     responders[2].release("west-held").await?;

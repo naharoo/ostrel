@@ -110,6 +110,18 @@ pub fn every_instance_asleep_after(
     (!instances.is_empty()).then_some(instances)
 }
 
+/// How many instances of the loop `kind` are live, if every one of them sleeps (none is a count of zero): a node
+/// that holds none has nothing a move could miss, and a node that holds one awake has.
+pub fn instances_all_asleep(loops: &BTreeMap<Slot, Armed>, kind: &str) -> Option<usize> {
+    let prefix = format!("{kind}:");
+    let live: Vec<&Armed> = loops
+        .iter()
+        .filter(|(slot, _armed)| slot.label.starts_with(&prefix))
+        .map(|(_slot, armed)| armed)
+        .collect();
+    live.iter().all(|armed| armed.asleep).then_some(live.len())
+}
+
 /// The generation each instance of the loop `label` sleeps at, if there are exactly `count` of them and every one
 /// sleeps and went to sleep after the generation `after` holds for it: as [`every_instance_asleep_after`] for the
 /// instances of one label, where a missing instance (a duplicate whose sleep is not armed yet) is not "every".

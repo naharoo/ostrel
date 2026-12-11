@@ -285,8 +285,9 @@ impl Seen {
 ///
 /// The gate is the keepalive re-read of the earlier call's stream, which the notification is not needed for: the
 /// relay of the admitting node holds every connection of that node from the `Wait`, so the node's own handling of
-/// the notification can be neither seen nor finished while the call is held. What the scenario shows is the
-/// recheck: with it deleted the later call is never dispatched.
+/// the notification can be neither seen nor finished while the call is held, and nothing orders it before the late
+/// call begins to wait. If the handling follows, the handler lists the late call itself, so this scenario shows
+/// that the late call is dispatched and not that the recheck dispatches it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_that_starts_waiting_after_the_notification_of_a_registration_is_dispatched_by_the_recheck_of_its_node()
 -> Test {

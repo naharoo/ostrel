@@ -185,6 +185,31 @@ fn a_kind_names_only_its_own_instances() {
     );
 }
 
+#[test]
+fn the_instances_of_a_kind_all_asleep_are_counted() {
+    let held = loops(&[
+        ("retry-timer:a", 2, true),
+        ("retry-timer:b", 5, true),
+        ("sweeper", 9, false),
+    ]);
+
+    assert_eq!(instances_all_asleep(&held, "retry-timer"), Some(2));
+}
+
+#[test]
+fn an_awake_instance_of_the_kind_is_not_all_asleep() {
+    let held = loops(&[("retry-timer:a", 2, true), ("retry-timer:b", 5, false)]);
+
+    assert_eq!(instances_all_asleep(&held, "retry-timer"), None);
+}
+
+#[test]
+fn no_instance_of_the_kind_is_all_asleep_with_a_count_of_zero() {
+    let held = loops(&[("sweeper", 9, false), ("retry-timer-other:a", 1, false)]);
+
+    assert_eq!(instances_all_asleep(&held, "retry-timer"), Some(0));
+}
+
 fn instances(held: &[(&str, u64, u64, bool)]) -> BTreeMap<Slot, Armed> {
     held.iter()
         .map(|(label, id, generation, asleep)| {

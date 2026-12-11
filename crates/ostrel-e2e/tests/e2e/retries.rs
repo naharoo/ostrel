@@ -11,6 +11,7 @@ use std::error::Error;
 use std::time::Duration;
 
 use ostrel_backend::types::ExpiryKind;
+use ostrel_core::dispatch::retry_timers::RETRY_TIMER_GRACE;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::RetrySpec;
 use ostrel_e2e::node_config::{Extra, Timing};
@@ -28,9 +29,10 @@ use ostrel_testkit::example_contract::{Orders, pb};
 use prost::Message as _;
 
 use crate::support::{
-    FIRST_BACKOFF, LONGEST_CALL, Test, accepted, accepted_call_id, cluster_with, create_call,
-    final_of, outcome_of, past_the_avoiding_of_the_retry, recorded, retry_policy, retrying, triple,
-    until_logged, until_the_responder_served,
+    FIRST_BACKOFF, LONGEST_CALL, PAST_THE_FIRST_BACKOFF, Test, accepted, accepted_call_id,
+    cluster_with, create_call, final_of, outcome_of, past_the_avoiding_of_the_retry, recorded,
+    retry_policy, retrying, triple, until_logged, until_the_responder_served,
+    until_the_retry_timers_sleep,
 };
 
 /// How far the first advance goes: half a minute under the least the first retry waits (half of the backoff,
@@ -122,7 +124,10 @@ async fn a_retry_after_no_responders_waits_for_the_lower_bound_of_its_backoff_an
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     let before_the_lower_bound = state_of(&cluster, call_id).await?;
     let started_before = responder.settled_count(&started).await?;
-    cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
+    until_the_retry_timers_sleep(&cluster).await?;
+    cluster
+        .advance_clock(TO_THE_UPPER_BOUND + RETRY_TIMER_GRACE)
+        .await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
     assert_eq!(before_the_lower_bound, WireState::Backoff);
@@ -158,7 +163,8 @@ async fn a_calls_failure_after_the_attempts_its_caller_allows_is_the_last_outcom
     until_in(&cluster, call.call_id, WireState::Backoff).await?;
     cluster.until_credits_advertised(Orders::CREATE, 1).await?;
 
-    cluster.advance_clock(FIRST_BACKOFF).await?;
+    until_the_retry_timers_sleep(&cluster).await?;
+    cluster.advance_clock(PAST_THE_FIRST_BACKOFF).await?;
     final_of(&mut call.stream).await?;
 
     let status = recorded(&cluster, 0, call.call_id).await?;
@@ -259,7 +265,8 @@ async fn a_retry_in_a_group_of_two_responders_runs_on_the_responder_that_did_not
     let call_id = handle.call_id();
     until_in(&cluster, call_id, WireState::Backoff).await?;
     cluster.until_credits_advertised(Orders::CREATE, 1).await?;
-    cluster.advance_clock(FIRST_BACKOFF).await?;
+    until_the_retry_timers_sleep(&cluster).await?;
+    cluster.advance_clock(PAST_THE_FIRST_BACKOFF).await?;
     until_in(&cluster, call_id, WireState::Queued).await?;
 
     let marker = Behaviour::Answer.order_id("after-the-retry");
@@ -300,7 +307,8 @@ async fn a_retry_that_prefers_another_responder_runs_on_the_only_one_and_is_not_
     until_in(&cluster, call_id, WireState::Backoff).await?;
     cluster.until_credits_advertised(Orders::CREATE, 1).await?;
 
-    cluster.advance_clock(FIRST_BACKOFF).await?;
+    until_the_retry_timers_sleep(&cluster).await?;
+    cluster.advance_clock(PAST_THE_FIRST_BACKOFF).await?;
     past_the_avoiding_of_the_retry(&cluster, call_id).await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
@@ -318,9 +326,6 @@ async fn a_retry_that_prefers_another_responder_runs_on_the_only_one_and_is_not_
 
 /// A reaper interval no scenario's real time reaches, so that only a timer of the node can dispatch a retry.
 const A_REAPER_INTERVAL_OUT_OF_REACH: Duration = Duration::from_hours(1);
-
-/// The grace a retry timer waits after its retry's instant.
-const RETRY_TIMER_GRACE: Duration = Duration::from_millis(100);
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_retry_is_dispatched_at_its_instant_plus_the_grace_though_the_reaper_would_come_an_hour_later()
@@ -414,7 +419,8 @@ async fn a_retry_that_avoids_the_session_the_wake_reached_is_taken_by_the_idle_r
     let call_id = handle.call_id();
     until_in(&cluster, call_id, WireState::Backoff).await?;
     cluster.until_credits_advertised(Orders::CREATE, 2).await?;
-    cluster.advance_clock(FIRST_BACKOFF).await?;
+    until_the_retry_timers_sleep(&cluster).await?;
+    cluster.advance_clock(PAST_THE_FIRST_BACKOFF).await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
     assert!(

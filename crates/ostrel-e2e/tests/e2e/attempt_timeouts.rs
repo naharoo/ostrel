@@ -28,7 +28,7 @@ use ostrel_proto::ostrel::gateway::v1::{CancelRequest, GetCallRequest, cancel_re
 use crate::support::{
     FIRST_BACKOFF, LEASE_TTL, LONGEST_CALL, Test, accepted, accepted_call_id, cluster_with,
     create_call, create_header_frame, final_of, outcome_of, recorded, retry_policy, retrying,
-    triple, with_tokens_out_of_reach_of_the_clock,
+    triple, until_the_retry_reapers_sleep, with_tokens_out_of_reach_of_the_clock,
 };
 
 /// How long an attempt of these clusters may run.
@@ -149,7 +149,9 @@ async fn an_attempt_that_outlives_its_timeout_is_retried_after_the_backoff_and_t
     .await?;
     cluster.until_credits_advertised(Orders::CREATE, 2).await?;
     let started_while_waiting = serving.settled_count(&started).await?;
-    cluster.advance_clock(FIRST_BACKOFF).await?;
+    cluster
+        .advance_clock_once_reapers_sleep(ExpiryKind::RetryDue, FIRST_BACKOFF)
+        .await?;
     serving.event("the retry starting", &started, GRACE).await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
@@ -200,7 +202,9 @@ async fn a_stopping_attempt_that_answers_ok_before_its_retry_is_dispatched_wins_
     .await?;
     responder.release("held").await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
-    cluster.advance_clock(FIRST_BACKOFF).await?;
+    cluster
+        .advance_clock_once_reapers_sleep(ExpiryKind::RetryDue, FIRST_BACKOFF)
+        .await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
 
     assert!(
@@ -319,6 +323,7 @@ async fn a_stopping_attempt_whose_responder_is_killed_ends_only_itself_and_the_c
     let lost_before = attempts_lost(&cluster).await?;
 
     cluster.kill_responder(victim, None, victim_session).await?;
+    until_the_retry_reapers_sleep(&cluster).await?;
     cluster
         .advance_clock_renewing(FIRST_BACKOFF, Orders::CREATE, 1)
         .await?;
