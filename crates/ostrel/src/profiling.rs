@@ -14,7 +14,7 @@ pub const OUTPUT_VAR: &str = "OSTREL_PROFILE_OUTPUT";
 
 /// How many samples of CPU time a second the profiler takes.
 #[cfg(feature = "profiling")]
-const SAMPLES_PER_SECOND: i32 = 99;
+const SAMPLES_PER_SECOND: i32 = 997;
 
 /// Why the environment's request for a profile is refused.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -138,9 +138,10 @@ impl Profiler {
     ///
     /// The profiler cannot be started.
     pub fn start(path: PathBuf) -> Result<Self, ProfileError> {
+        // No blocklist: pprof's example one (libc, pthread) drops every sample whose instruction is inside libc,
+        // which for a network node is its system calls, and left a profile of 21 samples in 1.7 s of load.
         let guard = pprof::ProfilerGuardBuilder::default()
             .frequency(SAMPLES_PER_SECOND)
-            .blocklist(&["libc", "libgcc", "pthread", "vdso"])
             .build()
             .map_err(|error| ProfileError::Start(error.to_string()))?;
         Ok(Self { guard, path })
