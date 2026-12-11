@@ -129,14 +129,16 @@ async fn moving_until_the_wait_reaper_passed_twice(
     let label = ostrel_core::armed_waits::reaper_label(ExpiryKind::Wait).to_string();
     let mut slept = cluster.until_asleep(node, &label).await?;
     let first = passes_over(&cluster.node(node).metrics().await?, counted) + 1;
-    cluster.move_clock(by)?;
+    cluster.move_clock(by).await?;
     slept = cluster.until_asleep_after(node, &label, slept).await?;
     until("the Wait reaper passing", GRACE, || async {
         let text = cluster.node(node).metrics().await.ok()?;
         (passes_over(&text, counted) >= first).then_some(())
     })
     .await?;
-    cluster.move_clock(longest_reaper_wait(cluster.timing().reaper_interval))?;
+    cluster
+        .move_clock(longest_reaper_wait(cluster.timing().reaper_interval))
+        .await?;
     cluster.until_asleep_after(node, &label, slept).await?;
     until("the Wait reaper passing twice", GRACE, || async {
         let text = cluster.node(node).metrics().await.ok()?;
@@ -193,7 +195,7 @@ async fn a_survivor_serves_the_call_of_an_admitting_node_that_is_gone(gone: Gone
     moving_until_the_wait_reaper_passed_twice(&cluster, 2, RECHECK + Duration::from_mins(1))
         .await?;
     let before = recorded(&cluster, 2, call_id).await?.state();
-    cluster.move_clock(RECHECK)?;
+    cluster.move_clock(RECHECK).await?;
     until_in(&cluster, 2, call_id, WireState::Queued).await?;
     registering.release();
     until_in(&cluster, 2, call_id, WireState::Completed).await?;

@@ -164,12 +164,10 @@ impl WakeRequests {
         ops: Vec<OpId>,
         queue: impl FnOnce(Vec<OpId>) -> Result<(), E>,
     ) {
+        Self::count_request();
         if let Err(error) = queue(ops) {
-            Self::count_request();
             crate::armed_waits::tally(&crate::armed_waits::WAKES_DROPPED);
             tracing::warn!(%error, "the calls waiting for a registered op were not asked to be dispatched; their reaper does");
-        } else {
-            Self::count_request();
         }
     }
 

@@ -131,28 +131,25 @@ impl ClockFile {
         }
     }
 
-    /// As [`ClockFile::nudge`], except that a failure to reach the probe of a node that `still_running` says is
-    /// gone is nothing to do: a node that ends between the check that it runs and the nudge cannot follow a move.
-    pub fn nudge_a_node_that_may_exit(
-        &self,
-        token: &str,
-        still_running: impl FnOnce() -> bool,
-    ) -> Result<(), ClockFileError> {
-        match self.nudge(token) {
-            Err(ClockFileError::Probe(probe::ProbeError::Io(_))) if !still_running() => Ok(()),
-            reached => reached,
-        }
-    }
-
-    /// Stub.
+    /// As [`ClockFile::nudge`], except that a refusal means the node may be ending, since a probe closes before
+    /// its process is gone: it waits, for at most `within`, for `has_exited` to say the process is gone, and
+    /// fails with the refusal only if the process is still there after that.
     pub async fn nudge_a_node_that_may_be_ending(
         &self,
         token: &str,
         has_exited: impl Fn() -> bool,
         within: Duration,
     ) -> Result<(), ClockFileError> {
-        let _ = (has_exited, within);
-        self.nudge(token)
+        match self.nudge(token) {
+            Err(refused @ ClockFileError::Probe(probe::ProbeError::Io(_))) => crate::wait::until(
+                "the node ending after its probe refused",
+                within,
+                || async { has_exited().then_some(()) },
+            )
+            .await
+            .map_err(|_stalled| refused),
+            reached => reached,
+        }
     }
 
     fn probe_path(&self, token: &str) -> PathBuf {

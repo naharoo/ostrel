@@ -254,7 +254,7 @@ pub(crate) async fn dispatches_of(cluster: &Cluster, node: usize) -> Result<f64,
     .await?;
     dispatches
         .get(node)
-        .copied()
+        .map(|count| count + 0.0)
         .ok_or_else(|| format!("the cluster has no node {node}").into())
 }
 

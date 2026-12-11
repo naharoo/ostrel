@@ -222,7 +222,7 @@ impl Cluster {
     /// deadline of a call it admits among them, are in the new time as well. A node that exited is not waited
     /// for; one that starts later reads the moved clock as it starts. The Backend's own expiries follow at once.
     pub async fn advance_clock(&self, by: Duration) -> Result<(), ClusterError> {
-        let reached = self.move_clock(by)?;
+        let reached = self.move_clock(by).await?;
         self.until_every_node_read_clock(reached).await
     }
 
@@ -240,11 +240,17 @@ impl Cluster {
 
     /// Moves the clock by `by` and answers with the offset it reached, without waiting for any node to read it:
     /// a node whose Backend command is held cannot.
-    pub fn move_clock(&self, by: Duration) -> Result<Duration, ClusterError> {
+    pub async fn move_clock(&self, by: Duration) -> Result<Duration, ClusterError> {
         let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
         clock.advance(by)?;
         for node in self.nodes.iter().filter(|node| node.pid().is_some()) {
-            clock.nudge_a_node_that_may_exit(node.launch_token(), || node.pid().is_some())?;
+            clock
+                .nudge_a_node_that_may_be_ending(
+                    node.launch_token(),
+                    || node.pid().is_none(),
+                    GRACE,
+                )
+                .await?;
         }
         Ok(clock.offset()?)
     }
@@ -711,7 +717,8 @@ impl Cluster {
     /// call. A registration counts its request before it queues it and queues it before it is answered, so a
     /// scenario that has seen its responder registered on `node` has a request counted, and the served and dropped
     /// cannot reach the count by a request that was queued first and counted after; a request counted after this
-    /// call is not waited for.
+    /// call is not waited for. A request counted after this read and refused by a full queue counts as settled
+    /// without having been served, so the guarantee holds while the queue of the node is not full.
     pub async fn until_wakes_served(&self, node: usize) -> Result<(), ClusterError> {
         let requested = self
             .tally(node, ostrel_core::armed_waits::WAKES_REQUESTED)

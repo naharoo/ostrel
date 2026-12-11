@@ -18,8 +18,9 @@ use ostrel_e2e::probe::Served;
 use ostrel_e2e::shared_clock::{CLOCK_FILE_VAR, CLOCK_TOKEN_VAR, FileClock, serve_probe};
 
 fn main() -> std::process::ExitCode {
-    let _probe = match probe_of_the_clock() {
-        Ok(probe) => probe,
+    // Leaked, not dropped: the probe answers until the process is gone, so a refusal means the process is ending.
+    let _probe: Option<&'static Served> = match probe_of_the_clock() {
+        Ok(probe) => probe.map(|probe| &*Box::leak(Box::new(probe))),
         Err(error) => return failed(&error),
     };
     match decorator_from_environment() {

@@ -66,7 +66,9 @@ async fn a_node_whose_backend_cannot_answer_its_probe_is_unready_once_the_clock_
     relay.hold().await;
     let held_before_the_move = cluster.node(0).ready_status().await;
 
-    let reached = cluster.move_clock(BACKEND_FRESHNESS + A_MICROSECOND)?;
+    let reached = cluster
+        .move_clock(BACKEND_FRESHNESS + A_MICROSECOND)
+        .await?;
     let unready = until("the node reading unready", GRACE, || async {
         (cluster.node(0).ready_status().await == Ok(Some(503))).then_some(())
     })
