@@ -18,6 +18,8 @@ pub mod result;
 pub mod serve_rule;
 pub mod session_token;
 pub mod settings;
+#[cfg(test)]
+mod steps_in_a_row;
 pub mod time_left;
 
 use std::sync::Arc;
@@ -182,11 +184,6 @@ pub struct Heartbeated {
 /// How many registrations' wake requests wait for the loop that serves them before further ones are left to the
 /// `Wait` reaper.
 const WAKE_QUEUE_LEN: usize = 64;
-
-/// The most claims one turn of a registration makes in a row: claims that each stopped at the bound of what the
-/// Backend passes over in a queue. A turn that reaches it returns what it took, so the Session handles its
-/// frames, a Drain and its token before the next turn goes on from the continuation.
-pub const CLAIM_CHAIN_BOUND: u32 = 4;
 
 /// What a registration asks the wake loop of its node: to dispatch the calls waiting for these ops.
 #[derive(Debug, Clone)]
@@ -523,18 +520,6 @@ impl<'a> ResponderSessions<'a> {
             .map_err(RegistrationError::Backend)
     }
 
-    /// Renews the leases of the Session's registrations, advertising the credits each has. A registration the
-    /// Backend no longer holds leaves the Session, so the node stops advertising credits for it.
-    pub async fn renew(
-        &self,
-        instance: &ResponderInstance,
-        held: &mut SessionRegistrations,
-    ) -> Result<Vec<(RegId, LeaseState)>, BackendError> {
-        let renewals = held.renewals();
-        let answered = self.ask_to_renew(&instance.session_id, &renewals).await;
-        Self::book_renewal(held, answered)
-    }
-
     async fn ask_to_renew(
         &self,
         session_id: &SessionId,
@@ -749,25 +734,6 @@ impl<'a> ResponderSessions<'a> {
             .await
     }
 
-    /// Claims as many invocations as the registration has credits, and nothing at all while it has none. Each
-    /// invocation claimed spends a credit and counts as in flight until its attempt ends. A claim whose answer
-    /// the Backend lost is repeated as it was made, with no credit needed, while the Backend can still replay it,
-    /// and given up when it cannot: one `error!` says so, and the registration claims afresh. A repeat that fails
-    /// again is not an error to report: the failure of the claim was reported once.
-    pub async fn claim(
-        &self,
-        instance: &ResponderInstance,
-        held: &mut SessionRegistrations,
-        reg_id: &RegId,
-    ) -> Result<Vec<Invocation>, RegistrationError> {
-        let now = self.clock.local().monotonic_now();
-        Self::give_up_stale_claims(instance, held, now);
-        held.claim_began(reg_id)?;
-        let (claimed, outcome) = self.claim_turn(instance, held, reg_id).await;
-        held.claim_ended(reg_id, outcome);
-        claimed
-    }
-
     fn give_up_stale_claims(
         instance: &ResponderInstance,
         held: &mut SessionRegistrations,
@@ -782,57 +748,11 @@ impl<'a> ResponderSessions<'a> {
         }
     }
 
-    /// The claims of one turn of a registration and what they came to for the registrations that may be woken
-    /// next.
-    async fn claim_turn(
-        &self,
-        instance: &ResponderInstance,
-        held: &mut SessionRegistrations,
-        reg_id: &RegId,
-    ) -> (Result<Vec<Invocation>, RegistrationError>, ClaimOutcome) {
-        let mut invocations = Vec::new();
-        let mut made = 0_u32;
-        let mut failed = false;
-        let mut passed_over = false;
-        while made < CLAIM_CHAIN_BOUND && (made == 0 || held.is_continuing(reg_id)) {
-            let pending = match held.pending_claim(&instance.session_id, reg_id) {
-                Ok(Some(pending)) => pending,
-                Ok(None) => break,
-                Err(unknown) => {
-                    return (
-                        Err(RegistrationError::UnknownRegistration(unknown)),
-                        ClaimOutcome::NotMade,
-                    );
-                }
-            };
-            made += 1;
-            match self.claim_once(instance, held, reg_id, pending).await {
-                Ok(Some(more)) => {
-                    passed_over |= more.passed_over;
-                    invocations.extend(more.invocations);
-                }
-                Ok(None) => {
-                    failed = true;
-                    break;
-                }
-                Err(error) if made == 1 => return (Err(error), ClaimOutcome::Failed),
-                Err(error) => {
-                    tracing::warn!(reason = %error, %reg_id, "a claim made again after one that stopped at the bound failed; what the earlier claims took is delivered");
-                    failed = true;
-                    break;
-                }
-            }
-        }
-        let outcome = Self::turn_outcome(held, reg_id, &invocations, made, failed, passed_over);
-        (Ok(invocations), outcome)
-    }
-
-    /// What a turn of claims came to for the registrations that may be woken next.
+    /// What a claim came to for the registrations that may be woken next.
     fn turn_outcome(
         held: &SessionRegistrations,
         reg_id: &RegId,
         invocations: &[Invocation],
-        made: u32,
         failed: bool,
         passed_over: bool,
     ) -> ClaimOutcome {
@@ -848,32 +768,11 @@ impl<'a> ResponderSessions<'a> {
             ClaimOutcome::Unfinished
         } else if failed {
             ClaimOutcome::Failed
-        } else if made == 0 {
-            ClaimOutcome::NotMade
         } else if passed_over {
             ClaimOutcome::PassedOver
         } else {
             ClaimOutcome::TookNothing
         }
-    }
-
-    /// One claim call and what the registration records of its answer; `None` for the repeat of a claim whose
-    /// answer was unknown, which failed again.
-    async fn claim_once(
-        &self,
-        instance: &ResponderInstance,
-        held: &mut SessionRegistrations,
-        reg_id: &RegId,
-        pending: PendingClaim,
-    ) -> Result<Option<Claimed>, RegistrationError> {
-        let begun = BegunClaim {
-            reg_id: *reg_id,
-            session_id: instance.session_id.clone(),
-            pending,
-            began: self.clock.local().monotonic_now(),
-        };
-        let answered = self.ask_claim(&begun).await;
-        Self::book_claim(held, &begun, answered)
     }
 
     /// The next claim of a registration, decided in one turn: the claims whose replay window passed are given up, the
@@ -929,6 +828,16 @@ impl<'a> ResponderSessions<'a> {
         begun: &BegunClaim,
         answered: Result<Claimed, BackendError>,
     ) -> Result<Vec<Invocation>, RegistrationError> {
+        Self::finish_claim_with_outcome(held, begun, answered).0
+    }
+
+    /// What [`finish_claim`](Self::finish_claim) answers, with what the claim came to for the registrations that may
+    /// be woken next.
+    pub(crate) fn finish_claim_with_outcome(
+        held: &mut SessionRegistrations,
+        begun: &BegunClaim,
+        answered: Result<Claimed, BackendError>,
+    ) -> (Result<Vec<Invocation>, RegistrationError>, ClaimOutcome) {
         let reg_id = &begun.reg_id;
         let (answer, outcome) = match Self::book_claim(held, begun, answered) {
             Ok(Some(claimed)) => {
@@ -936,7 +845,6 @@ impl<'a> ResponderSessions<'a> {
                     held,
                     reg_id,
                     &claimed.invocations,
-                    1,
                     false,
                     claimed.passed_over,
                 );
@@ -944,12 +852,12 @@ impl<'a> ResponderSessions<'a> {
             }
             Ok(None) => (
                 Ok(Vec::new()),
-                Self::turn_outcome(held, reg_id, &[], 1, true, false),
+                Self::turn_outcome(held, reg_id, &[], true, false),
             ),
             Err(error) => (Err(error), ClaimOutcome::Failed),
         };
-        held.claim_ended(reg_id, outcome);
-        answer
+        held.claim_ended(reg_id, outcome.clone());
+        (answer, outcome)
     }
 
     fn book_claim(
@@ -993,23 +901,6 @@ impl<'a> ResponderSessions<'a> {
     /// node cannot read them, which never keeps an invocation from its responder.
     pub async fn invocation_types(&self, op: &OpId, revision: RevisionNumber) -> InvocationTypes {
         invocation_types::invocation_types(self.backend, self.latest, op, revision).await
-    }
-
-    /// Records the result the Session reported for one of its attempts, freeing the capacity the attempt held.
-    /// An attempt the Backend refuses as unknown, or whose branch or own result is already final, is over, so
-    /// it leaves the Session as one that ended. Any other refusal leaves it running, to be reported again.
-    pub async fn complete(
-        &self,
-        instance: &ResponderInstance,
-        held: &mut SessionRegistrations,
-        attempt: &AttemptRef,
-        reported: ReportedResult,
-    ) -> Result<(), ResultRefused> {
-        let recorded = self
-            .record_result(&instance.session_id, attempt, reported)
-            .await;
-        Self::book_result(held, attempt, &recorded);
-        recorded
     }
 
     /// Records a result in the Backend, and reads nothing of the Session.

@@ -5,6 +5,27 @@ use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, OpId};
 
 use super::*;
 
+impl SessionRegistrations {
+    /// A claim that failed, asking for the credits the registration has now.
+    fn claim_failed(
+        &mut self,
+        reg_id: &RegId,
+        error: &BackendError,
+        now: Duration,
+        continuation: Option<ClaimContinuation>,
+    ) -> Result<bool, UnknownRegistration> {
+        let credits = self.claim_entry(reg_id)?.credits;
+        match NonZeroU32::new(credits) {
+            Some(max) => self.claim_failed_asking_for(reg_id, error, now, continuation, max),
+            None => {
+                let was_unanswered = self.claim_entry(reg_id)?.unanswered.is_some();
+                self.claim_entry_mut(reg_id)?.carried = None;
+                Ok(was_unanswered)
+            }
+        }
+    }
+}
+
 fn capacity(capacity: u32) -> Capacity {
     Capacity::new(capacity, &CapsConfig::default()).expect("the test capacity is within the cap")
 }
