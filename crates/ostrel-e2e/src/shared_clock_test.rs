@@ -459,7 +459,7 @@ mod probe_of_a_launch {
     use std::sync::mpsc;
 
     use crate::armed_loops::Answer;
-    use crate::probe::serve;
+    use crate::probe::{ProbeError, serve};
 
     use super::*;
 
@@ -528,7 +528,8 @@ mod probe_of_a_launch {
             let steps = Arc::clone(&steps);
             Arc::new(move || tallied(steps.load(Ordering::SeqCst)))
         };
-        let probe = serve(&listener, "launch-a", source, Arc::new(|| {})).expect("the probe serves");
+        let probe =
+            serve(&listener, "launch-a", source, Arc::new(|| {})).expect("the probe serves");
         file.write_probe_port("launch-a", probe.port())
             .expect("the port is recorded");
         steps.store(4, Ordering::SeqCst);
@@ -550,7 +551,8 @@ mod probe_of_a_launch {
                 .send(())
                 .expect("the test listens");
         });
-        let probe = serve(&listener, "launch-a", Arc::new(Answer::default), advance).expect("the probe serves");
+        let probe = serve(&listener, "launch-a", Arc::new(Answer::default), advance)
+            .expect("the probe serves");
         file.write_probe_port("launch-a", probe.port())
             .expect("the port is recorded");
 
@@ -565,14 +567,19 @@ mod probe_of_a_launch {
         let (_dir, path) = path();
         let file = ClockFile::create(path).expect("the file is made");
         let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
-        let probe = serve(&listener, "launch-b", Arc::new(Answer::default), Arc::new(|| {}))
-            .expect("the probe serves");
+        let probe = serve(
+            &listener,
+            "launch-b",
+            Arc::new(Answer::default),
+            Arc::new(|| {}),
+        )
+        .expect("the probe serves");
         file.write_probe_port("launch-a", probe.port())
             .expect("the port of the other launch is recorded under the dead one");
 
         assert_eq!(
             file.answer("launch-a"),
-            Err(ClockFileError::Probe(crate::probe::ProbeError::Refused(
+            Err(ClockFileError::Probe(ProbeError::Refused(
                 "loops launch-a".to_owned()
             )))
         );
@@ -597,7 +604,7 @@ mod probe_of_a_launch {
 
         assert_eq!(gone, Ok(()));
         assert!(
-            matches!(running, Err(ClockFileError::Probe(crate::probe::ProbeError::Io(_)))),
+            matches!(running, Err(ClockFileError::Probe(ProbeError::Io(_)))),
             "{running:?}"
         );
     }

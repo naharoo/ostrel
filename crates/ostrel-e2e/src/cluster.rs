@@ -19,7 +19,7 @@ use tokio::process::Command;
 
 use crate::armed_loops::{
     asleep_after, every_instance_asleep_after, exactly_asleep_after, exactly_present,
-    fresh_instances_asleep, instances_all_asleep, tally_at_least,
+    fresh_instances_asleep, instances_all_asleep, tally_at_least, wakes_settled,
 };
 use crate::config_options::{ADMIN_SUBJECT, OptionsError, SigningKey};
 use crate::issuer::{Issuer, IssuerError};
@@ -517,7 +517,11 @@ impl Cluster {
         let token = self.node(node).launch_token();
         Ok(
             until("a node's loop asleep on its wait", GRACE, || async move {
-                asleep_after(&clock.answer_off_the_runtime(token).await.ok()?.loops, label, after)
+                asleep_after(
+                    &clock.answer_off_the_runtime(token).await.ok()?.loops,
+                    label,
+                    after,
+                )
             })
             .await?,
         )
@@ -536,16 +540,18 @@ impl Cluster {
     ) -> Result<BTreeMap<String, u64>, ClusterError> {
         let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
         let token = self.node(node).launch_token();
-        Ok(
-            until(
-                "every instance of a node's loop asleep on its wait",
-                GRACE,
-                || async move {
-                    every_instance_asleep_after(&clock.answer_off_the_runtime(token).await.ok()?.loops, kind, after)
-                },
-            )
-            .await?,
+        Ok(until(
+            "every instance of a node's loop asleep on its wait",
+            GRACE,
+            || async move {
+                every_instance_asleep_after(
+                    &clock.answer_off_the_runtime(token).await.ok()?.loops,
+                    kind,
+                    after,
+                )
+            },
         )
+        .await?)
     }
 
     /// Answers once an instance of the loop `kind` of `node` that `known` does not name lives and every such
@@ -562,7 +568,13 @@ impl Cluster {
         Ok(until(
             "an instance of a node's loop that was not there before, asleep on its wait",
             GRACE,
-            || async move { fresh_instances_asleep(&clock.answer_off_the_runtime(token).await.ok()?.loops, kind, known) },
+            || async move {
+                fresh_instances_asleep(
+                    &clock.answer_off_the_runtime(token).await.ok()?.loops,
+                    kind,
+                    known,
+                )
+            },
         )
         .await?)
     }
@@ -584,7 +596,12 @@ impl Cluster {
             "the wanted number of instances of a node's loop asleep on its wait",
             GRACE,
             || async move {
-                exactly_asleep_after(&clock.answer_off_the_runtime(token).await.ok()?.loops, label, count, after)
+                exactly_asleep_after(
+                    &clock.answer_off_the_runtime(token).await.ok()?.loops,
+                    label,
+                    count,
+                    after,
+                )
             },
         )
         .await?)
@@ -615,7 +632,12 @@ impl Cluster {
             "the wanted number of instances live on a node",
             GRACE,
             || async move {
-                exactly_present(&clock.answer_off_the_runtime(token).await.ok()?.loops, label, count).then_some(())
+                exactly_present(
+                    &clock.answer_off_the_runtime(token).await.ok()?.loops,
+                    label,
+                    count,
+                )
+                .then_some(())
             },
         )
         .await?)
@@ -639,7 +661,11 @@ impl Cluster {
                     if node.pid().is_none() {
                         continue;
                     }
-                    let loops = clock.answer_off_the_runtime(node.launch_token()).await.ok()?.loops;
+                    let loops = clock
+                        .answer_off_the_runtime(node.launch_token())
+                        .await
+                        .ok()?
+                        .loops;
                     live += instances_all_asleep(&loops, kind)?;
                 }
                 (live > 0).then_some(())
@@ -670,7 +696,12 @@ impl Cluster {
         let token = self.node(node).launch_token();
         Ok(
             until("a node's tally reaching its count", GRACE, || async move {
-                tally_at_least(&clock.answer_off_the_runtime(token).await.ok()?, name, count).then_some(())
+                tally_at_least(
+                    &clock.answer_off_the_runtime(token).await.ok()?,
+                    name,
+                    count,
+                )
+                .then_some(())
             })
             .await?,
         )
@@ -682,14 +713,17 @@ impl Cluster {
     /// cannot reach the count by a request that was queued first and counted after; a request counted after this
     /// call is not waited for.
     pub async fn until_wakes_served(&self, node: usize) -> Result<(), ClusterError> {
-        let requested = self.tally(node, ostrel_core::armed_waits::WAKES_REQUESTED).await?;
+        let requested = self
+            .tally(node, ostrel_core::armed_waits::WAKES_REQUESTED)
+            .await?;
         let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
         let token = self.node(node).launch_token();
         Ok(until(
             "the wake loop of a node serving the requests counted",
             GRACE,
             || async move {
-                wakes_settled(&clock.answer_off_the_runtime(token).await.ok()?, requested).then_some(())
+                wakes_settled(&clock.answer_off_the_runtime(token).await.ok()?, requested)
+                    .then_some(())
             },
         )
         .await?)
@@ -776,7 +810,12 @@ impl Cluster {
                     if node.pid().is_none() {
                         return Some(None);
                     }
-                    asleep_after(&clock.answer_off_the_runtime(token).await.ok()?.loops, label, *after).map(Some)
+                    asleep_after(
+                        &clock.answer_off_the_runtime(token).await.ok()?.loops,
+                        label,
+                        *after,
+                    )
+                    .map(Some)
                 })
                 .await?,
             );

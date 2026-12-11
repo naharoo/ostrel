@@ -538,7 +538,13 @@ fn the_wakes_are_settled_once_the_served_and_the_dropped_reach_the_requested() {
         !wakes_settled(&at(3, 1, 0), 3),
         "a request the scenario read counts however many more came"
     );
-    assert!(wakes_settled(&at(3, 3, 0), 2), "more than it read is enough");
-    assert!(wakes_settled(&Answer::default(), 0), "nothing was requested");
+    assert!(
+        wakes_settled(&at(3, 3, 0), 2),
+        "more than it read is enough"
+    );
+    assert!(
+        wakes_settled(&Answer::default(), 0),
+        "nothing was requested"
+    );
     assert!(!wakes_settled(&Answer::default(), 1));
 }

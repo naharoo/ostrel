@@ -1,4 +1,4 @@
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -56,7 +56,8 @@ fn a_nudge_runs_the_advance_once_for_each_message() {
                 .expect("the test listens");
         })
     };
-    let probe = serve(&listener, LAUNCH, Arc::new(Answer::default), advance).expect("the probe serves");
+    let probe =
+        serve(&listener, LAUNCH, Arc::new(Answer::default), advance).expect("the probe serves");
 
     nudge(probe.port()).expect("the first nudge is sent");
     nudge(probe.port()).expect("the second nudge is sent");
@@ -94,13 +95,8 @@ fn an_ask_is_answered_while_an_advance_is_still_running() {
                 .expect("the test releases the advance");
         })
     };
-    let probe =
-        serve(
-        &listener,
-        LAUNCH,
-        Arc::new(|| tallied("steps", 9)),
-        advance,
-    ).expect("the probe serves");
+    let probe = serve(&listener, LAUNCH, Arc::new(|| tallied("steps", 9)), advance)
+        .expect("the probe serves");
     nudge(probe.port()).expect("the nudge is sent");
     has_entered
         .recv_timeout(FAILURE_BOUND)
@@ -115,8 +111,13 @@ fn an_ask_is_answered_while_an_advance_is_still_running() {
 #[test]
 fn a_line_the_probe_does_not_know_is_refused_with_the_line() {
     let listener = bound();
-    let probe = serve(&listener, LAUNCH, Arc::new(Answer::default), nothing_to_advance())
-        .expect("the probe serves");
+    let probe = serve(
+        &listener,
+        LAUNCH,
+        Arc::new(Answer::default),
+        nothing_to_advance(),
+    )
+    .expect("the probe serves");
     let mut stream = TcpStream::connect(("127.0.0.1", probe.port())).expect("the probe listens");
     stream
         .write_all(b"frobnicate\n")
@@ -138,9 +139,10 @@ fn an_ask_whose_connection_is_closed_without_an_answer_is_unreadable() {
         .expect("the listener has an address")
         .port();
     let closing = std::thread::spawn(move || {
-        let (mut stream, _peer) = listener.accept().expect("the ask connects");
+        let (stream, _peer) = listener.accept().expect("the ask connects");
         let mut line = String::new();
-        std::io::BufRead::read_line(&mut std::io::BufReader::new(&stream), &mut line)
+        BufReader::new(&stream)
+            .read_line(&mut line)
             .expect("the ask is read");
         drop(stream);
     });
@@ -166,7 +168,8 @@ fn an_ask_of_a_probe_that_refuses_it_says_so() {
     let refusing = std::thread::spawn(move || {
         let (mut stream, _peer) = listener.accept().expect("the ask connects");
         let mut line = String::new();
-        std::io::BufRead::read_line(&mut std::io::BufReader::new(&stream), &mut line)
+        BufReader::new(&stream)
+            .read_line(&mut line)
             .expect("the ask is read");
         stream
             .write_all(b"refused loops\n")
@@ -192,8 +195,5 @@ fn an_ask_that_names_another_launch_is_refused_with_the_line() {
 
     let asked = ask(probe.port(), "launch-b");
 
-    assert_eq!(
-        asked,
-        Err(ProbeError::Refused("loops launch-b".to_owned()))
-    );
+    assert_eq!(asked, Err(ProbeError::Refused("loops launch-b".to_owned())));
 }
