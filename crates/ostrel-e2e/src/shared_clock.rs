@@ -152,6 +152,23 @@ impl ClockFile {
         }
     }
 
+    /// Completes once the launch `token` acknowledged a move to `reached` or later, or once it is no one to wait
+    /// for: `is_running` says its process is gone, or its probe refuses the nudge. Fails at `within` otherwise.
+    pub async fn until_acknowledged(
+        &self,
+        what: &'static str,
+        token: &str,
+        reached: Duration,
+        is_running: impl Fn() -> bool,
+        within: Duration,
+    ) -> Result<(), crate::wait::Stalled> {
+        crate::wait::until(what, within, || async {
+            let read = self.acknowledged(token).is_some_and(|read| read >= reached);
+            (read || !is_running() || self.nudge(token).is_err()).then_some(())
+        })
+        .await
+    }
+
     fn probe_path(&self, token: &str) -> PathBuf {
         self.path.with_file_name(format!("{PROBE_PREFIX}{token}"))
     }

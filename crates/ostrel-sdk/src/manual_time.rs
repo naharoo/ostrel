@@ -199,6 +199,12 @@ impl Future for Sleeping {
         if reached {
             drop(state);
             self.id = None;
+            if std::pin::pin!(tokio::task::coop::consume_budget())
+                .poll(context)
+                .is_pending()
+            {
+                return Poll::Pending;
+            }
             self.time.shared.changed.notify_waiters();
             return Poll::Ready(());
         }

@@ -66,6 +66,7 @@ struct FakeNode {
     detached: Sender<()>,
     cancels: Cancels,
     refusing_invoke: Option<tonic::Code>,
+    ending_session_with: Option<(Status, Mutex<Option<tokio::sync::oneshot::Receiver<()>>>)>,
 }
 
 impl FakeNode {
@@ -82,6 +83,7 @@ impl FakeNode {
                 detached: reports,
                 cancels,
                 refusing_invoke: None,
+                ending_session_with: None,
             },
             reported,
         )
@@ -92,6 +94,14 @@ impl FakeNode {
         let (mut node, _detaches) = Self::new();
         node.refusing_invoke = Some(code);
         node
+    }
+
+    /// A node that ends its `Session` with `status` after its `Welcome`, once the returned sender is used.
+    fn ending_a_session_with(status: Status) -> (Self, tokio::sync::oneshot::Sender<()>) {
+        let (mut node, _detaches) = Self::new();
+        let (release, released) = tokio::sync::oneshot::channel();
+        node.ending_session_with = Some((status, Mutex::new(Some(released))));
+        (node, release)
     }
 
     fn remember(&self, received: Received) {
@@ -232,15 +242,25 @@ impl Gateway for FakeNode {
             received.hello_protocol = hello.protocol;
         }
         self.remember(received);
-        Ok(Response::new(Box::pin(AnsweringSession(
-            [SessionServerFrame {
+        Ok(Response::new(Box::pin(AnsweringSession {
+            frames: [SessionServerFrame {
                 frame: Some(session_server_frame::Frame::Welcome(Welcome {
                     session_id: "session-1".to_owned(),
                     ..Welcome::default()
                 })),
             }]
             .into(),
-        ))))
+            then: self.ending_session_with.as_ref().map(|(status, released)| {
+                (
+                    status.clone(),
+                    released
+                        .lock()
+                        .expect("the test's own gate")
+                        .take()
+                        .expect("one session is opened"),
+                )
+            }),
+        })))
     }
 }
 
@@ -261,13 +281,28 @@ fn answering(frames: Vec<invoke_server_frame::Frame>) -> Answering {
     }
 }
 
-struct AnsweringSession(VecDeque<SessionServerFrame>);
+struct AnsweringSession {
+    frames: VecDeque<SessionServerFrame>,
+    then: Option<(Status, tokio::sync::oneshot::Receiver<()>)>,
+}
 
 impl Stream for AnsweringSession {
     type Item = Result<SessionServerFrame, Status>;
 
-    fn poll_next(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        Poll::Ready(self.get_mut().0.pop_front().map(Ok))
+    fn poll_next(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let answering = self.get_mut();
+        if let Some(frame) = answering.frames.pop_front() {
+            return Poll::Ready(Some(Ok(frame)));
+        }
+        let Some((_status, released)) = answering.then.as_mut() else {
+            return Poll::Ready(None);
+        };
+        match Pin::new(released).poll(context) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(_released_or_gone) => {
+                Poll::Ready(answering.then.take().map(|(status, _gate)| Err(status)))
+            }
+        }
     }
 }
 
@@ -514,6 +549,53 @@ async fn a_session_carries_the_responder_s_hello_the_token_and_the_capabilities_
             hello_sdk: SDK_NAME.to_owned(),
             hello_protocol: "ostrel.gateway.v1".to_owned(),
             ..Received::default()
+        }
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_the_node_ended_with_a_status_is_told_by_the_node_once_the_write_half_closed() {
+    let status = Status::failed_precondition("the node ended this session");
+    let (node, release) = FakeNode::ending_a_session_with(status);
+    let (_received, address) = served(node).await;
+    let rpcs = connected(address).await;
+    let mut session = (rpcs.session)(crate::responder::frames::hello(None), token())
+        .await
+        .expect("the node accepts the session");
+
+    let welcome = crate::test_support::within_real_time(
+        "the Welcome",
+        std::future::poll_fn(|context| session.incoming.as_mut().poll_next(context)),
+    )
+    .await
+    .expect("the node answers")
+    .expect("with a frame");
+    assert_eq!(
+        welcome.frame,
+        Some(session_server_frame::Frame::Welcome(Welcome {
+            session_id: "session-1".to_owned(),
+            ..Welcome::default()
+        }))
+    );
+    assert_eq!(
+        crate::responder::session::told_by_the_node(&mut session.incoming),
+        crate::responder::session::Broken::Closed,
+        "a node that has not ended the session has told nothing"
+    );
+    assert!(!session.outgoing.is_closed());
+
+    release.send(()).expect("the node still holds the gate");
+    crate::test_support::within_real_time(
+        "the write half of the session to close",
+        session.outgoing.closed(),
+    )
+    .await;
+
+    assert_eq!(
+        crate::responder::session::told_by_the_node(&mut session.incoming),
+        crate::responder::session::Broken::Rpc {
+            code: RpcCode::FailedPrecondition,
+            message: "the node ended this session".to_owned()
         }
     );
 }

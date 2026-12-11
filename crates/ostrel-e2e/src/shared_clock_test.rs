@@ -635,3 +635,98 @@ mod probe_of_a_launch {
         );
     }
 }
+
+mod until_acknowledged {
+    use super::*;
+
+    const MOVED_TO: Duration = Duration::from_secs(5);
+    const WHAT: &str = "a responder reading the moved clock";
+    const BOUND: Duration = Duration::from_millis(200);
+    const FAR: Duration = Duration::from_secs(30);
+
+    #[tokio::test]
+    async fn a_launch_that_acknowledged_the_move_is_waited_for_no_longer() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path).expect("the file is made");
+        file.acknowledge("launch-a", MOVED_TO).expect("recorded");
+
+        let waited = file
+            .until_acknowledged(WHAT, "launch-a", MOVED_TO, || true, FAR)
+            .await;
+
+        assert_eq!(waited, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_process_that_ended_before_it_recorded_its_probe_port_is_not_waited_for() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path).expect("the file is made");
+
+        let waited = file
+            .until_acknowledged(WHAT, "launch-a", MOVED_TO, || false, FAR)
+            .await;
+
+        assert_eq!(waited, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_process_that_ended_and_whose_port_another_listener_holds_is_not_waited_for() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path).expect("the file is made");
+        let holder = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a listener");
+        let port = holder.local_addr().expect("an address").port();
+        let _accepting = tokio::spawn(async move {
+            let mut kept = Vec::new();
+            while let Ok((connection, _from)) = holder.accept().await {
+                kept.push(connection);
+            }
+        });
+        file.write_probe_port("launch-a", port).expect("recorded");
+
+        let waited = file
+            .until_acknowledged(WHAT, "launch-a", MOVED_TO, || false, FAR)
+            .await;
+
+        assert_eq!(waited, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_process_still_running_that_never_acknowledges_fails_at_the_bound_naming_the_wait() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path).expect("the file is made");
+
+        let waited = file
+            .until_acknowledged(WHAT, "launch-a", MOVED_TO, || true, BOUND)
+            .await;
+
+        assert_eq!(
+            waited,
+            Err(crate::wait::Stalled {
+                what: WHAT,
+                within: BOUND
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn an_acknowledgement_of_an_earlier_move_does_not_end_the_wait() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path).expect("the file is made");
+        file.acknowledge("launch-a", Duration::from_micros(4_999_999))
+            .expect("recorded");
+
+        let waited = file
+            .until_acknowledged(WHAT, "launch-a", MOVED_TO, || true, BOUND)
+            .await;
+
+        assert_eq!(
+            waited,
+            Err(crate::wait::Stalled {
+                what: WHAT,
+                within: BOUND
+            })
+        );
+    }
+}

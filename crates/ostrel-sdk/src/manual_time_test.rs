@@ -141,3 +141,32 @@ fn a_timer_the_clock_has_not_reached_stays_asleep_when_another_is_reached() {
 
     assert_eq!(manual.due(WAIT), vec![Moment::after_start(secs(5))]);
 }
+
+/// A loop that sleeps on a moment already reached, again and again, as a product loop with a bug does.
+async fn sleeping_on_a_moment_already_reached(time: Time) {
+    loop {
+        time.sleep(WAIT, Duration::ZERO).await;
+    }
+}
+
+#[test]
+fn a_loop_of_timers_already_reached_leaves_the_runtime_a_turn_as_a_real_timer_does() {
+    let manual = ManualTime::new();
+    let time = manual.time();
+    let (ended, answered) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime");
+        runtime.block_on(async {
+            let spinner = tokio::spawn(sleeping_on_a_moment_already_reached(time));
+            tokio::task::yield_now().await;
+            spinner.abort();
+        });
+        let _answered = ended.send(());
+    });
+
+    answered
+        .recv_timeout(Duration::from_secs(10))
+        .expect("another task of the runtime ran while the loop of reached timers spun");
+}

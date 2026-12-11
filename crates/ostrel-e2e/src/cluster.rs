@@ -38,7 +38,7 @@ use crate::reaper_passes::{longest_reaper_wait, longest_sweeper_wait, passes_ove
 use crate::redis::{Limits, Redis, RedisUnavailable, Server};
 use crate::registration_credits::{renewed, served};
 use crate::responder_args::{FollowedClock, ResponderArgs};
-use crate::responder_process::ResponderProcess;
+use crate::responder_process::{Liveness, ResponderProcess};
 use crate::session_fence::{Dead, Ended, LiveSession, Surviving, the_one_live_session};
 use crate::shared_clock::{
     CLOCK_FILE_NAME, CLOCK_FILE_VAR, CLOCK_TOKEN_VAR, ClockFile, ClockFileError, FileClock,
@@ -154,6 +154,14 @@ pub struct CliRun {
     pub stderr: String,
 }
 
+/// A responder process that follows the manual clock: the launch it acknowledges the moves under, and whether
+/// its process still runs.
+#[derive(Clone)]
+struct FollowedResponder {
+    launch: String,
+    liveness: Liveness,
+}
+
 /// Nodes, Redis and the issuer of a test, and the directory the config files live in.
 pub struct Cluster {
     pub redis: Redis,
@@ -164,7 +172,7 @@ pub struct Cluster {
     /// The clocks of the callers this cluster made on its manual clock, which every move reaches.
     callers: std::sync::Mutex<Vec<Arc<FileClock>>>,
     /// The launches of the responder processes that follow the manual clock, which every move is told to.
-    responders: std::sync::Mutex<Vec<String>>,
+    responders: std::sync::Mutex<Vec<FollowedResponder>>,
     pub nodes: Vec<Node>,
     launch: Launch,
     responder_binary: PathBuf,
@@ -260,20 +268,18 @@ impl Cluster {
             caller.adopt(moved_to).map_err(ClockFileError::from)?;
         }
         let followed = lock(&self.responders).clone();
-        for launch in &followed {
-            let launch = launch.as_str();
-            // A responder that ended refuses the nudge: there is no one left to wait for.
-            until(
-                "a responder reading the moved clock",
-                GRACE,
-                || async move {
-                    let read = clock
-                        .acknowledged(launch)
-                        .is_some_and(|read| read >= moved_to);
-                    (read || clock.nudge(launch).is_err()).then_some(())
-                },
-            )
-            .await?;
+        for responder in &followed {
+            // A responder that ended is no one to wait for, however it ended: its probe may refuse, hold no
+            // port, or be held by another process that took the port.
+            clock
+                .until_acknowledged(
+                    "a responder reading the moved clock",
+                    &responder.launch,
+                    moved_to,
+                    || responder.liveness.is_running(),
+                    GRACE,
+                )
+                .await?;
         }
         for node in self.nodes.iter().filter(|node| node.pid().is_some()) {
             clock
@@ -716,7 +722,10 @@ impl Cluster {
             token: launch.clone(),
         };
         let process = ResponderProcess::start_following(&self.responder_binary, &args, &clock)?;
-        lock(&self.responders).push(launch);
+        lock(&self.responders).push(FollowedResponder {
+            launch,
+            liveness: process.liveness(),
+        });
         Ok(process)
     }
 
