@@ -779,6 +779,10 @@ async fn a_call_nobody_serves_ends_no_responders_at_once_and_not_after_the_dispa
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[expect(
+    deprecated,
+    reason = "Cancel is the only op of the example contract that the stuck handler answers"
+)]
 async fn a_responder_that_registers_right_after_a_push_is_served() -> TestResult {
     let node = Node::start().await?;
     node.push(PACKAGE, DESCRIPTOR_SET).await?;
