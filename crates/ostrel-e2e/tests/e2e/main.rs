@@ -34,6 +34,7 @@ mod drain;
 mod exact_counters;
 mod finished_attach;
 mod handler_errors;
+mod half_open;
 mod handler_trait;
 mod held_backend_call;
 mod invalid_ops;
