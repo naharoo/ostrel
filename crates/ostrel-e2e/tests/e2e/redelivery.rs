@@ -15,9 +15,10 @@ use ostrel_testkit::example_contract::{Orders, pb};
 use prost::Message as _;
 
 use crate::support::{
-    FIRST_BACKOFF, LEASE_TTL, LONGEST_CALL, Test, accepted, cluster_with, create_call,
+    LEASE_TTL, LONGEST_CALL, PAST_THE_FIRST_BACKOFF, Test, accepted, cluster_with, create_call,
     on_a_manual_clock, outcome_of, recorded, retry_policy, retrying, summed, triple,
-    until_backing_off, until_the_responder_served, with_tokens_out_of_reach_of_the_clock,
+    until_backing_off, until_the_responder_served, until_the_retry_timers_sleep,
+    with_tokens_out_of_reach_of_the_clock,
 };
 
 const REAPER_CLAIMS: &str = "ostrel_reaper_claims_total";
@@ -175,7 +176,8 @@ async fn a_call_whose_redeliveries_are_used_up_waits_in_backoff_before_its_next_
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     let waiting = recorded(&cluster, 0, call_id).await?;
     let started_while_waiting = third.settled_count(&started).await?;
-    cluster.advance_clock(FIRST_BACKOFF).await?;
+    until_the_retry_timers_sleep(&cluster).await?;
+    cluster.advance_clock(PAST_THE_FIRST_BACKOFF).await?;
     third.event("the retry starting", &started, GRACE).await?;
     third.release("held").await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;

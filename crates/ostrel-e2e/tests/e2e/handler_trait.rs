@@ -6,6 +6,7 @@ use std::error::Error;
 use std::time::Duration;
 
 use ostrel_backend::types::ExpiryKind;
+use ostrel_core::dispatch::retry_timers::RETRY_TIMER_GRACE;
 use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::config_options::{ConfigOptions, RetrySpec};
 use ostrel_e2e::node_config::{Extra, Timing};
@@ -25,14 +26,16 @@ use crate::support::{
     LONG_CALL, LONGEST_CALL, Test, accepted, cluster_serving_contracts, cluster_serving_shipping,
     cluster_with, create_call, on_a_manual_clock, options, order_call, outcome_of,
     past_the_avoiding_of_the_retry, recorded, retry_policy, retrying, summed, triple,
-    until_attempts_ended, until_backing_off, with_tokens_out_of_reach_of_the_clock,
+    until_attempts_ended, until_backing_off, until_the_retry_timers_sleep,
+    with_tokens_out_of_reach_of_the_clock,
 };
 use crate::waiting::until_in;
 
 /// How far the first advance goes: under the least the first retry waits.
 const UNDER_THE_LOWER_BOUND: Duration = Duration::from_secs(270);
-/// How far the second advance goes, which leaves the clock at the backoff and so at the upper bound.
-const TO_THE_UPPER_BOUND: Duration = Duration::from_secs(330);
+/// How far the second advance goes: to the backoff, which is the upper bound, and past the grace its retry timer
+/// waits after it.
+const PAST_THE_UPPER_BOUND: Duration = Duration::from_secs(330).saturating_add(RETRY_TIMER_GRACE);
 /// A lease no scenario of this file outlasts on the wall clock.
 const LEASE_OUT_OF_REACH: Duration = Duration::from_mins(15);
 /// An attempt timeout no delay of the machine reaches, and shorter than the deadline of the call.
@@ -57,7 +60,8 @@ async fn a_retryable_declared_error_is_retried_and_the_call_ends_with_the_later_
     until_backing_off(&cluster, call_id).await?;
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
-    cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
+    until_the_retry_timers_sleep(&cluster).await?;
+    cluster.advance_clock(PAST_THE_UPPER_BOUND).await?;
     past_the_avoiding_of_the_retry(&cluster, call_id).await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
@@ -433,7 +437,8 @@ async fn a_retryable_declared_error_of_an_op_that_retries_on_nothing_else_is_ret
     until_backing_off(&cluster, call_id).await?;
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
-    cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
+    until_the_retry_timers_sleep(&cluster).await?;
+    cluster.advance_clock(PAST_THE_UPPER_BOUND).await?;
     past_the_avoiding_of_the_retry(&cluster, call_id).await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
@@ -507,7 +512,8 @@ async fn a_cancellation_nobody_asked_for_is_a_failed_attempt_that_a_policy_retry
 
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
-    cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
+    until_the_retry_timers_sleep(&cluster).await?;
+    cluster.advance_clock(PAST_THE_UPPER_BOUND).await?;
     past_the_avoiding_of_the_retry(&cluster, call_id).await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
 

@@ -19,6 +19,7 @@ use tokio::process::Command;
 
 use crate::armed_loops::{
     asleep_after, every_instance_asleep_after, exactly_asleep_after, exactly_present,
+    instances_all_asleep,
 };
 use crate::config_options::{ADMIN_SUBJECT, OptionsError, SigningKey};
 use crate::issuer::{Issuer, IssuerError};
@@ -590,6 +591,34 @@ impl Cluster {
             },
         )
         .await?)
+    }
+
+    /// Answers once at least one instance of the loop `kind` lives on some running node and every instance of it
+    /// on every running node sleeps on its wait: for a scenario that does not know which node ended the attempt
+    /// whose retry timer a move must reach. An instance not yet announced is one a move would miss, and it does
+    /// not exist before it is armed, so a scenario arms the timer (the call backing off) before it waits here.
+    pub async fn until_instances_asleep_on_some_node(
+        &self,
+        kind: &str,
+    ) -> Result<(), ClusterError> {
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        until(
+            "the instances of a node's loop asleep on their wait",
+            GRACE,
+            || async move {
+                let mut live = 0;
+                for node in &self.nodes {
+                    if node.pid().is_none() {
+                        continue;
+                    }
+                    let loops = clock.loops(node.launch_token()).ok()?;
+                    live += instances_all_asleep(&loops, kind)?;
+                }
+                (live > 0).then_some(())
+            },
+        )
+        .await?;
+        Ok(())
     }
 
     /// As [`Cluster::until_every_instance_asleep_after`] for the first move: every live instance sleeps.

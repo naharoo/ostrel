@@ -271,7 +271,9 @@ async fn a_silent_attempt_the_policy_retries_is_retried_after_the_backoff_and_th
     .await?;
     cluster.until_credits_advertised(Orders::CREATE, 2).await?;
     let started_while_waiting = serving.settled_count(&started).await?;
-    cluster.advance_clock(FIRST_BACKOFF).await?;
+    cluster
+        .advance_clock_once_reapers_sleep(ExpiryKind::RetryDue, FIRST_BACKOFF)
+        .await?;
     serving.event("the retry starting", &started, GRACE).await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
