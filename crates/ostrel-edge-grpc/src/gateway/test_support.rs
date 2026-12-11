@@ -59,7 +59,7 @@ use crate::gateway::frame_stream::{FrameSink, FrameStream, frame_channel, next_f
 use crate::gateway::session::frames::wire_attempt;
 use crate::gateway::session::hello::MetadataSdk;
 use crate::gateway::session::use_cases::{
-    AskForClaim, AskForHeartbeat, AuthenticateSession, BeginClaim, BeginHeartbeat,
+    AskForClaim, AskForHeartbeat, AuthenticateSession, BeginClaim, BeginHeartbeat, BookResult,
     DeclareInvocationTypes, Deregister as DeregisterUseCase, DrawReportId, FinishClaim,
     NameInstance, RecordResult, Register as RegisterUseCase, RenewSessionToken, ReopenQueueWatch,
     ResponderUseCases, Resume as ResumeUseCase, Session, StoppedAttempt, TimeLeftOfInvocation,
@@ -508,6 +508,8 @@ pub(crate) struct Asked {
     /// The op and revision of each invocation the node was asked the types of, in order.
     pub(crate) typed: Vec<(OpId, RevisionNumber)>,
     pub(crate) completed: Vec<(AttemptRef, ReportedResult)>,
+    /// The attempts whose recorded result was booked in the Session, in order.
+    pub(crate) booked_results: Vec<AttemptRef>,
     pub(crate) stopped: Vec<AttemptRef>,
     pub(crate) watched: Vec<CallId>,
 }
@@ -1030,9 +1032,7 @@ impl FakeNode {
             types: self.declaring_types(),
             time_left: self.telling_time_left(),
             record_result: self.recording_results(),
-            book_result: Arc::new(|session, attempt, recorded| {
-                ResponderSessions::book_result(&mut session.registrations, attempt, recorded);
-            }),
+            book_result: self.booking_results(),
             reopen: self.reopening(),
             draw_report_id: Self::drawing_report_ids(),
         }
@@ -1434,6 +1434,14 @@ impl FakeNode {
                     .cloned()
                     .unwrap_or_default()
             })
+        })
+    }
+
+    fn booking_results(&self) -> BookResult {
+        let node = self.clone();
+        Arc::new(move |session, attempt, recorded| {
+            node.asked().booked_results.push(attempt.clone());
+            ResponderSessions::book_result(&mut session.registrations, attempt, recorded);
         })
     }
 

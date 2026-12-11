@@ -3398,3 +3398,30 @@ async fn the_result_of_an_attempt_waits_for_the_heartbeat_that_names_it_read_bef
     a_heartbeat_ack(&session.next_frame().await);
     assert_eq!(session.next_frame().await.frame, Some(accepted(&attempt)));
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_result_is_booked_in_the_session_before_its_acknowledgement_is_written() {
+    let node = FakeNode::new();
+    let sent = FRAME_BUFFER + 1;
+    for _ in 0..sent {
+        node.will_complete(Ok(()));
+    }
+    let mut session = registered_session(&node).await;
+
+    for _ in 0..sent {
+        session
+            .send(session_frame_of_result(
+                &attempt_of(CallId::generate()),
+                b"done".to_vec(),
+            ))
+            .await;
+    }
+    until_the_session_waits().await;
+
+    assert_eq!(
+        node.asked().booked_results.len(),
+        sent,
+        "the last acknowledgement does not fit the stream that nothing reads, and its result was booked before it was written"
+    );
+    session.hang_up();
+}
