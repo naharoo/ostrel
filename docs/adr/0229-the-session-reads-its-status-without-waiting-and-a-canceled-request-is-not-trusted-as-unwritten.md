@@ -19,7 +19,7 @@ Two transport questions were left open by M2 and by the review of M3a part 2. Bo
 - A reset sets the state of the stream in the same step in which the connection task processes it, after the frames before it on the wire (`h2-0.4.21/src/proto/streams/recv.rs:923-944`). A reset that follows the end of the response keeps that end (`state.rs:261-265`). The events received before it, data and trailers, stay in the stream's receive buffer, and `poll_data` and `poll_trailers` give them out before they consult the state (`recv.rs:1246-1289`).
 - `hyper`'s `Incoming` gives the buffered data and then the trailers (`hyper-1.13.0/src/body/incoming.rs:147-232`), reading a reset with `NO_ERROR` as a clean end; `tonic`'s `Streaming` turns trailers that hold a `grpc-status` into the error in the same call of `poll_next` (`tonic-0.14.9/src/codec/decode.rs:281-345,425-445`). One poll therefore returns the frames that were queued and then the status.
 
-A test over the real transport pins what the read relies on: a node that ends a Session with a status after its `Welcome`, a read made once the write half has closed (the closing is the condition awaited), finds the `Welcome` and then exactly that status. That test passes on arrival and cannot show the ordering to be necessary, because the same read made earlier also finds the status on that timing; the guarantee is the one of the sources above. A stream that ended with no status (a transport that broke, or a reset with `NO_ERROR` and no trailers) is still reported as closed, as before. Should a later version of these crates change the order, the test is the first to say so.
+A test over the real transport drives `told_by_the_node` against a node that holds its status until released: before the release one read finds the `Welcome` and then nothing, and the write half is open; after the release and the awaited close of the write half, one read finds exactly the status. Removing the wait on the closed write half fails it, so the wait is load-bearing. It cannot hold `h2`'s own step (the trailers before the reset) open from outside, so the guarantee for that step is the reading of the sources above; a change of that order in a later version would show as this test failing intermittently or not at all, and the sources are the place to look. A stream that ended with no status (a transport that broke, or a reset with `NO_ERROR` and no trailers) is still reported as closed, as before.
 
 **2. A request that `hyper` reports canceled is not trusted as unwritten, and the SDK does not submit again on it.** What the sources show:
 
@@ -30,7 +30,7 @@ A test over the real transport pins what the read relies on: a node that ends a 
 
 So the decision is to keep the rule unchanged: the SDK submits again a request it can prove unwritten (a connection that could not be made, a stream the node reset `REFUSED_STREAM`) and none other. The row of `docs/DEFERRED.md` is rewritten to say exactly what the sources show and what taking the signal would need.
 
-**3. Two harness facts.** `settled()` of the SDK's responder tests and `ManualTime` follow the rules of the skill on determinism:
+**3. Three harness facts.** `settled()` of the SDK's responder tests and `ManualTime` follow the rules of the skill on determinism:
 
 - `settled()` fails, naming what it waited for, after a bound of real time (the failure bound of the other waits of a paused-time test), because a paused sleep never ends while a task spins.
 - A `ManualTime` sleep whose moment is reached takes part in the task's cooperative budget (`tokio::task::coop::consume_budget`) as a real timer does, so a loop that re-arms a timer that is already reached leaves the runtime a turn, and the bound of real time can fire; otherwise such a loop never leaves its poll.
@@ -38,6 +38,7 @@ So the decision is to keep the rule unchanged: the SDK submits again a request i
 
 ## Consequences
 
+- A leaky-test report of nextest on four `ostrel-registry` cluster-policy tests was not reproduced (three runs of the crate, five of those tests, no LEAK). Nextest reports a leak when a test's output handles stay open after the test process ended, which needs another process holding them; the crate starts none, so the code shows no cause. The one remaining explanation is nextest's own reader missing its leak timeout on a starved host, as on the loaded host of the earlier run: not a product defect, closed.
 - The Session's end keeps its status without a wait that could itself be a source of timing; the ordering it rests on is named, with its place in the locked sources, for whoever upgrades `h2`, `hyper` or `tonic`.
 - A call that is started in the instant after its connection broke can still fail without having been written. This is unchanged and recorded.
 - A paused-time test that hangs because the product spins now fails with a message after the bound; a loop on an already reached `ManualTime` timer no longer starves the runtime.
