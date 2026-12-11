@@ -579,7 +579,7 @@ fn a_reported_change_of_the_contracts_names_its_sequence_when_a_subscriber_is_gi
 #[derive(Default)]
 struct Calls(Vec<Vec<u8>>);
 
-impl std::io::Write for Calls {
+impl Write for Calls {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         self.0.push(bytes.to_vec());
         Ok(bytes.len())
@@ -608,7 +608,7 @@ struct Short {
     taken: Vec<u8>,
 }
 
-impl std::io::Write for Short {
+impl Write for Short {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         let taken = bytes.len().min(self.limit);
         self.taken.extend_from_slice(&bytes[..taken]);
