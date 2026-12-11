@@ -894,7 +894,8 @@ fn unclaimed_failure(call_id: CallId, attempt: u32, next: Next) -> Resolve {
 
 #[tokio::test]
 async fn the_fake_answers_stale_to_a_failure_of_an_attempt_that_is_not_the_current_one() {
-    let backend = FakeBackend::new(backend_clock());
+    let time = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&time));
     let call = dispatchable_call();
     backend.admit(call.clone()).await.unwrap();
     let retry_at = Ts::try_from(backend_now().unix_micros() + 5_000_000).unwrap();
@@ -917,6 +918,7 @@ async fn the_fake_answers_stale_to_a_failure_of_an_attempt_that_is_not_the_curre
     }
 
     assert_eq!(backend.state_of(&call.call_id), Some(CallState::Backoff));
+    time.advance(Duration::from_secs(5)).unwrap();
     assert!(matches!(
         backend
             .resolve(unclaimed_failure(call.call_id, 2, Next::Final))

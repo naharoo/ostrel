@@ -2884,8 +2884,8 @@ fn reselect_in(
 }
 
 /// Whether a failure of `attempt` applies to the call: it is the current one of a call that has claimed nothing
-/// and is not queued, whose wait if it waits has ended unless the failure is `INCOMPLETE`, and Backend time is
-/// before the deadline.
+/// and is not queued, whose wait if it waits has ended unless the failure is `INCOMPLETE`, whose retry if it backs
+/// off is due, and Backend time is before the deadline.
 fn unclaimed_attempt_is_failable(
     state: &FakeState,
     call_id: &CallId,
@@ -2901,6 +2901,11 @@ fn unclaimed_attempt_is_failable(
             && (outcome.code() == OutcomeCode::Incomplete
                 || stored.wait_until.is_none_or(|until| until <= now))
             && now < stored.call.deadline
+            && (stored.state != CallState::Backoff
+                || state
+                    .expiry
+                    .get(&retry_due_key(*call_id))
+                    .is_none_or(|(_, due)| *due <= now))
     })
 }
 
