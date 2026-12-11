@@ -54,7 +54,12 @@ pub(crate) async fn serve<F>(
     (branches, progress): (BranchFrames, ProgressFrames),
     sink: &FrameSink<InvokeServerFrame>,
 ) {
-    let mut keepalive_due = service.waits.keepalive.sleep(service.keepalive_interval);
+    let keepalive_wait = service.waits.keepalive.for_instance(attachment.call_id());
+    let poll_wait = service
+        .waits
+        .attachment_poll
+        .for_instance(attachment.call_id());
+    let mut keepalive_due = keepalive_wait.sleep(service.keepalive_interval);
     let mut drain = service.drain.clone();
     let mut sent = Sent {
         given: Given::of(branches),
@@ -70,11 +75,11 @@ pub(crate) async fn serve<F>(
             Read::Again { after } => after,
         };
         tokio::select! {
-            () = service.waits.attachment_poll.sleep(after) => {}
+            () = poll_wait.sleep(after) => {}
             () = watch.changed() => {}
             () = drain.drained() => return sink.end_with(moved()).await,
             () = &mut keepalive_due => {
-                keepalive_due = service.waits.keepalive.sleep(service.keepalive_interval);
+                keepalive_due = keepalive_wait.sleep(service.keepalive_interval);
                 if sink.send(keepalive()).await.is_err() {
                     return;
                 }

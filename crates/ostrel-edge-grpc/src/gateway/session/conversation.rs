@@ -135,7 +135,11 @@ async fn exchange(
     mut frames: ClientFrames<wire::SessionClientFrame>,
     sink: &FrameSink<wire::SessionServerFrame>,
 ) {
-    let mut claim_tick = service.waits.claim.sleep(service.claim_interval);
+    let claim_wait = service
+        .waits
+        .claim
+        .for_instance(&session.instance.session_id);
+    let mut claim_tick = claim_wait.sleep(service.claim_interval);
     let mut drain = service.drain.clone();
     let mut stops = service.stops.listen();
     let mut draining_responder = false;
@@ -155,7 +159,7 @@ async fn exchange(
             () = drain.drained() => Woke::Drained,
             reg_id = when_continuing(continuing) => Woke::Continuing(reg_id),
             () = &mut claim_tick => {
-                claim_tick = service.waits.claim.sleep(service.claim_interval);
+                claim_tick = claim_wait.sleep(service.claim_interval);
                 Woke::ClaimDue
             }
             reg_id = session.registrations.next_wake() => Woke::Queued(reg_id),
