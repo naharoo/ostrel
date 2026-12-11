@@ -4,8 +4,7 @@ use std::path::{Path, PathBuf};
 
 /// The file the node of run `run` of `benchmark` on `backend` writes its profile to, in `directory`.
 pub fn file_of(directory: &Path, backend: &str, benchmark: &str, run: usize) -> PathBuf {
-    let _ = (backend, benchmark, run);
-    directory.to_path_buf()
+    directory.join(format!("{backend}-{benchmark}-run{run}.folded"))
 }
 
 #[cfg(test)]

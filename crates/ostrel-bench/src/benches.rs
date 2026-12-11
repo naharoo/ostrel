@@ -76,8 +76,8 @@ pub(crate) async fn timed(client: &Client, call: Call) -> Result<Duration, Bench
 }
 
 /// Unary calls to a Responder that answers at once: one at a time for the latency a call adds, and with
-/// [`CALLS_IN_FLIGHT`] in flight for the rate a node sustains.
-pub(crate) async fn unary(rig: &Rig, calls: usize) -> Result<Vec<Row>, BenchError> {
+/// [`CALLS_IN_FLIGHT`] in flight for the rate a node sustains; without `serially` only the second.
+pub(crate) async fn unary(rig: &Rig, calls: usize, serially: bool) -> Result<Vec<Row>, BenchError> {
     let client = &rig.client;
     for call in 0..WARM_UP_CALLS {
         timed(
@@ -88,7 +88,7 @@ pub(crate) async fn unary(rig: &Rig, calls: usize) -> Result<Vec<Row>, BenchErro
     }
     let mut one_at_a_time = Vec::with_capacity(calls);
     let began = Instant::now();
-    for call in 0..calls {
+    for call in (0..calls).take(if serially { calls } else { 0 }) {
         let order = Behaviour::Answer.order_id(&format!("serial-{call}"));
         one_at_a_time.push(timed(client, issue_call(&order)?).await?);
     }
@@ -116,13 +116,17 @@ pub(crate) async fn unary(rig: &Rig, calls: usize) -> Result<Vec<Row>, BenchErro
         report_commands(&before, &after, storm_took)?;
     }
 
+    let stormed = summarize(
+        &format!("unary call, {CALLS_IN_FLIGHT} in flight"),
+        &stormed,
+        Some(storm_took),
+    )?;
+    if !serially {
+        return Ok(vec![stormed]);
+    }
     Ok(vec![
         summarize("unary call, 1 in flight", &one_at_a_time, Some(serial_took))?,
-        summarize(
-            &format!("unary call, {CALLS_IN_FLIGHT} in flight"),
-            &stormed,
-            Some(storm_took),
-        )?,
+        stormed,
     ])
 }
 

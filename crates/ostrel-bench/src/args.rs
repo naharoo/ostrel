@@ -104,6 +104,7 @@ impl Options {
                 "--runs" => options.runs = runs(&value)?,
                 "--connections" => options.connections = connections_to_open(&value)?,
                 "--responders" => options.responders = responders(&value)?,
+                "--profile" => options.profile = Some(value.into()),
                 _unknown => return Err(ArgsError::Unknown(flag)),
             }
         }
