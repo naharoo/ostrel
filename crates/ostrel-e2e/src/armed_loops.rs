@@ -134,8 +134,9 @@ pub fn tally_at_least(answer: &Answer, name: &str, count: u64) -> bool {
 
 /// Whether the wake loop served or dropped, in all, at least `requested` of the requests registrations counted.
 pub fn wakes_settled(answer: &Answer, requested: u64) -> bool {
-    let _ = (answer, requested);
-    false
+    let tally = |name| answer.tallies.get(name).copied().unwrap_or(0);
+    tally(ostrel_core::armed_waits::WAKES_SERVED) + tally(ostrel_core::armed_waits::WAKES_DROPPED)
+        >= requested
 }
 
 /// The generation the loop `label` sleeps at, if it sleeps: when it has several live instances, if every one

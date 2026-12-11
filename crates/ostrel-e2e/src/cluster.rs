@@ -674,14 +674,23 @@ impl Cluster {
         )
     }
 
-    /// Answers once the wake loop of `node` served every wake request a registration queued before this call. A
-    /// registration queues its request before it is answered, so a scenario that has seen its responder registered
-    /// on `node` has a request counted; a request queued after this call is not waited for, and one still in
-    /// flight at it is.
+    /// Answers once the wake loop of `node` served or dropped every wake request a registration counted before this
+    /// call. A registration counts its request before it queues it and queues it before it is answered, so a
+    /// scenario that has seen its responder registered on `node` has a request counted, and the served and dropped
+    /// cannot reach the count by a request that was queued first and counted after; a request counted after this
+    /// call is not waited for.
     pub async fn until_wakes_served(&self, node: usize) -> Result<(), ClusterError> {
         let requested = self.tally(node, ostrel_core::armed_waits::WAKES_REQUESTED)?;
-        self.until_tally_at_least(node, ostrel_core::armed_waits::WAKES_SERVED, requested)
-            .await
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        let token = self.node(node).launch_token();
+        Ok(until(
+            "the wake loop of a node serving the requests counted",
+            GRACE,
+            || async move {
+                wakes_settled(&clock.answer(token).ok()?, requested).then_some(())
+            },
+        )
+        .await?)
     }
 
     /// The number of membership notifications of `op` that the waiters of `node` finished handling.
