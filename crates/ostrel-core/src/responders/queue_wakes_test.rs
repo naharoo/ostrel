@@ -972,12 +972,15 @@ async fn the_hub_that_serves_arms_a_timer_on_its_clock_for_a_held_wake_and_passe
 #[tokio::test(start_paused = true)]
 async fn the_hub_announces_the_wait_for_a_held_wake_while_it_sleeps_and_not_after_it_passed_the_wake_on()
  {
-    use crate::armed_waits::{Armed, QUEUE_WAKE_HOLD_LABEL, Waits};
+    use crate::armed_waits::{Armed, QUEUE_WAKE_HOLD_LABEL, Slot, Waits};
 
     let announced = || {
         Waits::process()
             .snapshot()
-            .get(QUEUE_WAKE_HOLD_LABEL)
+            .get(&Slot {
+                label: QUEUE_WAKE_HOLD_LABEL.to_owned(),
+                id: 0,
+            })
             .copied()
     };
     let mut node = Node::new();

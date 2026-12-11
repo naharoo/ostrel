@@ -12,7 +12,7 @@ use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, Ts};
 use tokio::sync::mpsc;
 
 use super::{DispatchError, Dispatched, Dispatcher};
-use crate::armed_waits::{RETRY_TIMER_KIND, announced, instance};
+use crate::armed_waits::{Instance, RETRY_TIMER_KIND, instance};
 use crate::node_clock::instant_after;
 
 /// How long after its instant a retry timer wakes: the Backend's own reaper owns the retry until then.
@@ -159,7 +159,7 @@ impl Dispatcher<'_> {
                     if let Some((_, replaced)) = handles.insert(key.clone(), (generation, handle)) {
                         replaced.abort();
                     }
-                    let timer = Abortable::new(self.fire(retry, generation), registration);
+                    let timer = Abortable::new(self.fire(retry), registration);
                     sleeping.push(async move { (key, generation, timer.await) });
                 }
                 Some((key, timed, _)) = sleeping.next(), if !sleeping.is_empty() => {
@@ -172,14 +172,12 @@ impl Dispatcher<'_> {
     }
 
     /// Waits for the retry's instant, then dispatches it. A failure is the reaper's to finish. The timer is
-    /// announced as an instance for as long as it lives, named by its call, its branch and the number of its
-    /// arming.
-    async fn fire(&self, retry: ArmedRetry, arming: u64) {
-        let label = format!(
-            "{RETRY_TIMER_KIND}:{}/{}#{arming}",
+    /// announced as an instance for as long as it lives, named by its call and its branch.
+    async fn fire(&self, retry: ArmedRetry) {
+        let announcing = instance(&format!(
+            "{RETRY_TIMER_KIND}:{}/{}",
             retry.call_id, retry.branch
-        );
-        let _instance = instance(&label);
+        ));
         let wakes_at = Ts::try_from(
             retry
                 .at
@@ -189,7 +187,7 @@ impl Dispatcher<'_> {
         let Ok(wakes_at) = wakes_at else {
             return;
         };
-        if !self.sleep_until_backend_time(wakes_at, &label).await {
+        if !self.sleep_until_backend_time(wakes_at, &announcing).await {
             return;
         }
         match self.retry_timer_due(&retry).await {
@@ -206,7 +204,7 @@ impl Dispatcher<'_> {
 
     /// Sleeps on the node's clock until Backend time reaches `at`, reading the offset again after each sleep
     /// since it can move; false when Backend time cannot be read or the sleep cannot be expressed.
-    async fn sleep_until_backend_time(&self, at: Ts, label: &str) -> bool {
+    async fn sleep_until_backend_time(&self, at: Ts, announcing: &Instance) -> bool {
         loop {
             let Ok(now) = self.clock.backend_now() else {
                 return false;
@@ -223,7 +221,9 @@ impl Dispatcher<'_> {
             else {
                 return false;
             };
-            announced(&label, self.clock.local().sleep_until(wake_at)).await;
+            announcing
+                .announced(self.clock.local().sleep_until(wake_at))
+                .await;
         }
     }
 }

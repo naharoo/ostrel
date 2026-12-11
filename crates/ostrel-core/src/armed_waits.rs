@@ -12,19 +12,29 @@ use std::future::Future;
 use ostrel_backend::types::ExpiryKind;
 
 #[cfg(feature = "test-clock")]
-pub use announcing::{Armed, Instance, Waits};
+pub use announcing::{Armed, Instance, Slot, Waits};
 
-/// A loop instance that lives as long as this value: while it lives its label is in the set of the process.
+/// A loop instance that lives as long as this value: while it lives it has an entry of its own in the set of the
+/// process, which no other instance of its label shares.
 #[cfg(not(feature = "test-clock"))]
 #[derive(Debug)]
 pub struct Instance;
+
+#[cfg(not(feature = "test-clock"))]
+impl Instance {
+    /// Awaits `wait`.
+    pub async fn announced<F: Future>(&self, wait: F) -> F::Output {
+        wait.await
+    }
+}
 
 /// The label of one instance of a kind of loop that has many at once, such as the keepalive of one call stream.
 pub fn instance_label(kind: &str, id: &impl Display) -> String {
     format!("{kind}:{id}")
 }
 
-/// Registers the loop instance `label` in the set of the process until the value returned is dropped.
+/// Registers a loop instance named `label` in the set of the process until the value returned is dropped. Two
+/// instances of one label are two entries.
 pub fn instance(label: &(dyn Display + Sync)) -> Instance {
     #[cfg(feature = "test-clock")]
     return Waits::process().instance(&label.to_string());
@@ -64,8 +74,7 @@ pub const BACKEND_PROBE_LABEL: &str = "backend-probe";
 /// The label of the loop that passes on a wake a registration did not begin to claim within the hold.
 pub const QUEUE_WAKE_HOLD_LABEL: &str = "queue-wake-hold";
 
-/// The kind of the loops that time one retry each: an instance is `retry-timer:<call id>/<branch>#<n>`, `n`
-/// the number of the arming, so a timer that a later arming replaced cannot take its replacement's entry away.
+/// The kind of the loops that time one retry each: an instance is `retry-timer:<call id>/<branch>`.
 pub const RETRY_TIMER_KIND: &str = "retry-timer";
 
 /// The label of the loops that send an open call stream its `Keepalive` frames.
@@ -77,8 +86,8 @@ pub const SESSION_CLAIM_LABEL: &str = "session-claim";
 /// The label of the loops that read again a call a stream waits on.
 pub const ATTACHMENT_POLL_LABEL: &str = "attachment-poll";
 
-/// Awaits `wait`, announced under `label` in the set of the process. Without the `test-clock` feature it only
-/// awaits `wait`.
+/// Awaits `wait`, announced as the one loop `label` in the set of the process. Without the `test-clock` feature it
+/// only awaits `wait`. A loop that has instances announces through its [`Instance`].
 pub async fn announced<F: Future>(label: &(dyn Display + Sync), wait: F) -> F::Output {
     #[cfg(feature = "test-clock")]
     return Waits::process().announced(&label.to_string(), wait).await;
@@ -92,8 +101,10 @@ pub async fn announced<F: Future>(label: &(dyn Display + Sync), wait: F) -> F::O
 #[cfg(feature = "test-clock")]
 mod announcing {
     use std::collections::BTreeMap;
+    use std::fmt;
     use std::future::Future;
     use std::pin::pin;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
     use std::task::{Context, Wake, Waker};
 
@@ -106,12 +117,29 @@ mod announcing {
         pub asleep: bool,
     }
 
-    type Loops = Arc<Mutex<BTreeMap<String, Armed>>>;
+    /// The entry of one loop: its label, and the id of the instance, which is 0 for a loop that has no instances.
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    pub struct Slot {
+        pub label: String,
+        pub id: u64,
+    }
+
+    impl fmt::Display for Slot {
+        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            match self.id {
+                0 => formatter.write_str(&self.label),
+                id => write!(formatter, "{}#{id}", self.label),
+            }
+        }
+    }
+
+    type Loops = Arc<Mutex<BTreeMap<Slot, Armed>>>;
 
     /// The announced loops of a set, which a process shares.
     #[derive(Debug, Default)]
     pub struct Waits {
         loops: Loops,
+        instances: AtomicU64,
     }
 
     impl Waits {
@@ -125,62 +153,86 @@ mod announcing {
             &PROCESS
         }
 
-        /// Every loop announced so far, by label.
-        pub fn snapshot(&self) -> BTreeMap<String, Armed> {
+        /// Every loop announced so far, by entry.
+        pub fn snapshot(&self) -> BTreeMap<Slot, Armed> {
             lock(&self.loops).clone()
         }
 
-        /// Registers a loop instance under `label` until the value returned is dropped.
+        /// Registers a loop instance named `label`, which has an entry of its own until the value returned is
+        /// dropped.
         pub fn instance(&self, label: &str) -> Instance {
-            lock(&self.loops).entry(label.to_owned()).or_insert(Armed {
-                generation: 0,
-                asleep: false,
-            });
+            let slot = Slot {
+                label: label.to_owned(),
+                id: self.instances.fetch_add(1, Ordering::Relaxed) + 1,
+            };
+            lock(&self.loops).insert(
+                slot.clone(),
+                Armed {
+                    generation: 0,
+                    asleep: false,
+                },
+            );
             Instance {
                 loops: Arc::clone(&self.loops),
-                label: label.to_owned(),
+                slot,
             }
         }
 
-        /// Awaits `wait`, announcing it under `label` once it is registered with its clock.
+        /// Awaits `wait`, announcing it as the one loop `label` once it is registered with its clock.
         ///
         /// The loop is asleep from then until the clock wakes the wait, which the waker the wait is polled
         /// with notes at the move itself: a reader that sees the move acknowledged sees the loop awake, even
         /// before the loop has run again. A wait woken before it was announced is announced awake.
         pub async fn announced<F: Future>(&self, label: &str, wait: F) -> F::Output {
-            let mut wait = pin!(wait);
-            let flare = Arc::new(Flare {
-                loops: Arc::clone(&self.loops),
+            let slot = Slot {
                 label: label.to_owned(),
-                state: Mutex::new(Sleep::Unannounced),
-                inner: Mutex::new(None),
-            });
-            let _announcement = Announcement { flare: &flare };
-            std::future::poll_fn(|context| {
-                *lock(&flare.inner) = Some(context.waker().clone());
-                let waker = Waker::from(Arc::clone(&flare));
-                let polled = wait.as_mut().poll(&mut Context::from_waker(&waker));
-                if polled.is_pending() {
-                    flare.announce();
-                } else {
-                    flare.finished();
-                }
-                polled
-            })
-            .await
+                id: 0,
+            };
+            announce(&self.loops, slot, wait).await
         }
     }
 
-    /// A loop instance alive in a set: its label is in the set from its creation until it is dropped.
+    async fn announce<F: Future>(loops: &Loops, slot: Slot, wait: F) -> F::Output {
+        let mut wait = pin!(wait);
+        let flare = Arc::new(Flare {
+            loops: Arc::clone(loops),
+            slot,
+            state: Mutex::new(Sleep::Unannounced),
+            inner: Mutex::new(None),
+        });
+        let _announcement = Announcement { flare: &flare };
+        std::future::poll_fn(|context| {
+            *lock(&flare.inner) = Some(context.waker().clone());
+            let waker = Waker::from(Arc::clone(&flare));
+            let polled = wait.as_mut().poll(&mut Context::from_waker(&waker));
+            if polled.is_pending() {
+                flare.announce();
+            } else {
+                flare.finished();
+            }
+            polled
+        })
+        .await
+    }
+
+    /// A loop instance alive in a set: its entry is in the set from its creation until it is dropped, and no
+    /// other instance, of its label or any other, shares it.
     #[derive(Debug)]
     pub struct Instance {
         loops: Loops,
-        label: String,
+        slot: Slot,
+    }
+
+    impl Instance {
+        /// Awaits `wait`, announcing it as this instance does [`Waits::announced`] a loop.
+        pub async fn announced<F: Future>(&self, wait: F) -> F::Output {
+            announce(&self.loops, self.slot.clone(), wait).await
+        }
     }
 
     impl Drop for Instance {
         fn drop(&mut self) {
-            lock(&self.loops).remove(&self.label);
+            lock(&self.loops).remove(&self.slot);
         }
     }
 
@@ -194,7 +246,7 @@ mod announcing {
 
     struct Flare {
         loops: Loops,
-        label: String,
+        slot: Slot,
         state: Mutex<Sleep>,
         inner: Mutex<Option<Waker>>,
     }
@@ -208,7 +260,7 @@ mod announcing {
                 Sleep::WokenBeforeAnnounced => false,
                 Sleep::Asleep | Sleep::Over => return,
             };
-            let armed = loops.entry(self.label.clone()).or_insert(Armed {
+            let armed = loops.entry(self.slot.clone()).or_insert(Armed {
                 generation: 0,
                 asleep: false,
             });
@@ -223,7 +275,7 @@ mod announcing {
             match *state {
                 Sleep::Unannounced => *state = Sleep::WokenBeforeAnnounced,
                 Sleep::Asleep => {
-                    if let Some(armed) = loops.get_mut(&self.label) {
+                    if let Some(armed) = loops.get_mut(&self.slot) {
                         armed.asleep = false;
                     }
                     *state = Sleep::Over;

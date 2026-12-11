@@ -1111,46 +1111,41 @@ mod arming_by_a_dispatch {
 
 #[cfg(feature = "test-clock")]
 mod announced {
-    use std::collections::BTreeMap;
-
     use super::*;
     use crate::armed_waits::{Armed, RETRY_TIMER_KIND, Waits};
 
-    fn instances_of(node: &Node) -> BTreeMap<String, Armed> {
-        let prefix = format!("{RETRY_TIMER_KIND}:{}/", node.fixture.call_id);
+    fn instances_of(node: &Node) -> Vec<Armed> {
+        let label = format!(
+            "{RETRY_TIMER_KIND}:{}/{}",
+            node.fixture.call_id,
+            Branch::Unicast
+        );
         Waits::process()
             .snapshot()
             .into_iter()
-            .filter(|(label, _armed)| label.starts_with(&prefix))
+            .filter(|(slot, _armed)| slot.label == label)
+            .map(|(_slot, armed)| armed)
             .collect()
-    }
-
-    fn label_of(node: &Node, arming: u64) -> String {
-        format!(
-            "{RETRY_TIMER_KIND}:{}/{}#{arming}",
-            node.fixture.call_id,
-            Branch::Unicast
-        )
     }
 
     /// Yields until the timers of the call are exactly `wanted`, and fails with what they were when they never
     /// are.
-    async fn until_instances(node: &Node, wanted: &BTreeMap<String, Armed>) {
+    async fn until_instances(node: &Node, wanted: &[Armed]) {
         for _ in 0..YIELDS_BEFORE_GIVING_UP {
-            if instances_of(node) == *wanted {
+            if instances_of(node) == wanted {
                 return;
             }
             tokio::task::yield_now().await;
         }
         assert_eq!(
             instances_of(node),
-            *wanted,
+            wanted,
             "the timers announced never became what the scenario waited for"
         );
     }
 
-    fn one(label: String, armed: Armed) -> BTreeMap<String, Armed> {
-        BTreeMap::from([(label, armed)])
+    fn one(armed: Armed) -> Vec<Armed> {
+        vec![armed]
     }
 
     #[tokio::test]
@@ -1163,13 +1158,10 @@ mod announced {
             timers.arm(node.armed());
             until_instances(
                 &node,
-                &one(
-                    label_of(&node, 1),
-                    Armed {
-                        generation: 1,
-                        asleep: true,
-                    },
-                ),
+                &one(Armed {
+                    generation: 1,
+                    asleep: true,
+                }),
             )
             .await;
         })
@@ -1186,18 +1178,15 @@ mod announced {
             timers.arm(node.armed());
             until_instances(
                 &node,
-                &one(
-                    label_of(&node, 1),
-                    Armed {
-                        generation: 1,
-                        asleep: true,
-                    },
-                ),
+                &one(Armed {
+                    generation: 1,
+                    asleep: true,
+                }),
             )
             .await;
             node.advance_to(fires_at(due));
             assert!(node.until_state(CallState::Queued).await);
-            until_instances(&node, &BTreeMap::new()).await;
+            until_instances(&node, &[]).await;
         })
         .await;
     }
@@ -1212,13 +1201,10 @@ mod announced {
             timers.arm(node.armed());
             until_instances(
                 &node,
-                &one(
-                    label_of(&node, 2),
-                    Armed {
-                        generation: 1,
-                        asleep: true,
-                    },
-                ),
+                &one(Armed {
+                    generation: 1,
+                    asleep: true,
+                }),
             )
             .await;
         })
@@ -1235,13 +1221,10 @@ mod announced {
                 timers.arm(node.armed());
                 until_instances(
                     &node,
-                    &one(
-                        label_of(&node, 1),
-                        Armed {
-                            generation: 1,
-                            asleep: true,
-                        },
-                    ),
+                    &one(Armed {
+                        generation: 1,
+                        asleep: true,
+                    }),
                 )
                 .await;
                 instances_of(&node).len()
@@ -1250,7 +1233,7 @@ mod announced {
 
         assert_eq!(
             (live, instances_of(&node)),
-            (1, BTreeMap::new()),
+            (1, Vec::new()),
             "one timer slept while the node served, and none is announced once it stopped"
         );
     }

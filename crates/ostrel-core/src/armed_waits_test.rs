@@ -24,6 +24,13 @@ fn armed(generation: u64, asleep: bool) -> Armed {
     Armed { generation, asleep }
 }
 
+fn slot(label: &str, id: u64) -> Slot {
+    Slot {
+        label: label.to_owned(),
+        id,
+    }
+}
+
 #[test]
 fn a_wait_nobody_polled_is_not_announced() {
     let waits = Waits::new();
@@ -43,7 +50,7 @@ fn a_wait_registered_with_the_clock_is_asleep_at_its_first_generation() {
 
     assert_eq!(
         waits.snapshot(),
-        BTreeMap::from([("loop".to_owned(), armed(1, true))])
+        BTreeMap::from([(slot("loop", 0), armed(1, true))])
     );
     assert_eq!(clock.sleepers(), 1);
 }
@@ -59,7 +66,7 @@ fn the_clock_reaching_the_wait_ends_the_sleep_before_the_loop_runs_again() {
 
     assert_eq!(
         waits.snapshot(),
-        BTreeMap::from([("loop".to_owned(), armed(1, false))]),
+        BTreeMap::from([(slot("loop", 0), armed(1, false))]),
         "a harness that read the loop as asleep after the move would move the clock again before the loop read it"
     );
     assert_eq!(poll(wait.as_mut()), Poll::Ready(()));
@@ -78,7 +85,7 @@ fn a_clock_that_stops_short_of_the_wait_leaves_the_loop_asleep() {
 
     assert_eq!(
         waits.snapshot(),
-        BTreeMap::from([("loop".to_owned(), armed(1, true))])
+        BTreeMap::from([(slot("loop", 0), armed(1, true))])
     );
 }
 
@@ -97,7 +104,7 @@ fn the_next_wait_of_a_label_is_its_next_generation() {
 
     assert_eq!(
         waits.snapshot(),
-        BTreeMap::from([("loop".to_owned(), armed(2, true))])
+        BTreeMap::from([(slot("loop", 0), armed(2, true))])
     );
 }
 
@@ -123,7 +130,7 @@ fn a_wait_dropped_before_the_clock_reached_it_is_not_asleep() {
 
     assert_eq!(
         waits.snapshot(),
-        BTreeMap::from([("loop".to_owned(), armed(1, false))])
+        BTreeMap::from([(slot("loop", 0), armed(1, false))])
     );
 }
 
@@ -169,7 +176,7 @@ fn a_move_between_registering_the_wait_and_announcing_it_leaves_the_loop_not_asl
 
     assert_eq!(
         waits.snapshot(),
-        BTreeMap::from([("loop".to_owned(), armed(1, false))]),
+        BTreeMap::from([(slot("loop", 0), armed(1, false))]),
         "the clock reached the wait before it was announced, so announcing it asleep would be false"
     );
     assert_eq!(poll(wait.as_mut()), Poll::Ready(()));
@@ -189,8 +196,8 @@ fn loops_of_different_labels_are_announced_apart() {
     assert_eq!(
         waits.snapshot(),
         BTreeMap::from([
-            ("one".to_owned(), armed(1, false)),
-            ("other".to_owned(), armed(1, true)),
+            (slot("one", 0), armed(1, false)),
+            (slot("other", 0), armed(1, true)),
         ])
     );
 }
@@ -212,7 +219,7 @@ fn the_wait_of_the_process_is_announced_in_its_own_set() {
     assert_eq!(poll(wait.as_mut()), Poll::Pending);
 
     assert_eq!(
-        Waits::process().snapshot().get(label).copied(),
+        Waits::process().snapshot().get(&slot(label, 0)).copied(),
         Some(armed(1, true))
     );
 }
@@ -230,7 +237,7 @@ fn an_instance_is_live_and_awake_before_its_loop_sleeps() {
 
     assert_eq!(
         waits.snapshot(),
-        BTreeMap::from([("keepalive:a".to_owned(), armed(0, false))])
+        BTreeMap::from([(slot("keepalive:a", 1), armed(0, false))])
     );
 }
 
@@ -239,12 +246,12 @@ fn an_instance_that_ends_leaves_no_entry_whatever_it_slept_through() {
     let waits = Waits::new();
     let clock = clock();
     {
-        let _instance = waits.instance("keepalive:a");
-        let mut first = pin!(waits.announced("keepalive:a", wait_on(&clock, WAIT)));
+        let instance = waits.instance("keepalive:a");
+        let mut first = pin!(instance.announced(wait_on(&clock, WAIT)));
         assert_eq!(poll(first.as_mut()), Poll::Pending);
         clock.advance(WAIT).unwrap();
         assert_eq!(poll(first.as_mut()), Poll::Ready(()));
-        let mut second = pin!(waits.announced("keepalive:a", wait_on(&clock, WAIT)));
+        let mut second = pin!(instance.announced(wait_on(&clock, WAIT)));
         assert_eq!(poll(second.as_mut()), Poll::Pending);
     }
 
@@ -252,21 +259,41 @@ fn an_instance_that_ends_leaves_no_entry_whatever_it_slept_through() {
 }
 
 #[test]
+fn the_next_wait_of_an_instance_is_its_next_generation() {
+    let waits = Waits::new();
+    let clock = clock();
+    let instance = waits.instance("keepalive:a");
+    {
+        let mut first = pin!(instance.announced(wait_on(&clock, WAIT)));
+        assert_eq!(poll(first.as_mut()), Poll::Pending);
+        clock.advance(WAIT).unwrap();
+        assert_eq!(poll(first.as_mut()), Poll::Ready(()));
+    }
+    let mut second = pin!(instance.announced(wait_on(&clock, WAIT)));
+    assert_eq!(poll(second.as_mut()), Poll::Pending);
+
+    assert_eq!(
+        waits.snapshot(),
+        BTreeMap::from([(slot("keepalive:a", 1), armed(2, true))])
+    );
+}
+
+#[test]
 fn of_two_instances_the_one_dropped_mid_sleep_leaves_the_other_asleep() {
     let waits = Waits::new();
     let clock = clock();
-    let _other = waits.instance("keepalive:b");
-    let mut other = pin!(waits.announced("keepalive:b", wait_on(&clock, WAIT)));
-    assert_eq!(poll(other.as_mut()), Poll::Pending);
+    let other = waits.instance("keepalive:b");
+    let mut other_wait = pin!(other.announced(wait_on(&clock, WAIT)));
+    assert_eq!(poll(other_wait.as_mut()), Poll::Pending);
     {
-        let _dropped = waits.instance("keepalive:a");
-        let mut dropped = pin!(waits.announced("keepalive:a", wait_on(&clock, WAIT)));
-        assert_eq!(poll(dropped.as_mut()), Poll::Pending);
+        let dropped = waits.instance("keepalive:a");
+        let mut dropped_wait = pin!(dropped.announced(wait_on(&clock, WAIT)));
+        assert_eq!(poll(dropped_wait.as_mut()), Poll::Pending);
     }
 
     assert_eq!(
         waits.snapshot(),
-        BTreeMap::from([("keepalive:b".to_owned(), armed(1, true))])
+        BTreeMap::from([(slot("keepalive:b", 1), armed(1, true))])
     );
 }
 
@@ -274,47 +301,84 @@ fn of_two_instances_the_one_dropped_mid_sleep_leaves_the_other_asleep() {
 fn of_two_live_instances_of_one_label_the_one_that_ends_leaves_the_other_asleep() {
     let waits = Waits::new();
     let clock = clock();
-    let _first = waits.instance("keepalive:a");
-    let mut first = pin!(waits.announced("keepalive:a", wait_on(&clock, WAIT)));
-    assert_eq!(poll(first.as_mut()), Poll::Pending);
+    let first = waits.instance("keepalive:a");
+    let mut first_wait = pin!(first.announced(wait_on(&clock, WAIT)));
+    assert_eq!(poll(first_wait.as_mut()), Poll::Pending);
     {
-        let _duplicate = waits.instance("keepalive:a");
+        let duplicate = waits.instance("keepalive:a");
+        let mut duplicate_wait = pin!(duplicate.announced(wait_on(&clock, WAIT)));
+        assert_eq!(poll(duplicate_wait.as_mut()), Poll::Pending);
     }
 
     assert_eq!(
         waits.snapshot(),
-        BTreeMap::from([("keepalive:a".to_owned(), armed(1, true))]),
+        BTreeMap::from([(slot("keepalive:a", 1), armed(1, true))]),
         "the duplicate that ended took the entry of the instance that still sleeps"
     );
 }
 
 #[test]
-fn of_two_instances_one_awake_while_the_other_sleeps_each_reads_its_own_state() {
+fn two_live_instances_of_one_label_are_two_entries_each_at_its_own_generation() {
     let waits = Waits::new();
     let clock = clock();
-    let _one = waits.instance("keepalive:a");
-    let _other = waits.instance("keepalive:b");
-    let mut other = pin!(waits.announced("keepalive:b", wait_on(&clock, WAIT)));
-    assert_eq!(poll(other.as_mut()), Poll::Pending);
+    let first = waits.instance("keepalive:a");
+    let duplicate = waits.instance("keepalive:a");
+    let mut first_wait = pin!(first.announced(wait_on(&clock, WAIT)));
+    assert_eq!(poll(first_wait.as_mut()), Poll::Pending);
+    clock.advance(WAIT).unwrap();
+    assert_eq!(poll(first_wait.as_mut()), Poll::Ready(()));
+    let mut again = pin!(first.announced(wait_on(&clock, WAIT)));
+    assert_eq!(poll(again.as_mut()), Poll::Pending);
+    let mut duplicate_wait = pin!(duplicate.announced(wait_on(&clock, WAIT)));
+    assert_eq!(poll(duplicate_wait.as_mut()), Poll::Pending);
 
     assert_eq!(
         waits.snapshot(),
         BTreeMap::from([
-            ("keepalive:a".to_owned(), armed(0, false)),
-            ("keepalive:b".to_owned(), armed(1, true)),
+            (slot("keepalive:a", 1), armed(2, true)),
+            (slot("keepalive:a", 2), armed(1, true)),
         ])
     );
+}
+
+#[test]
+fn of_two_live_instances_of_one_label_one_awake_is_not_the_label_asleep() {
+    let waits = Waits::new();
+    let clock = clock();
+    let sleeping = waits.instance("keepalive:a");
+    let _awake = waits.instance("keepalive:a");
+    let mut wait = pin!(sleeping.announced(wait_on(&clock, WAIT)));
+    assert_eq!(poll(wait.as_mut()), Poll::Pending);
+
+    assert_eq!(
+        waits.snapshot(),
+        BTreeMap::from([
+            (slot("keepalive:a", 1), armed(1, true)),
+            (slot("keepalive:a", 2), armed(0, false)),
+        ])
+    );
+}
+
+#[test]
+fn the_entries_of_a_slot_are_named_by_label_and_id() {
+    assert_eq!(slot("sweeper", 0).to_string(), "sweeper");
+    assert_eq!(slot("keepalive:a", 7).to_string(), "keepalive:a#7");
 }
 
 #[test]
 fn an_instance_of_the_process_is_live_until_it_is_dropped() {
     let label = "armed_waits_test_process_instance";
     let instance = instance(&label);
+    let entries = || {
+        Waits::process()
+            .snapshot()
+            .into_iter()
+            .filter(|(slot, _armed)| slot.label == label)
+            .map(|(_slot, armed)| armed)
+            .collect::<Vec<_>>()
+    };
 
-    assert_eq!(
-        Waits::process().snapshot().get(label).copied(),
-        Some(armed(0, false))
-    );
+    assert_eq!(entries(), vec![armed(0, false)]);
     drop(instance);
-    assert_eq!(Waits::process().snapshot().get(label).copied(), None);
+    assert_eq!(entries(), Vec::new());
 }

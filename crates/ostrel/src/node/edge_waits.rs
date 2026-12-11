@@ -4,8 +4,7 @@ use std::sync::Arc;
 
 use ostrel_backend::{Clock, instant_after};
 use ostrel_core::armed_waits::{
-    ATTACHMENT_POLL_LABEL, Instance, KEEPALIVE_LABEL, SESSION_CLAIM_LABEL, announced, instance,
-    instance_label,
+    ATTACHMENT_POLL_LABEL, Instance, KEEPALIVE_LABEL, SESSION_CLAIM_LABEL, instance, instance_label,
 };
 use ostrel_core::node_clock::NodeClock;
 use ostrel_edge_grpc::gateway::waits::{Wait, Waits};
@@ -22,28 +21,15 @@ pub fn edge_waits(clock: &'static NodeClock) -> Waits {
     }
 }
 
-struct Announced {
-    label: String,
-    _registered: Arc<Instance>,
-}
-
 fn of_instances(clock: &'static NodeClock, kind: &'static str) -> Wait {
     on_the_clock(clock, None).with_instances(move |id| {
-        let label = instance_label(kind, &id);
-        let registered = Arc::new(instance(&label));
-        on_the_clock(
-            clock,
-            Some(Arc::new(Announced {
-                label,
-                _registered: registered,
-            })),
-        )
+        on_the_clock(clock, Some(Arc::new(instance(&instance_label(kind, &id)))))
     })
 }
 
 /// A wait on the node's clock. The instant it ends at is read when the sleep is made, so that a loop that makes
 /// its next sleep before it handles what woke it waits for the interval from the wake.
-fn on_the_clock(clock: &'static NodeClock, announcing: Option<Arc<Announced>>) -> Wait {
+fn on_the_clock(clock: &'static NodeClock, announcing: Option<Arc<Instance>>) -> Wait {
     Wait::new(move |after| {
         let until = instant_after(clock.local().now(), after);
         let announcing = announcing.clone();
@@ -51,7 +37,7 @@ fn on_the_clock(clock: &'static NodeClock, announcing: Option<Arc<Announced>>) -
             let wait = sleep_until(clock.local(), until);
             match &announcing {
                 Some(announcing) => {
-                    announced(&announcing.label, wait).await;
+                    announcing.announced(wait).await;
                 }
                 None => wait.await,
             }

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ostrel_backend::{Clock, ManualClock, SystemClock};
-use ostrel_core::armed_waits::{Armed, Waits};
+use ostrel_core::armed_waits::{Armed, Slot, Waits};
 use ostrel_proto::identifiers::Ts;
 
 /// The environment variable that names the offset file a node reads its clock from.
@@ -84,13 +84,13 @@ impl ClockFile {
     pub fn publish_loops(
         &self,
         token: &str,
-        loops: &BTreeMap<String, Armed>,
+        loops: &BTreeMap<Slot, Armed>,
     ) -> Result<(), ClockFileError> {
         write_text(&self.loops_path(token), &crate::armed_loops::encode(loops))
     }
 
     /// The loops the launch `token` last published; none if it published none.
-    pub fn loops(&self, token: &str) -> Result<BTreeMap<String, Armed>, ClockFileError> {
+    pub fn loops(&self, token: &str) -> Result<BTreeMap<Slot, Armed>, ClockFileError> {
         match std::fs::read_to_string(self.loops_path(token)) {
             Ok(content) => crate::armed_loops::decode(&content)
                 .map_err(|_unreadable| ClockFileError::Unreadable { content }),
@@ -204,7 +204,7 @@ pub fn follow_advances(path: PathBuf, token: String, clock: Arc<FileClock>) {
     });
 }
 
-type Published = Mutex<Option<BTreeMap<String, Armed>>>;
+type Published = Mutex<Option<BTreeMap<Slot, Armed>>>;
 
 /// Publishes the loops of the process unless they are what was published, with the record of it locked, so that
 /// a publication made after another is of loops read after it.
@@ -224,7 +224,7 @@ fn publish_when_changed(
     file: &ClockFile,
     token: &str,
     waits: &Waits,
-    published: &mut Option<BTreeMap<String, Armed>>,
+    published: &mut Option<BTreeMap<Slot, Armed>>,
 ) -> Result<(), ClockFileError> {
     let loops = waits.snapshot();
     if published.as_ref() == Some(&loops) {
