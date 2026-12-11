@@ -154,14 +154,14 @@ impl WakeRequests {
     /// waits for the served and the dropped to reach what it read as requested is not satisfied by a request
     /// that was queued first and counted after. A request the full queue refuses is counted as dropped.
     fn ask(&self, ops: Vec<OpId>) {
-        self.count_request();
+        Self::count_request();
         if let Err(error) = self.0.try_send(ops) {
             crate::armed_waits::tally(&crate::armed_waits::WAKES_DROPPED);
             tracing::warn!(%error, "the calls waiting for a registered op were not asked to be dispatched; their reaper does");
         }
     }
 
-    fn count_request(&self) {
+    fn count_request() {
         crate::armed_waits::tally(&crate::armed_waits::WAKES_REQUESTED);
     }
 }

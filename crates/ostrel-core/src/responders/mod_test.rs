@@ -3192,10 +3192,10 @@ mod wake_observed {
 
     #[tokio::test]
     async fn a_request_still_in_flight_is_counted_before_it_is_queued() {
-        let (requests, mut queue) = wake_channel();
+        let (_requests, mut queue) = wake_channel();
         let before = tally(WAKES_REQUESTED);
 
-        requests.count_request();
+        WakeRequests::count_request();
 
         assert_eq!(tally(WAKES_REQUESTED), before + 1);
         assert!(
@@ -3212,7 +3212,7 @@ mod wake_observed {
             let sessions = sessions.waking_waiting_calls(&config().housekeeping, requests.clone());
             let requested_before = tally(WAKES_REQUESTED);
             let settled_before = tally(WAKES_SERVED) + tally(WAKES_DROPPED);
-            requests.count_request();
+            WakeRequests::count_request();
             let mut held = SessionRegistrations::default();
             sessions
                 .register(&fixture.instance, &mut held, request(&[CREATE]))

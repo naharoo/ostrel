@@ -237,7 +237,8 @@ mod waiting_for_a_forced_refresh {
             let refreshes = Arc::clone(&refreshes);
             std::thread::spawn(move || {
                 refreshes.wait_refreshed(requested);
-                drop(done.send(refreshes.refreshed()));
+                done.send(refreshes.refreshed())
+                    .expect("the test waits for the answer");
             })
         };
 

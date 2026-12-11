@@ -272,7 +272,7 @@ pub(crate) async fn until_the_wake_left_the_calls_alone(
 ) -> Result<(), Box<dyn Error>> {
     cluster.until_wakes_served(node).await?;
     let dispatches_after = dispatches_of(cluster, node).await?;
-    if dispatches_after != dispatches_before {
+    if (dispatches_after - dispatches_before).abs() > f64::EPSILON {
         return Err(format!(
             "the wake of node {node} asked its Backend to dispatch calls although none waited for a responder: its Backend dispatches went from {dispatches_before} to {dispatches_after}"
         )
