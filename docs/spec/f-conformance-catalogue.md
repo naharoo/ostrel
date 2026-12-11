@@ -162,3 +162,5 @@ F328 a claim that finds nothing for anyone (an empty queue, an invocation only a
 F329 a claim that took one invocation and passed over another that avoids its Session says both
 F330 a claim sent again answers what the first send answered, passing over included, and starts no attempt
 F331 a failure of an unclaimed attempt (of a call or of a Broadcast's branch) that backs off for a retry which is not due is stale, one microsecond before the retry's time as at once, and applies at the retry's time
+F332 an acknowledgement or a release acts on an entry only while its claim is the holder, and a reselection ends that hold: a held `Queue` entry moved to the instant the claim holds it until stays after the claim's acknowledgement, is not made due by its release, is taken by a second claim at its new expiry, stays after the first claim's second acknowledgement, and is removed by the second claim's
+F333 an acknowledgement by a claim whose hold lapsed leaves the entry another claim took
