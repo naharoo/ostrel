@@ -324,8 +324,18 @@ pub enum StopError {
 }
 
 impl Responder {
-    /// Runs `serve`, which the test built through `Client::serve`, on a task of its own.
-    pub fn start(mut serve: Serve) -> Self {
+    /// Runs `serve`, which the test built through `Client::serve`, on a task of its own, and answers once the
+    /// node holds every registration of it, or fails with the reason the responder ended first, such as the
+    /// node's refusal.
+    pub async fn start(serve: Serve) -> Result<Self, StopError> {
+        let mut responder = Self::spawn(serve);
+        responder.until_ready().await?;
+        Ok(responder)
+    }
+
+    /// Runs `serve` on a task of its own without waiting for it: for a test that watches a responder end or
+    /// fail, or that waits for it itself.
+    pub fn spawn(mut serve: Serve) -> Self {
         let ready = serve.ready();
         let (stop, stopped) = oneshot::channel::<()>();
         let task = tokio::spawn(serve.run_until(async move {
