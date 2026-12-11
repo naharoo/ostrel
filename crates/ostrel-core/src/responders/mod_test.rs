@@ -5470,6 +5470,50 @@ async fn a_claim_that_fails_after_an_earlier_one_of_the_same_call_still_delivers
     );
 }
 
+#[tokio::test]
+async fn a_turn_whose_later_claim_failed_having_taken_nothing_is_reported_failed_so_that_its_wake_goes_on()
+ {
+    let clock = backend_clock();
+    let fixture = fixture_on(Arc::clone(&clock)).await;
+    fixture.backend.notifying();
+    let mut held = SessionRegistrations::default();
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+    held.grant_more(&registered.reg_id, 2)
+        .expect("the Session holds it");
+    let soon = Ts::try_from(clock.now().unix_micros() + 1_000_000).expect("the expiry is valid");
+    for _ in 0..257 {
+        queued_call_expiring_at(&fixture, |_policy| {}, soon).await;
+    }
+    clock
+        .advance(Duration::from_secs(2))
+        .expect("test time stays in range");
+    fixture.backend.take_calls();
+    fixture
+        .backend
+        .fail_after(FailingMethod::ClaimInvocations, 1, 1);
+
+    let (answer, outcome) = with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim_turn(&fixture.instance, &mut held, &registered.reg_id)
+            .await
+    });
+
+    assert_eq!(
+        (
+            answer.expect("the earlier claim is answered").len(),
+            outcome,
+            claim_requests(&fixture).len()
+        ),
+        (0, ClaimOutcome::Failed, 2),
+        "the first claim passed the entries up to the bound and took nothing; the second failed"
+    );
+}
+
 /// A Session whose registration of two credits has `taken` queued first and 257 entries after it that its queue
 /// expiry has passed, so that its claim takes `taken` and stops at the bound, and a claim that goes on from there
 /// reaches the end.
