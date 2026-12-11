@@ -693,19 +693,32 @@ mod until_acknowledged {
             .until_acknowledged(WHAT, "launch-a", MOVED_TO, || true, BOUND)
             .await;
 
-        assert_eq!(waited, Err(crate::wait::Stalled { what: WHAT, within: BOUND }));
+        assert_eq!(
+            waited,
+            Err(crate::wait::Stalled {
+                what: WHAT,
+                within: BOUND
+            })
+        );
     }
 
     #[tokio::test]
     async fn an_acknowledgement_of_an_earlier_move_does_not_end_the_wait() {
         let (_dir, path) = path();
         let file = ClockFile::create(path).expect("the file is made");
-        file.acknowledge("launch-a", MOVED_TO - Duration::from_micros(1)).expect("recorded");
+        file.acknowledge("launch-a", MOVED_TO - Duration::from_micros(1))
+            .expect("recorded");
 
         let waited = file
             .until_acknowledged(WHAT, "launch-a", MOVED_TO, || true, BOUND)
             .await;
 
-        assert_eq!(waited, Err(crate::wait::Stalled { what: WHAT, within: BOUND }));
+        assert_eq!(
+            waited,
+            Err(crate::wait::Stalled {
+                what: WHAT,
+                within: BOUND
+            })
+        );
     }
 }

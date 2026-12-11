@@ -243,7 +243,8 @@ async fn a_responder_that_ended_on_its_own_is_not_running() {
 }
 
 #[tokio::test]
-async fn a_responder_whose_handle_was_dropped_is_not_running_and_the_liveness_kept_it_alive_for_no_one() {
+async fn a_responder_whose_handle_was_dropped_is_not_running_and_the_liveness_kept_it_alive_for_no_one()
+ {
     let responder = echoing();
     let liveness = responder.liveness();
 

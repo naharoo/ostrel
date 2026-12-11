@@ -578,7 +578,10 @@ async fn the_status_a_node_ended_a_session_with_is_found_by_a_read_that_waits_fo
         Poll::Ready(Some(Err(found))) => {
             assert_eq!(
                 (found.code(), found.message()),
-                (tonic::Code::FailedPrecondition, "the node ended this session")
+                (
+                    tonic::Code::FailedPrecondition,
+                    "the node ended this session"
+                )
             );
         }
         other => panic!("the read found {other:?}, not the status the node ended with"),

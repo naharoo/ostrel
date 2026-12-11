@@ -10,7 +10,8 @@ async fn spinning() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_runtime_that_never_goes_idle_fails_settled_at_the_real_time_bound_saying_what_it_waited_for() {
+async fn a_runtime_that_never_goes_idle_fails_settled_at_the_real_time_bound_saying_what_it_waited_for()
+ {
     let _spinner = tokio::spawn(spinning());
     let settling = tokio::spawn(settled_within(Duration::from_millis(50)));
 
