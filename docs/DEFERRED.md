@@ -120,3 +120,4 @@ The rows M2's plan still held when its last work package ended. A row that names
 
 | Item | What is left |
 |---|---|
+| The testkit's node in every test binary | A crate built alone without the testkit's `node` feature does not link the node, but every `just` recipe builds `--workspace --all-features`, which turns the feature on for the one unified build, so the gate links the node into every test binary that uses the testkit. Closing it needs the gate to build per crate, or the contract fixtures to be a crate of their own. Owner: the maintainer; waiting costs link time and disk in the gate. |
