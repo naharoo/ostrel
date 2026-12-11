@@ -23,6 +23,9 @@ const NODES: usize = 3;
 const RESPONDER_NODE: usize = 1;
 const CALLER_NODE: usize = 0;
 const NODE_CHANNELS: &str = "*node:*";
+const CONTRACTS_CHANNEL: &str = "*contracts*";
+/// The sequence of the change of the contracts published after everything else, which no real change has.
+const SENTINEL_SEQ: u64 = 999_999;
 const CANCEL_REASON: &str = "no longer wanted";
 /// More stop notices than the inbox of a subscription holds, so that the oldest is dropped.
 const NOTICES_PAST_THE_INBOX: u32 = 1100;
@@ -120,7 +123,9 @@ async fn a_stop_notice_published_while_the_node_is_resubscribing_is_lost_and_the
 /// The node's inbox for its own channel is held while the call is cancelled and then more stop notices than the
 /// inbox holds are published for calls no node runs: the notice of the cancel, the oldest, is dropped by the
 /// inbox. The subscription reports each notice it then delivers, so the scenario reads that the newest notice
-/// was delivered, after which the notice of the cancel can no longer come, and that it did not.
+/// was delivered, after which the notice of the cancel can no longer come, and that it did not. The hold is
+/// released only once the node's hub has taken in everything published: a change of the contracts published
+/// last, on a subscription no hold keeps back, is reached after the hub has read what came before it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_notice_the_inbox_dropped_when_it_overflowed_is_lost_and_the_next_heartbeat_stops_the_handler_with_the_reason()
 -> Test {
@@ -148,6 +153,7 @@ async fn a_stop_notice_the_inbox_dropped_when_it_overflowed_is_lost_and_the_next
         CallId::generate().to_string(),
     );
     interventions.report_cancels(&launch)?;
+    interventions.report_contracts_changed(&launch)?;
     interventions.hold_delivery(&launch)?;
     for channel in &channels {
         cluster
@@ -179,6 +185,16 @@ async fn a_stop_notice_the_inbox_dropped_when_it_overflowed_is_lost_and_the_next
             .publish_repeatedly(channel, &stop_notice::payload(&newest, "the newest"), 1)
             .await?;
     }
+    let [contracts] =
+        <[String; 1]>::try_from(cluster.redis.subscribed_channels(CONTRACTS_CHANNEL).await?)
+            .map_err(|listed| format!("one channel of the contracts was expected: {listed:?}"))?;
+    cluster
+        .redis
+        .publish_repeatedly(&contracts, &stop_notice::contracts_changed(SENTINEL_SEQ), 1)
+        .await?;
+    interventions
+        .until_acknowledged(&launch, &format!("reached ContractsChanged {SENTINEL_SEQ}"))
+        .await?;
     interventions.release_delivery(&launch)?;
     interventions
         .until_acknowledged(&launch, &format!("reached CancelAttempt {newest}"))
