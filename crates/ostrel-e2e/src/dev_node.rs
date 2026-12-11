@@ -29,7 +29,12 @@ pub enum DevNodeError {
 /// The config file of a dev node on `ports`, whose ops time out after `op_timeout` where unset.
 pub(crate) fn config(ports: Ports, op_timeout: Option<Duration>) -> String {
     let Ports { data, control, ops } = ports;
-    let _ = op_timeout;
+    let defaults = op_timeout.map_or_else(String::new, |timeout| {
+        format!(
+            "defaults:\n  op_policy:\n    timeout: {}ms\n",
+            timeout.as_millis()
+        )
+    });
     format!(
         "\
 cluster:
@@ -44,7 +49,7 @@ control:
   bind: 127.0.0.1:{control}
 ops:
   bind: 127.0.0.1:{ops}
-"
+{defaults}"
     )
 }
 

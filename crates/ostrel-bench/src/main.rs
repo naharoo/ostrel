@@ -253,12 +253,6 @@ async fn measure(
         op_timeout: (name == "connections").then_some(HELD_CALL_TIMEOUT),
     };
     let rig = Rig::start(backend, options, settings, node_cpus).await?;
-    if name == "connections" && backend == Backend::Memory {
-        writeln!(
-            std::io::stdout(),
-            "[memory] connections: a dev node takes no config from the harness, so a held call keeps the op timeout the node has by default and ends DEADLINE_EXCEEDED when it passes"
-        )?;
-    }
     if let (true, Some(limits)) = (first_run, rig.redis_limits().await?) {
         writeln!(
             std::io::stdout(),

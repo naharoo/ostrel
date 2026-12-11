@@ -7,8 +7,8 @@ use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
 
 use crate::connections::{
     BATCH, Bound, FactsError, HELD_CALL_TIMEOUT, Held, Lost, OpenFiles, StreamRead, Tally, Verdict,
-    arrivals_line, batches, capacity_line, classify, limits_line, open_files_of_limits, resident_bytes_of_status,
-    responder_capacities, tally, token_refresh_due, verdict_of,
+    arrivals_line, batches, capacity_line, classify, limits_line, open_files_of_limits,
+    resident_bytes_of_status, responder_capacities, tally, token_refresh_due, verdict_of,
 };
 use crate::refusal::Refused;
 

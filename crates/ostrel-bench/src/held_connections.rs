@@ -4,12 +4,14 @@
 
 use std::io::Write as _;
 use std::ops::Range;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant as Clock};
 
 use ostrel_bench::connections::{
-    BATCH, HELD_CALL_TIMEOUT, Held, StreamRead, TOKEN_LIFE, Verdict, batches, classify,
-    limits_line, open_files_of_limits, resident_bytes_of_status, responder_capacities, tally,
-    token_refresh_due, verdict_of,
+    BATCH, HELD_CALL_TIMEOUT, Held, StreamRead, TOKEN_LIFE, Verdict, arrivals_line, batches,
+    classify, limits_line, open_files_of_limits, resident_bytes_of_status, responder_capacities,
+    tally, token_refresh_due, verdict_of,
 };
 use ostrel_bench::refusal::{Refused, refusal_of};
 use ostrel_e2e::raw_client::{RawClient, RawError, RawStream};
@@ -34,6 +36,9 @@ const HELD_GATE: &str = "held";
 /// nothing are told as unconfirmed. It is a failure bound: a node completing twenty thousand calls takes well
 /// under it.
 const RESULT_WAIT: Duration = Duration::from_mins(10);
+
+/// How often the results delivered so far are told while the released calls are waited for.
+const ARRIVALS_EVERY: Duration = Duration::from_secs(15);
 
 struct Holder {
     client: RawClient,
@@ -117,14 +122,33 @@ fn resident_of(pid: u32) -> Result<u64, BenchError> {
 
 /// What each held call's own stream delivers, all read together within one bound.
 async fn results(holders: Vec<Holder>) -> Result<Vec<Verdict>, BenchError> {
-    let deadline = Instant::now() + RESULT_WAIT;
+    let released = Instant::now();
+    let deadline = released + RESULT_WAIT;
+    let asked = holders.len();
+    let delivered = Arc::new(AtomicUsize::new(0));
+    let telling = tokio::spawn({
+        let delivered = Arc::clone(&delivered);
+        async move {
+            let mut every = tokio::time::interval(ARRIVALS_EVERY);
+            loop {
+                every.tick().await;
+                let line =
+                    arrivals_line(released.elapsed(), delivered.load(Ordering::Relaxed), asked);
+                drop(writeln!(std::io::stdout(), "{line}"));
+            }
+        }
+    });
     let mut reading = JoinSet::new();
     for mut holder in holders {
+        let delivered = Arc::clone(&delivered);
         reading.spawn(async move {
             let read = tokio::time::timeout_at(deadline, read_result(&mut holder.call))
                 .await
                 .unwrap_or(StreamRead::Silent);
             drop(holder.client);
+            if matches!(read, StreamRead::Final(_)) {
+                delivered.fetch_add(1, Ordering::Relaxed);
+            }
             verdict_of(&read)
         });
     }
@@ -132,6 +156,7 @@ async fn results(holders: Vec<Holder>) -> Result<Vec<Verdict>, BenchError> {
     while let Some(done) = reading.join_next().await {
         verdicts.push(done?);
     }
+    telling.abort();
     Ok(verdicts)
 }
 
