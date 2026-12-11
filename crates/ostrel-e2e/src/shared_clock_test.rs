@@ -673,8 +673,16 @@ mod until_acknowledged {
     async fn a_process_that_ended_and_whose_port_another_listener_holds_is_not_waited_for() {
         let (_dir, path) = path();
         let file = ClockFile::create(path).expect("the file is made");
-        let holder = std::net::TcpListener::bind("127.0.0.1:0").expect("a listener");
+        let holder = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a listener");
         let port = holder.local_addr().expect("an address").port();
+        let _accepting = tokio::spawn(async move {
+            let mut kept = Vec::new();
+            while let Ok((connection, _from)) = holder.accept().await {
+                kept.push(connection);
+            }
+        });
         file.write_probe_port("launch-a", port).expect("recorded");
 
         let waited = file
