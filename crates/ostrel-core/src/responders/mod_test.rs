@@ -4782,6 +4782,55 @@ async fn a_chain_is_at_most_four_claims_a_turn_and_the_next_turn_goes_on_from_it
 }
 
 #[tokio::test]
+async fn a_chain_whose_early_claim_passed_over_an_invocation_says_so_though_its_last_claim_passed_over_none()
+ {
+    let clock = backend_clock();
+    let fixture = fixture_on(Arc::clone(&clock)).await;
+    fixture.backend.notifying();
+    let mut held = SessionRegistrations::default();
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+    held.grant_more(&registered.reg_id, 2)
+        .expect("the Session holds it");
+    let far = Ts::try_from(clock.now().unix_micros() + 3_600_000_000).expect("the expiry is valid");
+    queued_call_avoiding(
+        &fixture,
+        |_policy| {},
+        far,
+        Some(fixture.instance.session_id.clone()),
+    )
+    .await;
+    let soon = Ts::try_from(clock.now().unix_micros() + 500_000).expect("the expiry is valid");
+    for _ in 0..ostrel_backend::CLAIM_PASS_BOUND {
+        queued_call_expiring_at(&fixture, |_policy| {}, soon).await;
+    }
+    clock
+        .advance(Duration::from_millis(600))
+        .expect("test time stays in range");
+    fixture.backend.take_calls();
+
+    let (answer, outcome) = with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim_turn(&fixture.instance, &mut held, &registered.reg_id)
+            .await
+    });
+
+    assert_eq!(
+        (
+            answer.expect("the claims are answered").len(),
+            outcome,
+            claim_requests(&fixture).len()
+        ),
+        (0, ClaimOutcome::PassedOver, 2),
+        "the first claim passed over the invocation the Session avoids and stopped at the bound; the second ran out of entries"
+    );
+}
+
+#[tokio::test]
 async fn a_drain_read_between_the_turns_of_a_chain_stops_it() {
     let (fixture, mut held, reg_id) = registered_behind(4 * 256 + 1, 2).await;
     one_turn(&fixture, &mut held, &reg_id).await;
