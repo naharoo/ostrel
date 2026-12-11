@@ -1676,24 +1676,36 @@ async fn the_fake_answers_the_transitions_a_test_scripts() {
 
 #[tokio::test]
 async fn the_fake_acknowledges_the_entries_a_reaper_names() {
-    let backend = FakeBackend::new(backend_clock());
-    let call = dispatchable_call();
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let call = with_a_minute(&clock);
     backend.admit(call.clone()).await.unwrap();
-    let (watchdog, _) = backend
+    let (watchdog, due_at) = backend
         .expiry_entry(ExpiryKind::Dispatch, &ExpirySubject::Call(call.call_id))
+        .unwrap();
+    clock.set(due_at).unwrap();
+    let reaper = ClaimId::generate();
+    backend
+        .claim_expired(
+            reaper.clone(),
+            ExpiryKind::Dispatch,
+            10,
+            Duration::from_secs(30),
+        )
+        .await
         .unwrap();
 
     backend
         .ack_expired(
             ExpiryKind::CallDeadline,
-            &unclaimed(),
+            &reaper,
             std::slice::from_ref(&watchdog),
         )
         .await
         .unwrap();
     let kept = backend.expiry_entry(ExpiryKind::Dispatch, &ExpirySubject::Call(call.call_id));
     backend
-        .ack_expired(ExpiryKind::Dispatch, &unclaimed(), &[watchdog])
+        .ack_expired(ExpiryKind::Dispatch, &reaper, &[watchdog])
         .await
         .unwrap();
 
@@ -1701,6 +1713,29 @@ async fn the_fake_acknowledges_the_entries_a_reaper_names() {
     assert_eq!(
         backend.expiry_entry(ExpiryKind::Dispatch, &ExpirySubject::Call(call.call_id)),
         None
+    );
+}
+
+#[tokio::test]
+async fn the_fake_leaves_an_entry_nobody_claimed_when_it_is_acknowledged() {
+    let backend = FakeBackend::new(backend_clock());
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+    let (watchdog, due_at) = backend
+        .expiry_entry(ExpiryKind::Dispatch, &ExpirySubject::Call(call.call_id))
+        .unwrap();
+
+    backend
+        .ack_expired(ExpiryKind::Dispatch, &unclaimed(), &[watchdog])
+        .await
+        .unwrap();
+
+    assert_eq!(
+        backend
+            .expiry_entry(ExpiryKind::Dispatch, &ExpirySubject::Call(call.call_id))
+            .map(|(_, due)| due),
+        Some(due_at),
+        "no claim holds the entry, so no acknowledgement removes it, as on the adapters"
     );
 }
 
