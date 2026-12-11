@@ -28,11 +28,12 @@ use ostrel_core::cancellation::{
 };
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_core::responders::{
-    AskedHeartbeat, AttemptHeartbeat, AttemptState, BackendError, BegunClaim, Capacity, Claimed,
-    ClaimContinuation, GivenUpClaim, HandFedWakes, Invocation, InvocationTypes, LeaseState,
-    PendingClaim, RegisterError, Registered, RegistrationError, RegistrationRequest, Reopened,
-    ReportId, ReportedResult, ResponderInstance, ResponderSessions, UnknownRegistration, ResultRefused, ResumeRequest,
-    Resumed, RevisionNumber, SessionId, SessionTerms, SessionToken, SpanId, Unauthenticated,
+    AskedHeartbeat, AttemptHeartbeat, AttemptState, BackendError, BegunClaim, Capacity,
+    ClaimContinuation, Claimed, GivenUpClaim, HandFedWakes, Invocation, InvocationTypes,
+    LeaseState, PendingClaim, RegisterError, Registered, RegistrationError, RegistrationRequest,
+    Reopened, ReportId, ReportedResult, ResponderInstance, ResponderSessions, ResultRefused,
+    ResumeRequest, Resumed, RevisionNumber, SessionId, SessionTerms, SessionToken, SpanId,
+    Unauthenticated, UnknownRegistration,
 };
 use ostrel_core::sdk_support::{SdkSupport, SupportWindow};
 use ostrel_core::stop_notices::StopNotices;
@@ -60,9 +61,8 @@ use crate::gateway::session::hello::MetadataSdk;
 use crate::gateway::session::use_cases::{
     AskForClaim, AskForHeartbeat, AuthenticateSession, BeginClaim, BeginHeartbeat,
     DeclareInvocationTypes, Deregister as DeregisterUseCase, DrawReportId, FinishClaim,
-    NameInstance, Register as RegisterUseCase, RecordResult, RenewSessionToken,
-    ReopenQueueWatch, ResponderUseCases, Resume as ResumeUseCase, Session, StoppedAttempt,
-    TimeLeftOfInvocation,
+    NameInstance, RecordResult, Register as RegisterUseCase, RenewSessionToken, ReopenQueueWatch,
+    ResponderUseCases, Resume as ResumeUseCase, Session, StoppedAttempt, TimeLeftOfInvocation,
 };
 use crate::gateway::use_cases::{
     AttachToCall, CallUseCases, LookUpAfterCancel, PollAttachmentWithProgress,

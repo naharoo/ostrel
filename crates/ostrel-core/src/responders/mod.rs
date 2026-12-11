@@ -60,8 +60,8 @@ use crate::subscriptions::Subscriptions;
 /// may not depend on `ostrel-backend` itself.
 pub use ostrel_backend::BackendError;
 pub use ostrel_backend::types::{
-    AttemptState, ClaimContinuation, Claimed, Invocation, LeaseState, ReportId, RevisionNumber, SessionId,
-    SpanId,
+    AttemptState, ClaimContinuation, Claimed, Invocation, LeaseState, ReportId, RevisionNumber,
+    SessionId, SpanId,
 };
 pub use ostrel_backend::types::{
     Channel as BackendChannel, Event as BackendEvent, QueueGroup as BackendQueueGroup,

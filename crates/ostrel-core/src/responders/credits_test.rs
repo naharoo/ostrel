@@ -1072,7 +1072,8 @@ fn max_of(asked: &(ClaimId, u32)) -> NonZeroU32 {
 }
 
 #[test]
-fn a_lost_claim_is_repeated_for_the_credits_it_asked_for_though_the_responder_drained_while_it_was_in_flight() {
+fn a_lost_claim_is_repeated_for_the_credits_it_asked_for_though_the_responder_drained_while_it_was_in_flight()
+ {
     let (mut held, reg_id) = holding(4);
     held.grant_more(&reg_id, 2).expect("the Session holds it");
     let asked = pending(&held, &reg_id).expect("it has credits");
@@ -1092,7 +1093,8 @@ fn a_lost_claim_is_repeated_for_the_credits_it_asked_for_though_the_responder_dr
 }
 
 #[test]
-fn a_lost_claim_that_the_credits_it_was_made_with_were_spent_since_is_still_owed_a_repeat_of_its_own_size() {
+fn a_lost_claim_that_the_credits_it_was_made_with_were_spent_since_is_still_owed_a_repeat_of_its_own_size()
+ {
     let (mut held, reg_id) = holding(4);
     held.grant_more(&reg_id, 3).expect("the Session holds it");
     let asked = pending(&held, &reg_id).expect("it has credits");
@@ -1102,8 +1104,5 @@ fn a_lost_claim_that_the_credits_it_was_made_with_were_spent_since_is_still_owed
     held.claim_failed_asking_for(&reg_id, &answer_lost(), first_try(), None, max_of(&asked))
         .expect("the Session holds it");
 
-    assert_eq!(
-        pending(&held, &reg_id).map(|repeat| repeat.1),
-        Some(3)
-    );
+    assert_eq!(pending(&held, &reg_id).map(|repeat| repeat.1), Some(3));
 }

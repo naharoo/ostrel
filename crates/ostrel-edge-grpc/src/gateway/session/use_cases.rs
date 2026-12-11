@@ -7,10 +7,10 @@ use std::sync::Arc;
 use ostrel_core::admission::rejection::Rejection;
 use ostrel_core::responders::{
     AskedHeartbeat, AttemptHeartbeat, AttemptState, BackendChannel, BackendError, BegunClaim,
-    BegunHeartbeat, Claimed, FeedTicket, Heartbeated, Invocation, InvocationTypes,
-    RegisterError, Registered, RegistrationError, RegistrationRequest, Reopened, ReportId,
-    ReportedResult, ResponderInstance, ResultRefused, ResumeRequest, Resumed, RevisionNumber,
-    SessionId, SessionRegistrations, SessionTerms, SessionToken, Unauthenticated,
+    BegunHeartbeat, Claimed, FeedTicket, Heartbeated, Invocation, InvocationTypes, RegisterError,
+    Registered, RegistrationError, RegistrationRequest, Reopened, ReportId, ReportedResult,
+    ResponderInstance, ResultRefused, ResumeRequest, Resumed, RevisionNumber, SessionId,
+    SessionRegistrations, SessionTerms, SessionToken, Unauthenticated,
 };
 use ostrel_proto::identifiers::{AttemptRef, OpId, RegId};
 
@@ -61,15 +61,11 @@ pub type StoppedAttempt = Arc<
 >;
 /// What a claim of a registration reads from the Session before the Backend is asked, in one synchronous turn:
 /// nothing when the registration has no credit and no claim to repeat.
-pub type BeginClaim = Arc<
-    dyn Fn(&mut Session, RegId) -> Result<Option<BegunClaim>, RegistrationError> + Send + Sync,
->;
+pub type BeginClaim =
+    Arc<dyn Fn(&mut Session, RegId) -> Result<Option<BegunClaim>, RegistrationError> + Send + Sync>;
 /// The Backend's answer to a claim, which reads nothing of the Session.
-pub type AskForClaim = Arc<
-    dyn Fn(BegunClaim) -> Answer<(BegunClaim, Result<Claimed, BackendError>)>
-        + Send
-        + Sync,
->;
+pub type AskForClaim =
+    Arc<dyn Fn(BegunClaim) -> Answer<(BegunClaim, Result<Claimed, BackendError>)> + Send + Sync>;
 /// What a claim took, booked in the Session in one synchronous turn: the invocations to deliver.
 pub type FinishClaim = Arc<
     dyn Fn(
@@ -107,7 +103,9 @@ pub type ReopenQueueWatch =
 pub type DrawReportId = Arc<dyn Fn() -> ReportId + Send + Sync>;
 /// Records the result a Session reported in the Backend, which reads nothing of the Session.
 pub type RecordResult = Arc<
-    dyn Fn(SessionId, AttemptRef, ReportedResult) -> Answer<Result<(), ResultRefused>> + Send + Sync,
+    dyn Fn(SessionId, AttemptRef, ReportedResult) -> Answer<Result<(), ResultRefused>>
+        + Send
+        + Sync,
 >;
 /// Frees what the attempt of a recorded result held in the Session, where the Backend's answer says it is over.
 pub type BookResult =

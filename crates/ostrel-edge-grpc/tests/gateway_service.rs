@@ -377,7 +377,11 @@ fn responder_use_cases() -> Fixture<ResponderUseCases> {
         }),
         deregister: Arc::new(|session, _reg_id| Box::pin(async move { (session, Ok(())) })),
         begin_heartbeat: Arc::new(|session, attempts| {
-            ResponderSessions::begin_heartbeat(&session.instance, &mut session.registrations, &attempts)
+            ResponderSessions::begin_heartbeat(
+                &session.instance,
+                &mut session.registrations,
+                &attempts,
+            )
         }),
         ask_heartbeat: Arc::new(|begun| {
             Box::pin(async move {

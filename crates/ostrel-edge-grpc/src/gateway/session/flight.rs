@@ -63,9 +63,7 @@ impl Flight {
 
     /// Whether nothing is in flight and nothing waits for a step: what a drain waits for.
     pub(crate) fn is_idle(&self) -> bool {
-        self.steps.is_empty()
-            && self.parked_reports.is_empty()
-            && self.parked_heartbeats.is_empty()
+        self.steps.is_empty() && self.parked_reports.is_empty() && self.parked_heartbeats.is_empty()
     }
 
     pub(crate) fn is_claiming(&self, reg_id: &RegId) -> bool {

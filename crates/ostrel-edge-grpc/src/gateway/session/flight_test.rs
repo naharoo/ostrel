@@ -50,7 +50,9 @@ fn a_registration_wanted_twice_is_one_want_and_a_forgotten_one_is_none() {
 #[tokio::test(start_paused = true)]
 async fn a_report_waits_for_the_earlier_report_of_its_attempt_and_the_others_go_on() {
     let node = FakeNode::new();
-    node.will_complete(Ok(())).will_complete(Ok(())).will_complete(Ok(()));
+    node.will_complete(Ok(()))
+        .will_complete(Ok(()))
+        .will_complete(Ok(()));
     let completions = node.will_hold_the_completions();
     let service = node.service();
     let mut session = Session {

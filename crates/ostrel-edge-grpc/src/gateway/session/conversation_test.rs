@@ -2772,7 +2772,11 @@ async fn a_result_is_recorded_and_acknowledged_while_a_claim_is_held_open() {
         .await;
 
     assert_eq!(session.next_frame().await.frame, accepted(&attempt));
-    assert_eq!(node.asked().claimed, vec![reg_id()], "the claim is still held");
+    assert_eq!(
+        node.asked().claimed,
+        vec![reg_id()],
+        "the claim is still held"
+    );
     claims.open_one();
 }
 
