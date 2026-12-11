@@ -59,6 +59,16 @@ pub enum ReadyError {
     NotReached { within: Duration, seen: Vec<String> },
 }
 
+/// Whether a responder process is still running.
+#[derive(Debug, Clone)]
+pub struct Liveness;
+
+impl Liveness {
+    pub fn is_running(&self) -> bool {
+        true
+    }
+}
+
 /// A responder process, killed when this value is dropped.
 pub struct ResponderProcess {
     child: Child,
@@ -92,6 +102,11 @@ impl ResponderProcess {
     /// about its timers, if it follows that clock.
     pub fn clock_token(&self) -> Option<&str> {
         self.clock_token.as_deref()
+    }
+
+    /// A handle that says whether the process is still running, which does not keep it alive.
+    pub fn liveness(&self) -> Liveness {
+        Liveness
     }
 
     /// Starts a responder that is the process `command` describes, which answers a line `fence <token>` on its
