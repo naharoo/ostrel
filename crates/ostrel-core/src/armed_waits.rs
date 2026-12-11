@@ -40,9 +40,18 @@ pub const NODE_LEASE_HEARTBEAT_LABEL: &str = "node-lease-heartbeat";
 /// The label of the loop that probes the Backend to keep the readiness of the node current.
 pub const BACKEND_PROBE_LABEL: &str = "backend-probe";
 
+/// The label of the loops that send an open call stream its `Keepalive` frames.
+pub const KEEPALIVE_LABEL: &str = "keepalive";
+
+/// The label of the loops that claim for an open Session.
+pub const SESSION_CLAIM_LABEL: &str = "session-claim";
+
+/// The label of the loops that read again a call a stream waits on.
+pub const ATTACHMENT_POLL_LABEL: &str = "attachment-poll";
+
 /// Awaits `wait`, announced under `label` in the set of the process. Without the `test-clock` feature it only
 /// awaits `wait`.
-pub async fn announced<F: Future>(label: &dyn Display, wait: F) -> F::Output {
+pub async fn announced<F: Future>(label: &(dyn Display + Sync), wait: F) -> F::Output {
     #[cfg(feature = "test-clock")]
     return Waits::process().announced(&label.to_string(), wait).await;
     #[cfg(not(feature = "test-clock"))]

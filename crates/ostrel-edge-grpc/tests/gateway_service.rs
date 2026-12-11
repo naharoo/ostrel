@@ -323,6 +323,7 @@ impl Node {
             keepalive_interval: Duration::from_secs(30),
             claim_interval: Duration::from_secs(1),
             stops: ostrel_core::stop_notices::StopNotices::new(),
+            waits: ostrel_edge_grpc::gateway::waits::Waits::on_runtime(),
         })
     }
 }

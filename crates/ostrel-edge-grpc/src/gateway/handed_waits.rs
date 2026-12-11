@@ -1,0 +1,82 @@
+//! A wait a test holds: it records each sleep it is asked for and ends one only when the test says so.
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use tokio::sync::{oneshot, watch};
+
+use crate::gateway::test_support::within_real_time;
+use crate::gateway::waits::Wait;
+
+struct Asked {
+    after: Duration,
+    ends: Option<oneshot::Sender<()>>,
+}
+
+/// The sleeps one [`Wait`] was asked for, in the order they were asked.
+#[derive(Clone)]
+pub(crate) struct HandedWait {
+    asked: Arc<Mutex<Vec<Asked>>>,
+    count: Arc<watch::Sender<usize>>,
+}
+
+impl HandedWait {
+    pub(crate) fn new() -> Self {
+        Self {
+            asked: Arc::default(),
+            count: Arc::new(watch::channel(0).0),
+        }
+    }
+
+    /// The wait to hand to the code under test. Each sleep it is asked for lasts until [`Self::end`].
+    pub(crate) fn wait(&self) -> Wait {
+        let handed = self.clone();
+        Wait::new(move |after| {
+            let (ends, ended) = oneshot::channel();
+            handed.asked().push(Asked {
+                after,
+                ends: Some(ends),
+            });
+            handed.count.send_modify(|asked| *asked += 1);
+            Box::pin(async move {
+                if ended.await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            })
+        })
+    }
+
+    /// The durations of the sleeps asked for so far, once there are at least `count` of them.
+    pub(crate) async fn asked_at_least(&self, count: usize) -> Vec<Duration> {
+        let mut asked = self.count.subscribe();
+        within_real_time(
+            "the sleeps the code under test asks of the wait it was handed",
+            asked.wait_for(|asked| *asked >= count),
+        )
+        .await
+        .expect("the handed wait holds its sender");
+        self.durations()
+    }
+
+    pub(crate) fn durations(&self) -> Vec<Duration> {
+        self.asked().iter().map(|asked| asked.after).collect()
+    }
+
+    /// Ends the sleep asked for at `index` (counting from zero).
+    pub(crate) fn end(&self, index: usize) {
+        let ends = self
+            .asked()
+            .get_mut(index)
+            .and_then(|asked| asked.ends.take())
+            .expect("the sleep was asked for and not ended yet");
+        ends.send(()).expect("the sleep is still waiting");
+    }
+
+    fn asked(&self) -> MutexGuard<'_, Vec<Asked>> {
+        self.asked.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[cfg(test)]
+#[path = "handed_waits_test.rs"]
+mod handed_waits_test;

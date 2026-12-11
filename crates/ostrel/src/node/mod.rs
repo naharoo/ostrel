@@ -3,6 +3,7 @@
 pub mod auth;
 pub mod control_port;
 pub mod drain;
+pub mod edge_waits;
 pub mod embedding;
 pub mod housekeeping;
 pub mod listeners;
@@ -55,6 +56,7 @@ use ostrel_registry::pipeline::{ContractPipeline, OwnershipRuleError};
 
 use self::auth::{ClientAuthUnavailable, ClientAuthentication};
 use self::drain::{DrainOf, Housekeeping, Stopper, Switch, drain};
+use self::edge_waits::edge_waits;
 use self::embedding::Port;
 use self::listeners::{ListenerUnsupported, servable};
 use self::metered_backend::MeteredBackend;
@@ -475,6 +477,7 @@ async fn starting(
                 keepalive_interval: config.housekeeping.invoke_keepalive_interval.as_duration(),
                 claim_interval: config.housekeeping.poll_interval.as_duration(),
                 stops: stops.clone(),
+                waits: edge_waits(clock),
             };
             data_ports.push((
                 bound_listener,

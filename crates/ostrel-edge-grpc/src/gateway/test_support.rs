@@ -67,6 +67,7 @@ use crate::gateway::use_cases::{
     AttachToCall, CallUseCases, LookUpAfterCancel, PollAttachmentWithProgress,
     RequestCancelOnListener, WatchCall,
 };
+use crate::gateway::waits::Waits;
 use crate::oauth::test_support::{NOW, at, client_auth};
 use ostrel_core::responders::time_left::time_left;
 
@@ -544,6 +545,7 @@ pub(crate) struct FakeNode {
     times_read: Arc<tokio::sync::watch::Sender<usize>>,
     keepalive_interval: Duration,
     claim_interval: Duration,
+    waits: Waits,
 }
 
 impl Default for FakeNode {
@@ -558,6 +560,7 @@ impl Default for FakeNode {
                 .invoke_keepalive_interval
                 .as_duration(),
             claim_interval: HousekeepingConfig::default().poll_interval.as_duration(),
+            waits: Waits::on_runtime(),
         }
     }
 }
@@ -835,6 +838,12 @@ impl FakeNode {
         self
     }
 
+    /// A node whose loops wait on `waits`.
+    pub(crate) fn waiting_on(mut self, waits: Waits) -> Self {
+        self.waits = waits;
+        self
+    }
+
     /// A node whose claim tick is `interval`.
     pub(crate) fn claiming_every(mut self, interval: Duration) -> Self {
         self.claim_interval = interval;
@@ -891,6 +900,7 @@ impl FakeNode {
             node_id: node_id(),
             keepalive_interval: self.keepalive_interval,
             claim_interval: self.claim_interval,
+            waits: self.waits.clone(),
         }
     }
 

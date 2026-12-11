@@ -15,10 +15,12 @@ use tonic::Code;
 use super::*;
 use crate::gateway::frame_stream::{FrameSink, FrameStream, frame_channel};
 use crate::gateway::frames::{branch_frame, finished_frame, progress_frame};
+use crate::gateway::handed_waits::HandedWait;
 use crate::gateway::invoke::asked_of_invoke;
 use crate::gateway::test_support::{
     CLIENT, FakeNode, calling_client, cancel_finished, deadline, ok_outcome,
 };
+use crate::gateway::waits::Waits;
 
 /// One accepted call: the client frames the test sends, and the server frames it reads.
 struct Call {
@@ -151,6 +153,34 @@ async fn an_open_call_stream_carries_a_keepalive_every_interval() {
 
     assert_eq!(call.next_frame().await, keepalive());
     assert_eq!(call.next_frame().await, keepalive());
+    assert_eq!(call.next_frame().await, keepalive());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_keepalive_of_an_open_call_stream_is_the_wait_it_was_handed() {
+    let call_id = CallId::generate();
+    let keepalives = HandedWait::new();
+    let node = FakeNode::keeping_alive_every(Duration::from_secs(30)).waiting_on(Waits {
+        keepalive: keepalives.wait(),
+        ..Waits::on_runtime()
+    });
+    node.will_keep_waiting(Duration::from_secs(1), 100);
+
+    let mut call = serve_call(&node, call_id);
+
+    assert_eq!(
+        keepalives.asked_at_least(1).await,
+        vec![Duration::from_secs(30)],
+        "the stream waits one keepalive interval on the wait it was handed"
+    );
+    keepalives.end(0);
+    assert_eq!(call.next_frame().await, keepalive());
+    assert_eq!(
+        keepalives.asked_at_least(2).await,
+        vec![Duration::from_secs(30), Duration::from_secs(30)],
+        "once the keepalive was sent the stream waits the interval again"
+    );
+    keepalives.end(1);
     assert_eq!(call.next_frame().await, keepalive());
 }
 
