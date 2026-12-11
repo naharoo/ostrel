@@ -12,7 +12,29 @@ use std::future::Future;
 use ostrel_backend::types::ExpiryKind;
 
 #[cfg(feature = "test-clock")]
-pub use announcing::{Armed, Waits};
+pub use announcing::{Armed, Instance, Waits};
+
+/// A loop instance that lives as long as this value: while it lives its label is in the set of the process.
+#[cfg(not(feature = "test-clock"))]
+#[derive(Debug)]
+pub struct Instance;
+
+/// The label of one instance of a kind of loop that has many at once, such as the keepalive of one call stream.
+pub fn instance_label(kind: &str, id: &impl Display) -> String {
+    let _ = (kind, id);
+    String::new()
+}
+
+/// Registers the loop instance `label` in the set of the process until the value returned is dropped.
+pub fn instance(label: &(dyn Display + Sync)) -> Instance {
+    #[cfg(feature = "test-clock")]
+    return Waits::process().instance(&label.to_string());
+    #[cfg(not(feature = "test-clock"))]
+    {
+        let _ = label;
+        Instance
+    }
+}
 
 /// The label of the loop that reaps entries of `kind`.
 pub fn reaper_label(kind: ExpiryKind) -> impl Display {
@@ -102,6 +124,14 @@ mod announcing {
             lock(&self.loops).clone()
         }
 
+        /// Registers a loop instance under `label` until the value returned is dropped.
+        pub fn instance(&self, label: &str) -> Instance {
+            let _ = label;
+            Instance {
+                loops: Arc::clone(&self.loops),
+            }
+        }
+
         /// Awaits `wait`, announcing it under `label` once it is registered with its clock.
         ///
         /// The loop is asleep from then until the clock wakes the wait, which the waker the wait is polled
@@ -129,6 +159,13 @@ mod announcing {
             })
             .await
         }
+    }
+
+    /// A loop instance alive in a set.
+    #[derive(Debug)]
+    pub struct Instance {
+        #[expect(dead_code, reason = "the stub registers nothing")]
+        loops: Loops,
     }
 
     #[derive(Clone, Copy, PartialEq, Eq)]

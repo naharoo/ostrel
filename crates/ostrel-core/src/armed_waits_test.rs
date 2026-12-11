@@ -216,3 +216,87 @@ fn the_wait_of_the_process_is_announced_in_its_own_set() {
         Some(armed(1, true))
     );
 }
+
+#[test]
+fn the_label_of_an_instance_names_its_kind_and_its_id() {
+    assert_eq!(instance_label("keepalive", &"call-7"), "keepalive:call-7");
+}
+
+#[test]
+fn an_instance_is_live_and_awake_before_its_loop_sleeps() {
+    let waits = Waits::new();
+
+    let _instance = waits.instance("keepalive:a");
+
+    assert_eq!(
+        waits.snapshot(),
+        BTreeMap::from([("keepalive:a".to_owned(), armed(0, false))])
+    );
+}
+
+#[test]
+fn an_instance_that_ends_leaves_no_entry_whatever_it_slept_through() {
+    let waits = Waits::new();
+    let clock = clock();
+    {
+        let _instance = waits.instance("keepalive:a");
+        let mut first = pin!(waits.announced("keepalive:a", wait_on(&clock, WAIT)));
+        assert_eq!(poll(first.as_mut()), Poll::Pending);
+        clock.advance(WAIT).unwrap();
+        assert_eq!(poll(first.as_mut()), Poll::Ready(()));
+        let mut second = pin!(waits.announced("keepalive:a", wait_on(&clock, WAIT)));
+        assert_eq!(poll(second.as_mut()), Poll::Pending);
+    }
+
+    assert_eq!(waits.snapshot(), BTreeMap::new());
+}
+
+#[test]
+fn of_two_instances_the_one_dropped_mid_sleep_leaves_the_other_asleep() {
+    let waits = Waits::new();
+    let clock = clock();
+    let _other = waits.instance("keepalive:b");
+    let mut other = pin!(waits.announced("keepalive:b", wait_on(&clock, WAIT)));
+    assert_eq!(poll(other.as_mut()), Poll::Pending);
+    {
+        let _dropped = waits.instance("keepalive:a");
+        let mut dropped = pin!(waits.announced("keepalive:a", wait_on(&clock, WAIT)));
+        assert_eq!(poll(dropped.as_mut()), Poll::Pending);
+    }
+
+    assert_eq!(
+        waits.snapshot(),
+        BTreeMap::from([("keepalive:b".to_owned(), armed(1, true))])
+    );
+}
+
+#[test]
+fn of_two_instances_one_awake_while_the_other_sleeps_each_reads_its_own_state() {
+    let waits = Waits::new();
+    let clock = clock();
+    let _one = waits.instance("keepalive:a");
+    let _other = waits.instance("keepalive:b");
+    let mut other = pin!(waits.announced("keepalive:b", wait_on(&clock, WAIT)));
+    assert_eq!(poll(other.as_mut()), Poll::Pending);
+
+    assert_eq!(
+        waits.snapshot(),
+        BTreeMap::from([
+            ("keepalive:a".to_owned(), armed(0, false)),
+            ("keepalive:b".to_owned(), armed(1, true)),
+        ])
+    );
+}
+
+#[test]
+fn an_instance_of_the_process_is_live_until_it_is_dropped() {
+    let label = "armed_waits_test_process_instance";
+    let instance = instance(&label);
+
+    assert_eq!(
+        Waits::process().snapshot().get(label).copied(),
+        Some(armed(0, false))
+    );
+    drop(instance);
+    assert_eq!(Waits::process().snapshot().get(label).copied(), None);
+}
