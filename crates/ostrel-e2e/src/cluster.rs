@@ -19,7 +19,7 @@ use tokio::process::Command;
 
 use crate::armed_loops::{
     asleep_after, every_instance_asleep_after, exactly_asleep_after, exactly_present,
-    instances_all_asleep,
+    fresh_instances_asleep, instances_all_asleep,
 };
 use crate::config_options::{ADMIN_SUBJECT, OptionsError, SigningKey};
 use crate::issuer::{Issuer, IssuerError};
@@ -537,6 +537,25 @@ impl Cluster {
             "every instance of a node's loop asleep on its wait",
             GRACE,
             || async move { every_instance_asleep_after(&clock.loops(token).ok()?, kind, after) },
+        )
+        .await?)
+    }
+
+    /// Answers once an instance of the loop `kind` of `node` that `known` does not name lives and every such
+    /// instance sleeps on its wait: the claim loop of a Session the node took in after `known` was read, armed, so
+    /// that a move of the clock lands on a Session the node holds and not on one it has yet to take in.
+    pub async fn until_a_new_instance_asleep(
+        &self,
+        node: usize,
+        kind: &str,
+        known: &BTreeMap<String, u64>,
+    ) -> Result<BTreeMap<String, u64>, ClusterError> {
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        let token = self.node(node).launch_token();
+        Ok(until(
+            "an instance of a node's loop that was not there before, asleep on its wait",
+            GRACE,
+            || async move { fresh_instances_asleep(&clock.loops(token).ok()?, kind, known) },
         )
         .await?)
     }

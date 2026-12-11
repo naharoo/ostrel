@@ -119,8 +119,23 @@ pub fn fresh_instances_asleep(
     kind: &str,
     known: &BTreeMap<String, u64>,
 ) -> Option<BTreeMap<String, u64>> {
-    let _ = (loops, kind, known);
-    None
+    let prefix = format!("{kind}:");
+    let fresh: BTreeMap<String, Armed> = loops
+        .iter()
+        .filter(|(slot, _armed)| slot.label.starts_with(&prefix))
+        .map(|(slot, armed)| (slot.to_string(), *armed))
+        .filter(|(name, _armed)| !known.contains_key(name))
+        .collect();
+    fresh
+        .values()
+        .all(|armed| armed.asleep)
+        .then(|| {
+            fresh
+                .into_iter()
+                .map(|(name, armed)| (name, armed.generation))
+                .collect::<BTreeMap<_, _>>()
+        })
+        .filter(|fresh| !fresh.is_empty())
 }
 
 /// How many instances of the loop `kind` are live, if every one of them sleeps (none is a count of zero): a node
