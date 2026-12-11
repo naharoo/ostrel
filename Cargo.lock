@@ -2203,6 +2203,7 @@ dependencies = [
  "ostrel",
  "ostrel-backend",
  "ostrel-codegen",
+ "ostrel-core",
  "ostrel-proto",
  "ostrel-registry",
  "ostrel-sdk",

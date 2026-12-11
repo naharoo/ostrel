@@ -1,5 +1,5 @@
 //! What a node built by the composition root draws, with draws a test fixes: the ids of the spans and of the
-//! progress reports it stores, and the time of the retries it decides.
+//! progress reports it stores, and the time of the retries it decides; and the waits it hands the gateway.
 
 use std::error::Error;
 use std::future::{Future, IntoFuture};
@@ -12,6 +12,9 @@ use ostrel::node::draws::{BackoffDraw, Draws, SpanIdDraw};
 use ostrel::node::embedding::Embedding;
 use ostrel_backend::types::{Next, ReportId, SpanId, Target};
 use ostrel_backend::{Clock, ManualClock, SystemClock};
+use ostrel_core::armed_waits::{
+    ATTACHMENT_POLL_LABEL, KEEPALIVE_LABEL, SESSION_CLAIM_LABEL, Waits,
+};
 use ostrel_proto::identifiers::Ts;
 use ostrel_proto::ostrel::Jitter;
 use ostrel_sdk::{Ctx, HandlerError};
@@ -367,6 +370,75 @@ async fn the_attempt_dispatched_for_a_retry_carries_the_span_id_the_node_draws()
 
     let id = SpanId::from_nonzero(drawn_id());
     assert_eq!(dispatched, vec![Some(id), Some(id)]);
+    responder.stop().await?;
+    drawing.node.shutdown().await?;
+    Ok(())
+}
+
+/// The labels of the loops asleep on the node's clock whose label starts with `kind:`.
+fn asleep_of_kind(kind: &str) -> Vec<String> {
+    let prefix = format!("{kind}:");
+    Waits::process()
+        .snapshot()
+        .into_iter()
+        .filter(|(label, armed)| label.starts_with(&prefix) && armed.asleep)
+        .map(|(label, _armed)| label)
+        .collect()
+}
+
+/// Waits until a loop of `kind` that was not asleep in `before` is, and answers its label.
+async fn until_a_new_loop_of_kind_sleeps(kind: &str, before: &[String]) -> String {
+    loop {
+        if let Some(label) = asleep_of_kind(kind)
+            .into_iter()
+            .find(|label| !before.contains(label))
+        {
+            return label;
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_gateway_of_a_node_sleeps_on_the_clock_of_the_node_in_the_keepalive_of_a_call_the_read_of_it_and_the_claim_of_a_session()
+-> TestResult {
+    let drawing = Drawing::start().await?;
+    let client = drawing.node.client().await?;
+    let keepalives = asleep_of_kind(KEEPALIVE_LABEL);
+    let reads = asleep_of_kind(ATTACHMENT_POLL_LABEL);
+    let claims = asleep_of_kind(SESSION_CLAIM_LABEL);
+
+    let call = tokio::spawn(
+        OrdersClient::new(&client)
+            .create(create_request())
+            .into_future(),
+    );
+    let keepalive = within(
+        "the keepalive of the call stream sleeping",
+        PATIENCE,
+        until_a_new_loop_of_kind_sleeps(KEEPALIVE_LABEL, &keepalives),
+    )
+    .await?;
+    let read = within(
+        "the read of the call stream sleeping",
+        PATIENCE,
+        until_a_new_loop_of_kind_sleeps(ATTACHMENT_POLL_LABEL, &reads),
+    )
+    .await?;
+    call.abort();
+    let (_client, responder) = drawing
+        .responder(self_warehouse(&drawing, Create::Answers))
+        .await?;
+    let claim = within(
+        "the claim of the session sleeping",
+        PATIENCE,
+        until_a_new_loop_of_kind_sleeps(SESSION_CLAIM_LABEL, &claims),
+    )
+    .await?;
+
+    assert!(keepalive.starts_with("keepalive:"), "{keepalive}");
+    assert!(read.starts_with("attachment-poll:"), "{read}");
+    assert!(claim.starts_with("session-claim:"), "{claim}");
     responder.stop().await?;
     drawing.node.shutdown().await?;
     Ok(())
