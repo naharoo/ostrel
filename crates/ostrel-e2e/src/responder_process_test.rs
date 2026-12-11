@@ -252,3 +252,12 @@ async fn a_responder_whose_handle_was_dropped_is_not_running_and_the_liveness_ke
 
     assert!(!liveness.is_running());
 }
+
+#[tokio::test]
+async fn a_responder_whose_process_is_being_waited_for_is_running() {
+    let responder = echoing();
+    let liveness = responder.liveness();
+    let _waiting = responder.child.lock().await;
+
+    assert!(liveness.is_running());
+}

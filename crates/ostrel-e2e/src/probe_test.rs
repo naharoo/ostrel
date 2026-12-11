@@ -197,3 +197,38 @@ fn an_ask_that_names_another_launch_is_refused_with_the_line() {
 
     assert_eq!(asked, Err(ProbeError::Refused("loops launch-b".to_owned())));
 }
+
+/// A listener that accepts nothing and whose queue is full, so a connect to it cannot complete. The listener
+/// and the connections that fill it are kept for the whole test.
+fn full_listener() -> (tokio::net::TcpListener, u16, Vec<TcpStream>) {
+    let socket = tokio::net::TcpSocket::new_v4().expect("a socket");
+    socket
+        .bind("127.0.0.1:0".parse().expect("an address"))
+        .expect("a port");
+    let port = socket.local_addr().expect("an address").port();
+    let listener = socket.listen(1).expect("a listener");
+    let mut queued = Vec::new();
+    for _ in 0..64 {
+        match TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(200))
+        {
+            Ok(connection) => queued.push(connection),
+            Err(_full) => return (listener, port, queued),
+        }
+    }
+    panic!("a listener with a queue of one took 64 connections without filling");
+}
+
+#[tokio::test]
+async fn a_nudge_of_a_probe_that_takes_no_more_connections_fails_instead_of_waiting_for_one() {
+    let (_listener, port, _queued) = full_listener();
+    let (done, answered) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _sent = done.send(nudge_within(port, Duration::from_millis(200)));
+    });
+
+    let nudged = answered
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the nudge ended: it gave up on the connection");
+
+    assert!(matches!(nudged, Err(ProbeError::Io(_))), "{nudged:?}");
+}
