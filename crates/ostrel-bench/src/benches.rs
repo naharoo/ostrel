@@ -75,10 +75,31 @@ pub(crate) async fn timed(client: &Client, call: Call) -> Result<Duration, Bench
     }
 }
 
-/// Unary calls to a Responder that answers at once: one at a time for the latency a call adds, and with
-/// [`CALLS_IN_FLIGHT`] in flight for the rate a node sustains; without `serially` only the second.
-pub(crate) async fn unary(rig: &Rig, calls: usize, serially: bool) -> Result<Vec<Row>, BenchError> {
-    let client = &rig.client;
+/// Unary calls to a Responder that answers at once: one at a time for the latency a call adds, then with
+/// [`CALLS_IN_FLIGHT`] in flight for the rate a node sustains.
+pub(crate) async fn unary(rig: &Rig, calls: usize) -> Result<Vec<Row>, BenchError> {
+    warm_up(&rig.client).await?;
+    let began = Instant::now();
+    let mut one_at_a_time = Vec::with_capacity(calls);
+    for call in 0..calls {
+        let order = Behaviour::Answer.order_id(&format!("serial-{call}"));
+        one_at_a_time.push(timed(&rig.client, issue_call(&order)?).await?);
+    }
+    let serial_took = began.elapsed();
+    Ok(vec![
+        summarize("unary call, 1 in flight", &one_at_a_time, Some(serial_took))?,
+        calls_in_flight(rig, calls).await?,
+    ])
+}
+
+/// The second half of [`unary`] alone: [`CALLS_IN_FLIGHT`] calls in flight and none before them, so that a profile of
+/// the node is a profile of that load.
+pub(crate) async fn storm(rig: &Rig, calls: usize) -> Result<Vec<Row>, BenchError> {
+    warm_up(&rig.client).await?;
+    Ok(vec![calls_in_flight(rig, calls).await?])
+}
+
+async fn warm_up(client: &Client) -> Result<(), BenchError> {
     for call in 0..WARM_UP_CALLS {
         timed(
             client,
@@ -86,21 +107,17 @@ pub(crate) async fn unary(rig: &Rig, calls: usize, serially: bool) -> Result<Vec
         )
         .await?;
     }
-    let mut one_at_a_time = Vec::with_capacity(calls);
-    let began = Instant::now();
-    for call in (0..calls).take(if serially { calls } else { 0 }) {
-        let order = Behaviour::Answer.order_id(&format!("serial-{call}"));
-        one_at_a_time.push(timed(client, issue_call(&order)?).await?);
-    }
-    let serial_took = began.elapsed();
+    Ok(())
+}
 
+async fn calls_in_flight(rig: &Rig, calls: usize) -> Result<Row, BenchError> {
     let in_flight = Arc::new(Semaphore::new(CALLS_IN_FLIGHT));
     let mut tasks = JoinSet::new();
     let counters_before = rig.redis_command_stats().await?;
     let began = Instant::now();
     for call in 0..calls {
         let permit = Arc::clone(&in_flight).acquire_owned().await?;
-        let client = client.clone();
+        let client = rig.client.clone();
         let order = Behaviour::Answer.order_id(&format!("storm-{call}"));
         tasks.spawn(async move {
             let _permit = permit;
@@ -115,19 +132,11 @@ pub(crate) async fn unary(rig: &Rig, calls: usize, serially: bool) -> Result<Vec
     if let (Some(before), Some(after)) = (counters_before, rig.redis_command_stats().await?) {
         report_commands(&before, &after, storm_took)?;
     }
-
-    let stormed = summarize(
+    Ok(summarize(
         &format!("unary call, {CALLS_IN_FLIGHT} in flight"),
         &stormed,
         Some(storm_took),
-    )?;
-    if !serially {
-        return Ok(vec![stormed]);
-    }
-    Ok(vec![
-        summarize("unary call, 1 in flight", &one_at_a_time, Some(serial_took))?,
-        stormed,
-    ])
+    )?)
 }
 
 /// Parties waiting on one call that a Responder holds at a gate: how long each took to attach, and how long

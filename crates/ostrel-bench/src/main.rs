@@ -9,6 +9,7 @@ use ostrel_bench::connections::{HELD_CALL_TIMEOUT, Held, capacity_line};
 use ostrel_bench::cpu_plan::{self, QuotaReading, Sharing, quota_reading_of};
 use ostrel_bench::profile;
 use ostrel_bench::samples::{Aggregate, Row, aggregate, by_name};
+use ostrel_bench::selection::{runs_once, to_run};
 use ostrel_bench::table::{progress_line, render_runs, run_notes};
 
 mod benches;
@@ -28,17 +29,6 @@ enum Measured {
     Rows(Vec<Row>),
     Held(Held),
     Told(Vec<String>),
-}
-
-/// The benchmarks that measure a capacity or a cost and not a latency: they run once whatever `--runs` says.
-/// The benchmarks that run only when `--only` names them: `storm` is the second half of `unary`, alone, so that a
-/// profile of its node is a profile of the calls in flight and not of the serial ones too.
-fn opt_in(name: &str) -> bool {
-    name == "storm"
-}
-
-fn runs_once(name: &str) -> bool {
-    matches!(name, "connections" | "decomposition")
 }
 
 #[tokio::main]
@@ -78,19 +68,6 @@ fn cpu_header(plan: &cpu_plan::CpuPlan) -> Result<String, BenchError> {
         None => plan.header(),
     })
 }
-
-const BENCHMARKS: [&str; 10] = [
-    "unary",
-    "storm",
-    "watch",
-    "retry",
-    "claim",
-    "branches",
-    "waiters",
-    "herd",
-    "connections",
-    "decomposition",
-];
 
 /// Why a benchmark is not run on `backend`, if it is not.
 fn skipped(backend: Backend, name: &str) -> Option<&'static str> {
@@ -195,11 +172,7 @@ async fn run() -> Result<(), BenchError> {
     let mut rows: Vec<Aggregate> = Vec::new();
     let mut closing_lines: Vec<String> = Vec::new();
     for &backend in backends {
-        for name in BENCHMARKS {
-            let asked = options.only.iter().any(|only| only == name);
-            if (!options.only.is_empty() && !asked) || (options.only.is_empty() && opt_in(name)) {
-                continue;
-            }
+        for name in to_run(&options.only) {
             if let Some(reason) = skipped(backend, name) {
                 writeln!(out, "[{}] {name}: skipped, {reason}", backend.name())?;
                 continue;
@@ -285,9 +258,11 @@ async fn measure(
         }
     }
     let measured = match name {
-        "unary" | "storm" => {
-            Measured::Rows(benches::unary(&rig, options.calls, name == "unary").await?)
-        }
+        "unary" | "storm" => Measured::Rows(if name == "unary" {
+            benches::unary(&rig, options.calls).await?
+        } else {
+            benches::storm(&rig, options.calls).await?
+        }),
         "connections" => Measured::Held(
             held_connections::connections(&rig, &mut responder, options.connections).await?,
         ),

@@ -14,16 +14,31 @@ pub const BENCHMARKS: [&str; 10] = [
     "decomposition",
 ];
 
+/// The benchmarks that run only when `--only` names them: `storm` is the second half of `unary`, alone, so that a
+/// profile of its node is a profile of the calls in flight and not of the serial ones too.
+fn opt_in(name: &str) -> bool {
+    name == "storm"
+}
+
 /// The benchmarks a run measures when `only` names the ones asked for: all but the opt-in ones when it names none.
 #[must_use]
-pub fn to_run(_only: &[String]) -> Vec<&'static str> {
-    BENCHMARKS.to_vec()
+pub fn to_run(only: &[String]) -> Vec<&'static str> {
+    BENCHMARKS
+        .into_iter()
+        .filter(|name| {
+            if only.is_empty() {
+                !opt_in(name)
+            } else {
+                only.iter().any(|asked| asked == name)
+            }
+        })
+        .collect()
 }
 
 /// Whether a benchmark measures a capacity or a cost and not a latency, so that it runs once whatever `--runs` says.
 #[must_use]
-pub fn runs_once(_name: &str) -> bool {
-    false
+pub fn runs_once(name: &str) -> bool {
+    matches!(name, "connections" | "decomposition")
 }
 
 #[cfg(test)]
