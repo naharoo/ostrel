@@ -443,3 +443,57 @@ async fn the_gateway_of_a_node_sleeps_on_the_clock_of_the_node_in_the_keepalive_
     drawing.node.shutdown().await?;
     Ok(())
 }
+
+fn due_after_the_drawn_delay(asked_at: Ts) -> Result<Ts, Box<dyn Error>> {
+    Ok(Ts::try_from(
+        asked_at.unix_micros() + i64::try_from(DRAWN_DELAY.as_micros())?,
+    )?)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_retry_admission_schedules_for_a_call_no_responder_took_is_dispatched_by_the_nodes_timer_at_its_instant()
+-> TestResult {
+    let drawing = Drawing::start().await?;
+    let client = drawing.node.client().await?;
+    let asked_at = drawing.clock.now();
+    let call = tokio::spawn(
+        OrdersClient::new(&client)
+            .create(create_request())
+            .into_future(),
+    );
+    let first = within(
+        "the node ending the first attempt",
+        PATIENCE,
+        drawing
+            .tap
+            .until(|tap| tap.resolved.lock().unwrap().first().cloned()),
+    )
+    .await?;
+    assert_eq!(
+        first.next,
+        Next::RetryAt(due_after_the_drawn_delay(asked_at)?)
+    );
+    let (_responder_client, responder) = drawing
+        .responder(self_warehouse(&drawing, Create::Answers))
+        .await?;
+
+    drawing
+        .clock
+        .advance(DRAWN_DELAY + TIMER_GRACE)
+        .expect("the clock moves forward");
+    let dispatched = within(
+        "the node dispatching the retry",
+        PATIENCE,
+        drawing.tap.until(|tap| {
+            let dispatched = tap.dispatched.lock().unwrap();
+            (!dispatched.is_empty()).then(|| dispatched.iter().map(span_of).collect::<Vec<_>>())
+        }),
+    )
+    .await?;
+
+    assert_eq!(dispatched, vec![Some(SpanId::from_nonzero(drawn_id()))]);
+    call.abort();
+    responder.stop().await?;
+    drawing.node.shutdown().await?;
+    Ok(())
+}
