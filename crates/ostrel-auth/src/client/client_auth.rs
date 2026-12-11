@@ -82,6 +82,19 @@ impl ClientAuth {
         limits: &TokenEndpointLimits,
         now: SystemTime,
     ) -> Result<IssuedAccessToken, TokenEndpointError> {
+        self.issue_token_on(request, limits, now, now).await
+    }
+
+    /// As [`Self::issue_token`], with the limits decided at `limited_at` instead of `now`: a reading of a clock that
+    /// never steps back, where `now` is the wall time the token's lifetime is made of. A host's wall clock that
+    /// steps back would otherwise hold a spent bucket from refilling for as long as the step was long.
+    pub async fn issue_token_on(
+        &self,
+        request: &TokenRequest,
+        limits: &TokenEndpointLimits,
+        now: SystemTime,
+        limited_at: SystemTime,
+    ) -> Result<IssuedAccessToken, TokenEndpointError> {
         let (registry, federation) = match &self.clients {
             Clients::Registered {
                 registry,
@@ -89,7 +102,7 @@ impl ClientAuth {
             } => (registry, federation),
             Clients::Anyone => {
                 let client_id = request.open_client_id()?;
-                limits.admit_client(client_id, now)?;
+                limits.admit_client(client_id, limited_at)?;
                 return Ok(self
                     .tokens
                     .issue(&RegisteredClient::anyone(client_id), now)?);
@@ -98,11 +111,11 @@ impl ClientAuth {
         let authentication = request.client_authentication()?;
         let claimed = authentication.claimed_client_id();
         if let Some(client_id) = claimed {
-            limits.admit_client(client_id, now)?;
+            limits.admit_client(client_id, limited_at)?;
         }
         let client = Self::authenticate(registry, federation, authentication, now).await?;
         if claimed.is_none() {
-            limits.admit_client(client.id(), now)?;
+            limits.admit_client(client.id(), limited_at)?;
         }
         Ok(self.tokens.issue(client, now)?)
     }
