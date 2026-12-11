@@ -599,7 +599,8 @@ fn a_wait_that_began_and_is_asleep_is_settled_whatever_ended_before_it() {
 }
 
 #[test]
-fn a_wait_that_began_and_ended_without_ever_sleeping_is_settled_and_one_still_to_be_registered_is_not() {
+fn a_wait_that_began_and_ended_without_ever_sleeping_is_settled_and_one_still_to_be_registered_is_not()
+ {
     let ran_to_its_end = answered(
         &[
             ("sdk-reattach-backoff:started", 1),
@@ -607,7 +608,8 @@ fn a_wait_that_began_and_ended_without_ever_sleeping_is_settled_and_one_still_to
         ],
         BTreeMap::new(),
     );
-    let begun_and_not_asleep_yet = answered(&[("sdk-reattach-backoff:started", 1)], BTreeMap::new());
+    let begun_and_not_asleep_yet =
+        answered(&[("sdk-reattach-backoff:started", 1)], BTreeMap::new());
 
     assert!(wait_seen(&ran_to_its_end, "sdk-reattach-backoff").settled());
     assert!(!wait_seen(&begun_and_not_asleep_yet, "sdk-reattach-backoff").settled());

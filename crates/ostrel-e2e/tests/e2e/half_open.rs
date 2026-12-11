@@ -24,7 +24,8 @@ fn manual_clock_cluster() -> ostrel_e2e::cluster::ClusterOptions {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_caller_whose_link_goes_silent_re_attaches_when_the_clock_passes_its_keepalive_silence() -> Test {
+async fn a_caller_whose_link_goes_silent_re_attaches_when_the_clock_passes_its_keepalive_silence()
+-> Test {
     let cluster = cluster_with(manual_clock_cluster()).await?;
     let mut responder = cluster.responder(0, "warehouse", 2)?;
     responder.until_ready(GRACE).await?;
@@ -84,7 +85,8 @@ async fn a_caller_whose_link_goes_silent_re_attaches_when_the_clock_passes_its_k
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_responder_whose_link_goes_silent_ends_its_session_when_the_clock_passes_the_lease_and_opens_another() -> Test {
+async fn a_responder_whose_link_goes_silent_ends_its_session_when_the_clock_passes_the_lease_and_opens_another()
+-> Test {
     let cluster = cluster_with(manual_clock_cluster()).await?;
     let relay = FrameRelay::start(vec![cluster.data_address(0)]).await?;
     let link = Proxy::start(vec![relay.address()]).await?;

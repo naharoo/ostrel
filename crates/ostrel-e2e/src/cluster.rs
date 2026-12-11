@@ -10,7 +10,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use ostrel_backend::types::{ExpiryKind, SweepKind};
 use ostrel_sdk::{
-    Call, Client, ClientError, ClientId, ClientSecret, Completion, Config, Credentials, Endpoint, Time,
+    Call, Client, ClientError, ClientId, ClientSecret, Completion, Config, Credentials, Endpoint,
+    Time,
 };
 use ostrel_testkit::billing_contract::{Invoices, pb as billing};
 use ostrel_testkit::example_contract::{DESCRIPTOR_SET, PACKAGE};
@@ -24,6 +25,7 @@ use crate::armed_loops::{
     wakes_settled,
 };
 use crate::config_options::{ADMIN_SUBJECT, OptionsError, SigningKey};
+use crate::file_time::FileTime;
 use crate::issuer::{Issuer, IssuerError};
 use crate::node::{ExitError, Launch, Node, StartError};
 use crate::node_config::{
@@ -35,7 +37,6 @@ use crate::raw_client::{RawClient, RawError};
 use crate::reaper_passes::{longest_reaper_wait, longest_sweeper_wait, passes_over, sweeps_over};
 use crate::redis::{Limits, Redis, RedisUnavailable, Server};
 use crate::registration_credits::{renewed, served};
-use crate::file_time::FileTime;
 use crate::responder_args::{ManualClock, ResponderArgs};
 use crate::responder_process::ResponderProcess;
 use crate::session_fence::{Dead, Ended, LiveSession, Surviving, the_one_live_session};
@@ -279,10 +280,16 @@ impl Cluster {
         let launches = lock(&self.responders).clone();
         for launch in &launches {
             let launch = launch.as_str();
-            until("a responder reading the advanced clock", GRACE, || async move {
-                let read = clock.acknowledged(launch).is_some_and(|read| read >= reached);
-                (read || clock.nudge(launch).is_err()).then_some(())
-            })
+            until(
+                "a responder reading the advanced clock",
+                GRACE,
+                || async move {
+                    let read = clock
+                        .acknowledged(launch)
+                        .is_some_and(|read| read >= reached);
+                    (read || clock.nudge(launch).is_err()).then_some(())
+                },
+            )
             .await?;
         }
         for node in &self.nodes {
@@ -564,12 +571,12 @@ impl Cluster {
     /// Answers once exactly `count` timers of the SDK named `wait` (see `ostrel_sdk::time::waits`) are asleep in
     /// this process, the callers made by [`Cluster::client_on_the_manual_clock`] among them.
     pub async fn until_sdk_asleep(&self, wait: &str, count: usize) -> Result<(), ClusterError> {
-        Ok(
-            until("the SDK's timers asleep on their waits", GRACE, || async move {
-                Self::sdk_asleep(wait, count).then_some(())
-            })
-            .await?,
+        Ok(until(
+            "the SDK's timers asleep on their waits",
+            GRACE,
+            || async move { Self::sdk_asleep(wait, count).then_some(()) },
         )
+        .await?)
     }
 
     /// What the timer of the SDK named `wait` has done in this process.
@@ -587,9 +594,11 @@ impl Cluster {
     /// the state in which a scenario that has moved the clock knows the timer was reached, and whether its own
     /// next move has to carry it further.
     pub async fn until_sdk_wait_settled(&self, wait: &str) -> Result<WaitSeen, ClusterError> {
-        Ok(until("a timer of the SDK having begun its wait", GRACE, || async move {
-            Some(Self::sdk_wait(wait)).filter(WaitSeen::settled)
-        })
+        Ok(until(
+            "a timer of the SDK having begun its wait",
+            GRACE,
+            || async move { Some(Self::sdk_wait(wait)).filter(WaitSeen::settled) },
+        )
         .await?)
     }
 
@@ -602,10 +611,14 @@ impl Cluster {
     ) -> Result<WaitSeen, ClusterError> {
         let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
         let launch = responder.clock_token().ok_or(ClusterError::NoManualClock)?;
-        Ok(until("a responder's timer having begun its wait", GRACE, || async move {
-            let answer = clock.answer_off_the_runtime(launch).await.ok()?;
-            Some(wait_seen(&answer, wait)).filter(WaitSeen::settled)
-        })
+        Ok(until(
+            "a responder's timer having begun its wait",
+            GRACE,
+            || async move {
+                let answer = clock.answer_off_the_runtime(launch).await.ok()?;
+                Some(wait_seen(&answer, wait)).filter(WaitSeen::settled)
+            },
+        )
         .await?)
     }
 
@@ -628,15 +641,17 @@ impl Cluster {
         wait: &str,
         count: usize,
     ) -> Result<(), ClusterError> {
-        Ok(
-            until("a responder's timers asleep on their waits", GRACE, || async move {
+        Ok(until(
+            "a responder's timers asleep on their waits",
+            GRACE,
+            || async move {
                 self.responder_asleep(responder, wait, count)
                     .await
                     .ok()?
                     .then_some(())
-            })
-            .await?,
+            },
         )
+        .await?)
     }
 
     /// Whether exactly `count` timers named `wait` are asleep in the responder process `responder` now, by asking

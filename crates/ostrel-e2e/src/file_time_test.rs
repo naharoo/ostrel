@@ -17,7 +17,9 @@ fn secs(seconds: u64) -> Duration {
 }
 
 fn poll<F: Future<Output = ()>>(future: &mut std::pin::Pin<&mut F>) -> Poll<()> {
-    future.as_mut().poll(&mut Context::from_waker(Waker::noop()))
+    future
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
 }
 
 #[test]
@@ -39,14 +41,12 @@ fn the_wall_time_is_the_time_the_clock_reads() {
 
     clock.adopt(secs(90)).expect("a move");
 
-    assert_eq!(
-        time.wall().duration_since(before).expect("later"),
-        secs(90)
-    );
+    assert_eq!(time.wall().duration_since(before).expect("later"), secs(90));
 }
 
 #[test]
-fn a_wait_is_announced_asleep_under_its_name_until_the_clock_reaches_it_and_not_before_it_is_polled() {
+fn a_wait_is_announced_asleep_under_its_name_until_the_clock_reaches_it_and_not_before_it_is_polled()
+ {
     let name = "sdk-file-time-test-wait";
     let clock = Arc::new(FileClock::new(clock_file()).expect("a clock with no file"));
     let time = FileTime::new(Arc::clone(&clock));
@@ -59,11 +59,17 @@ fn a_wait_is_announced_asleep_under_its_name_until_the_clock_reaches_it_and_not_
             .filter(|(slot, armed)| slot.label == name && armed.asleep)
             .count()
     };
-    assert_eq!(asleep(), 0, "nothing is announced before the wait is polled");
+    assert_eq!(
+        asleep(),
+        0,
+        "nothing is announced before the wait is polled"
+    );
 
     assert_eq!(poll(&mut sleep), Poll::Pending);
     assert_eq!(asleep(), 1);
-    clock.adopt(secs(10) - Duration::from_micros(1)).expect("a move");
+    clock
+        .adopt(secs(10) - Duration::from_micros(1))
+        .expect("a move");
     assert_eq!(poll(&mut sleep), Poll::Pending);
     assert_eq!(asleep(), 1);
     clock.adopt(secs(10)).expect("a move");
@@ -75,14 +81,18 @@ fn a_wait_is_announced_asleep_under_its_name_until_the_clock_reaches_it_and_not_
 fn a_wait_no_time_is_far_enough_ahead_for_never_ends() {
     let clock = Arc::new(FileClock::new(clock_file()).expect("a clock with no file"));
     let time = FileTime::new(clock);
-    let mut sleep = time.sleep_until(Moment::after_start(Duration::from_micros(u64::MAX)), "sdk-far");
+    let mut sleep = time.sleep_until(
+        Moment::after_start(Duration::from_micros(u64::MAX)),
+        "sdk-far",
+    );
     let mut sleep = pin!(sleep.as_mut());
 
     assert_eq!(poll(&mut sleep), Poll::Pending);
 }
 
 #[test]
-fn a_wait_that_ran_to_its_end_is_counted_as_begun_and_as_ended_and_one_that_was_dropped_only_as_begun() {
+fn a_wait_that_ran_to_its_end_is_counted_as_begun_and_as_ended_and_one_that_was_dropped_only_as_begun()
+ {
     let name = "sdk-file-time-tally-wait";
     let clock = Arc::new(FileClock::new(clock_file()).expect("a clock with no file"));
     let time = FileTime::new(Arc::clone(&clock));
