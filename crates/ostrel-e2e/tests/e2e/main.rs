@@ -34,6 +34,7 @@ mod exact_counters;
 mod finished_attach;
 mod handler_errors;
 mod handler_trait;
+mod invalid_ops;
 mod invocation_tenant;
 mod issued_tokens;
 mod joined_dispatch;
