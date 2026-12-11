@@ -9,7 +9,7 @@ use ostrel_core::node_clock::NodeClock;
 use ostrel_edge_grpc::gateway::waits::{Wait, Waits};
 use ostrel_proto::identifiers::Ts;
 
-use super::edge_waits;
+use super::{edge_waits, edge_waits_on};
 
 const SLEEP: Duration = Duration::from_secs(10);
 
@@ -205,4 +205,69 @@ async fn the_open_watch_of_a_call_stream_is_an_entry_under_its_own_label_until_i
         Vec::new(),
         "the mark of a watch that ended is gone"
     );
+}
+
+async fn waits_that(announcing: bool, local: &Arc<ManualClock>) -> Waits {
+    let backend = MemoryBackend::new(Arc::clone(local) as Arc<dyn Clock>);
+    let clock: &'static NodeClock = Box::leak(Box::new(
+        NodeClock::sync(Arc::clone(local) as Arc<dyn Clock>, &backend)
+            .await
+            .unwrap(),
+    ));
+    edge_waits_on(clock, announcing)
+}
+
+#[tokio::test]
+async fn a_node_that_announces_no_instances_hands_waits_that_name_none_and_keeps_no_mark_of_open_watches()
+ {
+    let local = Arc::new(ManualClock::new(
+        Ts::try_from(1_700_000_000_000_000).unwrap(),
+    ));
+    let waits = waits_that(false, &local).await;
+
+    let held = [
+        waits.keepalive.for_instance("edge_waits_test_quiet_a"),
+        waits.claim.for_instance("edge_waits_test_quiet_a"),
+        waits
+            .attachment_poll
+            .for_instance("edge_waits_test_quiet_a"),
+    ];
+
+    assert!(waits.call_watch.is_none(), "no mark of an open watch");
+    for (kind, mut wait) in [
+        ("keepalive", held[0].sleep(SLEEP)),
+        ("session-claim", held[1].sleep(SLEEP)),
+        ("attachment-poll", held[2].sleep(SLEEP)),
+    ] {
+        let _ = poll_once(&mut wait);
+        assert_eq!(
+            entries_of(&format!("{kind}:edge_waits_test_quiet_a")),
+            Vec::new(),
+            "the {kind} of an instance is not announced"
+        );
+    }
+    drop(held);
+}
+
+#[tokio::test]
+async fn a_node_that_announces_instances_names_them_and_marks_open_watches() {
+    let local = Arc::new(ManualClock::new(
+        Ts::try_from(1_700_000_000_000_000).unwrap(),
+    ));
+    let waits = waits_that(true, &local).await;
+
+    let held = waits.keepalive.for_instance("edge_waits_test_loud_a");
+    let mut sleeping = held.sleep(SLEEP);
+    let _ = poll_once(&mut sleeping);
+
+    assert_eq!(
+        entries_of("keepalive:edge_waits_test_loud_a"),
+        vec![Armed {
+            generation: 1,
+            asleep: true
+        }]
+    );
+    assert!(waits.call_watch.is_some(), "the mark of an open watch");
+    drop(sleeping);
+    drop(held);
 }

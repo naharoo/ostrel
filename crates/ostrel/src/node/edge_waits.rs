@@ -15,6 +15,11 @@ use ostrel_proto::identifiers::Ts;
 /// own, announced under the label of the loop and the id of the instance so that a scenario can order a move of a
 /// manual clock on that instance being asleep.
 pub fn edge_waits(clock: &'static NodeClock) -> Waits {
+    edge_waits_on(clock, true)
+}
+
+/// The waits of `edge_waits`, whose instances are named only where `announcing`.
+pub(super) fn edge_waits_on(clock: &'static NodeClock, _announcing: bool) -> Waits {
     Waits {
         keepalive: of_instances(clock, KEEPALIVE_LABEL),
         claim: of_instances(clock, SESSION_CLAIM_LABEL),
