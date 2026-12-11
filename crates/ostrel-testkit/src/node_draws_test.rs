@@ -329,3 +329,41 @@ async fn the_retry_of_a_result_the_responder_reported_is_timed_by_the_backoff_th
     drawing.node.shutdown().await?;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_attempt_dispatched_for_a_retry_carries_the_span_id_the_node_draws() -> TestResult {
+    let drawing = Drawing::start().await?;
+    let (client, responder) = drawing
+        .responder(self_warehouse(&drawing, Create::Fails))
+        .await?;
+
+    let call = OrdersClient::new(&client)
+        .create(create_request())
+        .into_future();
+    let dispatched = within("the node dispatching the retry", PATIENCE, async {
+        tokio::select! {
+            dispatched = async {
+                drawing
+                    .tap
+                    .until(|tap| tap.completed.lock().unwrap().first().map(|_| ()))
+                    .await;
+                drawing.clock.advance(DRAWN_DELAY).expect("the clock moves forward");
+                drawing
+                    .tap
+                    .until(|tap| {
+                        let dispatched = tap.dispatched.lock().unwrap();
+                        (dispatched.len() == 2).then(|| dispatched.iter().map(span_of).collect::<Vec<_>>())
+                    })
+                    .await
+            } => dispatched,
+            _answered = call => unreachable!("the call is retried until the attempts are used up, which no clock move reaches"),
+        }
+    })
+    .await?;
+
+    let id = SpanId::from_nonzero(drawn_id());
+    assert_eq!(dispatched, vec![Some(id), Some(id)]);
+    responder.stop().await?;
+    drawing.node.shutdown().await?;
+    Ok(())
+}

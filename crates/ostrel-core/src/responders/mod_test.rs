@@ -859,6 +859,61 @@ async fn a_registration_dispatches_the_call_waiting_for_its_op() {
 }
 
 #[tokio::test]
+async fn the_attempt_a_registration_dispatches_for_a_waiting_call_carries_the_span_id_the_sessions_draw()
+ {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    let call = new_call(CallSettings::default(), backend_now(&fixture));
+    fixture
+        .backend
+        .admit(call.clone())
+        .await
+        .expect("the call is admitted");
+    fixture
+        .backend
+        .wait(&call.call_id, call.deadline, None)
+        .await
+        .expect("the call waits");
+    fixture.backend.take_calls();
+
+    with_sessions!(&fixture, |sessions| {
+        let draw = SpanIdDraw {
+            below: &|_bound| 41,
+        };
+        let sessions = sessions.drawing_span_ids_by(draw);
+        let (requests, mut queue) = wake_channel();
+        let sessions = sessions.waking_waiting_calls(&config().housekeeping, requests);
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted");
+        assert_eq!(sessions.serve_queued_wakes(&mut queue).await, 1);
+    });
+
+    let sent: Vec<_> = fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            FakeCall::Dispatch { spec, .. } => Some(spec.target),
+            _ => None,
+        })
+        .collect();
+    let drawn = ostrel_backend::types::SpanId::from_nonzero(
+        NonZeroU64::new(42).expect("forty-two is not zero"),
+    );
+    let ids: Vec<_> = sent
+        .iter()
+        .map(|target| match target {
+            ostrel_backend::types::Target::Group { span_id, .. }
+            | ostrel_backend::types::Target::Unassigned { span_id, .. } => Some(*span_id),
+            ostrel_backend::types::Target::Broadcast { .. } => None,
+        })
+        .collect();
+    assert_eq!(ids, vec![Some(drawn)], "{sent:?}");
+}
+
+#[tokio::test]
 async fn a_registration_the_session_holds_starts_with_no_credits() {
     let fixture = fixture().await;
     let mut held = SessionRegistrations::default();

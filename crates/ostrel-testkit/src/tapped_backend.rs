@@ -162,8 +162,7 @@ impl Backend for TappedBackend {
     }
 
     async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion> {
-        recorded(&self.tap.completed)
-            .push((a.clone(), next.clone()));
+        recorded(&self.tap.completed).push((a.clone(), next.clone()));
         self.tap.changed.notify_waiters();
         self.inner.complete(a, r, next).await
     }
