@@ -34,7 +34,7 @@ pub(crate) async fn within_real_time<T>(what: &str, wait: impl Future<Output = T
     within(REAL_TIME_FAILURE_BOUND, what, wait).await
 }
 
-async fn within<T>(bound: Duration, what: &str, wait: impl Future<Output = T>) -> T {
+pub(crate) async fn within<T>(bound: Duration, what: &str, wait: impl Future<Output = T>) -> T {
     let (expired, reached) = tokio::sync::oneshot::channel::<()>();
     std::thread::spawn(move || {
         std::thread::sleep(bound);

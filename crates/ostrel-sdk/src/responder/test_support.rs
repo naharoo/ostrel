@@ -844,8 +844,13 @@ pub(crate) async fn settled() {
 }
 
 /// [`settled`] that fails, saying what it waited for, once `bound` of real time has passed.
-pub(crate) async fn settled_within(_bound: Duration) {
-    tokio::time::sleep(Duration::from_millis(1)).await;
+pub(crate) async fn settled_within(bound: Duration) {
+    crate::test_support::within(
+        bound,
+        "the runtime to go idle",
+        tokio::time::sleep(Duration::from_millis(1)),
+    )
+    .await;
 }
 
 #[cfg(test)]
