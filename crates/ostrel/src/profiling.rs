@@ -16,9 +16,13 @@ pub const OUTPUT_VAR: &str = "OSTREL_PROFILE_OUTPUT";
 #[cfg(feature = "profiling")]
 const SAMPLES_PER_SECOND: i32 = 997;
 
-/// The libraries inside which the profiler never takes a sample.
+/// The libraries inside which the profiler takes no sample, because it unwinds the stack inside the signal
+/// handler with libgcc's unwinder, which is not safe to re-enter: a tick that lands in the unwinder itself
+/// can deadlock the node, and the vdso's unwind data is wrong on some distributions. `libc` is left out so
+/// that samples inside system calls are kept; with the glibc this node is built against, libgcc finds the
+/// unwind data through the loader's lock-free lookup rather than its lock.
 #[cfg(feature = "profiling")]
-const BLOCKED_LIBRARIES: &[&str] = &[];
+const BLOCKED_LIBRARIES: &[&str] = &["libgcc", "pthread", "vdso"];
 
 /// Why the environment's request for a profile is refused.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -142,8 +146,6 @@ impl Profiler {
     ///
     /// The profiler cannot be started.
     pub fn start(path: PathBuf) -> Result<Self, ProfileError> {
-        // No blocklist: pprof's example one (libc, pthread) drops every sample whose instruction is inside libc,
-        // which for a network node is its system calls, and left a profile of 21 samples in 1.7 s of load.
         let guard = pprof::ProfilerGuardBuilder::default()
             .frequency(SAMPLES_PER_SECOND)
             .blocklist(BLOCKED_LIBRARIES)
