@@ -14,6 +14,10 @@ use ostrel_backend::types::ExpiryKind;
 #[cfg(feature = "test-clock")]
 pub use announcing::{Armed, Instance, Slot, Waits};
 
+/// Whether this build keeps the set of announced loops. Where it does not, a loop instance has no name to make: a
+/// composition that names instances only to announce them has nothing to do.
+pub const ANNOUNCES_INSTANCES: bool = cfg!(feature = "test-clock");
+
 /// A loop instance that lives as long as this value: while it lives it has an entry of its own in the set of the
 /// process, which no other instance of its label shares.
 #[cfg(not(feature = "test-clock"))]

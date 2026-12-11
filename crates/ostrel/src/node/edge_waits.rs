@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use ostrel_backend::{Clock, instant_after};
 use ostrel_core::armed_waits::{
-    ATTACHMENT_POLL_LABEL, CALL_WATCH_LABEL, Instance, KEEPALIVE_LABEL, SESSION_CLAIM_LABEL,
-    instance, instance_label,
+    ANNOUNCES_INSTANCES, ATTACHMENT_POLL_LABEL, CALL_WATCH_LABEL, Instance, KEEPALIVE_LABEL,
+    SESSION_CLAIM_LABEL, instance, instance_label,
 };
 use ostrel_core::node_clock::NodeClock;
 use ostrel_edge_grpc::gateway::waits::{Wait, Waits};
@@ -15,16 +15,25 @@ use ostrel_proto::identifiers::Ts;
 /// own, announced under the label of the loop and the id of the instance so that a scenario can order a move of a
 /// manual clock on that instance being asleep.
 pub fn edge_waits(clock: &'static NodeClock) -> Waits {
-    edge_waits_on(clock, true)
+    edge_waits_on(clock, ANNOUNCES_INSTANCES)
 }
 
-/// The waits of `edge_waits`, whose instances are named only where `announcing`.
-pub(super) fn edge_waits_on(clock: &'static NodeClock, _announcing: bool) -> Waits {
+/// The waits of `edge_waits`, whose instances are named, and whose open watches are marked, only where
+/// `announcing`: a node that announces nothing gives each loop one wait that its instances share, so that no
+/// instance makes a label or an entry for nothing.
+pub(super) fn edge_waits_on(clock: &'static NodeClock, announcing: bool) -> Waits {
+    let of = |kind: &'static str| {
+        if announcing {
+            of_instances(clock, kind)
+        } else {
+            on_the_clock(clock, None)
+        }
+    };
     Waits {
-        keepalive: of_instances(clock, KEEPALIVE_LABEL),
-        claim: of_instances(clock, SESSION_CLAIM_LABEL),
-        attachment_poll: of_instances(clock, ATTACHMENT_POLL_LABEL),
-        call_watch: Some(of_instances(clock, CALL_WATCH_LABEL)),
+        keepalive: of(KEEPALIVE_LABEL),
+        claim: of(SESSION_CLAIM_LABEL),
+        attachment_poll: of(ATTACHMENT_POLL_LABEL),
+        call_watch: announcing.then(|| of_instances(clock, CALL_WATCH_LABEL)),
     }
 }
 
