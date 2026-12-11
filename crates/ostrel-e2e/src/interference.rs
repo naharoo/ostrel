@@ -10,10 +10,10 @@
 //! or `held <method>`. A scenario waits on that line, so that "the notification was lost" is a condition it
 //! observed and never a guess. While a directive stands it applies to every notification of the kind, not to the
 //! n-th: which of several notifications arrives first at a node is not an order a scenario can fix.
-//! `hold notifications` holds the consumer of every subscription of the node: each takes one notification out,
-//! says `held notifications` and delivers nothing until the file is removed, so the notifications after it pile
-//! up in the subscription's inbox; and `report CancelAttempt` says `reached CancelAttempt <call id>` for each stop
-//! notice a subscriber is given, in the order it is given.
+//! `hold notifications` holds the consumer of the subscription of the node's own channel: it says
+//! `held notifications` and reads nothing until the directive is released, so the notifications pile up in the
+//! subscription's inbox; and `report CancelAttempt` says `reached CancelAttempt <call id>` for each stop notice
+//! that subscription delivers, in the order it delivers them.
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -221,6 +221,14 @@ impl Interference for FileInterference {
         self.acknowledge("held", "notifications");
     }
 
+    fn reached(&self, event: &Event) {
+        if let Event::CancelAttempt { attempt, .. } = event
+            && self.armed("report", "CancelAttempt")
+        {
+            self.acknowledge("reached", &format!("CancelAttempt {}", attempt.call_id));
+        }
+    }
+
     fn holds(&self, method: &'static str) -> bool {
         let held = self.armed("hold", method) || self.spends_a_hold_of_the_next_call(method);
         if held {
@@ -285,8 +293,19 @@ impl Interventions {
     /// Ends the hold of the delivery of the node of the launch `launch` and no other directive, and the node
     /// delivers what its subscriptions kept.
     pub fn release_delivery(&self, launch: &str) -> std::io::Result<()> {
-        let _stub = launch;
-        Ok(())
+        let armed = arm_file(&self.dir, launch);
+        let directives = match std::fs::read_to_string(&armed) {
+            Ok(directives) => directives,
+            Err(absent) if absent.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(unreadable) => return Err(unreadable),
+        };
+        let kept: String = directives
+            .split_inclusive('\n')
+            .filter(|line| *line != "hold notifications\n")
+            .collect();
+        let writing = armed.with_extension("arm.writing");
+        std::fs::write(&writing, kept)?;
+        std::fs::rename(writing, armed)
     }
 
     /// A method the Backend does not have would be armed and never applied, so it is refused.

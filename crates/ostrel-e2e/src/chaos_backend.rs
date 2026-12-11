@@ -31,8 +31,9 @@ pub trait Interference: Send + Sync {
     /// lossy by design: a party that never hears one finds out at its next poll.
     fn delivers(&self, event: &Event) -> bool;
 
-    /// Whether the consumer of a subscription is held: it takes at most one notification out of the subscription
-    /// and delivers none, so that the notifications that follow pile up in the subscription's inbox.
+    /// Whether the consumer of the subscription of a node channel is held: it reads nothing and delivers
+    /// nothing, so that the notifications pile up in the subscription's inbox, which drops its oldest when it
+    /// is full.
     fn holds_delivery(&self) -> bool {
         false
     }
@@ -41,9 +42,7 @@ pub trait Interference: Send + Sync {
     fn held_delivery(&self) {}
 
     /// Says that a subscription of a node channel is given `event`.
-    fn reached(&self, event: &Event) {
-        let _stub = event;
-    }
+    fn reached(&self, _event: &Event) {}
 
     /// Whether the call of Backend method `method` is held before it reaches the Backend, so that it never
     /// answers. Every method of the port is asked about, once for each call: a node whose call is held is then
@@ -92,27 +91,35 @@ impl ChaosBackend {
 /// noticed, never what is delivered.
 const HELD_LOOKS_AGAIN: Duration = Duration::from_millis(20);
 
-/// A subscription without the notifications the interference drops, whose delivery the interference can hold.
+/// A subscription without the notifications the interference drops. The subscription of nothing but a node channel,
+/// the one a node reads the stop notices of its Sessions from, can also have its delivery held, and reports what
+/// it delivers.
 struct Filtered {
     events: EventStream,
     interference: Arc<dyn Interference>,
-    /// The notification a held delivery took out of the subscription and keeps back.
-    held: Option<Event>,
+    of_a_node_channel: bool,
+    said_held: bool,
     looking_again: Option<Pin<Box<tokio::time::Sleep>>>,
 }
 
 impl Filtered {
-    fn new(events: EventStream, interference: Arc<dyn Interference>) -> Self {
+    fn new(events: EventStream, interference: Arc<dyn Interference>, channels: &[Channel]) -> Self {
         Self {
             events,
             interference,
-            held: None,
+            of_a_node_channel: matches!(channels, [Channel::Node(_)]),
+            said_held: false,
             looking_again: None,
         }
     }
 
-    /// Polls the held delivery again after [`HELD_LOOKS_AGAIN`]; pending until then.
-    fn wait_to_look_again(&mut self, cx: &mut Context<'_>) {
+    fn held(&self) -> bool {
+        self.of_a_node_channel && self.interference.holds_delivery()
+    }
+
+    /// Polls again after [`HELD_LOOKS_AGAIN`], which is how a release is noticed: the inbox is not polled while the
+    /// delivery is held, so nothing else wakes the subscription.
+    fn look_again_later(&mut self, cx: &mut Context<'_>) {
         loop {
             let sleeping = self
                 .looking_again
@@ -121,10 +128,6 @@ impl Filtered {
                 return;
             }
             self.looking_again = None;
-            if !self.interference.holds_delivery() {
-                cx.waker().wake_by_ref();
-                return;
-            }
         }
     }
 }
@@ -134,28 +137,25 @@ impl Stream for Filtered {
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Event>> {
         loop {
-            if self.interference.holds_delivery() {
-                if self.held.is_none() {
-                    match self.events.as_mut().poll_next(cx) {
-                        Poll::Ready(Some(event)) => {
-                            self.interference.held_delivery();
-                            self.held = Some(event);
-                        }
-                        Poll::Ready(None) => return Poll::Ready(None),
-                        Poll::Pending => return Poll::Pending,
-                    }
+            if self.held() {
+                if !self.said_held {
+                    self.said_held = true;
+                    self.interference.held_delivery();
                 }
-                self.wait_to_look_again(cx);
+                self.look_again_later(cx);
                 return Poll::Pending;
             }
+            self.said_held = false;
             self.looking_again = None;
-            let polled = match self.held.take() {
-                Some(event) => Poll::Ready(Some(event)),
-                None => self.events.as_mut().poll_next(cx),
-            };
-            match polled {
+            match self.events.as_mut().poll_next(cx) {
                 Poll::Ready(Some(event)) if !self.interference.delivers(&event) => {}
-                polled @ (Poll::Ready(_) | Poll::Pending) => return polled,
+                Poll::Ready(Some(event)) => {
+                    if self.of_a_node_channel {
+                        self.interference.reached(&event);
+                    }
+                    return Poll::Ready(Some(event));
+                }
+                polled @ (Poll::Ready(None) | Poll::Pending) => return polled,
             }
         }
     }
@@ -402,6 +402,7 @@ impl Backend for ChaosBackend {
         Ok(Box::pin(Filtered::new(
             events,
             Arc::clone(&self.interference),
+            channels,
         )))
     }
 

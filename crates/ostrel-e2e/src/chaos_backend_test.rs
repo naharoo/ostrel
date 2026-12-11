@@ -54,7 +54,10 @@ impl Interference for Scripted {
     }
 
     fn reached(&self, event: &Event) {
-        self.reached.lock().expect("not poisoned").push(event.clone());
+        self.reached
+            .lock()
+            .expect("not poisoned")
+            .push(event.clone());
     }
 
     fn holds_claims(&self, kind: ExpiryKind) -> bool {
@@ -588,11 +591,18 @@ async fn a_node_subscription_reports_none_of_the_notifications_it_drops() {
         .expect("the notification is published");
 
     assert_eq!(events.next().now_or_never(), None);
-    assert!(interference.reached.lock().expect("not poisoned").is_empty());
+    assert!(
+        interference
+            .reached
+            .lock()
+            .expect("not poisoned")
+            .is_empty()
+    );
 }
 
 #[tokio::test]
-async fn a_node_subscription_reports_what_it_delivers_in_order_and_another_subscription_reports_nothing() {
+async fn a_node_subscription_reports_what_it_delivers_in_order_and_another_subscription_reports_nothing()
+ {
     let interference = Arc::new(Scripted::default());
     let backend = ChaosBackend::new(Box::new(memory()), interference.clone());
     let node = NodeId::generate();
@@ -624,7 +634,10 @@ async fn a_node_subscription_reports_what_it_delivers_in_order_and_another_subsc
         on_the_node.next().now_or_never(),
         Some(Some(stop_notice(second)))
     );
-    assert_eq!(on_the_call.next().now_or_never(), Some(Some(changed(first))));
+    assert_eq!(
+        on_the_call.next().now_or_never(),
+        Some(Some(changed(first)))
+    );
     assert_eq!(
         *interference.reached.lock().expect("not poisoned"),
         vec![stop_notice(first), stop_notice(second)]
