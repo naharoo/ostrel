@@ -371,3 +371,70 @@ fn instances_are_present_whether_they_sleep_or_not_and_only_in_the_exact_number(
     assert!(!exactly_present(&held, "call-watch:c_1", 3));
     assert!(!exactly_present(&held, "call-watch:c_2", 1));
 }
+
+#[test]
+fn an_instance_the_known_ones_do_not_name_that_sleeps_is_the_fresh_one() {
+    let held = loops(&[("session-claim:a", 4, true), ("session-claim:b", 1, true)]);
+
+    assert_eq!(
+        fresh_instances_asleep(
+            &held,
+            "session-claim",
+            &generations(&[("session-claim:a", 2)])
+        ),
+        Some(generations(&[("session-claim:b", 1)]))
+    );
+}
+
+#[test]
+fn a_fresh_instance_that_is_awake_is_waited_for() {
+    let held = loops(&[("session-claim:a", 4, true), ("session-claim:b", 1, false)]);
+
+    assert_eq!(
+        fresh_instances_asleep(
+            &held,
+            "session-claim",
+            &generations(&[("session-claim:a", 2)])
+        ),
+        None
+    );
+}
+
+#[test]
+fn no_instance_beyond_the_known_ones_is_no_fresh_instance() {
+    let held = loops(&[("session-claim:a", 4, true)]);
+
+    assert_eq!(
+        fresh_instances_asleep(
+            &held,
+            "session-claim",
+            &generations(&[("session-claim:a", 2)])
+        ),
+        None,
+        "the known instance sleeping is the Session the scenario already has, not a new one"
+    );
+}
+
+#[test]
+fn a_known_instance_that_is_awake_does_not_hold_back_the_fresh_one() {
+    let held = loops(&[("session-claim:a", 4, false), ("session-claim:b", 1, true)]);
+
+    assert_eq!(
+        fresh_instances_asleep(
+            &held,
+            "session-claim",
+            &generations(&[("session-claim:a", 2)])
+        ),
+        Some(generations(&[("session-claim:b", 1)]))
+    );
+}
+
+#[test]
+fn only_the_kind_asked_for_is_fresh() {
+    let held = loops(&[("keepalive:x", 1, true), ("session-claim", 1, true)]);
+
+    assert_eq!(
+        fresh_instances_asleep(&held, "session-claim", &BTreeMap::new()),
+        None
+    );
+}

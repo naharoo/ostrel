@@ -444,6 +444,77 @@ async fn a_session_the_node_ended_unauthenticated_is_reopened_with_a_renewed_tok
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_session_the_node_ended_unauthenticated_while_the_responder_still_had_a_frame_to_write_is_reopened_with_a_renewed_token()
+ {
+    let node = FakeNode::new();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut first = node.session().await;
+    first.hello().await;
+    first.send(server::Frame::Welcome(welcome())).await;
+    let register = first.register().await;
+    first.stop_reading();
+
+    first.send(registered(&register.reg_ref)).await;
+    first
+        .fail(Status::unauthenticated(
+            "the session is no longer authenticated",
+        ))
+        .await;
+    node.session().await;
+
+    assert_eq!(node.tokens(), ["at-1", "at-2"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_the_node_ended_unauthenticated_a_second_time_while_the_responder_still_had_a_frame_to_write_ends_the_responder()
+ {
+    let node = FakeNode::new();
+    let running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut first = node.session().await;
+    first.established().await;
+    first
+        .fail(Status::unauthenticated("the token expired"))
+        .await;
+    let mut second = node.session().await;
+    second.hello().await;
+    second.send(server::Frame::Welcome(welcome())).await;
+    second.heartbeat().await;
+    second.stop_reading();
+
+    second.send(registered("registration")).await;
+    second
+        .fail(Status::unauthenticated("the renewed token is refused too"))
+        .await;
+
+    assert_eq!(
+        within_real_time("the responder ends", running.ended()).await,
+        Err(ServeError::Refused {
+            code: RpcCode::Unauthenticated,
+            message: "the renewed token is refused too".to_owned()
+        })
+    );
+    assert_eq!(node.tokens(), ["at-1", "at-2"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_the_node_closed_without_a_status_while_the_responder_still_had_a_frame_to_write_is_reopened_with_the_same_token()
+ {
+    let node = FakeNode::new();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut first = node.session().await;
+    first.hello().await;
+    first.send(server::Frame::Welcome(welcome())).await;
+    let register = first.register().await;
+    first.stop_reading();
+
+    first.send(registered(&register.reg_ref)).await;
+    drop(first);
+    node.session().await;
+
+    assert_eq!(node.tokens(), ["at-1", "at-1"]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_session_the_node_ended_unauthenticated_again_after_the_renewal_ends_the_responder() {
     let node = FakeNode::new();
     let running = running(serving(&node, handlers(vec![echoing(CREATE)])));
