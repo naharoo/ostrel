@@ -97,6 +97,17 @@ pub struct Granted {
     pub refused: u32,
 }
 
+/// Why a registration could not begin a claim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ClaimRefused {
+    #[error(transparent)]
+    Unknown(UnknownRegistration),
+    /// A claim of the registration has begun and has not ended: a second one would carry the same claim id, which
+    /// the Backend replays instead of claiming more.
+    #[error("the claim of registration {reg_id} is already in flight")]
+    InFlight { reg_id: RegId },
+}
+
 /// A Session frame named a registration its Session does not hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("the Session holds no registration {reg_id}")]
@@ -147,8 +158,13 @@ impl SessionRegistrations {
     }
 
     /// The registration is about to claim, which is the claim the wake it holds is for.
-    pub fn claim_began(&mut self, reg_id: &RegId) -> Result<(), UnknownRegistration> {
-        let held = self.claim_entry_mut(reg_id)?;
+    pub fn claim_began(&mut self, reg_id: &RegId) -> Result<(), ClaimRefused> {
+        let held = self
+            .claim_entry_mut(reg_id)
+            .map_err(ClaimRefused::Unknown)?;
+        if held.claiming {
+            return Err(ClaimRefused::InFlight { reg_id: *reg_id });
+        }
         held.claiming = true;
         let repeating = held.unanswered.is_some();
         if let Some(enrollment) = self.enrollment_of(reg_id) {
@@ -238,11 +254,12 @@ impl SessionRegistrations {
     /// Gives the registration up. The attempts it claimed keep running on the Session, which still holds them
     /// as re-homed ones: a stop of one reaches the responder at once, and its end frees nothing of the
     /// registration. A claim of it whose answer is unknown outlives it, to be repeated until the Backend
-    /// answers: it may have claimed invocations that only the repeat returns.
+    /// answers: it may have claimed invocations that only the repeat returns. So does a claim in flight, whose
+    /// answer is booked and delivered as any claim's is.
     pub fn release(&mut self, reg_id: &RegId) -> Result<(), UnknownRegistration> {
         let held = self.entry_mut(reg_id)?;
         let running = std::mem::take(&mut held.in_flight);
-        if held.unanswered.is_some() {
+        if held.unanswered.is_some() || held.claiming {
             held.released = true;
             held.credits = 0;
             held.queues = None;

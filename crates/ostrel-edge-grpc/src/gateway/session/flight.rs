@@ -41,25 +41,31 @@ pub(crate) enum Done {
 /// What a step that ended came to: it is handed back, or the task that ran it failed.
 pub(crate) type Ended = Result<Done, JoinError>;
 
-/// The steps of one Session and the work that waits for them: a claim per registration, a recording per
-/// attempt and one heartbeat at a time are in flight, and what must wait for one of them is kept in the order
-/// it was read.
+/// A frame of the responder read and not yet begun as a step.
+enum Parked {
+    Report(AttemptRef, ReportedResult),
+    Heartbeat(Vec<AttemptHeartbeat>),
+}
+
+/// The steps of one Session and the work that waits for them: a claim per registration, a recording per attempt
+/// and one heartbeat at a time are in flight. A report or a heartbeat that must wait for a step ahead of it
+/// (an earlier report or heartbeat that names one of its attempts) is kept in the order it was read, so the
+/// frames of one attempt are handled in the order they were sent.
 #[derive(Default)]
 pub(crate) struct Flight {
     steps: JoinSet<Done>,
     claiming: BTreeSet<RegId>,
     wanted: BTreeSet<RegId>,
     recording: Vec<AttemptRef>,
-    parked_reports: VecDeque<(AttemptRef, ReportedResult)>,
-    heartbeating: bool,
-    parked_heartbeats: VecDeque<Vec<AttemptHeartbeat>>,
+    heartbeating: Option<Vec<AttemptRef>>,
+    parked: VecDeque<Parked>,
+    kept_stops: Vec<AttemptRef>,
 }
 
 impl Flight {
     /// Whether the Session may read another frame: what is in flight and what waits is below the bound.
     pub(crate) fn has_room(&self) -> bool {
-        self.steps.len() + self.parked_reports.len() + self.parked_heartbeats.len()
-            < STEPS_IN_FLIGHT
+        self.steps.len() + self.parked.len() < STEPS_IN_FLIGHT
     }
 
     /// Whether another step may begin now.
@@ -69,11 +75,16 @@ impl Flight {
 
     /// Whether nothing is in flight and nothing waits for a step: what a drain waits for.
     pub(crate) fn is_idle(&self) -> bool {
-        self.steps.is_empty() && self.parked_reports.is_empty() && self.parked_heartbeats.is_empty()
+        self.steps.is_empty() && self.parked.is_empty()
     }
 
     pub(crate) fn is_claiming(&self, reg_id: &RegId) -> bool {
         self.claiming.contains(reg_id)
+    }
+
+    /// Whether the answer of some claim is yet to be booked.
+    pub(crate) fn has_a_claim_in_flight(&self) -> bool {
+        !self.claiming.is_empty()
     }
 
     /// The registration is to claim as soon as it has no claim in flight and the Session has room for one. A
@@ -91,14 +102,25 @@ impl Flight {
         self.wanted.remove(reg_id);
     }
 
-    /// A report that waits for its turn. The one of an attempt that has a recording in flight, or an earlier
-    /// report waiting, goes after it.
+    /// A report that waits for its turn behind what was read before it and names the same attempt.
     pub(crate) fn park_report(&mut self, attempt: AttemptRef, result: ReportedResult) {
-        self.parked_reports.push_back((attempt, result));
+        self.parked.push_back(Parked::Report(attempt, result));
     }
 
     pub(crate) fn park_heartbeat(&mut self, attempts: Vec<AttemptHeartbeat>) {
-        self.parked_heartbeats.push_back(attempts);
+        self.parked.push_back(Parked::Heartbeat(attempts));
+    }
+
+    /// A stop of an attempt the Session did not hold yet while a claim was in flight, which may be the claim that
+    /// takes it: it is told again once that claim is booked.
+    pub(crate) fn keep_stop(&mut self, attempt: AttemptRef) {
+        if !self.kept_stops.contains(&attempt) {
+            self.kept_stops.push(attempt);
+        }
+    }
+
+    pub(crate) fn take_kept_stops(&mut self) -> Vec<AttemptRef> {
+        std::mem::take(&mut self.kept_stops)
     }
 
     /// The next step that ended. Nothing while no step is in flight.
@@ -120,7 +142,7 @@ impl Flight {
                     self.recording.remove(index);
                 }
             }
-            Done::Heartbeat(..) => self.heartbeating = false,
+            Done::Heartbeat(..) => self.heartbeating = None,
         }
     }
 
@@ -132,24 +154,46 @@ impl Flight {
         session: &mut Session,
         claims: Claims,
     ) {
-        self.start_reports(service, session);
-        self.start_heartbeat(service, session);
+        self.start_parked(service, session);
         self.start_claims(service, session, claims);
     }
 
-    fn start_reports(&mut self, service: &GatewayService, session: &Session) {
-        let mut blocked: Vec<AttemptRef> = self.recording.clone();
+    /// Begins, in the order read, every parked report and heartbeat whose attempts no step ahead of it holds: a step
+    /// in flight, or an earlier frame that is parked and names one of them. Heartbeats go one at a time.
+    fn start_parked(&mut self, service: &GatewayService, session: &mut Session) {
+        let mut held: Vec<AttemptRef> = self.recording.clone();
+        let mut heartbeat_ahead = self.heartbeating.is_some();
+        if let Some(attempts) = &self.heartbeating {
+            held.extend(attempts.iter().cloned());
+        }
         let mut waiting = VecDeque::new();
-        for (attempt, result) in std::mem::take(&mut self.parked_reports) {
-            if self.has_room_for_a_step() && !blocked.contains(&attempt) {
-                self.record(service, session, attempt.clone(), result);
-                blocked.push(attempt);
-            } else {
-                blocked.push(attempt.clone());
-                waiting.push_back((attempt, result));
+        for parked in std::mem::take(&mut self.parked) {
+            match parked {
+                Parked::Report(attempt, result) => {
+                    if self.has_room_for_a_step() && !held.contains(&attempt) {
+                        self.record(service, session, attempt.clone(), result);
+                    } else {
+                        waiting.push_back(Parked::Report(attempt.clone(), result));
+                    }
+                    held.push(attempt);
+                }
+                Parked::Heartbeat(attempts) => {
+                    let named: Vec<AttemptRef> =
+                        attempts.iter().map(|entry| entry.attempt.clone()).collect();
+                    let free = self.has_room_for_a_step()
+                        && !heartbeat_ahead
+                        && !named.iter().any(|attempt| held.contains(attempt));
+                    held.extend(named.iter().cloned());
+                    heartbeat_ahead = true;
+                    if free {
+                        self.begin_heartbeat(service, session, attempts, named);
+                    } else {
+                        waiting.push_back(Parked::Heartbeat(attempts));
+                    }
+                }
             }
         }
-        self.parked_reports = waiting;
+        self.parked = waiting;
     }
 
     fn record(
@@ -174,16 +218,16 @@ impl Flight {
         );
     }
 
-    fn start_heartbeat(&mut self, service: &GatewayService, session: &mut Session) {
-        if self.heartbeating || !self.has_room_for_a_step() {
-            return;
-        }
-        let Some(attempts) = self.parked_heartbeats.pop_front() else {
-            return;
-        };
+    fn begin_heartbeat(
+        &mut self,
+        service: &GatewayService,
+        session: &mut Session,
+        attempts: Vec<AttemptHeartbeat>,
+        named: Vec<AttemptRef>,
+    ) {
         let begun = (service.responders.begin_heartbeat)(session, attempts);
         let ask = Arc::clone(&service.responders.ask_heartbeat);
-        self.heartbeating = true;
+        self.heartbeating = Some(named);
         self.steps.spawn(async move {
             let (begun, asked) = ask(begun).await;
             Done::Heartbeat(begun, asked)
@@ -215,8 +259,11 @@ impl Flight {
                     });
                 }
                 Ok(None) => {}
-                Err(error @ RegistrationError::UnknownRegistration(_)) => {
-                    tracing::debug!(reason = %error, "a claim named a registration the session does not hold");
+                Err(
+                    error @ (RegistrationError::UnknownRegistration(_)
+                    | RegistrationError::ClaimInFlight { .. }),
+                ) => {
+                    tracing::debug!(reason = %error, "a claim was not begun");
                 }
                 Err(error @ RegistrationError::Backend(_)) => {
                     tracing::warn!(reason = %error, %reg_id, "a claim of a session could not be made");

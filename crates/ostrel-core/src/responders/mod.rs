@@ -35,7 +35,7 @@ use tokio::sync::mpsc;
 
 pub use self::completion::{ResultAck, ResultRefused, UnreadableRecord, complete_attempt};
 pub use self::credits::{
-    GivenUpClaim, Granted, PendingClaim, SessionRegistrations, UnknownRegistration,
+    ClaimRefused, GivenUpClaim, Granted, PendingClaim, SessionRegistrations, UnknownRegistration,
 };
 pub use self::heartbeat::{AttemptHeartbeat, InvalidProgressReport, ProgressReport};
 pub use self::invocation_types::InvocationTypes;
@@ -115,8 +115,19 @@ pub enum RegisterError {
 pub enum RegistrationError {
     #[error(transparent)]
     UnknownRegistration(UnknownRegistration),
+    #[error("the claim of registration {reg_id} is already in flight")]
+    ClaimInFlight { reg_id: RegId },
     #[error(transparent)]
     Backend(BackendError),
+}
+
+impl From<ClaimRefused> for RegistrationError {
+    fn from(refused: ClaimRefused) -> Self {
+        match refused {
+            ClaimRefused::Unknown(unknown) => Self::UnknownRegistration(unknown),
+            ClaimRefused::InFlight { reg_id } => Self::ClaimInFlight { reg_id },
+        }
+    }
 }
 
 /// A `Hello.resume`, as the core takes it.
@@ -751,8 +762,7 @@ impl<'a> ResponderSessions<'a> {
     ) -> Result<Vec<Invocation>, RegistrationError> {
         let now = self.clock.local().monotonic_now();
         Self::give_up_stale_claims(instance, held, now);
-        held.claim_began(reg_id)
-            .map_err(RegistrationError::UnknownRegistration)?;
+        held.claim_began(reg_id)?;
         let (claimed, outcome) = self.claim_turn(instance, held, reg_id).await;
         held.claim_ended(reg_id, outcome);
         claimed
@@ -878,8 +888,7 @@ impl<'a> ResponderSessions<'a> {
     ) -> Result<Option<BegunClaim>, RegistrationError> {
         let began = self.clock.local().monotonic_now();
         Self::give_up_stale_claims(instance, held, began);
-        held.claim_began(reg_id)
-            .map_err(RegistrationError::UnknownRegistration)?;
+        held.claim_began(reg_id)?;
         match held.pending_claim(&instance.session_id, reg_id) {
             Ok(Some(pending)) => Ok(Some(BegunClaim {
                 reg_id: *reg_id,

@@ -207,8 +207,8 @@ async fn exchange(
                 stance.ending.get_or_insert(Ending::GoAway);
                 Step::Go(session)
             }
-            Woke::Ended(ended) => booked(service, session, ended, sink).await,
-            Woke::Stopped(attempt) => stopped(service, session, attempt, sink).await,
+            Woke::Ended(ended) => book(service, session, &mut flight, ended, sink).await,
+            Woke::Stopped(attempt) => stopped(service, session, attempt, &mut flight, sink).await,
             Woke::ClaimDue => {
                 if !stance.draining {
                     ask_for_reopens(service, &mut session, &mut reopens, &mut reopening);
@@ -257,19 +257,6 @@ async fn exchange(
             Step::Go(next) => session = next,
             Step::Over => return,
         }
-    }
-}
-
-/// Books a step that ended in the Session and goes on with it unless that ended the Session.
-async fn booked(
-    service: &GatewayService,
-    mut session: Session,
-    ended: Ended,
-    sink: &FrameSink<wire::SessionServerFrame>,
-) -> Step {
-    match book(service, &mut session, ended, sink).await {
-        Booked::Go => Step::Go(session),
-        Booked::Over => Step::Over,
     }
 }
 
@@ -366,11 +353,10 @@ async fn answer_frame(
             register(service, session, reg_ref, request, sink).await
         }
         Ok(Asked::Deregister(reg_id)) => {
-            if let Booked::Over =
-                settle_claim_of(service, &mut session, flight, &reg_id, sink).await
-            {
-                return Step::Over;
-            }
+            let session = match settle_claim_of(service, session, flight, &reg_id, sink).await {
+                Step::Go(session) => session,
+                Step::Over => return Step::Over,
+            };
             flight.forget(&reg_id);
             deregister(service, session, reg_id).await
         }
@@ -401,44 +387,67 @@ enum Booked {
 /// invocations it took are written first, and nothing is booked into a registration that is gone.
 async fn settle_claim_of(
     service: &GatewayService,
-    session: &mut Session,
+    mut session: Session,
     flight: &mut Flight,
     reg_id: &RegId,
     sink: &FrameSink<wire::SessionServerFrame>,
-) -> Booked {
+) -> Step {
     while flight.is_claiming(reg_id) {
         let Some(ended) = flight.next_ended().await else {
             break;
         };
-        if let Booked::Over = book(service, session, ended, sink).await {
-            return Booked::Over;
+        match book(service, session, flight, ended, sink).await {
+            Step::Go(next) => session = next,
+            Step::Over => return Step::Over,
         }
     }
-    Booked::Go
+    Step::Go(session)
 }
 
-/// Books what a step that ended did in the Session, then writes the frames it produced. A step whose task
-/// failed ends the Session, and the steps still in flight are dropped with it.
+/// Books what a step that ended did in the Session, then writes the frames it produced, and after a claim the
+/// cancels kept for the attempts it may have taken. A step whose task failed ends the Session, and the steps
+/// still in flight are dropped with it.
 async fn book(
     service: &GatewayService,
-    session: &mut Session,
+    mut session: Session,
+    flight: &mut Flight,
     ended: Ended,
     sink: &FrameSink<wire::SessionServerFrame>,
-) -> Booked {
+) -> Step {
     let done = match ended {
         Ok(done) => done,
         Err(failed) => {
             tracing::error!(error = %failed, "a step of a session did not finish; the session is closed");
             sink.fail(Status::internal(INTERNAL_DETAIL)).await;
-            return Booked::Over;
+            return Step::Over;
         }
     };
+    let was_a_claim = matches!(done, Done::Claim(..));
+    if let Booked::Over = book_done(service, &mut session, done, sink).await {
+        return Step::Over;
+    }
+    if was_a_claim {
+        replay_stops(service, session, flight, sink).await
+    } else {
+        Step::Go(session)
+    }
+}
+
+async fn book_done(
+    service: &GatewayService,
+    session: &mut Session,
+    done: Done,
+    sink: &FrameSink<wire::SessionServerFrame>,
+) -> Booked {
     match done {
         Done::Claim(begun, answered) => {
             let reg_id = begun.reg_id;
             match (service.responders.finish_claim)(session, &begun, answered) {
                 Ok(invocations) => deliver(service, reg_id, &invocations, sink).await,
-                Err(error @ RegistrationError::UnknownRegistration(_)) => {
+                Err(
+                    error @ (RegistrationError::UnknownRegistration(_)
+                    | RegistrationError::ClaimInFlight { .. }),
+                ) => {
                     tracing::debug!(reason = %error, "a claim named a registration the session does not hold");
                     Booked::Go
                 }
@@ -540,25 +549,48 @@ async fn next_stop(stops: &mut StopInbox) -> AttemptRef {
 /// Tells the responder of an attempt this Session holds that the node stopped it, without waiting for the
 /// heartbeat: a `CancelInvocation` for a stop, and the state a heartbeat is answered with for an attempt that
 /// has ended. A cancel for an attempt another Session holds, or one the node could not read, sends nothing: the
-/// heartbeat answers it.
+/// heartbeat answers it. A cancel for an attempt the Session does not hold while a claim is in flight may be for
+/// the attempt that claim took, so it is kept and told again once the claims in flight are booked.
 async fn stopped(
     service: &GatewayService,
     session: Session,
     attempt: AttemptRef,
+    flight: &mut Flight,
     sink: &FrameSink<wire::SessionServerFrame>,
 ) -> Step {
-    let (session, told) = (service.responders.stopped)(session, attempt).await;
+    let (session, told) = (service.responders.stopped)(session, attempt.clone()).await;
     match told {
         Ok(Some((attempt, AttemptState::CancelRequested { reason }))) => {
             write(sink, vec![cancel_invocation(&attempt, &reason)], session).await
         }
         Ok(Some(ended)) => write(sink, vec![heartbeat_ack(&[], &[ended])], session).await,
-        Ok(None) => Step::Go(session),
+        Ok(None) => {
+            if flight.has_a_claim_in_flight() {
+                flight.keep_stop(attempt);
+            }
+            Step::Go(session)
+        }
         Err(error) => {
             tracing::warn!(reason = %error, "the cancel of an attempt could not be read; its heartbeat answers it");
             Step::Go(session)
         }
     }
+}
+
+/// Tells again the stops kept while a claim was in flight, after the invocations of that claim were written.
+async fn replay_stops(
+    service: &GatewayService,
+    mut session: Session,
+    flight: &mut Flight,
+    sink: &FrameSink<wire::SessionServerFrame>,
+) -> Step {
+    for attempt in flight.take_kept_stops() {
+        match stopped(service, session, attempt, flight, sink).await {
+            Step::Go(next) => session = next,
+            Step::Over => return Step::Over,
+        }
+    }
+    Step::Go(session)
 }
 
 /// Registers the Session for the ops of one contract. A node that could not write the registration answers

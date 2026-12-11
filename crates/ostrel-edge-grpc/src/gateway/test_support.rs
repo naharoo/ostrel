@@ -1285,7 +1285,7 @@ impl FakeNode {
             session
                 .registrations
                 .claim_began(&reg_id)
-                .map_err(RegistrationError::UnknownRegistration)?;
+                .map_err(RegistrationError::from)?;
             let pending = session
                 .registrations
                 .pending_claim(&session.instance.session_id, &reg_id)
@@ -1340,6 +1340,9 @@ impl FakeNode {
                     Err(RegistrationError::UnknownRegistration(unknown)) => {
                         node.programmed().refused_claims.push_back(unknown);
                         Ok(Claimed::default())
+                    }
+                    Err(refused @ RegistrationError::ClaimInFlight { .. }) => {
+                        panic!("the fake Backend does not answer {refused}")
                     }
                 };
                 (begun, answered)
