@@ -6,7 +6,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use ostrel_backend::Backend;
-use ostrel_backend::types::{Channel, Event, EventStream, QueueGroup};
+use ostrel_backend::types::{Channel, EventStream};
 use ostrel_proto::identifiers::{GroupName, OpId, RegId};
 
 use super::queue_wakes::{Enrollment, QueueWakes};
@@ -51,10 +51,6 @@ impl QueueWatch {
     /// worth a stalled registration.
     pub const OPEN_BOUND: Duration = Duration::from_millis(250);
 
-    /// The most notifications one poll reads: a subscription that never runs dry gives the rest of the
-    /// Session's work a turn, and the poll asks to be polled again.
-    pub const READ_PER_POLL: usize = 64;
-
     /// The watch of the queues of `ops` for `group`, which holds no subscription yet: nothing waits for the
     /// Backend here. [`Self::reopen_request`] asks for the subscription, and the claim the Session makes when
     /// it opens picks up a call queued before it did, so none is lost to the window between the registration
@@ -71,7 +67,7 @@ impl QueueWatch {
             .iter()
             .flat_map(|op| subscriptions.of_registration(op, group))
             .collect();
-        Self::closed(reg_id, group.clone(), ops.to_vec(), channels)
+        Self::new(reg_id, group.clone(), ops.to_vec(), channels)
     }
 
     /// Enrolls the registration among the wakes of its node, once the Backend holds it: a registration the
@@ -86,11 +82,13 @@ impl QueueWatch {
         self.enrollment.as_ref()
     }
 
-    /// A watch of `channels` that holds no subscription yet, which [`Self::reopen_request`] asks for. Public only
-    /// so that the tests of the edge crate can build one.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn closed(reg_id: RegId, group: GroupName, ops: Vec<OpId>, channels: Vec<Channel>) -> Self {
+    /// A watch of `channels` that holds no subscription yet, which [`Self::reopen_request`] asks for.
+    pub(super) fn new(
+        reg_id: RegId,
+        group: GroupName,
+        ops: Vec<OpId>,
+        channels: Vec<Channel>,
+    ) -> Self {
         Self {
             reg_id,
             group,
@@ -150,66 +148,21 @@ impl QueueWatch {
         }
     }
 
-    /// A watch fed by `events`, of which it reads the ones that queue a call for `group` or for no group yet
-    /// among `ops`. Public only so that the tests of the edge crate can build one.
-    #[doc(hidden)]
-    pub fn from_events(
-        reg_id: RegId,
-        group: GroupName,
-        ops: Vec<OpId>,
-        events: EventStream,
-    ) -> Self {
-        Self {
-            reg_id,
-            group,
-            ops,
-            channels: Vec::new(),
-            events: Some(events),
-            reopening: false,
-            said_it_polls: false,
-            enrollment: None,
-        }
-    }
-
-    /// Ready once a call was queued for the registration, having read the notifications that wait, so that a
-    /// burst of calls wakes it once and one claim takes them all, up to [`Self::READ_PER_POLL`] notifications: a
-    /// larger burst makes more wakes. Pending while nothing was and once the subscription has ended.
+    /// Ready once the node woke the registration for a call queued for it. Pending while it did not and once
+    /// the subscription has ended, which the registration is then left to poll for.
     pub fn poll_enqueued(&mut self, context: &mut Context<'_>) -> Poll<()> {
-        let mut queued = false;
-        for _ in 0..Self::READ_PER_POLL {
-            let Some(events) = self.events.as_mut() else {
-                return Self::readiness(queued);
-            };
-            match events.as_mut().poll_next(context) {
-                Poll::Ready(Some(event)) => queued |= self.queues_for_it(&event),
-                Poll::Ready(None) => {
-                    self.events = None;
-                    self.polls("the subscription ended");
-                }
-                Poll::Pending => return Self::readiness(queued),
-            }
-        }
-        context.waker().wake_by_ref();
-        Self::readiness(queued)
-    }
-
-    fn readiness(queued: bool) -> Poll<()> {
-        if queued {
-            Poll::Ready(())
-        } else {
-            Poll::Pending
-        }
-    }
-
-    fn queues_for_it(&self, event: &Event) -> bool {
-        let Event::Enqueued { op, group } = event else {
-            return false;
+        let Some(events) = self.events.as_mut() else {
+            return Poll::Pending;
         };
-        self.ops.contains(op)
-            && match group {
-                QueueGroup::Group(queue) => *queue == self.group,
-                QueueGroup::Unassigned => true,
+        match events.as_mut().poll_next(context) {
+            Poll::Ready(Some(_wake)) => Poll::Ready(()),
+            Poll::Ready(None) => {
+                self.events = None;
+                self.polls("the subscription ended");
+                Poll::Pending
             }
+            Poll::Pending => Poll::Pending,
+        }
     }
 }
 

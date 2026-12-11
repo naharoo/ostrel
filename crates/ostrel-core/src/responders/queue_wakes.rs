@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use futures_core::Stream;
 use ostrel_backend::types::{Channel, Event, EventStream, QueueGroup};
-use ostrel_backend::{Backend, Clock, Sleep};
+use ostrel_backend::{Backend, Clock, ManualClock, Sleep};
 use ostrel_proto::identifiers::{GroupName, OpId, RegId, Ts};
 
 use super::queue_watch::{QueueWatch, Reopened};
@@ -142,7 +142,7 @@ impl QueueWakes {
     }
 
     /// The most notifications one read of a subscription takes before the rest of the node's work gets a turn.
-    pub const READ_PER_POLL: usize = QueueWatch::READ_PER_POLL;
+    const READ_PER_POLL: usize = 64;
 
     /// Puts a registration among those a notification may wake. It has no credit and no feed yet. An
     /// enrollment of the same `reg_id` that is still held is replaced: the wake it held goes to the next
@@ -187,8 +187,13 @@ impl QueueWakes {
         ticket: FeedTicket,
         channels: &[Channel],
     ) -> Reopened {
-        let reg_id = ticket.reg_id;
         self.open_channels(backend, channels).await?;
+        self.give_feed(ticket)
+    }
+
+    /// The feed of the registration the ticket names, if its enrollment is still the one that holds it.
+    fn give_feed(self: &Arc<Self>, ticket: FeedTicket) -> Reopened {
+        let reg_id = ticket.reg_id;
         let mut state = self.state();
         let generation = state.issue();
         let Some(slot) = state
@@ -311,6 +316,63 @@ impl QueueWakes {
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The wakes of a node that has no Backend behind them: a test says which queue had a call queued, and the
+/// registrations it enrolled are woken as a node would wake them. Public only so that the tests of the edge crate
+/// can build one.
+#[doc(hidden)]
+pub struct HandFedWakes {
+    wakes: Arc<QueueWakes>,
+}
+
+impl Default for HandFedWakes {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HandFedWakes {
+    /// Wakes on a clock that stands still.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            wakes: Arc::new(QueueWakes::new(Arc::new(ManualClock::new(Ts::UNIX_EPOCH)))),
+        }
+    }
+
+    /// The wakes themselves, which a registration enrolls in once the Backend holds it.
+    #[must_use]
+    pub fn wakes(&self) -> &Arc<QueueWakes> {
+        &self.wakes
+    }
+
+    /// The watch of the queue of `ops` for `group`, whose subscription is closed until the registration asks
+    /// for its feed.
+    #[must_use]
+    pub fn watch(&self, reg_id: RegId, group: &GroupName, ops: &[OpId]) -> QueueWatch {
+        let channels = ops
+            .iter()
+            .map(|op| Channel::Queue {
+                op: op.clone(),
+                group: QueueGroup::Group(group.clone()),
+            })
+            .collect();
+        QueueWatch::new(reg_id, group.clone(), ops.to_vec(), channels)
+    }
+
+    /// The feed the ticket asks for, without a subscription to the Backend behind it.
+    pub fn feed(&self, ticket: FeedTicket) -> Reopened {
+        self.wakes.give_feed(ticket)
+    }
+
+    /// A call was queued for `op` in the queue of `group`.
+    pub fn enqueue(&self, op: &OpId, group: &GroupName) {
+        self.wakes.enqueued(&Event::Enqueued {
+            op: op.clone(),
+            group: QueueGroup::Group(group.clone()),
+        });
     }
 }
 

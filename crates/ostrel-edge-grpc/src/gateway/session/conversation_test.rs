@@ -17,8 +17,8 @@ use tonic::Code;
 use super::*;
 use crate::gateway::session::frames::wire_attempt;
 use crate::gateway::test_support::{
-    FakeNode, Quiet, ResponderSession, attempt_of, capturing_logs, deadline, hello, hello_listing,
-    hello_resuming, invocation as claimed, open_session, refused, reg_id, register,
+    FakeNode, QueuedCalls, Quiet, ResponderSession, attempt_of, capturing_logs, deadline, hello,
+    hello_listing, hello_resuming, invocation as claimed, open_session, refused, reg_id, register,
     registered as registration, session_frame, session_frame_of_result, session_token, spent_token,
 };
 
@@ -2070,57 +2070,94 @@ async fn a_repeat_after_an_internal_failure_that_the_backend_answers_empty_settl
     );
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_call_queued_for_a_registration_of_a_draining_session_claims_nothing() {
-    let node = FakeNode::new();
-    node.will_claim(Ok(Vec::new()));
-    let wakes = node.will_watch_queues(reg_id());
-    let mut session = acknowledged_session(&node).await;
-    session.send(grant(1)).await;
-    session.send(drain()).await;
-    assert_eq!(session.next_frame().await, drained());
+/// A node whose Sessions claim at their ticks so rarely that only a grant or a wake makes a claim in a test.
+fn node_that_claims_on_wakes() -> FakeNode {
+    FakeNode::new().claiming_every(Duration::from_secs(3_600))
+}
 
-    wakes.queue();
-    wakes.read().await;
+/// A Session of `node` whose registration `reg_id` is watched through the node's wakes for `group`. It was
+/// granted one credit and claimed with it, then was given the feed of the wakes, and claimed for the reopen that
+/// gave it: two claims, after which only a wake makes it claim.
+async fn credited_session(
+    node: &FakeNode,
+    reg_id: RegId,
+    group: &str,
+) -> (ResponderSession, QueuedCalls) {
+    let claims_before = node.asked().claimed.len();
+    let calls = node.will_watch_queues(reg_id, group);
+    let reopening = node.will_hold_the_reopens();
+    node.will_register(Ok(ostrel_core::responders::Registered {
+        reg_id,
+        ..registration()
+    }));
+    let mut session = open_session(node, hello_listing(&["drain_ack", "resume"]), &[]).await;
+    session.welcome().await;
+    session
+        .send(session_frame(Client::Register(register())))
+        .await;
+    assert!(matches!(
+        session.next_frame().await.frame,
+        Some(Server::Registered(_))
+    ));
+    reopening.entered().await;
+    session
+        .send(session_frame(Client::Grant(GrantInvocations {
+            reg_id: reg_id.to_string(),
+            n: 1,
+        })))
+        .await;
+    node.until_claims(claims_before + 1).await;
+    reopening.open_one();
+    node.until_fed(reg_id).await;
+    node.until_claims(claims_before + 2).await;
+    (session, calls)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_queued_for_the_group_of_a_registration_that_has_credits_claims_for_it() {
+    let node = node_that_claims_on_wakes();
+    let (_session, calls) = credited_session(&node, reg_id(), "orders").await;
+
+    calls.queue();
+    node.until_claims(3).await;
+
+    assert_eq!(node.asked().claimed, vec![reg_id(); 3]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_queued_for_one_of_two_groups_claims_for_the_registration_of_that_group_alone() {
+    let node = node_that_claims_on_wakes();
+    let other = RegId::generate();
+    let (_first, _first_calls) = credited_session(&node, reg_id(), "orders").await;
+    let (_second, second_calls) = credited_session(&node, other, "returns").await;
+
+    second_calls.queue();
+    node.until_claims(5).await;
 
     assert_eq!(
         node.asked().claimed,
-        vec![reg_id()],
-        "only the claim of the grant, made before the drain"
+        vec![reg_id(), reg_id(), other, other, other]
     );
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_call_queued_for_one_of_two_registrations_claims_for_that_one_alone() {
-    let node = FakeNode::new();
-    let other = RegId::generate();
-    let (first_wakes, other_wakes) = (
-        node.will_watch_queues(reg_id()),
-        node.will_watch_queues(other),
+async fn a_call_queued_after_a_session_drained_is_claimed_by_the_registration_of_another_session() {
+    let node = node_that_claims_on_wakes();
+    let draining = reg_id();
+    let waiting = RegId::generate();
+    let (mut first, calls) = credited_session(&node, draining, "orders").await;
+    let (_second, _second_calls) = credited_session(&node, waiting, "orders").await;
+    first.send(drain()).await;
+    assert_eq!(first.next_frame().await, drained());
+
+    calls.queue();
+    node.until_claims(5).await;
+
+    assert_eq!(
+        node.asked().claimed,
+        vec![draining, draining, waiting, waiting, waiting],
+        "a registration of a session that drained is not woken, and the next of its group is"
     );
-    node.will_register(Ok(registration()))
-        .will_register(Ok(ostrel_core::responders::Registered {
-            reg_id: other,
-            ..registration()
-        }));
-    let mut session = open_session(&node, hello(), &[]).await;
-    session.welcome().await;
-    for _ in 0..2 {
-        session
-            .send(session_frame(Client::Register(register())))
-            .await;
-        assert!(matches!(
-            session.next_frame().await.frame,
-            Some(Server::Registered(_))
-        ));
-    }
-    node.will_claim(Ok(vec![claimed(attempt_of(CallId::generate()))]));
-
-    other_wakes.queue();
-    other_wakes.read().await;
-
-    assert_eq!(node.asked().claimed, vec![other]);
-    drop(first_wakes);
 }
 
 /// A Session whose one registration holds a queue watch with no subscription, and the credits to claim.
