@@ -11,5 +11,6 @@ pub mod method_costs;
 pub mod profile;
 pub mod refusal;
 pub mod samples;
+pub mod selection;
 pub mod table;
 pub mod wake_round;
