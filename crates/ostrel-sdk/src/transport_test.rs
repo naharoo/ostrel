@@ -1376,3 +1376,50 @@ async fn the_second_sending_on_a_fresh_connection_carries_the_headers_of_the_fir
     );
     assert_eq!(identity(&sent[1]), identity(&sent[0]));
 }
+
+mod on_a_time_source {
+    use std::pin::pin;
+    use std::task::Poll;
+
+    use super::*;
+    use crate::manual_time::{ManualTime, poll_now};
+    use crate::time::{Moment, waits};
+
+    #[tokio::test]
+    async fn a_token_endpoint_that_never_answers_is_given_up_on_when_the_source_reaches_the_request_bound()
+     {
+        let silent = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("the test's own port");
+        let endpoint: Endpoint = format!(
+            "http://{}/oauth2/token",
+            silent.local_addr().expect("a port")
+        )
+        .parse()
+        .expect("the test's own endpoint");
+        let manual = ManualTime::new();
+        let source = token_source_on(&endpoint, manual.time());
+        let mut asking = pin!((source.ask)(grant()));
+        manual
+            .driven_until_asleep(&mut asking, waits::TOKEN_REQUEST, 1)
+            .await;
+        assert_eq!(
+            manual.due(waits::TOKEN_REQUEST),
+            vec![Moment::START + TOKEN_REQUEST_TIMEOUT]
+        );
+
+        manual.advance(TOKEN_REQUEST_TIMEOUT - Duration::from_nanos(1));
+        assert!(poll_now(&mut asking).is_pending());
+        manual.advance(Duration::from_nanos(1));
+
+        let Poll::Ready(Err(error)) = poll_now(&mut asking) else {
+            panic!("the request was not given up on");
+        };
+        assert!(error.is_transient(), "{error}");
+        assert_eq!(
+            error.to_string(),
+            "the token endpoint cannot be reached: the request was not answered in time"
+        );
+        drop(silent);
+    }
+}
