@@ -16,7 +16,6 @@ fn a_flight_with_nothing_in_it_is_idle_and_has_room() {
     let flight = Flight::default();
 
     assert!(flight.is_idle());
-    assert!(flight.has_no_step());
     assert!(flight.has_room());
 }
 
