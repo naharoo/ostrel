@@ -57,7 +57,9 @@ pub(crate) struct Flight {
     recording: Vec<AttemptRef>,
     heartbeating: Option<Vec<AttemptRef>>,
     parked: VecDeque<Parked>,
-    kept_stops: Vec<AttemptRef>,
+    /// Stops of attempts the Session did not hold, each with the registrations whose claims were in flight when it
+    /// arrived: the attempt can only come from one of those.
+    kept_stops: Vec<(AttemptRef, BTreeSet<RegId>)>,
 }
 
 impl Flight {
@@ -116,16 +118,26 @@ impl Flight {
         self.parked.push_back(Parked::Heartbeat(attempts));
     }
 
-    /// A stop of an attempt the Session did not hold yet while a claim was in flight, which may be the claim that
-    /// takes it: it is told again once that claim is booked.
+    /// A stop of an attempt the Session did not hold while claims were in flight, one of which may take it: it is
+    /// told once those claims are booked.
     pub(crate) fn keep_stop(&mut self, attempt: AttemptRef) {
-        if !self.kept_stops.contains(&attempt) {
-            self.kept_stops.push(attempt);
+        if !self.kept_stops.iter().any(|(kept, _)| *kept == attempt) {
+            self.kept_stops.push((attempt, self.claiming.clone()));
         }
     }
 
-    pub(crate) fn take_kept_stops(&mut self) -> Vec<AttemptRef> {
-        std::mem::take(&mut self.kept_stops)
+    /// The claim of `reg_id` was booked: the kept stops that waited for no other claim are due, and are dropped from
+    /// the list as they are handed out.
+    pub(crate) fn stops_due_after(&mut self, reg_id: &RegId) -> Vec<AttemptRef> {
+        let mut due = Vec::new();
+        self.kept_stops.retain_mut(|(attempt, waiting)| {
+            waiting.remove(reg_id);
+            if waiting.is_empty() {
+                due.push(attempt.clone());
+            }
+            !waiting.is_empty()
+        });
+        due
     }
 
     /// The next step that ended. Nothing while no step is in flight.

@@ -196,7 +196,9 @@ async fn exchange(
                 Step::Go(session)
             }
             Woke::Ended(ended) => book(service, session, &mut flight, ended, sink).await,
-            Woke::Stopped(attempt) => stopped(service, session, attempt, &mut flight, sink).await,
+            Woke::Stopped(attempt) => {
+                stopped(service, session, attempt, &mut flight, true, sink).await
+            }
             Woke::ClaimDue => {
                 due(
                     service,
@@ -456,14 +458,16 @@ async fn book(
             return Step::Over;
         }
     };
-    let was_a_claim = matches!(done, Done::Claim(..));
+    let claimed_for = match &done {
+        Done::Claim(begun, _answered) => Some(begun.reg_id),
+        Done::Report(..) | Done::Heartbeat(..) => None,
+    };
     if let Booked::Over = book_done(service, &mut session, done, sink).await {
         return Step::Over;
     }
-    if was_a_claim {
-        replay_stops(service, session, flight, sink).await
-    } else {
-        Step::Go(session)
+    match claimed_for {
+        Some(reg_id) => replay_stops(service, session, &reg_id, flight, sink).await,
+        None => Step::Go(session),
     }
 }
 
@@ -590,6 +594,7 @@ async fn stopped(
     session: Session,
     attempt: AttemptRef,
     flight: &mut Flight,
+    keeping: bool,
     sink: &FrameSink<wire::SessionServerFrame>,
 ) -> Step {
     let (session, told) = (service.responders.stopped)(session, attempt.clone()).await;
@@ -599,7 +604,7 @@ async fn stopped(
         }
         Ok(Some(ended)) => write(sink, vec![heartbeat_ack(&[], &[ended])], session).await,
         Ok(None) => {
-            if flight.has_a_claim_in_flight() {
+            if keeping && flight.has_a_claim_in_flight() {
                 flight.keep_stop(attempt);
             }
             Step::Go(session)
@@ -611,15 +616,18 @@ async fn stopped(
     }
 }
 
-/// Tells again the stops kept while a claim was in flight, after the invocations of that claim were written.
+/// Tells again, once, the stops that waited for the claim of `booked` and for no other, after its invocations were
+/// written. A stop told again is never kept again: the attempt can only come from a claim that was in flight when
+/// the stop arrived.
 async fn replay_stops(
     service: &GatewayService,
     mut session: Session,
+    booked: &RegId,
     flight: &mut Flight,
     sink: &FrameSink<wire::SessionServerFrame>,
 ) -> Step {
-    for attempt in flight.take_kept_stops() {
-        match stopped(service, session, attempt, flight, sink).await {
+    for attempt in flight.stops_due_after(booked) {
+        match stopped(service, session, attempt, flight, false, sink).await {
             Step::Go(next) => session = next,
             Step::Over => return Step::Over,
         }
