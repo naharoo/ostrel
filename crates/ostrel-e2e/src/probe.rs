@@ -124,8 +124,9 @@ pub fn nudge(port: u16) -> Result<(), ProbeError> {
 }
 
 /// [`nudge`] that gives up on a probe that does not take the connection within `bound`.
-pub fn nudge_within(port: u16, _bound: Duration) -> Result<(), ProbeError> {
-    connect(port)?
+pub fn nudge_within(port: u16, bound: Duration) -> Result<(), ProbeError> {
+    TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), bound)
+        .map_err(|error| io_error(&error))?
         .write_all(format!("{ADVANCE}\n").as_bytes())
         .map_err(|error| io_error(&error))
 }

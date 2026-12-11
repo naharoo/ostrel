@@ -66,14 +66,15 @@ pub enum ReadyError {
 pub struct Liveness(Weak<Mutex<Child>>);
 
 impl Liveness {
-    /// A process that is being killed or waited for is not counted as running: whoever does that is ending it.
+    /// A process whose handle is busy being killed or waited for is still running: those calls end, and release
+    /// it, only when the process is gone.
     pub fn is_running(&self) -> bool {
         let Some(child) = self.0.upgrade() else {
             return false;
         };
         child
             .try_lock()
-            .is_ok_and(|mut child| matches!(child.try_wait(), Ok(None)))
+            .map_or(true, |mut child| matches!(child.try_wait(), Ok(None)))
     }
 }
 
