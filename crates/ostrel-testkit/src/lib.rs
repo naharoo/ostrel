@@ -9,3 +9,5 @@ pub mod example_contract;
 pub mod node;
 pub mod shipping_contract;
 pub mod stall;
+#[cfg(all(test, feature = "node"))]
+mod tapped_backend;

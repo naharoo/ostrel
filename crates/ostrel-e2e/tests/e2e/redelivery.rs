@@ -17,7 +17,7 @@ use prost::Message as _;
 use crate::support::{
     FIRST_BACKOFF, LEASE_TTL, LONGEST_CALL, Test, accepted, cluster_with, create_call,
     on_a_manual_clock, outcome_of, recorded, retry_policy, retrying, summed, triple,
-    until_backing_off, with_tokens_out_of_reach_of_the_clock,
+    until_backing_off, until_the_responder_served, with_tokens_out_of_reach_of_the_clock,
 };
 
 const REAPER_CLAIMS: &str = "ostrel_reaper_claims_total";
@@ -167,6 +167,11 @@ async fn a_call_whose_redeliveries_are_used_up_waits_in_backoff_before_its_next_
     until_backing_off(&cluster, call_id).await?;
     let mut third = cluster.responder(2, "warehouse", 1)?;
     third.until_ready(GRACE).await?;
+    until_the_responder_served(
+        &caller,
+        create_call(&Behaviour::Answer.order_id("served-first"), LONGEST_CALL)?,
+    )
+    .await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     let waiting = recorded(&cluster, 0, call_id).await?;
     let started_while_waiting = third.settled_count(&started).await?;

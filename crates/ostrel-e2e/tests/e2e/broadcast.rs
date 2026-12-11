@@ -1126,6 +1126,19 @@ async fn a_broadcast_that_found_no_group_and_backs_off_takes_the_group_registere
     until_in(&cluster, 0, call.call_id, WireState::Backoff).await?;
     let east = cluster.broadcast_responder(1, "east", 2)?;
     east.until_ready(GRACE).await?;
+    let mut served_first = raw_notice(
+        &cluster,
+        Notices::REMIND,
+        &Behaviour::Answer.order_id("remind-served-first"),
+        LONGEST_CALL_ON_THE_CLOCK,
+    )
+    .await?;
+    bounded(
+        "the serving Broadcast ending",
+        GRACE,
+        broadcast_final_of(&mut served_first.stream),
+    )
+    .await??;
 
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;

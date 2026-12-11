@@ -21,6 +21,8 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
+async-trait = { workspace = true }
+ostrel-core = { path = "../ostrel-core", features = ["test-clock"] }
 reqwest = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "test-util", "time"] }
 tonic = { workspace = true, features = ["channel", "codegen"] }

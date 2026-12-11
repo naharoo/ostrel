@@ -241,6 +241,26 @@ pub(crate) async fn accepted(client: &Client, call: Call) -> Result<CallHandle, 
     }
 }
 
+/// That the responder `call` can only reach has claimed, executed and answered it, ending it `OK`: its
+/// registration has made its first claim, its credit came back, and the node's wake of waiting calls that the
+/// registration asked for has been served. A scenario that reads an absence on that responder (a call it
+/// never started, a call still in backoff) reads it after this, because a registration being ready says only
+/// that the Backend holds it. `call` must be one no other live responder serves, and its order must not be
+/// one the scenario counts.
+pub(crate) async fn until_the_responder_served(
+    client: &Client,
+    call: Call,
+) -> Result<(), Box<dyn Error>> {
+    let handle = accepted(client, call).await?;
+    let completion = bounded("the serving call ending", GRACE, handle.result()).await?;
+    match completion {
+        Completion::Response(_) => Ok(()),
+        other @ (Completion::Declared(_) | Completion::Failed(_)) => {
+            Err(format!("the serving call was expected to answer, and ended {other:?}").into())
+        }
+    }
+}
+
 /// The number of the invoice a call ended with, or the error saying how it ended instead.
 pub(crate) fn invoice_of(completion: Completion) -> Result<String, Box<dyn Error>> {
     match completion {

@@ -2506,6 +2506,30 @@ fn back_off_branch(state: &mut FakeState, call_id: CallId, group: &GroupName, re
     );
 }
 
+/// What a branch that backed off for `retry_at` after an attempt that ended with `outcome` answers: the retry is
+/// the attempt after the one that ended.
+fn retry_led_to(ended: AttemptNumber, outcome: Outcome, retry_at: Ts) -> LedTo {
+    LedTo::Retry {
+        outcome,
+        attempt: AttemptNumber::try_from(ended.get() + 1)
+            .expect("the number after an attempt is not zero"),
+        at: retry_at,
+    }
+}
+
+/// The outcome of an attempt that was stopped for `reason` and retried.
+fn outcome_of_stop(reason: &str) -> Outcome {
+    let code = match reason {
+        "ATTEMPT_TIMEOUT" => OutcomeCode::DeadlineExceeded,
+        "PROGRESS_TIMEOUT" => OutcomeCode::ResponderFailed,
+        _ => OutcomeCode::Cancelled,
+    };
+    Outcome {
+        code: code.into(),
+        ..Outcome::default()
+    }
+}
+
 /// A branch ends with `outcome`. The call it belongs to is left for the collect decision the fake does not make.
 fn end_branch(state: &mut FakeState, call_id: CallId, group: &GroupName, outcome: Outcome) {
     if let Some(branch) = branch_mut(state, call_id, group) {
@@ -2596,11 +2620,13 @@ fn complete_branch_attempt(
     made.record.ended_at = Some(now);
     forget_attempt_entries(state, attempt_ref);
     if !reported.wins && !current {
-        return branch_answered(state, call_id, group, attempt_ref, result);
+        return branch_answered(state, call_id, group, attempt_ref, result, LedTo::Nothing);
     }
+    let mut led_to = LedTo::Nothing;
     let decisive = match (reported.wins, pending, next) {
         (false, Some(pending), _) => Some(pending),
         (false, None, Next::RetryAt(retry_at)) => {
+            led_to = retry_led_to(attempt_ref.attempt, reported.outcome, *retry_at);
             back_off_branch(state, call_id, group, *retry_at);
             None
         }
@@ -2615,7 +2641,7 @@ fn complete_branch_attempt(
             branch.response = response_of(&result);
         }
     }
-    branch_answered(state, call_id, group, attempt_ref, result)
+    branch_answered(state, call_id, group, attempt_ref, result, led_to)
 }
 
 /// Records the answer given to a result of a branch's attempt, so that sending it again repeats it.
@@ -2625,11 +2651,14 @@ fn branch_answered(
     group: &GroupName,
     attempt_ref: &AttemptRef,
     result: AttemptResult,
+    led_to: LedTo,
 ) -> Completion {
     let (left, entered) = settle_call_state(state, call_id);
+    let mut answered = moved(left, entered, None);
+    answered.call.led_to = led_to;
     let completion = Completion::Accepted {
         is_final: false,
-        moved: moved(left, entered, None),
+        moved: answered,
     };
     if let Some(made) = branch_mut(state, call_id, group).and_then(|branch| {
         branch
@@ -2661,7 +2690,8 @@ fn resolve_branch_attempt_lost(
         code: OutcomeCode::ResponderLost.into(),
         ..Outcome::default()
     };
-    let decisive = pending.clone().unwrap_or(lost);
+    let mut led_to = LedTo::Nothing;
+    let decisive = pending.clone().unwrap_or_else(|| lost.clone());
     let decided = branch.decided_outcome(call_id, &decisive);
     let Some(live) = branch
         .live_attempt_numbered(attempt.attempt)
@@ -2675,7 +2705,10 @@ fn resolve_branch_attempt_lost(
         end_branch(state, call_id, group, decided);
     } else if current {
         match next {
-            Next::RetryAt(retry_at) => back_off_branch(state, call_id, group, *retry_at),
+            Next::RetryAt(retry_at) => {
+                led_to = retry_led_to(attempt.attempt, lost, *retry_at);
+                back_off_branch(state, call_id, group, *retry_at);
+            }
             Next::Redeliver {
                 queue_expires_at,
                 span_id,
@@ -2703,7 +2736,9 @@ fn resolve_branch_attempt_lost(
         }
     }
     let (left, entered) = settle_call_state(state, call_id);
-    Transition::Applied(moved(left, entered, None))
+    let mut applied = moved(left, entered, None);
+    applied.call.led_to = led_to;
+    Transition::Applied(applied)
 }
 
 /// `resolve` of a timer that stops an attempt of one branch: the rule of a unicast call's timer, applied to that
@@ -2754,7 +2789,10 @@ fn resolve_stop_of_branch_attempt(
                 .remove(&(timer.kind, ExpirySubject::Attempt(attempt.clone())));
             back_off_branch(state, call_id, group, *retry_at);
             let (left, entered) = settle_call_state(state, call_id);
-            Transition::Applied(moved(left, entered, None))
+            let mut stopped = moved(left, entered, None);
+            stopped.call.led_to =
+                retry_led_to(attempt.attempt, outcome_of_stop(timer.reason), *retry_at);
+            Transition::Applied(stopped)
         }
         Next::Final | Next::RetryAt(_) | Next::Redeliver { .. } | Next::StopAndRetryAt(_) => {
             Transition::Stale
@@ -3063,12 +3101,7 @@ fn resolve_branch(state: &mut FakeState, named: &NamedBranch, next: &Next, now: 
     let mut led_to = LedTo::Nothing;
     if let Next::RetryAt(retry_at) = next {
         back_off_branch(state, named.call_id, &named.group, *retry_at);
-        led_to = LedTo::Retry {
-            outcome: named.outcome.clone(),
-            attempt: AttemptNumber::try_from(ended.get() + 1)
-                .expect("the number after an attempt is not zero"),
-            at: *retry_at,
-        };
+        led_to = retry_led_to(ended, named.outcome.clone(), *retry_at);
     } else {
         let outcome = Outcome {
             executed: Executed::No.into(),

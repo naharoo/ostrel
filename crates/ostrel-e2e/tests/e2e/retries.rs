@@ -30,7 +30,7 @@ use prost::Message as _;
 use crate::support::{
     FIRST_BACKOFF, LONGEST_CALL, Test, accepted, accepted_call_id, cluster_with, create_call,
     final_of, outcome_of, past_the_avoiding_of_the_retry, recorded, retry_policy, retrying, triple,
-    until_logged,
+    until_logged, until_the_responder_served,
 };
 
 /// How far the first advance goes: half a minute under the least the first retry waits (half of the backoff,
@@ -107,6 +107,11 @@ async fn a_retry_after_no_responders_waits_for_the_lower_bound_of_its_backoff_an
     until_in(&cluster, call_id, WireState::Backoff).await?;
     let responder = cluster.responder(1, "warehouse", 1)?;
     responder.until_ready(GRACE).await?;
+    until_the_responder_served(
+        &caller,
+        create_call(&Behaviour::Answer.order_id("served-first"), LONGEST_CALL)?,
+    )
+    .await?;
     assert_eq!(
         state_of(&cluster, call_id).await?,
         WireState::Backoff,
