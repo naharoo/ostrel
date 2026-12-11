@@ -262,11 +262,12 @@ async fn record_result(
     next: Next,
     retries: &RetryTimers,
 ) -> Result<(), ResultRefused> {
-    match backend
+    let completion = backend
         .complete(attempt, result, next)
         .await
-        .map_err(ResultRefused::Backend)?
-    {
+        .map_err(ResultRefused::Backend)?;
+    retries.after_completion(attempt, &completion);
+    match completion {
         Completion::Accepted { .. } => Ok(()),
         Completion::AlreadyCompleted => Err(ResultRefused::AlreadyCompleted),
         Completion::Gone => Err(ResultRefused::UnknownAttempt),

@@ -149,7 +149,9 @@ pub async fn expire_unclaimed(
         target: ResolveTarget::Attempt(attempt.clone()),
         next,
     };
-    match backend.resolve(expired).await? {
+    let transition = backend.resolve(expired.clone()).await?;
+    retries.after_resolve(&expired, &transition);
+    match transition {
         Transition::Applied(_) if retried => Ok(QueueExpiry::Retried(outcome)),
         Transition::Applied(_) => Ok(QueueExpiry::Ended(outcome)),
         Transition::Stale => acknowledge(backend, entry).await,

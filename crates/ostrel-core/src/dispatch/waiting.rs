@@ -227,7 +227,9 @@ impl Dispatcher<'_> {
             target: ResolveTarget::Call(call.call_id()),
             next,
         };
-        match self.backend.resolve(ended).await? {
+        let transition = self.backend.resolve(ended.clone()).await?;
+        self.retries.after_resolve(&ended, &transition);
+        match transition {
             Transition::Applied(_) if retried => Ok(Dispatched::Retried(outcome)),
             Transition::Applied(_) => Ok(Dispatched::Failed(outcome)),
             Transition::Stale => Ok(Dispatched::Stale),

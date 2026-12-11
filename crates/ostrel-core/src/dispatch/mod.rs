@@ -294,7 +294,9 @@ impl<'a> Dispatcher<'a> {
             target,
             next,
         };
-        match self.backend.resolve(failed).await? {
+        let transition = self.backend.resolve(failed.clone()).await?;
+        self.retries.after_resolve(&failed, &transition);
+        match transition {
             Transition::Applied(_) if retried => Ok(Dispatched::Retried(outcome)),
             Transition::Applied(_) => Ok(Dispatched::Failed(outcome)),
             Transition::Stale => Ok(Dispatched::Stale),

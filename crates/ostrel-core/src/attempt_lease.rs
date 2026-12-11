@@ -66,7 +66,9 @@ pub async fn lease_lost(
         target: ResolveTarget::Attempt(attempt.clone()),
         next,
     };
-    if matches!(backend.resolve(lost).await?, Transition::Applied(_)) {
+    let transition = backend.resolve(lost.clone()).await?;
+    retries.after_resolve(&lost, &transition);
+    if matches!(transition, Transition::Applied(_)) {
         return Ok(ended);
     }
     if live(backend, attempt).await? {
