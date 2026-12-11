@@ -3517,7 +3517,7 @@ mod on_a_time_source {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_heartbeat_is_written_when_the_source_reaches_the_interval_the_node_named_and_the_next_one_interval_later()
      {
         let manual = ManualTime::new();
@@ -3557,7 +3557,7 @@ mod on_a_time_source {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_node_silent_for_the_whole_lease_ends_the_session_at_the_heartbeat_that_reads_it_and_the_responder_reconnects()
      {
         let (logs, _logging) = captured();
@@ -3595,7 +3595,7 @@ mod on_a_time_source {
         assert_eq!(second.hello().await.protocol, "ostrel.gateway.v1");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_node_silent_for_a_nanosecond_less_than_the_lease_keeps_its_session() {
         let manual = ManualTime::new();
         let node = FakeNode::new();
@@ -3624,34 +3624,7 @@ mod on_a_time_source {
         assert_eq!(manual.asleep(waits::RECONNECT_BACKOFF), 0);
     }
 
-    #[tokio::test]
-    async fn a_session_the_node_refuses_to_open_is_tried_again_when_the_source_reaches_the_backoff()
-    {
-        let manual = ManualTime::new();
-        let node = FakeNode::new();
-        node.refuses(Status::unavailable("restarting"));
-        let _running = running(serving_on(
-            &node,
-            handlers(vec![echoing(CREATE)]),
-            manual.time(),
-        ));
-        within_real_time(
-            "the reconnect wait asleep",
-            manual.until_asleep(waits::RECONNECT_BACKOFF, 1),
-        )
-        .await;
-        assert_eq!(
-            manual.due(waits::RECONNECT_BACKOFF),
-            vec![Moment::START + Duration::from_millis(100)]
-        );
-
-        manual.advance(Duration::from_millis(100));
-        let mut session = within_real_time("a session", node.session()).await;
-
-        assert_eq!(session.hello().await.protocol, "ostrel.gateway.v1");
-    }
-
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_deadline_reaches_the_handler_when_the_source_reaches_the_time_the_attempt_had_left()
      {
         let manual = ManualTime::new();
@@ -3691,7 +3664,7 @@ mod on_a_time_source {
         assert_eq!(payload_of(&result), b"the attempt's deadline passed");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_second_progress_report_is_sent_when_the_source_reaches_the_gap_after_the_first() {
         let manual = ManualTime::new();
         let node = FakeNode::new();
@@ -3745,7 +3718,7 @@ mod on_a_time_source {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_handlers_still_running_are_reported_failed_when_the_source_reaches_the_drain_timeout()
      {
         let manual = ManualTime::new();
@@ -3788,7 +3761,7 @@ mod on_a_time_source {
         drop(running);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_drained_responder_returns_when_the_source_reaches_the_settle_grace_after_its_last_frames()
      {
         let manual = ManualTime::new();
@@ -3825,5 +3798,125 @@ mod on_a_time_source {
             Ok(())
         );
         drop(session);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_responder_that_shut_down_between_sessions_stops_waiting_at_the_drain_deadline() {
+        let manual = ManualTime::new();
+        let node = FakeNode::new();
+        let gate = Arc::new(Semaphore::new(0));
+        let running = running(
+            serving_on(&node, handlers(vec![gated(&gate)]), manual.time()).drain_timeout(secs(60)),
+        );
+        let mut session = node.session().await;
+        session.established_with(welcome_with_lease(secs(3_600))).await;
+        session.send(invocation(CALL, 1, CREATE, b"one")).await;
+        settled().await;
+        node.hangs();
+        session.fail(Status::unavailable("the node died")).await;
+        within_real_time(
+            "the reconnect wait asleep",
+            manual.until_asleep(waits::RECONNECT_BACKOFF, 1),
+        )
+        .await;
+        manual.advance(Duration::from_millis(100));
+        within_real_time(
+            "the reconnect deadline not yet asleep, the session being opened",
+            manual.until_asleep(waits::RECONNECT_BACKOFF, 0),
+        )
+        .await;
+        settled().await;
+
+        running.shut_down();
+        within_real_time(
+            "the reconnect deadline asleep",
+            manual.until_asleep(waits::RECONNECT_DEADLINE, 1),
+        )
+        .await;
+        let due = Moment::START + Duration::from_millis(100) + secs(60);
+        assert_eq!(manual.due(waits::RECONNECT_DEADLINE), vec![due]);
+
+        manual.advance(secs(60).saturating_sub(Duration::from_nanos(1)));
+        settled().await;
+        assert!(running.is_serving(), "one nanosecond short of the deadline");
+        manual.advance(Duration::from_nanos(1));
+
+        assert_eq!(
+            within_real_time("the responder ended", running.ended()).await,
+            Ok(())
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reconnect_backoff_is_cut_to_the_deadline_of_a_responder_that_shut_down_and_it_returns_there()
+    {
+        let manual = ManualTime::new();
+        let node = FakeNode::new();
+        let gate = Arc::new(Semaphore::new(0));
+        let running = running(
+            serving_on(&node, handlers(vec![gated(&gate)]), manual.time())
+                .drain_timeout(Duration::from_millis(50)),
+        );
+        let mut session = node.session().await;
+        session.established_with(welcome_with_lease(secs(3_600))).await;
+        session.send(invocation(CALL, 1, CREATE, b"one")).await;
+        settled().await;
+        node.refuses(Status::unavailable("restarting"));
+        session.fail(Status::unavailable("the node died")).await;
+        within_real_time(
+            "the reconnect wait asleep",
+            manual.until_asleep(waits::RECONNECT_BACKOFF, 1),
+        )
+        .await;
+        assert_eq!(
+            manual.due(waits::RECONNECT_BACKOFF),
+            vec![Moment::START + Duration::from_millis(100)]
+        );
+
+        running.shut_down();
+        let cut = Moment::START + Duration::from_millis(50);
+        within_real_time(
+            "the second backoff cut to the deadline",
+            manual.until_due(waits::RECONNECT_BACKOFF, &[cut]),
+        )
+        .await;
+        manual.advance(Duration::from_millis(50).saturating_sub(Duration::from_nanos(1)));
+        settled().await;
+        assert!(running.is_serving(), "one nanosecond short of the deadline");
+        manual.advance(Duration::from_nanos(1));
+
+        assert_eq!(
+            within_real_time("the responder ended", running.ended()).await,
+            Ok(())
+        );
+        assert_eq!(node.tokens().len(), 2, "no third attempt to open a session");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_is_opened_again_exactly_when_the_source_reaches_the_first_backoff_window_and_not_a_nanosecond_before()
+     {
+        let manual = ManualTime::new();
+        let node = FakeNode::new();
+        node.refuses(Status::unavailable("restarting"));
+        let _running = running(serving_on(
+            &node,
+            handlers(vec![echoing(CREATE)]),
+            manual.time(),
+        ));
+        within_real_time(
+            "the reconnect wait asleep",
+            manual.until_asleep(waits::RECONNECT_BACKOFF, 1),
+        )
+        .await;
+        assert_eq!(node.tokens().len(), 1);
+
+        manual.advance(Duration::from_millis(100).saturating_sub(Duration::from_nanos(1)));
+        settled().await;
+        assert_eq!(node.tokens().len(), 1, "no second open one nanosecond early");
+        manual.advance(Duration::from_nanos(1));
+        let mut session = within_real_time("a session", node.session()).await;
+
+        assert_eq!(session.hello().await.protocol, "ostrel.gateway.v1");
+        assert_eq!(node.tokens().len(), 2);
     }
 }

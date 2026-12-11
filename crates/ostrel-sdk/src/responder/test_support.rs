@@ -373,6 +373,7 @@ pub(crate) struct FakeNode {
     sessions: Mutex<UnboundedReceiver<NodeSession>>,
     opened: UnboundedSender<NodeSession>,
     refusals: Mutex<VecDeque<Status>>,
+    hanging: std::sync::atomic::AtomicBool,
     tokens: Mutex<Vec<String>>,
     room: usize,
 }
@@ -389,6 +390,7 @@ impl FakeNode {
             sessions: Mutex::new(sessions),
             opened,
             refusals: Mutex::new(VecDeque::new()),
+            hanging: std::sync::atomic::AtomicBool::new(false),
             tokens: Mutex::new(Vec::new()),
             room,
         })
@@ -400,6 +402,11 @@ impl FakeNode {
             .lock()
             .expect("the test's own refusals")
             .push_back(status);
+    }
+
+    /// From now on a request to open a session is never answered.
+    pub(crate) fn hangs(&self) {
+        self.hanging.store(true, Ordering::SeqCst);
     }
 
     /// The tokens the sdk opened its sessions with, in the order it did.
@@ -428,6 +435,9 @@ impl FakeNode {
                         .lock()
                         .expect("the test's own tokens")
                         .push(token.expose().to_owned());
+                    if node.hanging.load(Ordering::SeqCst) {
+                        std::future::pending::<()>().await;
+                    }
                     let refusal = node
                         .refusals
                         .lock()

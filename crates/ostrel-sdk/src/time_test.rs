@@ -187,3 +187,52 @@ async fn an_interval_that_is_dropped_before_its_tick_keeps_its_next_moment() {
     manual.advance(secs(10));
     interval.tick().await;
 }
+
+#[tokio::test]
+async fn an_interval_woken_within_the_skew_a_runtime_allows_keeps_its_schedule_and_does_not_drift() {
+    let manual = ManualTime::new();
+    let time = manual.time();
+    let mut interval = time.interval_at(WAIT, time.now() + secs(10), secs(10));
+    manual.advance(secs(10) + Duration::from_millis(5));
+    interval.tick().await;
+    let tick = interval.tick();
+    let mut tick = pin!(tick);
+    assert!(!is_ready(&mut tick));
+
+    assert_eq!(
+        manual.due(WAIT),
+        vec![Moment::START + secs(20)],
+        "a tick woken 5 ms late is followed by the tick a period after the one that was due"
+    );
+}
+
+#[tokio::test]
+async fn an_interval_woken_later_than_the_skew_waits_a_whole_period_from_the_late_wake() {
+    let manual = ManualTime::new();
+    let time = manual.time();
+    let mut interval = time.interval_at(WAIT, time.now() + secs(10), secs(10));
+    manual.advance(secs(10) + Duration::from_millis(5) + Duration::from_nanos(1));
+    interval.tick().await;
+    let tick = interval.tick();
+    let mut tick = pin!(tick);
+    assert!(!is_ready(&mut tick));
+
+    assert_eq!(
+        manual.due(WAIT),
+        vec![Moment::START + secs(20) + Duration::from_millis(5) + Duration::from_nanos(1)]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_interval_on_the_runtime_clock_woken_a_little_late_ticks_again_a_period_after_the_due_moment() {
+    let time = Time::runtime();
+    let mut interval = time.interval_at(WAIT, time.now() + secs(10), secs(10));
+    tokio::time::advance(secs(10) + Duration::from_millis(3)).await;
+    interval.tick().await;
+
+    tokio::time::advance(secs(10).saturating_sub(Duration::from_millis(3))).await;
+
+    let tick = interval.tick();
+    let mut tick = pin!(tick);
+    assert!(is_ready(&mut tick), "the second tick is due at twenty seconds");
+}

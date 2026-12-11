@@ -111,3 +111,33 @@ async fn until_asleep_completes_once_the_count_of_timers_named_is_exactly_the_on
     assert!(!is_ready(&mut second));
     manual.until_asleep(WAIT, 2).await;
 }
+
+#[test]
+fn a_timer_the_clock_has_reached_is_no_longer_asleep_before_it_is_polled_again() {
+    let manual = ManualTime::new();
+    let time = manual.time();
+    let mut sleep = time.sleep(WAIT, secs(3));
+    let mut sleep = pin!(sleep.as_mut());
+    assert!(!is_ready(&mut sleep));
+
+    manual.advance(secs(3));
+
+    assert_eq!(manual.asleep(WAIT), 0);
+    assert_eq!(manual.due(WAIT), Vec::new());
+    assert!(is_ready(&mut sleep));
+}
+
+#[test]
+fn a_timer_the_clock_has_not_reached_stays_asleep_when_another_is_reached() {
+    let manual = ManualTime::new();
+    let time = manual.time();
+    let mut near = time.sleep(WAIT, secs(1));
+    let mut far = time.sleep(WAIT, secs(5));
+    let (mut near, mut far) = (pin!(near.as_mut()), pin!(far.as_mut()));
+    assert!(!is_ready(&mut near));
+    assert!(!is_ready(&mut far));
+
+    manual.advance(secs(1));
+
+    assert_eq!(manual.due(WAIT), vec![Moment::after_start(secs(5))]);
+}
