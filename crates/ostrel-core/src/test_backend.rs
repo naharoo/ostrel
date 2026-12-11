@@ -1067,6 +1067,20 @@ impl FakeBackend {
         }
     }
 
+    /// Puts the entry of `kind` about `subject` in the hands of a reaper's claim, as a claim does, and answers the
+    /// claim, whose acknowledgement then removes the entry.
+    #[cfg(test)]
+    pub(crate) fn claimed_by_a_reaper(&self, kind: ExpiryKind, subject: &ExpirySubject) -> ClaimId {
+        let claim_id = ClaimId::generate();
+        let mut state = self.state();
+        if let Some((_, due_at)) = state.expiry.get(&(kind, subject.clone())).cloned() {
+            state
+                .holds
+                .insert((kind, subject.clone()), (due_at, due_at, claim_id.clone()));
+        }
+        claim_id
+    }
+
     pub(crate) fn expiry_entry(
         &self,
         kind: ExpiryKind,
@@ -4501,7 +4515,7 @@ impl Backend for FakeBackend {
         expiry.retain(|key @ (entry_kind, _), (id, due_at)| {
             let still_held = holds
                 .get(key)
-                .is_none_or(|(_, hold, holder)| hold == due_at && holder == claim_id);
+                .is_some_and(|(_, hold, holder)| hold == due_at && holder == claim_id);
             *entry_kind != kind || !ids.contains(id) || !still_held
         });
         Ok(())

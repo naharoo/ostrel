@@ -299,12 +299,16 @@ async fn the_timeout_of_an_attempt_whose_call_is_gone_acknowledges_its_entry_and
     let fixture = CallFixture::running_with(LONG_CALL, retries_the_timeout).await;
     let entry = timeout_entry(&fixture);
     fixture.backend.lose_record(fixture.call_id);
+    let claim = fixture.backend.claimed_by_a_reaper(
+        ExpiryKind::AttemptTimeout,
+        &ExpirySubject::Attempt(fixture.attempt.clone()),
+    );
     fixture.backend.take_calls();
 
     let ended = stop_timed_out_attempt(
         &fixture.backend,
         &entry,
-        &crate::test_backend::unclaimed(),
+        &claim,
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
     )

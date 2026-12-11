@@ -386,14 +386,14 @@ async fn a_wait_entry_that_comes_due_at_the_deadline_is_left_to_the_deadline() {
     waiting(&fixture).await;
     let (entry, _) = wait_entry(&fixture).expect("a waiting call has a Wait entry");
     backend_time.set(fixture.admitted.deadline).unwrap();
+    let claim = fixture.backend.claimed_by_a_reaper(
+        ExpiryKind::Wait,
+        &ExpirySubject::Call(fixture.admitted.call_id),
+    );
     fixture.backend.take_calls();
 
     let dispatched = dispatcher(&fixture, first())
-        .wait_due(
-            &entry,
-            &crate::test_backend::unclaimed(),
-            fixture.admitted.call_id,
-        )
+        .wait_due(&entry, &claim, fixture.admitted.call_id)
         .await
         .expect("the deadline decides");
 

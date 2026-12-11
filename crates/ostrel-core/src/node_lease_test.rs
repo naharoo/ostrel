@@ -249,16 +249,15 @@ async fn the_lease_of_a_node_that_stopped_heartbeating_is_acknowledged() {
         .expect("the fake Backend takes the heartbeat");
     fixture.advance(LEASE_TTL);
     let (entry, _) = fixture.entry().expect("the lease is claimable");
+    let claim = fixture.backend.claimed_by_a_reaper(
+        ExpiryKind::NodeLease,
+        &ExpirySubject::Node(fixture.node_id()),
+    );
     fixture.backend.take_calls();
 
-    node_lost(
-        &fixture.backend,
-        &entry,
-        &crate::test_backend::unclaimed(),
-        fixture.node_id(),
-    )
-    .await
-    .expect("the lease of a lost node is handled");
+    node_lost(&fixture.backend, &entry, &claim, fixture.node_id())
+        .await
+        .expect("the lease of a lost node is handled");
 
     assert_eq!(
         fixture.backend.take_calls(),
