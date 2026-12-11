@@ -2848,15 +2848,27 @@ fn reselect_in(
     }) else {
         return Ok(Transition::Stale);
     };
-    let Some((left, expires_at)) = stored.queued_in.clone() else {
-        return Err(invalid("the invocation waits in the unassigned queue"));
+    let deadline = stored.call.deadline;
+    let queued_in = stored.queued_in.clone();
+    let expires_at = match &queued_in {
+        Some((_, expires_at)) => Some(*expires_at),
+        None => state
+            .expiry
+            .get(&(ExpiryKind::Queue, ExpirySubject::Attempt(attempt.clone())))
+            .map(|(_, due)| *due),
     };
-    if !(expires_at <= now && now < stored.call.deadline) {
+    if !expires_at.is_some_and(|expires_at| expires_at <= now && now < deadline) {
         return Ok(Transition::Stale);
     }
+    let Some((left, _)) = queued_in else {
+        return Err(invalid("the invocation waits in the unassigned queue"));
+    };
     if left == *group {
         return Err(invalid("the invocation already waits in that group"));
     }
+    let Some(stored) = state.admitted.get_mut(&attempt.call_id) else {
+        return Ok(Transition::Stale);
+    };
     stored.passed_over.push(left);
     stored.queued_in = Some((group.clone(), queue_expires_at));
     let op = stored.call.op.clone();
