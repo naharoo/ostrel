@@ -173,67 +173,45 @@ mod sampling {
         assert_ne!(counter, 0);
     }
 
-    const COPYING: &str = "ostrel::profiling::profiling_test::sampling::copy_for_samples";
-    const COPYING_FIXED: &str = "ostrel::profiling::profiling_test::sampling::copy_a_fixed_amount";
+    const LOOKING: &str = "ostrel::profiling::profiling_test::sampling::look_up_the_environment";
 
-    /// Copies a megabyte over and over until the profiler holds `wanted` samples of this function itself (not of
-    /// reading the profile), and returns the folded profile.
+    /// Looks a variable up in the environment `rounds` times: libc's `getenv` does the work, and a stack that holds
+    /// a `getenv` frame under this function is a sample taken inside libc, which no Rust code of this function
+    /// can produce.
     #[inline(never)]
-    fn copy_for_samples(profiler: &Profiler, wanted: u64) -> String {
-        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(120);
-        let from = vec![7u8; 1 << 20];
-        let mut to = vec![0u8; 1 << 20];
-        loop {
-            for _ in 0..2_000 {
-                to.copy_from_slice(std::hint::black_box(&from));
-                std::hint::black_box(&mut to);
-            }
-            let text = profiler.folded().unwrap();
-            let own: u64 = text
-                .lines()
-                .filter(|line| line.contains(COPYING) && !line.contains("Profiler>::folded"))
-                .filter_map(|line| line.rsplit_once(' ')?.1.parse::<u64>().ok())
-                .sum();
-            if own >= wanted {
-                return text;
-            }
-            assert!(
-                std::time::Instant::now() < give_up,
-                "{own} samples of {wanted} within two minutes of CPU"
+    fn look_up_the_environment(rounds: u64) -> u64 {
+        let mut found = 0;
+        for _ in 0..rounds {
+            found += u64::from(
+                std::hint::black_box(std::env::var_os("OSTREL_PROFILING_TEST_NEVER_SET")).is_some(),
             );
         }
+        found
     }
 
-    /// A fixed amount of copying, a few seconds of CPU: with libc blocked almost every sample of it is dropped, so
-    /// no count of samples can be waited for.
-    #[inline(never)]
-    fn copy_a_fixed_amount(profiler: &Profiler) -> String {
-        let from = vec![7u8; 1 << 20];
-        let mut to = vec![0u8; 1 << 20];
-        for _ in 0..100_000 {
-            to.copy_from_slice(std::hint::black_box(&from));
-            std::hint::black_box(&mut to);
-        }
-        profiler.folded().unwrap()
-    }
-
-    /// A sample whose leaf is libc names no frame of its own (libc's copy routine has no symbol the profiler
-    /// resolves), so the frame under `copy_from_slice` is the profiler's own handler.
-    fn samples_inside_a_copy(text: &str) -> u64 {
+    fn samples_inside_getenv(text: &str) -> u64 {
         text.lines()
             .filter_map(|line| {
                 let (stack, count) = line.rsplit_once(' ')?;
                 let frames: Vec<&str> = stack.split(';').collect();
-                let at = frames
-                    .iter()
-                    .position(|frame| *frame == COPYING || *frame == COPYING_FIXED)?;
-                (frames.get(at + 1) == Some(&"<[u8]>::copy_from_slice")
-                    && frames
-                        .get(at + 2)
-                        .is_some_and(|below| below.starts_with("<pprof::backtrace")))
-                .then(|| count.parse::<u64>().ok())?
+                let at = frames.iter().position(|frame| *frame == LOOKING)?;
+                frames[at..]
+                    .contains(&"getenv")
+                    .then(|| count.parse::<u64>().ok())?
             })
             .sum()
+    }
+
+    /// Looks the variable up until the profiler holds a sample inside `getenv`.
+    fn look_up_until_a_sample_is_inside_libc(profiler: &Profiler) {
+        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while samples_inside_getenv(&profiler.folded().unwrap()) == 0 {
+            assert!(
+                std::time::Instant::now() < give_up,
+                "no sample inside libc's getenv within two minutes of CPU"
+            );
+            assert_eq!(look_up_the_environment(5_000_000), 0);
+        }
     }
 
     fn unique_path() -> PathBuf {
@@ -244,26 +222,21 @@ mod sampling {
     fn a_sample_taken_inside_libc_is_kept() {
         let profiler = Profiler::start(unique_path()).unwrap();
 
-        let text = copy_for_samples(&profiler, 300);
-
-        assert_ne!(
-            samples_inside_a_copy(&text),
-            0,
-            "no sample inside libc's copy"
-        );
+        look_up_until_a_sample_is_inside_libc(&profiler);
     }
 
     #[test]
     fn a_library_named_to_the_profiler_is_blocked_so_no_sample_lands_inside_it() {
         let profiler = Profiler::start_blocking(unique_path(), &["libc"]).unwrap();
 
-        let text = copy_a_fixed_amount(&profiler);
+        assert_eq!(look_up_the_environment(100_000_000), 0);
 
-        assert_eq!(
-            samples_inside_a_copy(&text),
-            0,
-            "samples inside libc's copy were kept"
+        let text = profiler.folded().unwrap();
+        assert!(
+            text.lines().any(|line| line.contains(LOOKING)),
+            "the lookups left no sample at all: {text}"
         );
+        assert_eq!(samples_inside_getenv(&text), 0);
     }
 
     #[test]
