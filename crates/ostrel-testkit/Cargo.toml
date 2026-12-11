@@ -6,12 +6,15 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+node = ["dep:ostrel", "dep:ostrel-registry", "dep:bytes"]
+
 [dependencies]
-bytes = { workspace = true }
-ostrel = { path = "../ostrel" }
+bytes = { workspace = true, optional = true }
+ostrel = { path = "../ostrel", optional = true }
 ostrel-backend = { path = "../ostrel-backend" }
 ostrel-proto = { path = "../ostrel-proto" }
-ostrel-registry = { path = "../ostrel-registry" }
+ostrel-registry = { path = "../ostrel-registry", optional = true }
 ostrel-sdk = { path = "../ostrel-sdk" }
 prost = { workspace = true }
 thiserror = { workspace = true }

@@ -122,4 +122,3 @@ The rows M2's plan still held when its last work package ended. A row that names
 
 | Item | What is left |
 |---|---|
-| The embedded node behind a testkit feature | `ostrel-testkit` depends on `ostrel`, so every crate that uses the testkit for contract fixtures alone links the whole node into each of its integration-test binaries, which grows the target directory by gigabytes. Putting the embedded node behind a testkit feature would let those crates link only the fixtures. Until then a crate keeps its testkit-using integration tests in one `tests/` file ([TESTING.md](TESTING.md)). [ADR 0089](adr/0089-testkit-an-embedded-node-a-test-starts-and-drops.md). |
