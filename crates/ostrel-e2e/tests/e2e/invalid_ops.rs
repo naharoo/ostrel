@@ -2,7 +2,9 @@
 //! to, and a new call of the op is rejected `POLICY_INVALID`.
 //!
 //! A node reads the caps of its config at start. The op of the revision is valid under the caps of the first
-//! nodes; a node started with a lower cap marks it INVALID, and the calls the first nodes admitted run on.
+//! nodes; a node started with a lower cap marks it INVALID, and the calls the first nodes admitted run on. The
+//! cluster runs on the manual clock, which no step of the scenario moves, so no deadline, lease or token of a
+//! call passes however long a node takes to start.
 
 use std::time::Duration;
 
@@ -20,8 +22,9 @@ use ostrel_proto::ostrel::gateway::v1::{
 use ostrel_testkit::example_contract::{self, Orders};
 
 use crate::support::{
-    Test, accepted_call_id, attach_header_frame, cluster_with, create_header_frame, final_of,
-    options, recorded, triple,
+    TOKENS_OUT_OF_REACH_OF_THE_CLOCK, Test, accepted_call_id, attach_header_frame, cluster_with,
+    create_header_frame, final_of, on_a_manual_clock, recorded, triple,
+    with_tokens_out_of_reach_of_the_clock,
 };
 
 const CAP: Duration = Duration::from_secs(60);
@@ -82,7 +85,8 @@ async fn until_one_op_is_invalid(cluster: &ostrel_e2e::cluster::Cluster, node: u
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_running_when_its_op_became_invalid_is_cancelled_read_and_attached_to_and_a_new_call_is_rejected()
 -> Test {
-    let mut cluster = cluster_with(options(2)).await?;
+    let mut cluster =
+        cluster_with(with_tokens_out_of_reach_of_the_clock(on_a_manual_clock(2))).await?;
     let mut responder = cluster.responder(1, "warehouse", 3)?;
     responder.until_ready(GRACE).await?;
     push_the_longer_timeout(&cluster).await?;
@@ -111,6 +115,8 @@ async fn a_call_running_when_its_op_became_invalid_is_cancelled_read_and_attache
                 max_timeout: Some(CAP),
                 ..Caps::default()
             },
+            manual_clock: true,
+            token_ttl: Some(TOKENS_OUT_OF_REACH_OF_THE_CLOCK),
             ..ConfigOptions::default()
         })
         .await?;
