@@ -33,12 +33,12 @@ async fn the_admission_of_a_call_the_backend_never_answers_does_not_hold_the_adm
     let caller = cluster.client(HELD_NODE).await?;
     let held_order = Behaviour::Answer.order_id("held-admission");
     let passing_order = Behaviour::Answer.order_id("passing-admission");
-    interventions.hold_next(&launch, "admit")?;
+    let held_line = interventions.hold_next(&launch, "admit")?;
     let held_call = create_call(&held_order, LONGEST_CALL)?;
     let held_caller = caller.clone();
     let held = tokio::spawn(async move { held_caller.start(held_call).await.map(|_| ()) });
     interventions
-        .until_acknowledged(&launch, "held admit")
+        .until_acknowledged(&launch, &held_line)
         .await?;
 
     let passing = accepted(&caller, create_call(&passing_order, LONGEST_CALL)?).await?;

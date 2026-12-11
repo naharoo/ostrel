@@ -4,10 +4,12 @@
 //! The node reads `chaos-<launch>.arm` in the directory its environment names, `<launch>` being the launch token
 //! the harness gave that start of the node, one directive per line:
 //! `drop <Kind>` drops every notification of that kind that reaches the node, `hold <method>` holds every call
-//! of that Backend method, and `hold-next <method>` holds the first call of it that has not been held yet, one
-//! such line for each call, so that a call that follows one held passes. A directive stays armed until the file is
-//! removed; the calls a `hold-next` already held are not forgotten by arming again. Each time the node does either it appends a line to `chaos-<launch>.ack`: `dropped <Kind>`
-//! or `held <method>`. A scenario waits on that line, so that "the notification was lost" is a condition it
+//! of that Backend method, and `hold-next <method> <n>` holds the first call of it that has not been held yet, one
+//! such line for each call, each numbered `n` by the scenario's arming, so that a call that follows one held
+//! passes. A directive stays armed until the file is removed; the calls a `hold-next` already held are not
+//! forgotten by arming again, and a number is never used twice, so arming again after the file was removed holds
+//! one more call. Each time the node does either it appends a line to `chaos-<launch>.ack`: `dropped <Kind>`,
+//! `held <method>` or, for a `hold-next`, `held <method> <n>`. A scenario waits on that line, so that "the notification was lost" is a condition it
 //! observed and never a guess. While a directive stands it applies to every notification of the kind, not to the
 //! n-th: which of several notifications arrives first at a node is not an order a scenario can fix.
 //! `hold notifications` holds the consumer of the subscription of the node's own channel: it says
@@ -15,9 +17,10 @@
 //! subscription's inbox; and `report CancelAttempt` says `reached CancelAttempt <call id>` for each stop notice
 //! that subscription delivers, in the order it delivers them.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ostrel::node::DecorateBackend;
@@ -142,8 +145,8 @@ fn decorator_of(
 pub struct FileInterference {
     dir: PathBuf,
     launch: String,
-    /// For each method, the calls a `hold-next` has held.
-    spent: Arc<Mutex<BTreeMap<String, usize>>>,
+    /// The `hold-next` directives (`<method> <n>`) that have held their call.
+    spent: Arc<Mutex<BTreeSet<String>>>,
 }
 
 impl FileInterference {
@@ -155,39 +158,43 @@ impl FileInterference {
         }
     }
 
-    /// How many times the arm file holds `directive` for `subject`.
-    fn armed_times(&self, directive: &str, subject: &str) -> usize {
+    /// What each line of the arm file with this `directive` names, in order.
+    fn armed_subjects(&self, directive: &str) -> Vec<String> {
         let Ok(armed) = std::fs::read_to_string(arm_file(&self.dir, &self.launch)) else {
-            return 0;
+            return Vec::new();
         };
         armed
             .split_inclusive('\n')
             .filter_map(|line| line.strip_suffix('\n'))
-            .filter(|line| {
+            .filter_map(|line| {
                 let (verb, what) = line.split_once(' ').unwrap_or((line, ""));
                 assert!(
                     matches!(verb, "drop" | "hold" | "hold-next" | "report") && !what.is_empty(),
                     "the chaos arm file holds `{line}`, which is no directive"
                 );
-                verb == directive && what == subject
+                (verb == directive).then(|| what.to_owned())
             })
-            .count()
+            .collect()
     }
 
     fn armed(&self, directive: &str, subject: &str) -> bool {
-        self.armed_times(directive, subject) > 0
+        self.armed_subjects(directive)
+            .iter()
+            .any(|armed| armed == subject)
     }
 
-    /// Whether this call is one a `hold-next` of `method` is still to hold, which it then spends.
-    fn spends_a_hold_of_the_next_call(&self, method: &str) -> bool {
-        let armed = self.armed_times("hold-next", method);
+    /// The directive (`<method> <n>`) of the `hold-next` that holds this call of `method`, which it then spends.
+    fn spends_a_hold_of_the_next_call(&self, method: &str) -> Option<String> {
+        let armed = self.armed_subjects("hold-next");
         let mut spent = self.spent.lock().unwrap_or_else(PoisonError::into_inner);
-        let spent = spent.entry(method.to_owned()).or_insert(0);
-        let remaining = *spent < armed;
-        if remaining {
-            *spent += 1;
-        }
-        remaining
+        let next = armed.into_iter().find(|directive| {
+            directive
+                .split_once(' ')
+                .is_some_and(|(armed_method, _number)| armed_method == method)
+                && !spent.contains(directive)
+        })?;
+        spent.insert(next.clone());
+        Some(next)
     }
 
     fn acknowledge(&self, what: &str, subject: &str) {
@@ -230,7 +237,11 @@ impl Interference for FileInterference {
     }
 
     fn holds(&self, method: &'static str) -> bool {
-        let held = self.armed("hold", method) || self.spends_a_hold_of_the_next_call(method);
+        if let Some(directive) = self.spends_a_hold_of_the_next_call(method) {
+            self.acknowledge("held", &directive);
+            return true;
+        }
+        let held = self.armed("hold", method);
         if held {
             self.acknowledge("held", method);
         }
@@ -250,11 +261,16 @@ impl Interference for FileInterference {
 #[derive(Debug, Clone)]
 pub struct Interventions {
     dir: PathBuf,
+    /// The number of the last `hold-next` armed: it survives [`Self::disarm`], so no two armings share one.
+    armed_holds: Arc<AtomicU64>,
 }
 
 impl Interventions {
     pub fn in_dir(dir: PathBuf) -> Self {
-        Self { dir }
+        Self {
+            dir,
+            armed_holds: Arc::default(),
+        }
     }
 
     /// Has the node of the launch `launch` drop every notification of `kind` (a name of [`kind_of`]) from now on.
@@ -270,11 +286,14 @@ impl Interventions {
     }
 
     /// Has the node of the launch `launch` hold the first call of the Backend method `method` that reaches it
-    /// after this, and no other: a call that follows it passes. The node says `held <method>` when it holds it.
-    /// Call it once more for each further call to hold.
-    pub fn hold_next(&self, launch: &str, method: &str) -> std::io::Result<()> {
+    /// after this, and no other: a call that follows it passes. Returns the line the node says when it holds
+    /// it, `held <method> <n>`, which no other arming of this value shares. Call it once more for each further
+    /// call to hold.
+    pub fn hold_next(&self, launch: &str, method: &str) -> std::io::Result<String> {
         Self::refuse_an_unknown_method(method)?;
-        self.arm(launch, &format!("hold-next {method}"))
+        let number = self.armed_holds.fetch_add(1, Ordering::Relaxed) + 1;
+        self.arm(launch, &format!("hold-next {method} {number}"))?;
+        Ok(format!("held {method} {number}"))
     }
 
     /// Has the node of the launch `launch` hold the consumer of its subscriptions: each takes one notification out

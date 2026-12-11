@@ -175,13 +175,13 @@ fn a_hold_of_the_next_call_holds_the_first_call_of_the_method_and_lets_every_lat
     let dir = Dir::new();
     let scenario = Interventions::in_dir(dir.0.clone());
     let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
-    std::fs::write(arm_file(&dir.0, LAUNCH), "hold-next admit\n").expect("armed");
+    std::fs::write(arm_file(&dir.0, LAUNCH), "hold-next admit 1\n").expect("armed");
 
     assert!(!node.holds("dispatch"), "another method is not held");
     assert!(node.holds("admit"), "the first call is held");
     assert!(!node.holds("admit"), "the second call passes");
     assert!(!node.holds("admit"), "the third call passes");
-    assert_eq!(scenario.acknowledged(LAUNCH).expect("said"), ["held admit"]);
+    assert_eq!(scenario.acknowledged(LAUNCH).expect("said"), ["held admit 1"]);
 }
 
 #[test]
@@ -200,7 +200,7 @@ fn a_scenario_arms_a_hold_of_the_next_call_once_for_each_call_and_is_refused_a_m
     assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
     assert_eq!(
         std::fs::read_to_string(arm_file(&dir.0, LAUNCH)).expect("the arm file"),
-        "hold-next call\nhold-next call\n"
+        "hold-next call 1\nhold-next call 2\n"
     );
     assert!(node.holds("call"));
     assert!(node.holds("call"));
@@ -227,12 +227,27 @@ fn a_hold_of_the_next_call_armed_again_after_a_disarm_holds_the_next_call_and_sa
 }
 
 #[test]
+fn a_hold_of_the_next_call_names_the_line_the_node_says_when_it_holds_it() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+
+    let first = scenario.hold_next(LAUNCH, "admit").expect("armed");
+    scenario.disarm(LAUNCH).expect("disarmed");
+    let second = scenario.hold_next(LAUNCH, "admit").expect("armed again");
+
+    assert_eq!(
+        (first.as_str(), second.as_str()),
+        ("held admit 1", "held admit 2")
+    );
+}
+
+#[test]
 fn two_holds_of_the_next_call_hold_the_first_two_calls() {
     let dir = Dir::new();
     let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
     std::fs::write(
         arm_file(&dir.0, LAUNCH),
-        "hold-next admit\nhold-next admit\n",
+        "hold-next admit 1\nhold-next admit 2\n",
     )
     .expect("armed");
 
@@ -245,7 +260,7 @@ fn two_holds_of_the_next_call_hold_the_first_two_calls() {
 fn a_hold_of_the_next_call_is_not_used_up_by_a_standing_hold_of_another_method() {
     let dir = Dir::new();
     let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
-    std::fs::write(arm_file(&dir.0, LAUNCH), "hold dispatch\nhold-next admit\n").expect("armed");
+    std::fs::write(arm_file(&dir.0, LAUNCH), "hold dispatch\nhold-next admit 1\n").expect("armed");
 
     assert!(node.holds("dispatch"));
     assert!(node.holds("dispatch"));
