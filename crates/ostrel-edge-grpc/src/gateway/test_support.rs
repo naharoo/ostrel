@@ -450,6 +450,8 @@ struct Programmed {
     watches: VecDeque<CallWatch>,
     watch_gate: Option<Arc<tokio::sync::Semaphore>>,
     claim_gate: Option<Arc<tokio::sync::Semaphore>>,
+    completion_gate: Option<Arc<tokio::sync::Semaphore>>,
+    completion_panics: usize,
     /// The registrations that get a queue watch when the node accepts them, with the group and op it watches.
     watched: BTreeMap<RegId, (GroupName, OpId)>,
     /// Those whose reopen is answered with the feed the node's wakes give, unless an answer was programmed.
@@ -832,6 +834,19 @@ impl FakeNode {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         self.programmed().claim_gate = Some(Arc::clone(&gate));
         ClaimGate(gate)
+    }
+
+    /// Every recording of a result is held, once asked, until the returned gate lets one through.
+    pub(crate) fn will_hold_the_completions(&self) -> CompletionGate {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        self.programmed().completion_gate = Some(Arc::clone(&gate));
+        CompletionGate(gate)
+    }
+
+    /// The next `times` recordings of a result panic once asked, as a step of the Session that failed would.
+    pub(crate) fn will_panic_in_the_completions(&self, times: usize) -> &Self {
+        self.programmed().completion_panics = times;
+        self
     }
 
     /// Where the node's listener publishes the cancels of its attempts.
@@ -1326,6 +1341,17 @@ impl FakeNode {
             let node = node.clone();
             Box::pin(async move {
                 node.asked().completed.push((attempt.clone(), reported));
+                let gate = node.programmed().completion_gate.clone();
+                if let Some(gate) = gate {
+                    gate.acquire().await.expect("the gate stays open").forget();
+                }
+                let panics = {
+                    let mut programmed = node.programmed();
+                    let panics = programmed.completion_panics > 0;
+                    programmed.completion_panics = programmed.completion_panics.saturating_sub(1);
+                    panics
+                };
+                assert!(!panics, "the fake's completion was told to panic");
                 let answer = node
                     .programmed()
                     .completions
@@ -1840,6 +1866,15 @@ impl WatchGate {
 pub(crate) struct ClaimGate(Arc<tokio::sync::Semaphore>);
 
 impl ClaimGate {
+    pub(crate) fn open_one(&self) {
+        self.0.add_permits(1);
+    }
+}
+
+/// Lets the recordings of a result a test held open, one at a time.
+pub(crate) struct CompletionGate(Arc<tokio::sync::Semaphore>);
+
+impl CompletionGate {
     pub(crate) fn open_one(&self) {
         self.0.add_permits(1);
     }
