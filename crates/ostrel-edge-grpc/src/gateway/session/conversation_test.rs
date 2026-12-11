@@ -2736,12 +2736,12 @@ async fn until_results_are_being_recorded(node: &FakeNode, count: usize) {
     panic!("the Session never asked for {count} recordings of a result");
 }
 
-fn accepted(attempt: &AttemptRef) -> Option<Server> {
-    Some(Server::ResultAck(ResultAck {
+fn accepted(attempt: &AttemptRef) -> Server {
+    Server::ResultAck(ResultAck {
         r#ref: Some(wire_attempt(attempt)),
         accepted: true,
         retry: false,
-    }))
+    })
 }
 
 fn heartbeat_of_nothing() -> wire::SessionClientFrame {
@@ -2750,7 +2750,7 @@ fn heartbeat_of_nothing() -> wire::SessionClientFrame {
     }))
 }
 
-fn a_heartbeat_ack(frame: wire::SessionServerFrame) {
+fn a_heartbeat_ack(frame: &wire::SessionServerFrame) {
     assert!(
         matches!(frame.frame, Some(Server::HeartbeatAck(_))),
         "a heartbeat ack, not {frame:?}"
@@ -2771,7 +2771,7 @@ async fn a_result_is_recorded_and_acknowledged_while_a_claim_is_held_open() {
         .send(session_frame_of_result(&attempt, b"done".to_vec()))
         .await;
 
-    assert_eq!(session.next_frame().await.frame, accepted(&attempt));
+    assert_eq!(session.next_frame().await.frame, Some(accepted(&attempt)));
     assert_eq!(
         node.asked().claimed,
         vec![reg_id()],
@@ -2801,7 +2801,7 @@ async fn a_claim_is_made_and_its_invocation_written_while_a_result_is_held_open(
         Some(wire_attempt(&claimed_now))
     );
     completions.open_one();
-    assert_eq!(session.next_frame().await.frame, accepted(&finished));
+    assert_eq!(session.next_frame().await.frame, Some(accepted(&finished)));
 }
 
 #[tokio::test(start_paused = true)]
@@ -2814,7 +2814,7 @@ async fn a_heartbeat_is_answered_while_a_claim_is_held_open() {
 
     session.send(heartbeat_of_nothing()).await;
 
-    a_heartbeat_ack(session.next_frame().await);
+    a_heartbeat_ack(&session.next_frame().await);
     claims.open_one();
 }
 
@@ -2841,7 +2841,7 @@ async fn two_results_are_being_recorded_at_once() {
         session.next_frame().await.frame,
         session.next_frame().await.frame,
     ];
-    let mut expected = vec![accepted(&first), accepted(&second)];
+    let mut expected = vec![Some(accepted(&first)), Some(accepted(&second))];
     acked.sort_by_key(|frame| format!("{frame:?}"));
     expected.sort_by_key(|frame| format!("{frame:?}"));
     assert_eq!(acked, expected);
@@ -2860,10 +2860,10 @@ async fn a_result_is_acknowledged_only_after_it_was_recorded() {
     until_results_are_being_recorded(&node, 1).await;
     session.send(heartbeat_of_nothing()).await;
 
-    a_heartbeat_ack(session.next_frame().await);
+    a_heartbeat_ack(&session.next_frame().await);
     completions.open_one();
 
-    assert_eq!(session.next_frame().await.frame, accepted(&attempt));
+    assert_eq!(session.next_frame().await.frame, Some(accepted(&attempt)));
 }
 
 #[tokio::test(start_paused = true)]
@@ -2881,7 +2881,7 @@ async fn a_second_result_of_an_attempt_is_recorded_after_the_first_and_acknowled
         .send(session_frame_of_result(&attempt, b"done".to_vec()))
         .await;
     session.send(heartbeat_of_nothing()).await;
-    a_heartbeat_ack(session.next_frame().await);
+    a_heartbeat_ack(&session.next_frame().await);
     until_the_session_waits().await;
     assert_eq!(
         node.asked().completed.len(),
@@ -2890,7 +2890,7 @@ async fn a_second_result_of_an_attempt_is_recorded_after_the_first_and_acknowled
     );
 
     completions.open_one();
-    assert_eq!(session.next_frame().await.frame, accepted(&attempt));
+    assert_eq!(session.next_frame().await.frame, Some(accepted(&attempt)));
     completions.open_one();
 
     assert_eq!(
@@ -2952,7 +2952,7 @@ async fn drained_follows_the_acknowledgement_of_a_result_that_was_being_recorded
 
     completions.open_one();
 
-    assert_eq!(session.next_frame().await.frame, accepted(&attempt));
+    assert_eq!(session.next_frame().await.frame, Some(accepted(&attempt)));
     assert_eq!(session.next_frame().await, drained());
 }
 
