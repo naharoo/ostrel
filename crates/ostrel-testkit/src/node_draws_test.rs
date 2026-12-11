@@ -11,7 +11,7 @@ use ostrel::dev::settings::DevSettings;
 use ostrel::node::draws::{BackoffDraw, Draws, SpanIdDraw};
 use ostrel::node::embedding::Embedding;
 use ostrel_backend::types::ExpiryKind;
-use ostrel_backend::types::{Next, ReportId, SpanId, Target};
+use ostrel_backend::types::{Next, ReportId, Resolve, SpanId, Target};
 use ostrel_backend::{Clock, ManualClock, SystemClock};
 use ostrel_core::armed_waits::{
     ATTACHMENT_POLL_LABEL, KEEPALIVE_LABEL, SESSION_CLAIM_LABEL, Waits, reaper_label,
@@ -595,5 +595,97 @@ async fn the_retry_a_reaper_schedules_for_an_invocation_nobody_claimed_is_dispat
     call.abort();
     responder.stop().await?;
     drawing.node.shutdown().await?;
+    Ok(())
+}
+
+/// Half of the second backoff of the retry rule the node is configured with, which the fixed draw gives.
+const SECOND_DRAWN_DELAY: Duration = Duration::from_secs(10);
+
+/// A node whose first retry the timer dispatched and whose attempt ended before any responder claimed it, so
+/// that it scheduled the second retry. Answers the drawing, the call, and the retry the dispatch scheduled.
+struct TimerRetried {
+    drawing: Drawing,
+    call: tokio::task::JoinHandle<()>,
+    scheduled: Resolve,
+}
+
+async fn until_the_timers_dispatch_ends_before_a_claim() -> Result<TimerRetried, Box<dyn Error>> {
+    let drawing = Drawing::start().await?;
+    let client = drawing.node.client().await?;
+    let call = tokio::spawn({
+        let call = OrdersClient::new(&client).create(create_request());
+        async move {
+            drop(call.into_future().await);
+        }
+    });
+    within(
+        "the node ending the first attempt",
+        PATIENCE,
+        drawing
+            .tap
+            .until(|tap| tap.resolved.lock().unwrap().first().cloned()),
+    )
+    .await?;
+
+    drawing
+        .clock
+        .advance(DRAWN_DELAY + TIMER_GRACE)
+        .expect("the clock moves forward");
+    let scheduled = within(
+        "the node ending the attempt its timer dispatched",
+        PATIENCE,
+        drawing
+            .tap
+            .until(|tap| tap.resolved.lock().unwrap().get(1).cloned()),
+    )
+    .await?;
+    Ok(TimerRetried {
+        drawing,
+        call,
+        scheduled,
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_retry_the_nodes_timer_dispatch_schedules_is_timed_by_the_backoff_the_node_draws()
+-> TestResult {
+    let retried = until_the_timers_dispatch_ends_before_a_claim().await?;
+
+    let due = Ts::try_from(
+        retried.drawing.clock.now().unix_micros() + i64::try_from(SECOND_DRAWN_DELAY.as_micros())?,
+    )?;
+    assert_eq!(retried.scheduled.next, Next::RetryAt(due));
+    retried.call.abort();
+    retried.drawing.node.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_retry_the_nodes_timer_dispatch_schedules_is_dispatched_by_the_nodes_timer_at_its_instant()
+-> TestResult {
+    let retried = until_the_timers_dispatch_ends_before_a_claim().await?;
+    let drawing = &retried.drawing;
+    let (_responder_client, responder) = drawing
+        .responder(self_warehouse(drawing, Create::Answers))
+        .await?;
+
+    drawing
+        .clock
+        .advance(SECOND_DRAWN_DELAY + TIMER_GRACE)
+        .expect("the clock moves forward");
+    let dispatched = within(
+        "the node dispatching the second retry",
+        PATIENCE,
+        drawing.tap.until(|tap| {
+            let dispatched = tap.dispatched.lock().unwrap();
+            (!dispatched.is_empty()).then(|| dispatched.iter().map(span_of).collect::<Vec<_>>())
+        }),
+    )
+    .await?;
+
+    assert_eq!(dispatched, vec![Some(SpanId::from_nonzero(drawn_id()))]);
+    retried.call.abort();
+    responder.stop().await?;
+    retried.drawing.node.shutdown().await?;
     Ok(())
 }
