@@ -14,6 +14,22 @@ pub const BENCHMARKS: [&str; 10] = [
     "decomposition",
 ];
 
+/// A name `--only` gave that is no benchmark.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("`{name}` is not a benchmark: ")]
+pub struct UnknownBenchmark {
+    pub name: String,
+}
+
+/// Whether every name asked for is a benchmark.
+///
+/// # Errors
+///
+/// The first name that is none.
+pub fn check(_only: &[String]) -> Result<(), UnknownBenchmark> {
+    Ok(())
+}
+
 /// The benchmarks that run only when `--only` names them: `storm` is the second half of `unary`, alone, so that a
 /// profile of its node is a profile of the calls in flight and not of the serial ones too.
 fn opt_in(name: &str) -> bool {

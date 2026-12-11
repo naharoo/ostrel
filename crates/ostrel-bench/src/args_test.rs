@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use crate::args::{ArgsError, Backends, Options};
+use crate::selection::UnknownBenchmark;
 
 fn parse(args: &[&str]) -> Result<Options, ArgsError> {
     Options::parse(
@@ -241,4 +242,23 @@ fn a_responder_count_of_zero_is_refused_with_its_message() {
 #[test]
 fn one_responder_is_a_count() {
     assert_eq!(parse(&["--responders", "1"]).unwrap().responders, 1);
+}
+
+#[test]
+fn an_only_that_names_no_benchmark_is_refused_at_parse_time_with_the_name() {
+    assert_eq!(
+        parse(&["--only", "unary", "--only", "stormy"]),
+        Err(ArgsError::UnknownBenchmark(UnknownBenchmark {
+            name: "stormy".to_owned()
+        }))
+    );
+    assert_eq!(
+        parse(&["--only", "stormy"]).unwrap_err().to_string(),
+        "`stormy` is not a benchmark: unary, storm, watch, retry, claim, branches, waiters, herd, connections, decomposition"
+    );
+}
+
+#[test]
+fn an_only_that_names_a_benchmark_is_kept() {
+    assert_eq!(parse(&["--only", "storm"]).unwrap().only, ["storm"]);
 }

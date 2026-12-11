@@ -33,6 +33,8 @@ pub enum ArgsError {
     NoConnectionsToOpen,
     #[error("`--responders` is zero: a call needs a Responder to serve it")]
     NoResponders,
+    #[error(transparent)]
+    UnknownBenchmark(#[from] crate::selection::UnknownBenchmark),
     #[error("`{0}` is not a Backend the harness runs on: redis, memory or both")]
     UnknownBackend(String),
 }

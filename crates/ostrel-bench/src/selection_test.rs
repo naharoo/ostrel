@@ -41,17 +41,33 @@ fn several_names_measure_those_benchmarks_in_the_order_of_the_run_not_of_the_nam
 }
 
 #[test]
-fn a_name_that_is_no_benchmark_measures_nothing() {
-    assert_eq!(to_run(&asked(&["stormy"])), Vec::<&str>::new());
+fn a_name_that_is_no_benchmark_is_refused_naming_it_and_the_ones_there_are() {
+    let refused = check(&asked(&["unary", "stormy"])).unwrap_err();
+
+    assert_eq!(
+        refused,
+        UnknownBenchmark {
+            name: "stormy".to_owned()
+        }
+    );
+    assert_eq!(
+        refused.to_string(),
+        "`stormy` is not a benchmark: unary, storm, watch, retry, claim, branches, waiters, herd, connections, decomposition"
+    );
+}
+
+#[test]
+fn every_benchmark_name_is_accepted() {
+    assert_eq!(check(&asked(&BENCHMARKS)), Ok(()));
+    assert_eq!(check(&[]), Ok(()));
 }
 
 #[test]
 fn only_the_capacity_and_cost_benchmarks_run_once() {
-    for name in BENCHMARKS {
-        assert_eq!(
-            runs_once(name),
-            matches!(name, "connections" | "decomposition"),
-            "{name}"
-        );
-    }
+    let once: Vec<&str> = BENCHMARKS
+        .into_iter()
+        .filter(|name| runs_once(name))
+        .collect();
+
+    assert_eq!(once, ["connections", "decomposition"]);
 }
