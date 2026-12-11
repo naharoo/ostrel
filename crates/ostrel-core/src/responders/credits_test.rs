@@ -1066,3 +1066,44 @@ fn a_registration_that_owes_a_repeat_or_is_given_up_is_not_continued_by_its_turn
     held.release(&reg_id).expect("the Session holds it");
     assert_eq!(held.continuing_claims(), Vec::<RegId>::new());
 }
+
+fn max_of(asked: &(ClaimId, u32)) -> NonZeroU32 {
+    NonZeroU32::new(asked.1).expect("a claim asks for at least one")
+}
+
+#[test]
+fn a_lost_claim_is_repeated_for_the_credits_it_asked_for_though_the_responder_drained_while_it_was_in_flight() {
+    let (mut held, reg_id) = holding(4);
+    held.grant_more(&reg_id, 2).expect("the Session holds it");
+    let asked = pending(&held, &reg_id).expect("it has credits");
+    held.stop_credits();
+
+    let was_unanswered = held
+        .claim_failed_asking_for(&reg_id, &answer_lost(), first_try(), None, max_of(&asked))
+        .expect("the Session holds it");
+
+    assert!(!was_unanswered);
+    assert_eq!(
+        held.unanswered_claims(),
+        vec![reg_id],
+        "the Backend may have claimed what the claim asked for, so the answer is owed"
+    );
+    assert_eq!(pending(&held, &reg_id), Some(asked));
+}
+
+#[test]
+fn a_lost_claim_that_the_credits_it_was_made_with_were_spent_since_is_still_owed_a_repeat_of_its_own_size() {
+    let (mut held, reg_id) = holding(4);
+    held.grant_more(&reg_id, 3).expect("the Session holds it");
+    let asked = pending(&held, &reg_id).expect("it has credits");
+    held.stop_credits();
+    held.grant_more(&reg_id, 1).expect("the Session holds it");
+
+    held.claim_failed_asking_for(&reg_id, &answer_lost(), first_try(), None, max_of(&asked))
+        .expect("the Session holds it");
+
+    assert_eq!(
+        pending(&held, &reg_id).map(|repeat| repeat.1),
+        Some(3)
+    );
+}

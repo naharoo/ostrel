@@ -13,7 +13,8 @@ use ostrel_core::cancellation::Cancellations;
 use ostrel_core::responders::session_token::SessionToken;
 use ostrel_core::responders::{ResponderInstance, ResponderSessions, SessionId};
 use ostrel_edge_grpc::gateway::session::use_cases::{
-    CompleteAttempt, DeclareInvocationTypes, NameInstance, ReopenQueueWatch, ResponderUseCases,
+    AskForClaim, AskForHeartbeat, BeginClaim, BeginHeartbeat, BookResult, DeclareInvocationTypes,
+    FinishClaim, FinishHeartbeat, NameInstance, RecordResult, ReopenQueueWatch, ResponderUseCases,
     Session,
 };
 use ostrel_edge_grpc::gateway::use_cases::CallUseCases;
@@ -109,21 +110,60 @@ fn reopening_queue_watches(sessions: &'static ResponderSessions<'static>) -> Reo
     })
 }
 
-/// The result a Session reports for one of its attempts, recorded and freed of the capacity the attempt held.
-fn completing_attempts(sessions: &'static ResponderSessions<'static>) -> CompleteAttempt {
-    Arc::new(move |mut session: Session, attempt, reported| {
+/// The result a Session reports for one of its attempts, recorded in the Backend.
+fn recording_results(sessions: &'static ResponderSessions<'static>) -> RecordResult {
+    Arc::new(move |session_id, attempt, reported| {
         Box::pin(async move {
-            let completed = sessions
-                .complete(
-                    &session.instance,
-                    &mut session.registrations,
-                    &attempt,
-                    reported,
-                )
-                .await;
-            (session, completed)
+            sessions
+                .record_result(&session_id, &attempt, reported)
+                .await
         })
     })
+}
+
+/// What the Backend answered a result freed in the Session, where the answer says the attempt is over.
+fn booking_results() -> BookResult {
+    Arc::new(|session: &mut Session, attempt, recorded| {
+        ResponderSessions::book_result(&mut session.registrations, attempt, recorded);
+    })
+}
+
+/// The three steps of a claim: what it asks, the Backend's answer, and what it booked.
+fn claiming(
+    sessions: &'static ResponderSessions<'static>,
+) -> (BeginClaim, AskForClaim, FinishClaim) {
+    let begin: BeginClaim = Arc::new(move |session: &mut Session, reg_id| {
+        sessions.begin_claim(&session.instance, &mut session.registrations, &reg_id)
+    });
+    let ask: AskForClaim = Arc::new(move |begun| {
+        Box::pin(async move {
+            let answered = sessions.ask_claim(&begun).await;
+            (begun, answered)
+        })
+    });
+    let finish: FinishClaim = Arc::new(|session: &mut Session, begun, answered| {
+        ResponderSessions::finish_claim(&mut session.registrations, begun, answered)
+    });
+    (begin, ask, finish)
+}
+
+/// The three steps of a heartbeat: what it asks, the Backend's answers, and what it booked.
+fn heartbeating(
+    sessions: &'static ResponderSessions<'static>,
+) -> (BeginHeartbeat, AskForHeartbeat, FinishHeartbeat) {
+    let begin: BeginHeartbeat = Arc::new(|session: &mut Session, attempts| {
+        ResponderSessions::begin_heartbeat(&session.instance, &mut session.registrations, &attempts)
+    });
+    let ask: AskForHeartbeat = Arc::new(move |begun| {
+        Box::pin(async move {
+            let asked = sessions.ask_heartbeat(&begun).await;
+            (begun, asked)
+        })
+    });
+    let finish: FinishHeartbeat = Arc::new(|session: &mut Session, begun, asked| {
+        ResponderSessions::finish_heartbeat(&mut session.registrations, begun, asked)
+    });
+    (begin, ask, finish)
 }
 
 /// The instance of a Session, named when its `Hello` is read.
@@ -140,6 +180,8 @@ pub fn responder_use_cases(
     let authenticating = Arc::clone(client_auth);
     let authenticating_now = Arc::clone(&now);
     let renewing = Arc::clone(client_auth);
+    let (begin_claim, ask_claim, finish_claim) = claiming(sessions);
+    let (begin_heartbeat, ask_heartbeat, finish_heartbeat) = heartbeating(sessions);
     ResponderUseCases {
         terms: sessions.terms(),
         authenticate: Arc::new(move |token| {
@@ -177,22 +219,6 @@ pub fn responder_use_cases(
                 (session, deregistered)
             })
         }),
-        renew: Arc::new(move |mut session: Session| {
-            Box::pin(async move {
-                let renewed = sessions
-                    .renew(&session.instance, &mut session.registrations)
-                    .await;
-                (session, renewed)
-            })
-        }),
-        rebind: Arc::new(move |mut session: Session, attempts| {
-            Box::pin(async move {
-                let rebound = sessions
-                    .heartbeat_attempts(&session.instance, &mut session.registrations, &attempts)
-                    .await;
-                (session, rebound)
-            })
-        }),
         stopped: Arc::new(move |mut session: Session, attempt| {
             Box::pin(async move {
                 let told = sessions
@@ -201,19 +227,18 @@ pub fn responder_use_cases(
                 (session, told)
             })
         }),
-        claim: Arc::new(move |mut session: Session, reg_id| {
-            Box::pin(async move {
-                let claimed = sessions
-                    .claim(&session.instance, &mut session.registrations, &reg_id)
-                    .await;
-                (session, claimed)
-            })
-        }),
         types: declaring_types(sessions),
         time_left: Arc::new(move |claimed| sessions.time_left(claimed)),
         reopen: reopening_queue_watches(sessions),
         draw_report_id: Arc::new(move || sessions.draw_report_id()),
-        complete: completing_attempts(sessions),
+        record_result: recording_results(sessions),
+        book_result: booking_results(),
+        begin_claim,
+        ask_claim,
+        finish_claim,
+        begin_heartbeat,
+        ask_heartbeat,
+        finish_heartbeat,
     }
 }
 

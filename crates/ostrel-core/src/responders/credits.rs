@@ -311,7 +311,8 @@ impl SessionRegistrations {
     /// an error that says the claim was not applied says it took nothing. A lost answer, and an internal
     /// failure, which the Redis adapter reports for a script that failed after it wrote and which a script
     /// does not roll back, leave the answer unknown, from the first try of the claim on. Whether the claim was
-    /// already unknown before this failure.
+    /// already unknown before this failure. A claim whose answer is unknown is repeated for the credits the
+    /// registration has now.
     pub fn claim_failed(
         &mut self,
         reg_id: &RegId,
@@ -319,13 +320,40 @@ impl SessionRegistrations {
         now: Duration,
         continuation: Option<ClaimContinuation>,
     ) -> Result<bool, UnknownRegistration> {
+        self.fail_claim(reg_id, error, now, continuation, |held| {
+            NonZeroU32::new(held.credits)
+        })
+    }
+
+    /// Like [`claim_failed`](Self::claim_failed) for a claim that asked for `max` invocations, which its repeat asks
+    /// for whatever credits the registration has had taken or given back since the claim began: the Backend may
+    /// have claimed that many.
+    pub fn claim_failed_asking_for(
+        &mut self,
+        reg_id: &RegId,
+        error: &BackendError,
+        now: Duration,
+        continuation: Option<ClaimContinuation>,
+        max: NonZeroU32,
+    ) -> Result<bool, UnknownRegistration> {
+        self.fail_claim(reg_id, error, now, continuation, |_held| Some(max))
+    }
+
+    fn fail_claim(
+        &mut self,
+        reg_id: &RegId,
+        error: &BackendError,
+        now: Duration,
+        continuation: Option<ClaimContinuation>,
+        asked_for: impl FnOnce(&HeldRegistration) -> Option<NonZeroU32>,
+    ) -> Result<bool, UnknownRegistration> {
         let held = self.claim_entry_mut(reg_id)?;
         let was_unanswered = held.unanswered.is_some();
         held.carried = None;
         match error {
             BackendError::Ambiguous { .. } | BackendError::Internal { .. } => {
                 if held.unanswered.is_none() {
-                    held.unanswered = NonZeroU32::new(held.credits).map(|max| UnansweredClaim {
+                    held.unanswered = asked_for(held).map(|max| UnansweredClaim {
                         max,
                         continuation,
                         first_tried: now,

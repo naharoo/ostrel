@@ -49,7 +49,7 @@ produced. Frames are therefore written one step's answer at a time, in the order
 - the recording of results, one at a time per attempt, and those of different attempts at once;
 - a heartbeat: its lease renewal and its progress report, one heartbeat at a time (the progress of a pass that was not
   answered is sent again by the next, which needs the passes in order);
-- the lookup of an invocation's types, as part of the claim step that precedes the write.
+- the lookup of an invocation's types stays with the loop, awaited when the invocations a claim took are written.
 
 **What stays on the loop, in order, awaited inline:** registration and resume, deregistration, the read of a stop,
 `ReAuth`, a grant, a `Drain`, and the writing of frames. They are short or rare, and they change what the steps are
@@ -89,7 +89,10 @@ it as its state says; a result that could not be recorded is answered `retry`; a
 not answered. A step that panics, or a task that is cancelled, ends the Session with `INTERNAL` and the other steps in
 flight are aborted with it (the `JoinSet` is dropped): invocations a claim took and no frame carried end with their leases,
 a report not acknowledged is sent again by the Responder, which resumes elsewhere. A frame that cannot be written
-(the Responder stopped reading) ends the Session in the same way, with no status. The drain of the Session waits for
+(the Responder stopped reading) ends the Session in the same way, with no status. A Responder that stops sending (its
+stream ends) is not read again, and the Session ends once every step in flight and every report or heartbeat waiting for
+one was booked and its frames written, so a claim's invocations and a result's acknowledgement are never lost to a
+half-closed stream; a stream that breaks ends the Session at once. The drain of the Session waits for
 every step in flight, and for nothing else.
 
 **Empty claims.** A claim begins when a queue wake names the registration, when the registration goes on from a

@@ -19,6 +19,7 @@ use tonic::Code;
 use super::*;
 use crate::gateway::frame_stream::FRAME_BUFFER;
 use crate::gateway::handed_waits::HandedWait;
+use crate::gateway::session::flight::STEPS_IN_FLIGHT;
 use crate::gateway::session::frames::wire_attempt;
 use crate::gateway::test_support::{
     FakeNode, QueuedCalls, Quiet, ResponderSession, attempt_of, capturing_logs, deadline, hello,
@@ -2716,9 +2717,6 @@ async fn a_resume_re_binds_each_registration_with_its_labels_whatever_its_hello_
         vec![the_color_red()]
     );
 }
-
-/// The most Backend steps one Session may have in flight at once.
-const STEPS_IN_FLIGHT: usize = 16;
 
 /// Lets every task of the Session run until each waits for something that has not happened: on the paused
 /// clock the next instant is reached only when nothing is ready to run, so a sleep of one nanosecond ends

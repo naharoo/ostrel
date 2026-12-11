@@ -26,9 +26,7 @@ use std::time::Duration;
 use ostrel_auth::authz::AuthzDefaultRules;
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Backend;
-use ostrel_backend::types::{
-    AttemptProgress, ClaimRequest, Claimed, RegRenewal, Registration, expires_at,
-};
+use ostrel_backend::types::{AttemptProgress, ClaimRequest, RegRenewal, Registration, expires_at};
 use ostrel_config::{CapsConfig, HousekeepingConfig, RespondersConfig};
 use ostrel_proto::identifiers::{AttemptRef, GroupName, NodeId, OpId, RegId, Ts};
 use ostrel_registry::latest_revisions::LatestRevisions;
@@ -62,7 +60,7 @@ use crate::subscriptions::Subscriptions;
 /// may not depend on `ostrel-backend` itself.
 pub use ostrel_backend::BackendError;
 pub use ostrel_backend::types::{
-    AttemptState, ClaimContinuation, Invocation, LeaseState, ReportId, RevisionNumber, SessionId,
+    AttemptState, ClaimContinuation, Claimed, Invocation, LeaseState, ReportId, RevisionNumber, SessionId,
     SpanId,
 };
 pub use ostrel_backend::types::{
@@ -953,7 +951,13 @@ impl<'a> ResponderSessions<'a> {
             Ok(claimed) => claimed,
             Err(error) => {
                 let repeated = held
-                    .claim_failed(reg_id, &error, begun.began, begun.pending.continuation.clone())
+                    .claim_failed_asking_for(
+                        reg_id,
+                        &error,
+                        begun.began,
+                        begun.pending.continuation.clone(),
+                        begun.pending.max,
+                    )
                     .map_err(RegistrationError::UnknownRegistration)?;
                 if repeated {
                     tracing::debug!(reason = %error, %reg_id, "the repeat of a claim whose answer is unknown failed again");

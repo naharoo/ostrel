@@ -4,20 +4,20 @@ use std::collections::HashMap;
 
 use ostrel_core::call_log::CallLogContext;
 use ostrel_core::responders::{
-    AttemptHeartbeat, AttemptState, RegisterError, RegisterRefused, Registered, RegistrationError,
-    RegistrationRequest, Reopened, ReportedResult, ResultAck, Unauthenticated,
+    AttemptState, RegisterError, RegisterRefused, Registered, RegistrationError,
+    RegistrationRequest, Reopened, ResultAck, Unauthenticated,
 };
 use ostrel_core::stop_notices::StopInbox;
 use ostrel_proto::identifiers::{AttemptRef, RegId};
 use ostrel_proto::ostrel::gateway::v1 as wire;
 use tokio::task::{Id as TaskId, JoinError, JoinSet};
 use tonic::Status;
-use tracing::Instrument as _;
 
 use crate::gateway::GatewayService;
 use crate::gateway::frame_stream::{ClientFrames, FrameSink, next_frame};
 use crate::gateway::session::Opened;
 use crate::gateway::session::asked::{Asked, asked_of};
+use crate::gateway::session::flight::{Done, Ended, Flight};
 use crate::gateway::session::frames::{
     cancel_invocation, drained, go_away, heartbeat_ack, reauth_ok, register_failed, registered,
     result_ack, welcome,
@@ -126,15 +126,21 @@ enum Woke {
     /// is the failure.
     Reopened(Option<(RegId, Reopened)>),
     Stopped(AttemptRef),
+    /// A step in flight ended.
+    Ended(Ended),
     Asked(Option<Result<Box<wire::SessionClientFrame>, Status>>),
 }
 
-/// Reads the Session's frames until it closes: a frame the responder sent, the claim its credits are due, a
-/// call queued for one of its registrations, which claims for that registration at once, or the drain of the
-/// node. Once a responder sent `Drain`, the Session makes no new claim: every claim a step
-/// makes writes its invocations before the next frame is read, and a claim whose answer is unknown is repeated
-/// at each claim tick, whether or not its registration was given up since. One that listed `drain_ack` is then
-/// sent `Drained` after every invocation the Backend claimed; one that did not is sent no `Drained`. A Session whose access token has run out closes
+/// Reads the Session's frames until it closes (a responder that stopped sending is waited on until what was in
+/// flight is booked and written), and runs what they ask beside each other. The conversation alone
+/// holds the Session's state and writes its frames: a claim, the recording of a result and a heartbeat ask the
+/// Backend as steps of their own, at most [`STEPS_IN_FLIGHT`](crate::gateway::session::flight::STEPS_IN_FLIGHT)
+/// at once, and each is booked in the Session and its frames written when it ends. A call queued for one of the
+/// Session's registrations, the credits a grant adds, a continuation to go on from and the claim tick make a
+/// registration claim, once at a time. Once a responder sent `Drain`, the Session makes no new claim, and a claim
+/// whose answer is unknown is repeated at each claim tick, whether or not its registration was given up since.
+/// One that listed `drain_ack` is then sent `Drained` after every invocation the Backend claimed and every step in
+/// flight; one that did not is sent no `Drained`. A Session whose access token has run out closes
 /// `UNAUTHENTICATED`, which the claim cadence makes prompt even for a responder that has gone quiet.
 async fn exchange(
     service: &GatewayService,
@@ -152,6 +158,8 @@ async fn exchange(
     let mut reopens: JoinSet<(RegId, Reopened)> = JoinSet::new();
     let mut reopening: HashMap<TaskId, RegId> = HashMap::new();
     let mut registered_meanwhile = true;
+    let mut flight = Flight::default();
+    let mut closing = false;
     loop {
         if let Err(unauthenticated) = session.instance.token.check(service.authentication.now()) {
             return close(sink, &unauthenticated).await;
@@ -159,47 +167,74 @@ async fn exchange(
         if std::mem::take(&mut registered_meanwhile) && !draining_responder {
             ask_for_reopens(service, &mut session, &mut reopens, &mut reopening);
         }
-        let continuing = session.registrations.continuing_claims().first().copied();
+        flight.start_due(service, &mut session, draining_responder || closing);
+        if closing && flight.is_idle() {
+            return;
+        }
+        if drained_owed && flight.is_idle() && session.registrations.unanswered_claims().is_empty()
+        {
+            drained_owed = false;
+            if sink.send(drained()).await.is_err() {
+                return;
+            }
+        }
+        let continuing = if flight.has_room() {
+            session
+                .registrations
+                .continuing_claims()
+                .into_iter()
+                .find(|reg_id| !flight.is_claiming(reg_id))
+        } else {
+            None
+        };
+        let accepting = flight.has_room() && !closing;
         let woke = tokio::select! {
+            biased;
+            Some(ended) = flight.next_ended() => Woke::Ended(ended),
             () = drain.drained() => Woke::Drained,
             reg_id = when_continuing(continuing) => Woke::Continuing(reg_id),
-            () = &mut claim_tick => {
+            () = &mut claim_tick, if flight.has_no_step() => {
                 claim_tick = ticks.sleep(service.claim_interval);
                 Woke::ClaimDue
             }
             reg_id = session.registrations.next_wake() => Woke::Queued(reg_id),
             Some(joined) = reopens.join_next_with_id() => Woke::Reopened(settled(&mut reopening, joined)),
             stopped = next_stop(&mut stops) => Woke::Stopped(stopped),
-            frame = next_frame(&mut frames) => Woke::Asked(frame.map(|read| read.map(Box::new))),
+            frame = next_frame(&mut frames), if accepting => Woke::Asked(frame.map(|read| read.map(Box::new))),
         };
         let step = match woke {
             Woke::Drained => return sink.end_with(go_away()).await,
+            Woke::Ended(ended) => match book(service, &mut session, ended, sink).await {
+                Booked::Go => Step::Go(session),
+                Booked::Over => Step::Over,
+            },
             Woke::Stopped(attempt) => stopped(service, session, attempt, sink).await,
             Woke::ClaimDue if draining_responder => {
-                let held = session.registrations.unanswered_claims();
-                match claim_each(service, session, held, sink).await {
-                    Step::Go(session) => settle_drain(session, &mut drained_owed, sink).await,
-                    Step::Over => Step::Over,
-                }
+                flight.want_all(session.registrations.unanswered_claims());
+                Step::Go(session)
             }
             Woke::ClaimDue => {
                 ask_for_reopens(service, &mut session, &mut reopens, &mut reopening);
-                claim_due(service, session, sink).await
+                flight.want_all(session.registrations.claim_targets());
+                Step::Go(session)
             }
             Woke::Reopened(None) => Step::Go(session),
             Woke::Reopened(Some((reg_id, outcome))) => {
                 let held = session.registrations.watch_reopened(&reg_id, outcome);
                 if held && !draining_responder {
-                    claim(service, session, reg_id, sink).await
-                } else {
-                    Step::Go(session)
+                    flight.want(reg_id);
                 }
+                Step::Go(session)
             }
             Woke::Queued(_) | Woke::Continuing(_) if draining_responder => Step::Go(session),
             Woke::Queued(reg_id) | Woke::Continuing(reg_id) => {
-                claim(service, session, reg_id, sink).await
+                flight.want(reg_id);
+                Step::Go(session)
             }
-            Woke::Asked(None) => return,
+            Woke::Asked(None) => {
+                closing = true;
+                Step::Go(session)
+            }
             Woke::Asked(Some(Err(status))) => {
                 tracing::debug!(%status, "the stream of a responder's session broke");
                 return;
@@ -211,7 +246,7 @@ async fn exchange(
                         drained_owed |= drain_ack && !draining_responder;
                         draining_responder = true;
                         session.registrations.stop_credits();
-                        settle_drain(session, &mut drained_owed, sink).await
+                        Step::Go(session)
                     }
                     Ok(Asked::Register { .. }) if draining_responder => {
                         return sink
@@ -222,15 +257,26 @@ async fn exchange(
                         registered_meanwhile = true;
                         register(service, session, reg_ref, request, sink).await
                     }
-                    Ok(Asked::Deregister(reg_id)) => deregister(service, session, reg_id).await,
+                    Ok(Asked::Deregister(reg_id)) => {
+                        if let Booked::Over =
+                            settle_claim_of(service, &mut session, &mut flight, &reg_id, sink).await
+                        {
+                            return;
+                        }
+                        flight.forget(&reg_id);
+                        deregister(service, session, reg_id).await
+                    }
                     Ok(Asked::Grant { reg_id, credits }) => {
-                        grant(service, session, reg_id, credits, sink).await
+                        grant(&mut session, &mut flight, reg_id, credits);
+                        Step::Go(session)
                     }
                     Ok(Asked::Heartbeat(attempts)) => {
-                        heartbeat(service, session, attempts, sink).await
+                        flight.park_heartbeat(attempts);
+                        Step::Go(session)
                     }
                     Ok(Asked::Reported { attempt, result }) => {
-                        report(service, session, attempt, result, sink).await
+                        flight.park_report(attempt, result);
+                        Step::Go(session)
                     }
                     Ok(Asked::ReAuth(token)) => reauth(service, session, token, sink).await,
                 }
@@ -240,6 +286,107 @@ async fn exchange(
             Step::Go(next) => session = next,
             Step::Over => return,
         }
+    }
+}
+
+/// What booking a step that ended left to do.
+enum Booked {
+    Go,
+    /// The Session is over; its stream carries nothing more.
+    Over,
+}
+
+/// Lets the claim in flight of a registration end and books it, before the registration is given up: the
+/// invocations it took are written first, and nothing is booked into a registration that is gone.
+async fn settle_claim_of(
+    service: &GatewayService,
+    session: &mut Session,
+    flight: &mut Flight,
+    reg_id: &RegId,
+    sink: &FrameSink<wire::SessionServerFrame>,
+) -> Booked {
+    while flight.is_claiming(reg_id) {
+        let Some(ended) = flight.next_ended().await else {
+            break;
+        };
+        if let Booked::Over = book(service, session, ended, sink).await {
+            return Booked::Over;
+        }
+    }
+    Booked::Go
+}
+
+/// Books what a step that ended did in the Session, then writes the frames it produced. A step whose task
+/// failed ends the Session, and the steps still in flight are dropped with it.
+async fn book(
+    service: &GatewayService,
+    session: &mut Session,
+    ended: Ended,
+    sink: &FrameSink<wire::SessionServerFrame>,
+) -> Booked {
+    let done = match ended {
+        Ok(done) => done,
+        Err(failed) => {
+            tracing::error!(error = %failed, "a step of a session did not finish; the session is closed");
+            sink.fail(Status::internal(INTERNAL_DETAIL)).await;
+            return Booked::Over;
+        }
+    };
+    match done {
+        Done::Claim(begun, answered) => {
+            let reg_id = begun.reg_id;
+            match (service.responders.finish_claim)(session, &begun, answered) {
+                Ok(invocations) => deliver(service, reg_id, &invocations, sink).await,
+                Err(error @ RegistrationError::UnknownRegistration(_)) => {
+                    tracing::debug!(reason = %error, "a claim named a registration the session does not hold");
+                    Booked::Go
+                }
+                Err(error @ RegistrationError::Backend(_)) => {
+                    tracing::warn!(reason = %error, %reg_id, "a claim of a session could not be made");
+                    Booked::Go
+                }
+            }
+        }
+        Done::Report(attempt, recorded) => {
+            (service.responders.book_result)(session, &attempt, &recorded);
+            let ack = match recorded {
+                Ok(()) => ResultAck::ACCEPTED,
+                Err(refused) => CallLogContext::of(attempt.call_id)
+                    .attempt(attempt.attempt)
+                    .span()
+                    .in_scope(|| {
+                        tracing::info!(reason = %refused, "a result a responder reported was not recorded");
+                        refused.ack()
+                    }),
+            };
+            written(sink, result_ack(&attempt, ack)).await
+        }
+        Done::Heartbeat(begun, asked) => {
+            match (service.responders.finish_heartbeat)(session, &begun, asked) {
+                Ok(heartbeated) => {
+                    written(
+                        sink,
+                        heartbeat_ack(&heartbeated.leases, &heartbeated.states),
+                    )
+                    .await
+                }
+                Err(error) => {
+                    tracing::warn!(reason = %error, "a heartbeat of a session could not be carried out");
+                    Booked::Go
+                }
+            }
+        }
+    }
+}
+
+async fn written(
+    sink: &FrameSink<wire::SessionServerFrame>,
+    frame: wire::SessionServerFrame,
+) -> Booked {
+    if sink.send(frame).await.is_err() {
+        Booked::Over
+    } else {
+        Booked::Go
     }
 }
 
@@ -277,21 +424,6 @@ fn settled(
             tracing::error!(%reg_id, error = %failed, "a queue watch's reopen did not finish");
             Some((reg_id, Err(failed.to_string())))
         }
-    }
-}
-
-/// Sends the `Drained` a Session is owed once the node knows it holds no claimed invocation it has not sent:
-/// a claim whose answer is unknown may have claimed some, so `Drained` waits for the repeat that settles it.
-async fn settle_drain(
-    session: Session,
-    drained_owed: &mut bool,
-    sink: &FrameSink<wire::SessionServerFrame>,
-) -> Step {
-    if *drained_owed && session.registrations.unanswered_claims().is_empty() {
-        *drained_owed = false;
-        write(sink, vec![drained()], session).await
-    } else {
-        Step::Go(session)
     }
 }
 
@@ -360,19 +492,13 @@ async fn deregister(service: &GatewayService, session: Session, reg_id: RegId) -
     Step::Go(session)
 }
 
-/// Adds the credits a responder granted and claims what they allow at once. A grant for a registration the
-/// Session no longer holds is logged: a lease the Backend lost releases it under a responder that has not yet
-/// read its `HeartbeatAck`.
-async fn grant(
-    service: &GatewayService,
-    mut session: Session,
-    reg_id: RegId,
-    credits: u32,
-    sink: &FrameSink<wire::SessionServerFrame>,
-) -> Step {
+/// Adds the credits a responder granted, and has the registration claim what they allow. A grant for a
+/// registration the Session no longer holds is logged: a lease the Backend lost releases it under a responder
+/// that has not yet read its `HeartbeatAck`.
+fn grant(session: &mut Session, flight: &mut Flight, reg_id: RegId, credits: u32) {
     if session.registrations.credits_stopped() {
         tracing::debug!(%reg_id, credits, "a responder that drains granted credits, which a draining session takes none of");
-        return Step::Go(session);
+        return;
     }
     match session.registrations.grant_more(&reg_id, credits) {
         Ok(granted) if granted.refused > 0 => {
@@ -385,61 +511,21 @@ async fn grant(
         Ok(_within_capacity) => {}
         Err(unknown) => {
             tracing::debug!(reason = %unknown, "credits were granted to a registration the session does not hold");
-            return Step::Go(session);
+            return;
         }
     }
-    claim(service, session, reg_id, sink).await
-}
-
-/// Claims for every registration the Session holds, and repeats the claim of one it gave up whose answer is
-/// unknown, which is what the poll interval is for: a responder with credits takes the invocations that arrived
-/// since its last grant.
-async fn claim_due(
-    service: &GatewayService,
-    session: Session,
-    sink: &FrameSink<wire::SessionServerFrame>,
-) -> Step {
-    let held = session.registrations.claim_targets();
-    claim_each(service, session, held, sink).await
-}
-
-/// Claims for each of the registrations in turn.
-async fn claim_each(
-    service: &GatewayService,
-    mut session: Session,
-    held: Vec<RegId>,
-    sink: &FrameSink<wire::SessionServerFrame>,
-) -> Step {
-    for reg_id in held {
-        match claim(service, session, reg_id, sink).await {
-            Step::Go(next) => session = next,
-            Step::Over => return Step::Over,
-        }
-    }
-    Step::Go(session)
+    flight.want(reg_id);
 }
 
 /// Writes the invocations one registration's credits claimed. An invocation of a call whose own data this
 /// node cannot read is not delivered; its attempt ends with its lease.
-async fn claim(
+async fn deliver(
     service: &GatewayService,
-    session: Session,
     reg_id: RegId,
+    claimed: &[ostrel_core::responders::Invocation],
     sink: &FrameSink<wire::SessionServerFrame>,
-) -> Step {
-    let (session, claimed) = (service.responders.claim)(session, reg_id).await;
-    let claimed = match claimed {
-        Ok(invocations) => invocations,
-        Err(error @ RegistrationError::UnknownRegistration(_)) => {
-            tracing::debug!(reason = %error, "a claim named a registration the session does not hold");
-            return Step::Go(session);
-        }
-        Err(error @ RegistrationError::Backend(_)) => {
-            tracing::warn!(reason = %error, %reg_id, "a claim of a session could not be made");
-            return Step::Go(session);
-        }
-    };
-    for claimed in &claimed {
+) -> Booked {
+    for claimed in claimed {
         let types = (service.responders.types)(claimed.op.clone(), claimed.revision).await;
         let written = sink
             .send_with(|| {
@@ -458,60 +544,10 @@ async fn claim(
             })
             .await;
         if written.is_err() {
-            return Step::Over;
+            return Booked::Over;
         }
     }
-    Step::Go(session)
-}
-
-/// Renews the leases of the Session's registrations and re-binds the attempts it reports in flight. A
-/// heartbeat the node could not carry out answers nothing rather than a state it did not read; the leases
-/// themselves are what the next heartbeat converges on.
-async fn heartbeat(
-    service: &GatewayService,
-    session: Session,
-    attempts: Vec<AttemptHeartbeat>,
-    sink: &FrameSink<wire::SessionServerFrame>,
-) -> Step {
-    let (session, renewed) = (service.responders.renew)(session).await;
-    let (session, rebound) = (service.responders.rebind)(session, attempts).await;
-    match renewed.and_then(|leases| rebound.map(|states| (leases, states))) {
-        Ok((leases, states)) => write(sink, vec![heartbeat_ack(&leases, &states)], session).await,
-        Err(error) => {
-            tracing::warn!(reason = %error, "a heartbeat of a session could not be carried out");
-            Step::Go(session)
-        }
-    }
-}
-
-/// Records the result a responder reported and tells it what became of it. Only a Backend this node could
-/// not reach asks the responder to deliver the result again, which the core decides.
-async fn report(
-    service: &GatewayService,
-    session: Session,
-    attempt: AttemptRef,
-    result: ReportedResult,
-    sink: &FrameSink<wire::SessionServerFrame>,
-) -> Step {
-    let (session, ack) = async {
-        let (session, recorded) =
-            (service.responders.complete)(session, attempt.clone(), result).await;
-        let ack = match recorded {
-            Ok(()) => ResultAck::ACCEPTED,
-            Err(refused) => {
-                tracing::info!(reason = %refused, "a result a responder reported was not recorded");
-                refused.ack()
-            }
-        };
-        (session, ack)
-    }
-    .instrument(
-        CallLogContext::of(attempt.call_id)
-            .attempt(attempt.attempt)
-            .span(),
-    )
-    .await;
-    write(sink, vec![result_ack(&attempt, ack)], session).await
+    Booked::Go
 }
 
 /// Renews the Session's access token. The attempts it claimed keep their leases whichever way this ends, so
