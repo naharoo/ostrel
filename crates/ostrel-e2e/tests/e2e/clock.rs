@@ -100,9 +100,9 @@ const CALL_TIMEOUT: Duration = Duration::from_mins(1);
 async fn a_call_admitted_right_after_an_advance_longer_than_its_timeout_gets_a_deadline_in_the_new_time_and_ends_ok()
 -> Test {
     let cluster = cluster_with(manual_clock(2)).await?;
-    let _responder = cluster.responder(1, "warehouse", 2)?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    _responder.until_ready(GRACE).await?;
+    responder.until_ready(GRACE).await?;
 
     cluster.advance_clock(CALL_TIMEOUT * 20).await?;
     let handle = accepted(&caller, issue_call("o-after-advance", CALL_TIMEOUT)?).await?;
@@ -202,9 +202,9 @@ async fn a_node_killed_without_a_drain_has_its_lease_given_up_once_by_the_cluste
 -> Test {
     let mut cluster = cluster_with(manual_clock(3)).await?;
     let lost = node_id_of(&cluster.node(0).metrics().await?).ok_or("the node names no id")?;
-    let _responder = cluster.responder(1, "warehouse", 2)?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(2).await?;
-    _responder.until_ready(GRACE).await?;
+    responder.until_ready(GRACE).await?;
     cluster.nodes[0].kill().await?;
 
     cluster

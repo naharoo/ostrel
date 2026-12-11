@@ -393,9 +393,9 @@ async fn a_listener_that_hides_an_op_neither_reads_nor_attaches_to_its_call_and_
 async fn a_listener_that_hides_an_op_still_neither_reads_attaches_to_nor_cancels_its_call_after_the_call_ended_ok()
 -> Test {
     let (cluster, hiding) = cluster_with_a_listener_that_hides_every_op().await?;
-    let _responder = cluster.responder(1, "warehouse", 2)?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
     let owner = cluster.client(0).await?;
-    _responder.until_ready(GRACE).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Answer.order_id("hidden-finished");
     let handle = accepted(&owner, issue_call(&order, LONG_CALL)?).await?;
     let call_id = handle.call_id();

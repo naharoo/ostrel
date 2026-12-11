@@ -200,8 +200,8 @@ fn billing_file(
 async fn a_push_that_breaks_the_contract_is_rejected_and_the_pushed_revision_keeps_serving_on_every_node()
 -> Test {
     let cluster = cluster_serving_contracts(3).await?;
-    let _responder = cluster.responder(1, "warehouse", 4)?;
-    _responder.until_ready(GRACE).await?;
+    let responder = cluster.responder(1, "warehouse", 4)?;
+    responder.until_ready(GRACE).await?;
     let mut breaking = billing_descriptor_set()?;
     billing_file(&mut breaking)?
         .message_type
@@ -258,9 +258,9 @@ async fn a_push_that_only_adds_to_the_contract_is_accepted_and_the_new_op_is_kno
 #[tokio::test(flavor = "multi_thread")]
 async fn a_move_call_is_scripted_by_its_order_id() -> Test {
     let cluster = cluster_serving_contracts(1).await?;
-    let _responder = cluster.responder(0, "warehouse", 2)?;
+    let responder = cluster.responder(0, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    _responder.until_ready(GRACE).await?;
+    responder.until_ready(GRACE).await?;
 
     let completion = caller
         .call(move_call(&Behaviour::Answer, "o-8", CALL_TIMEOUT)?)

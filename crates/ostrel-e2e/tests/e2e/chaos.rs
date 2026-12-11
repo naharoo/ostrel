@@ -1646,9 +1646,9 @@ mod exact_quotas {
         );
         options.extra.interference = true;
         let mut cluster = cluster_with(options).await?;
-        let _responder = cluster.responder(survivor_of(schedule.victim), "warehouse", 16)?;
+        let responder = cluster.responder(survivor_of(schedule.victim), "warehouse", 16)?;
         let callers = live_callers(&cluster, schedule).await?;
-        _responder.until_ready(GRACE).await?;
+        responder.until_ready(GRACE).await?;
         if schedule.when == When::Before {
             kill_node(&mut cluster, schedule.victim).await?;
         }

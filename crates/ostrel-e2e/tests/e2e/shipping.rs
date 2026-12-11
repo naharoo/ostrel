@@ -9,9 +9,9 @@ use ostrel_e2e::wait::GRACE;
 #[tokio::test(flavor = "multi_thread")]
 async fn the_shipping_contract_is_pushed_and_dispatch_answers_the_label_of_its_parcel() -> Test {
     let cluster = cluster_serving_shipping(2).await?;
-    let _responder = cluster.shipping_responder(1, "warehouse", 2)?;
+    let responder = cluster.shipping_responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    _responder.until_ready(GRACE).await?;
+    responder.until_ready(GRACE).await?;
 
     let label = ShipmentsClient::new(&caller)
         .dispatch(pb::Parcel {
@@ -26,9 +26,9 @@ async fn the_shipping_contract_is_pushed_and_dispatch_answers_the_label_of_its_p
 #[tokio::test(flavor = "multi_thread")]
 async fn route_answers_the_label_of_its_parcel_in_the_group_the_caller_names() -> Test {
     let cluster = cluster_serving_shipping(2).await?;
-    let _responder = cluster.shipping_responder(1, "warehouse", 2)?;
+    let responder = cluster.shipping_responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    _responder.until_ready(GRACE).await?;
+    responder.until_ready(GRACE).await?;
 
     let label = ShipmentsClient::new(&caller)
         .route(pb::Parcel {

@@ -108,9 +108,9 @@ async fn a_declared_error_that_is_not_retryable_is_final_at_once_and_its_message
 #[tokio::test(flavor = "multi_thread")]
 async fn a_generated_client_reads_a_final_declared_errors_message_flag_and_execution() -> Test {
     let cluster = cluster_serving_contracts(3).await?;
-    let _responder = cluster.responder(1, "warehouse", 2)?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    _responder.until_ready(GRACE).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Refuse.order_id("generated-final");
 
     let result = OrdersClient::new(&caller)
@@ -659,9 +659,9 @@ const SENT_AND_UNSERVED: (OutcomeCode, RejectReason, Executed) = (
 #[tokio::test(flavor = "multi_thread")]
 async fn a_generated_client_refuses_an_absent_key_of_every_shape_and_sends_a_present_one() -> Test {
     let cluster = cluster_serving_contracts(3).await?;
-    let _responder = cluster.responder(1, "warehouse", 2)?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    _responder.until_ready(GRACE).await?;
+    responder.until_ready(GRACE).await?;
     let ledger = LedgerClient::new(&caller);
     let timeout = LONG_CALL;
 

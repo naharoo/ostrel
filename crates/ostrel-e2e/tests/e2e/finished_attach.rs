@@ -226,10 +226,10 @@ async fn a_finished_broadcast_with_a_failed_branch_is_attached_to_and_answers_th
 #[tokio::test(flavor = "multi_thread")]
 async fn a_finished_call_of_one_responder_is_attached_to_and_answers_its_outcome() -> Test {
     let cluster = cluster_serving_contracts(3).await?;
-    let _responder = cluster.responder(1, "warehouse", 2)?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
     let joining = cluster.client(2).await?;
-    _responder.until_ready(GRACE).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Answer.order_id("finished-unicast");
     let handle = accepted(&caller, issue_call(&order, LONG_CALL)?).await?;
     let call_id = handle.call_id();

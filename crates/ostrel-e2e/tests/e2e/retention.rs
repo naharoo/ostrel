@@ -41,9 +41,9 @@ async fn a_finished_call_is_read_and_attached_to_until_its_retention_has_passed_
         ..options(2)
     })
     .await?;
-    let _responder = cluster.responder(1, "warehouse", 2)?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    _responder.until_ready(GRACE).await?;
+    responder.until_ready(GRACE).await?;
     let handle = accepted(&caller, issue_call("o-retained", LONG_CALL)?).await?;
     let call_id = handle.call_id();
     handle.result().await;

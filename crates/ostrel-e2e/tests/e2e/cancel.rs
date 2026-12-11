@@ -55,9 +55,9 @@ fn cancel_of(call_id: CallId, reason: &str) -> CancelRequest {
 async fn cancelling_a_call_that_ended_ok_reports_its_outcome_and_its_result_and_changes_nothing()
 -> Test {
     let cluster = cluster_serving_contracts(3).await?;
-    let _responder = cluster.responder(1, "warehouse", 2)?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    _responder.until_ready(GRACE).await?;
+    responder.until_ready(GRACE).await?;
     let handle = accepted(&caller, issue_call("finished", LONG_CALL)?).await?;
     let call_id = handle.call_id();
     assert_eq!(

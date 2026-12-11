@@ -269,9 +269,9 @@ async fn no_secret_token_key_or_payload_a_workload_used_appears_in_any_log_of_an
         ..options(2)
     })
     .await?;
-    let _responder = cluster.responder(1, "warehouse", 2)?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client_as(0, "e2e-marked").await?;
-    _responder.until_ready(GRACE).await?;
+    responder.until_ready(GRACE).await?;
     let payload = "payload-marker-5b1e8c0a93d2447f";
     caller.call(issue_call(payload, LONG_CALL)?).await;
     let token = cluster

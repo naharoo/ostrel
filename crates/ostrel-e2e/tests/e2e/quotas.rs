@@ -173,9 +173,9 @@ async fn a_burst_across_two_nodes_admits_exactly_the_budget_is_throttled_with_a_
         ConfigOptions::default(),
     ))
     .await?;
-    let _responder = cluster.responder(0, "warehouse", 8)?;
+    let responder = cluster.responder(0, "warehouse", 8)?;
     let (first, second) = (cluster.client(0).await?, cluster.client(1).await?);
-    _responder.until_ready(GRACE).await?;
+    responder.until_ready(GRACE).await?;
     let baseline = written_with_every_call_counted(&cluster).await?;
 
     let burst = tokio::join!(
@@ -239,10 +239,10 @@ async fn two_clients_are_held_to_one_quota_by_their_own_keys_and_spend_none_of_e
         config,
     ))
     .await?;
-    let _responder = cluster.responder(0, "warehouse", 4)?;
+    let responder = cluster.responder(0, "warehouse", 4)?;
     let mine = cluster.client(0).await?;
     let theirs = cluster.client_as(1, OTHER_CLIENT).await?;
-    _responder.until_ready(GRACE).await?;
+    responder.until_ready(GRACE).await?;
 
     let answers = [
         ended(&mine, moved("k0")?, WHOLE).await?,
@@ -267,9 +267,9 @@ async fn a_retry_after_that_is_honoured_is_admitted_and_before_it_is_over_the_ca
         ConfigOptions::default(),
     ))
     .await?;
-    let _responder = cluster.responder(0, "warehouse", 4)?;
+    let responder = cluster.responder(0, "warehouse", 4)?;
     let caller = cluster.client(0).await?;
-    _responder.until_ready(GRACE).await?;
+    responder.until_ready(GRACE).await?;
     let first = ended(&caller, moved("h0")?, WHOLE).await?;
     let spent = ended(&caller, moved("h1")?, WHOLE).await?;
 
@@ -385,9 +385,9 @@ async fn a_policy_that_retries_throttled_waits_a_rate_quota_out_by_the_clock_and
     let options =
         quota_options_waiting_throttles_out(1, &rate_quota("move-rate", MOVE, 0.01, 1, "exact"));
     let cluster = cluster_with(options).await?;
-    let _responder = cluster.responder(0, "warehouse", 4)?;
+    let responder = cluster.responder(0, "warehouse", 4)?;
     let caller = cluster.client(0).await?;
-    _responder.until_ready(GRACE).await?;
+    responder.until_ready(GRACE).await?;
     let first = caller.call(moved("first")?).await;
     let tries_before = admit_tries(&cluster).await?;
 
@@ -701,9 +701,9 @@ async fn a_local_quota_holds_each_node_to_its_share_of_the_budget_and_the_cluste
         ConfigOptions::default(),
     ))
     .await?;
-    let _responder = cluster.responder(0, "warehouse", 8)?;
+    let responder = cluster.responder(0, "warehouse", 8)?;
     let (first, second) = (cluster.client(0).await?, cluster.client(1).await?);
-    _responder.until_ready(GRACE).await?;
+    responder.until_ready(GRACE).await?;
     let baseline = written(&cluster).await?;
 
     let mut on_first = Vec::new();
@@ -733,9 +733,9 @@ async fn the_housekeeping_sweep_deletes_a_spent_rate_key_and_leaves_one_that_can
         ConfigOptions::default(),
     ))
     .await?;
-    let _responder = cluster.responder(0, "warehouse", 4)?;
+    let responder = cluster.responder(0, "warehouse", 4)?;
     let caller = cluster.client(0).await?;
-    _responder.until_ready(GRACE).await?;
+    responder.until_ready(GRACE).await?;
     ended(&caller, moved("s0")?, WHOLE).await?;
     let held = cluster.redis.keys("*quota:rate:*").await?;
 

@@ -121,9 +121,9 @@ const DEADLINE: Duration = Duration::from_secs(20);
 async fn a_redis_that_does_not_answer_until_after_the_deadline_ends_the_call_internal_backend_ambiguous_by_the_deadline()
 -> Test {
     let cluster = cluster_with(retrying_admission(2)).await?;
-    let _responder = cluster.responder(1, "warehouse", 2)?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    _responder.until_ready(GRACE).await?;
+    responder.until_ready(GRACE).await?;
     let relays = relays(&cluster);
     for relay in &relays {
         relay.hold().await;

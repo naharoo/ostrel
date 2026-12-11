@@ -172,8 +172,8 @@ async fn a_responder_that_registers_while_an_at_most_once_call_waits_is_given_th
 async fn a_second_registration_on_a_node_dispatches_the_call_waiting_for_an_op_only_it_serves()
 -> Test {
     let cluster = cluster_serving_shipping_with(waiting_rechecking_every(1, Some(WAIT))).await?;
-    let _first = cluster.responder(0, "warehouse", 1)?;
-    _first.until_ready(GRACE).await?;
+    let first = cluster.responder(0, "warehouse", 1)?;
+    first.until_ready(GRACE).await?;
     let header = CallHeader {
         timeout: Some(prost_types::Duration::try_from(LONGEST_CALL)?),
         type_name: "acme.shipping.v1.Parcel".to_owned(),

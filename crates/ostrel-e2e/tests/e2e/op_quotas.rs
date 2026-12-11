@@ -47,9 +47,9 @@ async fn weighed(
 async fn an_ops_own_rate_quota_admits_its_burst_throttles_the_next_call_and_admits_again_once_the_manual_clock_has_passed_the_token()
 -> Test {
     let cluster = cluster_serving_shipping_with(op_quota_options(1)).await?;
-    let _responder = cluster.shipping_responder(0, "warehouse", 4)?;
+    let responder = cluster.shipping_responder(0, "warehouse", 4)?;
     let caller = cluster.client(0).await?;
-    _responder.until_ready(GRACE).await?;
+    responder.until_ready(GRACE).await?;
     let shipments = ShipmentsClient::new(&caller);
     let baseline = written_with_every_call_counted(&cluster).await?;
     let tries_before = admit_tries(&cluster).await?;

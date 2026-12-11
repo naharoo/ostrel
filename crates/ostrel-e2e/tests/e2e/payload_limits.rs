@@ -47,9 +47,9 @@ async fn a_request_of_exactly_the_payload_limit_is_served_and_one_byte_more_is_n
         max_response_bytes: None,
     }))
     .await?;
-    let _responder = cluster.shipping_responder(1, "warehouse", 2)?;
+    let responder = cluster.shipping_responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    _responder.until_ready(GRACE).await?;
+    responder.until_ready(GRACE).await?;
     let at_limit = parcel_of_request_size(32);
     let over = parcel_of_request_size(33);
     assert_eq!(
@@ -96,9 +96,9 @@ async fn a_reply_of_exactly_the_payload_limit_is_delivered_and_one_byte_more_end
         max_response_bytes: Some(24),
     }))
     .await?;
-    let _responder = cluster.shipping_responder(1, "warehouse", 2)?;
+    let responder = cluster.shipping_responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    _responder.until_ready(GRACE).await?;
+    responder.until_ready(GRACE).await?;
     let at_limit = parcel_of_reply_size(24);
     let over = parcel_of_reply_size(25);
 

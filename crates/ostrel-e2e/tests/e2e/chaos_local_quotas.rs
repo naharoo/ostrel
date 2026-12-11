@@ -246,9 +246,9 @@ async fn play_rate(schedule: Schedule, burst: usize) -> Test {
         ConfigOptions::default(),
     ))
     .await?;
-    let _responder = cluster.responder(schedule.survivor(), "warehouse", 16)?;
+    let responder = cluster.responder(schedule.survivor(), "warehouse", 16)?;
     let callers = live_callers(&cluster, schedule).await?;
-    _responder.until_ready(GRACE).await?;
+    responder.until_ready(GRACE).await?;
     if schedule.when == When::BeforeTheStorm {
         kill_node(&mut cluster, schedule.victim).await?;
     }

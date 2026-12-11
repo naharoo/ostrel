@@ -280,9 +280,9 @@ async fn a_cancelled_running_call_ends_cancelled_with_executed_unknown_and_its_h
 async fn a_call_that_ended_ok_is_read_back_whole_by_get_call_and_a_cancel_changes_nothing() -> Test
 {
     let cluster = cluster_serving_contracts(3).await?;
-    let _responder = cluster.responder(1, "warehouse", 2)?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    _responder.until_ready(GRACE).await?;
+    responder.until_ready(GRACE).await?;
     let handle = accepted(&caller, issue_call("done", CALL_TIMEOUT)?).await?;
     let call_id = handle.call_id();
     assert_eq!(invoice_of(handle.result().await)?, invoice_number("done"));
