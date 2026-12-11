@@ -8,7 +8,6 @@ use std::time::SystemTime;
 
 use ostrel_auth::client::ClientAuth;
 use ostrel_core::admission::AdmissionPipeline;
-use ostrel_core::admission::rejection::Rejection;
 use ostrel_core::attachments::Attachments;
 use ostrel_core::cancellation::Cancellations;
 use ostrel_core::responders::session_token::SessionToken;
