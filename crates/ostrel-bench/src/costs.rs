@@ -20,7 +20,10 @@ use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 use ostrel_proto::ostrel::{Delivery, Dispatch};
 use tokio::task::JoinSet;
 
+use std::io::Write as _;
+
 use crate::rig::BenchError;
+use ostrel_bench::claim_chain::{ClaimChain, Step};
 use ostrel_bench::samples::{Row, summarize};
 
 pub(crate) const CALL_LIFETIME: Duration = Duration::from_hours(2);
@@ -182,6 +185,7 @@ pub(crate) async fn claim_under_a_queue(url: &str) -> Result<Vec<Row>, BenchErro
             finish_one(&mut queuing).await?;
         }
         let mut samples = Vec::new();
+        let mut claims = Vec::new();
         for claim in 0..CLAIMS_PER_DEPTH {
             let _call = queue_for(
                 backend.as_ref(),
@@ -192,19 +196,38 @@ pub(crate) async fn claim_under_a_queue(url: &str) -> Result<Vec<Row>, BenchErro
                 },
             )
             .await?;
-            let started = Instant::now();
-            let claimed = backend
-                .claim_invocations(claim_of(&registration, &format!("claim-{claim}"))?)
-                .await?;
-            samples.push(started.elapsed());
-            if claimed.invocations.len() != 1 {
-                return Err(format!(
-                    "a claim took {} invocations, not one",
-                    claimed.invocations.len()
-                )
-                .into());
+            let mut chain = ClaimChain::new();
+            let mut request = claim_of(&registration, &format!("claim-{claim}-0"))?;
+            loop {
+                let started = Instant::now();
+                let claimed = backend.claim_invocations(request.clone()).await?;
+                let step = chain.record(
+                    started.elapsed(),
+                    claimed.invocations.len(),
+                    claimed.continuation.is_some(),
+                );
+                match step {
+                    Step::Taken => break,
+                    Step::Continue => {
+                        request =
+                            claim_of(&registration, &format!("claim-{claim}-{}", chain.claims()))?;
+                        request.continuation = claimed.continuation;
+                    }
+                    Step::TookMore(taken) => {
+                        return Err(format!("a claim took {taken} invocations, not one").into());
+                    }
+                    Step::Nothing => {
+                        return Err("the claims ended without taking the invocation".into());
+                    }
+                }
             }
+            samples.push(chain.time());
+            claims.push(chain.claims());
         }
+        writeln!(
+            std::io::stdout(),
+            "claim under {depth} skipped invocations: claim scripts to reach the invocation {claims:?}"
+        )?;
         rows.push(summarize(
             &format!("claim under {depth} skipped invocations"),
             &samples,

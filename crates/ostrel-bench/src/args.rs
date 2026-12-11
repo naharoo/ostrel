@@ -10,6 +10,7 @@ const DEFAULT_WATCH_CONNECTIONS: usize = 20;
 const DEFAULT_RUNS: usize = 5;
 /// The connections per node of the performance targets.
 const DEFAULT_CONNECTIONS: usize = 20_000;
+const DEFAULT_RESPONDERS: usize = 1;
 
 /// Why a command line is not one the harness runs on.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -30,6 +31,8 @@ pub enum ArgsError {
     NoRuns,
     #[error("`--connections` is zero: the benchmark that opens connections needs at least one")]
     NoConnectionsToOpen,
+    #[error("`--responders` is zero: a call needs a Responder to serve it")]
+    NoResponders,
     #[error("`{0}` is not a Backend the harness runs on: redis, memory or both")]
     UnknownBackend(String),
 }
@@ -60,6 +63,8 @@ pub struct Options {
     pub runs: usize,
     /// How many connections the connections benchmark tries to hold open on one node.
     pub connections: usize,
+    /// How many Responders, each with a Session of its own, serve the unary call benchmarks and the decomposition.
+    pub responders: usize,
 }
 
 impl Options {
@@ -78,6 +83,7 @@ impl Options {
             watch_connections: DEFAULT_WATCH_CONNECTIONS,
             runs: DEFAULT_RUNS,
             connections: DEFAULT_CONNECTIONS,
+            responders: DEFAULT_RESPONDERS,
         };
         let mut args = args.into_iter();
         while let Some(flag) = args.next() {
@@ -94,6 +100,7 @@ impl Options {
                 "--watch-connections" => options.watch_connections = connections(&value)?,
                 "--runs" => options.runs = runs(&value)?,
                 "--connections" => options.connections = connections_to_open(&value)?,
+                "--responders" => options.responders = responders(&value)?,
                 _unknown => return Err(ArgsError::Unknown(flag)),
             }
         }
@@ -149,6 +156,17 @@ fn runs(value: &str) -> Result<usize, ArgsError> {
         Ok(runs) => Ok(runs),
         Err(_not_a_number) => Err(ArgsError::NotANumber {
             flag: "--runs",
+            value: value.to_owned(),
+        }),
+    }
+}
+
+fn responders(value: &str) -> Result<usize, ArgsError> {
+    match value.parse::<usize>() {
+        Ok(0) => Err(ArgsError::NoResponders),
+        Ok(responders) => Ok(responders),
+        Err(_not_a_number) => Err(ArgsError::NotANumber {
+            flag: "--responders",
             value: value.to_owned(),
         }),
     }

@@ -154,7 +154,7 @@ impl Rig {
                         "a node on the memory Backend takes no retry policy of its own".into(),
                     );
                 }
-                let dev = DevNode::start(&options.node_binary).await?;
+                let dev = DevNode::start_with(&options.node_binary, settings.op_timeout).await?;
                 let http = reqwest::Client::new();
                 for (package, descriptor_set) in contracts() {
                     let pushed = http
@@ -224,6 +224,14 @@ impl Rig {
     pub(crate) async fn redis_info(&self, section: &str) -> Result<Option<String>, BenchError> {
         match &self.node {
             Node::Cluster(cluster) => Ok(Some(cluster.redis.info(section).await?)),
+            Node::Dev(_) => Ok(None),
+        }
+    }
+
+    /// The text of the node's `/metrics`, for a rig on Redis.
+    pub(crate) async fn node_metrics(&self) -> Result<Option<String>, BenchError> {
+        match &self.node {
+            Node::Cluster(cluster) => Ok(Some(cluster.node(0).metrics().await?)),
             Node::Dev(_) => Ok(None),
         }
     }

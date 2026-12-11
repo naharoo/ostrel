@@ -7,8 +7,8 @@ use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
 
 use crate::connections::{
     BATCH, Bound, FactsError, HELD_CALL_TIMEOUT, Held, Lost, OpenFiles, StreamRead, Tally, Verdict,
-    batches, capacity_line, classify, limits_line, open_files_of_limits, resident_bytes_of_status,
-    responder_capacities, tally, token_refresh_due, verdict_of,
+    arrivals_line, batches, capacity_line, classify, limits_line, open_files_of_limits,
+    resident_bytes_of_status, responder_capacities, tally, token_refresh_due, verdict_of,
 };
 use crate::refusal::Refused;
 
@@ -635,5 +635,21 @@ fn the_descriptor_limits_of_the_harness_and_of_the_node_are_told_with_where_they
     assert_eq!(
         limits_line(harness, node, 4_242),
         "open files limits, soft/hard: harness 20480/1048576 (read from /proc/self/limits), node unlimited/4096 (read from /proc/4242/limits)"
+    );
+}
+
+#[test]
+fn an_arrivals_line_tells_the_seconds_since_the_release_and_the_results_delivered_of_those_asked() {
+    assert_eq!(
+        arrivals_line(Duration::from_millis(15_500), 9_843, 20_000),
+        "15.5 s after the release: 9843 of 20000 held calls delivered their result"
+    );
+}
+
+#[test]
+fn an_arrivals_line_before_any_result_tells_zero() {
+    assert_eq!(
+        arrivals_line(Duration::ZERO, 0, 2_000),
+        "0.0 s after the release: 0 of 2000 held calls delivered their result"
     );
 }
