@@ -455,6 +455,7 @@ struct Programmed {
     /// booking of the answer refuses, in step with the claims asked.
     refused_claims: VecDeque<UnknownRegistration>,
     completion_gate: Option<Arc<tokio::sync::Semaphore>>,
+    heartbeat_gate: Option<Arc<tokio::sync::Semaphore>>,
     completion_panics: usize,
     /// The registrations that get a queue watch when the node accepts them, with the group and op it watches.
     watched: BTreeMap<RegId, (GroupName, OpId)>,
@@ -871,6 +872,13 @@ impl FakeNode {
         CompletionGate(gate)
     }
 
+    /// Every heartbeat's questions to the Backend are held, once asked, until the returned gate lets one through.
+    pub(crate) fn will_hold_the_heartbeats(&self) -> HeartbeatGate {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        self.programmed().heartbeat_gate = Some(Arc::clone(&gate));
+        HeartbeatGate(gate)
+    }
+
     /// The next `times` recordings of a result panic once asked, as a step of the Session that failed would.
     pub(crate) fn will_panic_in_the_completions(&self, times: usize) -> &Self {
         self.programmed().completion_panics = times;
@@ -1177,6 +1185,10 @@ impl FakeNode {
         Arc::new(move |begun| {
             let node = node.clone();
             Box::pin(async move {
+                let gate = node.programmed().heartbeat_gate.clone();
+                if let Some(gate) = gate {
+                    gate.acquire().await.expect("the gate stays open").forget();
+                }
                 let mut programmed = node.programmed();
                 let asked = AskedHeartbeat {
                     leases: programmed
@@ -1929,6 +1941,15 @@ impl WatchGate {
 pub(crate) struct ClaimGate(Arc<tokio::sync::Semaphore>);
 
 impl ClaimGate {
+    pub(crate) fn open_one(&self) {
+        self.0.add_permits(1);
+    }
+}
+
+/// Lets the heartbeats a test held open, one at a time.
+pub(crate) struct HeartbeatGate(Arc<tokio::sync::Semaphore>);
+
+impl HeartbeatGate {
     pub(crate) fn open_one(&self) {
         self.0.add_permits(1);
     }

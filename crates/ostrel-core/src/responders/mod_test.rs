@@ -6029,7 +6029,7 @@ async fn credits_granted_while_a_claim_is_in_flight_stay_when_the_claim_is_booke
 }
 
 #[tokio::test]
-async fn a_claim_booked_for_a_registration_given_up_meanwhile_is_refused_as_unknown() {
+async fn a_claim_booked_for_a_registration_given_up_meanwhile_delivers_what_it_took() {
     let (fixture, mut held, reg_id) = registered_behind(0, 2).await;
     let begun = with_sessions!(&fixture, |sessions| {
         sessions
@@ -6040,17 +6040,105 @@ async fn a_claim_booked_for_a_registration_given_up_meanwhile_is_refused_as_unkn
     held.release(&reg_id).expect("the Session holds it");
     let answered = with_sessions!(&fixture, |sessions| { sessions.ask_claim(&begun).await });
 
-    let booked = ResponderSessions::finish_claim(&mut held, &begun, answered);
+    let invocations = ResponderSessions::finish_claim(&mut held, &begun, answered)
+        .expect("what the Backend assigned to the Session is booked whether or not its registration was given up");
+
+    assert_eq!(invocations.len(), 1);
+    assert!(
+        held.holds_attempt(&invocations[0].attempt_ref),
+        "the attempt is the Session's, re-homed, so that its stop reaches the responder"
+    );
+    assert_eq!(held.count(), 0, "the registration itself is gone");
+    assert_eq!(held.claim_targets(), Vec::<RegId>::new());
+}
+
+#[tokio::test]
+async fn a_claim_whose_answer_was_lost_for_a_registration_given_up_meanwhile_is_still_owed_its_repeat()
+ {
+    let (fixture, mut held, reg_id) = registered_behind(0, 2).await;
+    let begun = with_sessions!(&fixture, |sessions| {
+        sessions
+            .begin_claim(&fixture.instance, &mut held, &reg_id)
+            .expect("the Session holds the registration")
+            .expect("the registration has credits to claim with")
+    });
+    held.release(&reg_id).expect("the Session holds it");
+
+    let booked = ResponderSessions::finish_claim(
+        &mut held,
+        &begun,
+        Err(BackendError::Ambiguous {
+            source: "the connection broke".into(),
+        }),
+    );
 
     assert!(
-        matches!(
-            booked,
-            Err(RegistrationError::UnknownRegistration(UnknownRegistration { reg_id: unknown }))
-                if unknown == reg_id
-        ),
-        "the registration is gone, so what the claim took is left to its leases: {booked:?}"
+        matches!(booked, Err(RegistrationError::Backend(_))),
+        "{booked:?}"
     );
-    assert_eq!(held.count(), 0);
+    assert_eq!(held.unanswered_claims(), vec![reg_id]);
+}
+
+#[tokio::test]
+async fn a_claim_that_took_nothing_for_a_registration_given_up_meanwhile_leaves_nothing_of_it() {
+    let (fixture, mut held, reg_id) = registered_behind(0, 2).await;
+    let begun = with_sessions!(&fixture, |sessions| {
+        sessions
+            .begin_claim(&fixture.instance, &mut held, &reg_id)
+            .expect("the Session holds the registration")
+            .expect("the registration has credits to claim with")
+    });
+    held.release(&reg_id).expect("the Session holds it");
+
+    let booked = ResponderSessions::finish_claim(
+        &mut held,
+        &begun,
+        Err(BackendError::Conflict {
+            detail: "the backend is out of step".to_owned(),
+        }),
+    );
+
+    assert!(
+        matches!(booked, Err(RegistrationError::Backend(_))),
+        "{booked:?}"
+    );
+    assert_eq!(held.claim_targets(), Vec::<RegId>::new());
+    assert_eq!(held.unanswered_claims(), Vec::<RegId>::new());
+}
+
+#[tokio::test]
+async fn a_second_claim_of_a_registration_whose_claim_is_in_flight_is_refused_until_the_first_is_booked()
+ {
+    let (fixture, mut held, reg_id) = registered_behind(0, 2).await;
+    let first = with_sessions!(&fixture, |sessions| {
+        sessions
+            .begin_claim(&fixture.instance, &mut held, &reg_id)
+            .expect("the Session holds the registration")
+            .expect("the registration has credits to claim with")
+    });
+
+    let second = with_sessions!(&fixture, |sessions| {
+        sessions.begin_claim(&fixture.instance, &mut held, &reg_id)
+    });
+
+    assert_eq!(
+        second.err().map(|error| error.to_string()),
+        Some(format!(
+            "the claim of registration {reg_id} is already in flight"
+        )),
+        "two claims of one registration would carry one claim id, which the Backend replays"
+    );
+    let answered = with_sessions!(&fixture, |sessions| { sessions.ask_claim(&first).await });
+    ResponderSessions::finish_claim(&mut held, &first, answered).expect("the first is booked");
+    let third = with_sessions!(&fixture, |sessions| {
+        sessions.begin_claim(&fixture.instance, &mut held, &reg_id)
+    })
+    .expect("the registration is held");
+    assert!(
+        third.is_none()
+            || third.is_some_and(|next| next.pending.claim_id != first.pending.claim_id),
+        "a claim begun after the first was booked is a new claim"
+    );
 }
 
 #[tokio::test]

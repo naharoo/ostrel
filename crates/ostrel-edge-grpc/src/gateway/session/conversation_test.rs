@@ -3201,3 +3201,178 @@ async fn a_registration_is_claimed_at_the_tick_while_another_registration_has_a_
     );
     completions.open_one();
 }
+
+fn heartbeat_naming(attempt: &AttemptRef) -> wire::SessionClientFrame {
+    session_frame(Client::Heartbeat(Heartbeat {
+        in_flight: vec![AttemptHeartbeat {
+            r#ref: Some(wire_attempt(attempt)),
+            progress: None,
+        }],
+    }))
+}
+
+fn the_attempts_a_heartbeat_ack_names(
+    frame: &wire::SessionServerFrame,
+) -> Vec<Option<wire::AttemptRef>> {
+    let Some(Server::HeartbeatAck(ack)) = &frame.frame else {
+        panic!("a heartbeat ack, not {frame:?}");
+    };
+    ack.attempts
+        .iter()
+        .map(|state| state.r#ref.clone())
+        .collect()
+}
+
+fn running(attempt: &AttemptRef) -> (AttemptRef, AttemptState) {
+    (
+        attempt.clone(),
+        AttemptState::CancelRequested {
+            reason: "DEADLINE".to_owned(),
+        },
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_claim_held_open_while_a_heartbeat_finds_its_registration_gone_still_delivers_its_invocation()
+ {
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_claim(Ok(vec![claimed(attempt.clone())]))
+        .will_renew(Ok(vec![(reg_id(), LeaseState::Gone)]));
+    let claims = node.will_hold_the_claims();
+    let mut session = registered_session(&node).await;
+    session.send(grant(1)).await;
+    node.until_claims(1).await;
+
+    session.send(heartbeat_of_nothing()).await;
+    a_heartbeat_ack(&session.next_frame().await);
+    claims.open_one();
+
+    assert_eq!(
+        invocation_of(session.next_frame().await).r#ref,
+        Some(wire_attempt(&attempt)),
+        "the Backend assigned the attempt to this Session, so its responder is told of it"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_cancel_of_an_attempt_whose_claim_is_in_flight_is_sent_after_its_invocation() {
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_claim(Ok(vec![claimed(attempt.clone())]))
+        .will_stop(Ok(None))
+        .will_stop(Ok(Some((
+            attempt.clone(),
+            AttemptState::CancelRequested {
+                reason: "CANCEL".to_owned(),
+            },
+        ))));
+    let claims = node.will_hold_the_claims();
+    let mut session = registered_session(&node).await;
+    session.send(grant(1)).await;
+    node.until_claims(1).await;
+
+    node.stop_notices().publish(stop_notice(&attempt, "CANCEL"));
+    until_the_session_waits().await;
+    claims.open_one();
+
+    assert_eq!(
+        invocation_of(session.next_frame().await).r#ref,
+        Some(wire_attempt(&attempt))
+    );
+    assert_eq!(
+        session.next_frame().await.frame,
+        Some(Server::Cancel(wire::CancelInvocation {
+            r#ref: Some(wire_attempt(&attempt)),
+            reason: "CANCEL".to_owned(),
+        })),
+        "the cancel was kept until the claim that took the attempt was booked"
+    );
+    assert_eq!(node.asked().stopped, vec![attempt.clone(), attempt]);
+    assert_eq!(node.asked().renewed, 0, "no heartbeat was involved");
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_heartbeat_is_in_flight_at_a_time_and_is_answered_in_the_order_sent() {
+    let node = FakeNode::new();
+    let first = attempt_of(CallId::generate());
+    let second = attempt_of(CallId::generate());
+    node.will_rebind(Ok(vec![running(&first)]))
+        .will_rebind(Ok(vec![running(&second)]));
+    let heartbeats = node.will_hold_the_heartbeats();
+    let mut session = registered_session(&node).await;
+
+    session.send(heartbeat_naming(&first)).await;
+    session.send(heartbeat_naming(&second)).await;
+    until_the_session_waits().await;
+    assert_eq!(
+        node.asked().rebound.len(),
+        1,
+        "the second pass waits for the first, which is held"
+    );
+
+    heartbeats.open_one();
+    assert_eq!(
+        the_attempts_a_heartbeat_ack_names(&session.next_frame().await),
+        vec![Some(wire_attempt(&first))]
+    );
+    until_the_session_waits().await;
+    assert_eq!(node.asked().rebound.len(), 2);
+    heartbeats.open_one();
+    assert_eq!(
+        the_attempts_a_heartbeat_ack_names(&session.next_frame().await),
+        vec![Some(wire_attempt(&second))]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_heartbeat_that_names_an_attempt_waits_for_the_result_of_it_read_before() {
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_complete(Ok(()));
+    let completions = node.will_hold_the_completions();
+    let mut session = registered_session(&node).await;
+    session
+        .send(session_frame_of_result(&attempt, b"done".to_vec()))
+        .await;
+    node.until_completions(1).await;
+
+    session.send(heartbeat_naming(&attempt)).await;
+    until_the_session_waits().await;
+    assert_eq!(
+        node.asked().rebound,
+        Vec::<Vec<ReportedAttempt>>::new(),
+        "the progress of an attempt is not sent while its result is being recorded"
+    );
+    completions.open_one();
+
+    assert_eq!(session.next_frame().await.frame, Some(accepted(&attempt)));
+    a_heartbeat_ack(&session.next_frame().await);
+    assert_eq!(node.asked().rebound.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_result_of_an_attempt_waits_for_the_heartbeat_that_names_it_read_before() {
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_complete(Ok(()));
+    let heartbeats = node.will_hold_the_heartbeats();
+    let mut session = registered_session(&node).await;
+    session.send(heartbeat_naming(&attempt)).await;
+    until_the_session_waits().await;
+    assert_eq!(node.asked().rebound.len(), 1);
+
+    session
+        .send(session_frame_of_result(&attempt, b"done".to_vec()))
+        .await;
+    until_the_session_waits().await;
+    assert_eq!(
+        node.asked().completed.len(),
+        0,
+        "the result is not recorded while the progress read before it is being sent"
+    );
+    heartbeats.open_one();
+
+    a_heartbeat_ack(&session.next_frame().await);
+    assert_eq!(session.next_frame().await.frame, Some(accepted(&attempt)));
+}
