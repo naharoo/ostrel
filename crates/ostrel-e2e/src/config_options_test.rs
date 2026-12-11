@@ -522,6 +522,59 @@ fn payload_limits_are_the_op_policy_defaults_of_the_config() {
 }
 
 #[test]
+fn the_caps_a_scenario_sets_are_the_caps_of_the_config() {
+    let options = ConfigOptions {
+        caps: Caps {
+            max_timeout: Some(Duration::from_secs(30)),
+            max_retry_attempts: Some(3),
+        },
+        ..ConfigOptions::default()
+    };
+
+    let caps = rendered(options, Timing::default()).caps;
+
+    assert_eq!(caps.max_timeout, ConfigDuration::from_secs(30));
+    assert_eq!(caps.max_retry_attempts, 3);
+}
+
+#[test]
+fn no_cap_leaves_the_caps_of_the_config() {
+    let caps = rendered(ConfigOptions::default(), Timing::default()).caps;
+
+    assert_eq!(caps.max_timeout, ConfigDuration::from_secs(4 * 60 * 60));
+    assert_eq!(caps.max_retry_attempts, 10);
+}
+
+#[test]
+fn a_cap_that_allows_nothing_is_refused() {
+    let no_time = ConfigOptions {
+        caps: Caps {
+            max_timeout: Some(Duration::ZERO),
+            max_retry_attempts: None,
+        },
+        ..ConfigOptions::default()
+    };
+    let no_attempt = ConfigOptions {
+        caps: Caps {
+            max_timeout: None,
+            max_retry_attempts: Some(0),
+        },
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(
+        no_time.validate(&Timing::default()),
+        Err(OptionsError::ZeroInterval { name: "max_timeout" })
+    );
+    assert_eq!(
+        no_attempt.validate(&Timing::default()),
+        Err(OptionsError::ZeroLimit {
+            limit: "max_retry_attempts"
+        })
+    );
+}
+
+#[test]
 fn the_call_timeout_a_scenario_sets_is_the_op_policy_default_timeout() {
     let options = ConfigOptions {
         op_timeout: Some(Duration::from_mins(31)),

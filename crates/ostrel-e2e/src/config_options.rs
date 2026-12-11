@@ -300,6 +300,14 @@ pub struct Limits {
     pub max_response_bytes: Option<u64>,
 }
 
+/// The hard upper bounds of the cluster that an op breaks by asking for more, which the node reads at start.
+/// Unset leaves the config's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Caps {
+    pub max_timeout: Option<Duration>,
+    pub max_retry_attempts: Option<u32>,
+}
+
 /// The retry every op of the cluster gets that sets none. It names no `retry_on`: a condition that only an
 /// at-least-once op may retry on would make the registry refuse every other op, so the ops that retry say
 /// what they retry on in their contract.
@@ -379,6 +387,7 @@ pub struct ConfigOptions {
     /// Principals besides the cluster's own admin. With none, every valid control token is an admin's.
     pub control_principals: Vec<ControlPrincipal>,
     pub limits: Limits,
+    pub caps: Caps,
     /// Whether the nodes and the Backend read a clock that stands still until the scenario moves it, not Redis
     /// time.
     pub manual_clock: bool,
@@ -425,6 +434,7 @@ impl Default for ConfigOptions {
             federation: None,
             control_principals: Vec::new(),
             limits: Limits::default(),
+            caps: Caps::default(),
             manual_clock: false,
             op_timeout: None,
             attempt_timeout: None,
