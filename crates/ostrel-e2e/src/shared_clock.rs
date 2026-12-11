@@ -159,12 +159,12 @@ impl ClockFile {
         what: &'static str,
         token: &str,
         reached: Duration,
-        _is_running: impl Fn() -> bool,
+        is_running: impl Fn() -> bool,
         within: Duration,
     ) -> Result<(), crate::wait::Stalled> {
         crate::wait::until(what, within, || async {
             let read = self.acknowledged(token).is_some_and(|read| read >= reached);
-            (read || self.nudge(token).is_err()).then_some(())
+            (read || !is_running() || self.nudge(token).is_err()).then_some(())
         })
         .await
     }
