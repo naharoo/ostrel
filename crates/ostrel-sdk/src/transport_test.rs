@@ -66,6 +66,7 @@ struct FakeNode {
     detached: Sender<()>,
     cancels: Cancels,
     refusing_invoke: Option<tonic::Code>,
+    ending_session_with: Option<Status>,
 }
 
 impl FakeNode {
@@ -82,6 +83,7 @@ impl FakeNode {
                 detached: reports,
                 cancels,
                 refusing_invoke: None,
+                ending_session_with: None,
             },
             reported,
         )
@@ -91,6 +93,13 @@ impl FakeNode {
     fn refusing_every_invoke(code: tonic::Code) -> Self {
         let (mut node, _detaches) = Self::new();
         node.refusing_invoke = Some(code);
+        node
+    }
+
+    /// A node that ends every `Session` with `status` after its `Welcome`.
+    fn ending_every_session_with(status: Status) -> Self {
+        let (mut node, _detaches) = Self::new();
+        node.ending_session_with = Some(status);
         node
     }
 
@@ -232,15 +241,16 @@ impl Gateway for FakeNode {
             received.hello_protocol = hello.protocol;
         }
         self.remember(received);
-        Ok(Response::new(Box::pin(AnsweringSession(
-            [SessionServerFrame {
+        Ok(Response::new(Box::pin(AnsweringSession {
+            frames: [SessionServerFrame {
                 frame: Some(session_server_frame::Frame::Welcome(Welcome {
                     session_id: "session-1".to_owned(),
                     ..Welcome::default()
                 })),
             }]
             .into(),
-        ))))
+            then: self.ending_session_with.clone(),
+        })))
     }
 }
 
@@ -261,13 +271,20 @@ fn answering(frames: Vec<invoke_server_frame::Frame>) -> Answering {
     }
 }
 
-struct AnsweringSession(VecDeque<SessionServerFrame>);
+struct AnsweringSession {
+    frames: VecDeque<SessionServerFrame>,
+    then: Option<Status>,
+}
 
 impl Stream for AnsweringSession {
     type Item = Result<SessionServerFrame, Status>;
 
     fn poll_next(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        Poll::Ready(self.get_mut().0.pop_front().map(Ok))
+        let answering = self.get_mut();
+        Poll::Ready(match answering.frames.pop_front() {
+            Some(frame) => Some(Ok(frame)),
+            None => answering.then.take().map(Err),
+        })
     }
 }
 
@@ -516,6 +533,56 @@ async fn a_session_carries_the_responder_s_hello_the_token_and_the_capabilities_
             ..Received::default()
         }
     );
+}
+
+/// What one poll of the incoming half, with a waker that wakes nothing, finds: the read a responder makes when a
+/// write found its Session closed.
+fn read_once(
+    incoming: &mut crate::gateway::SessionFrames,
+) -> Poll<Option<Result<SessionServerFrame, Status>>> {
+    incoming
+        .as_mut()
+        .poll_next(&mut Context::from_waker(std::task::Waker::noop()))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_status_a_node_ended_a_session_with_is_found_by_a_read_that_waits_for_nothing_once_the_write_half_closed()
+ {
+    let status = Status::failed_precondition("the node ended this session");
+    let (node, _detaches) = (FakeNode::ending_every_session_with(status.clone()), ());
+    let (_received, address) = served(node).await;
+    let rpcs = connected(address).await;
+    let mut session = (rpcs.session)(crate::responder::frames::hello(None), token())
+        .await
+        .expect("the node accepts the session");
+
+    crate::test_support::within_real_time(
+        "the write half of the session to close",
+        session.outgoing.closed(),
+    )
+    .await;
+
+    let found = read_once(&mut session.incoming);
+    let welcome = match found {
+        Poll::Ready(Some(Ok(frame))) => frame,
+        other => panic!("the read found {other:?}, not the Welcome the node wrote first"),
+    };
+    assert_eq!(
+        welcome.frame,
+        Some(session_server_frame::Frame::Welcome(Welcome {
+            session_id: "session-1".to_owned(),
+            ..Welcome::default()
+        }))
+    );
+    match read_once(&mut session.incoming) {
+        Poll::Ready(Some(Err(found))) => {
+            assert_eq!(
+                (found.code(), found.message()),
+                (tonic::Code::FailedPrecondition, "the node ended this session")
+            );
+        }
+        other => panic!("the read found {other:?}, not the status the node ended with"),
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
