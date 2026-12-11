@@ -2198,6 +2198,7 @@ dependencies = [
 name = "ostrel-testkit"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "bytes",
  "ostrel",
  "ostrel-backend",

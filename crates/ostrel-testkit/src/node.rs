@@ -108,6 +108,16 @@ impl Node {
         clock: Arc<dyn Clock>,
     ) -> Result<Self, StartError> {
         let (embedding, bound) = Embedding::on(clock);
+        Self::start_embedded(settings, embedding, bound).await
+    }
+
+    /// A node on `settings` that runs as `embedding` says: on its clock, drawing from its draws and with its
+    /// Backend decorated. `bound` is the receiver [`Embedding::on`] returned with it.
+    pub async fn start_embedded(
+        settings: DevSettings,
+        embedding: Embedding,
+        bound: oneshot::Receiver<BoundPorts>,
+    ) -> Result<Self, StartError> {
         let (stop, stopped) = oneshot::channel::<()>();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -383,3 +393,7 @@ impl Responder {
 #[cfg(test)]
 #[path = "node_test.rs"]
 mod node_test;
+
+#[cfg(test)]
+#[path = "node_draws_test.rs"]
+mod node_draws_test;

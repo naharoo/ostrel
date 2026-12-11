@@ -3,6 +3,7 @@
 pub mod auth;
 pub mod control_port;
 pub mod drain;
+pub mod draws;
 pub mod edge_waits;
 pub mod embedding;
 pub mod housekeeping;
@@ -258,6 +259,7 @@ async fn starting(
             protocol: version::gateway_protocol(),
         },
     ));
+    let _draws = start.draws();
     let (timers, retry_queue) = retry_timers();
     let retry_timers = timers.clone();
     let backend: &'static dyn Backend = Box::leak(Box::new(MeteredBackend::new(
