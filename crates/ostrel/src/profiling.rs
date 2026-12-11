@@ -146,9 +146,18 @@ impl Profiler {
     ///
     /// The profiler cannot be started.
     pub fn start(path: PathBuf) -> Result<Self, ProfileError> {
+        Self::start_blocking(path, BLOCKED_LIBRARIES)
+    }
+
+    /// As [`Profiler::start`], taking no sample inside the libraries named.
+    ///
+    /// # Errors
+    ///
+    /// The profiler cannot be started.
+    pub fn start_blocking(path: PathBuf, blocked: &[&str]) -> Result<Self, ProfileError> {
         let guard = pprof::ProfilerGuardBuilder::default()
             .frequency(SAMPLES_PER_SECOND)
-            .blocklist(BLOCKED_LIBRARIES)
+            .blocklist(blocked)
             .build()
             .map_err(|error| ProfileError::Start(error.to_string()))?;
         Ok(Self { guard, path })
