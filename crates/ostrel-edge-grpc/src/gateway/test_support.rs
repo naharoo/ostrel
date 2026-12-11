@@ -553,6 +553,7 @@ pub(crate) struct FakeNode {
     keepalive_interval: Duration,
     claim_interval: Duration,
     waits: Waits,
+    first_reading: Arc<std::sync::OnceLock<tokio::time::Instant>>,
 }
 
 impl Default for FakeNode {
@@ -570,6 +571,7 @@ impl Default for FakeNode {
                 .as_duration(),
             claim_interval: HousekeepingConfig::default().poll_interval.as_duration(),
             waits: Waits::on_runtime(),
+            first_reading: Arc::default(),
         }
     }
 }
@@ -577,6 +579,14 @@ impl Default for FakeNode {
 impl FakeNode {
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    /// The reading the claims of this node are timed by: the runtime's time since this node's first reading,
+    /// which a test on the paused runtime moves.
+    fn runtime_reading(&self) -> Duration {
+        self.first_reading
+            .get_or_init(tokio::time::Instant::now)
+            .elapsed()
     }
 
     /// A node whose open call streams carry a `Keepalive` every `interval`.
@@ -1206,7 +1216,7 @@ impl FakeNode {
             Box::pin(async move {
                 let given_up = session
                     .registrations
-                    .give_up_stale_claims(&session.instance.session_id, runtime_reading());
+                    .give_up_stale_claims(&session.instance.session_id, node.runtime_reading());
                 node.asked().given_up.extend(given_up);
                 let claim = session
                     .registrations
@@ -1230,7 +1240,7 @@ impl FakeNode {
                         programmed.claims_stopped_at.pop_front().flatten(),
                     )
                 };
-                claimed(session, reg_id, answer, stopped_at, runtime_reading())
+                claimed(session, reg_id, answer, stopped_at, node.runtime_reading())
             })
         })
     }
@@ -1914,13 +1924,6 @@ impl QueuedCalls {
     pub(crate) fn queue(&self) {
         self.wakes.enqueue(&self.op, &self.group);
     }
-}
-
-/// The reading the fake node's claims are timed by: the runtime's time since the first reading, which a test
-/// on the paused runtime moves.
-fn runtime_reading() -> Duration {
-    static ORIGIN: std::sync::OnceLock<tokio::time::Instant> = std::sync::OnceLock::new();
-    ORIGIN.get_or_init(tokio::time::Instant::now).elapsed()
 }
 
 /// A subscription that is open and never has a notification.

@@ -54,3 +54,18 @@ fn a_watchdog_that_is_dropped_ends_its_thread_at_once_instead_of_sleeping_out_it
     told.recv_timeout(Duration::from_secs(20))
         .expect("the watchdog thread ended when it was dropped");
 }
+
+#[tokio::test(start_paused = true)]
+async fn the_claim_reading_of_a_fake_node_counts_from_its_own_first_reading() {
+    let first = FakeNode::new();
+    assert_eq!(first.runtime_reading(), Duration::ZERO);
+    tokio::time::advance(Duration::from_secs(10)).await;
+
+    let second = FakeNode::new();
+
+    assert_eq!(
+        (second.runtime_reading(), first.runtime_reading()),
+        (Duration::ZERO, Duration::from_secs(10)),
+        "a reading shared by every node of the process would give the second the first one's origin"
+    );
+}
