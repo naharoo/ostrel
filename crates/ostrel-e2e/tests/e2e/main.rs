@@ -20,6 +20,7 @@ mod chaos_lost_cancel;
 mod chaos_support;
 mod clock;
 mod cluster_deaths;
+mod collect_deadline;
 mod contract_cli;
 mod contract_revisions;
 mod control_port;
