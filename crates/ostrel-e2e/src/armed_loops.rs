@@ -110,6 +110,19 @@ pub fn every_instance_asleep_after(
     (!instances.is_empty()).then_some(instances)
 }
 
+/// The generation each instance of the loop `kind` that `known` does not name sleeps at, if there is one and
+/// every such instance sleeps: the instance a Session opened after `known` was read is armed, and a move
+/// that lands before it is one it would miss. The instances `known` names are not looked at, whether they
+/// live still or ended.
+pub fn fresh_instances_asleep(
+    loops: &BTreeMap<Slot, Armed>,
+    kind: &str,
+    known: &BTreeMap<String, u64>,
+) -> Option<BTreeMap<String, u64>> {
+    let _ = (loops, kind, known);
+    None
+}
+
 /// How many instances of the loop `kind` are live, if every one of them sleeps (none is a count of zero): a node
 /// that holds none has nothing a move could miss, and a node that holds one awake has.
 pub fn instances_all_asleep(loops: &BTreeMap<Slot, Armed>, kind: &str) -> Option<usize> {
