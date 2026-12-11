@@ -21,8 +21,7 @@ pub struct Instance;
 
 /// The label of one instance of a kind of loop that has many at once, such as the keepalive of one call stream.
 pub fn instance_label(kind: &str, id: &impl Display) -> String {
-    let _ = (kind, id);
-    String::new()
+    format!("{kind}:{id}")
 }
 
 /// Registers the loop instance `label` in the set of the process until the value returned is dropped.
@@ -126,9 +125,15 @@ mod announcing {
 
         /// Registers a loop instance under `label` until the value returned is dropped.
         pub fn instance(&self, label: &str) -> Instance {
-            let _ = label;
+            lock(&self.loops)
+                .entry(label.to_owned())
+                .or_insert(Armed {
+                    generation: 0,
+                    asleep: false,
+                });
             Instance {
                 loops: Arc::clone(&self.loops),
+                label: label.to_owned(),
             }
         }
 
@@ -161,11 +166,17 @@ mod announcing {
         }
     }
 
-    /// A loop instance alive in a set.
+    /// A loop instance alive in a set: its label is in the set from its creation until it is dropped.
     #[derive(Debug)]
     pub struct Instance {
-        #[expect(dead_code, reason = "the stub registers nothing")]
         loops: Loops,
+        label: String,
+    }
+
+    impl Drop for Instance {
+        fn drop(&mut self) {
+            lock(&self.loops).remove(&self.label);
+        }
     }
 
     #[derive(Clone, Copy, PartialEq, Eq)]
