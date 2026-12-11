@@ -86,7 +86,7 @@ pub async fn expire_unclaimed(
     attempt: &AttemptRef,
     draw: &BackoffDraw<'_>,
     reselection: &Reselection<'_>,
-    retries: &RetryTimers,
+    timers: &RetryTimers,
 ) -> Result<QueueExpiry, QueueExpiryError> {
     let call_id = attempt.call_id;
     let Some(record) = backend.call(&call_id).await? else {
@@ -150,7 +150,7 @@ pub async fn expire_unclaimed(
         next,
     };
     let transition = backend.resolve(expired.clone()).await?;
-    retries.after_resolve(&expired, &transition);
+    timers.after_resolve(&expired, &transition);
     match transition {
         Transition::Applied(_) if retried => Ok(QueueExpiry::Retried(outcome)),
         Transition::Applied(_) => Ok(QueueExpiry::Ended(outcome)),

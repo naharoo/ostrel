@@ -23,6 +23,37 @@ const HEARTBEAT: Duration = Duration::from_millis(200);
 const CLAIM_GRACE: Duration = Duration::from_secs(5);
 const A_SECOND_PAST_THE_GRACE: Duration = Duration::from_secs(6);
 
+/// Waits until the registrations of `MOVE` advertise exactly `wanted` credits, in any order, and names the
+/// credits last seen when they never do.
+async fn until_credits_are(
+    cluster: &ostrel_e2e::cluster::Cluster,
+    wanted: &[u64],
+    what: &'static str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let seen = std::sync::Mutex::new(String::new());
+    let advertised = until(what, GRACE, || async {
+        let mut credits: Vec<_> = cluster
+            .redis
+            .registrations(Orders::MOVE)
+            .await
+            .ok()?
+            .into_iter()
+            .map(|registration| registration.credits)
+            .collect();
+        credits.sort_unstable();
+        *seen.lock().ok()? = format!("{credits:?}");
+        (credits == wanted).then_some(())
+    })
+    .await;
+    if let Err(stalled) = advertised {
+        let last = seen
+            .lock()
+            .map_or_else(|_poisoned| String::new(), |last| last.clone());
+        return Err(format!("{stalled}; the credits advertised were {last}").into());
+    }
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_queued_in_a_group_whose_responder_died_in_its_lease_ends_ok_in_the_live_group_without_the_lease_passing()
 -> Test {
@@ -57,31 +88,12 @@ async fn a_call_queued_in_a_group_whose_responder_died_in_its_lease_ends_ok_in_t
     .await?;
     let mut doomed = cluster.responder(0, "doomed", 2)?;
     until_groups_serve(&cluster, Orders::MOVE, &["doomed", "live"]).await?;
-    let seen = std::sync::Mutex::new(String::new());
-    let advertised = until(
+    until_credits_are(
+        &cluster,
+        &[0, 2],
         "the live group advertising no credit and the doomed one two",
-        GRACE,
-        || async {
-            let mut credits: Vec<_> = cluster
-                .redis
-                .registrations(Orders::MOVE)
-                .await
-                .ok()?
-                .into_iter()
-                .map(|registration| registration.credits)
-                .collect();
-            credits.sort_unstable();
-            *seen.lock().ok()? = format!("{credits:?}");
-            (credits == [0, 2]).then_some(())
-        },
     )
-    .await;
-    if let Err(stalled) = advertised {
-        let last = seen
-            .lock()
-            .map_or_else(|_poisoned| String::new(), |last| last.clone());
-        return Err(format!("{stalled}; the credits advertised were {last}").into());
-    }
+    .await?;
     doomed.kill().await?;
 
     let stranded = accepted(
@@ -104,21 +116,10 @@ async fn a_call_queued_in_a_group_whose_responder_died_in_its_lease_ends_ok_in_t
     )
     .await?;
     live.release("live-held").await?;
-    until(
+    until_credits_are(
+        &cluster,
+        &[1, 2],
         "the live group's own registration advertising its credit again, the doomed one still its two",
-        GRACE,
-        || async {
-            let mut credits: Vec<_> = cluster
-                .redis
-                .registrations(Orders::MOVE)
-                .await
-                .ok()?
-                .into_iter()
-                .map(|registration| registration.credits)
-                .collect();
-            credits.sort_unstable();
-            (credits == [1, 2]).then_some(())
-        },
     )
     .await?;
 
