@@ -18,6 +18,7 @@ use crate::responder::ctx::{Cancelled, Ctx, Progress, ProgressSlot};
 use crate::responder::frames::Invoked;
 use crate::responder::handlers::{Handled, Handler, HandlerFuture};
 use crate::responder::reported::{Failed, Reported};
+use crate::time::Time;
 
 /// The shortest time between two progress reports of one attempt.
 const PROGRESS_GAP: Duration = Duration::from_secs(1);
@@ -89,6 +90,7 @@ pub(crate) struct Attempts {
     tasks: JoinSet<Handled>,
     by_task: HashMap<Id, AttemptRef>,
     progress_wake: Arc<Notify>,
+    time: Time,
 }
 
 fn stop_with(stop: &watch::Sender<Option<Cancelled>>, why: Cancelled) {
@@ -134,7 +136,15 @@ impl Attempts {
             tasks: JoinSet::new(),
             by_task: HashMap::new(),
             progress_wake: Arc::new(Notify::new()),
+            time: Time::runtime(),
         }
+    }
+
+    /// These attempts with their timers on `time`.
+    #[must_use]
+    pub(crate) fn timed(mut self, time: Time) -> Self {
+        self.time = time;
+        self
     }
 
     /// What wakes the session when an attempt has progress to send.

@@ -21,6 +21,7 @@ use crate::conversation::Conversation;
 use crate::outcome::{Interruption, ProtocolViolation, StreamBroken};
 use crate::resubmission::proves_never_written;
 use crate::snapshot::CallSnapshot;
+use crate::time::Time;
 use crate::token::{AccessToken, ClientTokens, TokenError};
 
 /// Reads the current time; `SystemTime::now` in production.
@@ -145,7 +146,7 @@ pub(crate) struct Gateway {
     rpcs: GatewayRpcs,
     tokens: ClientTokens,
     backoff: ReconnectBackoff,
-    now: WallClock,
+    time: Time,
     /// Guards the one renewal of a token the gateway refused, so two racing rpcs renew once.
     renewing: Mutex<()>,
 }
@@ -161,13 +162,24 @@ impl Gateway {
             rpcs,
             tokens,
             backoff,
-            now,
+            time: Time::runtime().with_wall(now),
             renewing: Mutex::new(()),
         }
     }
 
+    /// This gateway reading `time` in place of the runtime's clock: every timer of what is made from it too.
+    #[must_use]
+    pub(crate) fn with_time(mut self, time: Time) -> Self {
+        self.time = time;
+        self
+    }
+
+    pub(crate) fn time(&self) -> &Time {
+        &self.time
+    }
+
     pub(crate) fn now(&self) -> SystemTime {
-        (self.now)()
+        self.time.wall()
     }
 
     pub(crate) fn backoff(&self) -> &ReconnectBackoff {
@@ -193,7 +205,7 @@ impl Gateway {
         let first = self
             .invoke_on(header.clone(), following, Link::Shared, &mut renewed)
             .await;
-        match first {
+        let opened = match first {
             Err(Attempt::Refused(status)) if proves_never_written(&status) => {
                 match Self::with_time_left(header, started) {
                     Some(header) => self
@@ -204,7 +216,8 @@ impl Gateway {
                 }
             }
             other => other.map_err(Attempt::failed),
-        }
+        };
+        opened.map(|conversation| conversation.timed(self.time.clone()))
     }
 
     async fn invoke_on(
@@ -245,6 +258,7 @@ impl Gateway {
     ) -> Result<Conversation, RpcFailed> {
         self.authenticated(|token| (self.rpcs.attach)(header.clone(), token, following))
             .await
+            .map(|conversation| conversation.timed(self.time.clone()))
     }
 
     /// Opens the `Session` of a responder with its `Hello`, which a node reads before it answers the rpc.

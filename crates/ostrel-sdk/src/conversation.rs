@@ -20,6 +20,7 @@ use tonic::Status;
 use crate::gateway::carries_transport_error;
 use crate::outcome::{Completion, ProtocolViolation, ServerFrameKind, StreamBroken};
 use crate::rpc_code::RpcCode;
+use crate::time::Time;
 
 /// How often a gateway carries a `Keepalive` on an open call stream
 /// (`housekeeping.invoke_keepalive_interval`).
@@ -45,6 +46,7 @@ pub(crate) struct Conversation {
     frames: ServerFrames,
     detach: Sender<()>,
     keepalive_interval: Duration,
+    time: Time,
 }
 
 /// What one frame of a call stream told a request-response caller.
@@ -96,7 +98,15 @@ impl Conversation {
             frames,
             detach,
             keepalive_interval: KEEPALIVE_INTERVAL,
+            time: Time::runtime(),
         }
+    }
+
+    /// This conversation with its timers on `time`.
+    #[must_use]
+    pub(crate) fn timed(mut self, time: Time) -> Self {
+        self.time = time;
+        self
     }
 
     /// The next frame a request-response caller acts on. A keepalive is read and dropped: it says only that

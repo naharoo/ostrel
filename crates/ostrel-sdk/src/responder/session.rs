@@ -273,9 +273,9 @@ impl Responder {
         ready: Option<ReadySender>,
     ) -> Self {
         Self {
+            attempts: Attempts::new().timed(gateway.time().clone()),
             gateway,
             registrations,
-            attempts: Attempts::new(),
             previous: None,
             registered_in_last_session: false,
             ready,

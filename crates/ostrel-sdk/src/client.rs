@@ -17,6 +17,7 @@ use crate::call::{Call, CallTimeout, CancelReason};
 use crate::config::{Config, ConfigError};
 use crate::conversation::{Conversation, Ended, ProgressReport, Read};
 use crate::gateway::{Following, Gateway, RpcFailed, WallClock};
+use crate::time::Time;
 use crate::handle::whole_microseconds;
 use crate::handle::{BroadcastHandle, CallHandle, Collected, decided};
 use crate::outcome::{
@@ -154,35 +155,34 @@ impl Client {
     /// The client a configuration describes, with its first access token fetched, so a caller learns of a
     /// credential the token endpoint refuses before its first call.
     pub async fn connect(config: &Config) -> Result<Self, ClientError> {
-        Self::connect_on(config, Arc::new(SystemTime::now), None).await
+        Self::connect_with_time(config, Time::runtime()).await
     }
 
     /// The client [`Client::connect`] makes, which measures every deadline against `now` instead of the system
     /// clock, and renews its access tokens by it too: a scenario that runs a responder whose clock differs from
     /// its nodes' says so here.
     pub async fn connect_with_clock(config: &Config, now: WallClock) -> Result<Self, ClientError> {
-        Self::connect_on(config, Arc::clone(&now), Some(now)).await
+        Self::connect_with_time(config, Time::runtime().with_wall(now)).await
     }
 
-    async fn connect_on(
-        config: &Config,
-        now: WallClock,
-        renewal: Option<WallClock>,
-    ) -> Result<Self, ClientError> {
+    /// The client [`Client::connect`] makes, whose every timer, the waits of its calls and of the Responders
+    /// made from it, the renewal of its tokens and the deadlines it measures read `time` instead of the
+    /// runtime's clock.
+    pub async fn connect_with_time(config: &Config, time: Time) -> Result<Self, ClientError> {
         let connection =
             Connection::to(&config.endpoint, config.certificate_authority.as_deref()).await?;
         let credentials = config.credentials.clone();
-        let source = crate::transport::token_source(&config.token_endpoint);
-        let tokens = match renewal {
-            Some(clock) => ClientTokens::with_clock(credentials, source, clock),
-            None => ClientTokens::new(credentials, source),
-        };
-        let client = Self::over(Arc::new(Gateway::new(
-            connection.rpcs(),
-            tokens,
-            ReconnectBackoff::uniform(),
-            now,
-        )));
+        let source = crate::transport::token_source_on(&config.token_endpoint, time.clone());
+        let tokens = ClientTokens::new(credentials, source).with_time(&time);
+        let client = Self::over(Arc::new(
+            Gateway::new(
+                connection.rpcs(),
+                tokens,
+                ReconnectBackoff::uniform(),
+                Arc::new(SystemTime::now),
+            )
+            .with_time(time),
+        ));
         client.gateway.authenticate().await?;
         Ok(client)
     }

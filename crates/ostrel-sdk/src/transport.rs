@@ -25,6 +25,7 @@ use crate::client::{
 use crate::config::Endpoint;
 use crate::conversation::Conversation;
 use crate::gateway::{Following, GatewayRpcs, Link, SessionStream};
+use crate::time::{Time, waits};
 use crate::token::{
     AccessToken, AskForToken, EndpointAnswer, ReadFile, TokenError, TokenForm, TokenSource,
 };
@@ -287,10 +288,16 @@ impl<F: Unpin> Stream for ClientFrames<F> {
 
 /// Where the access tokens of a client configured for `endpoint` come from: its projected assertion file and
 /// one HTTP request per grant.
+#[cfg(test)]
 pub(crate) fn token_source(endpoint: &Endpoint) -> TokenSource {
+    token_source_on(endpoint, Time::runtime())
+}
+
+/// As [`token_source`], with the bound of each request measured by `time`.
+pub(crate) fn token_source_on(endpoint: &Endpoint, time: Time) -> TokenSource {
     TokenSource {
         read_file: read_file(),
-        ask: ask_endpoint(endpoint),
+        ask: ask_endpoint(endpoint, time),
     }
 }
 
@@ -298,17 +305,24 @@ fn read_file() -> ReadFile {
     Arc::new(|path: PathBuf| Box::pin(async move { tokio::fs::read(path).await }))
 }
 
-fn ask_endpoint(endpoint: &Endpoint) -> AskForToken {
+fn ask_endpoint(endpoint: &Endpoint, time: Time) -> AskForToken {
     let endpoint = endpoint.as_str().to_owned();
     Arc::new(move |form: TokenForm| {
-        let endpoint = endpoint.clone();
-        Box::pin(async move { post(&endpoint, &form).await })
+        let (endpoint, time) = (endpoint.clone(), time.clone());
+        Box::pin(async move {
+            time.timeout(waits::TOKEN_REQUEST, TOKEN_REQUEST_TIMEOUT, post(&endpoint, &form))
+                .await
+                .unwrap_or_else(|_elapsed| {
+                    Err(TokenError::endpoint_unreachable(
+                        "the request was not answered in time",
+                    ))
+                })
+        })
     })
 }
 
 async fn post(endpoint: &str, form: &TokenForm) -> Result<EndpointAnswer, TokenError> {
     let client = reqwest::Client::builder()
-        .timeout(TOKEN_REQUEST_TIMEOUT)
         .build()
         .map_err(TokenError::endpoint_unreachable)?;
     let answer = client
