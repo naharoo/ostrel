@@ -48,19 +48,22 @@ waits on it through `wait_on`, announced as `backend-probe`; the probe interval 
 constant assertion pins. This overrides the item of ADR 0176 that leaves the readiness probe cadence on the runtime's
 timer for good: the cadence is on the Clock port. ADR 0224 records the decisions of that stage.
 
+The gateway's streams were the last of these. `ostrel-edge-grpc` may not name the `Clock` port (the architecture
+rules keep the crate off `ostrel-backend`), so it is handed its waiting like everything else it gets from the node:
+`GatewayService::waits` holds one `Wait` per loop (`keepalive`, `claim`, `attachment_poll`), each a closure that
+sleeps for a duration. The composition root binds each to the node's local clock through `wait_on`, announced under
+its own label (`keepalive`, `session-claim`, `attachment-poll`), so a scenario can order a clock move on the loop
+being asleep. The edge keeps one sleep alive across the iterations of a loop and arms it again when it fires, as the
+interval it replaces was counted from the tick; the poll sleep is asked afresh on each iteration, as before. The edge's
+own tests bind every wait to the runtime's timer (`Wait::on_runtime`), so those that assert exact elapsed time on
+tokio's paused clock are unchanged, and bind a held wait where a test orders a wake. The labels are shared by every
+stream of a node, so a scenario that moves the clock on one of them while several streams are open moves all of them.
+No other timer of `ostrel-edge-grpc`'s production code is on the runtime: the token and expiry checks read the
+injected wall clock, and a per-rpc I/O bound guarding a peer does not exist in the crate.
+
 Still on the runtime's timer after this decision, each with the reason or the stage that takes it: the responder
 credit timings and the claim hold; the claim replay window of the responders and the handling window of a reaper
-pass (`HANDLING_WINDOW`, measured on the monotonic clock), which a branch rewriting the claim loop owns; the keepalive
-and claim intervals and the poll sleep of the gateway's streams (`ostrel-edge-grpc`), which cannot be moved before
-the crate is given a way to wait on the node's clock that does not name the `Clock` port (the architecture rules
-keep the crate off `ostrel-backend`) and its tests, which assert exact elapsed time of tokio's paused clock, are
-moved to a clock they hold; the node clock's refresh cadence and its failed-read delay, which bound the real-time
-drift between the node's clock and the Backend's, so a cadence counted on the clock being corrected never fires
-while that clock stands still, which is when the drift cannot be seen. The timers ADR 0176 leaves on the runtime for
-good are unchanged.
-
-## Consequences
-
-A scenario can hold every pass of every reaper and sweeper until it moves the clock, which makes the order of a pass
-and an event a fact and not a race against a one-second tick. A barrier costs a move of the clock of up to
-24 s on the default interval, which a scenario with an exact clock reading must account for.
+pass (`HANDLING_WINDOW`, measured on the monotonic clock), which a branch rewriting the claim loop owns; the node
+clock's refresh cadence and its failed-read delay, which bound the real-time drift between the node's clock and the
+Backend's, so a cadence counted on the clock being corrected never fires while that clock stands still, which is when
+the drift cannot be seen. The timers ADR 0176 leaves on the runtime for good are unchanged.
