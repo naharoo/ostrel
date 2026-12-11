@@ -72,8 +72,18 @@ pub fn every_instance_asleep_after(
     kind: &str,
     after: &BTreeMap<String, u64>,
 ) -> Option<BTreeMap<String, u64>> {
-    let _ = (loops, kind, after);
-    Some(BTreeMap::new())
+    let prefix = format!("{kind}:");
+    let instances: BTreeMap<String, u64> = loops
+        .iter()
+        .filter(|(label, _armed)| label.starts_with(&prefix))
+        .map(|(label, armed)| {
+            let moved_at = after.get(label).copied().unwrap_or(0);
+            let sleeping_since = armed.asleep.then_some(armed.generation);
+            (label.clone(), sleeping_since.filter(|at| *at > moved_at))
+        })
+        .map(|(label, at)| at.map(|at| (label, at)))
+        .collect::<Option<_>>()?;
+    (!instances.is_empty()).then_some(instances)
 }
 
 #[cfg(test)]

@@ -121,20 +121,18 @@ async fn invocation(session: &mut Session) -> Result<AttemptRef, Box<dyn Error>>
 }
 
 /// Awaits the invocation a Session is given by a claim of the node it is open on: nothing announces a slot that a
-/// group's limit frees to the Sessions that wait for one, so the invocation comes at the claim tick, which is
-/// moved to while the Session's claim loop sleeps.
+/// group's limit frees to the Sessions that wait for one, so the invocation comes at the claim tick. One move of
+/// the claim interval, ordered on every claim loop of the node being asleep: the call that held the slot has
+/// ended by then, so the claim the tick makes finds the slot free, and no tick can come before it.
 async fn given_at_a_claim(
     cluster: &Cluster,
     given: impl Future<Output = Result<AttemptRef, Box<dyn Error>>>,
 ) -> Result<AttemptRef, Box<dyn Error>> {
     cluster
-        .moving_while(
-            0,
-            ostrel_core::armed_waits::SESSION_CLAIM_LABEL,
-            cluster.poll_interval(),
-            given,
-        )
-        .await?
+        .until_every_instance_asleep(0, ostrel_core::armed_waits::SESSION_CLAIM_LABEL)
+        .await?;
+    cluster.advance_clock(cluster.poll_interval()).await?;
+    bounded("the invocation the claim tick gives", GRACE, given).await?
 }
 
 /// A cluster whose calls wait for a responder, so that a call to a group without credit is queued.
@@ -423,6 +421,7 @@ async fn a_group_limit_of_one_runs_the_second_call_only_once_the_first_has_ended
     grant_credits(&mut second, &registered[1], 1).await?;
     let given_while_the_first_runs = heartbeat_acked(&mut second).await?;
     first.send(result_frame(&held, "INV-running")).await?;
+    let first_result = bounded("the first result", GRACE, running.result()).await?;
     let given_after = given_at_a_claim(&cluster, invocation(&mut second)).await?;
     second
         .send(result_frame(&given_after, "INV-waiting"))
@@ -433,10 +432,7 @@ async fn a_group_limit_of_one_runs_the_second_call_only_once_the_first_has_ended
         Vec::new(),
         "a group at its limit gives its second responder nothing, though it has a credit and asked"
     );
-    assert_eq!(
-        invoice_of(bounded("the first result", GRACE, running.result()).await?)?,
-        "INV-running"
-    );
+    assert_eq!(invoice_of(first_result)?, "INV-running");
     assert_eq!(
         invoice_of(bounded("the second result", GRACE, waiting.result()).await?)?,
         "INV-waiting"
@@ -467,6 +463,7 @@ async fn a_group_limit_of_one_holds_for_two_registrations_of_one_session_in_that
     let given_while_the_first_runs = heartbeat_acked(&mut session).await?;
     session.send(result_frame(&held, "INV-running")).await?;
     let acknowledged = next_frame(&mut session).await?;
+    let first_result = bounded("the first result", GRACE, running.result()).await?;
     let given_after = given_at_a_claim(&cluster, invocation(&mut session)).await?;
     session
         .send(result_frame(&given_after, "INV-waiting"))
@@ -481,10 +478,7 @@ async fn a_group_limit_of_one_holds_for_two_registrations_of_one_session_in_that
         Vec::new(),
         "the limit is the group's: the second registration of the Session has a credit and gets nothing while the first runs"
     );
-    assert_eq!(
-        invoice_of(bounded("the first result", GRACE, running.result()).await?)?,
-        "INV-running"
-    );
+    assert_eq!(invoice_of(first_result)?, "INV-running");
     assert_eq!(
         invoice_of(bounded("the second result", GRACE, waiting.result()).await?)?,
         "INV-waiting"

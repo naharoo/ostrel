@@ -1,6 +1,6 @@
 //! A cluster of `ostrel serve` processes on one Redis, with the clients and responders that talk to it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -17,7 +17,7 @@ use prost::Message as _;
 use serde_json::{Value, json};
 use tokio::process::Command;
 
-use crate::armed_loops::asleep_after;
+use crate::armed_loops::{asleep_after, every_instance_asleep_after};
 use crate::config_options::{ADMIN_SUBJECT, OptionsError, SigningKey};
 use crate::issuer::{Issuer, IssuerError};
 use crate::node::{ExitError, Launch, Node, StartError};
@@ -446,6 +446,37 @@ impl Cluster {
         )
     }
 
+    /// Answers once every live instance of the loop `kind` of `node` (every call stream's keepalive, every
+    /// Session's claim tick) sleeps on its wait at a later generation than `after` holds for it, and there is
+    /// one, with the generation each sleeps at. A move that lands while one instance is inside a pass is one
+    /// that instance misses, so a scenario that moves the clock for every instance waits for all of them. An
+    /// instance that has ended is not waited for.
+    pub async fn until_every_instance_asleep_after(
+        &self,
+        node: usize,
+        kind: &str,
+        after: &BTreeMap<String, u64>,
+    ) -> Result<BTreeMap<String, u64>, ClusterError> {
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        let token = self.node(node).launch_token();
+        Ok(until(
+            "every instance of a node's loop asleep on its wait",
+            GRACE,
+            || async move { every_instance_asleep_after(&clock.loops(token).ok()?, kind, after) },
+        )
+        .await?)
+    }
+
+    /// As [`Cluster::until_every_instance_asleep_after`] for the first move: every live instance sleeps.
+    pub async fn until_every_instance_asleep(
+        &self,
+        node: usize,
+        kind: &str,
+    ) -> Result<BTreeMap<String, u64>, ClusterError> {
+        self.until_every_instance_asleep_after(node, kind, &BTreeMap::new())
+            .await
+    }
+
     /// Moves the clock by `by` as [`Cluster::advance_clock`] does, once the heartbeat of the lease of every running
     /// node sleeps. The heartbeat renews the lease only when a move reaches it, so a move that lands while it is
     /// inside a renewal is one it misses: the lease then ends in the new time and the node is given up although it
@@ -466,31 +497,6 @@ impl Cluster {
     /// How often an open call stream carries a `Keepalive`.
     pub fn keepalive_interval(&self) -> Duration {
         self.launch.timing.invoke_keepalive_interval
-    }
-
-    /// Awaits `until`, and meanwhile moves the clock by `by` each time the loop `label` of `node` sleeps on its
-    /// wait at a generation it was not moved at yet, as [`Cluster::advance_clock`] does: a loop of a node on a
-    /// manual clock waits for the move that reaches its wait, so a scenario that needs one more pass of it than
-    /// it can order moves it once the loop sleeps, and again when it sleeps again, until `until` is over.
-    pub async fn moving_while<T>(
-        &self,
-        node: usize,
-        label: &str,
-        by: Duration,
-        until: impl Future<Output = T>,
-    ) -> Result<T, ClusterError> {
-        let mut until = std::pin::pin!(until);
-        let mut generation = 0;
-        loop {
-            tokio::select! {
-                biased;
-                done = &mut until => return Ok(done),
-                asleep = self.until_asleep_after(node, label, generation) => {
-                    generation = asleep?;
-                    self.advance_clock(by).await?;
-                }
-            }
-        }
     }
 
     /// Answers once the loop `label` of every running node sleeps on its wait, as [`Cluster::until_asleep`] says

@@ -184,22 +184,30 @@ mod no_call_is_lost {
         answered_ok(completion, call_id, order, cluster).await
     }
 
-    /// [`ended_ok`] for a call whose caller reads it again only when its stream's poll wait ends, which on the
-    /// manual clock is when the clock is moved by it while the stream of `node` sleeps.
+    /// [`ended_ok`] for a call whose caller reads it again only when the poll wait of its stream ends, which on
+    /// the manual clock is when the clock is moved by it while that stream sleeps. One move, ordered on the
+    /// stream of the call being asleep on `node`: the stream wakes, reads the call, which has its result, and
+    /// answers. A stream that answered without a wait needs no move.
     pub(super) async fn ended_ok_by_the_poll(
         handle: CallHandle,
         order: &str,
         cluster: &Cluster,
         node: usize,
     ) -> Test {
-        cluster
-            .moving_while(
-                node,
-                ostrel_core::armed_waits::ATTACHMENT_POLL_LABEL,
-                cluster.poll_interval(),
-                ended_ok(handle, order, cluster),
-            )
-            .await?
+        let stream = ostrel_core::armed_waits::instance_label(
+            ostrel_core::armed_waits::ATTACHMENT_POLL_LABEL,
+            &handle.call_id(),
+        );
+        let mut ended = std::pin::pin!(ended_ok(handle, order, cluster));
+        tokio::select! {
+            biased;
+            done = &mut ended => return done,
+            asleep = cluster.until_asleep(node, &stream) => {
+                asleep?;
+                cluster.advance_clock(cluster.poll_interval()).await?;
+            }
+        }
+        ended.await
     }
 
     pub(super) async fn answered_ok(
