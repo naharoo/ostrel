@@ -998,3 +998,111 @@ mod the_due_retry {
         assert_eq!(node.state(), Some(CallState::Backoff));
     }
 }
+
+mod arming_by_a_dispatch {
+    use super::*;
+
+    async fn unanswered_and_retrying() -> (CallFixture, NodeClock) {
+        let fixture = CallFixture::admitted_with(LONG, retrying(3, &[RetryOn::NoResponders])).await;
+        fixture.backend.set_members(&create(), Vec::new());
+        let clock = NodeClock::sync(
+            Arc::clone(&fixture.clock) as Arc<dyn Clock>,
+            &fixture.backend,
+        )
+        .await
+        .expect("the fake Backend answers its time");
+        (fixture, clock)
+    }
+
+    async fn dispatch_on(
+        fixture: &CallFixture,
+        clock: &NodeClock,
+        retries: RetryTimers,
+    ) -> Result<Dispatched, DispatchError> {
+        let call = DispatchableCall::of_record(fixture.call_id, &fixture.record().await)
+            .expect("the test call is dispatchable");
+        Dispatcher::new(&fixture.backend, clock, &housekeeping(), first())
+            .drawing_span_ids_by(SpanIdDraw { below: &|_bound| 0 })
+            .arming_retries_on(retries)
+            .dispatch(&call)
+            .await
+    }
+
+    #[tokio::test]
+    async fn a_call_that_finds_no_group_and_retries_arms_the_timer_of_its_retry() {
+        let (fixture, clock) = unanswered_and_retrying().await;
+        let retry_at = at(fixture.clock.now().unix_micros() + 1_000_000);
+        let (timers, mut queue) = retry_timers();
+
+        let dispatched = dispatch_on(&fixture, &clock, timers)
+            .await
+            .expect("the attempt ends");
+
+        assert!(
+            matches!(dispatched, Dispatched::Retried(_)),
+            "{dispatched:?}"
+        );
+        assert_eq!(
+            queue.armed_so_far(),
+            vec![ArmedRetry {
+                call_id: fixture.call_id,
+                branch: Branch::Unicast,
+                attempt: AttemptNumber::try_from(2)
+                    .expect("the retry of the first attempt is the second"),
+                at: retry_at,
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_end_the_backend_found_stale_arms_nothing() {
+        let (fixture, clock) = unanswered_and_retrying().await;
+        fixture.backend.script_resolves([TransitionReply::Stale]);
+        let (timers, mut queue) = retry_timers();
+
+        let dispatched = dispatch_on(&fixture, &clock, timers)
+            .await
+            .expect("the attempt is handled");
+
+        assert_eq!(dispatched, Dispatched::Stale);
+        assert_eq!(queue.armed_so_far(), Vec::new());
+    }
+
+    #[tokio::test]
+    async fn an_end_that_never_executed_arms_nothing() {
+        let (fixture, clock) = unanswered_and_retrying().await;
+        fixture
+            .backend
+            .script_resolves([TransitionReply::NotExecuted]);
+        let (timers, mut queue) = retry_timers();
+
+        let failed = dispatch_on(&fixture, &clock, timers).await;
+
+        assert!(failed.is_err(), "{failed:?}");
+        assert_eq!(queue.armed_so_far(), Vec::new());
+    }
+
+    #[tokio::test]
+    async fn a_failure_the_policy_does_not_retry_arms_nothing() {
+        let fixture =
+            CallFixture::admitted_with(LONG, retrying(3, &[RetryOn::ResponderFailed])).await;
+        fixture.backend.set_members(&create(), Vec::new());
+        let clock = NodeClock::sync(
+            Arc::clone(&fixture.clock) as Arc<dyn Clock>,
+            &fixture.backend,
+        )
+        .await
+        .expect("the fake Backend answers its time");
+        let (timers, mut queue) = retry_timers();
+
+        let dispatched = dispatch_on(&fixture, &clock, timers)
+            .await
+            .expect("the attempt ends");
+
+        assert!(
+            matches!(dispatched, Dispatched::Failed(_)),
+            "{dispatched:?}"
+        );
+        assert_eq!(queue.armed_so_far(), Vec::new());
+    }
+}

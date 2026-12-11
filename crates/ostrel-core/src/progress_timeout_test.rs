@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use crate::dispatch::retry_timers::RetryTimers;
 use bytes::Bytes;
 use ostrel_backend::types::{
     AttemptProgress, AttemptResult, CallState, Channel, ClaimId, Event, ExpiryId, ExpiryKind,
@@ -599,6 +600,7 @@ async fn a_stopping_attempt_that_answers_ok_after_its_silence_wins_the_call() {
         &fixture.attempt,
         ReportedResult::Response(Vec::new()),
         &BackoffDraw::UNIFORM,
+        &RetryTimers::disconnected(),
     )
     .await
     .expect("a stopping attempt may still answer");
@@ -640,6 +642,7 @@ async fn a_stopping_attempt_that_answers_ok_before_its_retry_is_dispatched_wins_
         &fixture.attempt,
         ReportedResult::Response(Vec::new()),
         &BackoffDraw::UNIFORM,
+        &RetryTimers::disconnected(),
     )
     .await
     .expect("a stopping attempt may still answer");

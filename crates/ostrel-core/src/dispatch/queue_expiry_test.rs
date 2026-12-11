@@ -1,3 +1,4 @@
+use crate::dispatch::retry_timers::RetryTimers;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -190,6 +191,7 @@ async fn expired_when_due(fixture: &Fixture, members: Vec<GroupInfo>) -> QueueEx
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &crate::test_support::RESELECTING_THE_FIRST,
+        &RetryTimers::disconnected(),
     )
     .await
     .expect("the queue expiry is handled")
@@ -459,6 +461,7 @@ async fn a_reselection_the_backend_failed_leaves_the_entry_due_and_ends_nothing(
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &crate::test_support::RESELECTING_THE_FIRST,
+        &RetryTimers::disconnected(),
     )
     .await
     .expect_err("the Backend failed the reselection");
@@ -481,6 +484,7 @@ async fn an_unclaimed_invocation_ends_its_attempt_overloaded_while_its_op_has_a_
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &crate::test_support::RESELECTING_THE_FIRST,
+        &RetryTimers::disconnected(),
     )
     .await
     .expect("the queue expiry ends the attempt");
@@ -526,6 +530,7 @@ async fn an_unclaimed_invocation_of_a_pinned_call_reports_its_own_group() {
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &crate::test_support::RESELECTING_THE_FIRST,
+        &RetryTimers::disconnected(),
     )
     .await
     .expect("the queue expiry ends the attempt");
@@ -557,6 +562,7 @@ async fn expired_with(fixture: &Fixture, members: Vec<GroupInfo>) -> QueueExpiry
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &crate::test_support::RESELECTING_THE_FIRST,
+        &RetryTimers::disconnected(),
     )
     .await
     .expect("the queue expiry ends the attempt")
@@ -679,6 +685,7 @@ async fn an_unclaimed_invocation_ends_its_attempt_no_responders_without_a_live_r
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &crate::test_support::RESELECTING_THE_FIRST,
+        &RetryTimers::disconnected(),
     )
     .await
     .expect("the queue expiry ends the attempt");
@@ -712,6 +719,7 @@ async fn an_unclaimed_invocation_past_the_deadline_leaves_the_outcome_to_the_dea
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &crate::test_support::RESELECTING_THE_FIRST,
+        &RetryTimers::disconnected(),
     )
     .await
     .expect("the queue expiry leaves the call alone");
@@ -756,6 +764,7 @@ async fn the_queue_expiry_of_a_call_that_no_longer_exists_acknowledges_its_entry
         &gone,
         &BackoffDraw::UNIFORM,
         &crate::test_support::RESELECTING_THE_FIRST,
+        &RetryTimers::disconnected(),
     )
     .await
     .expect("the queue expiry has nothing to do");
@@ -786,6 +795,7 @@ async fn a_queue_expiry_whose_invocation_moved_on_acknowledges_its_entry() {
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &crate::test_support::RESELECTING_THE_FIRST,
+        &RetryTimers::disconnected(),
     )
     .await
     .expect("the queue expiry has nothing to do");
@@ -810,6 +820,7 @@ async fn a_membership_the_node_cannot_read_leaves_the_entry_to_the_next_reaper()
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &crate::test_support::RESELECTING_THE_FIRST,
+        &RetryTimers::disconnected(),
     )
     .await;
 
@@ -851,6 +862,7 @@ async fn a_queue_expiry_of_a_record_whose_pinned_group_is_not_a_group_name_is_re
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &crate::test_support::RESELECTING_THE_FIRST,
+        &RetryTimers::disconnected(),
     )
     .await;
 
@@ -889,6 +901,7 @@ async fn a_queue_expiry_of_a_record_whose_op_is_not_an_op_id_is_refused() {
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &crate::test_support::RESELECTING_THE_FIRST,
+        &RetryTimers::disconnected(),
     )
     .await;
 
@@ -931,6 +944,7 @@ async fn an_unclaimed_invocation_the_policy_retries_sends_its_call_to_backoff() 
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &crate::test_support::RESELECTING_THE_FIRST,
+        &RetryTimers::disconnected(),
     )
     .await
     .expect("the expiry is handled");
@@ -982,6 +996,7 @@ async fn an_unclaimed_invocation_is_retried_at_the_time_the_injected_draw_gives(
         &fixture.attempt,
         &A_QUARTER_SECOND,
         &crate::test_support::RESELECTING_THE_FIRST,
+        &RetryTimers::disconnected(),
     )
     .await
     .expect("the expiry is handled");
@@ -1020,6 +1035,7 @@ async fn an_unclaimed_invocation_the_policy_does_not_retry_ends_its_call() {
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &crate::test_support::RESELECTING_THE_FIRST,
+        &RetryTimers::disconnected(),
     )
     .await
     .expect("the expiry is handled");
@@ -1029,4 +1045,103 @@ async fn an_unclaimed_invocation_the_policy_does_not_retry_ends_its_call() {
         fixture.backend.state_of(&fixture.call_id),
         Some(CallState::Completed)
     );
+}
+
+mod arming {
+    use super::*;
+    use crate::dispatch::retry_timers::{ArmedRetry, retry_timers};
+    use crate::test_support::{CallFixture, retrying};
+    use ostrel_proto::ostrel::RetryOn;
+
+    async fn overloaded_and_retrying() -> (CallFixture, ExpiryId) {
+        let fixture =
+            CallFixture::queued_with(long_call(), retrying(2, &[RetryOn::Overloaded])).await;
+        fixture
+            .backend
+            .set_members(&crate::test_support::op(CREATE), vec![group("eu", 2, 4)]);
+        let (entry, _) = fixture
+            .attempt_entry(ExpiryKind::Queue)
+            .expect("a queued invocation has a Queue entry");
+        (fixture, entry)
+    }
+
+    #[tokio::test]
+    async fn an_unclaimed_invocation_the_policy_retries_arms_the_timer_of_its_retry() {
+        let (fixture, entry) = overloaded_and_retrying().await;
+        let retry_at = Ts::try_from(fixture.clock.now().unix_micros() + 1_000_000)
+            .expect("the test instant is valid");
+        let (retries, mut queue) = retry_timers();
+
+        let expired = expire_unclaimed(
+            &fixture.backend,
+            &entry,
+            &fixture.attempt,
+            &BackoffDraw::UNIFORM,
+            &crate::test_support::RESELECTING_THE_FIRST,
+            &retries,
+        )
+        .await
+        .expect("the expiry is handled");
+
+        assert_eq!(expired, QueueExpiry::Retried(PreClaimOutcome::Overloaded));
+        assert_eq!(
+            queue.armed_so_far(),
+            vec![ArmedRetry {
+                call_id: fixture.call_id,
+                branch: Branch::Unicast,
+                attempt: AttemptNumber::try_from(2)
+                    .expect("the retry of the first attempt is the second"),
+                at: retry_at,
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_expiry_the_backend_found_stale_arms_nothing() {
+        let (fixture, entry) = overloaded_and_retrying().await;
+        fixture.backend.script_resolves([TransitionReply::Stale]);
+        let (retries, mut queue) = retry_timers();
+
+        let expired = expire_unclaimed(
+            &fixture.backend,
+            &entry,
+            &fixture.attempt,
+            &BackoffDraw::UNIFORM,
+            &crate::test_support::RESELECTING_THE_FIRST,
+            &retries,
+        )
+        .await
+        .expect("the expiry is handled");
+
+        assert_eq!(expired, QueueExpiry::Stale);
+        assert_eq!(queue.armed_so_far(), Vec::new());
+    }
+
+    #[tokio::test]
+    async fn an_expiry_that_never_executed_arms_nothing() {
+        let (fixture, entry) = overloaded_and_retrying().await;
+        fixture
+            .backend
+            .script_resolves([TransitionReply::NotExecuted]);
+        let (retries, mut queue) = retry_timers();
+
+        let failed = expire_unclaimed(
+            &fixture.backend,
+            &entry,
+            &fixture.attempt,
+            &BackoffDraw::UNIFORM,
+            &crate::test_support::RESELECTING_THE_FIRST,
+            &retries,
+        )
+        .await;
+
+        assert!(
+            matches!(
+                failed,
+                Err(QueueExpiryError::Backend(BackendError::NotExecuted { .. }))
+            ),
+            "{failed:?}"
+        );
+        assert_eq!(queue.armed_so_far(), Vec::new());
+    }
 }

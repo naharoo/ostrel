@@ -32,7 +32,7 @@ use ostrel_core::attachments::Attachments;
 use ostrel_core::call_authz::CallAuthz;
 use ostrel_core::cancellation::Cancellations;
 use ostrel_core::dispatch::group_selection::GroupDraw;
-use ostrel_core::dispatch::retry_timers::{RetryTimerQueue, retry_timers};
+use ostrel_core::dispatch::retry_timers::{RetryTimerQueue, RetryTimers, retry_timers};
 use ostrel_core::dispatch::{Dispatcher, WAITER_CAP, Waiters};
 use ostrel_core::jitter::IntervalJitter;
 use ostrel_core::metrics::{BuildInfo, Metrics};
@@ -40,7 +40,6 @@ use ostrel_core::node_clock::{BACKEND_TIME_REFRESH_INTERVAL, NodeClock};
 use ostrel_core::node_lease::NodeLease;
 use ostrel_core::reapers::Reapers;
 use ostrel_core::responders::{ResponderSessions, wake_channel};
-use ostrel_core::retry_arming_backend::RetryArmingBackend;
 use ostrel_core::retry_decision::BackoffDraw;
 use ostrel_core::sdk_support::SupportWindow;
 use ostrel_core::span_id_draw::SpanIdDraw;
@@ -256,10 +255,9 @@ async fn starting(
         },
     ));
     let (timers, retry_queue) = retry_timers();
-    let arming: &'static dyn Backend =
-        Box::leak(Box::new(RetryArmingBackend::new(unmeasured, timers)));
+    let retry_timers = timers.clone();
     let backend: &'static dyn Backend = Box::leak(Box::new(MeteredBackend::new(
-        arming,
+        unmeasured,
         clock,
         Arc::clone(&metrics),
     )));
@@ -316,6 +314,7 @@ async fn starting(
         stop: switch.stopper(),
         metrics: Arc::clone(&metrics),
         retry_queue,
+        retry_timers: timers,
     });
     tokio::pin!(loops);
     let mut housekeeping = Housekeeping::new(switch, loops);
@@ -388,10 +387,12 @@ async fn starting(
             .measured_by(Arc::clone(&metrics))
             .backing_off_by(BackoffDraw::UNIFORM)
             .drawing_span_ids_by(SpanIdDraw::RANDOM)
+            .arming_retries_on(retry_timers.clone())
             .holding_waiters(waiters),
         ));
         let waiting = Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM)
             .backing_off_by(BackoffDraw::UNIFORM)
+            .arming_retries_on(retry_timers.clone())
             .holding(waiters);
         let waiters_stop = ports.signal();
         let notified = backend.capabilities().notifications;
@@ -425,6 +426,7 @@ async fn starting(
             )
             .backing_off_by(BackoffDraw::UNIFORM)
             .drawing_span_ids_by(SpanIdDraw::RANDOM)
+            .arming_retries_on(retry_timers.clone())
             .waking_waiting_calls(&config.housekeeping, wake_requests),
         ));
         let waking = ports.signal();
@@ -559,6 +561,7 @@ struct Loops<'a> {
     stop: Stopper,
     metrics: Arc<Metrics>,
     retry_queue: RetryTimerQueue,
+    retry_timers: RetryTimers,
 }
 
 /// Every loop a node runs while it serves, driven together until the housekeeping switch is flipped. The
@@ -580,11 +583,13 @@ async fn housekeeping_loops(loops: Loops<'_>) {
         stop,
         metrics,
         retry_queue,
+        retry_timers,
     } = loops;
     let reapers = Reapers::new(
         backend,
         Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM)
-            .backing_off_by(BackoffDraw::UNIFORM),
+            .backing_off_by(BackoffDraw::UNIFORM)
+            .arming_retries_on(retry_timers),
         &config.housekeeping,
         IntervalJitter::UNIFORM,
     )

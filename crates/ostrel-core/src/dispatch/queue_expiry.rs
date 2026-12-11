@@ -12,6 +12,7 @@ use ostrel_proto::identifiers::{AttemptRef, Branch, CallId, GroupName, GroupName
 use super::group_selection::{GroupDraw, GroupSelection, GroupSelectionError};
 use super::op_of;
 use super::pre_claim::PreClaimOutcome;
+use super::retry_timers::RetryTimers;
 use crate::attempt_end::{allows_retries, next_after};
 use crate::node_clock::instant_after;
 use crate::retry_decision::BackoffDraw;
@@ -85,6 +86,7 @@ pub async fn expire_unclaimed(
     attempt: &AttemptRef,
     draw: &BackoffDraw<'_>,
     reselection: &Reselection<'_>,
+    retries: &RetryTimers,
 ) -> Result<QueueExpiry, QueueExpiryError> {
     let call_id = attempt.call_id;
     let Some(record) = backend.call(&call_id).await? else {

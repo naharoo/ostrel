@@ -1,3 +1,4 @@
+use crate::dispatch::retry_timers::RetryTimers;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -871,6 +872,7 @@ async fn an_at_least_once_wait_that_ends_ends_the_first_attempt_queued_for_any_g
         &attempt,
         &BackoffDraw::UNIFORM,
         &crate::test_support::RESELECTING_THE_FIRST,
+        &RetryTimers::disconnected(),
     )
     .await
     .expect("the queue expiry ends the call");
@@ -1076,4 +1078,60 @@ async fn one_wake_of_an_op_reads_ten_pages_and_leaves_the_rest_to_the_wait_reape
         .filter(|call_id| fixture.backend.state_of(call_id) == Some(CallState::Waiting))
         .count();
     assert_eq!(still_waiting, 5, "the calls after the tenth page wait on");
+}
+
+mod arming {
+    use super::*;
+    use crate::dispatch::retry_timers::{ArmedRetry, retry_timers};
+
+    #[tokio::test]
+    async fn a_wait_that_ends_in_a_retry_arms_the_timer_of_its_retry() {
+        let (fixture, backend_time) = patient(PATIENT_RETRYING).await;
+        waiting(&fixture).await;
+        let (entry, _) = wait_entry(&fixture).expect("a waiting call has a Wait entry");
+        backend_time.advance(WAIT).unwrap();
+        let retry_at = after(
+            Ts::try_from(fixture.backend.now_micros()).expect("the test instant is valid"),
+            Duration::from_secs(1),
+        );
+        let (retries, mut queue) = retry_timers();
+
+        let dispatched = dispatcher(&fixture, first())
+            .arming_retries_on(retries)
+            .wait_due(&entry, fixture.admitted.call_id)
+            .await
+            .expect("the wait ends");
+
+        assert_eq!(
+            dispatched,
+            Dispatched::Retried(PreClaimOutcome::NoResponders)
+        );
+        assert_eq!(
+            queue.armed_so_far(),
+            vec![ArmedRetry {
+                call_id: fixture.admitted.call_id,
+                branch: Branch::Unicast,
+                attempt: AttemptNumber::try_from(2)
+                    .expect("the retry of the first attempt is the second"),
+                at: retry_at,
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_wait_that_ends_the_call_arms_nothing() {
+        let (fixture, backend_time) = patient(PATIENT_SINGLE_ATTEMPT).await;
+        waiting(&fixture).await;
+        let (entry, _) = wait_entry(&fixture).expect("a waiting call has a Wait entry");
+        backend_time.advance(WAIT).unwrap();
+        let (retries, mut queue) = retry_timers();
+
+        dispatcher(&fixture, first())
+            .arming_retries_on(retries)
+            .wait_due(&entry, fixture.admitted.call_id)
+            .await
+            .expect("the wait ends");
+
+        assert_eq!(queue.armed_so_far(), Vec::new());
+    }
 }

@@ -1,3 +1,4 @@
+use crate::dispatch::retry_timers::RetryTimers;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -1162,6 +1163,7 @@ async fn the_queue_expiry_of_a_branch_looks_only_at_the_group_of_that_branch() {
         &queued,
         &BackoffDraw::UNIFORM,
         &crate::test_support::RESELECTING_THE_FIRST,
+        &RetryTimers::disconnected(),
     )
     .await
     .expect("the expiry is handled");

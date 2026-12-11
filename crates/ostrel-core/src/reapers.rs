@@ -336,6 +336,7 @@ impl<'a> Reapers<'a> {
                     attempt,
                     &self.dispatcher.backoff(),
                     &self.dispatcher.reselection(),
+                    self.dispatcher.retries(),
                 )
                 .await?,
             ),
@@ -347,6 +348,7 @@ impl<'a> Reapers<'a> {
                         attempt,
                         &self.dispatcher.backoff(),
                         &self.dispatcher.span_ids(),
+                        self.dispatcher.retries(),
                     )
                     .await?,
                 )

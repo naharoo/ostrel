@@ -13,6 +13,7 @@ use ostrel_registry::schema_validation::PayloadSchema;
 use prost_reflect::DescriptorPool;
 
 use crate::attempt_end::{allows_retries, next_after};
+use crate::dispatch::retry_timers::RetryTimers;
 use crate::retry_decision::BackoffDraw;
 
 use super::result::{
@@ -118,6 +119,7 @@ pub async fn complete_attempt(
     attempt: &AttemptRef,
     reported: ReportedResult,
     draw: &BackoffDraw<'_>,
+    retries: &RetryTimers,
 ) -> Result<(), ResultRefused> {
     let call_id = attempt.call_id;
     let record = backend
@@ -161,7 +163,7 @@ pub async fn complete_attempt(
         ),
         None => Next::Final,
     };
-    record_result(backend, attempt, result, next).await
+    record_result(backend, attempt, result, next, retries).await
 }
 
 /// The outcome of an attempt whose result the policy may retry: a declared error the handler marked retryable,
@@ -258,6 +260,7 @@ async fn record_result(
     attempt: &AttemptRef,
     result: AttemptResult,
     next: Next,
+    retries: &RetryTimers,
 ) -> Result<(), ResultRefused> {
     match backend
         .complete(attempt, result, next)

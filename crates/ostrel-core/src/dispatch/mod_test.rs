@@ -1,3 +1,4 @@
+use crate::dispatch::retry_timers::RetryTimers;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -1788,6 +1789,7 @@ mod retries {
             &attempt,
             &BackoffDraw::UNIFORM,
             &crate::test_support::RESELECTING_THE_FIRST,
+            &RetryTimers::disconnected(),
         )
         .await
         .expect("the expiry is handled");
@@ -1934,6 +1936,7 @@ mod retries {
             &attempt,
             &BackoffDraw::UNIFORM,
             &crate::test_support::RESELECTING_THE_FIRST,
+            &RetryTimers::disconnected(),
         )
         .await
         .expect("the expiry is handled");
@@ -2024,6 +2027,7 @@ mod retries {
             &retry,
             &BackoffDraw::UNIFORM,
             &crate::test_support::RESELECTING_THE_FIRST,
+            &RetryTimers::disconnected(),
         )
         .await
         .expect("the expiry is handled");
@@ -2081,6 +2085,7 @@ mod retries {
             &retry,
             &BackoffDraw::UNIFORM,
             &crate::test_support::RESELECTING_THE_FIRST,
+            &RetryTimers::disconnected(),
         )
         .await
         .expect("the expiry is handled");
@@ -2318,6 +2323,7 @@ mod retries {
             &fixture.attempt,
             &BackoffDraw::UNIFORM,
             &SpanIdDraw { below: &|_bound| 0 },
+            &RetryTimers::disconnected(),
         )
         .await
         .expect("the lost lease ends the attempt");
@@ -2364,6 +2370,7 @@ mod retries {
             &fixture.attempt,
             &BackoffDraw::UNIFORM,
             &SpanIdDraw { below: &|_bound| 0 },
+            &RetryTimers::disconnected(),
         )
         .await
         .expect("the lost lease ends the attempt");

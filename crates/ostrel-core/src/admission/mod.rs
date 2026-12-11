@@ -50,6 +50,7 @@ use crate::admission::rejection::{AdmissionError, Rejection};
 use crate::admission::request_hash::request_hash;
 use crate::admission::request_payload::validate_request;
 use crate::dispatch::DispatchPlan;
+use crate::dispatch::retry_timers::RetryTimers;
 use crate::dispatch::{DispatchableCall, Dispatcher, GroupDraw, GroupSelection, Waiters};
 use crate::metrics::{DedupResult, Metrics};
 use crate::node_clock::{NodeClock, instant_after, system_time};
@@ -121,6 +122,7 @@ pub struct AdmissionPipeline<'a> {
     waiters: Option<&'a Waiters>,
     backoff: BackoffDraw<'a>,
     span_ids: SpanIdDraw<'a>,
+    retries: RetryTimers,
 }
 
 impl<'a> AdmissionPipeline<'a> {
@@ -154,6 +156,7 @@ impl<'a> AdmissionPipeline<'a> {
             waiters: None,
             backoff: BackoffDraw::UNIFORM,
             span_ids: SpanIdDraw::RANDOM,
+            retries: RetryTimers::disconnected(),
         }
     }
 
@@ -170,6 +173,13 @@ impl<'a> AdmissionPipeline<'a> {
     #[must_use]
     pub fn backing_off_by(mut self, backoff: BackoffDraw<'a>) -> Self {
         self.backoff = backoff;
+        self
+    }
+
+    /// The retries of the calls this pipeline dispatches are handed to `retries`, which a node's timers serve.
+    #[must_use]
+    pub fn arming_retries_on(mut self, retries: RetryTimers) -> Self {
+        self.retries = retries;
         self
     }
 
@@ -288,7 +298,8 @@ impl<'a> AdmissionPipeline<'a> {
             GroupDraw::UNIFORM,
         )
         .backing_off_by(self.backoff)
-        .drawing_span_ids_by(self.span_ids);
+        .drawing_span_ids_by(self.span_ids)
+        .arming_retries_on(self.retries.clone());
         let dispatcher = match self.waiters {
             Some(waiters) => dispatcher.holding(waiters),
             None => dispatcher,

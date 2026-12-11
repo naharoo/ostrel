@@ -93,6 +93,11 @@ pub fn retry_timers() -> (RetryTimers, RetryTimerQueue) {
 }
 
 impl RetryTimers {
+    /// Timers nobody serves: what a retry arms is dropped. A node that runs no retry timers is built with it.
+    pub fn disconnected() -> Self {
+        retry_timers().0
+    }
+
     /// Starts the timer of `retry`.
     pub fn arm(&self, retry: ArmedRetry) {
         if self.armed.send(retry).is_err() {

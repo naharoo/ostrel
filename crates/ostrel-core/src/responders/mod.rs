@@ -50,6 +50,7 @@ pub use self::result::ReportedResult;
 pub use self::serve_rule::{ServeDenied, authorize_serve};
 pub use self::session_token::{SessionToken, Unauthenticated};
 pub use self::settings::{Capacity, InstanceLabels, InstanceLabelsError};
+use crate::dispatch::retry_timers::RetryTimers;
 use crate::dispatch::{Dispatcher, GroupDraw};
 use crate::node_clock::NodeClock;
 use crate::retry_decision::BackoffDraw;
@@ -185,6 +186,7 @@ pub struct ResponderSessions<'a> {
     waking: Option<Waking>,
     backoff: BackoffDraw<'a>,
     span_ids: SpanIdDraw<'a>,
+    retries: RetryTimers,
 }
 
 struct Waking {
@@ -223,7 +225,14 @@ impl<'a> ResponderSessions<'a> {
             waking: None,
             backoff: BackoffDraw::UNIFORM,
             span_ids: SpanIdDraw::RANDOM,
+            retries: RetryTimers::disconnected(),
         }
+    }
+
+    /// Hands the retries the results of this node's responders schedule to `retries`, which a node's timers serve.
+    #[must_use]
+    pub fn arming_retries_on(self, retries: RetryTimers) -> Self {
+        Self { retries, ..self }
     }
 
     /// Draws the jitter of the backoff of the retry a result asks for, and of the calls this node dispatches
@@ -385,7 +394,8 @@ impl<'a> ResponderSessions<'a> {
             &waking.housekeeping,
             GroupDraw::UNIFORM,
         )
-        .backing_off_by(self.backoff);
+        .backing_off_by(self.backoff)
+        .arming_retries_on(self.retries.clone());
         for op in ops {
             if let Err(error) = dispatcher.dispatch_waiting(op).await {
                 tracing::warn!(%op, %error, "the calls waiting for a registered op were not dispatched; their reaper does");
@@ -737,6 +747,7 @@ impl<'a> ResponderSessions<'a> {
             attempt,
             reported,
             &self.backoff,
+            &self.retries,
         )
         .await;
         if matches!(

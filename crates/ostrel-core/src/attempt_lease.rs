@@ -9,6 +9,7 @@ use ostrel_proto::ostrel::Delivery;
 use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 
 use crate::attempt_end::{allows_retries, next_after};
+use crate::dispatch::retry_timers::RetryTimers;
 use crate::retry_decision::BackoffDraw;
 use crate::span_id_draw::SpanIdDraw;
 
@@ -52,6 +53,7 @@ pub async fn lease_lost(
     attempt: &AttemptRef,
     draw: &BackoffDraw<'_>,
     span_ids: &SpanIdDraw<'_>,
+    retries: &RetryTimers,
 ) -> Result<AttemptLeaseEnded, BackendError> {
     let next = continuation(backend, attempt, draw, span_ids).await?;
     let ended = match next {

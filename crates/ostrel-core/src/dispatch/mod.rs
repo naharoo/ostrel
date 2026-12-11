@@ -24,6 +24,7 @@ pub use self::dispatchable_call::{DispatchPlan, DispatchableCall, NotDispatchabl
 pub use self::group_selection::{GroupDraw, GroupSelection, GroupSelectionError};
 pub use self::pre_claim::PreClaimOutcome;
 pub use self::queue_expiry::{QueueExpiry, QueueExpiryError, Reselection, expire_unclaimed};
+use self::retry_timers::RetryTimers;
 pub use self::waiters::{WAITER_CAP, Waiters};
 use crate::attempt_end::next_after;
 use crate::node_clock::{NodeClock, instant_after};
@@ -85,6 +86,7 @@ pub struct Dispatcher<'a> {
     backoff: BackoffDraw<'a>,
     span_ids: SpanIdDraw<'a>,
     waiters: Option<&'a Waiters>,
+    retries: RetryTimers,
 }
 
 impl<'a> Dispatcher<'a> {
@@ -103,7 +105,19 @@ impl<'a> Dispatcher<'a> {
             backoff: BackoffDraw::UNIFORM,
             span_ids: SpanIdDraw::RANDOM,
             waiters: None,
+            retries: RetryTimers::disconnected(),
         }
+    }
+
+    /// Hands the retries this dispatcher's transitions schedule to `retries`, which a node's timers serve.
+    #[must_use]
+    pub fn arming_retries_on(self, retries: RetryTimers) -> Self {
+        Self { retries, ..self }
+    }
+
+    /// The timers the retries of this dispatcher's node are armed on, which its reapers follow.
+    pub fn retries(&self) -> &RetryTimers {
+        &self.retries
     }
 
     /// Draws the jitter of the backoff of every retry this dispatcher schedules from `backoff`, which is the
