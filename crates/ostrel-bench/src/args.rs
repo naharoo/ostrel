@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-const NODE_BINARY: &str = "ostrel-e2e-node";
+const NODE_BINARY: &str = "ostrel";
 const RESPONDER_BINARY: &str = "ostrel-e2e-responder";
 const DEFAULT_CALLS: usize = 2_000;
 /// The connections the parties of a watch share: well under the streams a node accepts on one connection.
