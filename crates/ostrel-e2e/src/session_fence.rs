@@ -121,7 +121,9 @@ pub fn lease_ends_of(call_id: &str, listing: &[String]) -> Vec<u64> {
 /// lease_ttl_micros` or later.
 #[must_use]
 pub fn rebind_floor(clock_before_micros: u64, step_micros: u64, lease_ttl_micros: u64) -> u64 {
-    clock_before_micros.saturating_add(step_micros)
+    clock_before_micros
+        .saturating_add(step_micros)
+        .saturating_add(lease_ttl_micros)
 }
 
 /// Whether `wanted` of the attempt leases listed in `ends` end at `floor` or later: leases rebound by a heartbeat

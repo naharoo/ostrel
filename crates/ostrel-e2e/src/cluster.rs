@@ -384,7 +384,8 @@ impl Cluster {
     /// As [`Cluster::advance_clock_past_the_lease`] for a scenario whose responders that serve `op` also run the
     /// attempts `surviving`. A heartbeat renews the registrations and then rebinds the leases of the attempts it
     /// reports, so the wait after each jump also reads each survivor's attempt lease in the Backend and goes on
-    /// once it ends later than any lease it held before the jump could.
+    /// once it ends at [`crate::session_fence::rebind_floor`] or later: the clock before the jump, the step and
+    /// the lease ttl, an end that only a rebind made after the jump reaches.
     pub async fn advance_clock_past_the_lease_keeping(
         &self,
         op: &str,
@@ -419,19 +420,15 @@ impl Cluster {
         surviving: &[Surviving<'_>],
     ) -> Result<(), ClusterError> {
         let step_micros = u64::try_from(step.as_micros()).unwrap_or(u64::MAX);
-        let mut floors = Vec::with_capacity(surviving.len());
-        for survivor in surviving {
-            let latest = self
-                .redis
-                .attempt_lease_ends(survivor.call_id)
-                .await?
-                .into_iter()
-                .max()
-                .unwrap_or_default();
-            floors.push(latest.saturating_add(step_micros));
-        }
+        let lease_ttl_micros =
+            u64::try_from(self.launch.timing.lease_ttl.as_micros()).unwrap_or(u64::MAX);
+        let floor = crate::session_fence::rebind_floor(
+            self.backend_micros()?,
+            step_micros,
+            lease_ttl_micros,
+        );
         self.advance_clock_renewing(step, op, registrations).await?;
-        for (survivor, floor) in surviving.iter().zip(floors) {
+        for survivor in surviving {
             let seen = std::sync::Mutex::new(Vec::new());
             let waited = until("a surviving attempt's lease rebound", GRACE, || async {
                 let ends = self.redis.attempt_lease_ends(survivor.call_id).await.ok()?;
