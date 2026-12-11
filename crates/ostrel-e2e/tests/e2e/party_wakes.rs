@@ -9,7 +9,7 @@ use ostrel_core::armed_waits::ATTACHMENT_POLL_LABEL;
 use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::interference::Interventions;
 use ostrel_e2e::node_config::Timing;
-use ostrel_e2e::wait::GRACE;
+use ostrel_e2e::wait::{GRACE, until};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::ostrel::gateway::v1::{
     CancelRequest, Executed as WireExecuted, OutcomeCode as WireCode, cancel_request,
@@ -45,6 +45,27 @@ async fn cancelled_through_the_responders_node(
     Ok(())
 }
 
+/// Waits until the node of the parties is subscribed to the channel of the call in Redis. A party opens its watch
+/// within a bound of real time and polls instead where the Backend does not answer in it, so a cancel made before
+/// the subscription would reach no party by notification, and a scenario about the notification would wait for
+/// what no longer comes.
+async fn until_the_call_is_watched(cluster: &ostrel_e2e::cluster::Cluster, call_id: &str) -> Test {
+    until(
+        "the channel of the call having a subscriber",
+        GRACE,
+        || async {
+            let channels = cluster
+                .redis
+                .subscribed_channels(&format!("*{call_id}*"))
+                .await
+                .ok()?;
+            (!channels.is_empty()).then_some(())
+        },
+    )
+    .await?;
+    Ok(())
+}
+
 fn options(poll_interval: Duration) -> ClusterOptions {
     let mut manual = on_a_manual_clock(NODES);
     manual.extra.interference = true;
@@ -72,6 +93,7 @@ async fn a_cancel_answers_the_caller_and_an_attached_duplicate_by_its_notificati
     let mut duplicate = raw.invoke();
     duplicate.send(create_header_frame(&order)).await?;
     let joined = accepted_frame(&mut duplicate).await?;
+    until_the_call_is_watched(&cluster, &first.call_id).await?;
 
     cancelled_through_the_responders_node(&cluster, &first.call_id).await?;
     let caller_final = final_of(&mut caller).await?;
@@ -112,6 +134,7 @@ async fn a_cancel_answers_the_caller_and_an_attached_duplicate_by_their_poll_whe
     let mut duplicate = raw.invoke();
     duplicate.send(create_header_frame(&order)).await?;
     let joined = accepted_frame(&mut duplicate).await?;
+    until_the_call_is_watched(&cluster, &first.call_id).await?;
     let launch = cluster
         .nodes
         .get(PARTY_NODE)
