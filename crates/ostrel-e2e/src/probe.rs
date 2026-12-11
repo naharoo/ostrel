@@ -46,8 +46,9 @@ impl Drop for Served {
     }
 }
 
-/// Serves `listener`: the line `loops` is answered by what `source` returns when it is called after the line was
-/// read, the line `advance` runs `advance` and is answered `done`, any other line is refused. One thread blocks in
+/// Serves `listener` for the launch `token`: the line `loops <token>` is answered by what `source` returns when it
+/// is called after the line was read, so that a probe that took the port of a dead launch refuses the ask meant
+/// for that launch, the line `advance` runs `advance` and is answered `done`, any other line is refused. One thread blocks in
 /// `accept` and one thread serves each connection, so that an `advance` that waits holds no ask back.
 pub fn serve(
     listener: &TcpListener,
@@ -55,8 +56,8 @@ pub fn serve(
     source: Arc<dyn Fn() -> Answer + Send + Sync>,
     advance: Arc<dyn Fn() + Send + Sync>,
 ) -> std::io::Result<Served> {
-    let _ = token;
     let listener = listener.try_clone()?;
+    let asked = format!("{LOOPS} {token}");
     let port = listener.local_addr()?.port();
     let stopped = Arc::new(AtomicBool::new(false));
     let stopping = Arc::clone(&stopped);
@@ -71,7 +72,8 @@ pub fn serve(
                     continue;
                 };
                 let (source, advance) = (Arc::clone(&source), Arc::clone(&advance));
-                std::thread::spawn(move || serve_connection(stream, &*source, &*advance));
+                let asked = asked.clone();
+                std::thread::spawn(move || serve_connection(stream, &asked, &*source, &*advance));
             }
         })?;
     Ok(Served { port, stopped })
@@ -79,6 +81,7 @@ pub fn serve(
 
 fn serve_connection(
     mut stream: TcpStream,
+    asked: &str,
     source: &(dyn Fn() -> Answer + Send + Sync),
     advance: &(dyn Fn() + Send + Sync),
 ) {
@@ -88,7 +91,7 @@ fn serve_connection(
     }
     let line = line.trim_end();
     let reply = match line {
-        LOOPS => encode_answer(&source()),
+        line if line == asked => encode_answer(&source()),
         ADVANCE => {
             advance();
             "done\n".to_owned()
@@ -100,11 +103,10 @@ fn serve_connection(
 
 /// Asks the probe at `port` for the loops and the tallies of its node.
 pub fn ask(port: u16, token: &str) -> Result<Answer, ProbeError> {
-    let _ = token;
     let mut stream = connect(port)?;
     stream
         .set_read_timeout(Some(ANSWER_BOUND))
-        .and_then(|()| stream.write_all(format!("{LOOPS}\n").as_bytes()))
+        .and_then(|()| stream.write_all(format!("{LOOPS} {token}\n").as_bytes()))
         .map_err(|error| io_error(&error))?;
     let mut text = String::new();
     stream
