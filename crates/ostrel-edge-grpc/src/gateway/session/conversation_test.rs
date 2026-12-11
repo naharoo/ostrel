@@ -17,6 +17,7 @@ use tonic::Code;
 
 use super::*;
 use crate::gateway::frame_stream::FRAME_BUFFER;
+use crate::gateway::handed_waits::HandedWait;
 use crate::gateway::session::frames::wire_attempt;
 use crate::gateway::test_support::{
     FakeNode, Quiet, ResponderSession, attempt_of, capturing_logs, deadline, hello, hello_listing,
@@ -24,6 +25,7 @@ use crate::gateway::test_support::{
     registered as registration, registered_with_room_for, session_frame, session_frame_of_result,
     session_token, spent_token,
 };
+use crate::gateway::waits::Waits;
 
 /// Long enough for the claims of a Session to come due several times over.
 const FOUR_CLAIM_INTERVALS: Duration = Duration::from_secs(4);
@@ -1450,6 +1452,54 @@ async fn a_claim_whose_answer_was_lost_and_is_repeated_empty_after_a_drain_leave
         "Drained waited for the repeated claim"
     );
     assert_the_repeat_is_the_same_claim(&node);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_claim_tick_of_a_session_is_the_wait_it_was_handed() {
+    let ticks = HandedWait::new();
+    let node = FakeNode::new()
+        .claiming_every(Duration::from_secs(7))
+        .waiting_on(Waits {
+            claim: ticks.wait(),
+            ..Waits::on_runtime()
+        });
+    node.will_claim(Err(answer_lost()))
+        .will_claim(Err(answer_lost()));
+    let mut session = acknowledged_session(&node).await;
+    node.will_register(Ok(registration()));
+    session.send(grant(1)).await;
+    session
+        .send(session_frame(Client::Register(register())))
+        .await;
+    assert!(matches!(
+        session.next_frame().await.frame,
+        Some(Server::Registered(_))
+    ));
+    assert_eq!(
+        node.asked().claimed,
+        vec![reg_id()],
+        "the claim of the grant was made, and no tick has ended"
+    );
+
+    assert_eq!(
+        ticks.asked_at_least(1).await,
+        vec![Duration::from_secs(7)],
+        "the Session waits one claim interval on the wait it was handed"
+    );
+    ticks.end(0);
+    assert_eq!(
+        ticks.asked_at_least(2).await,
+        vec![Duration::from_secs(7), Duration::from_secs(7)],
+        "once the tick came the Session waits the interval again"
+    );
+    session.hang_up();
+
+    assert!(session.ended().await);
+    assert_eq!(
+        node.asked().claimed,
+        vec![reg_id(), reg_id()],
+        "the claim whose answer was lost is repeated at the tick, and at no other time"
+    );
 }
 
 #[tokio::test(start_paused = true)]
