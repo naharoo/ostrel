@@ -475,6 +475,14 @@ impl ConfigOptions {
         if self.group_max_in_flight == Some(0) {
             return Err(OptionsError::ZeroGroupLimit);
         }
+        if self.caps.max_timeout == Some(Duration::ZERO) {
+            return Err(OptionsError::ZeroInterval { name: "max_timeout" });
+        }
+        if self.caps.max_retry_attempts == Some(0) {
+            return Err(OptionsError::ZeroLimit {
+                limit: "max_retry_attempts",
+            });
+        }
         if self.op_timeout == Some(Duration::ZERO) {
             return Err(OptionsError::ZeroInterval { name: "op_timeout" });
         }
@@ -694,6 +702,22 @@ impl ConfigOptions {
                 4,
                 &format!("default_cancel: {}", yaml_string(cancel)),
             );
+        }
+        yaml
+    }
+
+    /// The `caps` section, or nothing when no cap is set.
+    pub(crate) fn caps_section(&self) -> String {
+        let mut yaml = String::new();
+        if self.caps == Caps::default() {
+            return yaml;
+        }
+        push_line(&mut yaml, 0, "caps:");
+        if let Some(timeout) = self.caps.max_timeout {
+            push_line(&mut yaml, 2, &format!("max_timeout: {}ms", timeout.as_millis()));
+        }
+        if let Some(attempts) = self.caps.max_retry_attempts {
+            push_line(&mut yaml, 2, &format!("max_retry_attempts: {attempts}"));
         }
         yaml
     }

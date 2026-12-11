@@ -654,6 +654,21 @@ impl Cluster {
         Ok(self.nodes.len() - 1)
     }
 
+    /// Starts one more node on `options`, which may differ from the options of the other nodes in the caps it
+    /// reads at start, and answers its index. The other nodes, and the nodes started after, keep the options the
+    /// cluster was started with. The options must name the same clients and signing keys as the cluster's, or the
+    /// node refuses the tokens of the others.
+    pub async fn spawn_node_with_options(
+        &mut self,
+        options: crate::config_options::ConfigOptions,
+    ) -> Result<usize, ClusterError> {
+        let mut launch = self.launch.clone();
+        launch.extra.options = options;
+        let node = Node::start(&launch, self.redis.url()).await?;
+        self.nodes.push(node);
+        Ok(self.nodes.len() - 1)
+    }
+
     /// Replaces the node at `index` with one started on `signing_keys`, as a rolling restart onto a new key set
     /// does: the old node is asked to drain and must exit zero before the new one starts. Every node started
     /// from now on gets the same keys.
