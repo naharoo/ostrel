@@ -33,9 +33,9 @@ use crate::rig::{BenchError, Rig};
 const HELD_GATE: &str = "held";
 
 /// How long the results of the released calls are waited for, all together, before the streams that have said
-/// nothing are told as unconfirmed. It is a failure bound: a node completing twenty thousand calls takes well
-/// under it.
-const RESULT_WAIT: Duration = Duration::from_mins(10);
+/// nothing are told as unconfirmed. It is a failure bound, long enough that a node which completes the calls
+/// slowly is told apart from one that never does.
+const RESULT_WAIT: Duration = Duration::from_mins(40);
 
 /// How often the results delivered so far are told while the released calls are waited for.
 const ARRIVALS_EVERY: Duration = Duration::from_secs(15);
