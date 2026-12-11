@@ -6,6 +6,7 @@ pub mod caller;
 pub mod caller_options;
 pub mod custom_metadata;
 pub mod idempotency_key;
+mod joined_call;
 pub mod op_expressions;
 pub mod op_resolution;
 pub mod rejection;
@@ -19,7 +20,7 @@ use std::time::Duration;
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Backend;
 pub use ostrel_backend::types::GroupLimits;
-use ostrel_backend::types::{Admission, DedupRecordState, DedupSpec, NewCall};
+use ostrel_backend::types::{Admission, DedupRecordState, DedupSpec, NewCall, RevisionNumber};
 use ostrel_config::{HousekeepingConfig, ListenerConfig, MetadataConfig, QuotaConfig};
 use ostrel_proto::identifiers::{CallId, GroupName, NodeId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Identity, TraceContext};
@@ -27,7 +28,7 @@ use ostrel_proto::ostrel::group_selection;
 use ostrel_proto::ostrel::internal::v1::{
     CallMetadata, CallRecordInit, ForwardBlob, PolicySnapshot,
 };
-use ostrel_registry::latest_revisions::LatestRevisions;
+use ostrel_registry::latest_revisions::{LatestRevisions, LoadedOp};
 use ostrel_registry::op_policy::EffectiveOpPolicy;
 use prost::Message as _;
 use prost_reflect::DynamicMessage;
@@ -42,6 +43,7 @@ use crate::admission::caller_options::{
 };
 use crate::admission::custom_metadata::validate_metadata;
 use crate::admission::idempotency_key::{IdempotencyKey, key_of_call, require_key};
+use crate::admission::joined_call::JoinedValues;
 use crate::admission::op_expressions::{
     CallContext, authorize_call, resolve_scope, resolve_target,
 };
@@ -400,7 +402,7 @@ impl<'a> AdmissionPipeline<'a> {
         };
         self.dedup_observed(&op.id, answer, claim.is_some());
         let waits_on = self.joined(answer, call_id, &op).await?;
-        Ok(AdmittedCall {
+        let admitted = AdmittedCall {
             call_id: waits_on.call_id(),
             op: op.id.clone(),
             revision: op.revision.meta().revision.get(),
@@ -415,7 +417,70 @@ impl<'a> AdmissionPipeline<'a> {
             selection,
             group_limits,
             plan,
-        })
+        };
+        self.told_of_the_joined_call(admitted, waits_on, &op).await
+    }
+
+    /// Replaces what `admitted` says of the call with what the call it joined was admitted under, as its
+    /// record stores it, and ends the caller's deadline no later than the call's. A call this node cannot
+    /// read, or one whose revision the node cannot read, is never told the current policy in its place: the
+    /// first ends the admission, the second is not told the call is deprecated.
+    async fn told_of_the_joined_call(
+        &self,
+        mut admitted: AdmittedCall,
+        waits_on: WaitsOn,
+        op: &ResolvedOp,
+    ) -> Result<AdmittedCall, AdmissionError> {
+        let WaitsOn::Joined(joined) = waits_on else {
+            return Ok(admitted);
+        };
+        let (values, revision) = match self.joined_values(joined).await {
+            Ok(read) => read,
+            Err(refusal) => return Err(self.duplicate_refused(refusal, op)),
+        };
+        admitted.deprecated = self.deprecated_under(revision, op).await;
+        admitted.revision = values.revision;
+        admitted.effective_timeout = values.effective_timeout;
+        admitted.effective_wait_for_responder = values.effective_wait_for_responder;
+        admitted.effective_max_attempts = values.effective_max_attempts;
+        admitted.effective_attempt_timeout = values.effective_attempt_timeout;
+        admitted.deadline = values.deadline_of_joiner(admitted.deadline);
+        Ok(admitted)
+    }
+
+    /// The values the call `joined` was admitted under, and its revision as a number, read from its record.
+    async fn joined_values(
+        &self,
+        joined: CallId,
+    ) -> Result<(JoinedValues, RevisionNumber), AdmissionError> {
+        let record = match self.backend.call(&joined).await {
+            Ok(Some(record)) => record,
+            Ok(None) => return Err(AdmissionError::BackendContradicted { call_id: joined }),
+            Err(_unreadable) => return Err(AdmissionError::BackendAmbiguous { call_id: joined }),
+        };
+        let values = JoinedValues::of_record(&record)
+            .ok_or(AdmissionError::BackendContradicted { call_id: joined })?;
+        let revision = RevisionNumber::try_from(values.revision)
+            .map_err(|_invalid| AdmissionError::BackendContradicted { call_id: joined })?;
+        Ok((values, revision))
+    }
+
+    /// Whether `op` is deprecated in `revision`. A revision the node cannot read, by a failed read of the Backend
+    /// as by its absence, is not reported deprecated: the flag only warns.
+    async fn deprecated_under(&self, revision: RevisionNumber, op: &ResolvedOp) -> bool {
+        match self
+            .latest
+            .admitted_revision(self.backend, op.id.package(), revision)
+            .await
+        {
+            Ok(read) => read
+                .and_then(|loaded| loaded.op(&op.id).map(LoadedOp::is_deprecated))
+                .unwrap_or(false),
+            Err(error) => {
+                tracing::warn!(%error, %revision, "the revision of a joined call could not be read; it is not reported deprecated");
+                false
+            }
+        }
     }
 
     /// What is left of the call's time at Backend time as this node reads it now: the steps before the first
@@ -456,11 +521,15 @@ impl<'a> AdmissionPipeline<'a> {
         }
     }
 
-    /// How the call that holds the key ended, for the duplicate that finds its result gone. An original the Backend
-    /// does not confirm leaves the duplicate with the `INTERNAL` its caller gets and no call of its own to count it
-    /// when it ends, so it is counted here.
+    /// How the call that holds the key ended, for the duplicate that finds its result gone.
     async fn result_expired(&self, original: CallId, op: &ResolvedOp) -> AdmissionError {
         let error = self.original_ended(original).await;
+        self.duplicate_refused(error, op)
+    }
+
+    /// `error`, the refusal of a duplicate. A call the Backend does not confirm leaves the duplicate with the
+    /// `INTERNAL` its caller gets and no call of its own to count it when it ends, so it is counted here.
+    fn duplicate_refused(&self, error: AdmissionError, op: &ResolvedOp) -> AdmissionError {
         if error.counted_outcome().is_none()
             && let Some(metrics) = &self.metrics
         {

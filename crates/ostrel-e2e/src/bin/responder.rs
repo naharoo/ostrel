@@ -7,14 +7,14 @@
 
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use ostrel_e2e::gates::Gates;
 use ostrel_e2e::responder_args::ResponderArgs;
 use ostrel_e2e::responder_process::{NOT_READY_PREFIX, READY_LINE};
 use ostrel_e2e::warehouse::Warehouse;
-use ostrel_sdk::{Client, Config, Credentials, Endpoint};
+use ostrel_sdk::{Client, Config, Credentials, Endpoint, Serve};
 use ostrel_testkit::billing_contract::InvoicesHandler;
 use ostrel_testkit::example_contract::{Notices, NoticesHandler, Orders, OrdersHandler};
 use tokio::io::{AsyncBufReadExt as _, BufReader};
@@ -45,19 +45,18 @@ async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
         Some(token_endpoint) => token_endpoint.parse()?,
         None => endpoint.serving_tokens(),
     };
-    let ahead = Arc::new(AtomicU64::new(args.clock_ahead_ms));
+    let ahead = Arc::new(AtomicI64::new(args.clock_ahead_ms));
     let clock = Arc::clone(&ahead);
     let client = Client::connect_with_clock(
-        &Config {
-            token_endpoint,
+        &Config::new(
             endpoint,
-            credentials: Credentials::ClientSecret {
+            Credentials::ClientSecret {
                 client_id: args.client_id.parse()?,
                 secret: args.secret.clone().try_into()?,
             },
-            certificate_authority: None,
-        },
-        Arc::new(move || SystemTime::now() + Duration::from_millis(clock.load(Ordering::SeqCst))),
+        )
+        .with_token_endpoint(token_endpoint),
+        Arc::new(move || skewed(SystemTime::now(), clock.load(Ordering::SeqCst))),
     )
     .await?;
     let gates = Gates::default();
@@ -90,20 +89,25 @@ async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
         .capacity(args.capacity)
         .drain_timeout(drain_timeout);
     let serving = if args.shipping {
-        serving
+        let shipping = serving
             .and_serve(warehouse.shipping_handlers()?)
             .group(&args.group)
             .capacity(args.capacity)
-            .drain_timeout(drain_timeout)
+            .drain_timeout(drain_timeout);
+        labelled_by_group(shipping, args.group_label_key.as_deref(), &args.group)
     } else {
         serving
     };
     let serving = match &args.second_group {
-        Some(second_group) => serving
-            .and_serve(warehouse_in(second_group, &gates, true).shipping_handlers()?)
-            .group(second_group)
-            .capacity(args.capacity)
-            .drain_timeout(drain_timeout),
+        Some(second_group) => labelled_by_group(
+            serving
+                .and_serve(warehouse_in(second_group, &gates, true).shipping_handlers()?)
+                .group(second_group)
+                .capacity(args.capacity)
+                .drain_timeout(drain_timeout),
+            args.group_label_key.as_deref(),
+            second_group,
+        ),
         None => serving,
     };
     let serving = if args.broadcast {
@@ -133,6 +137,14 @@ async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// The registration just declared, labelled with the name of its group under `key` when the scenario asks for it.
+fn labelled_by_group(serving: Serve, key: Option<&str>, group: &str) -> Serve {
+    match key {
+        Some(key) => serving.label(key, group),
+        None => serving,
+    }
+}
+
 /// The warehouse of the registration in `group`, whose reports name the group when the responder has two.
 fn warehouse_in(group: &str, gates: &Gates, names_group: bool) -> Warehouse {
     let group_named = group.to_owned();
@@ -149,14 +161,20 @@ fn warehouse_in(group: &str, gates: &Gates, names_group: bool) -> Warehouse {
     }
 }
 
-async fn reading_commands(gates: Gates, ahead: Arc<AtomicU64>) {
+/// `now` moved `skew_ms` milliseconds ahead, or behind when negative.
+fn skewed(now: SystemTime, skew_ms: i64) -> SystemTime {
+    let by = Duration::from_millis(skew_ms.unsigned_abs());
+    if skew_ms < 0 { now - by } else { now + by }
+}
+
+async fn reading_commands(gates: Gates, ahead: Arc<AtomicI64>) {
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         if let Some(name) = line.strip_prefix("release ") {
             gates.release(name);
         } else if let Some(milliseconds) = line
             .strip_prefix("advance ")
-            .and_then(|milliseconds| milliseconds.parse::<u64>().ok())
+            .and_then(|milliseconds| milliseconds.parse::<i64>().ok())
         {
             ahead.fetch_add(milliseconds, Ordering::SeqCst);
         } else if line.starts_with("fence ") {

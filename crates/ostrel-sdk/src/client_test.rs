@@ -2,19 +2,20 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ostrel_proto::ostrel::gateway::v1::{
-    CallStatus, Credits, Executed, KeySelector, OutcomeCode, cancel_request,
-    invoke_server_frame::Frame,
+    CallStatus, Credits, KeySelector, cancel_request, invoke_server_frame::Frame,
 };
 use tonic::Code;
 
 use super::*;
 use crate::backoff::ReconnectBackoff;
+use crate::codes::{Executed, OutcomeCode};
 use crate::config::{ClientId, ClientSecret, Credentials};
 use crate::conversation::{KEEPALIVE_INTERVAL, MISSED_KEEPALIVES, ProgressReport};
 use crate::gateway::Following;
 use crate::gateway::Gateway;
 use crate::handle::BranchResult;
 use crate::outcome::{Completion, Interruption, ProtocolViolation, ServerFrameKind, StreamBroken};
+use crate::rpc_code::RpcCode;
 use crate::snapshot::CallState;
 use crate::test_support::{
     Answer, FakeGateway, NOW, accepted, accepted_attaching, at, branch, branch_result, decided,
@@ -159,7 +160,7 @@ async fn a_call_whose_rpc_the_gateway_refuses_is_never_sent_again() {
         failure.interruption(),
         Some(&Interruption::BeforeAccepted {
             cause: StreamBroken::Rpc {
-                code: Code::Unavailable,
+                code: RpcCode::Unavailable,
                 message: "the node is draining".to_owned()
             }
         })
@@ -427,6 +428,79 @@ async fn attaching_to_a_call_no_node_knows_answers_the_refusal() -> Result<(), F
 }
 
 #[tokio::test(start_paused = true)]
+async fn attaching_expecting_an_op_names_it_in_the_header() -> Result<(), Failure> {
+    let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::Silent(vec![accepted(
+        call_id(),
+        at(DEADLINE),
+    )])]);
+    let client = client(&fake, issuing());
+
+    client
+        .attach_expecting(&OP.parse().expect("an op id"), call_id(), None)
+        .await?;
+
+    let attachments = fake.attachments();
+    assert_eq!(attachments.len(), 1);
+    assert_eq!(attachments[0].call_id, CALL);
+    assert_eq!(attachments[0].expected_op, OP);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn attaching_expecting_no_op_names_none_in_the_header() -> Result<(), Failure> {
+    let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::Silent(vec![accepted(
+        call_id(),
+        at(DEADLINE),
+    )])]);
+    let client = client(&fake, issuing());
+
+    client.attach(call_id(), None).await?;
+
+    assert_eq!(fake.attachments()[0].expected_op, "");
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_attach_the_node_refused_for_another_op_reaches_the_caller_as_that_failure()
+-> Result<(), Failure> {
+    use ostrel_proto::ostrel::gateway::v1::{Final, Outcome};
+    let refusal = Frame::Final(Final {
+        outcome: Some(Outcome {
+            code: OutcomeCode::IdempotencyConflict.into(),
+            executed: Executed::No.into(),
+            detail: "the call is of acme.orders.v1.Orders/Create, not of the expected acme.orders.v1.Orders/Amend".to_owned(),
+            detail_code: "ATTACH_OP_MISMATCH".to_owned(),
+            call_id: CALL.to_owned(),
+            ..Outcome::default()
+        }),
+        payload: Vec::new(),
+        branches: Vec::new(),
+    });
+    let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::Closing(vec![refusal])]);
+    let client = client(&fake, issuing());
+
+    let attachment = client
+        .attach_expecting(
+            &"acme.orders.v1.Orders/Amend".parse().expect("an op id"),
+            call_id(),
+            None,
+        )
+        .await?;
+
+    let Attachment::Ended(Completion::Failed(failure)) = attachment else {
+        panic!("a call of another op is refused, got {attachment:?}");
+    };
+    assert_eq!(failure.code(), OutcomeCode::IdempotencyConflict);
+    assert_eq!(failure.executed(), Executed::No);
+    assert_eq!(failure.detail_code(), "ATTACH_OP_MISMATCH");
+    assert_eq!(
+        failure.detail(),
+        "the call is of acme.orders.v1.Orders/Create, not of the expected acme.orders.v1.Orders/Amend"
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
 async fn cancelling_a_call_by_its_id_reaches_the_gateway() -> Result<(), RpcFailed> {
     let fake = FakeGateway::answering(Vec::new()).reporting(vec![Ok(CallStatus {
         call_id: CALL.to_owned(),
@@ -498,7 +572,7 @@ async fn a_status_read_the_gateway_refuses_reports_the_status_it_answered() {
     assert_eq!(
         refused,
         RpcFailed::Refused {
-            code: Code::NotFound,
+            code: RpcCode::NotFound,
             message: "unknown call".to_owned()
         }
     );
@@ -659,7 +733,7 @@ async fn an_attach_the_gateway_refuses_reports_the_status_it_answered() {
         failure.interruption(),
         Some(&Interruption::BeforeAccepted {
             cause: StreamBroken::Rpc {
-                code: Code::PermissionDenied,
+                code: RpcCode::PermissionDenied,
                 message: "the caller may not attach".to_owned()
             }
         })
@@ -973,7 +1047,7 @@ async fn a_keyed_call_whose_rpc_the_gateway_refuses_transiently_is_submitted_aga
         failure.interruption(),
         Some(&Interruption::BeforeAccepted {
             cause: StreamBroken::Rpc {
-                code: Code::PermissionDenied,
+                code: RpcCode::PermissionDenied,
                 message: "no".to_owned()
             }
         })
@@ -1284,7 +1358,7 @@ async fn an_rpc_refusal_is_submitted_again_only_when_it_is_unavailable() {
             failure.interruption(),
             Some(&Interruption::BeforeAccepted {
                 cause: StreamBroken::Rpc {
-                    code,
+                    code: RpcCode::of(code),
                     message: "no".to_owned()
                 }
             }),
@@ -1383,7 +1457,7 @@ async fn a_cancel_by_key_that_finds_no_call_the_caller_may_cancel_answers_not_fo
     assert_eq!(
         failed,
         RpcFailed::Refused {
-            code: Code::NotFound,
+            code: RpcCode::NotFound,
             message: "unknown call".to_owned()
         }
     );
@@ -1409,7 +1483,7 @@ async fn a_cancel_by_key_a_node_does_not_serve_answers_unimplemented_and_is_not_
     assert_eq!(
         failed,
         RpcFailed::Refused {
-            code: Code::Unimplemented,
+            code: RpcCode::Unimplemented,
             message: "cancel by key".to_owned()
         }
     );
@@ -1688,6 +1762,52 @@ async fn a_resubmission_the_gateway_refuses_as_unauthenticated_carries_a_renewed
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_keyed_call_reaches_the_network_at_most_twelve_times_three_for_each_of_four_submissions()
+{
+    let one_submission = || {
+        [
+            Answer::Refused(Code::Unauthenticated, "the token expired"),
+            Answer::NeverWritten,
+            Answer::Closing(Vec::new()),
+        ]
+    };
+    let fake = FakeGateway::answering(
+        (0..4)
+            .flat_map(|_submission| one_submission())
+            .chain([Answer::Closing(vec![
+                accepted_attaching(call_id(), at(DEADLINE)),
+                responded(b"never asked"),
+            ])])
+            .collect(),
+    );
+    let (tokens, asked) = answering_in_turn(
+        (1..=5)
+            .map(|number| Ok(issued(&format!("at-{number}"), 900)))
+            .collect(),
+    );
+    let client = client_with_tokens_waiting(&fake, tokens, Duration::from_secs(1));
+
+    let failure = within_real_time(
+        "a call that every sending fails ends instead of being waited on for ever",
+        client.start(keyed()),
+    )
+    .await
+    .expect_err("no sending of the call is accepted");
+
+    assert_eq!(failure.code(), OutcomeCode::Unavailable);
+    assert_eq!(failure.executed(), Executed::Unknown);
+    assert_eq!(
+        fake.tokens(),
+        vec![
+            "at-1", "at-2", "at-2", "at-2", "at-3", "at-3", "at-3", "at-4", "at-4", "at-4", "at-5",
+            "at-5"
+        ],
+        "twelve sendings, and the token renewed once in each submission"
+    );
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 5);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_resubmission_the_gateway_refuses_as_unauthenticated_twice_reaches_the_caller_and_is_not_tried_again()
  {
     let fake = FakeGateway::answering(vec![
@@ -1713,7 +1833,7 @@ async fn a_resubmission_the_gateway_refuses_as_unauthenticated_twice_reaches_the
         failure.interruption(),
         Some(&Interruption::BeforeAccepted {
             cause: StreamBroken::Rpc {
-                code: Code::Unauthenticated,
+                code: RpcCode::Unauthenticated,
                 message: "the renewed token too".to_owned()
             }
         })
@@ -1763,7 +1883,7 @@ async fn a_cancel_by_key_whose_answer_was_lost_is_asked_once_by_the_sdk_and_agai
     assert_eq!(
         lost,
         RpcFailed::Refused {
-            code: Code::Unavailable,
+            code: RpcCode::Unavailable,
             message: "the answer was lost".to_owned()
         }
     );
@@ -1941,8 +2061,8 @@ async fn attaching_to_a_finished_broadcast_that_failed_answers_its_branches_with
         )),
         Frame::Final(ostrel_proto::ostrel::gateway::v1::Final {
             outcome: Some(ostrel_proto::ostrel::gateway::v1::Outcome {
-                code: OutcomeCode::ResponderFailed as i32,
-                executed: Executed::Yes as i32,
+                code: OutcomeCode::ResponderFailed.into(),
+                executed: Executed::Yes.into(),
                 ..Default::default()
             }),
             payload: Vec::new(),

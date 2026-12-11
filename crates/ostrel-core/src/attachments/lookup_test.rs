@@ -681,3 +681,26 @@ fn the_detail_of_a_call_no_party_may_have_is_the_one_constant_a_cancel_by_key_an
         UNKNOWN_CALL
     );
 }
+
+#[test]
+fn a_refusal_for_another_op_is_an_idempotency_conflict_that_executed_nothing_and_names_both_ops() {
+    let call_id = CallId::generate();
+    let refused = CallRefused::OtherOp {
+        call_id,
+        expected: Box::new("acme.orders.v1.Orders/Amend".parse().expect("an op id")),
+        actual: Box::new("acme.orders.v1.Orders/Create".parse().expect("an op id")),
+    };
+
+    assert_eq!(
+        refused.outcome(),
+        Outcome {
+            code: OutcomeCode::IdempotencyConflict.into(),
+            executed: Executed::No.into(),
+            detail: "the call is of acme.orders.v1.Orders/Create, not of the expected acme.orders.v1.Orders/Amend"
+                .to_owned(),
+            detail_code: "ATTACH_OP_MISMATCH".to_owned(),
+            call_id: call_id.to_string(),
+            ..Outcome::default()
+        }
+    );
+}

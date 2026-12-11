@@ -43,7 +43,17 @@ impl Default for Draft {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum RegistrationError {
+    /// A fault of one registration of a responder that declares several.
+    #[error("registration {position}{}: {source}", in_group(group.as_deref()))]
+    InRegistration {
+        /// The place of the registration among those declared, counted from one.
+        position: usize,
+        /// The group it names, when it names one.
+        group: Option<String>,
+        source: Box<RegistrationError>,
+    },
     #[error("a responder serves in a group, and none was named")]
     GroupMissing,
     #[error("`{group}` is no group name: {source}")]
@@ -65,16 +75,26 @@ pub enum RegistrationError {
     OpListedTwice { op: OpId },
     #[error(transparent)]
     Labels(#[from] InstanceLabelsError),
-    #[error("the contract `{contract}` is registered twice in the group `{group}`")]
+    #[error(
+        "the contract `{contract}` is registered twice in the group `{group}`, by registrations {first} and {second}"
+    )]
     RegistrationRepeated {
         contract: ContractPackage,
         group: GroupName,
+        /// The place of the earlier registration among those declared, counted from one.
+        first: usize,
+        /// The place of the later one.
+        second: usize,
     },
     #[error("the ops of one registration belong to two contracts, `{first}` and `{other}`")]
     OpsOfTwoContracts {
         first: ContractPackage,
         other: ContractPackage,
     },
+}
+
+fn in_group(group: Option<&str>) -> String {
+    group.map_or_else(String::new, |group| format!(" (group `{group}`)"))
 }
 
 /// The registration of a responder: the ops it serves in its group, how many invocations it takes on at once,
@@ -147,6 +167,7 @@ impl Registration {
         self.capacity
     }
 
+    #[cfg(test)]
     pub(crate) fn labels(&self) -> &InstanceLabels {
         &self.labels
     }
@@ -165,6 +186,7 @@ impl Registration {
             capacity: self.capacity.get(),
             descriptor_set: self.descriptor_set.to_vec(),
             descriptor_hash: self.content_hash.to_string(),
+            labels: self.labels.to_wire(),
         }
     }
 }

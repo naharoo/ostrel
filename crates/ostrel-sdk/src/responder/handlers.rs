@@ -20,6 +20,7 @@ type Run = Arc<dyn Fn(Ctx, Vec<u8>) -> HandlerFuture + Send + Sync>;
 
 /// How a handler ended, in the terms the wire speaks: bytes, since the runtime holds no codec.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Handled {
     /// The encoded response of the op.
     Response(Vec<u8>),
@@ -99,7 +100,26 @@ impl std::fmt::Debug for Handler {
     }
 }
 
+/// What a responder is made of: the handlers of a contract, or the reason they could not be made, which the
+/// responder answers when it runs.
+pub trait IntoHandlers {
+    fn into_handlers(self) -> Result<Handlers, HandlersError>;
+}
+
+impl IntoHandlers for Handlers {
+    fn into_handlers(self) -> Result<Handlers, HandlersError> {
+        Ok(self)
+    }
+}
+
+impl IntoHandlers for Result<Handlers, HandlersError> {
+    fn into_handlers(self) -> Result<Handlers, HandlersError> {
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum HandlersError {
     #[error("`{op}` is no op id: {source}")]
     OpUnreadable { op: String, source: OpIdError },

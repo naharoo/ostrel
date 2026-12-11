@@ -687,24 +687,16 @@ impl Cluster {
         let client_id: ClientId = CLIENT_ID.parse().map_err(io_error)?;
         let gateway: Endpoint = endpoint.parse().map_err(io_error)?;
         let tokens: Endpoint = self.node(node).data_endpoint().parse().map_err(io_error)?;
-        Ok(Client::connect(&Config {
-            token_endpoint: tokens.serving_tokens(),
-            endpoint: gateway,
-            credentials: Credentials::ClientSecret { client_id, secret },
-            certificate_authority: None,
-        })
+        Ok(Client::connect(
+            &Config::new(gateway, Credentials::ClientSecret { client_id, secret })
+                .with_token_endpoint(tokens.serving_tokens()),
+        )
         .await?)
     }
 
     async fn connect(endpoint: &str, credentials: Credentials) -> Result<Client, ClusterError> {
         let endpoint: Endpoint = endpoint.parse().map_err(io_error)?;
-        Ok(Client::connect(&Config {
-            token_endpoint: endpoint.serving_tokens(),
-            endpoint,
-            credentials,
-            certificate_authority: None,
-        })
-        .await?)
+        Ok(Client::connect(&Config::new(endpoint, credentials)).await?)
     }
 
     /// Starts a responder process of the group `group` that reaches the cluster through `node`.
@@ -728,7 +720,22 @@ impl Cluster {
     ) -> Result<ResponderProcess, ClusterError> {
         let mut args =
             Self::responder_args(&self.node(node).data_endpoint(), group, capacity, false);
-        args.clock_ahead_ms = u64::try_from(ahead.as_millis()).map_err(io_error)?;
+        args.clock_ahead_ms = i64::try_from(ahead.as_millis()).map_err(io_error)?;
+        Ok(ResponderProcess::start(&self.responder_binary, &args)?)
+    }
+
+    /// Starts a responder process whose clock runs `behind` the clock the nodes read, so that it reads the
+    /// deadline of every attempt it is given `behind` later than the nodes do.
+    pub fn responder_clock_behind(
+        &self,
+        node: usize,
+        group: &str,
+        capacity: u32,
+        behind: Duration,
+    ) -> Result<ResponderProcess, ClusterError> {
+        let mut args =
+            Self::responder_args(&self.node(node).data_endpoint(), group, capacity, false);
+        args.clock_ahead_ms = -i64::try_from(behind.as_millis()).map_err(io_error)?;
         Ok(ResponderProcess::start(&self.responder_binary, &args)?)
     }
 
@@ -831,6 +838,7 @@ impl Cluster {
             token_endpoint: None,
             clock_ahead_ms: 0,
             second_group: None,
+            group_label_key: None,
         }
     }
 

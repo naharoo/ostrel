@@ -2,6 +2,8 @@ use ostrel_core::responders::{RegistrationRequest, ResumeRequest};
 use ostrel_core::sdk_support::SdkSupport;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{Register, Resume, SessionClientFrame};
+use std::collections::BTreeMap;
+use std::collections::HashMap;
 use tonic::Code;
 
 use super::*;
@@ -15,9 +17,6 @@ fn hello() -> wire::Hello {
         sdk_version: "1.9.0".to_owned(),
         protocol: "ostrel.gateway.v1".to_owned(),
         capabilities: vec!["resume".to_owned()],
-        instance_labels: [("zone".to_owned(), "eu-west-1a".to_owned())]
-            .into_iter()
-            .collect(),
         resume: None,
     }
 }
@@ -68,6 +67,7 @@ fn register() -> Register {
         capacity: 2,
         descriptor_set: b"the contract".to_vec(),
         descriptor_hash: "sha256:abc".to_owned(),
+        labels: HashMap::new(),
     }
 }
 
@@ -200,7 +200,29 @@ fn a_register_frame_travels_to_the_core_with_every_value_as_the_responder_wrote_
             capacity: 2,
             descriptor_set: b"the contract".to_vec(),
             descriptor_hash: "sha256:abc".to_owned(),
+            labels: BTreeMap::new(),
         }
+    );
+}
+
+#[test]
+fn the_labels_of_a_register_frame_travel_to_the_core_as_the_responder_wrote_them() {
+    let labelled = Register {
+        labels: [
+            ("color".to_owned(), "red".to_owned()),
+            (String::new(), "nameless".to_owned()),
+        ]
+        .into_iter()
+        .collect(),
+        ..register()
+    };
+
+    assert_eq!(
+        registration(labelled).labels,
+        BTreeMap::from([
+            ("color".to_owned(), "red".to_owned()),
+            (String::new(), "nameless".to_owned()),
+        ])
     );
 }
 

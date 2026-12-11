@@ -25,7 +25,7 @@ use ostrel_proto::ostrel::gateway::v1::{
     Progress as WireProgress, Result as WireResult, attempt_state, invoke_client_frame,
     invoke_server_frame, result as wire_result, session_client_frame, session_server_frame,
 };
-use ostrel_sdk::{CallHandle, CallTimeout, Completion};
+use ostrel_sdk::{CallHandle, Completion};
 use ostrel_testkit::billing_contract::{self, Invoices};
 use ostrel_testkit::broadcast_contract::Notices;
 use ostrel_testkit::example_contract::{Orders, OrdersClient, pb as orders_pb};
@@ -802,7 +802,7 @@ async fn a_generated_client_is_handed_the_reports_of_its_handler_in_the_order_th
             sku: "A-1".to_owned(),
             quantity: 1,
         })
-        .timeout(CallTimeout::try_from(LONGEST_CALL)?)
+        .timeout(LONGEST_CALL)
         .on_progress(move |report| drop(reports.send(report)));
     let call = tokio::spawn(async move { call.await });
     responder

@@ -10,9 +10,10 @@ use std::sync::Arc;
 
 use ostrel_sdk::identifiers::{GroupName, OpId};
 use ostrel_sdk::{
-    BranchResult, BranchStream, Call, CallError, CallTimeout, Client, Collected, Completion, Ctx,
-    DeclaredError, DeclaredReply, Failure, Handled, Handler, HandlerError, Handlers, HandlersError,
-    Interruption, MetadataName, ProgressObserver, ProgressReport, UserToken,
+    Attachment, BranchResult, BranchStream, Call, CallError, CallHandle, CallSnapshot, CallTimeout,
+    CancelError, Client, Collected, Completion, Ctx, DeclaredError, DeclaredReply, Failure, Handled,
+    Handler, HandlerError, Handlers, HandlersError, Interruption, MetadataName, ProgressObserver,
+    ProgressReport, ProtocolViolation, UserToken,
 };
 use prost::Message as _;
 
@@ -22,35 +23,46 @@ pub const CONTENT_HASH: &str = "sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87
 /// The versions of `ostrel-sdk` that read the gateway protocol the way this stub expects.
 pub const REQUIRED_RUNTIME: &str = "^0.1.0";
 
+const _: () = ostrel_sdk::require_runtime(REQUIRED_RUNTIME);
+
 /// What a caller tightens on a call of this contract before awaiting it.
 #[derive(Debug, Default)]
 struct CallOptions {
-    on_behalf_of: Option<UserToken>,
-    timeout: Option<CallTimeout>,
+    on_behalf_of: Option<String>,
+    timeout: Option<std::time::Duration>,
     target_group: Option<GroupName>,
     idempotency_key: Option<String>,
-    metadata: Vec<(MetadataName, String)>,
+    metadata: Vec<(String, String)>,
 }
 
 impl CallOptions {
-    fn apply(self, call: Call) -> Call {
+    fn apply(self, call: Call) -> Result<Call, Interruption> {
         let mut call = call;
         if let Some(key) = self.idempotency_key {
             call = call.idempotency_key(key);
         }
         if let Some(user) = self.on_behalf_of {
+            let user = user.parse::<UserToken>().map_err(|error| Interruption::InvalidRequest {
+                detail: format!("the user token of the call is not valid: {error}"),
+            })?;
             call = call.on_behalf_of(user);
         }
         if let Some(timeout) = self.timeout {
+            let timeout = CallTimeout::try_from(timeout).map_err(|error| Interruption::InvalidRequest {
+                detail: format!("the timeout of the call is not valid: {error}"),
+            })?;
             call = call.timeout(timeout);
         }
         if let Some(group) = self.target_group {
             call = call.target_group(group);
         }
         for (name, value) in self.metadata {
+            let name = name.parse::<MetadataName>().map_err(|error| Interruption::InvalidRequest {
+                detail: format!("the metadata name of the call is not valid: {error}"),
+            })?;
             call = call.metadata(name, value);
         }
-        call
+        Ok(call)
     }
 }
 
@@ -139,6 +151,24 @@ impl OrdersClient {
         }
     }
 
+    /// Joins the call of `acme.orders.v1.Orders/Create` that another stream or another process
+    /// started, or reads how it ended.
+    pub async fn attach_create(
+        &self,
+        call_id: ostrel_sdk::identifiers::CallId,
+    ) -> Result<OrdersCreateAttachment, CallError<OrdersCreateError>> {
+        match self.ostrel.attach_expecting(&self.create, call_id, None).await {
+            Ok(Attachment::Running(handle)) => Ok(OrdersCreateAttachment::Running(OrdersCreateHandle {
+                inner: handle,
+                progress: ProgressObserver::default(),
+            })),
+            Ok(Attachment::Ended(completion)) => Ok(OrdersCreateAttachment::Ended(
+                completed(completion, orders_create_error),
+            )),
+            Err(failure) => Err(CallError::Ostrel(failure)),
+        }
+    }
+
     pub fn amend(&self, request: crate::pb::CreateOrderRequest) -> OrdersAmendCall {
         OrdersAmendCall {
             ostrel: self.ostrel.clone(),
@@ -149,6 +179,24 @@ impl OrdersClient {
         }
     }
 
+    /// Joins the call of `acme.orders.v1.Orders/Amend` that another stream or another process
+    /// started, or reads how it ended.
+    pub async fn attach_amend(
+        &self,
+        call_id: ostrel_sdk::identifiers::CallId,
+    ) -> Result<OrdersAmendAttachment, CallError<OrdersAmendError>> {
+        match self.ostrel.attach_expecting(&self.amend, call_id, None).await {
+            Ok(Attachment::Running(handle)) => Ok(OrdersAmendAttachment::Running(OrdersAmendHandle {
+                inner: handle,
+                progress: ProgressObserver::default(),
+            })),
+            Ok(Attachment::Ended(completion)) => Ok(OrdersAmendAttachment::Ended(
+                completed(completion, orders_amend_error),
+            )),
+            Err(failure) => Err(CallError::Ostrel(failure)),
+        }
+    }
+
     pub fn restock(&self, request: crate::pb::CreateOrderRequest) -> OrdersRestockCall {
         OrdersRestockCall {
             ostrel: self.ostrel.clone(),
@@ -156,6 +204,24 @@ impl OrdersClient {
             request,
             options: CallOptions::default(),
             progress: ProgressObserver::default(),
+        }
+    }
+
+    /// Joins the call of `acme.orders.v1.Orders/Restock` that another stream or another process
+    /// started, or reads how it ended.
+    pub async fn attach_restock(
+        &self,
+        call_id: ostrel_sdk::identifiers::CallId,
+    ) -> Result<OrdersRestockAttachment, CallError<OrdersRestockError>> {
+        match self.ostrel.attach_expecting(&self.restock, call_id, None).await {
+            Ok(Attachment::Running(handle)) => Ok(OrdersRestockAttachment::Running(OrdersRestockHandle {
+                inner: handle,
+                progress: ProgressObserver::default(),
+            })),
+            Ok(Attachment::Ended(completion)) => Ok(OrdersRestockAttachment::Ended(
+                completed(completion, orders_restock_error),
+            )),
+            Err(failure) => Err(CallError::Ostrel(failure)),
         }
     }
 
@@ -170,6 +236,24 @@ impl OrdersClient {
         }
     }
 
+    /// Joins the call of `acme.orders.v1.Orders/Cancel` that another stream or another process
+    /// started, or reads how it ended.
+    pub async fn attach_cancel(
+        &self,
+        call_id: ostrel_sdk::identifiers::CallId,
+    ) -> Result<OrdersCancelAttachment, CallError<OrdersCancelError>> {
+        match self.ostrel.attach_expecting(&self.cancel, call_id, None).await {
+            Ok(Attachment::Running(handle)) => Ok(OrdersCancelAttachment::Running(OrdersCancelHandle {
+                inner: handle,
+                progress: ProgressObserver::default(),
+            })),
+            Ok(Attachment::Ended(completion)) => Ok(OrdersCancelAttachment::Ended(
+                completed(completion, orders_cancel_error),
+            )),
+            Err(failure) => Err(CallError::Ostrel(failure)),
+        }
+    }
+
     pub fn reserve(&self, request: crate::pb::ReserveRequest) -> OrdersReserveCall {
         OrdersReserveCall {
             ostrel: self.ostrel.clone(),
@@ -177,6 +261,24 @@ impl OrdersClient {
             request,
             options: CallOptions::default(),
             progress: ProgressObserver::default(),
+        }
+    }
+
+    /// Joins the call of `acme.orders.v1.Orders/Reserve` that another stream or another process
+    /// started, or reads how it ended.
+    pub async fn attach_reserve(
+        &self,
+        call_id: ostrel_sdk::identifiers::CallId,
+    ) -> Result<OrdersReserveAttachment, CallError<OrdersReserveError>> {
+        match self.ostrel.attach_expecting(&self.reserve, call_id, None).await {
+            Ok(Attachment::Running(handle)) => Ok(OrdersReserveAttachment::Running(OrdersReserveHandle {
+                inner: handle,
+                progress: ProgressObserver::default(),
+            })),
+            Ok(Attachment::Ended(completion)) => Ok(OrdersReserveAttachment::Ended(
+                completed(completion, orders_reserve_error),
+            )),
+            Err(failure) => Err(CallError::Ostrel(failure)),
         }
     }
 
@@ -190,6 +292,24 @@ impl OrdersClient {
         }
     }
 
+    /// Joins the call of `acme.orders.v1.Orders/Track` that another stream or another process
+    /// started, or reads how it ended.
+    pub async fn attach_track(
+        &self,
+        call_id: ostrel_sdk::identifiers::CallId,
+    ) -> Result<OrdersTrackAttachment, CallError<OrdersTrackError>> {
+        match self.ostrel.attach_expecting(&self.track, call_id, None).await {
+            Ok(Attachment::Running(handle)) => Ok(OrdersTrackAttachment::Running(OrdersTrackHandle {
+                inner: handle,
+                progress: ProgressObserver::default(),
+            })),
+            Ok(Attachment::Ended(completion)) => Ok(OrdersTrackAttachment::Ended(
+                completed(completion, orders_track_error),
+            )),
+            Err(failure) => Err(CallError::Ostrel(failure)),
+        }
+    }
+
     pub fn r#move(&self, request: crate::pb::CancelOrderRequest) -> OrdersMoveCall {
         OrdersMoveCall {
             ostrel: self.ostrel.clone(),
@@ -197,6 +317,24 @@ impl OrdersClient {
             request,
             options: CallOptions::default(),
             progress: ProgressObserver::default(),
+        }
+    }
+
+    /// Joins the call of `acme.orders.v1.Orders/Move` that another stream or another process
+    /// started, or reads how it ended.
+    pub async fn attach_move(
+        &self,
+        call_id: ostrel_sdk::identifiers::CallId,
+    ) -> Result<OrdersMoveAttachment, CallError<OrdersMoveError>> {
+        match self.ostrel.attach_expecting(&self.r#move, call_id, None).await {
+            Ok(Attachment::Running(handle)) => Ok(OrdersMoveAttachment::Running(OrdersMoveHandle {
+                inner: handle,
+                progress: ProgressObserver::default(),
+            })),
+            Ok(Attachment::Ended(completion)) => Ok(OrdersMoveAttachment::Ended(
+                completed(completion, orders_move_error),
+            )),
+            Err(failure) => Err(CallError::Ostrel(failure)),
         }
     }
 }
@@ -324,7 +462,11 @@ impl fmt::Display for OrdersCreateError {
     }
 }
 
-impl std::error::Error for OrdersCreateError {}
+impl From<OrdersCreateError> for HandlerError<OrdersCreateError> {
+    fn from(error: OrdersCreateError) -> Self {
+        HandlerError::declared(error)
+    }
+}
 
 fn orders_create_error(error: &DeclaredError) -> Result<OrdersCreateError, Interruption> {
     match error.type_name() {
@@ -371,22 +513,22 @@ pub struct OrdersCreateCall {
 impl OrdersCreateCall {
     /// The end user the call is made for.
     #[must_use]
-    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
-        self.options.on_behalf_of = Some(user);
+    pub fn on_behalf_of(mut self, user: &str) -> Self {
+        self.options.on_behalf_of = Some(user.to_owned());
         self
     }
 
     /// How long the caller gives the call, which only tightens the op's own timeout.
     #[must_use]
-    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
         self.options.timeout = Some(timeout);
         self
     }
 
     /// One metadata entry the responder receives unchanged.
     #[must_use]
-    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
-        self.options.metadata.push((name, value));
+    pub fn metadata(mut self, name: &str, value: &str) -> Self {
+        self.options.metadata.push((name.to_owned(), value.to_owned()));
         self
     }
 
@@ -399,6 +541,36 @@ impl OrdersCreateCall {
         self.progress = ProgressObserver::new(observe);
         self
     }
+
+    fn prepared(self) -> Result<(Client, Call, ProgressObserver), CallError<OrdersCreateError>> {
+        if self.request.order_id.is_empty() {
+            return Err(missing_idempotency_key(Orders::CREATE, "order_id"));
+        }
+        let call = Call::of(self.op, self.request.encode_to_vec())
+            .request_type("acme.orders.v1.CreateOrderRequest".to_owned())
+            .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
+        let call = match self.options.apply(call) {
+            Ok(call) => call.keyed_by_its_request(),
+            Err(interruption) => return Err(interrupted(interruption)),
+        };
+        Ok((self.ostrel, call, self.progress))
+    }
+
+    /// Submits the call and answers once Ostrel accepted it, with the handle that waits for how it
+    /// ends.
+    pub async fn start(self) -> Result<OrdersCreateHandle, CallError<OrdersCreateError>> {
+        let (ostrel, call, progress) = self.prepared()?;
+        match ostrel.start(call).await {
+            Ok(Attachment::Running(inner)) => Ok(OrdersCreateHandle { inner, progress }),
+            Ok(Attachment::Ended(Completion::Failed(failure))) => {
+                Err(CallError::Ostrel(failure))
+            }
+            Ok(Attachment::Ended(_decided)) => Err(interrupted(Interruption::Protocol(
+                ProtocolViolation::CompletedBeforeAccepted,
+            ))),
+            Err(failure) => Err(CallError::Ostrel(failure)),
+        }
+    }
 }
 
 impl IntoFuture for OrdersCreateCall {
@@ -407,19 +579,62 @@ impl IntoFuture for OrdersCreateCall {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            if self.request.order_id.is_empty() {
-                return Err(missing_idempotency_key(Orders::CREATE, "order_id"));
-            }
-            let mut progress = self.progress;
-            let call = Call::of(self.op, self.request.encode_to_vec())
-                .request_type("acme.orders.v1.CreateOrderRequest".to_owned());
-            let call = self.options.apply(call).keyed_by_its_request();
+            let (ostrel, call, mut progress) = self.prepared()?;
             completed(
-                self.ostrel.call_reporting(call, progress.observer()).await,
+                ostrel.call_reporting(call, progress.observer()).await,
                 orders_create_error,
             )
         })
     }
+}
+
+/// A call of `acme.orders.v1.Orders/Create` that Ostrel accepted: it waits for how the call ends,
+/// asks for it to stop, or stops waiting.
+#[derive(Debug)]
+pub struct OrdersCreateHandle {
+    inner: CallHandle,
+    progress: ProgressObserver,
+}
+
+impl OrdersCreateHandle {
+    /// The call a re-attach names and a cancel selects.
+    pub fn call_id(&self) -> ostrel_sdk::identifiers::CallId {
+        self.inner.call_id()
+    }
+
+    /// When the call ends whatever happens.
+    pub fn deadline(&self) -> std::time::SystemTime {
+        self.inner.deadline()
+    }
+
+    /// How the call ended: its response, the error it declares, or the outcome Ostrel ended it with.
+    pub async fn result(
+        mut self,
+    ) -> Result<crate::pb::CreateOrderResponse, CallError<OrdersCreateError>> {
+        completed(
+            self.inner.result_reporting(self.progress.observer()).await,
+            orders_create_error,
+        )
+    }
+
+    /// Asks Ostrel to stop the call, for every party waiting on it. A reason longer than the gateway keeps
+    /// is refused and nothing is sent.
+    pub async fn cancel(&self, reason: &str) -> Result<CallSnapshot, CancelError> {
+        self.inner.cancel_because(reason).await
+    }
+
+    /// Stops waiting for the call without affecting it: it keeps running.
+    pub async fn detach(self) {
+        self.inner.detach().await;
+    }
+}
+
+/// What a caller that joined a call of `acme.orders.v1.Orders/Create` holds: the handle of the
+/// running call, or how it had already ended.
+#[derive(Debug)]
+pub enum OrdersCreateAttachment {
+    Running(OrdersCreateHandle),
+    Ended(Result<crate::pb::CreateOrderResponse, CallError<OrdersCreateError>>),
 }
 
 fn orders_create_reply(error: &OrdersCreateError) -> DeclaredReply {
@@ -486,7 +701,11 @@ impl fmt::Display for OrdersAmendError {
     }
 }
 
-impl std::error::Error for OrdersAmendError {}
+impl From<OrdersAmendError> for HandlerError<OrdersAmendError> {
+    fn from(error: OrdersAmendError) -> Self {
+        HandlerError::declared(error)
+    }
+}
 
 fn orders_amend_error(error: &DeclaredError) -> Result<OrdersAmendError, Interruption> {
     match error.type_name() {
@@ -523,22 +742,22 @@ pub struct OrdersAmendCall {
 impl OrdersAmendCall {
     /// The end user the call is made for.
     #[must_use]
-    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
-        self.options.on_behalf_of = Some(user);
+    pub fn on_behalf_of(mut self, user: &str) -> Self {
+        self.options.on_behalf_of = Some(user.to_owned());
         self
     }
 
     /// How long the caller gives the call, which only tightens the op's own timeout.
     #[must_use]
-    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
         self.options.timeout = Some(timeout);
         self
     }
 
     /// One metadata entry the responder receives unchanged.
     #[must_use]
-    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
-        self.options.metadata.push((name, value));
+    pub fn metadata(mut self, name: &str, value: &str) -> Self {
+        self.options.metadata.push((name.to_owned(), value.to_owned()));
         self
     }
 
@@ -551,6 +770,36 @@ impl OrdersAmendCall {
         self.progress = ProgressObserver::new(observe);
         self
     }
+
+    fn prepared(self) -> Result<(Client, Call, ProgressObserver), CallError<OrdersAmendError>> {
+        if self.request.order_id.is_empty() {
+            return Err(missing_idempotency_key(Orders::AMEND, "order_id"));
+        }
+        let call = Call::of(self.op, self.request.encode_to_vec())
+            .request_type("acme.orders.v1.CreateOrderRequest".to_owned())
+            .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
+        let call = match self.options.apply(call) {
+            Ok(call) => call.keyed_by_its_request(),
+            Err(interruption) => return Err(interrupted(interruption)),
+        };
+        Ok((self.ostrel, call, self.progress))
+    }
+
+    /// Submits the call and answers once Ostrel accepted it, with the handle that waits for how it
+    /// ends.
+    pub async fn start(self) -> Result<OrdersAmendHandle, CallError<OrdersAmendError>> {
+        let (ostrel, call, progress) = self.prepared()?;
+        match ostrel.start(call).await {
+            Ok(Attachment::Running(inner)) => Ok(OrdersAmendHandle { inner, progress }),
+            Ok(Attachment::Ended(Completion::Failed(failure))) => {
+                Err(CallError::Ostrel(failure))
+            }
+            Ok(Attachment::Ended(_decided)) => Err(interrupted(Interruption::Protocol(
+                ProtocolViolation::CompletedBeforeAccepted,
+            ))),
+            Err(failure) => Err(CallError::Ostrel(failure)),
+        }
+    }
 }
 
 impl IntoFuture for OrdersAmendCall {
@@ -559,19 +808,62 @@ impl IntoFuture for OrdersAmendCall {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            if self.request.order_id.is_empty() {
-                return Err(missing_idempotency_key(Orders::AMEND, "order_id"));
-            }
-            let mut progress = self.progress;
-            let call = Call::of(self.op, self.request.encode_to_vec())
-                .request_type("acme.orders.v1.CreateOrderRequest".to_owned());
-            let call = self.options.apply(call).keyed_by_its_request();
+            let (ostrel, call, mut progress) = self.prepared()?;
             completed(
-                self.ostrel.call_reporting(call, progress.observer()).await,
+                ostrel.call_reporting(call, progress.observer()).await,
                 orders_amend_error,
             )
         })
     }
+}
+
+/// A call of `acme.orders.v1.Orders/Amend` that Ostrel accepted: it waits for how the call ends,
+/// asks for it to stop, or stops waiting.
+#[derive(Debug)]
+pub struct OrdersAmendHandle {
+    inner: CallHandle,
+    progress: ProgressObserver,
+}
+
+impl OrdersAmendHandle {
+    /// The call a re-attach names and a cancel selects.
+    pub fn call_id(&self) -> ostrel_sdk::identifiers::CallId {
+        self.inner.call_id()
+    }
+
+    /// When the call ends whatever happens.
+    pub fn deadline(&self) -> std::time::SystemTime {
+        self.inner.deadline()
+    }
+
+    /// How the call ended: its response, the error it declares, or the outcome Ostrel ended it with.
+    pub async fn result(
+        mut self,
+    ) -> Result<crate::pb::CreateOrderResponse, CallError<OrdersAmendError>> {
+        completed(
+            self.inner.result_reporting(self.progress.observer()).await,
+            orders_amend_error,
+        )
+    }
+
+    /// Asks Ostrel to stop the call, for every party waiting on it. A reason longer than the gateway keeps
+    /// is refused and nothing is sent.
+    pub async fn cancel(&self, reason: &str) -> Result<CallSnapshot, CancelError> {
+        self.inner.cancel_because(reason).await
+    }
+
+    /// Stops waiting for the call without affecting it: it keeps running.
+    pub async fn detach(self) {
+        self.inner.detach().await;
+    }
+}
+
+/// What a caller that joined a call of `acme.orders.v1.Orders/Amend` holds: the handle of the
+/// running call, or how it had already ended.
+#[derive(Debug)]
+pub enum OrdersAmendAttachment {
+    Running(OrdersAmendHandle),
+    Ended(Result<crate::pb::CreateOrderResponse, CallError<OrdersAmendError>>),
 }
 
 fn orders_amend_reply(error: &OrdersAmendError) -> DeclaredReply {
@@ -635,7 +927,11 @@ impl fmt::Display for OrdersRestockError {
     }
 }
 
-impl std::error::Error for OrdersRestockError {}
+impl From<OrdersRestockError> for HandlerError<OrdersRestockError> {
+    fn from(error: OrdersRestockError) -> Self {
+        HandlerError::declared(error)
+    }
+}
 
 fn orders_restock_error(error: &DeclaredError) -> Result<OrdersRestockError, Interruption> {
     match error.type_name() {
@@ -672,22 +968,22 @@ pub struct OrdersRestockCall {
 impl OrdersRestockCall {
     /// The end user the call is made for.
     #[must_use]
-    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
-        self.options.on_behalf_of = Some(user);
+    pub fn on_behalf_of(mut self, user: &str) -> Self {
+        self.options.on_behalf_of = Some(user.to_owned());
         self
     }
 
     /// How long the caller gives the call, which only tightens the op's own timeout.
     #[must_use]
-    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
         self.options.timeout = Some(timeout);
         self
     }
 
     /// One metadata entry the responder receives unchanged.
     #[must_use]
-    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
-        self.options.metadata.push((name, value));
+    pub fn metadata(mut self, name: &str, value: &str) -> Self {
+        self.options.metadata.push((name.to_owned(), value.to_owned()));
         self
     }
 
@@ -700,6 +996,36 @@ impl OrdersRestockCall {
         self.progress = ProgressObserver::new(observe);
         self
     }
+
+    fn prepared(self) -> Result<(Client, Call, ProgressObserver), CallError<OrdersRestockError>> {
+        if self.request.order_id.is_empty() {
+            return Err(missing_idempotency_key(Orders::RESTOCK, "order_id"));
+        }
+        let call = Call::of(self.op, self.request.encode_to_vec())
+            .request_type("acme.orders.v1.CreateOrderRequest".to_owned())
+            .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
+        let call = match self.options.apply(call) {
+            Ok(call) => call.keyed_by_its_request(),
+            Err(interruption) => return Err(interrupted(interruption)),
+        };
+        Ok((self.ostrel, call, self.progress))
+    }
+
+    /// Submits the call and answers once Ostrel accepted it, with the handle that waits for how it
+    /// ends.
+    pub async fn start(self) -> Result<OrdersRestockHandle, CallError<OrdersRestockError>> {
+        let (ostrel, call, progress) = self.prepared()?;
+        match ostrel.start(call).await {
+            Ok(Attachment::Running(inner)) => Ok(OrdersRestockHandle { inner, progress }),
+            Ok(Attachment::Ended(Completion::Failed(failure))) => {
+                Err(CallError::Ostrel(failure))
+            }
+            Ok(Attachment::Ended(_decided)) => Err(interrupted(Interruption::Protocol(
+                ProtocolViolation::CompletedBeforeAccepted,
+            ))),
+            Err(failure) => Err(CallError::Ostrel(failure)),
+        }
+    }
 }
 
 impl IntoFuture for OrdersRestockCall {
@@ -708,19 +1034,62 @@ impl IntoFuture for OrdersRestockCall {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            if self.request.order_id.is_empty() {
-                return Err(missing_idempotency_key(Orders::RESTOCK, "order_id"));
-            }
-            let mut progress = self.progress;
-            let call = Call::of(self.op, self.request.encode_to_vec())
-                .request_type("acme.orders.v1.CreateOrderRequest".to_owned());
-            let call = self.options.apply(call).keyed_by_its_request();
+            let (ostrel, call, mut progress) = self.prepared()?;
             completed(
-                self.ostrel.call_reporting(call, progress.observer()).await,
+                ostrel.call_reporting(call, progress.observer()).await,
                 orders_restock_error,
             )
         })
     }
+}
+
+/// A call of `acme.orders.v1.Orders/Restock` that Ostrel accepted: it waits for how the call ends,
+/// asks for it to stop, or stops waiting.
+#[derive(Debug)]
+pub struct OrdersRestockHandle {
+    inner: CallHandle,
+    progress: ProgressObserver,
+}
+
+impl OrdersRestockHandle {
+    /// The call a re-attach names and a cancel selects.
+    pub fn call_id(&self) -> ostrel_sdk::identifiers::CallId {
+        self.inner.call_id()
+    }
+
+    /// When the call ends whatever happens.
+    pub fn deadline(&self) -> std::time::SystemTime {
+        self.inner.deadline()
+    }
+
+    /// How the call ended: its response, the error it declares, or the outcome Ostrel ended it with.
+    pub async fn result(
+        mut self,
+    ) -> Result<crate::pb::CreateOrderResponse, CallError<OrdersRestockError>> {
+        completed(
+            self.inner.result_reporting(self.progress.observer()).await,
+            orders_restock_error,
+        )
+    }
+
+    /// Asks Ostrel to stop the call, for every party waiting on it. A reason longer than the gateway keeps
+    /// is refused and nothing is sent.
+    pub async fn cancel(&self, reason: &str) -> Result<CallSnapshot, CancelError> {
+        self.inner.cancel_because(reason).await
+    }
+
+    /// Stops waiting for the call without affecting it: it keeps running.
+    pub async fn detach(self) {
+        self.inner.detach().await;
+    }
+}
+
+/// What a caller that joined a call of `acme.orders.v1.Orders/Restock` holds: the handle of the
+/// running call, or how it had already ended.
+#[derive(Debug)]
+pub enum OrdersRestockAttachment {
+    Running(OrdersRestockHandle),
+    Ended(Result<crate::pb::CreateOrderResponse, CallError<OrdersRestockError>>),
 }
 
 fn orders_restock_reply(error: &OrdersRestockError) -> DeclaredReply {
@@ -778,7 +1147,11 @@ impl fmt::Display for OrdersCancelError {
     }
 }
 
-impl std::error::Error for OrdersCancelError {}
+impl From<OrdersCancelError> for HandlerError<OrdersCancelError> {
+    fn from(error: OrdersCancelError) -> Self {
+        HandlerError::declared(error)
+    }
+}
 
 fn orders_cancel_error(error: &DeclaredError) -> Result<OrdersCancelError, Interruption> {
     Err(Interruption::UndeclaredError {
@@ -800,22 +1173,22 @@ pub struct OrdersCancelCall {
 impl OrdersCancelCall {
     /// The end user the call is made for.
     #[must_use]
-    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
-        self.options.on_behalf_of = Some(user);
+    pub fn on_behalf_of(mut self, user: &str) -> Self {
+        self.options.on_behalf_of = Some(user.to_owned());
         self
     }
 
     /// How long the caller gives the call, which only tightens the op's own timeout.
     #[must_use]
-    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
         self.options.timeout = Some(timeout);
         self
     }
 
     /// One metadata entry the responder receives unchanged.
     #[must_use]
-    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
-        self.options.metadata.push((name, value));
+    pub fn metadata(mut self, name: &str, value: &str) -> Self {
+        self.options.metadata.push((name.to_owned(), value.to_owned()));
         self
     }
 
@@ -828,6 +1201,33 @@ impl OrdersCancelCall {
         self.progress = ProgressObserver::new(observe);
         self
     }
+
+    fn prepared(self) -> Result<(Client, Call, ProgressObserver), CallError<OrdersCancelError>> {
+        let call = Call::of(self.op, self.request.encode_to_vec())
+            .request_type("acme.orders.v1.CancelOrderRequest".to_owned())
+            .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
+        let call = match self.options.apply(call) {
+            Ok(call) => call,
+            Err(interruption) => return Err(interrupted(interruption)),
+        };
+        Ok((self.ostrel, call, self.progress))
+    }
+
+    /// Submits the call and answers once Ostrel accepted it, with the handle that waits for how it
+    /// ends.
+    pub async fn start(self) -> Result<OrdersCancelHandle, CallError<OrdersCancelError>> {
+        let (ostrel, call, progress) = self.prepared()?;
+        match ostrel.start(call).await {
+            Ok(Attachment::Running(inner)) => Ok(OrdersCancelHandle { inner, progress }),
+            Ok(Attachment::Ended(Completion::Failed(failure))) => {
+                Err(CallError::Ostrel(failure))
+            }
+            Ok(Attachment::Ended(_decided)) => Err(interrupted(Interruption::Protocol(
+                ProtocolViolation::CompletedBeforeAccepted,
+            ))),
+            Err(failure) => Err(CallError::Ostrel(failure)),
+        }
+    }
 }
 
 impl IntoFuture for OrdersCancelCall {
@@ -836,16 +1236,62 @@ impl IntoFuture for OrdersCancelCall {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            let mut progress = self.progress;
-            let call = Call::of(self.op, self.request.encode_to_vec())
-                .request_type("acme.orders.v1.CancelOrderRequest".to_owned());
-            let call = self.options.apply(call);
+            let (ostrel, call, mut progress) = self.prepared()?;
             completed(
-                self.ostrel.call_reporting(call, progress.observer()).await,
+                ostrel.call_reporting(call, progress.observer()).await,
                 orders_cancel_error,
             )
         })
     }
+}
+
+/// A call of `acme.orders.v1.Orders/Cancel` that Ostrel accepted: it waits for how the call ends,
+/// asks for it to stop, or stops waiting.
+#[derive(Debug)]
+pub struct OrdersCancelHandle {
+    inner: CallHandle,
+    progress: ProgressObserver,
+}
+
+impl OrdersCancelHandle {
+    /// The call a re-attach names and a cancel selects.
+    pub fn call_id(&self) -> ostrel_sdk::identifiers::CallId {
+        self.inner.call_id()
+    }
+
+    /// When the call ends whatever happens.
+    pub fn deadline(&self) -> std::time::SystemTime {
+        self.inner.deadline()
+    }
+
+    /// How the call ended: its response, the error it declares, or the outcome Ostrel ended it with.
+    pub async fn result(
+        mut self,
+    ) -> Result<crate::pb::Acknowledgement, CallError<OrdersCancelError>> {
+        completed(
+            self.inner.result_reporting(self.progress.observer()).await,
+            orders_cancel_error,
+        )
+    }
+
+    /// Asks Ostrel to stop the call, for every party waiting on it. A reason longer than the gateway keeps
+    /// is refused and nothing is sent.
+    pub async fn cancel(&self, reason: &str) -> Result<CallSnapshot, CancelError> {
+        self.inner.cancel_because(reason).await
+    }
+
+    /// Stops waiting for the call without affecting it: it keeps running.
+    pub async fn detach(self) {
+        self.inner.detach().await;
+    }
+}
+
+/// What a caller that joined a call of `acme.orders.v1.Orders/Cancel` holds: the handle of the
+/// running call, or how it had already ended.
+#[derive(Debug)]
+pub enum OrdersCancelAttachment {
+    Running(OrdersCancelHandle),
+    Ended(Result<crate::pb::Acknowledgement, CallError<OrdersCancelError>>),
 }
 
 fn orders_cancel_reply(error: &OrdersCancelError) -> DeclaredReply {
@@ -899,7 +1345,11 @@ impl fmt::Display for OrdersReserveError {
     }
 }
 
-impl std::error::Error for OrdersReserveError {}
+impl From<OrdersReserveError> for HandlerError<OrdersReserveError> {
+    fn from(error: OrdersReserveError) -> Self {
+        HandlerError::declared(error)
+    }
+}
 
 fn orders_reserve_error(error: &DeclaredError) -> Result<OrdersReserveError, Interruption> {
     Err(Interruption::UndeclaredError {
@@ -924,22 +1374,22 @@ pub struct OrdersReserveCall {
 impl OrdersReserveCall {
     /// The end user the call is made for.
     #[must_use]
-    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
-        self.options.on_behalf_of = Some(user);
+    pub fn on_behalf_of(mut self, user: &str) -> Self {
+        self.options.on_behalf_of = Some(user.to_owned());
         self
     }
 
     /// How long the caller gives the call, which only tightens the op's own timeout.
     #[must_use]
-    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
         self.options.timeout = Some(timeout);
         self
     }
 
     /// One metadata entry the responder receives unchanged.
     #[must_use]
-    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
-        self.options.metadata.push((name, value));
+    pub fn metadata(mut self, name: &str, value: &str) -> Self {
+        self.options.metadata.push((name.to_owned(), value.to_owned()));
         self
     }
 
@@ -952,6 +1402,36 @@ impl OrdersReserveCall {
         self.progress = ProgressObserver::new(observe);
         self
     }
+
+    fn prepared(self) -> Result<(Client, Call, ProgressObserver), CallError<OrdersReserveError>> {
+        if self.request.reservation_id.as_deref().unwrap_or_default().is_empty() {
+            return Err(missing_idempotency_key(Orders::RESERVE, "reservation_id"));
+        }
+        let call = Call::of(self.op, self.request.encode_to_vec())
+            .request_type("acme.orders.v1.ReserveRequest".to_owned())
+            .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
+        let call = match self.options.apply(call) {
+            Ok(call) => call,
+            Err(interruption) => return Err(interrupted(interruption)),
+        };
+        Ok((self.ostrel, call, self.progress))
+    }
+
+    /// Submits the call and answers once Ostrel accepted it, with the handle that waits for how it
+    /// ends.
+    pub async fn start(self) -> Result<OrdersReserveHandle, CallError<OrdersReserveError>> {
+        let (ostrel, call, progress) = self.prepared()?;
+        match ostrel.start(call).await {
+            Ok(Attachment::Running(inner)) => Ok(OrdersReserveHandle { inner, progress }),
+            Ok(Attachment::Ended(Completion::Failed(failure))) => {
+                Err(CallError::Ostrel(failure))
+            }
+            Ok(Attachment::Ended(_decided)) => Err(interrupted(Interruption::Protocol(
+                ProtocolViolation::CompletedBeforeAccepted,
+            ))),
+            Err(failure) => Err(CallError::Ostrel(failure)),
+        }
+    }
 }
 
 impl IntoFuture for OrdersReserveCall {
@@ -960,19 +1440,62 @@ impl IntoFuture for OrdersReserveCall {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            if self.request.reservation_id.as_deref().unwrap_or_default().is_empty() {
-                return Err(missing_idempotency_key(Orders::RESERVE, "reservation_id"));
-            }
-            let mut progress = self.progress;
-            let call = Call::of(self.op, self.request.encode_to_vec())
-                .request_type("acme.orders.v1.ReserveRequest".to_owned());
-            let call = self.options.apply(call);
+            let (ostrel, call, mut progress) = self.prepared()?;
             completed(
-                self.ostrel.call_reporting(call, progress.observer()).await,
+                ostrel.call_reporting(call, progress.observer()).await,
                 orders_reserve_error,
             )
         })
     }
+}
+
+/// A call of `acme.orders.v1.Orders/Reserve` that Ostrel accepted: it waits for how the call ends,
+/// asks for it to stop, or stops waiting.
+#[derive(Debug)]
+pub struct OrdersReserveHandle {
+    inner: CallHandle,
+    progress: ProgressObserver,
+}
+
+impl OrdersReserveHandle {
+    /// The call a re-attach names and a cancel selects.
+    pub fn call_id(&self) -> ostrel_sdk::identifiers::CallId {
+        self.inner.call_id()
+    }
+
+    /// When the call ends whatever happens.
+    pub fn deadline(&self) -> std::time::SystemTime {
+        self.inner.deadline()
+    }
+
+    /// How the call ended: its response, the error it declares, or the outcome Ostrel ended it with.
+    pub async fn result(
+        mut self,
+    ) -> Result<crate::pb::Acknowledgement, CallError<OrdersReserveError>> {
+        completed(
+            self.inner.result_reporting(self.progress.observer()).await,
+            orders_reserve_error,
+        )
+    }
+
+    /// Asks Ostrel to stop the call, for every party waiting on it. A reason longer than the gateway keeps
+    /// is refused and nothing is sent.
+    pub async fn cancel(&self, reason: &str) -> Result<CallSnapshot, CancelError> {
+        self.inner.cancel_because(reason).await
+    }
+
+    /// Stops waiting for the call without affecting it: it keeps running.
+    pub async fn detach(self) {
+        self.inner.detach().await;
+    }
+}
+
+/// What a caller that joined a call of `acme.orders.v1.Orders/Reserve` holds: the handle of the
+/// running call, or how it had already ended.
+#[derive(Debug)]
+pub enum OrdersReserveAttachment {
+    Running(OrdersReserveHandle),
+    Ended(Result<crate::pb::Acknowledgement, CallError<OrdersReserveError>>),
 }
 
 fn orders_reserve_reply(error: &OrdersReserveError) -> DeclaredReply {
@@ -1026,7 +1549,11 @@ impl fmt::Display for OrdersTrackError {
     }
 }
 
-impl std::error::Error for OrdersTrackError {}
+impl From<OrdersTrackError> for HandlerError<OrdersTrackError> {
+    fn from(error: OrdersTrackError) -> Self {
+        HandlerError::declared(error)
+    }
+}
 
 fn orders_track_error(error: &DeclaredError) -> Result<OrdersTrackError, Interruption> {
     Err(Interruption::UndeclaredError {
@@ -1048,22 +1575,22 @@ pub struct OrdersTrackCall {
 impl OrdersTrackCall {
     /// The end user the call is made for.
     #[must_use]
-    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
-        self.options.on_behalf_of = Some(user);
+    pub fn on_behalf_of(mut self, user: &str) -> Self {
+        self.options.on_behalf_of = Some(user.to_owned());
         self
     }
 
     /// How long the caller gives the call, which only tightens the op's own timeout.
     #[must_use]
-    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
         self.options.timeout = Some(timeout);
         self
     }
 
     /// One metadata entry the responder receives unchanged.
     #[must_use]
-    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
-        self.options.metadata.push((name, value));
+    pub fn metadata(mut self, name: &str, value: &str) -> Self {
+        self.options.metadata.push((name.to_owned(), value.to_owned()));
         self
     }
 
@@ -1076,6 +1603,33 @@ impl OrdersTrackCall {
         self.progress = ProgressObserver::new(observe);
         self
     }
+
+    fn prepared(self) -> Result<(Client, Call, ProgressObserver), CallError<OrdersTrackError>> {
+        let call = Call::of(self.op, self.request.encode_to_vec())
+            .request_type("acme.orders.v1.TrackRequest".to_owned())
+            .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
+        let call = match self.options.apply(call) {
+            Ok(call) => call,
+            Err(interruption) => return Err(interrupted(interruption)),
+        };
+        Ok((self.ostrel, call, self.progress))
+    }
+
+    /// Submits the call and answers once Ostrel accepted it, with the handle that waits for how it
+    /// ends.
+    pub async fn start(self) -> Result<OrdersTrackHandle, CallError<OrdersTrackError>> {
+        let (ostrel, call, progress) = self.prepared()?;
+        match ostrel.start(call).await {
+            Ok(Attachment::Running(inner)) => Ok(OrdersTrackHandle { inner, progress }),
+            Ok(Attachment::Ended(Completion::Failed(failure))) => {
+                Err(CallError::Ostrel(failure))
+            }
+            Ok(Attachment::Ended(_decided)) => Err(interrupted(Interruption::Protocol(
+                ProtocolViolation::CompletedBeforeAccepted,
+            ))),
+            Err(failure) => Err(CallError::Ostrel(failure)),
+        }
+    }
 }
 
 impl IntoFuture for OrdersTrackCall {
@@ -1084,16 +1638,62 @@ impl IntoFuture for OrdersTrackCall {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            let mut progress = self.progress;
-            let call = Call::of(self.op, self.request.encode_to_vec())
-                .request_type("acme.orders.v1.TrackRequest".to_owned());
-            let call = self.options.apply(call);
+            let (ostrel, call, mut progress) = self.prepared()?;
             completed(
-                self.ostrel.call_reporting(call, progress.observer()).await,
+                ostrel.call_reporting(call, progress.observer()).await,
                 orders_track_error,
             )
         })
     }
+}
+
+/// A call of `acme.orders.v1.Orders/Track` that Ostrel accepted: it waits for how the call ends,
+/// asks for it to stop, or stops waiting.
+#[derive(Debug)]
+pub struct OrdersTrackHandle {
+    inner: CallHandle,
+    progress: ProgressObserver,
+}
+
+impl OrdersTrackHandle {
+    /// The call a re-attach names and a cancel selects.
+    pub fn call_id(&self) -> ostrel_sdk::identifiers::CallId {
+        self.inner.call_id()
+    }
+
+    /// When the call ends whatever happens.
+    pub fn deadline(&self) -> std::time::SystemTime {
+        self.inner.deadline()
+    }
+
+    /// How the call ended: its response, the error it declares, or the outcome Ostrel ended it with.
+    pub async fn result(
+        mut self,
+    ) -> Result<crate::pb::Acknowledgement, CallError<OrdersTrackError>> {
+        completed(
+            self.inner.result_reporting(self.progress.observer()).await,
+            orders_track_error,
+        )
+    }
+
+    /// Asks Ostrel to stop the call, for every party waiting on it. A reason longer than the gateway keeps
+    /// is refused and nothing is sent.
+    pub async fn cancel(&self, reason: &str) -> Result<CallSnapshot, CancelError> {
+        self.inner.cancel_because(reason).await
+    }
+
+    /// Stops waiting for the call without affecting it: it keeps running.
+    pub async fn detach(self) {
+        self.inner.detach().await;
+    }
+}
+
+/// What a caller that joined a call of `acme.orders.v1.Orders/Track` holds: the handle of the
+/// running call, or how it had already ended.
+#[derive(Debug)]
+pub enum OrdersTrackAttachment {
+    Running(OrdersTrackHandle),
+    Ended(Result<crate::pb::Acknowledgement, CallError<OrdersTrackError>>),
 }
 
 fn orders_track_reply(error: &OrdersTrackError) -> DeclaredReply {
@@ -1147,7 +1747,11 @@ impl fmt::Display for OrdersMoveError {
     }
 }
 
-impl std::error::Error for OrdersMoveError {}
+impl From<OrdersMoveError> for HandlerError<OrdersMoveError> {
+    fn from(error: OrdersMoveError) -> Self {
+        HandlerError::declared(error)
+    }
+}
 
 fn orders_move_error(error: &DeclaredError) -> Result<OrdersMoveError, Interruption> {
     Err(Interruption::UndeclaredError {
@@ -1169,22 +1773,22 @@ pub struct OrdersMoveCall {
 impl OrdersMoveCall {
     /// The end user the call is made for.
     #[must_use]
-    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
-        self.options.on_behalf_of = Some(user);
+    pub fn on_behalf_of(mut self, user: &str) -> Self {
+        self.options.on_behalf_of = Some(user.to_owned());
         self
     }
 
     /// How long the caller gives the call, which only tightens the op's own timeout.
     #[must_use]
-    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
         self.options.timeout = Some(timeout);
         self
     }
 
     /// One metadata entry the responder receives unchanged.
     #[must_use]
-    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
-        self.options.metadata.push((name, value));
+    pub fn metadata(mut self, name: &str, value: &str) -> Self {
+        self.options.metadata.push((name.to_owned(), value.to_owned()));
         self
     }
 
@@ -1197,6 +1801,33 @@ impl OrdersMoveCall {
         self.progress = ProgressObserver::new(observe);
         self
     }
+
+    fn prepared(self) -> Result<(Client, Call, ProgressObserver), CallError<OrdersMoveError>> {
+        let call = Call::of(self.op, self.request.encode_to_vec())
+            .request_type("acme.orders.v1.CancelOrderRequest".to_owned())
+            .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
+        let call = match self.options.apply(call) {
+            Ok(call) => call,
+            Err(interruption) => return Err(interrupted(interruption)),
+        };
+        Ok((self.ostrel, call, self.progress))
+    }
+
+    /// Submits the call and answers once Ostrel accepted it, with the handle that waits for how it
+    /// ends.
+    pub async fn start(self) -> Result<OrdersMoveHandle, CallError<OrdersMoveError>> {
+        let (ostrel, call, progress) = self.prepared()?;
+        match ostrel.start(call).await {
+            Ok(Attachment::Running(inner)) => Ok(OrdersMoveHandle { inner, progress }),
+            Ok(Attachment::Ended(Completion::Failed(failure))) => {
+                Err(CallError::Ostrel(failure))
+            }
+            Ok(Attachment::Ended(_decided)) => Err(interrupted(Interruption::Protocol(
+                ProtocolViolation::CompletedBeforeAccepted,
+            ))),
+            Err(failure) => Err(CallError::Ostrel(failure)),
+        }
+    }
 }
 
 impl IntoFuture for OrdersMoveCall {
@@ -1205,16 +1836,62 @@ impl IntoFuture for OrdersMoveCall {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            let mut progress = self.progress;
-            let call = Call::of(self.op, self.request.encode_to_vec())
-                .request_type("acme.orders.v1.CancelOrderRequest".to_owned());
-            let call = self.options.apply(call);
+            let (ostrel, call, mut progress) = self.prepared()?;
             completed(
-                self.ostrel.call_reporting(call, progress.observer()).await,
+                ostrel.call_reporting(call, progress.observer()).await,
                 orders_move_error,
             )
         })
     }
+}
+
+/// A call of `acme.orders.v1.Orders/Move` that Ostrel accepted: it waits for how the call ends,
+/// asks for it to stop, or stops waiting.
+#[derive(Debug)]
+pub struct OrdersMoveHandle {
+    inner: CallHandle,
+    progress: ProgressObserver,
+}
+
+impl OrdersMoveHandle {
+    /// The call a re-attach names and a cancel selects.
+    pub fn call_id(&self) -> ostrel_sdk::identifiers::CallId {
+        self.inner.call_id()
+    }
+
+    /// When the call ends whatever happens.
+    pub fn deadline(&self) -> std::time::SystemTime {
+        self.inner.deadline()
+    }
+
+    /// How the call ended: its response, the error it declares, or the outcome Ostrel ended it with.
+    pub async fn result(
+        mut self,
+    ) -> Result<crate::pb::Acknowledgement, CallError<OrdersMoveError>> {
+        completed(
+            self.inner.result_reporting(self.progress.observer()).await,
+            orders_move_error,
+        )
+    }
+
+    /// Asks Ostrel to stop the call, for every party waiting on it. A reason longer than the gateway keeps
+    /// is refused and nothing is sent.
+    pub async fn cancel(&self, reason: &str) -> Result<CallSnapshot, CancelError> {
+        self.inner.cancel_because(reason).await
+    }
+
+    /// Stops waiting for the call without affecting it: it keeps running.
+    pub async fn detach(self) {
+        self.inner.detach().await;
+    }
+}
+
+/// What a caller that joined a call of `acme.orders.v1.Orders/Move` holds: the handle of the
+/// running call, or how it had already ended.
+#[derive(Debug)]
+pub enum OrdersMoveAttachment {
+    Running(OrdersMoveHandle),
+    Ended(Result<crate::pb::Acknowledgement, CallError<OrdersMoveError>>),
 }
 
 fn orders_move_reply(error: &OrdersMoveError) -> DeclaredReply {
@@ -1279,6 +1956,24 @@ impl QuotesClient {
         }
     }
 
+    /// Joins the call of `acme.orders.v1.Quotes/Create` that another stream or another process
+    /// started, or reads how it ended.
+    pub async fn attach_create(
+        &self,
+        call_id: ostrel_sdk::identifiers::CallId,
+    ) -> Result<QuotesCreateAttachment, CallError<QuotesCreateError>> {
+        match self.ostrel.attach_expecting(&self.create, call_id, None).await {
+            Ok(Attachment::Running(handle)) => Ok(QuotesCreateAttachment::Running(QuotesCreateHandle {
+                inner: handle,
+                progress: ProgressObserver::default(),
+            })),
+            Ok(Attachment::Ended(completion)) => Ok(QuotesCreateAttachment::Ended(
+                completed(completion, quotes_create_error),
+            )),
+            Err(failure) => Err(CallError::Ostrel(failure)),
+        }
+    }
+
     pub fn price(&self, request: crate::pb::quote::Line) -> QuotesPriceCall {
         QuotesPriceCall {
             ostrel: self.ostrel.clone(),
@@ -1286,6 +1981,24 @@ impl QuotesClient {
             request,
             options: CallOptions::default(),
             progress: ProgressObserver::default(),
+        }
+    }
+
+    /// Joins the call of `acme.orders.v1.Quotes/Price` that another stream or another process
+    /// started, or reads how it ended.
+    pub async fn attach_price(
+        &self,
+        call_id: ostrel_sdk::identifiers::CallId,
+    ) -> Result<QuotesPriceAttachment, CallError<QuotesPriceError>> {
+        match self.ostrel.attach_expecting(&self.price, call_id, None).await {
+            Ok(Attachment::Running(handle)) => Ok(QuotesPriceAttachment::Running(QuotesPriceHandle {
+                inner: handle,
+                progress: ProgressObserver::default(),
+            })),
+            Ok(Attachment::Ended(completion)) => Ok(QuotesPriceAttachment::Ended(
+                completed(completion, quotes_price_error),
+            )),
+            Err(failure) => Err(CallError::Ostrel(failure)),
         }
     }
 }
@@ -1359,7 +2072,11 @@ impl fmt::Display for QuotesCreateError {
     }
 }
 
-impl std::error::Error for QuotesCreateError {}
+impl From<QuotesCreateError> for HandlerError<QuotesCreateError> {
+    fn from(error: QuotesCreateError) -> Self {
+        HandlerError::declared(error)
+    }
+}
 
 fn quotes_create_error(error: &DeclaredError) -> Result<QuotesCreateError, Interruption> {
     match error.type_name() {
@@ -1396,14 +2113,14 @@ pub struct QuotesCreateCall {
 impl QuotesCreateCall {
     /// The end user the call is made for.
     #[must_use]
-    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
-        self.options.on_behalf_of = Some(user);
+    pub fn on_behalf_of(mut self, user: &str) -> Self {
+        self.options.on_behalf_of = Some(user.to_owned());
         self
     }
 
     /// How long the caller gives the call, which only tightens the op's own timeout.
     #[must_use]
-    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
         self.options.timeout = Some(timeout);
         self
     }
@@ -1417,8 +2134,8 @@ impl QuotesCreateCall {
 
     /// One metadata entry the responder receives unchanged.
     #[must_use]
-    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
-        self.options.metadata.push((name, value));
+    pub fn metadata(mut self, name: &str, value: &str) -> Self {
+        self.options.metadata.push((name.to_owned(), value.to_owned()));
         self
     }
 
@@ -1431,6 +2148,36 @@ impl QuotesCreateCall {
         self.progress = ProgressObserver::new(observe);
         self
     }
+
+    fn prepared(self) -> Result<(Client, Call, ProgressObserver), CallError<QuotesCreateError>> {
+        if self.request.line.as_ref().is_none_or(|line| line.sku.is_empty()) {
+            return Err(missing_idempotency_key(Quotes::CREATE, "line.sku"));
+        }
+        let call = Call::of(self.op, self.request.encode_to_vec())
+            .request_type("acme.orders.v1.Quote".to_owned())
+            .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
+        let call = match self.options.apply(call) {
+            Ok(call) => call,
+            Err(interruption) => return Err(interrupted(interruption)),
+        };
+        Ok((self.ostrel, call, self.progress))
+    }
+
+    /// Submits the call and answers once Ostrel accepted it, with the handle that waits for how it
+    /// ends.
+    pub async fn start(self) -> Result<QuotesCreateHandle, CallError<QuotesCreateError>> {
+        let (ostrel, call, progress) = self.prepared()?;
+        match ostrel.start(call).await {
+            Ok(Attachment::Running(inner)) => Ok(QuotesCreateHandle { inner, progress }),
+            Ok(Attachment::Ended(Completion::Failed(failure))) => {
+                Err(CallError::Ostrel(failure))
+            }
+            Ok(Attachment::Ended(_decided)) => Err(interrupted(Interruption::Protocol(
+                ProtocolViolation::CompletedBeforeAccepted,
+            ))),
+            Err(failure) => Err(CallError::Ostrel(failure)),
+        }
+    }
 }
 
 impl IntoFuture for QuotesCreateCall {
@@ -1439,19 +2186,62 @@ impl IntoFuture for QuotesCreateCall {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            if self.request.line.as_ref().is_none_or(|line| line.sku.is_empty()) {
-                return Err(missing_idempotency_key(Quotes::CREATE, "line.sku"));
-            }
-            let mut progress = self.progress;
-            let call = Call::of(self.op, self.request.encode_to_vec())
-                .request_type("acme.orders.v1.Quote".to_owned());
-            let call = self.options.apply(call);
+            let (ostrel, call, mut progress) = self.prepared()?;
             completed(
-                self.ostrel.call_reporting(call, progress.observer()).await,
+                ostrel.call_reporting(call, progress.observer()).await,
                 quotes_create_error,
             )
         })
     }
+}
+
+/// A call of `acme.orders.v1.Quotes/Create` that Ostrel accepted: it waits for how the call ends,
+/// asks for it to stop, or stops waiting.
+#[derive(Debug)]
+pub struct QuotesCreateHandle {
+    inner: CallHandle,
+    progress: ProgressObserver,
+}
+
+impl QuotesCreateHandle {
+    /// The call a re-attach names and a cancel selects.
+    pub fn call_id(&self) -> ostrel_sdk::identifiers::CallId {
+        self.inner.call_id()
+    }
+
+    /// When the call ends whatever happens.
+    pub fn deadline(&self) -> std::time::SystemTime {
+        self.inner.deadline()
+    }
+
+    /// How the call ended: its response, the error it declares, or the outcome Ostrel ended it with.
+    pub async fn result(
+        mut self,
+    ) -> Result<crate::pb::QuoteResponse, CallError<QuotesCreateError>> {
+        completed(
+            self.inner.result_reporting(self.progress.observer()).await,
+            quotes_create_error,
+        )
+    }
+
+    /// Asks Ostrel to stop the call, for every party waiting on it. A reason longer than the gateway keeps
+    /// is refused and nothing is sent.
+    pub async fn cancel(&self, reason: &str) -> Result<CallSnapshot, CancelError> {
+        self.inner.cancel_because(reason).await
+    }
+
+    /// Stops waiting for the call without affecting it: it keeps running.
+    pub async fn detach(self) {
+        self.inner.detach().await;
+    }
+}
+
+/// What a caller that joined a call of `acme.orders.v1.Quotes/Create` holds: the handle of the
+/// running call, or how it had already ended.
+#[derive(Debug)]
+pub enum QuotesCreateAttachment {
+    Running(QuotesCreateHandle),
+    Ended(Result<crate::pb::QuoteResponse, CallError<QuotesCreateError>>),
 }
 
 fn quotes_create_reply(error: &QuotesCreateError) -> DeclaredReply {
@@ -1515,7 +2305,11 @@ impl fmt::Display for QuotesPriceError {
     }
 }
 
-impl std::error::Error for QuotesPriceError {}
+impl From<QuotesPriceError> for HandlerError<QuotesPriceError> {
+    fn from(error: QuotesPriceError) -> Self {
+        HandlerError::declared(error)
+    }
+}
 
 fn quotes_price_error(error: &DeclaredError) -> Result<QuotesPriceError, Interruption> {
     match error.type_name() {
@@ -1549,14 +2343,14 @@ pub struct QuotesPriceCall {
 impl QuotesPriceCall {
     /// The end user the call is made for.
     #[must_use]
-    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
-        self.options.on_behalf_of = Some(user);
+    pub fn on_behalf_of(mut self, user: &str) -> Self {
+        self.options.on_behalf_of = Some(user.to_owned());
         self
     }
 
     /// How long the caller gives the call, which only tightens the op's own timeout.
     #[must_use]
-    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
         self.options.timeout = Some(timeout);
         self
     }
@@ -1570,8 +2364,8 @@ impl QuotesPriceCall {
 
     /// One metadata entry the responder receives unchanged.
     #[must_use]
-    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
-        self.options.metadata.push((name, value));
+    pub fn metadata(mut self, name: &str, value: &str) -> Self {
+        self.options.metadata.push((name.to_owned(), value.to_owned()));
         self
     }
 
@@ -1584,6 +2378,33 @@ impl QuotesPriceCall {
         self.progress = ProgressObserver::new(observe);
         self
     }
+
+    fn prepared(self) -> Result<(Client, Call, ProgressObserver), CallError<QuotesPriceError>> {
+        let call = Call::of(self.op, self.request.encode_to_vec())
+            .request_type("acme.orders.v1.Quote.Line".to_owned())
+            .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
+        let call = match self.options.apply(call) {
+            Ok(call) => call,
+            Err(interruption) => return Err(interrupted(interruption)),
+        };
+        Ok((self.ostrel, call, self.progress))
+    }
+
+    /// Submits the call and answers once Ostrel accepted it, with the handle that waits for how it
+    /// ends.
+    pub async fn start(self) -> Result<QuotesPriceHandle, CallError<QuotesPriceError>> {
+        let (ostrel, call, progress) = self.prepared()?;
+        match ostrel.start(call).await {
+            Ok(Attachment::Running(inner)) => Ok(QuotesPriceHandle { inner, progress }),
+            Ok(Attachment::Ended(Completion::Failed(failure))) => {
+                Err(CallError::Ostrel(failure))
+            }
+            Ok(Attachment::Ended(_decided)) => Err(interrupted(Interruption::Protocol(
+                ProtocolViolation::CompletedBeforeAccepted,
+            ))),
+            Err(failure) => Err(CallError::Ostrel(failure)),
+        }
+    }
 }
 
 impl IntoFuture for QuotesPriceCall {
@@ -1592,16 +2413,60 @@ impl IntoFuture for QuotesPriceCall {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            let mut progress = self.progress;
-            let call = Call::of(self.op, self.request.encode_to_vec())
-                .request_type("acme.orders.v1.Quote.Line".to_owned());
-            let call = self.options.apply(call);
+            let (ostrel, call, mut progress) = self.prepared()?;
             completed(
-                self.ostrel.call_reporting(call, progress.observer()).await,
+                ostrel.call_reporting(call, progress.observer()).await,
                 quotes_price_error,
             )
         })
     }
+}
+
+/// A call of `acme.orders.v1.Quotes/Price` that Ostrel accepted: it waits for how the call ends,
+/// asks for it to stop, or stops waiting.
+#[derive(Debug)]
+pub struct QuotesPriceHandle {
+    inner: CallHandle,
+    progress: ProgressObserver,
+}
+
+impl QuotesPriceHandle {
+    /// The call a re-attach names and a cancel selects.
+    pub fn call_id(&self) -> ostrel_sdk::identifiers::CallId {
+        self.inner.call_id()
+    }
+
+    /// When the call ends whatever happens.
+    pub fn deadline(&self) -> std::time::SystemTime {
+        self.inner.deadline()
+    }
+
+    /// How the call ended: its response, the error it declares, or the outcome Ostrel ended it with.
+    pub async fn result(mut self) -> Result<crate::pb::QuoteResponse, CallError<QuotesPriceError>> {
+        completed(
+            self.inner.result_reporting(self.progress.observer()).await,
+            quotes_price_error,
+        )
+    }
+
+    /// Asks Ostrel to stop the call, for every party waiting on it. A reason longer than the gateway keeps
+    /// is refused and nothing is sent.
+    pub async fn cancel(&self, reason: &str) -> Result<CallSnapshot, CancelError> {
+        self.inner.cancel_because(reason).await
+    }
+
+    /// Stops waiting for the call without affecting it: it keeps running.
+    pub async fn detach(self) {
+        self.inner.detach().await;
+    }
+}
+
+/// What a caller that joined a call of `acme.orders.v1.Quotes/Price` holds: the handle of the
+/// running call, or how it had already ended.
+#[derive(Debug)]
+pub enum QuotesPriceAttachment {
+    Running(QuotesPriceHandle),
+    Ended(Result<crate::pb::QuoteResponse, CallError<QuotesPriceError>>),
 }
 
 fn quotes_price_reply(error: &QuotesPriceError) -> DeclaredReply {
@@ -1679,6 +2544,24 @@ impl LedgerClient {
         }
     }
 
+    /// Joins the call of `acme.orders.v1.Ledger/Post` that another stream or another process
+    /// started, or reads how it ended.
+    pub async fn attach_post(
+        &self,
+        call_id: ostrel_sdk::identifiers::CallId,
+    ) -> Result<LedgerPostAttachment, CallError<LedgerPostError>> {
+        match self.ostrel.attach_expecting(&self.post, call_id, None).await {
+            Ok(Attachment::Running(handle)) => Ok(LedgerPostAttachment::Running(LedgerPostHandle {
+                inner: handle,
+                progress: ProgressObserver::default(),
+            })),
+            Ok(Attachment::Ended(completion)) => Ok(LedgerPostAttachment::Ended(
+                completed(completion, ledger_post_error),
+            )),
+            Err(failure) => Err(CallError::Ostrel(failure)),
+        }
+    }
+
     pub fn note(&self, request: crate::pb::Total) -> LedgerNoteCall {
         LedgerNoteCall {
             ostrel: self.ostrel.clone(),
@@ -1686,6 +2569,24 @@ impl LedgerClient {
             request,
             options: CallOptions::default(),
             progress: ProgressObserver::default(),
+        }
+    }
+
+    /// Joins the call of `acme.orders.v1.Ledger/Note` that another stream or another process
+    /// started, or reads how it ended.
+    pub async fn attach_note(
+        &self,
+        call_id: ostrel_sdk::identifiers::CallId,
+    ) -> Result<LedgerNoteAttachment, CallError<LedgerNoteError>> {
+        match self.ostrel.attach_expecting(&self.note, call_id, None).await {
+            Ok(Attachment::Running(handle)) => Ok(LedgerNoteAttachment::Running(LedgerNoteHandle {
+                inner: handle,
+                progress: ProgressObserver::default(),
+            })),
+            Ok(Attachment::Ended(completion)) => Ok(LedgerNoteAttachment::Ended(
+                completed(completion, ledger_note_error),
+            )),
+            Err(failure) => Err(CallError::Ostrel(failure)),
         }
     }
 
@@ -1699,6 +2600,24 @@ impl LedgerClient {
         }
     }
 
+    /// Joins the call of `acme.orders.v1.Ledger/Count` that another stream or another process
+    /// started, or reads how it ended.
+    pub async fn attach_count(
+        &self,
+        call_id: ostrel_sdk::identifiers::CallId,
+    ) -> Result<LedgerCountAttachment, CallError<LedgerCountError>> {
+        match self.ostrel.attach_expecting(&self.count, call_id, None).await {
+            Ok(Attachment::Running(handle)) => Ok(LedgerCountAttachment::Running(LedgerCountHandle {
+                inner: handle,
+                progress: ProgressObserver::default(),
+            })),
+            Ok(Attachment::Ended(completion)) => Ok(LedgerCountAttachment::Ended(
+                completed(completion, ledger_count_error),
+            )),
+            Err(failure) => Err(CallError::Ostrel(failure)),
+        }
+    }
+
     pub fn settle(&self, request: crate::pb::Receipt) -> LedgerSettleCall {
         LedgerSettleCall {
             ostrel: self.ostrel.clone(),
@@ -1709,6 +2628,24 @@ impl LedgerClient {
         }
     }
 
+    /// Joins the call of `acme.orders.v1.Ledger/Settle` that another stream or another process
+    /// started, or reads how it ended.
+    pub async fn attach_settle(
+        &self,
+        call_id: ostrel_sdk::identifiers::CallId,
+    ) -> Result<LedgerSettleAttachment, CallError<LedgerSettleError>> {
+        match self.ostrel.attach_expecting(&self.settle, call_id, None).await {
+            Ok(Attachment::Running(handle)) => Ok(LedgerSettleAttachment::Running(LedgerSettleHandle {
+                inner: handle,
+                progress: ProgressObserver::default(),
+            })),
+            Ok(Attachment::Ended(completion)) => Ok(LedgerSettleAttachment::Ended(
+                completed(completion, ledger_settle_error),
+            )),
+            Err(failure) => Err(CallError::Ostrel(failure)),
+        }
+    }
+
     pub fn close(&self, request: crate::pb::Batch) -> LedgerCloseCall {
         LedgerCloseCall {
             ostrel: self.ostrel.clone(),
@@ -1716,6 +2653,24 @@ impl LedgerClient {
             request,
             options: CallOptions::default(),
             progress: ProgressObserver::default(),
+        }
+    }
+
+    /// Joins the call of `acme.orders.v1.Ledger/Close` that another stream or another process
+    /// started, or reads how it ended.
+    pub async fn attach_close(
+        &self,
+        call_id: ostrel_sdk::identifiers::CallId,
+    ) -> Result<LedgerCloseAttachment, CallError<LedgerCloseError>> {
+        match self.ostrel.attach_expecting(&self.close, call_id, None).await {
+            Ok(Attachment::Running(handle)) => Ok(LedgerCloseAttachment::Running(LedgerCloseHandle {
+                inner: handle,
+                progress: ProgressObserver::default(),
+            })),
+            Ok(Attachment::Ended(completion)) => Ok(LedgerCloseAttachment::Ended(
+                completed(completion, ledger_close_error),
+            )),
+            Err(failure) => Err(CallError::Ostrel(failure)),
         }
     }
 }
@@ -1813,7 +2768,11 @@ impl fmt::Display for LedgerPostError {
     }
 }
 
-impl std::error::Error for LedgerPostError {}
+impl From<LedgerPostError> for HandlerError<LedgerPostError> {
+    fn from(error: LedgerPostError) -> Self {
+        HandlerError::declared(error)
+    }
+}
 
 fn ledger_post_error(error: &DeclaredError) -> Result<LedgerPostError, Interruption> {
     Err(Interruption::UndeclaredError {
@@ -1835,14 +2794,14 @@ pub struct LedgerPostCall {
 impl LedgerPostCall {
     /// The end user the call is made for.
     #[must_use]
-    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
-        self.options.on_behalf_of = Some(user);
+    pub fn on_behalf_of(mut self, user: &str) -> Self {
+        self.options.on_behalf_of = Some(user.to_owned());
         self
     }
 
     /// How long the caller gives the call, which only tightens the op's own timeout.
     #[must_use]
-    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
         self.options.timeout = Some(timeout);
         self
     }
@@ -1856,8 +2815,8 @@ impl LedgerPostCall {
 
     /// One metadata entry the responder receives unchanged.
     #[must_use]
-    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
-        self.options.metadata.push((name, value));
+    pub fn metadata(mut self, name: &str, value: &str) -> Self {
+        self.options.metadata.push((name.to_owned(), value.to_owned()));
         self
     }
 
@@ -1870,6 +2829,33 @@ impl LedgerPostCall {
         self.progress = ProgressObserver::new(observe);
         self
     }
+
+    fn prepared(self) -> Result<(Client, Call, ProgressObserver), CallError<LedgerPostError>> {
+        let call = Call::of(self.op, self.request.encode_to_vec())
+            .request_type("acme.orders.v1.Total".to_owned())
+            .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
+        let call = match self.options.apply(call) {
+            Ok(call) => call.generating_a_missing_key(),
+            Err(interruption) => return Err(interrupted(interruption)),
+        };
+        Ok((self.ostrel, call, self.progress))
+    }
+
+    /// Submits the call and answers once Ostrel accepted it, with the handle that waits for how it
+    /// ends.
+    pub async fn start(self) -> Result<LedgerPostHandle, CallError<LedgerPostError>> {
+        let (ostrel, call, progress) = self.prepared()?;
+        match ostrel.start(call).await {
+            Ok(Attachment::Running(inner)) => Ok(LedgerPostHandle { inner, progress }),
+            Ok(Attachment::Ended(Completion::Failed(failure))) => {
+                Err(CallError::Ostrel(failure))
+            }
+            Ok(Attachment::Ended(_decided)) => Err(interrupted(Interruption::Protocol(
+                ProtocolViolation::CompletedBeforeAccepted,
+            ))),
+            Err(failure) => Err(CallError::Ostrel(failure)),
+        }
+    }
 }
 
 impl IntoFuture for LedgerPostCall {
@@ -1878,16 +2864,60 @@ impl IntoFuture for LedgerPostCall {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            let mut progress = self.progress;
-            let call = Call::of(self.op, self.request.encode_to_vec())
-                .request_type("acme.orders.v1.Total".to_owned());
-            let call = self.options.apply(call).generating_a_missing_key();
+            let (ostrel, call, mut progress) = self.prepared()?;
             completed(
-                self.ostrel.call_reporting(call, progress.observer()).await,
+                ostrel.call_reporting(call, progress.observer()).await,
                 ledger_post_error,
             )
         })
     }
+}
+
+/// A call of `acme.orders.v1.Ledger/Post` that Ostrel accepted: it waits for how the call ends,
+/// asks for it to stop, or stops waiting.
+#[derive(Debug)]
+pub struct LedgerPostHandle {
+    inner: CallHandle,
+    progress: ProgressObserver,
+}
+
+impl LedgerPostHandle {
+    /// The call a re-attach names and a cancel selects.
+    pub fn call_id(&self) -> ostrel_sdk::identifiers::CallId {
+        self.inner.call_id()
+    }
+
+    /// When the call ends whatever happens.
+    pub fn deadline(&self) -> std::time::SystemTime {
+        self.inner.deadline()
+    }
+
+    /// How the call ended: its response, the error it declares, or the outcome Ostrel ended it with.
+    pub async fn result(mut self) -> Result<crate::pb::Total, CallError<LedgerPostError>> {
+        completed(
+            self.inner.result_reporting(self.progress.observer()).await,
+            ledger_post_error,
+        )
+    }
+
+    /// Asks Ostrel to stop the call, for every party waiting on it. A reason longer than the gateway keeps
+    /// is refused and nothing is sent.
+    pub async fn cancel(&self, reason: &str) -> Result<CallSnapshot, CancelError> {
+        self.inner.cancel_because(reason).await
+    }
+
+    /// Stops waiting for the call without affecting it: it keeps running.
+    pub async fn detach(self) {
+        self.inner.detach().await;
+    }
+}
+
+/// What a caller that joined a call of `acme.orders.v1.Ledger/Post` holds: the handle of the
+/// running call, or how it had already ended.
+#[derive(Debug)]
+pub enum LedgerPostAttachment {
+    Running(LedgerPostHandle),
+    Ended(Result<crate::pb::Total, CallError<LedgerPostError>>),
 }
 
 fn ledger_post_reply(error: &LedgerPostError) -> DeclaredReply {
@@ -1941,7 +2971,11 @@ impl fmt::Display for LedgerNoteError {
     }
 }
 
-impl std::error::Error for LedgerNoteError {}
+impl From<LedgerNoteError> for HandlerError<LedgerNoteError> {
+    fn from(error: LedgerNoteError) -> Self {
+        HandlerError::declared(error)
+    }
+}
 
 fn ledger_note_error(error: &DeclaredError) -> Result<LedgerNoteError, Interruption> {
     Err(Interruption::UndeclaredError {
@@ -1963,14 +2997,14 @@ pub struct LedgerNoteCall {
 impl LedgerNoteCall {
     /// The end user the call is made for.
     #[must_use]
-    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
-        self.options.on_behalf_of = Some(user);
+    pub fn on_behalf_of(mut self, user: &str) -> Self {
+        self.options.on_behalf_of = Some(user.to_owned());
         self
     }
 
     /// How long the caller gives the call, which only tightens the op's own timeout.
     #[must_use]
-    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
         self.options.timeout = Some(timeout);
         self
     }
@@ -1984,8 +3018,8 @@ impl LedgerNoteCall {
 
     /// One metadata entry the responder receives unchanged.
     #[must_use]
-    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
-        self.options.metadata.push((name, value));
+    pub fn metadata(mut self, name: &str, value: &str) -> Self {
+        self.options.metadata.push((name.to_owned(), value.to_owned()));
         self
     }
 
@@ -1998,6 +3032,33 @@ impl LedgerNoteCall {
         self.progress = ProgressObserver::new(observe);
         self
     }
+
+    fn prepared(self) -> Result<(Client, Call, ProgressObserver), CallError<LedgerNoteError>> {
+        let call = Call::of(self.op, self.request.encode_to_vec())
+            .request_type("acme.orders.v1.Total".to_owned())
+            .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
+        let call = match self.options.apply(call) {
+            Ok(call) => call,
+            Err(interruption) => return Err(interrupted(interruption)),
+        };
+        Ok((self.ostrel, call, self.progress))
+    }
+
+    /// Submits the call and answers once Ostrel accepted it, with the handle that waits for how it
+    /// ends.
+    pub async fn start(self) -> Result<LedgerNoteHandle, CallError<LedgerNoteError>> {
+        let (ostrel, call, progress) = self.prepared()?;
+        match ostrel.start(call).await {
+            Ok(Attachment::Running(inner)) => Ok(LedgerNoteHandle { inner, progress }),
+            Ok(Attachment::Ended(Completion::Failed(failure))) => {
+                Err(CallError::Ostrel(failure))
+            }
+            Ok(Attachment::Ended(_decided)) => Err(interrupted(Interruption::Protocol(
+                ProtocolViolation::CompletedBeforeAccepted,
+            ))),
+            Err(failure) => Err(CallError::Ostrel(failure)),
+        }
+    }
 }
 
 impl IntoFuture for LedgerNoteCall {
@@ -2006,16 +3067,60 @@ impl IntoFuture for LedgerNoteCall {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            let mut progress = self.progress;
-            let call = Call::of(self.op, self.request.encode_to_vec())
-                .request_type("acme.orders.v1.Total".to_owned());
-            let call = self.options.apply(call);
+            let (ostrel, call, mut progress) = self.prepared()?;
             completed(
-                self.ostrel.call_reporting(call, progress.observer()).await,
+                ostrel.call_reporting(call, progress.observer()).await,
                 ledger_note_error,
             )
         })
     }
+}
+
+/// A call of `acme.orders.v1.Ledger/Note` that Ostrel accepted: it waits for how the call ends,
+/// asks for it to stop, or stops waiting.
+#[derive(Debug)]
+pub struct LedgerNoteHandle {
+    inner: CallHandle,
+    progress: ProgressObserver,
+}
+
+impl LedgerNoteHandle {
+    /// The call a re-attach names and a cancel selects.
+    pub fn call_id(&self) -> ostrel_sdk::identifiers::CallId {
+        self.inner.call_id()
+    }
+
+    /// When the call ends whatever happens.
+    pub fn deadline(&self) -> std::time::SystemTime {
+        self.inner.deadline()
+    }
+
+    /// How the call ended: its response, the error it declares, or the outcome Ostrel ended it with.
+    pub async fn result(mut self) -> Result<crate::pb::Total, CallError<LedgerNoteError>> {
+        completed(
+            self.inner.result_reporting(self.progress.observer()).await,
+            ledger_note_error,
+        )
+    }
+
+    /// Asks Ostrel to stop the call, for every party waiting on it. A reason longer than the gateway keeps
+    /// is refused and nothing is sent.
+    pub async fn cancel(&self, reason: &str) -> Result<CallSnapshot, CancelError> {
+        self.inner.cancel_because(reason).await
+    }
+
+    /// Stops waiting for the call without affecting it: it keeps running.
+    pub async fn detach(self) {
+        self.inner.detach().await;
+    }
+}
+
+/// What a caller that joined a call of `acme.orders.v1.Ledger/Note` holds: the handle of the
+/// running call, or how it had already ended.
+#[derive(Debug)]
+pub enum LedgerNoteAttachment {
+    Running(LedgerNoteHandle),
+    Ended(Result<crate::pb::Total, CallError<LedgerNoteError>>),
 }
 
 fn ledger_note_reply(error: &LedgerNoteError) -> DeclaredReply {
@@ -2069,7 +3174,11 @@ impl fmt::Display for LedgerCountError {
     }
 }
 
-impl std::error::Error for LedgerCountError {}
+impl From<LedgerCountError> for HandlerError<LedgerCountError> {
+    fn from(error: LedgerCountError) -> Self {
+        HandlerError::declared(error)
+    }
+}
 
 fn ledger_count_error(error: &DeclaredError) -> Result<LedgerCountError, Interruption> {
     Err(Interruption::UndeclaredError {
@@ -2094,22 +3203,22 @@ pub struct LedgerCountCall {
 impl LedgerCountCall {
     /// The end user the call is made for.
     #[must_use]
-    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
-        self.options.on_behalf_of = Some(user);
+    pub fn on_behalf_of(mut self, user: &str) -> Self {
+        self.options.on_behalf_of = Some(user.to_owned());
         self
     }
 
     /// How long the caller gives the call, which only tightens the op's own timeout.
     #[must_use]
-    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
         self.options.timeout = Some(timeout);
         self
     }
 
     /// One metadata entry the responder receives unchanged.
     #[must_use]
-    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
-        self.options.metadata.push((name, value));
+    pub fn metadata(mut self, name: &str, value: &str) -> Self {
+        self.options.metadata.push((name.to_owned(), value.to_owned()));
         self
     }
 
@@ -2122,6 +3231,36 @@ impl LedgerCountCall {
         self.progress = ProgressObserver::new(observe);
         self
     }
+
+    fn prepared(self) -> Result<(Client, Call, ProgressObserver), CallError<LedgerCountError>> {
+        if self.request.sequence.is_none() {
+            return Err(missing_idempotency_key(Ledger::COUNT, "sequence"));
+        }
+        let call = Call::of(self.op, self.request.encode_to_vec())
+            .request_type("acme.orders.v1.Tally".to_owned())
+            .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
+        let call = match self.options.apply(call) {
+            Ok(call) => call,
+            Err(interruption) => return Err(interrupted(interruption)),
+        };
+        Ok((self.ostrel, call, self.progress))
+    }
+
+    /// Submits the call and answers once Ostrel accepted it, with the handle that waits for how it
+    /// ends.
+    pub async fn start(self) -> Result<LedgerCountHandle, CallError<LedgerCountError>> {
+        let (ostrel, call, progress) = self.prepared()?;
+        match ostrel.start(call).await {
+            Ok(Attachment::Running(inner)) => Ok(LedgerCountHandle { inner, progress }),
+            Ok(Attachment::Ended(Completion::Failed(failure))) => {
+                Err(CallError::Ostrel(failure))
+            }
+            Ok(Attachment::Ended(_decided)) => Err(interrupted(Interruption::Protocol(
+                ProtocolViolation::CompletedBeforeAccepted,
+            ))),
+            Err(failure) => Err(CallError::Ostrel(failure)),
+        }
+    }
 }
 
 impl IntoFuture for LedgerCountCall {
@@ -2130,19 +3269,60 @@ impl IntoFuture for LedgerCountCall {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            if self.request.sequence.is_none() {
-                return Err(missing_idempotency_key(Ledger::COUNT, "sequence"));
-            }
-            let mut progress = self.progress;
-            let call = Call::of(self.op, self.request.encode_to_vec())
-                .request_type("acme.orders.v1.Tally".to_owned());
-            let call = self.options.apply(call);
+            let (ostrel, call, mut progress) = self.prepared()?;
             completed(
-                self.ostrel.call_reporting(call, progress.observer()).await,
+                ostrel.call_reporting(call, progress.observer()).await,
                 ledger_count_error,
             )
         })
     }
+}
+
+/// A call of `acme.orders.v1.Ledger/Count` that Ostrel accepted: it waits for how the call ends,
+/// asks for it to stop, or stops waiting.
+#[derive(Debug)]
+pub struct LedgerCountHandle {
+    inner: CallHandle,
+    progress: ProgressObserver,
+}
+
+impl LedgerCountHandle {
+    /// The call a re-attach names and a cancel selects.
+    pub fn call_id(&self) -> ostrel_sdk::identifiers::CallId {
+        self.inner.call_id()
+    }
+
+    /// When the call ends whatever happens.
+    pub fn deadline(&self) -> std::time::SystemTime {
+        self.inner.deadline()
+    }
+
+    /// How the call ended: its response, the error it declares, or the outcome Ostrel ended it with.
+    pub async fn result(mut self) -> Result<crate::pb::Total, CallError<LedgerCountError>> {
+        completed(
+            self.inner.result_reporting(self.progress.observer()).await,
+            ledger_count_error,
+        )
+    }
+
+    /// Asks Ostrel to stop the call, for every party waiting on it. A reason longer than the gateway keeps
+    /// is refused and nothing is sent.
+    pub async fn cancel(&self, reason: &str) -> Result<CallSnapshot, CancelError> {
+        self.inner.cancel_because(reason).await
+    }
+
+    /// Stops waiting for the call without affecting it: it keeps running.
+    pub async fn detach(self) {
+        self.inner.detach().await;
+    }
+}
+
+/// What a caller that joined a call of `acme.orders.v1.Ledger/Count` holds: the handle of the
+/// running call, or how it had already ended.
+#[derive(Debug)]
+pub enum LedgerCountAttachment {
+    Running(LedgerCountHandle),
+    Ended(Result<crate::pb::Total, CallError<LedgerCountError>>),
 }
 
 fn ledger_count_reply(error: &LedgerCountError) -> DeclaredReply {
@@ -2196,7 +3376,11 @@ impl fmt::Display for LedgerSettleError {
     }
 }
 
-impl std::error::Error for LedgerSettleError {}
+impl From<LedgerSettleError> for HandlerError<LedgerSettleError> {
+    fn from(error: LedgerSettleError) -> Self {
+        HandlerError::declared(error)
+    }
+}
 
 fn ledger_settle_error(error: &DeclaredError) -> Result<LedgerSettleError, Interruption> {
     Err(Interruption::UndeclaredError {
@@ -2221,22 +3405,22 @@ pub struct LedgerSettleCall {
 impl LedgerSettleCall {
     /// The end user the call is made for.
     #[must_use]
-    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
-        self.options.on_behalf_of = Some(user);
+    pub fn on_behalf_of(mut self, user: &str) -> Self {
+        self.options.on_behalf_of = Some(user.to_owned());
         self
     }
 
     /// How long the caller gives the call, which only tightens the op's own timeout.
     #[must_use]
-    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
         self.options.timeout = Some(timeout);
         self
     }
 
     /// One metadata entry the responder receives unchanged.
     #[must_use]
-    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
-        self.options.metadata.push((name, value));
+    pub fn metadata(mut self, name: &str, value: &str) -> Self {
+        self.options.metadata.push((name.to_owned(), value.to_owned()));
         self
     }
 
@@ -2249,6 +3433,36 @@ impl LedgerSettleCall {
         self.progress = ProgressObserver::new(observe);
         self
     }
+
+    fn prepared(self) -> Result<(Client, Call, ProgressObserver), CallError<LedgerSettleError>> {
+        if self.request.step.is_none() {
+            return Err(missing_idempotency_key(Ledger::SETTLE, "step.sequence"));
+        }
+        let call = Call::of(self.op, self.request.encode_to_vec())
+            .request_type("acme.orders.v1.Receipt".to_owned())
+            .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
+        let call = match self.options.apply(call) {
+            Ok(call) => call,
+            Err(interruption) => return Err(interrupted(interruption)),
+        };
+        Ok((self.ostrel, call, self.progress))
+    }
+
+    /// Submits the call and answers once Ostrel accepted it, with the handle that waits for how it
+    /// ends.
+    pub async fn start(self) -> Result<LedgerSettleHandle, CallError<LedgerSettleError>> {
+        let (ostrel, call, progress) = self.prepared()?;
+        match ostrel.start(call).await {
+            Ok(Attachment::Running(inner)) => Ok(LedgerSettleHandle { inner, progress }),
+            Ok(Attachment::Ended(Completion::Failed(failure))) => {
+                Err(CallError::Ostrel(failure))
+            }
+            Ok(Attachment::Ended(_decided)) => Err(interrupted(Interruption::Protocol(
+                ProtocolViolation::CompletedBeforeAccepted,
+            ))),
+            Err(failure) => Err(CallError::Ostrel(failure)),
+        }
+    }
 }
 
 impl IntoFuture for LedgerSettleCall {
@@ -2257,19 +3471,60 @@ impl IntoFuture for LedgerSettleCall {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            if self.request.step.is_none() {
-                return Err(missing_idempotency_key(Ledger::SETTLE, "step.sequence"));
-            }
-            let mut progress = self.progress;
-            let call = Call::of(self.op, self.request.encode_to_vec())
-                .request_type("acme.orders.v1.Receipt".to_owned());
-            let call = self.options.apply(call);
+            let (ostrel, call, mut progress) = self.prepared()?;
             completed(
-                self.ostrel.call_reporting(call, progress.observer()).await,
+                ostrel.call_reporting(call, progress.observer()).await,
                 ledger_settle_error,
             )
         })
     }
+}
+
+/// A call of `acme.orders.v1.Ledger/Settle` that Ostrel accepted: it waits for how the call ends,
+/// asks for it to stop, or stops waiting.
+#[derive(Debug)]
+pub struct LedgerSettleHandle {
+    inner: CallHandle,
+    progress: ProgressObserver,
+}
+
+impl LedgerSettleHandle {
+    /// The call a re-attach names and a cancel selects.
+    pub fn call_id(&self) -> ostrel_sdk::identifiers::CallId {
+        self.inner.call_id()
+    }
+
+    /// When the call ends whatever happens.
+    pub fn deadline(&self) -> std::time::SystemTime {
+        self.inner.deadline()
+    }
+
+    /// How the call ended: its response, the error it declares, or the outcome Ostrel ended it with.
+    pub async fn result(mut self) -> Result<crate::pb::Total, CallError<LedgerSettleError>> {
+        completed(
+            self.inner.result_reporting(self.progress.observer()).await,
+            ledger_settle_error,
+        )
+    }
+
+    /// Asks Ostrel to stop the call, for every party waiting on it. A reason longer than the gateway keeps
+    /// is refused and nothing is sent.
+    pub async fn cancel(&self, reason: &str) -> Result<CallSnapshot, CancelError> {
+        self.inner.cancel_because(reason).await
+    }
+
+    /// Stops waiting for the call without affecting it: it keeps running.
+    pub async fn detach(self) {
+        self.inner.detach().await;
+    }
+}
+
+/// What a caller that joined a call of `acme.orders.v1.Ledger/Settle` holds: the handle of the
+/// running call, or how it had already ended.
+#[derive(Debug)]
+pub enum LedgerSettleAttachment {
+    Running(LedgerSettleHandle),
+    Ended(Result<crate::pb::Total, CallError<LedgerSettleError>>),
 }
 
 fn ledger_settle_reply(error: &LedgerSettleError) -> DeclaredReply {
@@ -2323,7 +3578,11 @@ impl fmt::Display for LedgerCloseError {
     }
 }
 
-impl std::error::Error for LedgerCloseError {}
+impl From<LedgerCloseError> for HandlerError<LedgerCloseError> {
+    fn from(error: LedgerCloseError) -> Self {
+        HandlerError::declared(error)
+    }
+}
 
 fn ledger_close_error(error: &DeclaredError) -> Result<LedgerCloseError, Interruption> {
     Err(Interruption::UndeclaredError {
@@ -2348,22 +3607,22 @@ pub struct LedgerCloseCall {
 impl LedgerCloseCall {
     /// The end user the call is made for.
     #[must_use]
-    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
-        self.options.on_behalf_of = Some(user);
+    pub fn on_behalf_of(mut self, user: &str) -> Self {
+        self.options.on_behalf_of = Some(user.to_owned());
         self
     }
 
     /// How long the caller gives the call, which only tightens the op's own timeout.
     #[must_use]
-    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
         self.options.timeout = Some(timeout);
         self
     }
 
     /// One metadata entry the responder receives unchanged.
     #[must_use]
-    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
-        self.options.metadata.push((name, value));
+    pub fn metadata(mut self, name: &str, value: &str) -> Self {
+        self.options.metadata.push((name.to_owned(), value.to_owned()));
         self
     }
 
@@ -2376,6 +3635,41 @@ impl LedgerCloseCall {
         self.progress = ProgressObserver::new(observe);
         self
     }
+
+    fn prepared(self) -> Result<(Client, Call, ProgressObserver), CallError<LedgerCloseError>> {
+        if self.request
+            .entry
+            .as_ref()
+            .and_then(|entry| entry.counter.as_ref())
+            .is_none_or(|counter| counter.sequence.is_none())
+        {
+            return Err(missing_idempotency_key(Ledger::CLOSE, "entry.counter.sequence"));
+        }
+        let call = Call::of(self.op, self.request.encode_to_vec())
+            .request_type("acme.orders.v1.Batch".to_owned())
+            .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
+        let call = match self.options.apply(call) {
+            Ok(call) => call,
+            Err(interruption) => return Err(interrupted(interruption)),
+        };
+        Ok((self.ostrel, call, self.progress))
+    }
+
+    /// Submits the call and answers once Ostrel accepted it, with the handle that waits for how it
+    /// ends.
+    pub async fn start(self) -> Result<LedgerCloseHandle, CallError<LedgerCloseError>> {
+        let (ostrel, call, progress) = self.prepared()?;
+        match ostrel.start(call).await {
+            Ok(Attachment::Running(inner)) => Ok(LedgerCloseHandle { inner, progress }),
+            Ok(Attachment::Ended(Completion::Failed(failure))) => {
+                Err(CallError::Ostrel(failure))
+            }
+            Ok(Attachment::Ended(_decided)) => Err(interrupted(Interruption::Protocol(
+                ProtocolViolation::CompletedBeforeAccepted,
+            ))),
+            Err(failure) => Err(CallError::Ostrel(failure)),
+        }
+    }
 }
 
 impl IntoFuture for LedgerCloseCall {
@@ -2384,24 +3678,60 @@ impl IntoFuture for LedgerCloseCall {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            if self.request
-                .entry
-                .as_ref()
-                .and_then(|entry| entry.counter.as_ref())
-                .is_none_or(|counter| counter.sequence.is_none())
-            {
-                return Err(missing_idempotency_key(Ledger::CLOSE, "entry.counter.sequence"));
-            }
-            let mut progress = self.progress;
-            let call = Call::of(self.op, self.request.encode_to_vec())
-                .request_type("acme.orders.v1.Batch".to_owned());
-            let call = self.options.apply(call);
+            let (ostrel, call, mut progress) = self.prepared()?;
             completed(
-                self.ostrel.call_reporting(call, progress.observer()).await,
+                ostrel.call_reporting(call, progress.observer()).await,
                 ledger_close_error,
             )
         })
     }
+}
+
+/// A call of `acme.orders.v1.Ledger/Close` that Ostrel accepted: it waits for how the call ends,
+/// asks for it to stop, or stops waiting.
+#[derive(Debug)]
+pub struct LedgerCloseHandle {
+    inner: CallHandle,
+    progress: ProgressObserver,
+}
+
+impl LedgerCloseHandle {
+    /// The call a re-attach names and a cancel selects.
+    pub fn call_id(&self) -> ostrel_sdk::identifiers::CallId {
+        self.inner.call_id()
+    }
+
+    /// When the call ends whatever happens.
+    pub fn deadline(&self) -> std::time::SystemTime {
+        self.inner.deadline()
+    }
+
+    /// How the call ended: its response, the error it declares, or the outcome Ostrel ended it with.
+    pub async fn result(mut self) -> Result<crate::pb::Total, CallError<LedgerCloseError>> {
+        completed(
+            self.inner.result_reporting(self.progress.observer()).await,
+            ledger_close_error,
+        )
+    }
+
+    /// Asks Ostrel to stop the call, for every party waiting on it. A reason longer than the gateway keeps
+    /// is refused and nothing is sent.
+    pub async fn cancel(&self, reason: &str) -> Result<CallSnapshot, CancelError> {
+        self.inner.cancel_because(reason).await
+    }
+
+    /// Stops waiting for the call without affecting it: it keeps running.
+    pub async fn detach(self) {
+        self.inner.detach().await;
+    }
+}
+
+/// What a caller that joined a call of `acme.orders.v1.Ledger/Close` holds: the handle of the
+/// running call, or how it had already ended.
+#[derive(Debug)]
+pub enum LedgerCloseAttachment {
+    Running(LedgerCloseHandle),
+    Ended(Result<crate::pb::Total, CallError<LedgerCloseError>>),
 }
 
 fn ledger_close_reply(error: &LedgerCloseError) -> DeclaredReply {
@@ -2540,7 +3870,11 @@ impl fmt::Display for NoticesAnnounceError {
     }
 }
 
-impl std::error::Error for NoticesAnnounceError {}
+impl From<NoticesAnnounceError> for HandlerError<NoticesAnnounceError> {
+    fn from(error: NoticesAnnounceError) -> Self {
+        HandlerError::declared(error)
+    }
+}
 
 fn notices_announce_error(error: &DeclaredError) -> Result<NoticesAnnounceError, Interruption> {
     Err(Interruption::UndeclaredError {
@@ -2562,22 +3896,22 @@ pub struct NoticesAnnounceCall {
 impl NoticesAnnounceCall {
     /// The end user the call is made for.
     #[must_use]
-    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
-        self.options.on_behalf_of = Some(user);
+    pub fn on_behalf_of(mut self, user: &str) -> Self {
+        self.options.on_behalf_of = Some(user.to_owned());
         self
     }
 
     /// How long the caller gives the call, which only tightens the op's own timeout.
     #[must_use]
-    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
         self.options.timeout = Some(timeout);
         self
     }
 
     /// One metadata entry the responder receives unchanged.
     #[must_use]
-    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
-        self.options.metadata.push((name, value));
+    pub fn metadata(mut self, name: &str, value: &str) -> Self {
+        self.options.metadata.push((name.to_owned(), value.to_owned()));
         self
     }
 
@@ -2596,8 +3930,12 @@ impl NoticesAnnounceCall {
         self,
     ) -> Result<NoticesAnnounceBranches, CallError<NoticesAnnounceError>> {
         let call = Call::of(self.op, self.request.encode_to_vec())
-            .request_type("acme.orders.v1.Total".to_owned());
-        let call = self.options.apply(call);
+            .request_type("acme.orders.v1.Total".to_owned())
+            .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
+        let call = match self.options.apply(call) {
+            Ok(call) => call,
+            Err(interruption) => return Err(interrupted(interruption)),
+        };
         match self.ostrel.start_broadcast(call).await {
             Ok(handle) => Ok(NoticesAnnounceBranches {
                 stream: handle.into_stream(self.progress),
@@ -2797,7 +4135,11 @@ impl fmt::Display for NoticesConfirmError {
     }
 }
 
-impl std::error::Error for NoticesConfirmError {}
+impl From<NoticesConfirmError> for HandlerError<NoticesConfirmError> {
+    fn from(error: NoticesConfirmError) -> Self {
+        HandlerError::declared(error)
+    }
+}
 
 fn notices_confirm_error(error: &DeclaredError) -> Result<NoticesConfirmError, Interruption> {
     Err(Interruption::UndeclaredError {
@@ -2819,14 +4161,14 @@ pub struct NoticesConfirmCall {
 impl NoticesConfirmCall {
     /// The end user the call is made for.
     #[must_use]
-    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
-        self.options.on_behalf_of = Some(user);
+    pub fn on_behalf_of(mut self, user: &str) -> Self {
+        self.options.on_behalf_of = Some(user.to_owned());
         self
     }
 
     /// How long the caller gives the call, which only tightens the op's own timeout.
     #[must_use]
-    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
         self.options.timeout = Some(timeout);
         self
     }
@@ -2840,8 +4182,8 @@ impl NoticesConfirmCall {
 
     /// One metadata entry the responder receives unchanged.
     #[must_use]
-    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
-        self.options.metadata.push((name, value));
+    pub fn metadata(mut self, name: &str, value: &str) -> Self {
+        self.options.metadata.push((name.to_owned(), value.to_owned()));
         self
     }
 
@@ -2858,8 +4200,12 @@ impl NoticesConfirmCall {
     /// Submits the call and answers once Ostrel accepted it, with the branches as they end.
     pub async fn branches(self) -> Result<NoticesConfirmBranches, CallError<NoticesConfirmError>> {
         let call = Call::of(self.op, self.request.encode_to_vec())
-            .request_type("acme.orders.v1.Total".to_owned());
-        let call = self.options.apply(call).generating_a_missing_key();
+            .request_type("acme.orders.v1.Total".to_owned())
+            .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
+        let call = match self.options.apply(call) {
+            Ok(call) => call.generating_a_missing_key(),
+            Err(interruption) => return Err(interrupted(interruption)),
+        };
         match self.ostrel.start_broadcast(call).await {
             Ok(handle) => Ok(NoticesConfirmBranches {
                 stream: handle.into_stream(self.progress),

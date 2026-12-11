@@ -255,6 +255,9 @@ service Keyed {
   rpc Tiny(Numbered) returns (Order) { option (ostrel.op) = { idempotency: { key_field: "tiny" } }; }
   rpc Fixed(Numbered) returns (Order) { option (ostrel.op) = { idempotency: { key_field: "fixed" } }; }
   rpc Plain(Stamped) returns (Order);
+  rpc Announce(Stamped) returns (Order) {
+    option (ostrel.op) = { dispatch: BROADCAST, idempotency: { key_header: true } };
+  }
   rpc Durable(Stamped) returns (Order) {
     option (ostrel.op) = { delivery: AT_LEAST_ONCE, idempotency: { key_header: true } };
   }

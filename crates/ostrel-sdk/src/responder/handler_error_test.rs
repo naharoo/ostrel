@@ -1,10 +1,17 @@
 use std::convert::Infallible;
 
 use super::*;
+use crate::responder::ctx::Cancelled;
 use crate::responder::handlers::DeclaredReply;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct OutOfStock(&'static str);
+
+impl From<OutOfStock> for HandlerError<OutOfStock> {
+    fn from(error: OutOfStock) -> Self {
+        Self::declared(error)
+    }
+}
 
 fn reply_of(error: &OutOfStock) -> DeclaredReply {
     DeclaredReply::new(
@@ -166,12 +173,12 @@ fn an_undeclared_error_is_not_equal_to_a_declared_one_or_a_cancellation() {
 }
 
 fn saved(result: Result<u8, SaveFailed>) -> Result<u8, HandlerError<OutOfStock>> {
-    let order = result.undeclared()?;
+    let order = result?;
     Ok(order + 1)
 }
 
 #[test]
-fn a_fallible_call_read_as_undeclared_passes_its_value_through_and_turns_its_error_into_a_handler_error()
+fn a_failed_call_of_the_handlers_own_work_ends_the_handler_with_an_undeclared_error_through_the_question_mark()
  {
     assert_eq!(saved(Ok(1)), Ok(2));
     assert_eq!(
@@ -180,6 +187,56 @@ fn a_fallible_call_read_as_undeclared_passes_its_value_through_and_turns_its_err
             .into_handled(never_called),
         Handled::Undeclared {
             description: "could not save the order: connection refused".to_owned()
+        }
+    );
+}
+
+fn read(result: Result<u8, std::io::Error>) -> Result<u8, HandlerError<Infallible>> {
+    Ok(result?)
+}
+
+#[test]
+fn the_question_mark_reports_an_error_of_the_standard_library_undeclared_for_an_op_that_declares_none()
+ {
+    assert_eq!(
+        read(Err(refused_connection()))
+            .expect_err("the read failed")
+            .into_handled(|never| match *never {}),
+        Handled::Undeclared {
+            description: "connection refused".to_owned()
+        }
+    );
+}
+
+fn declared(result: Result<u8, OutOfStock>) -> Result<u8, HandlerError<OutOfStock>> {
+    Ok(result?)
+}
+
+#[test]
+fn the_question_mark_on_a_value_of_the_declared_union_keeps_it_declared() {
+    assert_eq!(
+        declared(Err(OutOfStock("sku-1")))
+            .expect_err("the shelf is empty")
+            .into_handled(reply_of),
+        Handled::Declared(DeclaredReply::new(
+            "acme.orders.v1.InsufficientStock",
+            b"sku-1".to_vec()
+        ))
+    );
+}
+
+#[test]
+fn a_cancellation_that_is_the_error_of_a_question_mark_is_an_undeclared_error_and_not_a_stop() {
+    fn stopped(result: Result<u8, Cancelled>) -> Result<u8, HandlerError<OutOfStock>> {
+        Ok(result?)
+    }
+
+    assert_eq!(
+        stopped(Err(Cancelled::Gone))
+            .expect_err("the attempt is gone")
+            .into_handled(never_called),
+        Handled::Undeclared {
+            description: "the attempt has ended on the node".to_owned()
         }
     );
 }

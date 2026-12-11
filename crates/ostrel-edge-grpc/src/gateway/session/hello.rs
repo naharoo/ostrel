@@ -93,6 +93,7 @@ pub fn registration(register: wire::Register) -> RegistrationRequest {
         capacity: register.capacity,
         descriptor_set: register.descriptor_set,
         descriptor_hash: register.descriptor_hash,
+        labels: register.labels.into_iter().collect(),
     }
 }
 

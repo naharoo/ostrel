@@ -7,14 +7,13 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use ostrel_proto::identifiers::AttemptRef;
 use tokio::sync::{Notify, watch};
 use tokio::task::{AbortHandle, Id, JoinSet};
 use tokio::time::{Instant, sleep};
 
-use crate::gateway::remaining;
 use crate::responder::ctx::{Cancelled, Ctx, Progress, ProgressSlot};
 use crate::responder::frames::Invoked;
 use crate::responder::handlers::{Handled, Handler, HandlerFuture};
@@ -102,18 +101,24 @@ fn stop_with(stop: &watch::Sender<Option<Cancelled>>, why: Cancelled) {
     });
 }
 
-/// Runs the handler, and tells it its deadline passed when it does. A handler is never stopped by force for
-/// its deadline: the node ends the call, and the handler decides how to wind down.
+/// Runs the handler, and tells it its deadline passed when the time its node said the attempt had left has
+/// passed on this runtime's monotonic clock. Without a time left the handler is left to the node's stop
+/// notice. A handler is never stopped by force for its deadline: the node ends the call, and the handler
+/// decides how to wind down.
 async fn run_until_deadline(
     mut running: HandlerFuture,
     stop: Stop,
     left: Option<Duration>,
 ) -> Handled {
     let Some(left) = left else {
-        stop_with(&stop, Cancelled::DeadlinePassed);
         return running.await;
     };
+    if left.is_zero() {
+        stop_with(&stop, Cancelled::DeadlinePassed);
+        return running.await;
+    }
     tokio::select! {
+        biased;
         handled = &mut running => handled,
         () = sleep(left) => {
             stop_with(&stop, Cancelled::DeadlinePassed);
@@ -164,25 +169,24 @@ impl Attempts {
         &mut self,
         invoked: Invoked,
         handler: Handler,
-        now: SystemTime,
     ) -> Result<(), AttemptsError> {
         let Invoked {
             reg_id: _,
             op: _,
             payload,
             details,
+            time_left,
         } = invoked;
         let attempt = details.attempt.clone();
         if self.running.contains_key(&attempt) {
             return Err(AttemptsError::AlreadyRunning { attempt });
         }
-        let left = remaining(details.deadline, &now);
         let mut entry = self.entry(None, State::Running);
         let ctx = Ctx::of(details, entry.stop.subscribe(), Arc::clone(&entry.progress));
         let task = self.tasks.spawn(run_until_deadline(
             handler.call(ctx, payload),
             Arc::clone(&entry.stop),
-            left,
+            time_left,
         ));
         entry.task = Some(task.clone());
         self.by_task.insert(task.id(), attempt.clone());

@@ -11,7 +11,6 @@ use tokio::time::Instant;
 
 use crate::responder::credits::{Credits, CreditsError};
 use crate::responder::handlers::{Handler, Handlers};
-use crate::responder::labels::InstanceLabels;
 use crate::responder::registration::{Draft, REG_REF, Registration, RegistrationError};
 
 /// Why an invocation cannot be charged to a registration.
@@ -65,7 +64,6 @@ impl Held {
 #[derive(Debug)]
 pub(crate) struct Registrations {
     held: Vec<Held>,
-    labels: InstanceLabels,
     owners: HashMap<AttemptRef, usize>,
 }
 
@@ -81,20 +79,19 @@ fn reg_ref_of(index: usize) -> String {
 
 impl Registrations {
     /// The registrations the program declared, each with the handlers it serves, which are refused unless
-    /// they are one registration per contract and group and declare the instance labels of the Session
-    /// without repeating one.
+    /// they are one registration per contract and group. Each declares its own labels. The first registration at
+    /// fault is refused, named by its position from one; a contract registered twice in a group names both.
     pub(crate) fn of(declared: Vec<(Draft, Handlers)>) -> Result<Self, RegistrationError> {
-        let mut labels = Vec::new();
         let mut held: Vec<Held> = Vec::new();
-        for (draft, handlers) in declared {
-            let registration = Registration::of(draft, &handlers)?;
-            labels.extend(
-                registration
-                    .labels()
-                    .as_map()
-                    .iter()
-                    .map(|(name, value)| (name.clone(), value.clone())),
-            );
+        for (index, (draft, handlers)) in declared.into_iter().enumerate() {
+            let group = draft.group.clone();
+            let registration = Registration::of(draft, &handlers).map_err(|source| {
+                RegistrationError::InRegistration {
+                    position: index + 1,
+                    group,
+                    source: Box::new(source),
+                }
+            })?;
             let served: BTreeMap<OpId, Handler> = registration
                 .ops()
                 .iter()
@@ -104,13 +101,15 @@ impl Registrations {
                         .map(|handler| (op.clone(), handler.clone()))
                 })
                 .collect();
-            if held.iter().any(|earlier| {
+            if let Some(earlier) = held.iter().position(|earlier| {
                 earlier.registration.contract() == registration.contract()
                     && earlier.registration.group() == registration.group()
             }) {
                 return Err(RegistrationError::RegistrationRepeated {
                     contract: registration.contract().clone(),
                     group: registration.group().clone(),
+                    first: earlier + 1,
+                    second: index + 1,
                 });
             }
             held.push(Held {
@@ -122,18 +121,12 @@ impl Registrations {
         }
         Ok(Self {
             held,
-            labels: InstanceLabels::declared(labels)?,
             owners: HashMap::new(),
         })
     }
 
     pub(crate) fn len(&self) -> usize {
         self.held.len()
-    }
-
-    /// What the responder says about itself in its `Hello`: the labels of every registration, as one.
-    pub(crate) fn labels(&self) -> &InstanceLabels {
-        &self.labels
     }
 
     /// The `Register` frames of a node that holds none of them: every registration forgets the id a node

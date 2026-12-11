@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use ostrel_e2e::wait::{CALL_TIMEOUT_NO_DELAY_REACHES, bounded, until};
-use ostrel_proto::ostrel::gateway::v1::{Executed as WireExecuted, OutcomeCode as WireCode};
+use ostrel_sdk::{Executed, OutcomeCode};
 
 use crate::support::{Test, cluster_with, failed, invoice_of, issue_call, options, summed};
 
@@ -147,8 +147,8 @@ async fn a_redis_that_does_not_answer_until_after_the_deadline_ends_the_call_int
             failure.detail_code().to_owned()
         ),
         (
-            WireCode::Internal,
-            WireExecuted::Unknown,
+            OutcomeCode::Internal,
+            Executed::Unknown,
             "BACKEND_AMBIGUOUS".to_owned()
         )
     );

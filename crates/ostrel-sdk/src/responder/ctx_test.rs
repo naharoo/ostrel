@@ -3,7 +3,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::*;
-use crate::responder::test_support::{CALL, DEADLINE, attempt, built, details, identity};
+use crate::responder::attributes::AttributeValue;
+use crate::responder::test_support::{CALL, DEADLINE, attempt, built, captured, details, identity};
 use crate::test_support::at;
 
 #[test]
@@ -64,7 +65,7 @@ fn an_identity_tells_its_id_its_labels_and_its_attributes() {
     let identity = Identity::new(
         "billing-worker".to_owned(),
         BTreeMap::from([("env".to_owned(), "prod".to_owned())]),
-        Some(attributes.clone()),
+        Some(attributes),
     );
 
     assert_eq!(identity.id(), "billing-worker");
@@ -72,7 +73,19 @@ fn an_identity_tells_its_id_its_labels_and_its_attributes() {
         identity.labels(),
         &BTreeMap::from([("env".to_owned(), "prod".to_owned())])
     );
-    assert_eq!(identity.attributes(), Some(&attributes));
+    let team = identity
+        .attributes()
+        .and_then(|attributes| attributes.get("team"))
+        .and_then(AttributeValue::as_str);
+    assert_eq!(team, Some("billing"));
+    assert_eq!(identity.attributes().map(Attributes::len), Some(1));
+}
+
+#[test]
+fn an_identity_the_node_sent_no_attributes_for_has_none() {
+    let identity = Identity::new("billing-worker".to_owned(), BTreeMap::new(), None);
+
+    assert_eq!(identity.attributes(), None);
 }
 
 #[test]
@@ -234,10 +247,7 @@ fn every_way_an_attempt_is_stopped_says_why() {
 fn progress_is_held_for_the_runtime_and_wakes_it() {
     let built = built(details());
 
-    built
-        .ctx
-        .progress(Some(40), "exporting")
-        .expect("a percentage and a message within bounds");
+    built.ctx.progress(Some(40), "exporting");
 
     assert_eq!(
         built.progress.take(),
@@ -258,10 +268,7 @@ async fn progress_wakes_the_session_that_waits_to_send_it() {
     });
     tokio::task::yield_now().await;
 
-    built
-        .ctx
-        .progress(None, "exporting")
-        .expect("a message within bounds");
+    built.ctx.progress(None, "exporting");
 
     woken.await.expect("the session was woken");
 }
@@ -269,9 +276,9 @@ async fn progress_wakes_the_session_that_waits_to_send_it() {
 #[test]
 fn a_later_progress_replaces_one_that_was_not_sent_yet() {
     let built = built(details());
-    built.ctx.progress(Some(10), "one").expect("within bounds");
+    built.ctx.progress(Some(10), "one");
 
-    built.ctx.progress(Some(20), "two").expect("within bounds");
+    built.ctx.progress(Some(20), "two");
 
     assert_eq!(
         built.progress.take(),
@@ -283,20 +290,12 @@ fn a_later_progress_replaces_one_that_was_not_sent_yet() {
 }
 
 #[test]
-fn progress_of_a_hundred_percent_is_accepted_and_one_more_is_refused() {
+fn progress_of_a_hundred_percent_is_held_and_one_more_is_dropped() {
     let built = built(details());
 
-    built.ctx.progress(Some(100), "").expect("the bound itself");
-    let error = built
-        .ctx
-        .progress(Some(101), "")
-        .expect_err("a percentage is 0 to 100");
+    built.ctx.progress(Some(100), "");
+    built.ctx.progress(Some(101), "refused");
 
-    assert_eq!(error, ProgressError::PercentOver100 { percent: 101 });
-    assert_eq!(
-        error.to_string(),
-        "a progress of 101 percent is more than 100"
-    );
     assert_eq!(
         built.progress.take(),
         Some(Progress {
@@ -304,42 +303,32 @@ fn progress_of_a_hundred_percent_is_accepted_and_one_more_is_refused() {
             message: String::new()
         })
     );
+    assert_eq!(built.progress.take(), None);
 }
 
 #[test]
-fn a_progress_message_of_256_characters_is_accepted_and_one_more_is_refused() {
+fn a_progress_message_of_256_characters_is_held_and_one_more_is_dropped() {
     let built = built(details());
     let longest = "é".repeat(256);
 
-    built
-        .ctx
-        .progress(None, &longest)
-        .expect("the bound is in characters, not bytes");
-    let error = built
-        .ctx
-        .progress(None, &"é".repeat(257))
-        .expect_err("a message is at most 256 characters");
+    built.ctx.progress(None, &longest);
+    built.ctx.progress(Some(50), &"é".repeat(257));
 
-    assert_eq!(error, ProgressError::MessageTooLong { characters: 257 });
     assert_eq!(
-        error.to_string(),
-        "a progress message of 257 characters is longer than the 256 allowed"
-    );
-    assert_eq!(
-        built.progress.take().map(|progress| progress.message),
-        Some(longest)
+        built.progress.take(),
+        Some(Progress {
+            percent: None,
+            message: longest
+        })
     );
 }
 
 #[test]
 fn a_refused_progress_leaves_what_was_held_untouched() {
     let built = built(details());
-    built.ctx.progress(Some(10), "kept").expect("within bounds");
+    built.ctx.progress(Some(10), "kept");
 
-    built
-        .ctx
-        .progress(Some(200), "refused")
-        .expect_err("over a hundred");
+    built.ctx.progress(Some(200), "refused");
 
     assert_eq!(
         built.progress.take(),
@@ -348,6 +337,81 @@ fn a_refused_progress_leaves_what_was_held_untouched() {
             message: "kept".to_owned()
         })
     );
+}
+
+#[test]
+fn what_a_progress_is_refused_for_is_said_in_words() {
+    let built = built(details());
+
+    assert_eq!(
+        built.ctx.try_progress(Some(101), ""),
+        Err(ProgressError::PercentOver100 { percent: 101 })
+    );
+    assert_eq!(
+        built.ctx.try_progress(None, &"é".repeat(257)),
+        Err(ProgressError::MessageTooLong { characters: 257 })
+    );
+    assert_eq!(
+        ProgressError::PercentOver100 { percent: 101 }.to_string(),
+        "a progress of 101 percent is more than 100"
+    );
+    assert_eq!(
+        ProgressError::MessageTooLong { characters: 257 }.to_string(),
+        "a progress message of 257 characters is longer than the 256 allowed"
+    );
+}
+
+#[test]
+fn the_first_refused_progress_of_an_invocation_is_logged_and_the_later_ones_are_not() {
+    let (logs, _guard) = captured();
+    let built = built(details());
+
+    built.ctx.progress(Some(101), "");
+    built.ctx.progress(Some(102), "");
+    built.ctx.progress(None, &"é".repeat(257));
+
+    let dropped: Vec<String> = logs
+        .text()
+        .lines()
+        .filter(|line| line.contains("progress report"))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(dropped.len(), 1, "{dropped:?}");
+    assert!(
+        dropped
+            .iter()
+            .all(|line| line.contains("a progress of 101 percent is more than 100")),
+        "{dropped:?}"
+    );
+}
+
+#[test]
+fn every_invocation_logs_its_own_first_refused_progress() {
+    let (logs, _guard) = captured();
+    let first = built(details());
+    let second = built(details());
+
+    first.ctx.progress(Some(101), "");
+    second.ctx.progress(Some(101), "");
+    first.ctx.progress(Some(101), "");
+
+    assert_eq!(
+        logs.text()
+            .lines()
+            .filter(|line| line.contains("progress report"))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn an_accepted_progress_logs_nothing() {
+    let (logs, _guard) = captured();
+    let built = built(details());
+
+    built.ctx.progress(Some(100), "");
+
+    assert_eq!(logs.text(), "");
 }
 
 #[tokio::test(start_paused = true)]

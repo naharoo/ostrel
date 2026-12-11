@@ -24,7 +24,7 @@ use crate::client::{
 };
 use crate::config::Endpoint;
 use crate::conversation::Conversation;
-use crate::gateway::{Following, GatewayRpcs, SessionStream};
+use crate::gateway::{Following, GatewayRpcs, Link, SessionStream};
 use crate::token::{
     AccessToken, AskForToken, EndpointAnswer, ReadFile, TokenError, TokenForm, TokenSource,
 };
@@ -44,6 +44,7 @@ const CAPABILITIES_OF_SDK: &str = "ostrel-capabilities";
 
 /// Why a client cannot be connected to its gateway.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ConnectError {
     #[error("`{endpoint}` is no address this sdk can connect to")]
     EndpointUnusable { endpoint: Endpoint },
@@ -60,7 +61,10 @@ pub enum ConnectError {
 /// One connection pool to a gateway listener. It connects when the first rpc needs it and reconnects by
 /// itself, so a caller whose node went away reaches the next one the listener's address resolves to.
 #[derive(Debug)]
-pub(crate) struct Connection(Channel);
+pub(crate) struct Connection {
+    shared: Channel,
+    endpoint: tonic::transport::Endpoint,
+}
 
 impl Connection {
     /// The connection to `endpoint`, verified against `authority` when the endpoint is a TLS one and the
@@ -79,21 +83,30 @@ impl Connection {
                 .tls_config(tls(authority).await?)
                 .map_err(|_no_tls| unusable())?;
         }
-        Ok(Self(channel.connect_lazy()))
+        Ok(Self {
+            shared: channel.connect_lazy(),
+            endpoint: channel,
+        })
     }
 
     /// The rpcs of the Gateway service over this connection. Each carries the caller's access token, the sdk
     /// it comes from and the optional features it uses, which a gateway listener asks of every rpc.
     pub(crate) fn rpcs(self) -> GatewayRpcs {
-        let invoking = self.0.clone();
-        let attaching = self.0.clone();
-        let cancelling = self.0.clone();
-        let sessioning = self.0.clone();
-        let reading = self.0;
+        let invoking = self.shared.clone();
+        let attaching = self.shared.clone();
+        let cancelling = self.shared.clone();
+        let sessioning = self.shared.clone();
+        let reading = self.shared;
+        let endpoint = self.endpoint;
         GatewayRpcs {
-            invoke: Arc::new(move |header, token, following| {
-                let mut client = GatewayClient::new(invoking.clone());
+            invoke: Arc::new(move |header, token, following, link| {
+                let shared = invoking.clone();
+                let endpoint = endpoint.clone();
                 Box::pin(async move {
+                    let mut client = GatewayClient::new(match link {
+                        Link::Shared => shared,
+                        Link::Fresh => endpoint.connect_lazy(),
+                    });
                     let (detach, signals) = channel(DETACHES);
                     let frames = ClientFrames::new(
                         invoke_frame(invoke_client_frame::Frame::Header(header)),

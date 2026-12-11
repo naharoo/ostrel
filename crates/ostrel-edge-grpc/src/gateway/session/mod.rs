@@ -72,11 +72,8 @@ async fn open(
     let token = (service.responders.authenticate)(authenticated.client_token().map(str::to_owned))
         .await
         .map_err(|rejection| rejection_status(&rejection))?;
-    let instance =
-        (service.responders.instance)(token, hello.instance_labels.into_iter().collect())
-            .map_err(|labels| ProtocolViolation::InstanceLabels(labels).status())?;
     let session = Session {
-        instance,
+        instance: (service.responders.instance)(token),
         registrations: SessionRegistrations::default(),
     };
     let drain_ack = hello.capabilities.iter().any(|listed| listed == DRAIN_ACK);

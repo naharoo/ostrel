@@ -238,7 +238,7 @@ impl Node {
                     let answer = admit.clone();
                     Box::pin(async move { answer.unwrap_or(Err(AdmissionError::Unavailable)) })
                 }),
-                attach: Arc::new(move |_party, call_id, _timeout, _listener| {
+                attach: Arc::new(move |_party, call_id, _timeout, _expected_op, _listener| {
                     let answer = attach.clone();
                     Box::pin(async move { answer.ok_or(CallRefused::NotFound { call_id }) })
                 }),
@@ -352,9 +352,7 @@ fn responder_use_cases() -> Fixture<ResponderUseCases> {
                 }))
             })
         }),
-        instance: Arc::new(move |token, labels| {
-            ResponderInstance::new(session_id.clone(), token, labels)
-        }),
+        instance: Arc::new(move |token| ResponderInstance::new(session_id.clone(), token)),
         renew_token: Arc::new(|held, _token| Box::pin(async move { Ok(held) })),
         register: Arc::new(|session, _request| {
             Box::pin(async move { (session, Err(RegisterError::Refused(RegisterRefused::NoOps))) })
@@ -376,6 +374,7 @@ fn responder_use_cases() -> Fixture<ResponderUseCases> {
         stopped: Arc::new(|session, _attempt| Box::pin(async move { (session, Ok(None)) })),
         claim: Arc::new(|session, _reg_id| Box::pin(async move { (session, Ok(Vec::new())) })),
         types: Arc::new(|_op, _revision| Box::pin(async { InvocationTypes::default() })),
+        time_left: Arc::new(|_invocation| None),
         complete: Arc::new(|session, _attempt, _reported| {
             Box::pin(async move { (session, Ok(())) })
         }),

@@ -1,12 +1,12 @@
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
 use std::time::Duration;
 
 use axum::Router;
 use axum::extract::ConnectInfo;
 use axum::routing::get;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio::sync::{Notify, oneshot};
 
@@ -30,7 +30,7 @@ fn peer_router() -> Router {
 }
 
 /// Reads one answer from a connection kept open, and leaves it open.
-async fn requested(connection: &mut TcpStream) -> String {
+async fn requested<S: AsyncRead + AsyncWrite + Unpin>(connection: &mut S) -> String {
     connection
         .write_all(b"GET /peer HTTP/1.1\r\nHost: node\r\n\r\n")
         .await
@@ -108,6 +108,7 @@ async fn a_router_is_served_with_the_peer_address_attached() {
         listener,
         Connections::new(),
         peer_router(),
+        CONTROL_AND_OPS_STREAM_LIMIT,
         async move {
             let _asked = stopped.await;
         },
@@ -145,9 +146,15 @@ async fn a_request_in_flight_when_serving_is_asked_to_stop_is_still_answered() {
         }),
     );
     let (stop, stopped) = oneshot::channel::<()>();
-    let serving = tokio::spawn(serving(listener, Connections::new(), router, async move {
-        let _asked = stopped.await;
-    }));
+    let serving = tokio::spawn(serving(
+        listener,
+        Connections::new(),
+        router,
+        CONTROL_AND_OPS_STREAM_LIMIT,
+        async move {
+            let _asked = stopped.await;
+        },
+    ));
     let mut connection = TcpStream::connect(address).await.expect("the node accepts");
     connection
         .write_all(b"GET /slow HTTP/1.1\r\nHost: node\r\nConnection: close\r\n\r\n")
@@ -173,6 +180,64 @@ async fn a_request_in_flight_when_serving_is_asked_to_stop_is_still_answered() {
         .await
         .expect("serving ends once its last request is answered")
         .expect("serving does not panic");
+}
+
+#[tokio::test]
+async fn a_connection_a_port_serves_is_counted_while_it_is_open_and_not_after_the_client_closes_it()
+{
+    let (listener, address) = on_loopback().await;
+    let connections = Connections::new();
+    let (stop, stopped) = oneshot::channel::<()>();
+    let serving = tokio::spawn(serving(
+        listener,
+        connections.clone(),
+        peer_router(),
+        CONTROL_AND_OPS_STREAM_LIMIT,
+        async move {
+            let _asked = stopped.await;
+        },
+    ));
+    let mut connection = TcpStream::connect(address).await.expect("the node accepts");
+    let _answer = requested(&mut connection).await;
+
+    assert_eq!(connections.open(), 1);
+
+    drop(connection);
+    tokio::time::timeout(PATIENCE, connections.none_open())
+        .await
+        .expect("the connection is no longer counted once the client closed it");
+    assert_eq!(connections.open(), 0);
+    let _asked = stop.send(());
+    tokio::time::timeout(PATIENCE, serving)
+        .await
+        .expect("serving ends once asked to stop")
+        .expect("serving does not panic");
+}
+
+#[tokio::test]
+async fn a_port_that_has_stopped_serving_refuses_new_connections() {
+    let (listener, address) = on_loopback().await;
+    let (stop, stopped) = oneshot::channel::<()>();
+    let serving = tokio::spawn(serving(
+        listener,
+        Connections::new(),
+        peer_router(),
+        CONTROL_AND_OPS_STREAM_LIMIT,
+        async move {
+            let _asked = stopped.await;
+        },
+    ));
+    let _asked = stop.send(());
+    tokio::time::timeout(PATIENCE, serving)
+        .await
+        .expect("serving ends once asked to stop")
+        .expect("serving does not panic");
+
+    let refused = TcpStream::connect(address)
+        .await
+        .expect_err("a port that stopped serving refuses");
+
+    assert_eq!(refused.kind(), io::ErrorKind::ConnectionRefused);
 }
 
 /// On Linux two sockets that do not listen share an address, so a duplicate surfaces at listen.
@@ -212,7 +277,7 @@ async fn a_connection_a_port_accepts_sends_what_it_writes_at_once() {
     };
     let _client = bounded_connect(address).await;
 
-    let (accepted, _peer) = axum::serve::Listener::accept(&mut counting).await;
+    let (accepted, _peer) = counting.accept().await;
 
     assert!(
         accepted
@@ -329,7 +394,7 @@ async fn a_request_that_never_answers_ends_with_the_cut_and_serving_returns() {
     let (listener, address) = on_loopback().await;
     let connections = Connections::new();
     let (started, has_started) = oneshot::channel::<()>();
-    let started = Arc::new(std::sync::Mutex::new(Some(started)));
+    let started = Arc::new(Mutex::new(Some(started)));
     let router = Router::new().route(
         "/never",
         get(move || {
@@ -337,7 +402,7 @@ async fn a_request_that_never_answers_ends_with_the_cut_and_serving_returns() {
             async move {
                 let sender = started
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .unwrap_or_else(PoisonError::into_inner)
                     .take();
                 if let Some(sender) = sender {
                     let _sent = sender.send(());
@@ -347,9 +412,15 @@ async fn a_request_that_never_answers_ends_with_the_cut_and_serving_returns() {
         }),
     );
     let (stop, stopped) = oneshot::channel::<()>();
-    let serving = tokio::spawn(serving(listener, connections.clone(), router, async move {
-        let _asked = stopped.await;
-    }));
+    let serving = tokio::spawn(serving(
+        listener,
+        connections.clone(),
+        router,
+        CONTROL_AND_OPS_STREAM_LIMIT,
+        async move {
+            let _asked = stopped.await;
+        },
+    ));
     let mut connection = TcpStream::connect(address).await.expect("the node accepts");
     connection
         .write_all(b"GET /never HTTP/1.1\r\nHost: node\r\n\r\n")
@@ -599,7 +670,7 @@ async fn an_http2_client_that_never_answers_the_shutdown_ping_is_ended_by_the_cu
     let (listener, address) = on_loopback().await;
     let connections = Connections::new();
     let (started, has_started) = oneshot::channel::<()>();
-    let started = Arc::new(std::sync::Mutex::new(Some(started)));
+    let started = Arc::new(Mutex::new(Some(started)));
     let router = Router::new().route(
         "/",
         axum::routing::any(move || {
@@ -607,7 +678,7 @@ async fn an_http2_client_that_never_answers_the_shutdown_ping_is_ended_by_the_cu
             async move {
                 let sender = started
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .unwrap_or_else(PoisonError::into_inner)
                     .take();
                 if let Some(sender) = sender {
                     let _sent = sender.send(());
@@ -617,9 +688,15 @@ async fn an_http2_client_that_never_answers_the_shutdown_ping_is_ended_by_the_cu
         }),
     );
     let (stop, stopped) = oneshot::channel::<()>();
-    let serving = tokio::spawn(serving(listener, connections.clone(), router, async move {
-        let _asked = stopped.await;
-    }));
+    let serving = tokio::spawn(serving(
+        listener,
+        connections.clone(),
+        router,
+        CONTROL_AND_OPS_STREAM_LIMIT,
+        async move {
+            let _asked = stopped.await;
+        },
+    ));
     let mut client = TcpStream::connect(address).await.expect("the node accepts");
     let headers = [&[0x83_u8, 0x86, 0x84, 0x01, 0x04][..], b"node"].concat();
     for bytes in [
@@ -660,54 +737,516 @@ async fn an_http2_client_that_never_answers_the_shutdown_ping_is_ended_by_the_cu
         .expect("serving does not panic");
 }
 
+const FRAME_DATA: u8 = 0x0;
+const FRAME_RST_STREAM: u8 = 0x3;
+const FLAG_END_STREAM: u8 = 0x1;
+const SETTING_MAX_CONCURRENT_STREAMS: u16 = 0x3;
+const REFUSED_STREAM: u32 = 0x7;
+
+struct H2Frame {
+    kind: u8,
+    flags: u8,
+    stream: u32,
+    payload: Vec<u8>,
+}
+
+/// A client that speaks HTTP/2 frame by frame, so that what the node sends is read exactly.
+struct H2Client {
+    connection: TcpStream,
+}
+
+impl H2Client {
+    /// Opens a connection and completes the settings exchange; answers the client and the stream limit the
+    /// node advertised, if it advertised one.
+    async fn connect(address: SocketAddr) -> (Self, Option<u32>) {
+        let mut client = Self {
+            connection: bounded_connect(address).await,
+        };
+        client.send(H2_PREFACE.to_vec()).await;
+        client.send(h2_frame(FRAME_SETTINGS, 0, 0, &[])).await;
+        let settings = client
+            .until("the settings of the node", |frame| {
+                frame.kind == FRAME_SETTINGS && frame.flags & FLAG_ACK == 0
+            })
+            .await;
+        client
+            .send(h2_frame(FRAME_SETTINGS, FLAG_ACK, 0, &[]))
+            .await;
+        let (pairs, _rest) = settings.payload.as_chunks::<6>();
+        let advertised = pairs.iter().find_map(|&[id_high, id_low, v0, v1, v2, v3]| {
+            (u16::from_be_bytes([id_high, id_low]) == SETTING_MAX_CONCURRENT_STREAMS)
+                .then(|| u32::from_be_bytes([v0, v1, v2, v3]))
+        });
+        (client, advertised)
+    }
+
+    async fn send(&mut self, bytes: Vec<u8>) {
+        self.connection
+            .write_all(&bytes)
+            .await
+            .expect("the client sends");
+    }
+
+    /// Opens `stream` with a complete request, so that the stream stays open until the node has answered.
+    async fn open(&mut self, stream: u32) {
+        let headers = [&[0x83_u8, 0x86, 0x84, 0x01, 0x04][..], b"node"].concat();
+        self.send(h2_frame(
+            FRAME_HEADERS,
+            FLAG_END_HEADERS | FLAG_END_STREAM,
+            stream,
+            &headers,
+        ))
+        .await;
+    }
+
+    async fn until(&mut self, what: &str, found: impl Fn(&H2Frame) -> bool) -> H2Frame {
+        let connection = &mut self.connection;
+        tokio::time::timeout(PATIENCE, async {
+            loop {
+                let mut header = [0_u8; 9];
+                connection
+                    .read_exact(&mut header)
+                    .await
+                    .unwrap_or_else(|error| panic!("the node ended the connection: {error}"));
+                let length = u32::from_be_bytes([0, header[0], header[1], header[2]]);
+                let mut payload = vec![0_u8; usize::try_from(length).expect("a frame length")];
+                connection
+                    .read_exact(&mut payload)
+                    .await
+                    .expect("a payload");
+                let frame = H2Frame {
+                    kind: header[3],
+                    flags: header[4],
+                    stream: u32::from_be_bytes([header[5], header[6], header[7], header[8]]),
+                    payload,
+                };
+                if found(&frame) {
+                    return frame;
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_elapsed| panic!("the node never sent {what}"))
+    }
+}
+
+/// A node serving every request by announcing it and then waiting for a permit from the test.
+struct Held {
+    opened: tokio::sync::mpsc::UnboundedReceiver<()>,
+    release: Arc<tokio::sync::Semaphore>,
+}
+
+impl Held {
+    async fn opened(&mut self, count: usize) {
+        for _ in 0..count {
+            tokio::time::timeout(PATIENCE, self.opened.recv())
+                .await
+                .expect("a request reached its handler")
+                .expect("the handler reports");
+        }
+    }
+}
+
+struct Limited {
+    address: SocketAddr,
+    held: Held,
+    stop: oneshot::Sender<()>,
+    serving: tokio::task::JoinHandle<()>,
+}
+
+impl Limited {
+    async fn serving(max_concurrent_streams: u32) -> Self {
+        let (listener, address) = on_loopback().await;
+        let (announce, opened) = tokio::sync::mpsc::unbounded_channel();
+        let release = Arc::new(tokio::sync::Semaphore::new(0));
+        let router = Router::new().route(
+            "/",
+            axum::routing::any({
+                let release = Arc::clone(&release);
+                move || {
+                    let announce = announce.clone();
+                    let release = Arc::clone(&release);
+                    async move {
+                        let _told = announce.send(());
+                        release
+                            .acquire()
+                            .await
+                            .expect("the gate stays open")
+                            .forget();
+                        "done"
+                    }
+                }
+            }),
+        );
+        let (stop, stopped) = oneshot::channel::<()>();
+        let serving = tokio::spawn(serving(
+            listener,
+            Connections::new(),
+            router,
+            max_concurrent_streams,
+            async move {
+                let _asked = stopped.await;
+            },
+        ));
+        Self {
+            address,
+            held: Held { opened, release },
+            stop,
+            serving,
+        }
+    }
+
+    /// Lets every handler finish and stops serving; the clients must be dropped first.
+    async fn finish(self) {
+        self.held.release.add_permits(1_000);
+        let _asked = self.stop.send(());
+        tokio::time::timeout(PATIENCE, self.serving)
+            .await
+            .expect("serving ends once its clients are gone")
+            .expect("serving does not panic");
+    }
+}
+
+#[tokio::test]
+async fn a_port_advertises_the_stream_limit_it_was_given() {
+    let node = Limited::serving(3).await;
+
+    let (client, advertised) = H2Client::connect(node.address).await;
+
+    assert_eq!(advertised, Some(3));
+    drop(client);
+    node.finish().await;
+}
+
+#[tokio::test]
+async fn each_port_advertises_its_own_stream_limit() {
+    let first = Limited::serving(2).await;
+    let second = Limited::serving(5).await;
+
+    let (first_client, first_advertised) = H2Client::connect(first.address).await;
+    let (second_client, second_advertised) = H2Client::connect(second.address).await;
+
+    assert_eq!((first_advertised, second_advertised), (Some(2), Some(5)));
+    drop((first_client, second_client));
+    first.finish().await;
+    second.finish().await;
+}
+
+/// Opens `limit` streams, each observed at its handler, then one more.
+async fn refuses_the_stream_past(limit: u32) {
+    let mut node = Limited::serving(limit).await;
+    let (mut client, _advertised) = H2Client::connect(node.address).await;
+    for index in 0..limit {
+        client.open(1 + 2 * index).await;
+    }
+    node.held
+        .opened(usize::try_from(limit).expect("a small limit"))
+        .await;
+    let past = 1 + 2 * limit;
+
+    client.open(past).await;
+
+    let refusal = client
+        .until("a reset of the stream past the limit", |frame| {
+            frame.kind == FRAME_RST_STREAM && frame.stream == past
+        })
+        .await;
+    assert_eq!(
+        refusal.payload,
+        REFUSED_STREAM.to_be_bytes().to_vec(),
+        "the stream past the limit is refused, not failed"
+    );
+    assert!(
+        node.held.opened.try_recv().is_err(),
+        "the refused stream reached no handler"
+    );
+    drop(client);
+    node.finish().await;
+}
+
+#[tokio::test]
+async fn the_stream_past_a_limit_of_one_is_refused_before_it_reaches_a_handler() {
+    refuses_the_stream_past(1).await;
+}
+
+#[tokio::test]
+async fn the_stream_past_a_limit_of_three_is_refused_before_it_reaches_a_handler() {
+    refuses_the_stream_past(3).await;
+}
+
+#[tokio::test]
+async fn a_stream_is_served_once_one_of_the_streams_held_open_has_ended() {
+    let mut node = Limited::serving(2).await;
+    let (mut client, _advertised) = H2Client::connect(node.address).await;
+    client.open(1).await;
+    client.open(3).await;
+    node.held.opened(2).await;
+    client.open(5).await;
+    let _refused = client
+        .until("a reset of the stream past the limit", |frame| {
+            frame.kind == FRAME_RST_STREAM && frame.stream == 5
+        })
+        .await;
+
+    node.held.release.add_permits(1);
+    let _ended = client
+        .until("the end of one of the streams held open", |frame| {
+            frame.kind == FRAME_DATA
+                && frame.flags & FLAG_END_STREAM != 0
+                && (frame.stream == 1 || frame.stream == 3)
+        })
+        .await;
+    client.open(7).await;
+
+    node.held.opened(1).await;
+    drop(client);
+    node.finish().await;
+}
+
+#[tokio::test]
+async fn a_second_connection_has_a_limit_of_its_own() {
+    let mut node = Limited::serving(2).await;
+    let (mut first, _advertised) = H2Client::connect(node.address).await;
+    first.open(1).await;
+    first.open(3).await;
+    node.held.opened(2).await;
+    let (mut second, _advertised) = H2Client::connect(node.address).await;
+
+    second.open(1).await;
+    second.open(3).await;
+    node.held.opened(2).await;
+    second.open(5).await;
+
+    let refusal = second
+        .until("a reset of the stream past the limit", |frame| {
+            frame.kind == FRAME_RST_STREAM && frame.stream == 5
+        })
+        .await;
+    assert_eq!(refusal.payload, REFUSED_STREAM.to_be_bytes().to_vec());
+    drop((first, second));
+    node.finish().await;
+}
+
+async fn ends(serving: tokio::task::JoinHandle<()>) {
+    tokio::time::timeout(PATIENCE, serving)
+        .await
+        .expect("serving ends")
+        .expect("serving does not panic");
+}
+
+#[test]
+fn only_the_errors_that_belong_to_one_connection_are_skipped_without_a_wait() {
+    for (kind, of_one_connection) in [
+        (io::ErrorKind::ConnectionRefused, true),
+        (io::ErrorKind::ConnectionAborted, true),
+        (io::ErrorKind::ConnectionReset, true),
+        (io::ErrorKind::BrokenPipe, false),
+        (io::ErrorKind::NotConnected, false),
+        (io::ErrorKind::TimedOut, false),
+        (io::ErrorKind::Interrupted, false),
+        (io::ErrorKind::WouldBlock, false),
+        (io::ErrorKind::PermissionDenied, false),
+        (io::ErrorKind::OutOfMemory, false),
+        (io::ErrorKind::Other, false),
+    ] {
+        assert_eq!(
+            is_of_one_connection(&io::Error::from(kind)),
+            of_one_connection,
+            "{kind:?}"
+        );
+    }
+}
+
+async fn until_open(connections: &Connections, count: usize) {
+    let mut open = connections.shared.open.subscribe();
+    tokio::time::timeout(PATIENCE, open.wait_for(|open| *open == count))
+        .await
+        .unwrap_or_else(|_elapsed| panic!("{count} connections never counted as open"))
+        .expect("the count is kept");
+}
+
+#[tokio::test]
+async fn a_connection_whose_handshake_fails_is_counted_while_it_is_open_and_not_after() {
+    let (listener, address) = on_loopback().await;
+    let connections = Connections::new();
+    let (stop, serving) = serving_on(listener, &connections, peer_router());
+    let mut client = bounded_connect(address).await;
+    until_open(&connections, 1).await;
+
+    client
+        .write_all(b"\x00\x01 this is no http\r\n\r\n")
+        .await
+        .expect("the bytes are sent");
+
+    let mut answer = Vec::new();
+    tokio::time::timeout(PATIENCE, client.read_to_end(&mut answer))
+        .await
+        .expect("the node ends the connection")
+        .expect("the answer is read");
+    tokio::time::timeout(PATIENCE, connections.none_open())
+        .await
+        .expect("the connection that failed is no longer counted");
+    assert_eq!(connections.open(), 0);
+    let _asked = stop.send(());
+    ends(serving).await;
+}
+
+async fn panicking() -> &'static str {
+    panic!("a handler that panics")
+}
+
+#[tokio::test]
+async fn a_connection_whose_handler_panics_is_counted_while_it_is_open_and_not_after() {
+    let (listener, address) = on_loopback().await;
+    let connections = Connections::new();
+    let router = Router::new().route("/panics", get(panicking));
+    let (stop, serving) = serving_on(listener, &connections, router);
+    let mut client = bounded_connect(address).await;
+    until_open(&connections, 1).await;
+
+    client
+        .write_all(b"GET /panics HTTP/1.1\r\nHost: node\r\n\r\n")
+        .await
+        .expect("the request is sent");
+
+    let mut answer = Vec::new();
+    tokio::time::timeout(PATIENCE, client.read_to_end(&mut answer))
+        .await
+        .expect("the node ends the connection")
+        .expect("the answer is read");
+    tokio::time::timeout(PATIENCE, connections.none_open())
+        .await
+        .expect("the connection whose handler panicked is no longer counted");
+    assert_eq!(connections.open(), 0);
+    let _asked = stop.send(());
+    ends(serving).await;
+}
+
+#[tokio::test]
+async fn a_connection_that_is_open_when_the_stop_is_asked_does_not_hold_the_port_open() {
+    let (listener, address) = on_loopback().await;
+    let connections = Connections::new();
+    let (stop, serving) = serving_on(listener, &connections, peer_router());
+    let mut client = bounded_connect(address).await;
+    until_open(&connections, 1).await;
+
+    let _asked = stop.send(());
+
+    ends(serving).await;
+    let mut rest = Vec::new();
+    tokio::time::timeout(PATIENCE, client.read_to_end(&mut rest))
+        .await
+        .expect("the node closes the idle connection")
+        .expect("the end of the connection is read");
+    tokio::time::timeout(PATIENCE, connections.none_open())
+        .await
+        .expect("the connection that was open at the stop is no longer counted");
+    assert_eq!(connections.open(), 0);
+}
+
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl tracing_subscriber::fmt::MakeWriter<'_> for Logs {
+    type Writer = Self;
+
+    fn make_writer(&self) -> Self {
+        self.clone()
+    }
+}
+
+impl Logs {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap_or_else(PoisonError::into_inner)).into_owned()
+    }
+}
+
+fn logging() -> (Logs, tracing::subscriber::DefaultGuard) {
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(logs.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .finish();
+    (logs, crate::test_support::set_logger(subscriber))
+}
+
+/// A listener on a socket that is bound and never listens, whose every `accept` fails with `EINVAL`.
+fn failing_to_accept() -> tokio::net::TcpListener {
+    let socket = bind_socket("127.0.0.1:0".parse().expect("an address"))
+        .expect("a free port is taken")
+        .0;
+    let listener = std::net::TcpListener::from(
+        std::os::fd::AsFd::as_fd(&socket)
+            .try_clone_to_owned()
+            .expect("the socket's descriptor is duplicated"),
+    );
+    listener
+        .set_nonblocking(true)
+        .expect("the test's own listener");
+    tokio::net::TcpListener::from_std(listener).expect("the test's own listener")
+}
+
+fn serving_on(
+    listener: tokio::net::TcpListener,
+    connections: &Connections,
+    router: Router,
+) -> (oneshot::Sender<()>, tokio::task::JoinHandle<()>) {
+    let (stop, stopped) = oneshot::channel::<()>();
+    let serving = tokio::spawn(serving(
+        listener,
+        connections.clone(),
+        router,
+        CONTROL_AND_OPS_STREAM_LIMIT,
+        async move {
+            let _asked = stopped.await;
+        },
+    ));
+    (stop, serving)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_port_whose_accept_fails_logs_it_and_waits_one_retry_before_it_tries_again() {
+    let (logs, _guard) = logging();
+    let began = tokio::time::Instant::now();
+    let (stop, serving) = serving_on(failing_to_accept(), &Connections::new(), peer_router());
+
+    tokio::time::sleep(ACCEPT_RETRY * 5 / 2).await;
+
+    let text = logs.text();
+    assert_eq!(
+        text.matches("a port of this node could not accept a connection")
+            .count(),
+        3,
+        "one failure at the start, and one after each retry: {text}"
+    );
+    let _asked = stop.send(());
+    ends(serving).await;
+    assert_eq!(
+        began.elapsed(),
+        ACCEPT_RETRY * 5 / 2,
+        "a stop during the wait ends the port without waiting it out"
+    );
+}
+
 mod nagle {
+    use super::{logging, warn_if_nagle_stays_on};
     use std::io;
     use std::net::SocketAddr;
-    use std::sync::{Arc, Mutex, PoisonError};
-
-    use super::warn_if_nagle_stays_on;
-
-    #[derive(Clone, Default)]
-    struct Logs(Arc<Mutex<Vec<u8>>>);
-
-    impl io::Write for Logs {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl tracing_subscriber::fmt::MakeWriter<'_> for Logs {
-        type Writer = Self;
-
-        fn make_writer(&self) -> Self {
-            self.clone()
-        }
-    }
-
-    impl Logs {
-        fn text(&self) -> String {
-            String::from_utf8_lossy(&self.0.lock().unwrap_or_else(PoisonError::into_inner))
-                .into_owned()
-        }
-    }
-
-    fn logging() -> (Logs, tracing::subscriber::DefaultGuard) {
-        let logs = Logs::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(logs.clone())
-            .with_ansi(false)
-            .with_max_level(tracing::Level::TRACE)
-            .finish();
-        (logs, crate::test_support::set_logger(subscriber))
-    }
 
     fn peer() -> SocketAddr {
         "192.0.2.7:4433".parse().expect("an address")

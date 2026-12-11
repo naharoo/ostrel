@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 use ostrel_core::admission::rejection::Rejection;
@@ -19,24 +18,12 @@ use super::*;
 use crate::gateway::session::frames::wire_attempt;
 use crate::gateway::test_support::{
     FakeNode, SESSION, attempt_of, hello, hello_resuming, node_id, open_broken_session,
-    open_session, refused, reg_id, register, registered as registration, session_frame,
-    session_token,
+    open_session, open_session_with_frames_queued_during_the_open, refused, reg_id, register,
+    registered as registration, session_frame, session_token,
 };
 
 /// Long enough for the claims of a Session to come due several times over.
 const FOUR_CLAIM_INTERVALS: Duration = Duration::from_secs(4);
-
-/// A `Hello` of a responder that named no SDK and carries the instance labels `labels`.
-fn hello_labelled(labels: BTreeMap<String, String>) -> wire::SessionClientFrame {
-    session_frame(Client::Hello(Hello {
-        sdk: String::new(),
-        sdk_version: String::new(),
-        protocol: "ostrel.gateway.v1".to_owned(),
-        capabilities: Vec::new(),
-        instance_labels: labels.into_iter().collect(),
-        resume: None,
-    }))
-}
 
 #[tokio::test(start_paused = true)]
 async fn a_session_opens_with_the_terms_of_its_leases_and_the_status_of_its_sdk() {
@@ -64,19 +51,12 @@ async fn a_session_opens_with_the_terms_of_its_leases_and_the_status_of_its_sdk(
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_instance_labels_of_a_hello_name_the_responder_instance() {
+async fn a_session_names_one_responder_instance_for_its_hello() {
     let node = FakeNode::new();
 
     let _session = open_session(&node, hello(), &[]).await;
 
-    assert_eq!(
-        node.asked().named,
-        vec![
-            [("zone".to_owned(), "eu-west-1a".to_owned())]
-                .into_iter()
-                .collect::<BTreeMap<String, String>>()
-        ]
-    );
+    assert_eq!(node.asked().named, 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -113,6 +93,9 @@ async fn the_first_frame_of_a_session_must_be_its_hello() {
     );
 }
 
+/// The frame is already queued behind the `Hello` when the node opens the Session, which no client can arrange
+/// through a real connection: the node refuses only a frame it has read by then, and a client cannot order its
+/// second frame before that read.
 #[tokio::test(start_paused = true)]
 async fn a_frame_a_responder_sent_before_its_welcome_is_refused() {
     let node = FakeNode::new();
@@ -139,6 +122,94 @@ async fn a_frame_a_responder_sent_before_its_welcome_is_refused() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_frame_queued_while_the_node_opens_the_session_is_refused_by_the_rule_of_the_welcome() {
+    let node = FakeNode::new();
+    node.will_register(Ok(registration()));
+
+    let refusal = open_session_with_frames_queued_during_the_open(
+        &node,
+        &[session_frame(Client::Register(register()))],
+    )
+    .await
+    .refusal();
+
+    assert_eq!(
+        refused(&refusal),
+        (
+            Code::InvalidArgument,
+            "a session sends no frame before its welcome"
+        )
+    );
+    assert_eq!(
+        node.asked().authenticated.len(),
+        1,
+        "the node opened the session and read the queue after it"
+    );
+    assert!(
+        node.asked().registered.is_empty(),
+        "a frame sent too early is not carried out"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_hello_queued_while_the_node_opens_the_session_is_refused_as_a_frame_before_the_welcome()
+ {
+    let node = FakeNode::new();
+
+    let refusal = open_session_with_frames_queued_during_the_open(&node, &[hello()])
+        .await
+        .refusal();
+
+    assert_eq!(
+        refused(&refusal),
+        (
+            Code::InvalidArgument,
+            "a session sends no frame before its welcome"
+        )
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_frame_refused_before_the_welcome_is_carried_out_after_it() {
+    let node = FakeNode::new();
+    node.will_register(Ok(registration()));
+    let mut session = open_session_with_frames_queued_during_the_open(&node, &[]).await;
+    session.welcome().await;
+
+    session
+        .send(session_frame(Client::Register(register())))
+        .await;
+
+    assert_eq!(
+        session.next_frame().await.frame,
+        Some(Server::Registered(Registered {
+            reg_ref: "the-orders".to_owned(),
+            reg_id: reg_id().to_string(),
+            lease_expires_at: Some(Timestamp {
+                seconds: 1_800_000_030,
+                nanos: 0,
+            }),
+        }))
+    );
+    assert_eq!(node.asked().registered.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_hello_after_the_welcome_is_refused_as_a_second_hello() {
+    let node = FakeNode::new();
+    let mut session = open_session_with_frames_queued_during_the_open(&node, &[]).await;
+    session.welcome().await;
+
+    session.send(hello()).await;
+
+    let closed = session.closed().await;
+    assert_eq!(
+        refused(&closed),
+        (Code::InvalidArgument, "a session is opened by one hello")
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_session_whose_access_token_does_not_authenticate_is_refused() {
     let node = FakeNode::new();
     node.will_authenticate(Err(Rejection::ClientTokenMissing));
@@ -148,26 +219,6 @@ async fn a_session_whose_access_token_does_not_authenticate_is_refused() {
     assert_eq!(
         refused(&refusal),
         (Code::Unauthenticated, "the client access token is missing")
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_hello_whose_instance_labels_are_over_the_bound_is_refused() {
-    let node = FakeNode::new();
-    let labels = (0..17)
-        .map(|label| (format!("label-{label}"), "value".to_owned()))
-        .collect();
-
-    let refusal = open_session(&node, hello_labelled(labels), &[])
-        .await
-        .refusal();
-
-    assert_eq!(
-        refused(&refusal),
-        (
-            Code::InvalidArgument,
-            "a responder instance carries 17 labels, more than the 16 allowed"
-        )
     );
 }
 

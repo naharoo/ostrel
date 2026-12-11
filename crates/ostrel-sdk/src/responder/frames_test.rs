@@ -7,8 +7,8 @@ use ostrel_proto::ostrel::gateway::v1::session_server_frame::Frame;
 
 use super::*;
 use crate::client::{SDK_NAME, SDK_VERSION};
+use crate::responder::attributes::AttributeValue;
 use crate::responder::ctx::{ForwardedToken, Identity, Progress};
-use crate::responder::labels::InstanceLabels;
 use crate::responder::reported::Reported;
 use crate::responder::test_support::{
     CALL, DEADLINE, HEARTBEAT_INTERVAL, LEASE_TTL, OTHER_CALL, REG, REG_BILLING, SESSION, attempt,
@@ -40,14 +40,9 @@ fn unreadable(invocation: wire::Invocation) -> UnreadableInvocation {
     }
 }
 
-fn labels() -> InstanceLabels {
-    InstanceLabels::declared(vec![("zone".to_owned(), "eu-west-1a".to_owned())])
-        .expect("labels within the bounds")
-}
-
 #[test]
-fn a_hello_names_the_sdk_the_protocol_the_capabilities_and_the_instance_labels() {
-    let hello = written(hello(&labels(), None));
+fn a_hello_names_the_sdk_the_protocol_and_the_capabilities_and_carries_no_labels() {
+    let hello = written(hello(None));
 
     assert_eq!(
         hello,
@@ -60,7 +55,6 @@ fn a_hello_names_the_sdk_the_protocol_the_capabilities_and_the_instance_labels()
                 "progress".to_owned(),
                 "resume".to_owned()
             ],
-            instance_labels: [("zone".to_owned(), "eu-west-1a".to_owned())].into(),
             resume: None,
         })
     );
@@ -74,7 +68,7 @@ fn a_hello_of_a_resumed_session_carries_what_is_resumed() {
         in_flight: vec![wire_attempt(&attempt(CALL, 1))],
     };
 
-    let hello = written(hello(&labels(), Some(resume.clone())));
+    let hello = written(hello(Some(resume.clone())));
 
     let Written::Hello(hello) = hello else {
         panic!("a hello is a Hello");
@@ -331,10 +325,42 @@ fn a_register_failed_tells_the_reason_and_the_violations() {
         served,
         Ok(Served::RegisterFailed {
             reg_ref: "registration".to_owned(),
-            reason: wire::RejectReason::IncompatibleContract,
+            reason: RejectReason::IncompatibleContract,
             violations: vec!["acme.orders.v1.Orders/Create#FIELD_DELETED".to_owned()],
         })
     );
+}
+
+#[test]
+fn the_attributes_of_an_identity_on_the_wire_reach_the_handler_by_name() {
+    let attributes = prost_types::Struct {
+        fields: [(
+            "team".to_owned(),
+            prost_types::Value {
+                kind: Some(prost_types::value::Kind::StringValue("billing".to_owned())),
+            },
+        )]
+        .into(),
+    };
+    let invocation = wire::Invocation {
+        user: Some(wire::Identity {
+            id: "alice".to_owned(),
+            labels: std::collections::HashMap::default(),
+            attributes: Some(attributes),
+        }),
+        ..invocation_frame(CALL, 2, "acme.orders.v1.Orders/Create", b"the request")
+    };
+
+    let details = invoked(invocation).details;
+
+    let team = details
+        .user
+        .as_ref()
+        .and_then(Identity::attributes)
+        .and_then(|attributes| attributes.get("team"))
+        .and_then(AttributeValue::as_str);
+    assert_eq!(team, Some("billing"));
+    assert_eq!(details.client.attributes(), None);
 }
 
 #[test]
@@ -870,6 +896,56 @@ fn an_invocation_whose_attempt_deadline_is_no_time_is_unreadable_but_answerable(
 
     assert_eq!(unreadable.attempt, Some(attempt(CALL, 1)));
     assert_eq!(unreadable.fault, InvocationFault::DeadlineNotATime);
+}
+
+#[test]
+fn an_invocation_carries_the_time_its_attempt_has_left_as_the_node_told_it() {
+    let invoked = invoked(wire::Invocation {
+        time_left: Some(prost_types::Duration {
+            seconds: 7,
+            nanos: 250_000_000,
+        }),
+        ..invocation_frame(CALL, 1, "acme.orders.v1.Orders/Create", b"")
+    });
+
+    assert_eq!(invoked.time_left, Some(Duration::from_millis(7_250)));
+}
+
+#[test]
+fn an_invocation_with_no_time_left_carries_none() {
+    let invoked = invoked(wire::Invocation {
+        time_left: None,
+        ..invocation_frame(CALL, 1, "acme.orders.v1.Orders/Create", b"")
+    });
+
+    assert_eq!(invoked.time_left, None);
+}
+
+#[test]
+fn an_invocation_that_says_its_attempt_has_no_time_left_carries_zero_not_none() {
+    let invoked = invoked(wire::Invocation {
+        time_left: Some(prost_types::Duration {
+            seconds: 0,
+            nanos: 0,
+        }),
+        ..invocation_frame(CALL, 1, "acme.orders.v1.Orders/Create", b"")
+    });
+
+    assert_eq!(invoked.time_left, Some(Duration::ZERO));
+}
+
+#[test]
+fn an_invocation_whose_time_left_is_negative_is_unreadable_but_answerable() {
+    let unreadable = unreadable(wire::Invocation {
+        time_left: Some(prost_types::Duration {
+            seconds: -1,
+            nanos: 0,
+        }),
+        ..invocation_frame(CALL, 1, "acme.orders.v1.Orders/Create", b"")
+    });
+
+    assert_eq!(unreadable.attempt, Some(attempt(CALL, 1)));
+    assert_eq!(unreadable.fault, InvocationFault::TimeLeftNegative);
 }
 
 #[test]

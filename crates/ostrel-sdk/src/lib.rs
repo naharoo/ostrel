@@ -28,16 +28,23 @@
 //! as one the node can recognise by its key (the generated client marks the calls of an `AT_LEAST_ONCE` op that
 //! has a key source), at most four submissions in all. Any other call is never submitted again: the node may
 //! have admitted it, so the failure reports `UNAVAILABLE` with an execution of `UNKNOWN` and the caller decides.
+//! The one exception is a request the sdk proved never written (the connection could not be made, or the node
+//! reset its stream `REFUSED_STREAM`): no node could have read it, so it is sent once more on a connection of
+//! its own, whatever the call is, and that sending counts toward no submission of the four.
 
 pub mod backoff;
 pub mod call;
 pub mod client;
+mod codes;
 pub mod config;
-pub mod conversation;
-pub mod gateway;
+mod conversation;
+mod gateway;
 pub mod handle;
 pub mod outcome;
 pub mod responder;
+mod resubmission;
+mod rpc_code;
+mod runtime_range;
 pub mod snapshot;
 pub mod token;
 mod transport;
@@ -57,26 +64,32 @@ pub use crate::config::{
 pub use crate::conversation::{AcceptedCall, ProgressReport};
 pub use crate::gateway::{RpcFailed, WallClock};
 pub use crate::handle::{
-    BranchResult, BranchStream, BroadcastHandle, CallHandle, Collected, ProgressObserver,
+    BranchResult, BranchStream, BroadcastHandle, CallHandle, CancelError, Collected,
+    ProgressObserver,
 };
 pub use crate::outcome::{
-    CallError, Code, Completion, Declared, DeclaredError, Executed, Failure, Interruption,
-    OutcomeCode, ProtocolViolation, RejectReason, ServerFrameKind, StreamBroken,
+    CallError, Completion, Declared, DeclaredError, Executed, Failure, Interruption, OutcomeCode,
+    ProtocolViolation, RejectReason, ServerFrameKind, StreamBroken,
 };
-pub use crate::responder::ctx::{Cancelled, Ctx, ForwardedToken, Identity, ProgressError};
+pub use crate::responder::attributes::{AttributeValue, Attributes};
+pub use crate::responder::ctx::{Cancelled, Ctx, ForwardedToken, Identity};
 pub use crate::responder::frames::SessionViolation;
-pub use crate::responder::handler_error::{HandlerError, UndeclaredResult};
+pub use crate::responder::handler_error::HandlerError;
 pub use crate::responder::handlers::{
-    DeclaredReply, Handled, Handler, HandlerFuture, Handlers, HandlersError,
+    DeclaredReply, Handled, Handler, HandlerFuture, Handlers, HandlersError, IntoHandlers,
 };
 pub use crate::responder::labels::{InstanceLabels, InstanceLabelsError};
 pub use crate::responder::registration::RegistrationError;
 pub use crate::responder::serve::{Ready, Serve, ServeError};
+pub use crate::rpc_code::RpcCode;
+pub use crate::runtime_range::require_runtime;
 pub use crate::snapshot::{CallSnapshot, CallState};
 pub use crate::token::TokenError;
 pub use crate::transport::ConnectError;
 pub use futures_core::Stream;
 
+/// The content hash of a contract's descriptor set, which a call names the revision it was compiled from by.
+pub use ostrel_proto::canonical_descriptor_set::ContentHash;
 /// Identifies the calls, ops and groups a caller names.
 pub use ostrel_proto::identifiers;
 /// The checked literals a generated stub builds its op ids with.

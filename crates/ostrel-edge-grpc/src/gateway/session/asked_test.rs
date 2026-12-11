@@ -8,6 +8,7 @@ use ostrel_proto::ostrel::gateway::v1::{
     Progress, ReAuth, SessionClientFrame, SessionCredits, SessionHalfClose, SessionItem,
     session_client_frame::Frame,
 };
+use std::collections::HashMap;
 use tonic::Code;
 
 use super::*;
@@ -40,6 +41,7 @@ fn registration_frame() -> wire::Register {
         capacity: 2,
         descriptor_set: b"the contract".to_vec(),
         descriptor_hash: "sha256:abc".to_owned(),
+        labels: HashMap::new(),
     }
 }
 

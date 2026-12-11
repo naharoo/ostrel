@@ -9,7 +9,7 @@ use tonic::Status;
 
 /// How many frames a conversation may be ahead of the caller reading them. A caller that falls behind makes
 /// the conversation wait rather than letting the node buffer a call's frames without bound.
-const FRAME_BUFFER: usize = 8;
+pub(crate) const FRAME_BUFFER: usize = 8;
 
 /// The frames the client of a call stream sends, as the conversation reads them.
 pub type ClientFrames<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
@@ -44,6 +44,17 @@ impl<T> FrameSink<T> {
             .send(Ok(frame))
             .await
             .map_err(|_gone| CallerGone)
+    }
+
+    /// Writes the frame `make` returns, building it only once the stream has room for it, so that what the
+    /// frame says about the instant it is written is true of that instant. `make` returning nothing writes
+    /// nothing.
+    pub async fn send_with(&self, make: impl FnOnce() -> Option<T>) -> Result<(), CallerGone> {
+        let room = self.frames.reserve().await.map_err(|_gone| CallerGone)?;
+        if let Some(frame) = make() {
+            room.send(Ok(frame));
+        }
+        Ok(())
     }
 
     /// Resolves when the side that reads this sink's stream is gone: the conversation it was sent to has ended.

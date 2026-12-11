@@ -128,6 +128,7 @@ pub struct TokenSource {
 
 /// Why a client has no access token.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum TokenError {
     #[error("cannot read the client assertion from `{}`: {}", path.display(), io::Error::from(*kind))]
     AssertionUnreadable { path: PathBuf, kind: io::ErrorKind },
@@ -172,6 +173,7 @@ impl TokenError {
 /// Why the token endpoint's answer is no token response. It never quotes the answer: an answer that carries
 /// a token must not reach an error a caller logs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum MalformedTokenResponse {
     #[error("it cannot be read as one")]
     Unreadable,

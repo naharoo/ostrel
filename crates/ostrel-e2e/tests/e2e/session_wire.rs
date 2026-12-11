@@ -148,13 +148,20 @@ async fn two_registrations_with_one_reg_ref_are_each_registered_and_answered_wit
     let one = accepted(&caller, issue_call("one", LONG_CALL)?).await?;
     let two = accepted(&caller, issue_call("two", LONG_CALL)?).await?;
     let mut named = Vec::new();
+    let mut attempts = Vec::new();
     for _call in 0..2 {
         let invocation = invocation_of(&mut session).await?;
         named.push(invocation.reg_id.clone());
-        let attempt = invocation
-            .r#ref
-            .ok_or("the invocation has no attempt reference")?;
-        session.send(result_frame(&attempt, "issued")).await?;
+        attempts.push(
+            invocation
+                .r#ref
+                .ok_or("the invocation has no attempt reference")?,
+        );
+    }
+    // A result is reported only once both invocations were read: the node may acknowledge a result before
+    // it sends the other registration's invocation.
+    for attempt in &attempts {
+        session.send(result_frame(attempt, "issued")).await?;
     }
     named.sort_unstable();
     let mut expected = vec![first.reg_id.clone(), second.reg_id.clone()];

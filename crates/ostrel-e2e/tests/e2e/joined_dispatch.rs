@@ -100,11 +100,9 @@ async fn a_duplicate_joins_a_broadcast_as_a_broadcast_though_the_op_became_a_uni
         (first.attached, second.attached, second.call_id),
         (false, true, first.call_id)
     );
-    assert!(
-        second.revision > first.revision,
-        "the duplicate was admitted under the revision that made the op a unicast call: {} after {}",
-        second.revision,
-        first.revision
+    assert_eq!(
+        second.revision, first.revision,
+        "the duplicate is told the revision of the call it joined, not the one that made the op a unicast call"
     );
     assert_eq!(second_final, first_final);
     let outcome = first_final.outcome.as_ref().ok_or("no outcome")?;

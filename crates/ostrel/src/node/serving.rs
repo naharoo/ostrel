@@ -6,12 +6,19 @@ use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use axum::Router;
-use axum::extract::ConnectInfo;
+use axum::extract::{ConnectInfo, Request};
+use hyper::body::Incoming;
+use hyper::service::service_fn;
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::server::conn::auto::Builder;
+use hyper_util::server::graceful::GracefulShutdown;
 use ostrel_config::HostPort;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::watch;
+use tower::Service as _;
 
 use super::drain::Switch;
 
@@ -251,19 +258,35 @@ struct Counting {
     connections: Connections,
 }
 
-impl axum::serve::Listener for Counting {
-    type Io = Tracked<tokio::net::TcpStream>;
-    type Addr = SocketAddr;
-
-    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
-        let (io, address) = axum::serve::Listener::accept(&mut self.listener).await;
-        warn_if_nagle_stays_on(io.set_nodelay(true), &address);
-        (self.connections.track(io), address)
+impl Counting {
+    /// Waits for the next connection. An error that belongs to one connection is skipped; any other (such as
+    /// running out of file descriptors) is logged and waited out, because it ends with whatever caused it.
+    async fn accept(&mut self) -> (Tracked<tokio::net::TcpStream>, SocketAddr) {
+        loop {
+            match self.listener.accept().await {
+                Ok((io, address)) => {
+                    warn_if_nagle_stays_on(io.set_nodelay(true), &address);
+                    return (self.connections.track(io), address);
+                }
+                Err(error) if is_of_one_connection(&error) => {}
+                Err(error) => {
+                    tracing::warn!(%error, "a port of this node could not accept a connection");
+                    tokio::time::sleep(ACCEPT_RETRY).await;
+                }
+            }
+        }
     }
+}
 
-    fn local_addr(&self) -> io::Result<Self::Addr> {
-        axum::serve::Listener::local_addr(&self.listener)
-    }
+const ACCEPT_RETRY: Duration = Duration::from_secs(1);
+
+fn is_of_one_connection(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::ConnectionRefused
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::ConnectionReset
+    )
 }
 
 /// A connection whose no-delay could not be set carries on with Nagle's algorithm, which adds about 40 ms to a
@@ -274,25 +297,10 @@ fn warn_if_nagle_stays_on(set: io::Result<()>, address: &SocketAddr) {
     }
 }
 
-/// The address of a peer as the connections of [`Counting`] report it, which the node hands on as the
-/// `SocketAddr` its handlers read.
-#[derive(Clone, Copy)]
-struct Peer(SocketAddr);
-
-impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, Counting>> for Peer {
-    fn connect_info(stream: axum::serve::IncomingStream<'_, Counting>) -> Self {
-        Self(*stream.remote_addr())
-    }
-}
-
-async fn as_socket_addr(
-    ConnectInfo(Peer(peer)): ConnectInfo<Peer>,
-    mut request: axum::extract::Request,
-    next: axum::middleware::Next,
-) -> axum::response::Response {
-    let _earlier = request.extensions_mut().insert(ConnectInfo(peer));
-    next.run(request).await
-}
+/// The streams a connection to the control port or the ops port may have open at once. The ops port does
+/// not authenticate its clients, so a connection to it must not hold an unbounded number of streams; the
+/// control port is bound the same way.
+pub(super) const CONTROL_AND_OPS_STREAM_LIMIT: u32 = 100;
 
 /// Says in the log, from the node's own task, that `listener` starts to be served, and serves `router` on it as
 /// part of `switch`, its connections being counted in `connections`.
@@ -302,38 +310,71 @@ pub(super) fn serve_port(
     listener: tokio::net::TcpListener,
     connections: &Connections,
     router: Router,
+    max_concurrent_streams: u32,
 ) {
     if let Ok(address) = listener.local_addr() {
         tracing::info!(%address, "this node serves a port");
     }
     let stop = switch.signal();
-    switch.run(name, serving(listener, connections.clone(), router, stop));
+    switch.run(
+        name,
+        serving(
+            listener,
+            connections.clone(),
+            router,
+            max_concurrent_streams,
+            stop,
+        ),
+    );
 }
 
 /// Serves `router` until `stop`, then lets the connections it still holds close.
 ///
-/// Every router is served with the peer address attached, because the Admin API's audit records and the
-/// token endpoint's rate limits both read it.
+/// Every request carries the peer address of its connection as a `ConnectInfo<SocketAddr>`, because the Admin
+/// API's audit records and the token endpoint's rate limits both read it. `max_concurrent_streams` is the
+/// number of HTTP/2 streams a connection may have open at once.
 pub(super) async fn serving(
     listener: tokio::net::TcpListener,
     connections: Connections,
     router: Router,
+    max_concurrent_streams: u32,
     stop: impl Future<Output = ()> + Send + 'static,
 ) {
-    let listener = Counting {
+    let mut listener = Counting {
         listener,
         connections,
     };
-    let router = router.layer(axum::middleware::from_fn(as_socket_addr));
-    let served = axum::serve(
-        listener,
-        router.into_make_service_with_connect_info::<Peer>(),
-    )
-    .with_graceful_shutdown(stop)
-    .await;
-    if let Err(error) = served {
-        tracing::error!(%error, "a port of this node stopped serving");
+    let mut builder = Builder::new(TokioExecutor::new());
+    let _http2 = builder
+        .http2()
+        .max_concurrent_streams(Some(max_concurrent_streams));
+    let draining = GracefulShutdown::new();
+    let mut stop = std::pin::pin!(stop);
+    loop {
+        let (io, peer) = tokio::select! {
+            accepted = listener.accept() => accepted,
+            () = &mut stop => break,
+        };
+        let router = router.clone();
+        let service = service_fn(move |request: Request<Incoming>| {
+            let mut router = router.clone();
+            async move {
+                let mut request = request.map(axum::body::Body::new);
+                let _earlier = request.extensions_mut().insert(ConnectInfo(peer));
+                router.call(request).await
+            }
+        });
+        let watcher = draining.watcher();
+        let builder = builder.clone();
+        drop(tokio::spawn(async move {
+            let connection = builder.serve_connection(TokioIo::new(io), service);
+            if let Err(error) = watcher.watch(connection).await {
+                tracing::debug!(%error, %peer, "a connection ended with an error");
+            }
+        }));
     }
+    drop(listener);
+    draining.shutdown().await;
 }
 
 #[cfg(test)]

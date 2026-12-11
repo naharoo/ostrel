@@ -539,3 +539,61 @@ fn the_process_environment_reads_the_variables_and_the_files_of_this_process() {
         "/var/run/secrets/ostrel/token"
     )));
 }
+
+fn secret_credentials() -> Credentials {
+    Credentials::ClientSecret {
+        client_id: client_id("billing"),
+        secret: client_secret("hunter2"),
+    }
+}
+
+#[test]
+fn a_config_built_in_code_asks_the_endpoint_for_tokens_and_has_no_certificate_authority() {
+    let config = Config::new(
+        endpoint("https://ostrel.example:7700"),
+        secret_credentials(),
+    );
+
+    assert_eq!(
+        config,
+        Config {
+            endpoint: endpoint("https://ostrel.example:7700"),
+            token_endpoint: endpoint("https://ostrel.example:7700/oauth2/token"),
+            credentials: secret_credentials(),
+            certificate_authority: None,
+        }
+    );
+}
+
+#[test]
+fn a_token_endpoint_given_in_code_replaces_the_default() {
+    let config = Config::new(
+        endpoint("https://ostrel.example:7700"),
+        secret_credentials(),
+    )
+    .with_token_endpoint(endpoint("https://issuer.example/token"));
+
+    assert_eq!(config.endpoint, endpoint("https://ostrel.example:7700"));
+    assert_eq!(
+        config.token_endpoint,
+        endpoint("https://issuer.example/token")
+    );
+}
+
+#[test]
+fn a_certificate_authority_given_in_code_is_kept() {
+    let config = Config::new(
+        endpoint("https://ostrel.example:7700"),
+        secret_credentials(),
+    )
+    .with_certificate_authority(PathBuf::from("/etc/ostrel/ca.pem"));
+
+    assert_eq!(
+        config.certificate_authority,
+        Some(PathBuf::from("/etc/ostrel/ca.pem"))
+    );
+    assert_eq!(
+        config.token_endpoint,
+        endpoint("https://ostrel.example:7700/oauth2/token")
+    );
+}

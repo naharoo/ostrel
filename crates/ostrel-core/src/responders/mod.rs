@@ -18,8 +18,8 @@ pub mod result;
 pub mod serve_rule;
 pub mod session_token;
 pub mod settings;
+pub mod time_left;
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -67,27 +67,16 @@ pub use ostrel_backend::types::{
     Channel as BackendChannel, Event as BackendEvent, QueueGroup as BackendQueueGroup,
 };
 
-/// One responder instance's Session on this node: the Session's id, the Client its `Hello` authenticated as
-/// and the instance labels every attempt it claims keeps.
+/// One responder instance's Session on this node: the Session's id and the Client its `Hello` authenticated as.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResponderInstance {
     pub session_id: SessionId,
     pub token: SessionToken,
-    labels: InstanceLabels,
 }
 
 impl ResponderInstance {
-    /// The Session's instance, with its labels parsed once, where its `Hello` carries them.
-    pub fn new(
-        session_id: SessionId,
-        token: SessionToken,
-        labels: BTreeMap<String, String>,
-    ) -> Result<Self, InstanceLabelsError> {
-        Ok(Self {
-            session_id,
-            token,
-            labels: InstanceLabels::new(labels)?,
-        })
+    pub fn new(session_id: SessionId, token: SessionToken) -> Self {
+        Self { session_id, token }
     }
 }
 
@@ -311,6 +300,17 @@ impl<'a> ResponderSessions<'a> {
         }
     }
 
+    /// What an attempt has left at the node's Backend time of this instant. Nothing when the node cannot read
+    /// Backend time, which leaves the responder to the deadline instant it also carries.
+    pub fn time_left(&self, claimed: &Invocation) -> Option<Duration> {
+        let now = self.clock.backend_now().ok()?;
+        Some(time_left::time_left(
+            claimed.deadline,
+            claimed.attempt_deadline,
+            now,
+        ))
+    }
+
     /// Registers the Session for the ops of one contract, or refuses the registration whole. Nothing reaches
     /// the Backend until every rule passed, and the Session holds the registration only once it did.
     pub async fn register(
@@ -327,6 +327,8 @@ impl<'a> ResponderSessions<'a> {
             crate::node_clock::system_time(self.clock.local_wall_now()),
         )
         .map_err(RegisterError::Refused)?;
+        let labels = InstanceLabels::new(request.labels.clone())
+            .map_err(|error| RegisterError::Refused(RegisterRefused::Labels(error)))?;
         let lease_expires_at = self.lease_end()?;
         let mut queues = QueueWatch::of_registration(
             &self.subscriptions,
@@ -343,7 +345,7 @@ impl<'a> ResponderSessions<'a> {
                 group: accepted.group.clone(),
                 ops: accepted.ops.clone(),
                 capacity: accepted.capacity.get(),
-                labels: instance.labels.as_map().clone(),
+                labels: labels.as_map().clone(),
                 lease_ttl: self.lease_ttl(),
             })
             .await
