@@ -1192,12 +1192,12 @@ mod announced {
     }
 
     #[tokio::test]
-    async fn arming_a_branch_again_leaves_the_entry_of_the_later_timer_and_not_the_earlier_one() {
+    async fn a_branch_armed_again_and_fired_leaves_no_entry_of_either_of_its_timers() {
         let node = Node::backing_off().await;
+        let due = node.retry_at();
         let (timers, queue) = retry_timers();
 
         node.timed(queue, async {
-            timers.arm(node.armed());
             timers.arm(node.armed());
             until_instances(
                 &node,
@@ -1207,6 +1207,10 @@ mod announced {
                 }),
             )
             .await;
+            timers.arm(node.armed());
+            node.advance_to(fires_at(due));
+            assert!(node.until_state(CallState::Queued).await);
+            until_instances(&node, &[]).await;
         })
         .await;
     }
