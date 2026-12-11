@@ -271,6 +271,24 @@ fn of_two_instances_the_one_dropped_mid_sleep_leaves_the_other_asleep() {
 }
 
 #[test]
+fn of_two_live_instances_of_one_label_the_one_that_ends_leaves_the_other_asleep() {
+    let waits = Waits::new();
+    let clock = clock();
+    let _first = waits.instance("keepalive:a");
+    let mut first = pin!(waits.announced("keepalive:a", wait_on(&clock, WAIT)));
+    assert_eq!(poll(first.as_mut()), Poll::Pending);
+    {
+        let _duplicate = waits.instance("keepalive:a");
+    }
+
+    assert_eq!(
+        waits.snapshot(),
+        BTreeMap::from([("keepalive:a".to_owned(), armed(1, true))]),
+        "the duplicate that ended took the entry of the instance that still sleeps"
+    );
+}
+
+#[test]
 fn of_two_instances_one_awake_while_the_other_sleeps_each_reads_its_own_state() {
     let waits = Waits::new();
     let clock = clock();
