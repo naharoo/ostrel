@@ -77,7 +77,6 @@ Each is behaviour that works today, in a crate that should not own it. Moving on
 | Turning an access token into a session token | Re-sequenced in `ostrel`, beside the same two mappings that identify a caller | `ostrel-core`, in the responders |
 | The `payload` key document of `keygen`: its shape, key length, encoding and naming | `ostrel` | `ostrel-crypto`, which is empty until M7, which moves it |
 | Reading the `(ostrel.op)` option, and deprecated-on-the-rpc-or-its-service | Written twice: private to `ostrel-registry`, and again in `ostrel-codegen` | `ostrel-proto` |
-| The list of field names redacted from logs | `ostrel` | `ostrel-core` |
 
 ## Gaps in the spec, the config or the SDK
 

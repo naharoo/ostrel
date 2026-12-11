@@ -28,6 +28,30 @@ pub const FIELDS: [&str; 8] = [
     "outcome",
 ];
 
+/// The words a field name ends in when its value is never logged: a payload, or what authenticates.
+/// A name matches whole, or as its last `_`-separated words, so that `client_secret` is redacted and
+/// `payload_bytes` or `idempotency_key` is not.
+const NEVER_LOGGED: [&str; 9] = [
+    "payload",
+    "token",
+    "secret",
+    "password",
+    "authorization",
+    "bearer",
+    "credentials",
+    "api_key",
+    "private_key",
+];
+
+pub fn is_never_logged(name: &str) -> bool {
+    NEVER_LOGGED.iter().any(|word| {
+        name.strip_suffix(word)
+            .is_some_and(|rest| rest.is_empty() || rest.ends_with('_'))
+    })
+}
+
+pub const REDACTED: &str = "[redacted]";
+
 /// What a node knows of a call where it works on it. Everything but the call id is optional, because a
 /// node works on a call from places that know no more than the id of what they were handed.
 #[derive(Debug, Clone)]
