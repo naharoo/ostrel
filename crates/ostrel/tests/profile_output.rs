@@ -4,11 +4,39 @@
 use std::error::Error;
 use std::path::PathBuf;
 use std::process::Command;
+#[cfg(feature = "profiling")]
+use std::{
+    io::{BufRead as _, BufReader},
+    process::Stdio,
+    sync::mpsc,
+    time::Duration,
+};
 
 type Ok = Result<(), Box<dyn Error>>;
 
 const OSTREL: &str = env!("CARGO_BIN_EXE_ostrel");
 const OUTPUT_VAR: &str = "OSTREL_PROFILE_OUTPUT";
+
+/// How long the real clock lets a node take to be ready, and to exit after `SIGTERM`, before the test is failed:
+/// only a node that never gets there waits this long.
+#[cfg(feature = "profiling")]
+const BOUND: Duration = Duration::from_secs(120);
+
+#[cfg(feature = "profiling")]
+const DEV_CONFIG: &str = "\
+cluster:
+  name: dev
+backend:
+  kind: memory
+listeners:
+  - name: dev
+    kind: grpc
+    bind: 127.0.0.1:0
+control:
+  bind: 127.0.0.1:0
+ops:
+  bind: 127.0.0.1:0
+";
 
 fn output_path(name: &str) -> PathBuf {
     std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
@@ -44,6 +72,86 @@ fn a_profiling_build_writes_the_file_the_variable_names_when_the_command_ends() 
     assert_eq!(ran.status.code(), Some(0), "{ran:?}");
     assert!(path.is_file(), "{} was not written", path.display());
     std::fs::remove_file(&path)?;
+    Ok(())
+}
+
+#[cfg(feature = "profiling")]
+#[test]
+fn a_dev_node_stopped_with_sigterm_exits_zero_and_leaves_its_profile_as_folded_stacks() -> Ok {
+    let directory = output_path("sigterm");
+    std::fs::create_dir_all(&directory)?;
+    let config = directory.join("dev.yaml");
+    std::fs::write(&config, DEV_CONFIG)?;
+    let profile = directory.join("node.folded");
+    let mut node = Command::new(OSTREL)
+        .arg("--config")
+        .arg(&config)
+        .arg("dev")
+        .env(OUTPUT_VAR, &profile)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let pid = node.id();
+    let stdout = node
+        .stdout
+        .take()
+        .ok_or("the node has no standard output")?;
+    let (logged, lines) = mpsc::channel();
+    let _reader = std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if logged.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    let mut printed = Vec::new();
+    loop {
+        match lines.recv_timeout(BOUND) {
+            Ok(line) if line.contains("this node is ready") => break,
+            Ok(line) => printed.push(line),
+            Err(stalled) => {
+                drop(
+                    Command::new("kill")
+                        .arg("-KILL")
+                        .arg(pid.to_string())
+                        .status(),
+                );
+                return Err(format!("the node was not ready ({stalled}): {printed:#?}").into());
+            }
+        }
+    }
+    let (exited, exit) = mpsc::channel();
+    let _waiter = std::thread::spawn(move || drop(exited.send(node.wait())));
+
+    let sent = Command::new("kill")
+        .arg("-TERM")
+        .arg(pid.to_string())
+        .status()?;
+    assert!(sent.success(), "kill -TERM {pid} failed");
+    let status = match exit.recv_timeout(BOUND) {
+        Ok(waited) => waited?,
+        Err(stalled) => {
+            drop(
+                Command::new("kill")
+                    .arg("-KILL")
+                    .arg(pid.to_string())
+                    .status(),
+            );
+            return Err(format!("the node did not exit after SIGTERM ({stalled})").into());
+        }
+    };
+
+    assert_eq!(status.code(), Some(0), "{status:?}");
+    let text = std::fs::read_to_string(&profile)?;
+    for line in text.lines() {
+        let (stack, samples) = line
+            .rsplit_once(' ')
+            .ok_or_else(|| format!("{line:?} is not `stack samples`"))?;
+        assert!(!stack.is_empty(), "{line:?} has no stack");
+        samples.parse::<u64>()?;
+    }
+    std::fs::remove_dir_all(&directory)?;
     Ok(())
 }
 
