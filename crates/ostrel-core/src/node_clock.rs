@@ -1,9 +1,10 @@
 //! The node's clock: the local time and the offset that turns it into Backend time.
 
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use ostrel_backend::{Backend, BackendError, Clock};
+pub use ostrel_backend::{instant_after, system_time, wait_on};
 use ostrel_proto::identifiers::Ts;
 use tokio::time::Instant;
 
@@ -386,31 +387,10 @@ pub mod forced_refresh {
     }
 }
 
-/// The instant `after` from `from`, counting whole microseconds; `None` when Backend time does not reach that
-/// far. Every deadline, expiry and grace the core computes goes through it, so none of them can overflow
-/// silently.
-pub fn instant_after(from: Ts, after: Duration) -> Option<Ts> {
-    i64::try_from(after.as_micros())
-        .ok()
-        .and_then(|micros| from.unix_micros().checked_add(micros))
-        .and_then(|micros| Ts::try_from(micros).ok())
-}
-
 /// The offset between Backend time and the node's local time, in microseconds. Both instants are not
 /// before the Unix epoch, so their difference always fits.
 fn offset(backend_now: Ts, local_now: Ts) -> i64 {
     backend_now.unix_micros() - local_now.unix_micros()
-}
-
-/// The system time of an instant, for the rules that evaluate against a wall clock rather than Backend time.
-#[expect(
-    clippy::expect_used,
-    reason = "Ts::try_from rejects an instant before the Unix epoch, so its micros are never negative"
-)]
-pub fn system_time(ts: Ts) -> SystemTime {
-    let micros = u64::try_from(ts.unix_micros())
-        .expect("a Ts is never before the Unix epoch, which its only constructor rejects");
-    SystemTime::UNIX_EPOCH + Duration::from_micros(micros)
 }
 
 #[cfg(test)]

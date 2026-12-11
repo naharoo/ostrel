@@ -9,6 +9,8 @@ mod layout;
 pub mod types;
 
 pub use backend::{Backend, CLAIM_PASS_BOUND, CLAIM_REPLAY_WINDOW};
-pub use clock::{Clock, ManualClock, ManualClockError, Sleep, SystemClock};
+pub use clock::{
+    Clock, ManualClock, ManualClockError, Sleep, SystemClock, instant_after, system_time, wait_on,
+};
 pub use error::{BackendError, BoxError, Result};
 pub use layout::{LAYOUT_VERSION, LayoutCheckError, check_layout};

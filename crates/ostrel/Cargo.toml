@@ -50,6 +50,7 @@ uuid = { workspace = true }
 
 [dev-dependencies]
 ostrel-backend = { path = "../ostrel-backend", features = ["conformance"] }
+ostrel-core = { path = "../ostrel-core", features = ["test-clock"] }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }
 tonic = { workspace = true, features = ["channel", "codegen"] }
 tower = { workspace = true, features = ["util"] }

@@ -4,11 +4,13 @@
 //! moves the time of all nodes, and the time the Backend takes from them, by the same amount. Each node process
 //! takes the move up by itself. Whether time passes by itself between moves depends on how the file was made.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ostrel_backend::{Clock, ManualClock, SystemClock};
+use ostrel_core::armed_waits::{Armed, Slot, Waits};
 use ostrel_proto::identifiers::Ts;
 
 /// The environment variable that names the offset file a node reads its clock from.
@@ -77,6 +79,30 @@ impl ClockFile {
         Some(Duration::from_micros(micros))
     }
 
+    /// Publishes the loops of the launch `token` that sleep on their waits, whole, replacing what it published
+    /// before.
+    pub fn publish_loops(
+        &self,
+        token: &str,
+        loops: &BTreeMap<Slot, Armed>,
+    ) -> Result<(), ClockFileError> {
+        write_text(&self.loops_path(token), &crate::armed_loops::encode(loops))
+    }
+
+    /// The loops the launch `token` last published; none if it published none.
+    pub fn loops(&self, token: &str) -> Result<BTreeMap<Slot, Armed>, ClockFileError> {
+        match std::fs::read_to_string(self.loops_path(token)) {
+            Ok(content) => crate::armed_loops::decode(&content)
+                .map_err(|_unreadable| ClockFileError::Unreadable { content }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(error) => Err(ClockFileError::Io(error.to_string())),
+        }
+    }
+
+    fn loops_path(&self, token: &str) -> PathBuf {
+        self.path.with_file_name(format!("{LOOPS_PREFIX}{token}"))
+    }
+
     fn acknowledgement_path(&self, token: &str) -> PathBuf {
         self.path
             .with_file_name(format!("{ACKNOWLEDGEMENT_PREFIX}{token}"))
@@ -107,8 +133,12 @@ impl ClockFile {
 }
 
 fn write_whole(path: &std::path::Path, micros: i64) -> Result<(), ClockFileError> {
+    write_text(path, &micros.to_string())
+}
+
+fn write_text(path: &std::path::Path, text: &str) -> Result<(), ClockFileError> {
     let staged = path.with_extension("staged");
-    std::fs::write(&staged, micros.to_string())
+    std::fs::write(&staged, text)
         .and_then(|()| std::fs::rename(&staged, path))
         .map_err(|error| ClockFileError::Io(error.to_string()))
 }
@@ -128,11 +158,17 @@ fn made_at(path: &std::path::Path) -> Option<Ts> {
 /// The start of the name of the file in which a node process says it has read an advance.
 const ACKNOWLEDGEMENT_PREFIX: &str = "clock-ack-";
 
+/// The start of the name of the file in which a node process publishes the loops that sleep on their waits.
+const LOOPS_PREFIX: &str = "clock-loops-";
+
 /// How often the node process looks at the offset file for an advance.
 const LOOK_INTERVAL: Duration = Duration::from_millis(5);
 
 /// Carries every move of the offset file into this process, and says so in the acknowledgement file of the
-/// process once it has. Run by the end-to-end node binary, which is the only process that reads a manual clock.
+/// process once it has. The loops that sleep on their waits are published before the acknowledgement, so that a
+/// scenario that read the acknowledgement reads the loops the move woke as awake, and by a thread of their own
+/// whenever they change: a node whose clock cannot be refreshed, because its Backend is held, still publishes
+/// the loop that went to sleep again. Run by the end-to-end node binary, which is the only process that reads a manual clock.
 ///
 /// The node's local clock is the same clock as the time its scripts hand the Backend, so one move of it is one
 /// move of both. The node clocks are then asked to read Backend time again, and the move is acknowledged once
@@ -142,6 +178,16 @@ const LOOK_INTERVAL: Duration = Duration::from_millis(5);
 /// went on with a clock that stopped following the scenario would fail the scenario in some other way.
 pub fn follow_advances(path: PathBuf, token: String, clock: Arc<FileClock>) {
     let file = ClockFile::at(path);
+    let published = Arc::new(Mutex::new(None));
+    {
+        let (file, token, published) = (file.clone(), token.clone(), Arc::clone(&published));
+        std::thread::spawn(move || {
+            loop {
+                publish_under(&file, &token, &published).unwrap_or_else(|error| stop(&error));
+                std::thread::sleep(LOOK_INTERVAL);
+            }
+        });
+    }
     std::thread::spawn(move || {
         let mut seen = None;
         loop {
@@ -150,11 +196,43 @@ pub fn follow_advances(path: PathBuf, token: String, clock: Arc<FileClock>) {
                 while ostrel_core::node_clock::forced_refresh::refreshed() < request {
                     std::thread::sleep(LOOK_INTERVAL);
                 }
+                publish_under(&file, &token, &published).unwrap_or_else(|error| stop(&error));
             })
             .unwrap_or_else(|error| stop(&error));
             std::thread::sleep(LOOK_INTERVAL);
         }
     });
+}
+
+type Published = Mutex<Option<BTreeMap<Slot, Armed>>>;
+
+/// Publishes the loops of the process unless they are what was published, with the record of it locked, so that
+/// a publication made after another is of loops read after it.
+fn publish_under(
+    file: &ClockFile,
+    token: &str,
+    published: &Published,
+) -> Result<(), ClockFileError> {
+    let mut published = published
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    publish_when_changed(file, token, Waits::process(), &mut published)
+}
+
+/// Publishes the loops of `waits` under `token` unless they are what `published` holds.
+fn publish_when_changed(
+    file: &ClockFile,
+    token: &str,
+    waits: &Waits,
+    published: &mut Option<BTreeMap<Slot, Armed>>,
+) -> Result<(), ClockFileError> {
+    let loops = waits.snapshot();
+    if published.as_ref() == Some(&loops) {
+        return Ok(());
+    }
+    file.publish_loops(token, &loops)?;
+    *published = Some(loops);
+    Ok(())
 }
 
 /// One look at the offset file: a new offset is carried into the clock, `until_refreshed` returns once the

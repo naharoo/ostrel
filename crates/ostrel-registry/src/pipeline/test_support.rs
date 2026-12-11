@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use ostrel_auth::cel::{AttributeValue, Attributes, CelCompiler, CelLimits};
+use ostrel_backend::ManualClock;
 use ostrel_config::ClusterConfig;
+use ostrel_proto::identifiers::Ts;
 
 use super::{ContractPipeline, ControlPrincipal, ControlRole, PushMode, PushRequest};
 use crate::ContractRules;
@@ -63,8 +65,12 @@ pub(crate) fn rules() -> Arc<ContractRules> {
 
 pub(crate) fn pipeline() -> ContractPipeline {
     let config = config();
-    ContractPipeline::new(rules_of(&config), &config.registry.ownership)
-        .expect("test ownership rules compile")
+    ContractPipeline::new(
+        rules_of(&config),
+        &config.registry.ownership,
+        Arc::new(ManualClock::new(Ts::UNIX_EPOCH)),
+    )
+    .expect("test ownership rules compile")
 }
 
 fn principal(subject: &str, groups: &[&str], role: ControlRole) -> ControlPrincipal {

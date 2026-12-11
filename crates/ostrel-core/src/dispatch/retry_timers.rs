@@ -12,6 +12,7 @@ use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, Ts};
 use tokio::sync::mpsc;
 
 use super::{DispatchError, Dispatched, Dispatcher};
+use crate::armed_waits::{Instance, RETRY_TIMER_KIND, instance};
 use crate::node_clock::instant_after;
 
 /// How long after its instant a retry timer wakes: the Backend's own reaper owns the retry until then.
@@ -170,8 +171,13 @@ impl Dispatcher<'_> {
         }
     }
 
-    /// Waits for the retry's instant, then dispatches it. A failure is the reaper's to finish.
+    /// Waits for the retry's instant, then dispatches it. A failure is the reaper's to finish. The timer is
+    /// announced as an instance for as long as it lives, named by its call and its branch.
     async fn fire(&self, retry: ArmedRetry) {
+        let announcing = instance(&format!(
+            "{RETRY_TIMER_KIND}:{}/{}",
+            retry.call_id, retry.branch
+        ));
         let wakes_at = Ts::try_from(
             retry
                 .at
@@ -181,7 +187,7 @@ impl Dispatcher<'_> {
         let Ok(wakes_at) = wakes_at else {
             return;
         };
-        if !self.sleep_until_backend_time(wakes_at).await {
+        if !self.sleep_until_backend_time(wakes_at, &announcing).await {
             return;
         }
         match self.retry_timer_due(&retry).await {
@@ -198,7 +204,7 @@ impl Dispatcher<'_> {
 
     /// Sleeps on the node's clock until Backend time reaches `at`, reading the offset again after each sleep
     /// since it can move; false when Backend time cannot be read or the sleep cannot be expressed.
-    async fn sleep_until_backend_time(&self, at: Ts) -> bool {
+    async fn sleep_until_backend_time(&self, at: Ts, announcing: &Instance) -> bool {
         loop {
             let Ok(now) = self.clock.backend_now() else {
                 return false;
@@ -215,7 +221,9 @@ impl Dispatcher<'_> {
             else {
                 return false;
             };
-            self.clock.local().sleep_until(wake_at).await;
+            announcing
+                .announced(self.clock.local().sleep_until(wake_at))
+                .await;
         }
     }
 }

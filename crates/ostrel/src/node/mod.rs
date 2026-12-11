@@ -3,6 +3,7 @@
 pub mod auth;
 pub mod control_port;
 pub mod drain;
+pub mod edge_waits;
 pub mod embedding;
 pub mod housekeeping;
 pub mod listeners;
@@ -24,7 +25,7 @@ use ostrel_auth::cel::CelCompiler;
 use ostrel_auth::client::{AuthorizationServerMetadata, JwksWarmup, TrustedProxies};
 use ostrel_auth::control::ControlAuth;
 use ostrel_backend::types::NodeInfo;
-use ostrel_backend::{Backend, BackendError, LayoutCheckError, check_layout};
+use ostrel_backend::{Backend, BackendError, Clock, LayoutCheckError, check_layout};
 use ostrel_config::{BackendKind, ClientAuthConfig, ClusterConfig, ListenerConfig, SecretSource};
 use ostrel_core::admission::AdmissionPipeline;
 use ostrel_core::admission::caller::CallerAuth;
@@ -56,6 +57,7 @@ use ostrel_registry::pipeline::{ContractPipeline, OwnershipRuleError};
 
 use self::auth::{ClientAuthUnavailable, ClientAuthentication};
 use self::drain::{DrainOf, Housekeeping, Stopper, Switch, drain};
+use self::edge_waits::edge_waits;
 use self::embedding::Port;
 use self::listeners::{ListenerUnsupported, servable};
 use self::metered_backend::MeteredBackend;
@@ -213,10 +215,8 @@ async fn starting(
     taken: &mut Taken,
 ) -> Result<Started, StartupAbort> {
     unless_asked_to_stop!(checkpoints, StartStep::Config);
-    let readiness = Arc::new(Readiness::starting());
 
     let checked = start.config(secrets)?;
-    readiness.satisfy(ReadinessCheck::ConfigValid);
     let warmup = JwksWarmup::new(
         checked
             .federation
@@ -234,7 +234,6 @@ async fn starting(
     unless_asked_to_stop!(checkpoints, StartStep::ClientAuth);
 
     let client = start.client_auth(&config, secrets, checked.federation)?;
-    readiness.satisfy(ReadinessCheck::SigningKeysLoaded);
     unless_asked_to_stop!(checkpoints, StartStep::Backend);
 
     let opened = start.open_backend(&config.backend, secrets).await?;
@@ -245,6 +244,9 @@ async fn starting(
     let clock: &'static NodeClock = Box::leak(Box::new(
         NodeClock::sync(start.local_clock(), unmeasured).await?,
     ));
+    let readiness = Arc::new(Readiness::starting(clock.local_shared()));
+    readiness.satisfy(ReadinessCheck::ConfigValid);
+    readiness.satisfy(ReadinessCheck::SigningKeysLoaded);
     let node_id = NodeId::generate();
     telemetry::announce_node(node_id, &config.observability.logs);
     telemetry::warn_about_unsupported(&config.observability);
@@ -265,6 +267,7 @@ async fn starting(
     )));
     let lease: &'static NodeLease<'static> = Box::leak(Box::new(NodeLease::new(
         backend,
+        clock.local(),
         NodeInfo {
             node_id,
             version: version::BINARY_VERSION.to_owned(),
@@ -273,7 +276,7 @@ async fn starting(
     )));
     taken.lease(lease);
     lease.renew().await?;
-    housekeeping::probe_once(backend, &readiness, std::time::Instant::now()).await?;
+    housekeeping::probe_once(backend, &readiness).await?;
     unless_asked_to_stop!(checkpoints, StartStep::Contracts);
 
     let policy = checked.policy.clone();
@@ -336,6 +339,7 @@ async fn starting(
         "the ops port",
         ops_listener,
         &ops_connections,
+        clock.local(),
         ops_port::router(
             Arc::clone(&readiness),
             ops_port::Scrape {
@@ -352,6 +356,7 @@ async fn starting(
         let pipeline: &'static ContractPipeline = Box::leak(Box::new(ContractPipeline::new(
             Arc::clone(rules),
             &config.registry.ownership,
+            clock.local_shared(),
         )?));
         unless_asked_to_stop!(checkpoints, StartStep::Control);
         let control_listener = start.bind(Port::Control, &config.control.bind).await?;
@@ -411,9 +416,12 @@ async fn starting(
             CallAuthz::new(latest, cel, authz_defaults),
             &config.housekeeping,
         )));
-        let cancellations: &'static Cancellations<'static> = Box::leak(Box::new(
-            Cancellations::new(backend, CallAuthz::new(latest, cel, authz_defaults)),
-        ));
+        let cancellations: &'static Cancellations<'static> =
+            Box::leak(Box::new(Cancellations::new(
+                backend,
+                clock.local(),
+                CallAuthz::new(latest, cel, authz_defaults),
+            )));
         let (wake_requests, wake_queue) = wake_channel();
         let sessions: &'static ResponderSessions<'static> = Box::leak(Box::new(
             ResponderSessions::new(
@@ -478,6 +486,7 @@ async fn starting(
                 keepalive_interval: config.housekeeping.invoke_keepalive_interval.as_duration(),
                 claim_interval: config.housekeeping.poll_interval.as_duration(),
                 stops: stops.clone(),
+                waits: edge_waits(clock),
             };
             data_ports.push((
                 bound_listener,
@@ -512,6 +521,7 @@ async fn starting(
             "the control port",
             control_listener,
             &served,
+            clock.local(),
             admin_api,
             CONTROL_AND_OPS_STREAM_LIMIT,
         );
@@ -522,6 +532,7 @@ async fn starting(
             "a data listener",
             listener,
             &served,
+            clock.local(),
             router,
             max_concurrent_streams,
         );
@@ -612,7 +623,12 @@ async fn housekeeping_loops(loops: Loops<'_>) {
     .measured_by(metrics);
     let timing_retries = Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM)
         .backing_off_by(BackoffDraw::UNIFORM);
-    let sweepers = Sweepers::new(backend, &config.housekeeping, IntervalJitter::UNIFORM);
+    let sweepers = Sweepers::new(
+        backend,
+        clock.local(),
+        &config.housekeeping,
+        IntervalJitter::UNIFORM,
+    );
     let [
         node_lease,
         dispatch,
@@ -647,6 +663,7 @@ async fn housekeeping_loops(loops: Loops<'_>) {
             housekeeping::follow_contracts(
                 latest,
                 backend,
+                clock.local(),
                 config.housekeeping.contracts_poll_interval.as_duration(),
                 &readiness,
             ),
@@ -661,7 +678,7 @@ async fn housekeeping_loops(loops: Loops<'_>) {
             stop.clone().signal()
         ),
         housekeeping::probe_backend(backend, &readiness, stop.clone().signal()),
-        single_replica_warning(kind, node_id, stop.clone().signal()),
+        single_replica_warning(kind, clock.local(), node_id, stop.clone().signal()),
     );
 }
 
@@ -676,12 +693,13 @@ async fn stopped(loop_without_end: impl Future<Output = ()>, stop: impl Future<O
 /// Warns about the in-memory Backend for as long as a node runs on one, and about nothing otherwise.
 async fn single_replica_warning(
     kind: BackendKind,
+    clock: &dyn Clock,
     node_id: NodeId,
     stop: impl Future<Output = ()>,
 ) {
     match kind {
         BackendKind::Memory => {
-            housekeeping::warn_about_a_single_replica(node_id, stop).await;
+            housekeeping::warn_about_a_single_replica(clock, node_id, stop).await;
         }
         BackendKind::Redis => stop.await,
     }

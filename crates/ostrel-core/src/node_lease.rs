@@ -4,8 +4,11 @@ use std::future::Future;
 use std::time::Duration;
 
 use ostrel_backend::types::{ClaimId, ExpiryId, ExpiryKind, NodeInfo};
-use ostrel_backend::{Backend, BackendError};
+use ostrel_backend::{Backend, BackendError, Clock};
 use ostrel_proto::identifiers::NodeId;
+
+use crate::armed_waits::{NODE_LEASE_HEARTBEAT_LABEL, announced};
+use crate::node_clock::wait_on;
 
 /// How often a node renews its own lease.
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
@@ -16,12 +19,18 @@ pub const LEASE_TTL: Duration = Duration::from_secs(15);
 /// The lease of one node, which says that the node is alive and keeps it in `nodes()`.
 pub struct NodeLease<'a> {
     backend: &'a dyn Backend,
+    clock: &'a dyn Clock,
     node: NodeInfo,
 }
 
 impl<'a> NodeLease<'a> {
-    pub fn new(backend: &'a dyn Backend, node: NodeInfo) -> Self {
-        Self { backend, node }
+    /// `clock` is the node's local clock, which the heartbeat waits on.
+    pub fn new(backend: &'a dyn Backend, clock: &'a dyn Clock, node: NodeInfo) -> Self {
+        Self {
+            backend,
+            clock,
+            node,
+        }
     }
 
     /// Renews the lease for another `LEASE_TTL`, which also moves the `NodeLease` expiry entry the Backend
@@ -48,7 +57,7 @@ impl<'a> NodeLease<'a> {
             }
             tokio::select! {
                 () = &mut stop => return,
-                () = tokio::time::sleep(HEARTBEAT_INTERVAL) => {}
+                () = announced(&NODE_LEASE_HEARTBEAT_LABEL, wait_on(self.clock, HEARTBEAT_INTERVAL)) => {}
             }
         }
     }

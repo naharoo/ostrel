@@ -12,6 +12,7 @@ use ostrel_config::HousekeepingConfig;
 use ostrel_proto::identifiers::NodeId;
 use tracing::{Instrument as _, Span};
 
+use crate::armed_waits::{announced, reaper_label};
 use crate::attempt_lease::{AttemptLeaseEnded, lease_lost};
 use crate::attempt_timeout::{TimedOutAttempt, stop_timed_out_attempt};
 use crate::call_deadline::{DeadlineReached, deadline_due};
@@ -19,7 +20,7 @@ use crate::call_log::CallLogContext;
 use crate::dispatch::{
     DispatchError, Dispatched, Dispatcher, QueueExpiry, QueueExpiryError, expire_unclaimed,
 };
-use crate::jitter::{IntervalJitter, jittered};
+use crate::jitter::{IntervalJitter, wait_a_jittered};
 use crate::metrics::Metrics;
 use crate::node_lease::node_lost;
 use crate::progress_timeout::{SilentAttempt, stop_silent_attempt};
@@ -101,7 +102,7 @@ struct HeldClaim {
     /// When the claim was first sent, by the node's monotonic clock: the Backend's hold on its entries cannot
     /// have begun before, so handling that starts within `HANDLING_WINDOW` of it ends inside the hold, whether
     /// the claim was answered at once or repeated after a lost answer.
-    sent_at: tokio::time::Instant,
+    sent_at: Duration,
 }
 
 impl<'a> Reapers<'a> {
@@ -154,13 +155,14 @@ impl<'a> Reapers<'a> {
     /// node does.
     pub async fn run_until(&self, kind: ExpiryKind, stop: impl Future<Output = ()>) {
         let mut stop = std::pin::pin!(stop);
+        let label = reaper_label(kind);
         loop {
             tokio::select! {
                 () = &mut stop => {
                     self.release_held(kind).await;
                     return;
                 }
-                () = tokio::time::sleep(jittered(self.interval, &self.jitter)) => {}
+                () = announced(&label, wait_a_jittered(self.dispatcher.local_clock(), self.interval, &self.jitter)) => {}
             }
             match self.pass(kind).await {
                 Ok(pass) => tracing::debug!(?pass, "a reaper handled what was due"),
@@ -185,7 +187,7 @@ impl<'a> Reapers<'a> {
         let repeating = unanswered.is_some();
         let (claim_id, sent_at) = match unanswered {
             Some(held) => (held.id, held.sent_at),
-            None => (self.new_claim_id(kind), tokio::time::Instant::now()),
+            None => (self.new_claim_id(kind), self.monotonic_now()),
         };
         let due = match self
             .backend
@@ -215,7 +217,7 @@ impl<'a> Reapers<'a> {
         let mut failed = 0;
         let mut deferred = Vec::new();
         for entry in &due {
-            if sent_at.elapsed() >= HANDLING_WINDOW {
+            if self.monotonic_now().saturating_sub(sent_at) >= HANDLING_WINDOW {
                 deferred.push(entry);
                 continue;
             }
@@ -263,6 +265,10 @@ impl<'a> Reapers<'a> {
             deferred: deferred.len(),
             failed,
         })
+    }
+
+    fn monotonic_now(&self) -> Duration {
+        self.dispatcher.local_clock().monotonic_now()
     }
 
     fn new_claim_id(&self, kind: ExpiryKind) -> ClaimId {

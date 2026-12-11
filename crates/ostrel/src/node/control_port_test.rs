@@ -35,8 +35,12 @@ fn endpoints() -> (ContractCheck, ContractPush) {
         config.quotas.clone(),
     ));
     let pipeline: &'static ContractPipeline = Box::leak(Box::new(
-        ContractPipeline::new(Arc::clone(&rules), &config.registry.ownership)
-            .expect("there is no ownership rule to compile"),
+        ContractPipeline::new(
+            Arc::clone(&rules),
+            &config.registry.ownership,
+            Arc::new(SystemClock),
+        )
+        .expect("there is no ownership rule to compile"),
     ));
     let backend: &'static dyn Backend =
         Box::leak(Box::new(MemoryBackend::new(Arc::new(SystemClock))));

@@ -1,6 +1,6 @@
 # 0176. The Clock port also waits, so that a test holds every duration a node waits on
 
-- Status: Accepted
+- Status: Accepted; amended by [0221](0221-the-ticks-of-the-reapers-and-the-sweepers-wait-on-the-clock-port.md), which moves the readiness probe cadence this ADR leaves on the runtime's timer onto the Clock port
 - Date: 2026-12-08
 
 ## Context

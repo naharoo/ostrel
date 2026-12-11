@@ -1,13 +1,14 @@
 use std::sync::Barrier;
 use std::time::Duration;
 
+use ostrel_backend::ManualClock;
 use ostrel_backend::types::{AttemptResult, Capabilities, SweepKind};
 use ostrel_config::{ConfigDuration, HousekeepingConfig};
 
 use super::*;
 use crate::jitter::IntervalJitter;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
-use crate::test_support::{CallFixture, CallSettings, config};
+use crate::test_support::{CallFixture, CallSettings, config, local_clock, until_waiting_on};
 
 /// The result retention of the fixtures' calls, after which their records are swept.
 const RESULT_RETENTION: Duration = Duration::from_secs(3600);
@@ -60,8 +61,12 @@ async fn swept() -> CallFixture {
     fixture
 }
 
-fn sweepers<'a>(backend: &'a FakeBackend, jitter: IntervalJitter<'a>) -> Sweepers<'a> {
-    Sweepers::new(backend, &housekeeping(), jitter)
+fn sweepers<'a>(
+    backend: &'a FakeBackend,
+    clock: &'a ManualClock,
+    jitter: IntervalJitter<'a>,
+) -> Sweepers<'a> {
+    Sweepers::new(backend, clock, &housekeeping(), jitter)
 }
 
 #[test]
@@ -97,7 +102,9 @@ fn the_core_loop_sweeps_every_record_family_its_calls_leave_behind() {
 async fn a_pass_sweeps_every_record_family_with_the_sweep_batch() {
     let fixture = swept().await;
 
-    let pass = sweepers(&fixture.backend, shortest()).pass().await;
+    let pass = sweepers(&fixture.backend, &local_clock(), shortest())
+        .pass()
+        .await;
 
     assert_eq!(
         pass,
@@ -130,7 +137,8 @@ async fn a_pass_sweeps_every_record_family_with_the_sweep_batch() {
 #[tokio::test]
 async fn a_pass_run_twice_leaves_the_same_state_behind() {
     let fixture = swept().await;
-    let sweepers = sweepers(&fixture.backend, shortest());
+    let clock = local_clock();
+    let sweepers = sweepers(&fixture.backend, &clock, shortest());
 
     let first = sweepers.pass().await;
     let second = sweepers.pass().await;
@@ -164,7 +172,8 @@ fn two_passes_at_once_leave_the_same_state_behind() {
                         .build()
                         .expect("a sweeper runtime starts");
                     runtime.block_on(async {
-                        let sweepers = sweepers(&fixture.backend, shortest());
+                        let clock = local_clock();
+                        let sweepers = sweepers(&fixture.backend, &clock, shortest());
                         start.wait();
                         sweepers.pass().await
                     })
@@ -199,7 +208,9 @@ async fn a_record_family_the_backend_could_not_sweep_is_reported_and_the_rest_ar
     let fixture = swept().await;
     fixture.backend.fail(FailingMethod::Sweep, 1);
 
-    let pass = sweepers(&fixture.backend, shortest()).pass().await;
+    let pass = sweepers(&fixture.backend, &local_clock(), shortest())
+        .pass()
+        .await;
 
     assert_eq!(
         pass,
@@ -219,7 +230,7 @@ async fn a_sweep_whose_batch_is_zero_is_refused_by_the_backend() {
         ..housekeeping()
     };
 
-    let pass = Sweepers::new(&fixture.backend, &batchless, shortest())
+    let pass = Sweepers::new(&fixture.backend, &*local_clock(), &batchless, shortest())
         .pass()
         .await;
 
@@ -250,34 +261,69 @@ fn a_backend_that_expires_its_own_records_is_swept_a_tenth_as_often() {
     );
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_sweeper_passes_once_a_jittered_sweep_interval() {
-    let fixture = swept().await;
+const A_MICROSECOND: Duration = Duration::from_micros(1);
 
-    sweepers(&fixture.backend, shortest())
-        .run_until(tokio::time::sleep(Duration::from_secs(25)))
-        .await;
+/// Runs a sweeper whose wait is `wait` on a clock that stands still until the test moves it, and shows that it
+/// passes at the instant its wait ends and not a microsecond before, then again a whole wait after the start of
+/// that pass.
+async fn passes_when_the_clock_reaches_its_wait(jitter: IntervalJitter<'static>, wait: Duration) {
+    let just_short = wait
+        .checked_sub(A_MICROSECOND)
+        .expect("a wait is longer than a microsecond");
+    let fixture = swept().await;
+    let clock = local_clock();
+    let sweepers = sweepers(&fixture.backend, &clock, jitter);
+    let stop = tokio::sync::Notify::new();
+    let scenario = async {
+        until_waiting_on(&clock, "the sweeper").await;
+        let mut passes = Vec::new();
+        passes.push(sweeps(&fixture.backend));
+        clock.advance(just_short).unwrap();
+        passes.push(sweeps(&fixture.backend));
+        assert_eq!(clock.sleepers(), 1, "the sweeper is still waiting, unwoken");
+        clock.advance(A_MICROSECOND).unwrap();
+        until_waiting_on(&clock, "the sweeper after its first pass").await;
+        passes.push(sweeps(&fixture.backend));
+        clock.advance(just_short).unwrap();
+        passes.push(sweeps(&fixture.backend));
+        assert_eq!(clock.sleepers(), 1, "the sweeper is still waiting, unwoken");
+        clock.advance(A_MICROSECOND).unwrap();
+        until_waiting_on(&clock, "the sweeper after its second pass").await;
+        passes.push(sweeps(&fixture.backend));
+        stop.notify_one();
+        passes
+    };
+
+    let ((), passes) = tokio::join!(sweepers.run_until(stop.notified()), scenario);
 
     assert_eq!(
-        sweeps(&fixture.backend),
-        SWEPT.len(),
-        "one pass, a fifth of the thirty second interval early"
+        passes,
+        [0, 0, SWEPT.len(), 0, SWEPT.len()],
+        "no sweep while the clock stood still or a microsecond short, one pass at the instant, the next a wait on"
     );
 }
 
 #[tokio::test(start_paused = true)]
-async fn two_sweepers_with_different_jitters_do_not_pass_together() {
-    let fixture = swept().await;
+async fn a_sweeper_passes_when_the_clock_reaches_the_interval_a_fifth_short() {
+    passes_when_the_clock_reaches_its_wait(shortest(), Duration::from_secs(24)).await;
+}
 
-    sweepers(&fixture.backend, longest())
-        .run_until(tokio::time::sleep(Duration::from_secs(25)))
+#[tokio::test(start_paused = true)]
+async fn a_sweeper_whose_jitter_is_longest_passes_when_the_clock_reaches_the_interval_a_fifth_long()
+{
+    passes_when_the_clock_reaches_its_wait(longest(), Duration::from_secs(36)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_sweeper_told_to_stop_while_it_waits_ends_without_a_tick() {
+    let fixture = swept().await;
+    let clock = local_clock();
+
+    sweepers(&fixture.backend, &clock, shortest())
+        .run_until(std::future::ready(()))
         .await;
 
-    assert_eq!(
-        sweeps(&fixture.backend),
-        0,
-        "this sweeper's wait is a fifth of the interval late, so it has not passed where the other had"
-    );
+    assert_eq!(sweeps(&fixture.backend), 0);
 }
 
 /// How many sweeps the Backend received.
@@ -293,7 +339,9 @@ fn sweeps(backend: &FakeBackend) -> usize {
 async fn a_pass_sweeps_the_dedup_records_and_answers_after_the_calls_and_their_leases() {
     let fixture = swept().await;
 
-    sweepers(&fixture.backend, shortest()).pass().await;
+    sweepers(&fixture.backend, &local_clock(), shortest())
+        .pass()
+        .await;
 
     let swept_kinds = fixture
         .backend
@@ -325,7 +373,9 @@ async fn a_pass_sweeps_the_dedup_records_and_answers_after_the_calls_and_their_l
 async fn a_pass_asks_the_backend_to_sweep_the_spent_rate_keys_and_stale_slots_of_quotas() {
     let fixture = swept().await;
 
-    sweepers(&fixture.backend, shortest()).pass().await;
+    sweepers(&fixture.backend, &local_clock(), shortest())
+        .pass()
+        .await;
 
     assert!(
         SWEPT.contains(&SweepKind::Quotas),
@@ -342,7 +392,9 @@ async fn a_quotas_sweep_that_fails_does_not_keep_the_other_families_from_being_s
     let fixture = swept().await;
     fixture.backend.fail(FailingMethod::Sweep, 5);
 
-    let pass = sweepers(&fixture.backend, shortest()).pass().await;
+    let pass = sweepers(&fixture.backend, &local_clock(), shortest())
+        .pass()
+        .await;
 
     assert_eq!(
         pass.failed,

@@ -63,8 +63,8 @@ mod no_call_is_lost {
     //! implies. A seed chooses the point and the victim, and each point is a condition the scenario observed; real
     //! time chooses nothing: the deadlines are out of reach and only the manual clock crosses them.
     //!
-    //! Recovery that waits for a poll waits for the nodes' `poll_interval`, which runs on the runtime's clock and not
-    //! on the Backend's, so the scenarios leave it at its short default.
+    //! Recovery that waits for a poll waits for the nodes' `poll_interval`, which runs on the node's clock like every
+    //! other wait, so a scenario that needs the poll moves the clock by it while the waiting loop sleeps.
 
     use std::time::Duration;
 
@@ -182,6 +182,32 @@ mod no_call_is_lost {
         let call_id = handle.call_id();
         let completion = bounded("the call ending", GRACE * 3, handle.result()).await?;
         answered_ok(completion, call_id, order, cluster).await
+    }
+
+    /// [`ended_ok`] for a call whose caller reads it again only when the poll wait of its stream ends, which on
+    /// the manual clock is when the clock is moved by it while that stream sleeps. One move, ordered on the
+    /// stream of the call being asleep on `node`: the stream wakes, reads the call, which has its result, and
+    /// answers. A stream that answered without a wait needs no move.
+    pub(super) async fn ended_ok_by_the_poll(
+        handle: CallHandle,
+        order: &str,
+        cluster: &Cluster,
+        node: usize,
+    ) -> Test {
+        let stream = ostrel_core::armed_waits::instance_label(
+            ostrel_core::armed_waits::ATTACHMENT_POLL_LABEL,
+            &handle.call_id(),
+        );
+        let mut ended = std::pin::pin!(ended_ok(handle, order, cluster));
+        tokio::select! {
+            biased;
+            done = &mut ended => return done,
+            asleep = cluster.until_asleep(node, &stream) => {
+                asleep?;
+                cluster.advance_clock(cluster.poll_interval()).await?;
+            }
+        }
+        ended.await
     }
 
     pub(super) async fn answered_ok(
@@ -319,6 +345,12 @@ mod no_call_is_lost {
                 )
                 .await?;
             Ok((a, b))
+        }
+
+        async fn both_end_ok_by_the_poll(&self, a: CallHandle, b: CallHandle) -> Test {
+            let node = self.schedule.caller_node();
+            ended_ok_by_the_poll(a, &self.order_a, &self.cluster, node).await?;
+            ended_ok_by_the_poll(b, &self.order_b, &self.cluster, node).await
         }
 
         async fn both_end_ok(&self, a: Option<CallHandle>, b: CallHandle) -> Test {
@@ -486,7 +518,7 @@ mod no_call_is_lost {
             self.interventions
                 .until_acknowledged(&launch, "dropped CallChanged")
                 .await?;
-            self.both_end_ok(Some(a), b).await?;
+            self.both_end_ok_by_the_poll(a, b).await?;
             self.responder
                 .exactly(&Self::started(&self.order_a), 1)
                 .await?;
@@ -627,7 +659,7 @@ mod no_second_execution {
     use ostrel_testkit::example_contract::Orders;
 
     use super::no_call_is_lost::{
-        DISPATCH_GRACE, NODES, answered_ok, ended_ok, options, survivor_of,
+        DISPATCH_GRACE, NODES, answered_ok, ended_ok, ended_ok_by_the_poll, options, survivor_of,
     };
     use crate::chaos_support::{seed_case, seeded_schedule};
     use crate::support::{
@@ -899,7 +931,7 @@ mod no_second_execution {
             let duplicate = accepted(&self.duplicator, self.call()?).await?;
             assert_eq!(duplicate.call_id(), first.call_id());
             ended_ok(duplicate, &self.order, &self.cluster).await?;
-            ended_ok(first, &self.order, &self.cluster).await
+            ended_ok_by_the_poll(first, &self.order, &self.cluster, self.schedule.first_node).await
         }
 
         /// The first call is cancelled and its handler ignores the cancel; with no stop grace the clock goes
@@ -1561,7 +1593,9 @@ mod exact_quotas {
             kill_node(&mut cluster, schedule.victim).await?;
         }
         unanswered_after_the_kill(held_by_the_victim, held_tags.len()).await?;
-        cluster.advance_clock(PAST_THE_NODE_LEASE).await?;
+        cluster
+            .advance_clock_past_a_node_lease(PAST_THE_NODE_LEASE)
+            .await?;
         cluster.until_reapers_passed(ExpiryKind::NodeLease).await?;
         let survivor = cluster.client(survivor_of(schedule.victim)).await?;
         let more = storm(

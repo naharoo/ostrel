@@ -304,14 +304,20 @@ async fn play_rate(schedule: Schedule, burst: usize) -> Test {
             .push(node_id_of(&cluster.node(node).metrics().await?).ok_or("a node names no id")?);
     }
     survivors.sort();
-    cluster.advance_clock(PAST_THE_NODE_LEASE).await?;
+    cluster
+        .advance_clock_past_a_node_lease(PAST_THE_NODE_LEASE)
+        .await?;
     until("the dead node's record gone", GRACE, || async {
         let mut records = cluster.redis.node_ids().await.ok()?;
         records.sort();
         (records == survivors).then_some(())
     })
     .await?;
+    let before_the_sweeps = cluster.clock_now()?;
     cluster.until_sweeps_passed(SweepKind::Nodes).await?;
+    let swept_by = Duration::from_micros(u64::try_from(
+        cluster.clock_now()?.unix_micros() - before_the_sweeps.unix_micros(),
+    )?);
 
     let survivor = cluster.client(schedule.survivor()).await?;
     let later = move_call(&Behaviour::Answer, "rate-later", CALL_TIMEOUT)?;
@@ -325,7 +331,7 @@ async fn play_rate(schedule: Schedule, burst: usize) -> Test {
             OutcomeCode::Throttled,
             Executed::No,
             String::new(),
-            Some(retry_after_of_the_survivor(burst))
+            Some(retry_after_of_the_survivor(burst, swept_by))
         ),
         "the survivor's wait, which reads two live nodes only if it counted them again"
     );
@@ -337,10 +343,11 @@ async fn play_rate(schedule: Schedule, burst: usize) -> Test {
 /// of two nodes lets it spend ahead by what that burst holds beyond one token, at the interval of two nodes. A
 /// survivor that had not counted again would be told the interval of three, less the move, with no burst to
 /// spend ahead.
-fn retry_after_of_the_survivor(burst: usize) -> Duration {
+fn retry_after_of_the_survivor(burst: usize, swept_by: Duration) -> Duration {
     let share_burst = u32::try_from((burst / (NODES - 1)).max(1)).unwrap_or(u32::MAX);
     token_of_a_share(NODES)
         .saturating_sub(PAST_THE_NODE_LEASE)
+        .saturating_sub(swept_by)
         .saturating_sub(token_of_a_share(NODES - 1) * (share_burst - 1))
 }
 

@@ -45,3 +45,27 @@ fn the_sweeps_a_node_began_are_read_from_its_counter_of_the_kind_and_not_from_a_
     assert_eq!(sweeps_over(&text, "calls"), 0);
     assert_eq!(passes_over(&text, "quotas"), 9);
 }
+
+#[test]
+fn a_reaper_waits_at_most_its_interval_and_a_fifth_of_it() {
+    assert_eq!(
+        longest_reaper_wait(Duration::from_secs(1)),
+        Duration::from_millis(1_200)
+    );
+    assert_eq!(
+        longest_reaper_wait(Duration::from_millis(250)),
+        Duration::from_millis(300)
+    );
+}
+
+#[test]
+fn a_sweeper_on_a_backend_that_expires_its_own_records_waits_ten_intervals_and_a_fifth_of_them() {
+    assert_eq!(
+        longest_sweeper_wait(Duration::from_secs(1)),
+        Duration::from_secs(12)
+    );
+    assert_eq!(
+        longest_sweeper_wait(Duration::from_millis(100)),
+        Duration::from_millis(1_200)
+    );
+}

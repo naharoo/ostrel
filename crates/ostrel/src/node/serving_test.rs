@@ -10,6 +10,8 @@ use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio::sync::{Notify, oneshot};
 
+use ostrel_backend::SystemClock;
+
 use super::*;
 
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -107,6 +109,7 @@ async fn a_router_is_served_with_the_peer_address_attached() {
     let serving = tokio::spawn(serving(
         listener,
         Connections::new(),
+        &SystemClock,
         peer_router(),
         CONTROL_AND_OPS_STREAM_LIMIT,
         async move {
@@ -149,6 +152,7 @@ async fn a_request_in_flight_when_serving_is_asked_to_stop_is_still_answered() {
     let serving = tokio::spawn(serving(
         listener,
         Connections::new(),
+        &SystemClock,
         router,
         CONTROL_AND_OPS_STREAM_LIMIT,
         async move {
@@ -191,6 +195,7 @@ async fn a_connection_a_port_serves_is_counted_while_it_is_open_and_not_after_th
     let serving = tokio::spawn(serving(
         listener,
         connections.clone(),
+        &SystemClock,
         peer_router(),
         CONTROL_AND_OPS_STREAM_LIMIT,
         async move {
@@ -221,6 +226,7 @@ async fn a_port_that_has_stopped_serving_refuses_new_connections() {
     let serving = tokio::spawn(serving(
         listener,
         Connections::new(),
+        &SystemClock,
         peer_router(),
         CONTROL_AND_OPS_STREAM_LIMIT,
         async move {
@@ -274,6 +280,7 @@ async fn a_connection_a_port_accepts_sends_what_it_writes_at_once() {
     let mut counting = Counting {
         listener,
         connections: Connections::new(),
+        clock: &SystemClock,
     };
     let _client = bounded_connect(address).await;
 
@@ -415,6 +422,7 @@ async fn a_request_that_never_answers_ends_with_the_cut_and_serving_returns() {
     let serving = tokio::spawn(serving(
         listener,
         connections.clone(),
+        &SystemClock,
         router,
         CONTROL_AND_OPS_STREAM_LIMIT,
         async move {
@@ -691,6 +699,7 @@ async fn an_http2_client_that_never_answers_the_shutdown_ping_is_ended_by_the_cu
     let serving = tokio::spawn(serving(
         listener,
         connections.clone(),
+        &SystemClock,
         router,
         CONTROL_AND_OPS_STREAM_LIMIT,
         async move {
@@ -882,6 +891,7 @@ impl Limited {
         let serving = tokio::spawn(serving(
             listener,
             Connections::new(),
+            &SystemClock,
             router,
             max_concurrent_streams,
             async move {
@@ -1210,6 +1220,7 @@ fn serving_on(
     let serving = tokio::spawn(serving(
         listener,
         connections.clone(),
+        &SystemClock,
         router,
         CONTROL_AND_OPS_STREAM_LIMIT,
         async move {
@@ -1277,4 +1288,96 @@ mod nagle {
 
         assert_eq!(logs.text(), "");
     }
+}
+
+/// A clock a test moves, which stands still between its moves.
+fn a_clock() -> Arc<ostrel_backend::ManualClock> {
+    Arc::new(ostrel_backend::ManualClock::new(
+        ostrel_proto::identifiers::Ts::try_from(1_800_000_000_000_000).expect("an instant"),
+    ))
+}
+
+/// Lets the accept loop run until it waits on `clock`. Nothing but the clock can end the wait, so the yields
+/// are a failure bound that says what never happened, not a duration anything is ordered by.
+async fn until_waiting_on(clock: &ostrel_backend::ManualClock) {
+    for _ in 0..10_000 {
+        if clock.sleepers() == 1 {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("the accept loop never waited on the clock it was given");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_port_that_cannot_accept_tries_again_when_the_clock_reaches_the_pause() {
+    let clock = a_clock();
+    let a_microsecond = Duration::from_micros(1);
+    let attempts = std::sync::atomic::AtomicUsize::new(0);
+    let scenario = async {
+        until_waiting_on(&clock).await;
+        let mut seen = vec![attempts.load(std::sync::atomic::Ordering::SeqCst)];
+        clock
+            .advance(
+                ACCEPT_RETRY
+                    .checked_sub(a_microsecond)
+                    .expect("the interval is longer"),
+            )
+            .unwrap();
+        seen.push(attempts.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(clock.sleepers(), 1, "the port is still waiting, unwoken");
+        clock.advance(a_microsecond).unwrap();
+        seen
+    };
+
+    let (accepted, seen) = tokio::join!(
+        accepted_through_errors(&*clock, || {
+            let attempt = attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async move {
+                if attempt == 0 {
+                    Err(io::Error::other("out of file descriptors"))
+                } else {
+                    Ok("a connection")
+                }
+            }
+        }),
+        scenario
+    );
+
+    assert_eq!(
+        (
+            accepted,
+            seen,
+            attempts.load(std::sync::atomic::Ordering::SeqCst)
+        ),
+        ("a connection", vec![1, 1], 2),
+        "one attempt, none a microsecond short of the pause, the second at it"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_error_of_one_connection_is_skipped_without_a_pause() {
+    let clock = a_clock();
+    let attempts = std::sync::atomic::AtomicUsize::new(0);
+
+    let accepted = accepted_through_errors(&*clock, || {
+        let attempt = attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        async move {
+            match attempt {
+                0 => Err(io::ErrorKind::ConnectionReset.into()),
+                1 => Err(io::ErrorKind::ConnectionAborted.into()),
+                _ => Ok("a connection"),
+            }
+        }
+    })
+    .await;
+
+    assert_eq!(
+        (
+            accepted,
+            attempts.load(std::sync::atomic::Ordering::SeqCst),
+            clock.sleepers()
+        ),
+        ("a connection", 3, 0)
+    );
 }

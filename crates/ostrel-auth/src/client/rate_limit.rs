@@ -5,6 +5,8 @@ use std::num::NonZeroU32;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use ostrel_config::token_limit_violations;
+
 /// Below this many tracked keys a limiter never prunes, so small key sets cost no scans.
 const PRUNE_THRESHOLD: usize = 1024;
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
@@ -14,6 +16,13 @@ const NANOS_PER_SECOND: u64 = 1_000_000_000;
 pub struct RateLimit {
     emission_interval: Duration,
     burst_tolerance: Duration,
+}
+
+/// A rate or burst of the token endpoint that the config rules refuse, which no limit is built from.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("the token endpoint limits are refused: {}", .violations.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))]
+pub struct TokenLimitsRefused {
+    pub violations: Vec<ostrel_config::Violation>,
 }
 
 /// A request over its limit, and how long until the limit admits one again.
@@ -39,8 +48,20 @@ struct LimiterState<K> {
 }
 
 impl RateLimit {
-    /// The emission interval is a whole number of nanoseconds, rounded down.
-    pub const fn new(per_second: NonZeroU32, burst: NonZeroU32) -> Self {
+    /// The limit of `per_second` requests on average and `burst` at one instant, or the rules of the token
+    /// endpoint's limits it breaks: no rate or burst the config refuses builds a limit.
+    pub fn new(per_second: NonZeroU32, burst: NonZeroU32) -> Result<Self, TokenLimitsRefused> {
+        let violations = token_limit_violations(per_second.get(), burst.get());
+        if violations.is_empty() {
+            Ok(Self::of(per_second, burst))
+        } else {
+            Err(TokenLimitsRefused { violations })
+        }
+    }
+
+    /// The emission interval is a whole number of nanoseconds, rounded down; the caller has seen to it that the
+    /// rate is one the rules of the token endpoint's limits allow.
+    pub(super) const fn of(per_second: NonZeroU32, burst: NonZeroU32) -> Self {
         let emission_interval = Duration::from_nanos(NANOS_PER_SECOND / per_second.get() as u64);
         Self {
             emission_interval,

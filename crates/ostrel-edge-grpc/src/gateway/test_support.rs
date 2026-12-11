@@ -67,6 +67,7 @@ use crate::gateway::use_cases::{
     AttachToCall, CallUseCases, LookUpAfterCancel, PollAttachmentWithProgress,
     RequestCancelOnListener, WatchCall,
 };
+use crate::gateway::waits::Waits;
 use crate::oauth::test_support::{NOW, at, client_auth};
 use ostrel_core::responders::time_left::time_left;
 
@@ -551,6 +552,8 @@ pub(crate) struct FakeNode {
     times_read: Arc<tokio::sync::watch::Sender<usize>>,
     keepalive_interval: Duration,
     claim_interval: Duration,
+    waits: Waits,
+    first_reading: Arc<std::sync::OnceLock<tokio::time::Instant>>,
 }
 
 impl Default for FakeNode {
@@ -567,6 +570,8 @@ impl Default for FakeNode {
                 .invoke_keepalive_interval
                 .as_duration(),
             claim_interval: HousekeepingConfig::default().poll_interval.as_duration(),
+            waits: Waits::on_runtime(),
+            first_reading: Arc::default(),
         }
     }
 }
@@ -574,6 +579,14 @@ impl Default for FakeNode {
 impl FakeNode {
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    /// The reading the claims of this node are timed by: the runtime's time since this node's first reading,
+    /// which a test on the paused runtime moves.
+    fn runtime_reading(&self) -> Duration {
+        self.first_reading
+            .get_or_init(tokio::time::Instant::now)
+            .elapsed()
     }
 
     /// A node whose open call streams carry a `Keepalive` every `interval`.
@@ -877,6 +890,12 @@ impl FakeNode {
         self
     }
 
+    /// A node whose loops wait on `waits`.
+    pub(crate) fn waiting_on(mut self, waits: Waits) -> Self {
+        self.waits = waits;
+        self
+    }
+
     /// A node whose claim tick is `interval`.
     pub(crate) fn claiming_every(mut self, interval: Duration) -> Self {
         self.claim_interval = interval;
@@ -933,6 +952,7 @@ impl FakeNode {
             node_id: node_id(),
             keepalive_interval: self.keepalive_interval,
             claim_interval: self.claim_interval,
+            waits: self.waits.clone(),
         }
     }
 
@@ -1194,10 +1214,9 @@ impl FakeNode {
         Arc::new(move |mut session, reg_id| {
             let node = node.clone();
             Box::pin(async move {
-                let given_up = session.registrations.give_up_stale_claims(
-                    &session.instance.session_id,
-                    tokio::time::Instant::now(),
-                );
+                let given_up = session
+                    .registrations
+                    .give_up_stale_claims(&session.instance.session_id, node.runtime_reading());
                 node.asked().given_up.extend(given_up);
                 let claim = session
                     .registrations
@@ -1221,13 +1240,7 @@ impl FakeNode {
                         programmed.claims_stopped_at.pop_front().flatten(),
                     )
                 };
-                claimed(
-                    session,
-                    reg_id,
-                    answer,
-                    stopped_at,
-                    tokio::time::Instant::now(),
-                )
+                claimed(session, reg_id, answer, stopped_at, node.runtime_reading())
             })
         })
     }
@@ -1480,7 +1493,7 @@ fn claimed(
     reg_id: RegId,
     answer: Result<Vec<Invocation>, RegistrationError>,
     stopped_at: Option<ClaimContinuation>,
-    now: tokio::time::Instant,
+    now: Duration,
 ) -> (Session, Result<Vec<Invocation>, RegistrationError>) {
     let allowed = session
         .registrations

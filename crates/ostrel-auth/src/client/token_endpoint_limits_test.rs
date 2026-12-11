@@ -3,7 +3,9 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use super::*;
-use crate::test_support::at;
+use ostrel_config::{ClientAuthConfig, ViolationKind};
+
+use crate::test_support::{at, client_auth_config};
 
 const NOW: u64 = 1_800_000_000;
 const SOURCE: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 7));
@@ -93,10 +95,9 @@ fn ipv6_sources_are_limited_per_address() {
 
 #[test]
 fn a_custom_limit_applies_to_sources_and_clients() {
-    let limits = TokenEndpointLimits::new(RateLimit::new(
-        NonZeroU32::new(1).unwrap(),
-        NonZeroU32::new(1).unwrap(),
-    ));
+    let limits = TokenEndpointLimits::new(
+        RateLimit::new(NonZeroU32::new(1).unwrap(), NonZeroU32::new(1).unwrap()).unwrap(),
+    );
     let one_second = RateLimited {
         retry_after: Duration::from_secs(1),
     };
@@ -104,4 +105,128 @@ fn a_custom_limit_applies_to_sources_and_clients() {
     assert_eq!(limits.admit_source(SOURCE, at(NOW)), Err(one_second));
     assert_eq!(limits.admit_client("a", at(NOW)), Ok(()));
     assert_eq!(limits.admit_client("a", at(NOW)), Err(one_second));
+}
+
+#[test]
+fn the_limits_a_config_names_decide_the_burst_and_the_rate_of_both_buckets() {
+    let limits = TokenEndpointLimits::from_config(&ClientAuthConfig {
+        token_rate_per_second: 2,
+        token_burst: 3,
+        ..client_auth_config(Vec::new())
+    })
+    .unwrap();
+    admit_sources(&limits, SOURCE, 3);
+    admit_clients(&limits, "legacy-batch", 3);
+    let half_a_second = RateLimited {
+        retry_after: Duration::from_millis(500),
+    };
+    assert_eq!(limits.admit_source(SOURCE, at(NOW)), Err(half_a_second));
+    assert_eq!(
+        limits.admit_client("legacy-batch", at(NOW)),
+        Err(half_a_second)
+    );
+}
+
+fn refusal_of(rate: u32, burst: u32) -> Vec<(String, ViolationKind)> {
+    TokenEndpointLimits::from_config(&ClientAuthConfig {
+        token_rate_per_second: rate,
+        token_burst: burst,
+        ..client_auth_config(Vec::new())
+    })
+    .expect_err("the rules refuse these limits")
+    .violations
+    .iter()
+    .map(|violation| (violation.key().to_owned(), violation.kind().clone()))
+    .collect()
+}
+
+#[test]
+fn a_zero_rate_or_burst_is_refused_and_never_read_as_the_default() {
+    assert_eq!(
+        refusal_of(0, 0),
+        [
+            (
+                "auth.client.token_rate_per_second".to_owned(),
+                ViolationKind::NotPositive
+            ),
+            (
+                "auth.client.token_burst".to_owned(),
+                ViolationKind::NotPositive
+            ),
+        ]
+    );
+    assert_eq!(
+        refusal_of(20, 0),
+        [(
+            "auth.client.token_burst".to_owned(),
+            ViolationKind::NotPositive
+        )]
+    );
+    assert_eq!(
+        refusal_of(0, 40),
+        [(
+            "auth.client.token_rate_per_second".to_owned(),
+            ViolationKind::NotPositive
+        )]
+    );
+}
+
+#[test]
+fn a_rate_over_the_ceiling_is_refused_by_the_constructor() {
+    assert_eq!(
+        refusal_of(4_000_000_000, 40),
+        [(
+            "auth.client.token_rate_per_second".to_owned(),
+            ViolationKind::TooLarge { limit: 1_000_000 }
+        )]
+    );
+}
+
+#[test]
+fn a_burst_over_the_ceiling_is_refused_by_the_constructor() {
+    assert_eq!(
+        refusal_of(20, 1_201),
+        [(
+            "auth.client.token_burst".to_owned(),
+            ViolationKind::TooLarge { limit: 1_200 }
+        )]
+    );
+    assert_eq!(
+        refusal_of(1_000_000, u32::MAX),
+        [(
+            "auth.client.token_burst".to_owned(),
+            ViolationKind::TooLarge { limit: 10_000 }
+        )]
+    );
+}
+
+#[test]
+fn the_default_limits_are_the_limits_the_rules_allow() {
+    let configured = TokenEndpointLimits::from_config(&client_auth_config(Vec::new())).unwrap();
+    let default = TokenEndpointLimits::default();
+
+    admit_sources(&configured, SOURCE, 40);
+    admit_sources(&default, SOURCE, 40);
+    assert_eq!(
+        (
+            configured.admit_source(SOURCE, at(NOW)),
+            default.admit_source(SOURCE, at(NOW))
+        ),
+        (Err(FIFTY_MILLIS), Err(FIFTY_MILLIS))
+    );
+}
+
+#[test]
+fn the_refusal_names_every_key_it_refuses() {
+    let refused = TokenEndpointLimits::from_config(&ClientAuthConfig {
+        token_rate_per_second: 0,
+        token_burst: 0,
+        ..client_auth_config(Vec::new())
+    })
+    .expect_err("zero is refused");
+
+    assert_eq!(
+        refused.to_string(),
+        "the token endpoint limits are refused: `auth.client.token_rate_per_second`: must be greater than zero; `auth.client.token_burst`: must be greater than zero"
+    );
 }

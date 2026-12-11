@@ -266,7 +266,7 @@ fn unknown_key_cases_from_auth_to_quotas() -> Vec<(String, &'static str)> {
             format!(
                 "{MINIMAL_CONFIG}auth:\n  client:\n    issuer: https://i\n    signing_keys_env: K\n    bogus: 1\n"
             ),
-            "unknown field `bogus`, expected one of issuer, token_endpoint, audience, token_ttl, signing_keys, signing_keys_env, signing_keys_file, federation, clients, clients_files",
+            "unknown field `bogus`, expected one of issuer, token_endpoint, audience, token_ttl, token_rate_per_second, token_burst, signing_keys, signing_keys_env, signing_keys_file, federation, clients, clients_files",
         ),
         (
             format!(

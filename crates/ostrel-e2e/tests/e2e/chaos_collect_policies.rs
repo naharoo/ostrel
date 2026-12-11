@@ -556,9 +556,13 @@ async fn play_redelivery(schedule: Schedule) -> Test {
     Ok(())
 }
 
+/// The whole wait of the helper that reads the `Final` frame of a Broadcast. The helper reads each frame with no
+/// bound of its own, so where nothing decides the call it is this wait alone that gives up and says so.
+const THE_WHOLE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// The helper that reads the `Final` frame of a Broadcast stalls with its own bound when nothing decides the
-/// call, though the node writes a keepalive every two seconds: every branch is held, so the call is never
-/// decided. The outer bound is the failure bound of a helper that does not stall.
+/// call: every branch is held, so the call is never decided, and the node writes no frame (the clock is never
+/// moved, so no keepalive is due). The outer bound is the failure bound of a helper that does not stall.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_broadcast_nothing_decides_fails_the_wait_for_its_final_frame_at_the_bound_of_the_wait()
 -> Test {
@@ -584,7 +588,7 @@ async fn a_broadcast_nothing_decides_fails_the_wait_for_its_final_frame_at_the_b
     let waited = bounded(
         "the helper failing",
         GRACE * 3,
-        broadcast_final_within(&mut stream, GRACE),
+        broadcast_final_within(&mut stream, THE_WHOLE_WAIT),
     )
     .await?;
     let stalled = waited
@@ -594,7 +598,7 @@ async fn a_broadcast_nothing_decides_fails_the_wait_for_its_final_frame_at_the_b
         stalled.downcast_ref::<Stalled>(),
         Some(&Stalled {
             what: "the Final frame of a Broadcast",
-            within: GRACE,
+            within: THE_WHOLE_WAIT,
         })
     );
     Ok(())

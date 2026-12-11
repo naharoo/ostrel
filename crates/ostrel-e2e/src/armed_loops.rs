@@ -1,0 +1,115 @@
+//! Which housekeeping loops of a node are asleep, as the node tells the scenario that moves its clock.
+//!
+//! A scenario moves the clock of a node to make a loop pass, and must move it while that loop sleeps on its
+//! wait: a loop that reads the clock after the move sets its next wait beyond it, and nothing moves the clock
+//! again. The node publishes, per loop, how often it went to sleep (its generation) and whether it sleeps now;
+//! the file is written after each move is adopted and before it is acknowledged, so a scenario that has seen a
+//! move acknowledged reads every loop the move woke as awake, whether or not the loop has run again.
+
+use std::collections::BTreeMap;
+
+use ostrel_core::armed_waits::{Armed, Slot};
+
+/// Why a published file cannot be read.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("the line `{line}` of the published loops is no generation, no 0 or 1, no id, and a label")]
+pub struct Unreadable {
+    pub line: String,
+}
+
+/// The text a node publishes for `loops`: a line of generation, `1` if asleep and `0` if not, the id of the
+/// instance (0 for a loop without instances) and the label.
+pub fn encode(loops: &BTreeMap<Slot, Armed>) -> String {
+    loops
+        .iter()
+        .map(|(slot, armed)| {
+            format!(
+                "{} {} {} {}\n",
+                armed.generation,
+                u8::from(armed.asleep),
+                slot.id,
+                slot.label
+            )
+        })
+        .collect::<Vec<_>>()
+        .concat()
+}
+
+/// The loops a published text holds.
+pub fn decode(text: &str) -> Result<BTreeMap<Slot, Armed>, Unreadable> {
+    text.lines()
+        .map(|line| {
+            decoded(line).ok_or_else(|| Unreadable {
+                line: line.to_owned(),
+            })
+        })
+        .collect()
+}
+
+fn decoded(line: &str) -> Option<(Slot, Armed)> {
+    let mut parts = line.splitn(4, ' ');
+    let generation = parts.next()?.parse().ok()?;
+    let asleep = match parts.next()? {
+        "1" => true,
+        "0" => false,
+        _ => return None,
+    };
+    let id = parts.next()?.parse().ok()?;
+    let label = parts.next().filter(|label| !label.is_empty())?;
+    Some((
+        Slot {
+            label: label.to_owned(),
+            id,
+        },
+        Armed { generation, asleep },
+    ))
+}
+
+/// The generation the loop `label` sleeps at, if it sleeps: when it has several live instances, if every one
+/// sleeps, the earliest generation any of them sleeps at.
+pub fn asleep_at(loops: &BTreeMap<Slot, Armed>, label: &str) -> Option<u64> {
+    let live: Vec<&Armed> = loops
+        .iter()
+        .filter(|(slot, _armed)| slot.label == label)
+        .map(|(_slot, armed)| armed)
+        .collect();
+    if live.is_empty() || live.iter().any(|armed| !armed.asleep) {
+        return None;
+    }
+    live.iter().map(|armed| armed.generation).min()
+}
+
+/// The generation the loop `label` sleeps at, if every live instance of it sleeps and went to sleep after
+/// generation `after`: the loop that was asleep at `after` was woken by a move, passed, and has read the clock
+/// again.
+pub fn asleep_after(loops: &BTreeMap<Slot, Armed>, label: &str, after: u64) -> Option<u64> {
+    asleep_at(loops, label).filter(|generation| *generation > after)
+}
+
+/// The generation each live instance of the loop `kind` sleeps at, if there is one and every one sleeps and went to
+/// sleep after the generation `after` holds for it (none for an instance that was not there then): a move that
+/// reaches every instance is one none of them can miss, and a loop that is awake or has not slept again since the
+/// last move is one it would miss. An instance is named `<label>#<id>`.
+pub fn every_instance_asleep_after(
+    loops: &BTreeMap<Slot, Armed>,
+    kind: &str,
+    after: &BTreeMap<String, u64>,
+) -> Option<BTreeMap<String, u64>> {
+    let prefix = format!("{kind}:");
+    let instances: BTreeMap<String, u64> = loops
+        .iter()
+        .filter(|(slot, _armed)| slot.label.starts_with(&prefix))
+        .map(|(slot, armed)| {
+            let name = slot.to_string();
+            let moved_at = after.get(&name).copied().unwrap_or(0);
+            let sleeping_since = armed.asleep.then_some(armed.generation);
+            (name, sleeping_since.filter(|at| *at > moved_at))
+        })
+        .map(|(name, at)| at.map(|at| (name, at)))
+        .collect::<Option<_>>()?;
+    (!instances.is_empty()).then_some(instances)
+}
+
+#[cfg(test)]
+#[path = "armed_loops_test.rs"]
+mod armed_loops_test;

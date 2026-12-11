@@ -13,7 +13,10 @@ pub mod frames;
 pub mod session;
 pub mod status;
 pub mod use_cases;
+pub mod waits;
 
+#[cfg(test)]
+mod handed_waits;
 #[cfg(test)]
 mod test_support;
 
@@ -44,6 +47,7 @@ use self::session::hello::MetadataSdk;
 use self::session::use_cases::ResponderUseCases;
 use self::status::{ProtocolViolation, parse_call_id, parse_cancel_reason, rejection_status};
 use self::use_cases::CallUseCases;
+use self::waits::Waits;
 
 /// The largest message the Gateway service decodes or encodes, which bounds every payload a caller sends or
 /// reads together with its framing.
@@ -72,6 +76,8 @@ pub struct GatewayService {
     /// The cancels of this node's attempts, which an open Session sends its responder at once instead of with
     /// its next heartbeat answer.
     pub stops: StopNotices,
+    /// The waits of the loops of an open stream, on the clock the node keeps its time by.
+    pub waits: Waits,
 }
 
 /// The Gateway service as a gRPC server, which the composition root serves on the Listener's port.

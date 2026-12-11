@@ -135,7 +135,7 @@ metadata:                            # custom caller→responder metadata
   max_total_bytes: size              # [SD] 8KiB
 
 auth:
-  client: ClientAuthConfig           # §25.2.3 (issuer, token_endpoint?, audience, token_ttl, signing_keys_env|file,
+  client: ClientAuthConfig           # §25.2.3 (issuer, token_endpoint?, audience, token_ttl, token_rate_per_second [SD] 20, token_burst [SD] 40, signing_keys_env|file,
                                      #          federation[] {name, issuer, jwks_uri?, jwks_ca_file?, jwks_bearer_token_file?,
                                      #          audience, condition?, client_id, clock_skew?}, clients[], clients_files[])
   user: UserAuthConfig               # §25.3

@@ -7,6 +7,7 @@ use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::interference::Interventions;
 use ostrel_e2e::node_config::Timing;
 use ostrel_e2e::proxy::Proxy;
+use ostrel_e2e::reaper_passes::longest_reaper_wait;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -17,8 +18,8 @@ use ostrel_testkit::billing_contract::Invoices;
 
 use crate::support::{
     LEASE_TTL, LONG_CALL, LONGEST_CALL, Test, accepted, cluster_serving_contracts, cluster_with,
-    failed, invoice_of, issue_call, on_a_manual_clock, options, outcome_of, per_node, recorded,
-    summed, triple,
+    failed, invoice_of, issue_call, on_a_manual_clock, options, outcome_of, recorded, summed,
+    triple,
 };
 
 #[tokio::test(flavor = "multi_thread")]
@@ -102,27 +103,9 @@ async fn three_nodes_reaping_one_lost_responder_make_one_transition_between_them
         .advance_clock(LEASE_TTL + Duration::from_secs(1))
         .await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
-    let passes_when_ended = per_node(
-        &cluster,
-        "ostrel_backend_requests_seconds_count",
-        &[("method", "claim_expired")],
-    )
-    .await?;
-    until("every node reaping twice more", GRACE, || async {
-        let passes = per_node(
-            &cluster,
-            "ostrel_backend_requests_seconds_count",
-            &[("method", "claim_expired")],
-        )
-        .await
-        .ok()?;
-        passes
-            .iter()
-            .zip(&passes_when_ended)
-            .all(|(now, then)| now - then >= 2.0)
-            .then_some(())
-    })
-    .await?;
+    cluster
+        .until_reapers_passed(ExpiryKind::AttemptLease)
+        .await?;
 
     let failure = failed(completion)?;
     assert_eq!(
@@ -172,9 +155,10 @@ const LEASE_CLAIM_LOST: &str = "held claim_expired:AttemptLease 1";
 /// Every node of the cluster loses the answer of the first claim of an id that returns attempt lease entries, and
 /// holds back the repeats of that id as never received, until the scenario opens the gate: the claim that takes
 /// the entry of the lost responder is applied by the Backend and never read by its node, and the node cannot
-/// read it before the gate opens. The clock moves once, past the lease, and never again: the hold of that claim
-/// is never passed, and a claim under another id finds the entry hidden, so the call can only end because the
-/// node repeats its claim under the same id.
+/// read it before the gate opens. The clock moves past the lease, and once more by the longest wait of a reaper
+/// when every node's attempt lease reaper sleeps again after the answer it lost: the hold of that claim is never
+/// passed, and a claim under another id finds the entry hidden, so the call can only end because the node
+/// repeats its claim under the same id.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reaper_claim_whose_answer_was_lost_is_repeated_and_ends_the_call_with_the_claim_hold_never_passing()
 -> Test {
@@ -234,9 +218,17 @@ async fn a_reaper_claim_whose_answer_was_lost_is_repeated_and_ends_the_call_with
         "the call runs on while the claim that took its entry cannot be read"
     );
 
+    cluster
+        .until_every_node_asleep(
+            &ostrel_core::armed_waits::reaper_label(ExpiryKind::AttemptLease).to_string(),
+        )
+        .await?;
     for launch in &launches {
         interventions.disarm(launch)?;
     }
+    cluster
+        .advance_clock(longest_reaper_wait(cluster.timing().reaper_interval))
+        .await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
     let failure = failed(completion)?;

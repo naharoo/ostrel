@@ -1,25 +1,31 @@
 //! The loops a node runs for as long as it serves: its reapers, its sweepers, its lease and its warnings.
 
 use std::future::Future;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use ostrel_backend::{Backend, BackendError};
+use ostrel_backend::{Backend, BackendError, Clock, wait_on};
+use ostrel_core::armed_waits::{BACKEND_PROBE_LABEL, announced};
 use ostrel_proto::identifiers::NodeId;
 use ostrel_registry::latest_revisions::LatestRevisions;
 
-use super::readiness::{Readiness, ReadinessCheck};
+use super::readiness::{BACKEND_FRESHNESS, Readiness, ReadinessCheck};
 
 /// How often a node on the in-memory Backend repeats that it is the only replica that Backend can serve.
 pub const SINGLE_REPLICA_WARNING_INTERVAL: Duration = Duration::from_mins(10);
 
-/// Runs `again` at once and then every `interval`, until `stop` resolves.
-async fn repeat(interval: Duration, mut again: impl FnMut(), stop: impl Future<Output = ()>) {
+/// Runs `again` at once and then every `interval` of `clock`, until `stop` resolves.
+async fn repeat(
+    clock: &dyn Clock,
+    interval: Duration,
+    mut again: impl FnMut(),
+    stop: impl Future<Output = ()>,
+) {
     let mut stop = std::pin::pin!(stop);
     loop {
         again();
         tokio::select! {
             () = &mut stop => return,
-            () = tokio::time::sleep(interval) => {}
+            () = wait_on(clock, interval) => {}
         }
     }
 }
@@ -29,14 +35,15 @@ async fn repeat(interval: Duration, mut again: impl FnMut(), stop: impl Future<O
 /// mercy of when its last probe happened to land.
 pub const BACKEND_PROBE_INTERVAL: Duration = Duration::from_secs(2);
 
-/// Asks the Backend for its time once and records that it answered at `answered_at`, or answers why it did not.
-pub async fn probe_once(
-    backend: &dyn Backend,
-    readiness: &Readiness,
-    answered_at: Instant,
-) -> Result<(), BackendError> {
+const _: () = assert!(
+    BACKEND_PROBE_INTERVAL.as_nanos() < BACKEND_FRESHNESS.as_nanos(),
+    "a probe must come well within the freshness window, on the one clock that stamps and judges it"
+);
+
+/// Asks the Backend for its time once and records that it answered now, or answers why it did not.
+pub async fn probe_once(backend: &dyn Backend, readiness: &Readiness) -> Result<(), BackendError> {
     let _at = backend.now().await?;
-    readiness.backend_answered(answered_at);
+    readiness.backend_answered();
     Ok(())
 }
 
@@ -49,12 +56,12 @@ pub async fn probe_backend(
 ) {
     let mut stop = std::pin::pin!(stop);
     loop {
-        if let Err(error) = probe_once(backend, readiness, Instant::now()).await {
+        if let Err(error) = probe_once(backend, readiness).await {
             tracing::warn!(%error, "the backend did not answer this node's probe");
         }
         tokio::select! {
             () = &mut stop => return,
-            () = tokio::time::sleep(BACKEND_PROBE_INTERVAL) => {}
+            () = announced(&BACKEND_PROBE_LABEL, wait_on(readiness.clock(), BACKEND_PROBE_INTERVAL)) => {}
         }
     }
 }
@@ -65,19 +72,25 @@ pub async fn probe_backend(
 pub async fn follow_contracts(
     latest: &LatestRevisions,
     backend: &dyn Backend,
+    clock: &dyn Clock,
     poll_interval: Duration,
     readiness: &Readiness,
 ) {
     latest
-        .follow_announcing(backend, poll_interval, || {
+        .follow_announcing(backend, clock, poll_interval, || {
             readiness.satisfy(ReadinessCheck::ContractsLoaded);
         })
         .await;
 }
 
 /// Warns that the in-memory Backend serves this node alone, at startup and every interval after it.
-pub async fn warn_about_a_single_replica(node_id: NodeId, stop: impl Future<Output = ()>) {
+pub async fn warn_about_a_single_replica(
+    clock: &dyn Clock,
+    node_id: NodeId,
+    stop: impl Future<Output = ()>,
+) {
     repeat(
+        clock,
         SINGLE_REPLICA_WARNING_INTERVAL,
         || {
             tracing::warn!(

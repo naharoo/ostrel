@@ -11,6 +11,10 @@ mod observability;
 mod quotas;
 mod timing;
 
+pub use auth::{
+    MAX_TOKEN_BURST, MAX_TOKEN_BURST_SECONDS, MAX_TOKEN_RATE_PER_SECOND, token_limit_violations,
+};
+
 use std::collections::HashMap;
 use std::fmt;
 
@@ -71,6 +75,8 @@ pub enum ViolationKind {
     Empty,
     #[error("must be greater than zero")]
     NotPositive,
+    #[error("must be at most {limit}")]
+    TooLarge { limit: u64 },
     #[error("must be between 0 and 1")]
     NotARatio,
     #[error("must be lowercase")]

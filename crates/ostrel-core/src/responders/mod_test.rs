@@ -21,7 +21,7 @@ use crate::responders::result::ReportedResult;
 use crate::responders::settings::InstanceLabelsError;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
 use crate::test_support::{
-    CallSettings, LOCAL_START_MICROS, SERVED_CONTRACT, access_token, authz_defaults,
+    CallSettings, LOCAL_START_MICROS, SERVED_CONTRACT, SteppedClock, access_token, authz_defaults,
     authz_defaults_serving_every_client, backend_clock, cel_compiler, client_auth, config,
     local_clock, new_call, op, orders_revision, synced_revisions, system_time,
 };
@@ -55,11 +55,11 @@ async fn fixture_on(backend_time: Arc<ManualClock>) -> Fixture {
 }
 
 /// A node whose local clock is `local`, which a test moves.
-async fn fixture_reading(backend_time: Arc<ManualClock>, local: Arc<ManualClock>) -> Fixture {
+async fn fixture_reading(backend_time: Arc<ManualClock>, local: Arc<dyn Clock>) -> Fixture {
     let backend = FakeBackend::new(backend_time);
     backend.store_revision(orders_revision(SERVED_CONTRACT, 1));
     let latest = synced_revisions(&backend).await;
-    let clock = NodeClock::sync(local as Arc<dyn Clock>, &backend)
+    let clock = NodeClock::sync(local, &backend)
         .await
         .expect("the fake Backend answers its time");
     backend.take_calls();
@@ -237,7 +237,7 @@ async fn the_time_left_of_a_claimed_invocation_is_counted_from_the_nodes_backend
 async fn the_time_left_shrinks_by_what_the_nodes_clock_has_passed_and_is_zero_once_the_instant_came()
  {
     let local = local_clock();
-    let fixture = fixture_reading(backend_clock(), Arc::clone(&local)).await;
+    let fixture = fixture_reading(backend_clock(), Arc::<ManualClock>::clone(&local)).await;
     let deadline = after(backend_now(&fixture), Duration::from_secs(10));
     let claimed = claimed_ending(deadline, None);
 
@@ -1563,7 +1563,7 @@ async fn holding_a_call_to_claim() -> (
     CallId,
 ) {
     let local = local_clock();
-    let fixture = fixture_reading(backend_clock(), Arc::clone(&local)).await;
+    let fixture = fixture_reading(backend_clock(), Arc::<ManualClock>::clone(&local)).await;
     let mut held = SessionRegistrations::default();
     let registered = with_sessions!(&fixture, |sessions| {
         sessions
@@ -1578,23 +1578,18 @@ async fn holding_a_call_to_claim() -> (
     (fixture, local, held, registered.reg_id, call_id)
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_claim_whose_answer_was_lost_is_repeated_as_the_same_claim_up_to_the_edge_of_the_replay_window()
  {
-    let (fixture, _local, mut held, reg_id, call_id) = holding_a_call_to_claim().await;
-    fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
-    with_sessions!(&fixture, |sessions| {
-        sessions
-            .claim(&fixture.instance, &mut held, &reg_id)
-            .await
-            .expect_err("the answer of the claim was lost");
-    });
-    tokio::time::advance(
+    let local = SteppedClock::new();
+    let (fixture, mut held, reg_id, call_id) =
+        holding_a_call_to_claim_reading(Arc::clone(&local)).await;
+    lose_the_answer_of_a_claim(&fixture, &mut held, &reg_id).await;
+    local.pass(
         ostrel_backend::CLAIM_REPLAY_WINDOW
             .checked_sub(Duration::from_micros(1))
             .expect("the window is longer than a microsecond"),
-    )
-    .await;
+    );
 
     let replayed = with_sessions!(&fixture, |sessions| {
         sessions
@@ -1656,18 +1651,14 @@ async fn a_repeat_the_backend_takes_as_a_new_claim_because_its_window_ended_firs
     assert_eq!(held.unanswered_claims(), Vec::new());
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_claim_whose_answer_was_lost_is_given_up_once_the_replay_window_has_passed_and_the_registration_claims_afresh()
  {
-    let (fixture, _local, mut held, reg_id, _call_id) = holding_a_call_to_claim().await;
-    fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
-    with_sessions!(&fixture, |sessions| {
-        sessions
-            .claim(&fixture.instance, &mut held, &reg_id)
-            .await
-            .expect_err("the answer of the claim was lost");
-    });
-    tokio::time::advance(ostrel_backend::CLAIM_REPLAY_WINDOW).await;
+    let local = SteppedClock::new();
+    let (fixture, mut held, reg_id, _call_id) =
+        holding_a_call_to_claim_reading(Arc::clone(&local)).await;
+    lose_the_answer_of_a_claim(&fixture, &mut held, &reg_id).await;
+    local.pass(ostrel_backend::CLAIM_REPLAY_WINDOW);
 
     let afresh = with_sessions!(&fixture, |sessions| {
         sessions
@@ -1687,19 +1678,13 @@ async fn a_claim_whose_answer_was_lost_is_given_up_once_the_replay_window_has_pa
     assert_eq!(held.unanswered_claims(), Vec::new());
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn the_replay_window_of_a_lost_claim_runs_on_monotonic_time_and_not_on_the_local_clock() {
-    let (fixture, local, mut held, reg_id, call_id) = holding_a_call_to_claim().await;
-    fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
-    with_sessions!(&fixture, |sessions| {
-        sessions
-            .claim(&fixture.instance, &mut held, &reg_id)
-            .await
-            .expect_err("the answer of the claim was lost");
-    });
-    local
-        .advance(ostrel_backend::CLAIM_REPLAY_WINDOW)
-        .expect("the local clock stays in range");
+    let local = SteppedClock::new();
+    let (fixture, mut held, reg_id, call_id) =
+        holding_a_call_to_claim_reading(Arc::clone(&local)).await;
+    lose_the_answer_of_a_claim(&fixture, &mut held, &reg_id).await;
+    local.step_wall(ostrel_backend::CLAIM_REPLAY_WINDOW);
 
     let replayed = with_sessions!(&fixture, |sessions| {
         sessions
@@ -1723,18 +1708,14 @@ async fn the_replay_window_of_a_lost_claim_runs_on_monotonic_time_and_not_on_the
     );
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_lost_claim_is_given_up_when_a_window_of_monotonic_time_has_passed_whatever_the_local_clock_says()
  {
-    let (fixture, _local, mut held, reg_id, _call_id) = holding_a_call_to_claim().await;
-    fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
-    with_sessions!(&fixture, |sessions| {
-        sessions
-            .claim(&fixture.instance, &mut held, &reg_id)
-            .await
-            .expect_err("the answer of the claim was lost");
-    });
-    tokio::time::advance(ostrel_backend::CLAIM_REPLAY_WINDOW).await;
+    let local = SteppedClock::new();
+    let (fixture, mut held, reg_id, _call_id) =
+        holding_a_call_to_claim_reading(Arc::clone(&local)).await;
+    lose_the_answer_of_a_claim(&fixture, &mut held, &reg_id).await;
+    local.pass_monotonic_only(ostrel_backend::CLAIM_REPLAY_WINDOW);
 
     let afresh = with_sessions!(&fixture, |sessions| {
         sessions
@@ -1748,6 +1729,96 @@ async fn a_lost_claim_is_given_up_when_a_window_of_monotonic_time_has_passed_wha
     assert_ne!(claim_ids[0], claim_ids[1]);
     assert_eq!(afresh, Vec::new());
     assert_eq!(held.unanswered_claims(), Vec::new());
+}
+
+/// A Session whose registration has a call to claim, on a node whose local clock is `local`.
+async fn holding_a_call_to_claim_reading(
+    local: Arc<SteppedClock>,
+) -> (Fixture, SessionRegistrations, RegId, CallId) {
+    let fixture = fixture_reading(backend_clock(), local).await;
+    let mut held = SessionRegistrations::default();
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+    held.grant_more(&registered.reg_id, 2)
+        .expect("the Session holds it");
+    let call_id = queued_call(&fixture).await;
+    fixture.backend.take_calls();
+    (fixture, held, registered.reg_id, call_id)
+}
+
+async fn lose_the_answer_of_a_claim(
+    fixture: &Fixture,
+    held: &mut SessionRegistrations,
+    reg_id: &RegId,
+) {
+    fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
+    with_sessions!(fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, held, reg_id)
+            .await
+            .expect_err("the answer of the claim was lost");
+    });
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lost_claim_is_given_up_once_the_nodes_monotonic_reading_has_moved_a_whole_replay_window_though_the_runtime_stood_still()
+ {
+    let local = SteppedClock::new();
+    let (fixture, mut held, reg_id, _call_id) =
+        holding_a_call_to_claim_reading(Arc::clone(&local)).await;
+    lose_the_answer_of_a_claim(&fixture, &mut held, &reg_id).await;
+    local.pass(ostrel_backend::CLAIM_REPLAY_WINDOW);
+
+    let afresh = with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &reg_id)
+            .await
+            .expect("a new claim is answered")
+    });
+
+    let claim_ids = claim_ids_of(&fixture);
+    assert_eq!(claim_ids.len(), 2, "the old claim is not sent again");
+    assert_ne!(claim_ids[0], claim_ids[1]);
+    assert_eq!(afresh, Vec::new());
+    assert_eq!(held.unanswered_claims(), Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lost_claim_is_repeated_as_the_same_claim_while_the_nodes_monotonic_reading_is_a_microsecond_short_of_the_window_whatever_the_runtime_and_the_wall_say()
+ {
+    let local = SteppedClock::new();
+    let (fixture, mut held, reg_id, call_id) =
+        holding_a_call_to_claim_reading(Arc::clone(&local)).await;
+    lose_the_answer_of_a_claim(&fixture, &mut held, &reg_id).await;
+    local.pass_monotonic_only(
+        ostrel_backend::CLAIM_REPLAY_WINDOW
+            .checked_sub(Duration::from_micros(1))
+            .expect("the window is longer than a microsecond"),
+    );
+    local.step_wall(ostrel_backend::CLAIM_REPLAY_WINDOW);
+    tokio::time::advance(ostrel_backend::CLAIM_REPLAY_WINDOW).await;
+
+    let replayed = with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &reg_id)
+            .await
+            .expect("the repeat is answered")
+    });
+
+    let claim_ids = claim_ids_of(&fixture);
+    assert_eq!(claim_ids.len(), 2);
+    assert_eq!(claim_ids[0], claim_ids[1]);
+    assert_eq!(
+        replayed
+            .iter()
+            .map(|invocation| invocation.attempt_ref.call_id)
+            .collect::<Vec<_>>(),
+        vec![call_id]
+    );
 }
 
 #[tokio::test]

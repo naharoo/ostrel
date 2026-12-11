@@ -1,9 +1,10 @@
 //! What a node must be able to say about itself before it is ready to be sent calls.
 
 use std::collections::BTreeSet;
-use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
+use ostrel_backend::Clock;
 use tokio::sync::Notify;
 
 /// How recently the Backend must have answered a `now()` for a node to call it reachable.
@@ -48,17 +49,28 @@ impl ReadinessCheck {
 /// The readiness of one node: the conditions its startup has met, and when the Backend last answered.
 ///
 /// Every task of the node shares it, so the state is behind a lock that is never held across an await.
-#[derive(Debug, Default)]
 pub struct Readiness {
+    clock: Arc<dyn Clock>,
     satisfied: Mutex<BTreeSet<ReadinessCheck>>,
-    backend_answered_at: Mutex<Option<Instant>>,
+    backend_answered_at: Mutex<Option<Duration>>,
     changed: Notify,
 }
 
 impl Readiness {
     /// A node at the start of its startup sequence, which meets no condition yet.
-    pub fn starting() -> Self {
-        Self::default()
+    pub fn starting(clock: Arc<dyn Clock>) -> Self {
+        Self {
+            clock,
+            satisfied: Mutex::default(),
+            backend_answered_at: Mutex::default(),
+            changed: Notify::default(),
+        }
+    }
+
+    /// The clock the freshness of the Backend's answer is stamped and judged on, by its monotonic reading, so a
+    /// step of the host's wall clock neither ages nor freshens an answer.
+    pub fn clock(&self) -> &dyn Clock {
+        &*self.clock
     }
 
     /// Records that the condition holds. Recording it again changes nothing.
@@ -84,24 +96,29 @@ impl Readiness {
         self.locked().remove(&check);
     }
 
-    /// Records that the Backend answered at `at`, which keeps its condition met for the freshness window.
-    pub fn backend_answered(&self, at: Instant) {
+    /// Records that the Backend answered now, which keeps its condition met for the freshness window.
+    pub fn backend_answered(&self) {
         *self
             .backend_answered_at
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(at);
+            .unwrap_or_else(PoisonError::into_inner) = Some(self.clock.monotonic_now());
     }
 
-    /// The conditions that do not hold at `now`, in [`ReadinessCheck::ALL`] order; empty when the node is
-    /// ready.
-    pub fn failing(&self, now: Instant) -> Vec<ReadinessCheck> {
-        let satisfied = self.locked().clone();
-        let answered_at = *self
+    /// The monotonic reading of the clock when the Backend last answered; none before it did.
+    pub fn backend_answered_at(&self) -> Option<Duration> {
+        *self
             .backend_answered_at
             .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let backend_is_fresh =
-            answered_at.is_some_and(|at| now.saturating_duration_since(at) <= BACKEND_FRESHNESS);
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The conditions that do not hold now, in [`ReadinessCheck::ALL`] order; empty when the node is ready.
+    pub fn failing(&self) -> Vec<ReadinessCheck> {
+        let now = self.clock.monotonic_now();
+        let satisfied = self.locked().clone();
+        let backend_is_fresh = self
+            .backend_answered_at()
+            .is_some_and(|at| answered_within_the_window(at, now));
         ReadinessCheck::ALL
             .into_iter()
             .filter(|check| {
@@ -118,6 +135,22 @@ impl Readiness {
         self.satisfied
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Whether an answer at `at` still counts at `now`. An answer stamped after `now` (the reading never goes back,
+/// so only a reading taken before a probe's stamp can see one) counts.
+fn answered_within_the_window(at: Duration, now: Duration) -> bool {
+    now.saturating_sub(at) <= BACKEND_FRESHNESS
+}
+
+impl std::fmt::Debug for Readiness {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Readiness")
+            .field("satisfied", &self.satisfied)
+            .field("backend_answered_at", &self.backend_answered_at)
+            .finish_non_exhaustive()
     }
 }
 

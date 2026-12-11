@@ -452,3 +452,92 @@ mod stands_still {
         }
     }
 }
+
+mod published_loops {
+    use super::*;
+
+    fn armed(generation: u64, asleep: bool) -> Armed {
+        Armed { generation, asleep }
+    }
+
+    fn slot(label: &str, id: u64) -> Slot {
+        Slot {
+            label: label.to_owned(),
+            id,
+        }
+    }
+
+    #[test]
+    fn a_launch_that_published_nothing_has_no_loops() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path).expect("the file is made");
+
+        assert_eq!(file.loops("launch-a"), Ok(BTreeMap::new()));
+    }
+
+    #[test]
+    fn the_loops_a_launch_published_are_read_back_under_its_token_only() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path).expect("the file is made");
+        let loops = BTreeMap::from([
+            (slot("reaper:wait", 0), armed(2, true)),
+            (slot("keepalive:c", 3), armed(0, false)),
+        ]);
+
+        file.publish_loops("launch-a", &loops)
+            .expect("the loops are published");
+
+        assert_eq!(file.loops("launch-a"), Ok(loops));
+        assert_eq!(file.loops("launch-b"), Ok(BTreeMap::new()));
+    }
+
+    #[test]
+    fn a_later_publication_replaces_the_earlier_one() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path).expect("the file is made");
+        let first = BTreeMap::from([(slot("a", 0), armed(1, true))]);
+        let later = BTreeMap::from([(slot("b", 0), armed(1, false))]);
+        file.publish_loops("launch-a", &first)
+            .expect("the first is published");
+
+        file.publish_loops("launch-a", &later)
+            .expect("the later is published");
+
+        assert_eq!(file.loops("launch-a"), Ok(later));
+    }
+
+    #[test]
+    fn a_publication_that_is_no_loops_is_an_unreadable_file() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path.clone()).expect("the file is made");
+        std::fs::write(path.with_file_name("clock-loops-launch-a"), "not loops\n")
+            .expect("the file is written");
+
+        assert_eq!(
+            file.loops("launch-a"),
+            Err(ClockFileError::Unreadable {
+                content: "not loops\n".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn loops_are_published_only_when_they_changed() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path).expect("the file is made");
+        let published_file = file.path().with_file_name("clock-loops-launch-a");
+        let waits = Waits::new();
+        let mut published = None;
+        publish_when_changed(&file, "launch-a", &waits, &mut published).expect("published");
+        assert!(published_file.exists(), "the first set is published");
+        std::fs::remove_file(&published_file).expect("the publication is removed");
+
+        publish_when_changed(&file, "launch-a", &waits, &mut published).expect("published");
+
+        assert!(
+            !published_file.exists(),
+            "an unchanged set is not written again"
+        );
+        assert_eq!(published, Some(BTreeMap::new()));
+    }
+}

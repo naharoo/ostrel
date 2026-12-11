@@ -90,6 +90,12 @@ pub struct Dispatcher<'a> {
 }
 
 impl<'a> Dispatcher<'a> {
+    /// The clock this node's waits are made on.
+    pub(crate) fn local_clock(&self) -> &'a dyn ostrel_backend::Clock {
+        let clock: &'a NodeClock = self.clock;
+        clock.local()
+    }
+
     pub fn new(
         backend: &'a dyn Backend,
         clock: &'a NodeClock,

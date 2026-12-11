@@ -498,6 +498,8 @@ fn client_auth_config() -> ClientAuthConfig {
         token_endpoint: None,
         audience: Some("ostrel-test".to_owned()),
         token_ttl: ConfigDuration::from_mins(15),
+        token_rate_per_second: 20,
+        token_burst: 40,
         signing_keys: SecretRef::Env("OSTREL_SIGNING_KEYS".to_owned()),
         federation: Vec::new(),
         clients: vec![
@@ -1339,6 +1341,82 @@ pub(crate) fn auto_local_clock() -> Arc<AutoClock> {
     Arc::new(AutoClock::new(
         Ts::try_from(LOCAL_START_MICROS).expect("test time is valid"),
     ))
+}
+
+/// Yields until exactly one task waits on `clock`, which is when a loop that waits on the clock has reached
+/// its wait, whether its first or the one after a pass. Nothing but the clock can end the wait, so the yields
+/// are a failure bound that says what never happened, and not a duration anything is ordered by.
+pub(crate) async fn until_waiting_on(clock: &ManualClock, who: &str) {
+    for _ in 0..10_000 {
+        if clock.sleepers() == 1 {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("{who} never waited on the clock it was given");
+}
+
+/// A local clock whose monotonic reading moves on its own, apart from the wall reading a step of the host's
+/// clock moves: what a window counted as a span must follow is [`SteppedClock::pass`], and a step of the wall
+/// is [`SteppedClock::step_wall`].
+pub(crate) struct SteppedClock {
+    wall: ManualClock,
+    monotonic_micros: std::sync::atomic::AtomicU64,
+}
+
+impl SteppedClock {
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            wall: ManualClock::new(Ts::try_from(LOCAL_START_MICROS).expect("test time is valid")),
+            monotonic_micros: std::sync::atomic::AtomicU64::new(0),
+        })
+    }
+
+    /// The manual clock of the wall reading, which a loop's waits are made on.
+    pub(crate) fn wall(&self) -> &ManualClock {
+        &self.wall
+    }
+
+    /// Time passes: both readings move by `by`.
+    pub(crate) fn pass(&self, by: Duration) {
+        self.step_wall(by);
+        self.monotonic_micros.fetch_add(
+            u64::try_from(by.as_micros()).expect("the test span fits"),
+            std::sync::atomic::Ordering::SeqCst,
+        );
+    }
+
+    /// The host's wall clock steps by `by`; the monotonic reading does not move.
+    pub(crate) fn step_wall(&self, by: Duration) {
+        self.wall
+            .advance(by)
+            .expect("the test clock stays in range");
+    }
+
+    /// Only the monotonic reading moves by `by`: the wall clock was stepped back as far as time passed.
+    pub(crate) fn pass_monotonic_only(&self, by: Duration) {
+        self.monotonic_micros.fetch_add(
+            u64::try_from(by.as_micros()).expect("the test span fits"),
+            std::sync::atomic::Ordering::SeqCst,
+        );
+    }
+}
+
+impl Clock for SteppedClock {
+    fn now(&self) -> Ts {
+        self.wall.now()
+    }
+
+    fn monotonic_now(&self) -> Duration {
+        Duration::from_micros(
+            self.monotonic_micros
+                .load(std::sync::atomic::Ordering::SeqCst),
+        )
+    }
+
+    fn sleep_until(&self, until: Ts) -> ostrel_backend::Sleep<'_> {
+        self.wall.sleep_until(until)
+    }
 }
 
 pub(crate) fn local_clock() -> Arc<ManualClock> {

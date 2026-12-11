@@ -1,7 +1,7 @@
 use std::future::Future;
 use std::io;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ostrel_backend::conformance::FaultyBackend;
 use ostrel_backend::types::NodeInfo;
@@ -28,12 +28,12 @@ const GRACE: Duration = Duration::from_secs(5);
 
 /// An instant no test of the ops port's own grace reaches.
 /// The end of a shutdown whose drain timeout is `timeout`, as the node computes it once when it starts to stop.
-fn ends_after(timeout: Duration) -> tokio::time::Instant {
-    tokio::time::Instant::now() + timeout + GRACE
+fn ends_after(timeout: Duration) -> Instant {
+    Instant::now() + timeout + GRACE
 }
 
-fn far_away() -> tokio::time::Instant {
-    tokio::time::Instant::now() + Duration::from_secs(3600)
+fn far_away() -> Instant {
+    Instant::now() + Duration::from_secs(3600)
 }
 
 fn start() -> Ts {
@@ -78,6 +78,7 @@ impl Node {
         let node_id = NodeId::generate();
         let lease: &'static NodeLease<'static> = Box::leak(Box::new(NodeLease::new(
             backend,
+            node_clock.local(),
             NodeInfo {
                 node_id,
                 version: "0.1.0".to_owned(),
@@ -95,7 +96,7 @@ impl Node {
         ));
         let latest: &'static LatestRevisions =
             Box::leak(Box::new(LatestRevisions::new(Arc::clone(&rules))));
-        let readiness = Arc::new(Readiness::starting());
+        let readiness = Arc::new(Readiness::starting(Arc::clone(&clock) as Arc<dyn Clock>));
         for check in ReadinessCheck::ALL {
             readiness.satisfy(check);
         }
@@ -155,7 +156,7 @@ impl Node {
         let clock = Arc::clone(&self.clock);
         let backend = self.backend;
         let node_id = self.id;
-        let started = tokio::time::Instant::now();
+        let started = Instant::now();
         let mut absent_at = Vec::new();
         let watching = async {
             loop {
@@ -234,7 +235,7 @@ async fn a_drain_marks_the_node_not_ready_before_anything_else() {
     let drained = Node::new().await.drained(Duration::from_secs(30)).await;
 
     assert_eq!(
-        drained.readiness.failing(Instant::now()),
+        drained.readiness.failing(),
         vec![ReadinessCheck::NotDraining]
     );
 }
@@ -474,34 +475,30 @@ async fn a_task_a_switch_abandons_is_stopped_with_it() {
     assert_eq!(was_dropped.await, Ok(()));
 }
 
-/// A node whose every check holds, and the instant its Backend answered at: judge it at that instant.
-fn a_ready_node() -> (Arc<Readiness>, Instant) {
-    let answered_at = Instant::now();
-    let readiness = Arc::new(Readiness::starting());
+/// A node whose every check holds, its Backend having just answered on the clock it is judged on.
+fn a_ready_node() -> Arc<Readiness> {
+    let readiness = Arc::new(Readiness::starting(Arc::new(ManualClock::new(start()))));
     for check in ReadinessCheck::ALL {
         readiness.satisfy(check);
     }
-    readiness.backend_answered(answered_at);
-    (readiness, answered_at)
+    readiness.backend_answered();
+    readiness
 }
 
 #[tokio::test]
 async fn a_task_that_ends_while_the_node_serves_makes_the_node_not_ready() {
-    let (readiness, answered_at) = a_ready_node();
+    let readiness = a_ready_node();
     let mut switch = Switch::watched_by(Arc::clone(&readiness));
 
     switch.run("the wake loop", async {});
     assert!(!switch.joined(Duration::MAX).await);
 
-    assert_eq!(
-        readiness.failing(answered_at),
-        [ReadinessCheck::TasksRunning]
-    );
+    assert_eq!(readiness.failing(), [ReadinessCheck::TasksRunning]);
 }
 
 #[tokio::test]
 async fn a_task_that_panics_makes_the_node_not_ready() {
-    let (readiness, answered_at) = a_ready_node();
+    let readiness = a_ready_node();
     let mut switch = Switch::watched_by(Arc::clone(&readiness));
 
     switch.run("the stop notice follower", async {
@@ -509,15 +506,12 @@ async fn a_task_that_panics_makes_the_node_not_ready() {
     });
     assert!(!switch.joined(Duration::MAX).await);
 
-    assert_eq!(
-        readiness.failing(answered_at),
-        [ReadinessCheck::TasksRunning]
-    );
+    assert_eq!(readiness.failing(), [ReadinessCheck::TasksRunning]);
 }
 
 #[tokio::test]
 async fn a_task_that_ends_because_its_switch_was_flipped_leaves_the_node_ready() {
-    let (readiness, answered_at) = a_ready_node();
+    let readiness = a_ready_node();
     let mut switch = Switch::watched_by(Arc::clone(&readiness));
     let stop = switch.signal();
     switch.run("the wake loop", stop);
@@ -525,18 +519,18 @@ async fn a_task_that_ends_because_its_switch_was_flipped_leaves_the_node_ready()
     switch.flip();
     assert!(!switch.joined(Duration::MAX).await);
 
-    assert_eq!(readiness.failing(answered_at), []);
+    assert_eq!(readiness.failing(), []);
 }
 
 #[tokio::test]
 async fn tasks_that_are_still_running_leave_the_node_ready() {
-    let (readiness, answered_at) = a_ready_node();
+    let readiness = a_ready_node();
     let mut switch = Switch::watched_by(Arc::clone(&readiness));
     let stop = switch.signal();
     switch.run("the wake loop", stop);
     tokio::task::yield_now().await;
 
-    assert_eq!(readiness.failing(answered_at), []);
+    assert_eq!(readiness.failing(), []);
     switch.flip();
     assert!(!switch.joined(Duration::MAX).await);
 }
@@ -754,7 +748,7 @@ async fn an_ops_port_whose_connections_answer_the_shutdown_ping_ends_at_once_and
     let connections = Connections::new();
     let mut ops = Switch::new();
     let client = a_connection(&mut ops, &connections, Peer::AnswersShutdownPing);
-    let started = tokio::time::Instant::now();
+    let started = Instant::now();
 
     ops.stopped_within(GRACE, far_away(), &connections).await;
 
@@ -771,7 +765,7 @@ async fn an_ops_port_whose_connection_ignores_the_shutdown_ping_is_cut_at_the_sh
     let mut ops = Switch::new();
     let client = a_connection(&mut ops, &connections, Peer::IgnoresShutdownPing);
     let grace = Duration::from_secs(5);
-    let started = tokio::time::Instant::now();
+    let started = Instant::now();
 
     ops.stopped_within(grace, far_away(), &connections).await;
 
@@ -793,7 +787,7 @@ async fn an_ops_port_with_no_connection_ends_at_once_and_says_nothing() {
     let (logs, _logger) = logging();
     let connections = Connections::new();
     let ops = Switch::new();
-    let started = tokio::time::Instant::now();
+    let started = Instant::now();
 
     ops.stopped_within(GRACE, far_away(), &connections).await;
 
@@ -826,7 +820,7 @@ async fn an_ops_port_that_ran_out_on_a_task_that_holds_no_connection_cuts_nothin
     let mut ops = Switch::new();
     ops.run("a task that never ends", std::future::pending());
     let grace = Duration::from_secs(5);
-    let started = tokio::time::Instant::now();
+    let started = Instant::now();
 
     ops.stopped_within(grace, far_away(), &connections).await;
 
@@ -840,7 +834,7 @@ async fn drained_with<L: Future<Output = ()>>(
     node: &mut Node,
     housekeeping: &mut Housekeeping<'_, L>,
 ) -> (Vec<DrainStep>, Duration) {
-    let started = tokio::time::Instant::now();
+    let started = Instant::now();
     let steps = tokio::time::timeout(
         Duration::from_secs(40),
         drain(DrainOf {
@@ -934,7 +928,7 @@ async fn an_ops_port_is_cut_no_later_than_the_end_of_the_shutdown_even_when_its_
     let connections = Connections::new();
     let mut ops = Switch::new();
     let client = a_connection(&mut ops, &connections, Peer::IgnoresShutdownPing);
-    let started = tokio::time::Instant::now();
+    let started = Instant::now();
 
     ops.stopped_within(
         Duration::from_secs(5),
@@ -952,7 +946,7 @@ async fn an_ops_port_stopped_after_the_end_of_the_shutdown_is_cut_at_once() {
     let connections = Connections::new();
     let mut ops = Switch::new();
     let client = a_connection(&mut ops, &connections, Peer::IgnoresShutdownPing);
-    let started = tokio::time::Instant::now();
+    let started = Instant::now();
 
     ops.stopped_within(GRACE, started, &connections).await;
 

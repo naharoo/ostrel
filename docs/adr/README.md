@@ -197,7 +197,7 @@ File names are `NNNN-kebab-case-title.md`.
 | [0173](0173-a-refused-admission-is-counted-from-what-the-admission-answered.md) | A refused admission is counted from what the admission answered | Accepted |
 | [0174](0174-a-move-names-what-the-end-of-an-attempt-led-to-so-that-retries-and-redeliveries-are-counted-from-the-answer-of-a-transition.md) | A move names what the end of an attempt led to, so that retries and redeliveries are counted from the answer of a transition | Accepted. Amends [0172](0172-a-move-names-whose-call-it-was-so-that-metrics-are-counted-from-the-answer-of-a-transition.md) |
 | 0175 | Never assigned: the number was skipped, and numbers are never reused | n/a |
-| [0176](0176-the-clock-port-also-waits-so-that-a-test-holds-every-duration-a-node-waits-on.md) | The Clock port also waits, so that a test holds every duration a node waits on | Accepted |
+| [0176](0176-the-clock-port-also-waits-so-that-a-test-holds-every-duration-a-node-waits-on.md) | The Clock port also waits, so that a test holds every duration a node waits on | Accepted; amended by [0221](0221-the-ticks-of-the-reapers-and-the-sweepers-wait-on-the-clock-port.md), which moves the readiness probe cadence onto the Clock port |
 | [0177](0177-a-cluster-on-a-manual-clock-can-stand-still-between-its-advances.md) | A cluster on a manual clock stands still between its advances | Accepted |
 | 0178 | Never assigned: the number was skipped, and numbers are never reused | n/a |
 | 0179 | Never assigned: the number was skipped, and numbers are never reused | n/a |
@@ -238,5 +238,7 @@ File names are `NNNN-kebab-case-title.md`.
 | [0218](0218-the-sdk-takes-the-original-shape-of-the-long-call-and-the-handler-and-keeps-three-of-its-own.md) | The SDK takes the original shape of the long call and the handler, and keeps three of its own | Accepted |
 | [0219](0219-an-invocation-no-registration-claimed-within-its-queue-expiry-is-selected-a-group-again-avoiding-the-groups-that-did-not-claim-it.md) | An invocation no registration claimed within its queue expiry is selected a group again, avoiding the groups that did not claim it | Accepted |
 | [0220](0220-a-notification-wakes-one-registration-per-op-and-group-and-a-claim-that-took-something-wakes-the-next.md) | A notification wakes one registration per op and group, and a claim that took something wakes the next | Accepted |
+| [0221](0221-the-ticks-of-the-reapers-and-the-sweepers-wait-on-the-clock-port.md) | The ticks of the reapers and the sweepers wait on the Clock port | Accepted |
 | [0222](0222-the-node-that-ends-an-attempt-with-a-retry-times-it-on-the-clock-port-and-the-reaper-stays-what-guarantees-it.md) | The node that ends an attempt with a retry times it on the Clock port, and the reaper stays what guarantees it | Accepted. Amends [0113](0113-the-retry-decision-is-one-pure-rule-and-an-at-least-once-attempt-is-redelivered-where-its-lease-ends.md) |
 | [0223](0223-a-local-rate-decision-is-made-at-the-latest-backend-time-the-node-has-read.md) | A local rate decision is made at the latest Backend time the node has read | Accepted |
+| [0224](0224-the-token-endpoints-limits-are-configured-by-two-keys-and-bucketed-by-source-address-and-claimed-client-id.md) | The token endpoint's limits are configured by two keys and bucketed by source address and claimed client id | Accepted |

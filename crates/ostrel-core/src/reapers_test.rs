@@ -3,10 +3,10 @@ use std::time::Duration;
 
 use ostrel_auth::authz::AuthzDefaultRules;
 use ostrel_auth::cel::CelCompiler;
+use ostrel_backend::Clock;
 use ostrel_backend::types::{
     CallSelector, CallState, CancelRequest, ClaimId, Expired, ExpiryId, ExpirySubject, NodeInfo,
 };
-use ostrel_backend::{Clock, ManualClock};
 use ostrel_config::HousekeepingConfig;
 use ostrel_proto::identifiers::{Branch, CallId, NodeId, Ts};
 use ostrel_proto::ostrel::RetryOn;
@@ -22,8 +22,9 @@ use crate::node_lease::{LEASE_TTL, NodeLease};
 use crate::subscriptions::Subscriptions;
 use crate::test_backend::{FailingMethod, FakeCall, TransitionReply, unclaimed};
 use crate::test_support::{
-    A_QUARTER_SECOND, CallFixture, CallSettings, a_quarter_second_after, at_least_once,
-    authz_defaults, cel_compiler, config, jittered_fully, local_clock, logging, new_call, retrying,
+    A_QUARTER_SECOND, CallFixture, CallSettings, SteppedClock, a_quarter_second_after,
+    at_least_once, authz_defaults, cel_compiler, config, jittered_fully, local_clock, logging,
+    new_call, retrying, until_waiting_on,
 };
 
 /// The dispatch grace of the fixture's call, after which its watchdog is due.
@@ -72,14 +73,14 @@ struct Node {
     fixture: CallFixture,
     clock: NodeClock,
     /// The node's own clock, which moves with the Backend's so the node reads the same instant.
-    local: Arc<ManualClock>,
+    local: Arc<SteppedClock>,
     cel: CelCompiler,
     defaults: AuthzDefaultRules,
 }
 
 impl Node {
     async fn of(fixture: CallFixture) -> Self {
-        let local = local_clock();
+        let local = SteppedClock::new();
         let clock = NodeClock::sync(Arc::clone(&local) as Arc<dyn Clock>, &fixture.backend)
             .await
             .expect("the fake Backend answers its time");
@@ -172,9 +173,7 @@ impl Node {
             .clock
             .advance(by)
             .expect("the test clock stays in range");
-        self.local
-            .advance(by)
-            .expect("the test clock stays in range");
+        self.local.pass(by);
     }
 
     /// Cancels the call in the Backend, which stops its attempt with `CANCELLED` pending.
@@ -281,7 +280,7 @@ async fn a_pass_leaves_the_entries_it_has_no_time_left_to_handle_to_be_claimed_a
         },
         async {
             gate.entered().await;
-            tokio::time::advance(HANDLING_WINDOW).await;
+            node.local.pass_monotonic_only(HANDLING_WINDOW);
             gate.release();
         }
     );
@@ -327,6 +326,81 @@ async fn a_pass_leaves_the_entries_it_has_no_time_left_to_handle_to_be_claimed_a
     assert_ne!(
         node.fixture.backend.state_of(&left),
         Some(CallState::Admitted)
+    );
+}
+
+/// The pass over two due watchdogs, with `between` run while the first is being handled.
+async fn a_pass_over_two_due_entries(between: impl AsyncFnOnce(&Node)) -> ReaperPass {
+    let node = Node::admitted(OUTLIVES_THE_LEASE).await;
+    let other = new_call(
+        OUTLIVES_THE_LEASE,
+        Ts::try_from(node.fixture.backend.now_micros()).expect("the test instant is valid"),
+    );
+    node.fixture
+        .backend
+        .admit(other)
+        .await
+        .expect("the second call is admitted");
+    node.advance(DISPATCH_GRACE);
+    let gate = node.fixture.backend.hold_next_call_read();
+    let reapers = node.reapers();
+    let (pass, ()) = tokio::join!(
+        async {
+            reapers
+                .pass(ExpiryKind::Dispatch)
+                .await
+                .expect("the reaper claims the due watchdogs")
+        },
+        async {
+            gate.entered().await;
+            between(&node).await;
+            gate.release();
+        }
+    );
+    pass
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pass_defers_the_entries_once_the_nodes_monotonic_reading_has_moved_the_handling_window_though_the_runtime_stood_still()
+ {
+    let pass = a_pass_over_two_due_entries(async |node| {
+        node.local.pass_monotonic_only(HANDLING_WINDOW);
+    })
+    .await;
+
+    assert_eq!(
+        pass,
+        ReaperPass {
+            kind: ExpiryKind::Dispatch,
+            claimed: 2,
+            deferred: 1,
+            failed: 0,
+        }
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pass_handles_every_entry_while_the_nodes_monotonic_reading_is_a_microsecond_short_of_the_handling_window_whatever_the_runtime_and_the_wall_say()
+ {
+    let pass = a_pass_over_two_due_entries(async |node| {
+        node.local.pass_monotonic_only(
+            HANDLING_WINDOW
+                .checked_sub(A_MICROSECOND)
+                .expect("the window is longer than a microsecond"),
+        );
+        node.local.step_wall(HANDLING_WINDOW);
+        tokio::time::advance(HANDLING_WINDOW).await;
+    })
+    .await;
+
+    assert_eq!(
+        pass,
+        ReaperPass {
+            kind: ExpiryKind::Dispatch,
+            claimed: 2,
+            deferred: 0,
+            failed: 0,
+        }
     );
 }
 
@@ -852,7 +926,7 @@ async fn the_node_lease_reaper_gives_up_the_lease_of_a_node_that_stopped_heartbe
         version: "0.1.0".to_owned(),
         started_at: node.fixture.clock.now(),
     };
-    NodeLease::new(&node.fixture.backend, dead.clone())
+    NodeLease::new(&node.fixture.backend, &*node.local, dead.clone())
         .renew()
         .await
         .expect("the fake Backend takes the heartbeat");
@@ -884,7 +958,7 @@ async fn the_loss_of_a_node_is_logged_under_a_field_the_node_id_of_the_log_line_
         version: "0.1.0".to_owned(),
         started_at: node.fixture.clock.now(),
     };
-    NodeLease::new(&node.fixture.backend, dead.clone())
+    NodeLease::new(&node.fixture.backend, &*node.local, dead.clone())
         .renew()
         .await
         .expect("the fake Backend takes the heartbeat");
@@ -1176,16 +1250,43 @@ async fn a_reaper_whose_batch_is_zero_is_refused_by_the_backend() {
     );
 }
 
+const A_MICROSECOND: Duration = Duration::from_micros(1);
+/// The interval of the test config, a fifth shorter and longer than which its jittered waits fall.
+const SHORTEST_WAIT: Duration = Duration::from_millis(800);
+const A_MICROSECOND_SHORT_OF_THE_SHORTEST: Duration = Duration::from_micros(799_999);
+const A_MICROSECOND_SHORT_OF_THE_LONGEST: Duration = Duration::from_micros(1_199_999);
+
+impl Node {
+    /// How many claims of `kind` the Backend received since the last time this was asked.
+    fn claims_of(&self, kind: ExpiryKind) -> usize {
+        self.fixture
+            .backend
+            .take_calls()
+            .iter()
+            .filter(|call| matches!(call, FakeCall::ClaimExpired { kind: claimed, .. } if *claimed == kind))
+            .count()
+    }
+
+    /// Runs the reaper of `kind` until its clock has been moved by `by` and the pass that moved it to is over,
+    /// which is when the reaper waits on the clock again.
+    async fn through_one_pass(&self, reapers: &Reapers<'_>, kind: ExpiryKind, by: Duration) {
+        let stop = tokio::sync::Notify::new();
+        let scenario = async {
+            until_waiting_on(self.local.wall(), "the reaper").await;
+            self.advance(by);
+            until_waiting_on(self.local.wall(), "the reaper after its pass").await;
+            stop.notify_one();
+        };
+        tokio::join!(reapers.run_until(kind, stop.notified()), scenario);
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_reaper_passes_once_a_jittered_interval() {
     let node = Node::admitted(CallSettings::default()).await;
     node.advance(PAST_THE_DEADLINE);
 
-    node.reapers()
-        .run_until(
-            ExpiryKind::CallDeadline,
-            tokio::time::sleep(Duration::from_millis(900)),
-        )
+    node.through_one_pass(&node.reapers(), ExpiryKind::CallDeadline, SHORTEST_WAIT)
         .await;
 
     assert_eq!(
@@ -1197,18 +1298,124 @@ async fn a_reaper_passes_once_a_jittered_interval() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn every_reaper_waits_on_the_clock_and_passes_when_the_clock_reaches_its_instant() {
+    for kind in Reapers::KINDS {
+        let node = Node::admitted(CallSettings::default()).await;
+        let reapers = node.reapers();
+        let stop = tokio::sync::Notify::new();
+        let scenario = async {
+            until_waiting_on(node.local.wall(), &format!("the {kind} reaper")).await;
+            let mut claims = vec![node.claims_of(kind)];
+            node.advance(A_MICROSECOND_SHORT_OF_THE_SHORTEST);
+            claims.push(node.claims_of(kind));
+            assert_eq!(
+                node.local.wall().sleepers(),
+                1,
+                "the {kind} reaper is still waiting, unwoken"
+            );
+            node.advance(A_MICROSECOND);
+            until_waiting_on(
+                node.local.wall(),
+                &format!("the {kind} reaper after its pass"),
+            )
+            .await;
+            claims.push(node.claims_of(kind));
+            node.advance(A_MICROSECOND_SHORT_OF_THE_SHORTEST);
+            claims.push(node.claims_of(kind));
+            assert_eq!(
+                node.local.wall().sleepers(),
+                1,
+                "the {kind} reaper is still waiting, unwoken"
+            );
+            node.advance(A_MICROSECOND);
+            until_waiting_on(
+                node.local.wall(),
+                &format!("the {kind} reaper after its second pass"),
+            )
+            .await;
+            claims.push(node.claims_of(kind));
+            stop.notify_one();
+            claims
+        };
+
+        let ((), claims) = tokio::join!(reapers.run_until(kind, stop.notified()), scenario);
+
+        assert_eq!(
+            claims,
+            [0, 0, 1, 0, 1],
+            "the {kind} reaper claims once at the instant its wait ends and again a wait after the start of that pass, never while the clock stands still or a microsecond short"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reaper_whose_jitter_is_longest_passes_when_the_clock_reaches_the_interval_a_fifth_long()
+{
+    let node = Node::admitted(CallSettings::default()).await;
+    node.advance(PAST_THE_DEADLINE);
+    let reapers = node.reaping(&housekeeping(), longest());
+    let stop = tokio::sync::Notify::new();
+    let scenario = async {
+        until_waiting_on(node.local.wall(), "the reaper").await;
+        node.advance(A_MICROSECOND_SHORT_OF_THE_LONGEST);
+        let short = node.claims();
+        assert_eq!(
+            node.local.wall().sleepers(),
+            1,
+            "the reaper is still waiting, unwoken"
+        );
+        node.advance(A_MICROSECOND);
+        until_waiting_on(node.local.wall(), "the reaper after its pass").await;
+        let reached = node.claims();
+        stop.notify_one();
+        (short, reached)
+    };
+
+    let ((), claimed) = tokio::join!(
+        reapers.run_until(ExpiryKind::CallDeadline, stop.notified()),
+        scenario
+    );
+
+    assert_eq!(claimed, (0, 1));
+    assert_eq!(node.state(), Some(CallState::Completed));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reaper_told_to_stop_while_it_waits_ends_without_a_tick() {
+    let node = Node::admitted(CallSettings::default()).await;
+    node.fixture.backend.take_calls();
+
+    node.reapers()
+        .run_until(ExpiryKind::CallDeadline, std::future::ready(()))
+        .await;
+
+    assert_eq!(node.claims(), 0);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_reaper_whose_claim_failed_claims_again_at_its_next_pass() {
     let node = Node::admitted(CallSettings::default()).await;
     node.advance(PAST_THE_DEADLINE);
     node.fixture.backend.fail(FailingMethod::ClaimExpired, 1);
+    let reapers = node.reapers();
+    let stop = tokio::sync::Notify::new();
+    let scenario = async {
+        until_waiting_on(node.local.wall(), "the reaper").await;
+        node.advance(SHORTEST_WAIT);
+        until_waiting_on(node.local.wall(), "the reaper after its failed pass").await;
+        let failed = node.state();
+        node.advance(SHORTEST_WAIT);
+        until_waiting_on(node.local.wall(), "the reaper after its second pass").await;
+        stop.notify_one();
+        failed
+    };
 
-    node.reapers()
-        .run_until(
-            ExpiryKind::CallDeadline,
-            tokio::time::sleep(Duration::from_millis(1700)),
-        )
-        .await;
+    let ((), after_the_failure) = tokio::join!(
+        reapers.run_until(ExpiryKind::CallDeadline, stop.notified()),
+        scenario
+    );
 
+    assert_eq!(after_the_failure, Some(CallState::Admitted));
     assert_eq!(
         node.claims(),
         2,
@@ -1225,13 +1432,23 @@ async fn a_reaper_whose_claim_failed_claims_again_at_its_next_pass() {
 async fn two_reapers_with_different_jitters_do_not_pass_together() {
     let node = Node::admitted(CallSettings::default()).await;
     node.advance(PAST_THE_DEADLINE);
+    let reapers = node.reaping(&housekeeping(), longest());
+    let stop = tokio::sync::Notify::new();
+    let scenario = async {
+        until_waiting_on(node.local.wall(), "the reaper").await;
+        node.advance(SHORTEST_WAIT);
+        assert_eq!(
+            node.local.wall().sleepers(),
+            1,
+            "the clock stopped short of this reaper's wait, so it still sleeps"
+        );
+        stop.notify_one();
+    };
 
-    node.reaping(&housekeeping(), longest())
-        .run_until(
-            ExpiryKind::CallDeadline,
-            tokio::time::sleep(Duration::from_millis(900)),
-        )
-        .await;
+    tokio::join!(
+        reapers.run_until(ExpiryKind::CallDeadline, stop.notified()),
+        scenario
+    );
 
     assert_eq!(
         node.claims(),
@@ -1247,11 +1464,7 @@ async fn a_reaper_told_to_stop_leaves_what_it_claimed_to_the_next_one() {
     node.advance(PAST_THE_DEADLINE);
     let claimed = node.claim(ExpiryKind::CallDeadline).await;
 
-    node.reapers()
-        .run_until(
-            ExpiryKind::CallDeadline,
-            tokio::time::sleep(Duration::from_millis(900)),
-        )
+    node.through_one_pass(&node.reapers(), ExpiryKind::CallDeadline, SHORTEST_WAIT)
         .await;
 
     assert_eq!(claimed.len(), 1);
@@ -1536,7 +1749,7 @@ async fn a_pass_that_deferred_an_entry_is_not_counted_and_the_pass_that_handles_
         },
         async {
             gate.entered().await;
-            tokio::time::advance(HANDLING_WINDOW).await;
+            node.local.pass_monotonic_only(HANDLING_WINDOW);
             gate.release();
         }
     );
@@ -1583,7 +1796,7 @@ async fn a_pass_that_left_claimed_entries_unhandled_for_want_of_time_says_so_nam
         },
         async {
             gate.entered().await;
-            tokio::time::advance(HANDLING_WINDOW).await;
+            node.local.pass_monotonic_only(HANDLING_WINDOW);
             gate.release();
         }
     );
@@ -1732,11 +1945,7 @@ async fn a_reaper_that_stops_with_a_claim_it_could_not_read_releases_it() {
         .fail(FailingMethod::ClaimExpiredAnswerLost, 1);
     node.fixture.backend.take_calls();
 
-    node.reapers()
-        .run_until(
-            ExpiryKind::CallDeadline,
-            tokio::time::sleep(Duration::from_millis(900)),
-        )
+    node.through_one_pass(&node.reapers(), ExpiryKind::CallDeadline, SHORTEST_WAIT)
         .await;
 
     let calls = node.fixture.backend.take_calls();
@@ -1763,11 +1972,7 @@ async fn a_reaper_that_stops_releases_the_entries_it_could_not_handle() {
         .script_resolves([TransitionReply::NotExecuted]);
     node.fixture.backend.take_calls();
 
-    node.reapers()
-        .run_until(
-            ExpiryKind::CallDeadline,
-            tokio::time::sleep(Duration::from_millis(900)),
-        )
+    node.through_one_pass(&node.reapers(), ExpiryKind::CallDeadline, SHORTEST_WAIT)
         .await;
 
     let calls = node.fixture.backend.take_calls();
@@ -1785,11 +1990,7 @@ async fn a_reaper_that_stops_after_handling_everything_it_claimed_releases_nothi
     node.advance(PAST_THE_DEADLINE);
     node.fixture.backend.take_calls();
 
-    node.reapers()
-        .run_until(
-            ExpiryKind::CallDeadline,
-            tokio::time::sleep(Duration::from_millis(900)),
-        )
+    node.through_one_pass(&node.reapers(), ExpiryKind::CallDeadline, SHORTEST_WAIT)
         .await;
 
     let calls = node.fixture.backend.take_calls();
@@ -1938,7 +2139,7 @@ async fn a_repeat_answered_after_the_handling_window_of_its_first_claim_is_relea
     let reapers = node.reapers();
 
     reapers.pass(ExpiryKind::CallDeadline).await.unwrap_err();
-    tokio::time::advance(HANDLING_WINDOW).await;
+    node.local.pass_monotonic_only(HANDLING_WINDOW);
     let repeated = reapers
         .pass(ExpiryKind::CallDeadline)
         .await

@@ -1,0 +1,178 @@
+use std::sync::Arc;
+use std::task::Poll;
+use std::time::Duration;
+
+use ostrel_backend::{Clock, ManualClock};
+use ostrel_backend_memory::MemoryBackend;
+use ostrel_core::armed_waits::{Armed, Waits as Announced};
+use ostrel_core::node_clock::NodeClock;
+use ostrel_edge_grpc::gateway::waits::{Wait, Waits};
+use ostrel_proto::identifiers::Ts;
+
+use super::edge_waits;
+
+const SLEEP: Duration = Duration::from_secs(10);
+
+async fn waits_on(local: &Arc<ManualClock>) -> Waits {
+    let backend = MemoryBackend::new(Arc::clone(local) as Arc<dyn Clock>);
+    let clock: &'static NodeClock = Box::leak(Box::new(
+        NodeClock::sync(Arc::clone(local) as Arc<dyn Clock>, &backend)
+            .await
+            .unwrap(),
+    ));
+    edge_waits(clock)
+}
+
+async fn asleep_until_the_clock_moves(wait: &Wait, local: &ManualClock) {
+    let mut sleeping = wait.sleep(SLEEP);
+    let polled = std::future::poll_fn(|context| Poll::Ready(sleeping.as_mut().poll(context))).await;
+    assert_eq!(
+        polled,
+        Poll::Pending,
+        "the sleep stands while the clock does"
+    );
+    assert_eq!(
+        local.sleepers(),
+        1,
+        "the sleep is registered with the clock"
+    );
+    local
+        .advance(SLEEP.saturating_sub(Duration::from_micros(1)))
+        .unwrap();
+    let polled = std::future::poll_fn(|context| Poll::Ready(sleeping.as_mut().poll(context))).await;
+    assert_eq!(
+        polled,
+        Poll::Pending,
+        "the sleep stands one microsecond short"
+    );
+    local.advance(Duration::from_micros(1)).unwrap();
+    sleeping.await;
+}
+
+#[tokio::test]
+async fn the_keepalive_wait_ends_when_the_nodes_clock_reaches_it() {
+    let local = Arc::new(ManualClock::new(
+        Ts::try_from(1_700_000_000_000_000).unwrap(),
+    ));
+    let waits = waits_on(&local).await;
+    asleep_until_the_clock_moves(&waits.keepalive, &local).await;
+}
+
+#[tokio::test]
+async fn the_claim_wait_ends_when_the_nodes_clock_reaches_it() {
+    let local = Arc::new(ManualClock::new(
+        Ts::try_from(1_700_000_000_000_000).unwrap(),
+    ));
+    let waits = waits_on(&local).await;
+    asleep_until_the_clock_moves(&waits.claim, &local).await;
+}
+
+#[tokio::test]
+async fn the_attachment_poll_wait_ends_when_the_nodes_clock_reaches_it() {
+    let local = Arc::new(ManualClock::new(
+        Ts::try_from(1_700_000_000_000_000).unwrap(),
+    ));
+    let waits = waits_on(&local).await;
+    asleep_until_the_clock_moves(&waits.attachment_poll, &local).await;
+}
+
+fn poll_once(sleeping: &mut ostrel_edge_grpc::gateway::waits::Sleeping) -> Poll<()> {
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    sleeping.as_mut().poll(&mut context)
+}
+
+#[tokio::test]
+async fn a_sleep_ends_at_the_instant_it_was_made_plus_its_duration_whenever_it_is_first_polled() {
+    let local = Arc::new(ManualClock::new(
+        Ts::try_from(1_700_000_000_000_000).unwrap(),
+    ));
+    let waits = waits_on(&local).await;
+    let handling = Duration::from_secs(4);
+    let mut sleeping = waits.claim.sleep(SLEEP);
+
+    local.advance(handling).unwrap();
+    assert_eq!(poll_once(&mut sleeping), Poll::Pending);
+    local
+        .advance(
+            SLEEP
+                .saturating_sub(handling)
+                .saturating_sub(Duration::from_micros(1)),
+        )
+        .unwrap();
+    assert_eq!(
+        poll_once(&mut sleeping),
+        Poll::Pending,
+        "the clock is one microsecond short of the instant the sleep was made for"
+    );
+    local.advance(Duration::from_micros(1)).unwrap();
+
+    assert_eq!(
+        poll_once(&mut sleeping),
+        Poll::Ready(()),
+        "a sleep counts from when it was made, not from the first time it was polled"
+    );
+}
+
+fn entries_of(label: &str) -> Vec<Armed> {
+    Announced::process()
+        .snapshot()
+        .into_iter()
+        .filter(|(slot, _armed)| slot.label == label)
+        .map(|(_slot, armed)| armed)
+        .collect()
+}
+
+fn sleeps_under_its_own_label(wait: &Wait, kind: &str, id: &str) {
+    let label = format!("{kind}:{id}");
+    let instance = wait.for_instance(id);
+    let mut sleeping = instance.sleep(SLEEP);
+
+    assert_eq!(poll_once(&mut sleeping), Poll::Pending);
+
+    assert_eq!(
+        entries_of(&label),
+        vec![Armed {
+            generation: 1,
+            asleep: true
+        }],
+        "the instance is asleep under its own label"
+    );
+    drop(sleeping);
+    drop(instance);
+    assert_eq!(
+        entries_of(&label),
+        Vec::new(),
+        "the entry of an instance that ended is gone"
+    );
+}
+
+#[tokio::test]
+async fn the_keepalive_of_a_call_stream_sleeps_under_its_own_label_until_it_ends() {
+    let local = Arc::new(ManualClock::new(
+        Ts::try_from(1_700_000_000_000_000).unwrap(),
+    ));
+    let waits = waits_on(&local).await;
+    sleeps_under_its_own_label(&waits.keepalive, "keepalive", "edge_waits_test_call_a");
+}
+
+#[tokio::test]
+async fn the_claim_tick_of_a_session_sleeps_under_its_own_label_until_it_ends() {
+    let local = Arc::new(ManualClock::new(
+        Ts::try_from(1_700_000_000_000_000).unwrap(),
+    ));
+    let waits = waits_on(&local).await;
+    sleeps_under_its_own_label(&waits.claim, "session-claim", "edge_waits_test_session_a");
+}
+
+#[tokio::test]
+async fn the_read_of_a_call_stream_sleeps_under_its_own_label_until_it_ends() {
+    let local = Arc::new(ManualClock::new(
+        Ts::try_from(1_700_000_000_000_000).unwrap(),
+    ));
+    let waits = waits_on(&local).await;
+    sleeps_under_its_own_label(
+        &waits.attachment_poll,
+        "attachment-poll",
+        "edge_waits_test_call_b",
+    );
+}

@@ -14,6 +14,7 @@ use ostrel_backend::{Backend, Clock, ManualClock, Sleep};
 use ostrel_proto::identifiers::{GroupName, OpId, RegId, Ts};
 
 use super::queue_watch::{QueueWatch, Reopened};
+use crate::armed_waits::{QUEUE_WAKE_HOLD_LABEL, announced};
 use crate::node_clock::instant_after;
 
 /// What a claim of a registration came to, as far as waking the others goes.
@@ -261,9 +262,9 @@ impl QueueWakes {
         std::future::poll_fn(|context| {
             let mut due = self.dispatch_ready(context);
             while let Some(at) = due {
-                let (armed, sleep) = timer.get_or_insert_with(|| (at, self.clock.sleep_until(at)));
+                let (armed, sleep) = timer.get_or_insert_with(|| (at, self.hold_sleep(at)));
                 if *armed != at {
-                    (*armed, *sleep) = (at, self.clock.sleep_until(at));
+                    (*armed, *sleep) = (at, self.hold_sleep(at));
                 }
                 if sleep.as_mut().poll(context).is_pending() {
                     return Poll::<()>::Pending;
@@ -275,6 +276,14 @@ impl QueueWakes {
             Poll::Pending
         })
         .await;
+    }
+
+    /// The wait for the instant a held wake is due, announced while it sleeps.
+    fn hold_sleep(&self, at: Ts) -> Sleep<'_> {
+        Box::pin(announced(
+            &QUEUE_WAKE_HOLD_LABEL,
+            self.clock.sleep_until(at),
+        ))
     }
 
     /// Opens again each subscription the Backend ended, and then wakes one registration per group of its

@@ -4,10 +4,11 @@ use std::future::Future;
 use std::time::Duration;
 
 use ostrel_backend::types::{Capabilities, SweepKind};
-use ostrel_backend::{Backend, BackendError};
+use ostrel_backend::{Backend, BackendError, Clock};
 use ostrel_config::HousekeepingConfig;
 
-use crate::jitter::{IntervalJitter, jittered};
+use crate::armed_waits::{SWEEPER_LABEL, announced};
+use crate::jitter::{IntervalJitter, wait_a_jittered};
 
 /// The record families the core loop's calls leave behind: a terminal call and the result it kept once their
 /// retention has passed, the registrations and nodes whose leases ran out, the Dedup Records and the answers to
@@ -27,7 +28,7 @@ pub const SWEPT: [SweepKind; 6] = [
 ];
 
 /// How much longer a node waits between sweeps on a Backend that expires its own records.
-const NATIVE_EXPIRY_FACTOR: u32 = 10;
+pub const NATIVE_EXPIRY_FACTOR: u32 = 10;
 
 /// What one pass of the sweepers deleted, and the record families it could not sweep. A failure is reported
 /// rather than returned, because the kinds of one pass are independent: one that fails must not keep the
@@ -55,6 +56,7 @@ pub fn sweep_interval(capabilities: &Capabilities, housekeeping: &HousekeepingCo
 /// sweeps on its own schedule and two that sweep at once delete each record once.
 pub struct Sweepers<'a> {
     backend: &'a dyn Backend,
+    clock: &'a dyn Clock,
     batch: u32,
     interval: Duration,
     jitter: IntervalJitter<'a>,
@@ -63,11 +65,13 @@ pub struct Sweepers<'a> {
 impl<'a> Sweepers<'a> {
     pub fn new(
         backend: &'a dyn Backend,
+        clock: &'a dyn Clock,
         housekeeping: &HousekeepingConfig,
         jitter: IntervalJitter<'a>,
     ) -> Self {
         Self {
             backend,
+            clock,
             batch: housekeeping.sweep_batch,
             interval: sweep_interval(backend.capabilities(), housekeeping),
             jitter,
@@ -81,7 +85,7 @@ impl<'a> Sweepers<'a> {
         loop {
             tokio::select! {
                 () = &mut stop => return,
-                () = tokio::time::sleep(jittered(self.interval, &self.jitter)) => {}
+                () = announced(&SWEEPER_LABEL, wait_a_jittered(self.clock, self.interval, &self.jitter)) => {}
             }
             let pass = self.pass().await;
             tracing::debug!(?pass, "a sweep deleted what nothing reads any more");

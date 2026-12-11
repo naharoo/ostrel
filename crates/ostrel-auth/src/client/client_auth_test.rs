@@ -232,7 +232,7 @@ fn jwks_publishes_the_active_and_verify_only_keys() {
 }
 
 fn one_per_second() -> TokenEndpointLimits {
-    TokenEndpointLimits::new(RateLimit::new(NonZeroU32::MIN, NonZeroU32::MIN))
+    TokenEndpointLimits::new(RateLimit::new(NonZeroU32::MIN, NonZeroU32::MIN).unwrap())
 }
 
 const ONE_SECOND: RateLimited = RateLimited {

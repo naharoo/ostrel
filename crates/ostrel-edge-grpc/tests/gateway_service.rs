@@ -90,6 +90,8 @@ fn client_auth_config() -> ClientAuthConfig {
         token_endpoint: None,
         audience: Some("ostrel-prod".to_owned()),
         token_ttl: ConfigDuration::from_mins(15),
+        token_rate_per_second: 20,
+        token_burst: 40,
         signing_keys: SecretRef::Env("OSTREL_SIGNING_KEYS".to_owned()),
         federation: Vec::new(),
         clients: vec![ClientEntry {
@@ -310,19 +312,24 @@ impl Node {
                 }),
             },
             responders: responder_use_cases()?,
-            authentication: CallerAuthentication::new(
-                listener(),
-                caller_auth()?,
-                Arc::new(|| at(NOW)),
-            ),
+            authentication: fixture_authentication()?,
             drain: drain_signal(),
             sdks: SupportWindow::new(RELEASE.parse()?, &SdkConfig::default()),
             node_id: NODE.parse()?,
             keepalive_interval: Duration::from_secs(30),
             claim_interval: Duration::from_secs(1),
             stops: ostrel_core::stop_notices::StopNotices::new(),
+            waits: ostrel_edge_grpc::gateway::waits::Waits::on_runtime(),
         })
     }
+}
+
+fn fixture_authentication() -> Fixture<CallerAuthentication> {
+    Ok(CallerAuthentication::new(
+        listener(),
+        caller_auth()?,
+        Arc::new(|| at(NOW)),
+    ))
 }
 
 /// The drain switch of the fixture node, held for as long as the tests run: a node whose switch is gone
