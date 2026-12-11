@@ -9,7 +9,7 @@ use std::time::Duration;
 use ostrel_backend::types::{ClaimId, ExpiryKind, NodeInfo, Seq};
 use ostrel_backend::{Backend, BackendError, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
-use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, GroupName, NodeId, Ts};
+use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, NodeId, Ts};
 
 use super::*;
 
@@ -31,8 +31,9 @@ struct Scripted {
 
 impl Interference for Scripted {
     fn delivers(&self, event: &Event) -> bool {
-        !(self.drops_call_changed && matches!(event, Event::CallChanged { .. }))
-            && !(self.drops_cancels && matches!(event, Event::CancelAttempt { .. }))
+        let dropped = (self.drops_call_changed && matches!(event, Event::CallChanged { .. }))
+            || (self.drops_cancels && matches!(event, Event::CancelAttempt { .. }));
+        !dropped
     }
 
     fn holds(&self, method: &'static str) -> bool {
@@ -478,7 +479,7 @@ const FAILURE_BOUND: Duration = Duration::from_secs(10);
 
 fn stop_notice(call_id: CallId) -> Event {
     Event::CancelAttempt {
-        attempt: ostrel_proto::identifiers::AttemptRef {
+        attempt: AttemptRef {
             call_id,
             branch: Branch::Unicast,
             attempt: AttemptNumber::FIRST,
@@ -510,7 +511,10 @@ fn said_held(interference: &Scripted) -> usize {
 #[tokio::test]
 async fn a_held_node_subscription_delivers_none_until_it_is_released_and_then_all_in_order() {
     let interference = holding_delivery();
-    let backend = ChaosBackend::new(Box::new(memory()), interference.clone());
+    let backend = ChaosBackend::new(
+        Box::new(memory()),
+        Arc::clone(&interference) as Arc<dyn Interference>,
+    );
     let node = NodeId::generate();
     let calls = [CallId::generate(), CallId::generate(), CallId::generate()];
     let mut events = backend
@@ -539,7 +543,10 @@ async fn a_held_node_subscription_delivers_none_until_it_is_released_and_then_al
 #[tokio::test]
 async fn a_subscription_of_anything_but_a_node_channel_is_never_held() {
     let interference = holding_delivery();
-    let backend = ChaosBackend::new(Box::new(memory()), interference.clone());
+    let backend = ChaosBackend::new(
+        Box::new(memory()),
+        Arc::clone(&interference) as Arc<dyn Interference>,
+    );
     let call_id = CallId::generate();
     let mut events = backend
         .subscribe(&[Channel::Call(call_id)])
@@ -557,7 +564,10 @@ async fn a_subscription_of_anything_but_a_node_channel_is_never_held() {
 #[tokio::test]
 async fn a_node_subscription_that_is_not_held_delivers_at_once_and_says_nothing() {
     let interference = Arc::new(Scripted::default());
-    let backend = ChaosBackend::new(Box::new(memory()), interference.clone());
+    let backend = ChaosBackend::new(
+        Box::new(memory()),
+        Arc::clone(&interference) as Arc<dyn Interference>,
+    );
     let node = NodeId::generate();
     let call = CallId::generate();
     let mut events = backend
@@ -579,7 +589,10 @@ async fn a_node_subscription_reports_none_of_the_notifications_it_drops() {
         drops_cancels: true,
         ..Scripted::default()
     });
-    let backend = ChaosBackend::new(Box::new(memory()), interference.clone());
+    let backend = ChaosBackend::new(
+        Box::new(memory()),
+        Arc::clone(&interference) as Arc<dyn Interference>,
+    );
     let node = NodeId::generate();
     let mut events = backend
         .subscribe(&[Channel::Node(node)])
@@ -604,7 +617,10 @@ async fn a_node_subscription_reports_none_of_the_notifications_it_drops() {
 async fn a_node_subscription_reports_what_it_delivers_in_order_and_another_subscription_reports_nothing()
  {
     let interference = Arc::new(Scripted::default());
-    let backend = ChaosBackend::new(Box::new(memory()), interference.clone());
+    let backend = ChaosBackend::new(
+        Box::new(memory()),
+        Arc::clone(&interference) as Arc<dyn Interference>,
+    );
     let node = NodeId::generate();
     let (first, second) = (CallId::generate(), CallId::generate());
     let mut on_the_node = backend
