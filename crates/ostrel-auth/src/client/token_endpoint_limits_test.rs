@@ -202,8 +202,7 @@ fn a_burst_over_the_ceiling_is_refused_by_the_constructor() {
 
 #[test]
 fn the_default_limits_are_the_limits_the_rules_allow() {
-    let configured =
-        TokenEndpointLimits::from_config(&client_auth_config(Vec::new())).unwrap();
+    let configured = TokenEndpointLimits::from_config(&client_auth_config(Vec::new())).unwrap();
     let default = TokenEndpointLimits::default();
 
     admit_sources(&configured, SOURCE, 40);

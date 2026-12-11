@@ -2,15 +2,15 @@
 
 use std::time::Duration;
 
-use ostrel_e2e::cluster::{Cluster, ClusterOptions};
+use ostrel_backend::types::ExpiryKind;
 use ostrel_core::armed_waits::{BACKEND_PROBE_LABEL, NODE_LEASE_HEARTBEAT_LABEL, reaper_label};
+use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::proxy::Proxy;
 use ostrel_e2e::registration_credits::renewed;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
-use ostrel_backend::types::ExpiryKind;
 use ostrel_proto::ostrel::gateway::v1::{Executed as WireExecuted, OutcomeCode as WireCode};
 use ostrel_testkit::billing_contract::Invoices;
 
@@ -323,9 +323,7 @@ async fn an_at_least_once_call_whose_responder_lives_through_an_outage_longer_th
         .await?;
 
     outage_longer_than_a_lease(&cluster).await?;
-    responder
-        .until_count(&started, 2, GRACE)
-        .await?;
+    responder.until_count(&started, 2, GRACE).await?;
     responder.release("held").await?;
     let call_id = handle.call_id();
     let ended = until("the call ended", GRACE * 2, || async {
