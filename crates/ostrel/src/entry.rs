@@ -11,6 +11,7 @@ use ostrel_config::SecretSource;
 use crate::cli::Cli;
 use crate::io::Io;
 use crate::node::DecorateBackend;
+use crate::profiling;
 use crate::run::{Exit, run_decorated};
 use crate::telemetry;
 
@@ -48,6 +49,10 @@ pub fn start_decorated(decorate: DecorateBackend) -> ExitCode {
     if let Err(installed) = telemetry::install(cli.log_format, cli.log_level) {
         return refused(&installed);
     }
+    let profile = match profiling::begin_from_environment() {
+        Ok(profile) => profile,
+        Err(refusal) => return refused(&refusal),
+    };
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -70,6 +75,11 @@ pub fn start_decorated(decorate: DecorateBackend) -> ExitCode {
         },
         decorate,
     ));
+    if let Some(profile) = profile
+        && let Err(unwritten) = profile.finish()
+    {
+        return refused(&unwritten);
+    }
     ExitCode::from(exit)
 }
 
