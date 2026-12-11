@@ -840,5 +840,14 @@ pub(crate) fn encoded(frames: &[client::Frame]) -> Vec<u8> {
 
 /// Lets every task that can run, run, which with a paused clock is a millisecond of nothing happening.
 pub(crate) async fn settled() {
+    settled_within(crate::test_support::REAL_TIME_FAILURE_BOUND).await;
+}
+
+/// [`settled`] that fails, saying what it waited for, once `bound` of real time has passed.
+pub(crate) async fn settled_within(_bound: Duration) {
     tokio::time::sleep(Duration::from_millis(1)).await;
 }
+
+#[cfg(test)]
+#[path = "test_support_test.rs"]
+mod test_support_test;
