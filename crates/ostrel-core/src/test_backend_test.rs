@@ -6781,3 +6781,75 @@ async fn the_fake_applies_a_claim_by_id_whose_answer_the_test_loses() {
         "the lost claim was applied and the repeat returns it"
     );
 }
+
+mod reselection {
+    use super::*;
+
+    async fn queued_unassigned() -> (Arc<ManualClock>, FakeBackend, NewCall, Ts) {
+        let clock = backend_clock();
+        let backend = FakeBackend::new(Arc::clone(&clock));
+        let call = dispatchable_call();
+        backend.admit(call.clone()).await.unwrap();
+        let queue_expires_at = Ts::try_from(backend_now().unix_micros() + 5_000_000).unwrap();
+        let queued = backend
+            .dispatch(
+                &call.call_id,
+                DispatchSpec {
+                    target: Target::Unassigned {
+                        span_id: ostrel_backend::types::SpanId::from_nonzero(
+                            std::num::NonZeroU64::MIN,
+                        ),
+                        allowed_groups: None,
+                    },
+                    ..spec("eu", queue_expires_at)
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(queued, Transition::Applied(_)), "{queued:?}");
+        (clock, backend, call, queue_expires_at)
+    }
+
+    fn reselected(call_id: CallId, queue_expires_at: Ts) -> Resolve {
+        Resolve {
+            reason: ResolveReason::QueueReselected {
+                group: "us".parse().unwrap(),
+                queue_expires_at,
+            },
+            target: ResolveTarget::Attempt(AttemptRef {
+                call_id,
+                branch: Branch::Unicast,
+                attempt: AttemptNumber::FIRST,
+            }),
+            next: Next::Final,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_fake_answers_stale_to_the_reselection_of_an_unassigned_invocation_before_its_expiry()
+     {
+        let (clock, backend, call, queue_expires_at) = queued_unassigned().await;
+        clock.advance(Duration::from_micros(4_999_999)).unwrap();
+        let later = Ts::try_from(queue_expires_at.unix_micros() + 5_000_000).unwrap();
+
+        let answer = backend.resolve(reselected(call.call_id, later)).await;
+
+        assert_eq!(answer.as_ref().ok(), Some(&Transition::Stale), "{answer:?}");
+        assert_eq!(backend.state_of(&call.call_id), Some(CallState::Queued));
+    }
+
+    #[tokio::test]
+    async fn the_fake_answers_invalid_to_the_reselection_of_an_unassigned_invocation_at_its_expiry()
+    {
+        let (clock, backend, call, queue_expires_at) = queued_unassigned().await;
+        clock.advance(Duration::from_secs(5)).unwrap();
+        let later = Ts::try_from(queue_expires_at.unix_micros() + 5_000_000).unwrap();
+
+        let answer = backend.resolve(reselected(call.call_id, later)).await;
+
+        assert!(
+            matches!(answer, Err(BackendError::Invalid { .. })),
+            "{answer:?}"
+        );
+    }
+}
