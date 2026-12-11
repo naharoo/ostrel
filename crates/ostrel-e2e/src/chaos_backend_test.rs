@@ -175,6 +175,11 @@ macro_rules! assert_held {
             Arc::clone(&scripted) as Arc<dyn Interference>,
         );
         assert!(
+            crate::interference::HOLDABLE_METHODS.contains(&$method),
+            "`{}` is no method a scenario can hold",
+            $method
+        );
+        assert!(
             $call.now_or_never().is_none(),
             "the held call of `{}` answered",
             $method

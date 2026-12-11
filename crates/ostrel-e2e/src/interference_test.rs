@@ -185,6 +185,29 @@ fn a_hold_of_the_next_call_holds_the_first_call_of_the_method_and_lets_every_lat
 }
 
 #[test]
+fn a_scenario_arms_a_hold_of_the_next_call_once_for_each_call_and_is_refused_a_method_the_backend_does_not_have()
+ {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    scenario.hold_next(LAUNCH, "call").expect("armed");
+    scenario.hold_next(LAUNCH, "call").expect("armed again");
+
+    let refused = scenario
+        .hold_next(LAUNCH, "frobnicate")
+        .expect_err("refused");
+
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(
+        std::fs::read_to_string(arm_file(&dir.0, LAUNCH)).expect("the arm file"),
+        "hold-next call\nhold-next call\n"
+    );
+    assert!(node.holds("call"));
+    assert!(node.holds("call"));
+    assert!(!node.holds("call"));
+}
+
+#[test]
 fn two_holds_of_the_next_call_hold_the_first_two_calls() {
     let dir = Dir::new();
     let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);

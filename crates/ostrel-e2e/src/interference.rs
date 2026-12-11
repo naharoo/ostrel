@@ -3,15 +3,18 @@
 //!
 //! The node reads `chaos-<launch>.arm` in the directory its environment names, `<launch>` being the launch token
 //! the harness gave that start of the node, one directive per line:
-//! `drop <Kind>` drops every notification of that kind that reaches the node, and `hold <method>` holds every call
-//! of that Backend method. Each time the node does either it appends a line to `chaos-<launch>.ack`: `dropped <Kind>`
+//! `drop <Kind>` drops every notification of that kind that reaches the node, `hold <method>` holds every call
+//! of that Backend method, and `hold-next <method>` holds the first call of it that has not been held yet, one
+//! such line for each call, so that a call that follows one held passes. A directive stays armed until the file is
+//! removed; the calls a `hold-next` already held are not forgotten by arming again. Each time the node does either it appends a line to `chaos-<launch>.ack`: `dropped <Kind>`
 //! or `held <method>`. A scenario waits on that line, so that "the notification was lost" is a condition it
 //! observed and never a guess. While a directive stands it applies to every notification of the kind, not to the
 //! n-th: which of several notifications arrives first at a node is not an order a scenario can fix.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use ostrel::node::DecorateBackend;
 use ostrel_backend::types::{Event, ExpiryKind};
@@ -27,8 +30,54 @@ pub const CHAOS_DIR_VAR: &str = "OSTREL_E2E_CHAOS_DIR";
 /// files are named by, because a process id is reused once its process has ended.
 pub const LAUNCH_TOKEN_VAR: &str = "OSTREL_E2E_LAUNCH_TOKEN";
 
-/// The Backend methods the node asks the interference about, which is all a `hold` directive can act on.
-const HOLDABLE_METHODS: [&str; 1] = ["dispatch"];
+/// The methods of the `Backend` port, each of which the node asks the interference about before it calls the
+/// Backend, so that a `hold` directive can act on any of them.
+pub(crate) const HOLDABLE_METHODS: [&str; 44] = [
+    "now",
+    "layout_version",
+    "migrate",
+    "put_revision",
+    "delete_contract",
+    "contracts",
+    "revision",
+    "revisions",
+    "node_heartbeat",
+    "node_leave",
+    "nodes",
+    "register",
+    "renew",
+    "deregister",
+    "members",
+    "registrations",
+    "admit",
+    "wait",
+    "dispatch",
+    "claim_invocations",
+    "complete",
+    "resolve",
+    "progress",
+    "cancel",
+    "call",
+    "calls",
+    "result",
+    "branch_results",
+    "dedup_record",
+    "grant",
+    "stream_state",
+    "append",
+    "read",
+    "claim_expired",
+    "release_expired",
+    "ack_expired",
+    "sweep",
+    "subscribe",
+    "unsubscribe",
+    "notify",
+    "put_dek",
+    "dek",
+    "append_audit",
+    "audit",
+];
 
 fn claim_subject(kind: ExpiryKind) -> String {
     format!("claim_expired:{kind}")
@@ -89,6 +138,8 @@ fn decorator_of(
 pub struct FileInterference {
     dir: PathBuf,
     launch: String,
+    /// For each method, the calls a `hold-next` has held.
+    spent: Arc<Mutex<BTreeMap<String, usize>>>,
 }
 
 impl FileInterference {
@@ -96,24 +147,43 @@ impl FileInterference {
         Self {
             dir,
             launch: launch.to_owned(),
+            spent: Arc::default(),
         }
     }
 
-    fn armed(&self, directive: &str, subject: &str) -> bool {
+    /// How many times the arm file holds `directive` for `subject`.
+    fn armed_times(&self, directive: &str, subject: &str) -> usize {
         let Ok(armed) = std::fs::read_to_string(arm_file(&self.dir, &self.launch)) else {
-            return false;
+            return 0;
         };
         armed
             .split_inclusive('\n')
             .filter_map(|line| line.strip_suffix('\n'))
-            .any(|line| {
+            .filter(|line| {
                 let (verb, what) = line.split_once(' ').unwrap_or((line, ""));
                 assert!(
-                    matches!(verb, "drop" | "hold") && !what.is_empty(),
+                    matches!(verb, "drop" | "hold" | "hold-next") && !what.is_empty(),
                     "the chaos arm file holds `{line}`, which is no directive"
                 );
                 verb == directive && what == subject
             })
+            .count()
+    }
+
+    fn armed(&self, directive: &str, subject: &str) -> bool {
+        self.armed_times(directive, subject) > 0
+    }
+
+    /// Whether this call is one a `hold-next` of `method` is still to hold, which it then spends.
+    fn spends_a_hold_of_the_next_call(&self, method: &str) -> bool {
+        let armed = self.armed_times("hold-next", method);
+        let mut spent = self.spent.lock().unwrap_or_else(PoisonError::into_inner);
+        let spent = spent.entry(method.to_owned()).or_insert(0);
+        let remaining = *spent < armed;
+        if remaining {
+            *spent += 1;
+        }
+        remaining
     }
 
     fn acknowledge(&self, what: &str, subject: &str) {
@@ -140,7 +210,7 @@ impl Interference for FileInterference {
     }
 
     fn holds(&self, method: &'static str) -> bool {
-        let held = self.armed("hold", method);
+        let held = self.armed("hold", method) || self.spends_a_hold_of_the_next_call(method);
         if held {
             self.acknowledge("held", method);
         }
@@ -172,19 +242,30 @@ impl Interventions {
         self.arm(launch, &format!("drop {kind}"))
     }
 
-    /// Has the node of the launch `launch` hold every call of the Backend method `method` from now on: a
-    /// `dispatch` never answers. [`Self::disarm`] opens the gate. A method the node never asks about would be
-    /// armed and never applied, so it is refused.
+    /// Has the node of the launch `launch` hold every call of the Backend method `method` from now on: a held
+    /// call never answers. [`Self::disarm`] opens the gate.
     pub fn hold(&self, launch: &str, method: &str) -> std::io::Result<()> {
-        if !HOLDABLE_METHODS.contains(&method) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!(
-                    "the node holds no call of the Backend method `{method}`; only `dispatch` can be held"
-                ),
-            ));
-        }
+        Self::refuse_an_unknown_method(method)?;
         self.arm(launch, &format!("hold {method}"))
+    }
+
+    /// Has the node of the launch `launch` hold the first call of the Backend method `method` that reaches it
+    /// after this, and no other: a call that follows it passes. The node says `held <method>` when it holds it.
+    /// Call it once more for each further call to hold.
+    pub fn hold_next(&self, launch: &str, method: &str) -> std::io::Result<()> {
+        Self::refuse_an_unknown_method(method)?;
+        self.arm(launch, &format!("hold-next {method}"))
+    }
+
+    /// A method the Backend does not have would be armed and never applied, so it is refused.
+    fn refuse_an_unknown_method(method: &str) -> std::io::Result<()> {
+        if HOLDABLE_METHODS.contains(&method) {
+            return Ok(());
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("the Backend has no method `{method}`, so the node can hold no call of it"),
+        ))
     }
 
     /// Has the node of the launch `launch` lose the answer of the first claim of every id of reaper claims of
