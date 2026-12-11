@@ -113,7 +113,7 @@ async fn a_sleep_ends_at_the_instant_it_was_made_plus_its_duration_whenever_it_i
     );
 }
 
-async fn sleeps_under_its_own_label(wait: &Wait, kind: &str, id: &str) {
+fn sleeps_under_its_own_label(wait: &Wait, kind: &str, id: &str) {
     let label = format!("{kind}:{id}");
     let instance = wait.for_instance(id);
     let mut sleeping = instance.sleep(SLEEP);
@@ -143,7 +143,7 @@ async fn the_keepalive_of_a_call_stream_sleeps_under_its_own_label_until_it_ends
         Ts::try_from(1_700_000_000_000_000).unwrap(),
     ));
     let waits = waits_on(&local).await;
-    sleeps_under_its_own_label(&waits.keepalive, "keepalive", "edge_waits_test_call_a").await;
+    sleeps_under_its_own_label(&waits.keepalive, "keepalive", "edge_waits_test_call_a");
 }
 
 #[tokio::test]
@@ -152,7 +152,7 @@ async fn the_claim_tick_of_a_session_sleeps_under_its_own_label_until_it_ends() 
         Ts::try_from(1_700_000_000_000_000).unwrap(),
     ));
     let waits = waits_on(&local).await;
-    sleeps_under_its_own_label(&waits.claim, "session-claim", "edge_waits_test_session_a").await;
+    sleeps_under_its_own_label(&waits.claim, "session-claim", "edge_waits_test_session_a");
 }
 
 #[tokio::test]
@@ -165,6 +165,5 @@ async fn the_read_of_a_call_stream_sleeps_under_its_own_label_until_it_ends() {
         &waits.attachment_poll,
         "attachment-poll",
         "edge_waits_test_call_b",
-    )
-    .await;
+    );
 }

@@ -107,6 +107,14 @@ async fn when_continuing(reg_id: Option<RegId>) -> RegId {
     }
 }
 
+/// The wait of this Session's claim ticks, which the node tells apart from the ticks of every other Session.
+fn claim_ticks(service: &GatewayService, session: &Session) -> crate::gateway::waits::Wait {
+    service
+        .waits
+        .claim
+        .for_instance(&session.instance.session_id)
+}
+
 /// What woke a Session that was waiting.
 enum Woke {
     Drained,
@@ -135,11 +143,8 @@ async fn exchange(
     mut frames: ClientFrames<wire::SessionClientFrame>,
     sink: &FrameSink<wire::SessionServerFrame>,
 ) {
-    let claim_wait = service
-        .waits
-        .claim
-        .for_instance(&session.instance.session_id);
-    let mut claim_tick = claim_wait.sleep(service.claim_interval);
+    let ticks = claim_ticks(service, &session);
+    let mut claim_tick = ticks.sleep(service.claim_interval);
     let mut drain = service.drain.clone();
     let mut stops = service.stops.listen();
     let mut draining_responder = false;
@@ -159,7 +164,7 @@ async fn exchange(
             () = drain.drained() => Woke::Drained,
             reg_id = when_continuing(continuing) => Woke::Continuing(reg_id),
             () = &mut claim_tick => {
-                claim_tick = claim_wait.sleep(service.claim_interval);
+                claim_tick = ticks.sleep(service.claim_interval);
                 Woke::ClaimDue
             }
             reg_id = session.registrations.next_wake() => Woke::Queued(reg_id),

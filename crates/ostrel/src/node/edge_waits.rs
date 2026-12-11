@@ -24,14 +24,20 @@ pub fn edge_waits(clock: &'static NodeClock) -> Waits {
 
 struct Announced {
     label: String,
-    registered: Arc<Instance>,
+    _registered: Arc<Instance>,
 }
 
 fn of_instances(clock: &'static NodeClock, kind: &'static str) -> Wait {
     on_the_clock(clock, None).with_instances(move |id| {
         let label = instance_label(kind, &id);
         let registered = Arc::new(instance(&label));
-        on_the_clock(clock, Some(Arc::new(Announced { label, registered })))
+        on_the_clock(
+            clock,
+            Some(Arc::new(Announced {
+                label,
+                _registered: registered,
+            })),
+        )
     })
 }
 
@@ -45,7 +51,6 @@ fn on_the_clock(clock: &'static NodeClock, announcing: Option<Arc<Announced>>) -
             let wait = sleep_until(clock.local(), until);
             match &announcing {
                 Some(announcing) => {
-                    let _alive = &announcing.registered;
                     announced(&announcing.label, wait).await;
                 }
                 None => wait.await,
