@@ -1204,10 +1204,9 @@ impl FakeNode {
         Arc::new(move |mut session, reg_id| {
             let node = node.clone();
             Box::pin(async move {
-                let given_up = session.registrations.give_up_stale_claims(
-                    &session.instance.session_id,
-                    runtime_reading(),
-                );
+                let given_up = session
+                    .registrations
+                    .give_up_stale_claims(&session.instance.session_id, runtime_reading());
                 node.asked().given_up.extend(given_up);
                 let claim = session
                     .registrations
@@ -1231,13 +1230,7 @@ impl FakeNode {
                         programmed.claims_stopped_at.pop_front().flatten(),
                     )
                 };
-                claimed(
-                    session,
-                    reg_id,
-                    answer,
-                    stopped_at,
-                    runtime_reading(),
-                )
+                claimed(session, reg_id, answer, stopped_at, runtime_reading())
             })
         })
     }
@@ -1927,9 +1920,7 @@ impl QueuedCalls {
 /// on the paused runtime moves.
 fn runtime_reading() -> Duration {
     static ORIGIN: std::sync::OnceLock<tokio::time::Instant> = std::sync::OnceLock::new();
-    ORIGIN
-        .get_or_init(tokio::time::Instant::now)
-        .elapsed()
+    ORIGIN.get_or_init(tokio::time::Instant::now).elapsed()
 }
 
 /// A subscription that is open and never has a notification.
