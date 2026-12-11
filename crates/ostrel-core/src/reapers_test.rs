@@ -3,10 +3,10 @@ use std::time::Duration;
 
 use ostrel_auth::authz::AuthzDefaultRules;
 use ostrel_auth::cel::CelCompiler;
+use ostrel_backend::Clock;
 use ostrel_backend::types::{
     CallSelector, CallState, CancelRequest, ClaimId, Expired, ExpiryId, ExpirySubject, NodeInfo,
 };
-use ostrel_backend::Clock;
 use ostrel_config::HousekeepingConfig;
 use ostrel_proto::identifiers::{Branch, CallId, NodeId, Ts};
 use ostrel_proto::ostrel::RetryOn;
@@ -383,8 +383,11 @@ async fn a_pass_defers_the_entries_once_the_nodes_monotonic_reading_has_moved_th
 async fn a_pass_handles_every_entry_while_the_nodes_monotonic_reading_is_a_microsecond_short_of_the_handling_window_whatever_the_runtime_and_the_wall_say()
  {
     let pass = a_pass_over_two_due_entries(async |node| {
-        node.local
-            .pass_monotonic_only(HANDLING_WINDOW - A_MICROSECOND);
+        node.local.pass_monotonic_only(
+            HANDLING_WINDOW
+                .checked_sub(A_MICROSECOND)
+                .expect("the window is longer than a microsecond"),
+        );
         node.local.step_wall(HANDLING_WINDOW);
         tokio::time::advance(HANDLING_WINDOW).await;
     })

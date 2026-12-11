@@ -237,7 +237,7 @@ async fn the_time_left_of_a_claimed_invocation_is_counted_from_the_nodes_backend
 async fn the_time_left_shrinks_by_what_the_nodes_clock_has_passed_and_is_zero_once_the_instant_came()
  {
     let local = local_clock();
-    let fixture = fixture_reading(backend_clock(), local.clone()).await;
+    let fixture = fixture_reading(backend_clock(), Arc::<ManualClock>::clone(&local)).await;
     let deadline = after(backend_now(&fixture), Duration::from_secs(10));
     let claimed = claimed_ending(deadline, None);
 
@@ -1563,7 +1563,7 @@ async fn holding_a_call_to_claim() -> (
     CallId,
 ) {
     let local = local_clock();
-    let fixture = fixture_reading(backend_clock(), local.clone()).await;
+    let fixture = fixture_reading(backend_clock(), Arc::<ManualClock>::clone(&local)).await;
     let mut held = SessionRegistrations::default();
     let registered = with_sessions!(&fixture, |sessions| {
         sessions
