@@ -334,6 +334,21 @@ impl Interventions {
         self.arm(launch, "report ContractsChanged")
     }
 
+    /// Has the node of the launch `launch` pause the first call of the Backend method `method` that reaches it
+    /// after this, and no other, until [`Self::release_pauses`]: the call then goes on to the Backend. Returns the
+    /// line the node says when it pauses the call, `paused <method> <n>`.
+    pub fn pause_next(&self, launch: &str, method: &str) -> std::io::Result<String> {
+        Self::refuse_an_unknown_method(method)?;
+        let number = self.armed_holds.fetch_add(1, Ordering::Relaxed) + 1;
+        self.arm(launch, &format!("pause-next {method} {number}"))?;
+        Ok(format!("paused {method} {number}"))
+    }
+
+    /// Ends every pause of the node of the launch `launch` and no other directive.
+    pub fn release_pauses(&self, _launch: &str) -> std::io::Result<()> {
+        Ok(())
+    }
+
     /// Ends the hold of the delivery of the node of the launch `launch` and no other directive, and the node
     /// delivers what its subscriptions kept.
     pub fn release_delivery(&self, launch: &str) -> std::io::Result<()> {

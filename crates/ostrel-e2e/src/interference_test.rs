@@ -658,3 +658,68 @@ async fn a_stall_of_a_wait_for_the_node_to_say_something_shows_what_the_ack_file
     assert!(!shown.contains("held claim 4\n"), "{shown}");
     assert!(shown.contains("(5 earlier lines left out)"), "{shown}");
 }
+
+#[test]
+fn a_pause_of_the_next_call_names_its_line_and_is_refused_a_method_the_backend_does_not_have() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+
+    let line = scenario.pause_next(LAUNCH, "wait").expect("armed");
+    let refused = scenario
+        .pause_next(LAUNCH, "frobnicate")
+        .expect_err("refused");
+
+    assert_eq!(line, "paused wait 1");
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(
+        std::fs::read_to_string(arm_file(&dir.0, LAUNCH)).expect("the arm file"),
+        "pause-next wait 1\n"
+    );
+}
+
+#[test]
+fn a_pause_of_the_next_call_pauses_one_call_of_its_method_says_so_and_ends_when_released() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    scenario.pause_next(LAUNCH, "wait").expect("armed");
+
+    assert_eq!(node.pauses("dispatch"), None, "another method is not paused");
+    assert_eq!(node.pauses("wait"), Some("wait 1".to_owned()));
+    assert_eq!(node.pauses("wait"), None, "the call after it passes");
+    assert!(node.still_paused("wait 1"));
+    assert!(!node.holds("wait"), "a pause is no hold");
+    scenario.release_pauses(LAUNCH).expect("released");
+
+    assert!(!node.still_paused("wait 1"));
+    assert_eq!(scenario.acknowledged(LAUNCH).expect("said"), ["paused wait 1"]);
+}
+
+#[test]
+fn releasing_the_pauses_leaves_every_other_directive_and_a_node_without_an_arm_file_has_none_to_release() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    scenario
+        .release_pauses(LAUNCH)
+        .expect("nothing to release is no failure");
+    scenario.hold_next(LAUNCH, "admit").expect("armed");
+    scenario.pause_next(LAUNCH, "wait").expect("armed");
+    scenario.drop_notifications(LAUNCH, "CallChanged").expect("armed");
+
+    scenario.release_pauses(LAUNCH).expect("released");
+
+    assert_eq!(
+        std::fs::read_to_string(arm_file(&dir.0, LAUNCH)).expect("the arm file"),
+        "hold-next admit 1\ndrop CallChanged\n"
+    );
+}
+
+#[test]
+fn the_pauses_of_one_node_are_not_the_pauses_of_another() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let other = FileInterference::of_launch(dir.0.clone(), OTHER_LAUNCH);
+    scenario.pause_next(LAUNCH, "wait").expect("armed");
+
+    assert_eq!(other.pauses("wait"), None);
+}

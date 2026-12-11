@@ -49,6 +49,17 @@ pub trait Interference: Send + Sync {
     /// killed by the scenario, as a node dies mid-step, or the scenario goes on with the calls that follow.
     fn holds(&self, method: &'static str) -> bool;
 
+    /// The name of the pause that holds this call of `method`, if one does: a paused call goes on to the Backend
+    /// once [`Self::still_paused`] says its pause ended, where a held call never does.
+    fn pauses(&self, _method: &'static str) -> Option<String> {
+        None
+    }
+
+    /// Whether the pause `pause` still holds its call.
+    fn still_paused(&self, _pause: &str) -> bool {
+        false
+    }
+
     /// Whether the gate on the reaper claims of `kind` stands: the answer of the first claim of an id that
     /// returns entries is lost, and the repeats of that id never reach the Backend, until the scenario opens
     /// the gate.

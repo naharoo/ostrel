@@ -658,3 +658,64 @@ async fn every_subscription_reports_what_it_delivers_in_the_order_it_is_read() {
         vec![stop_notice(first), stop_notice(second), changed(first)]
     );
 }
+
+/// Pauses the first call it is asked about until the test ends the pause.
+#[derive(Default)]
+struct PausesTheFirstCall {
+    asked: Mutex<usize>,
+    ended: std::sync::atomic::AtomicBool,
+}
+
+impl Interference for PausesTheFirstCall {
+    fn delivers(&self, _event: &Event) -> bool {
+        true
+    }
+
+    fn holds(&self, _method: &'static str) -> bool {
+        false
+    }
+
+    fn pauses(&self, _method: &'static str) -> Option<String> {
+        let mut asked = self.asked.lock().expect("not poisoned");
+        *asked += 1;
+        (*asked == 1).then(|| "first".to_owned())
+    }
+
+    fn still_paused(&self, pause: &str) -> bool {
+        pause == "first" && !self.ended.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn holds_claims(&self, _kind: ExpiryKind) -> bool {
+        false
+    }
+
+    fn lost_claim(&self, _kind: ExpiryKind, _entries: usize) {}
+}
+
+#[tokio::test]
+async fn a_paused_call_goes_on_to_the_backend_once_its_pause_ended_and_the_call_after_it_passes_at_once() {
+    let interference = Arc::new(PausesTheFirstCall::default());
+    let backend = ChaosBackend::new(Box::new(memory()), Arc::clone(&interference) as Arc<dyn Interference>);
+    let paused_call = CallId::generate();
+    let passing_call = CallId::generate();
+
+    let mut paused = Box::pin(backend.call(&paused_call));
+    assert!(
+        paused.as_mut().now_or_never().is_none(),
+        "the first call is paused"
+    );
+    let passed = backend
+        .call(&passing_call)
+        .now_or_never()
+        .expect("the call after the paused one answered at once");
+    assert!(matches!(passed, Ok(None)), "{passed:?}");
+    interference
+        .ended
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+
+    let answered = tokio::time::timeout(FAILURE_BOUND, paused)
+        .await
+        .expect("the paused call went on once its pause ended");
+
+    assert!(matches!(answered, Ok(None)), "{answered:?}");
+}
