@@ -51,13 +51,16 @@ timer for good: the cadence is on the Clock port. ADR 0224 records the decisions
 The gateway's streams were the last of these. `ostrel-edge-grpc` may not name the `Clock` port (the architecture
 rules keep the crate off `ostrel-backend`), so it is handed its waiting like everything else it gets from the node:
 `GatewayService::waits` holds one `Wait` per loop (`keepalive`, `claim`, `attachment_poll`), each a closure that
-sleeps for a duration. The composition root binds each to the node's local clock through `wait_on`, announced under
-its own label (`keepalive`, `session-claim`, `attachment-poll`), so a scenario can order a clock move on the loop
-being asleep. The edge keeps one sleep alive across the iterations of a loop and arms it again when it fires, as the
-interval it replaces was counted from the tick; the poll sleep is asked afresh on each iteration, as before. The edge's
-own tests bind every wait to the runtime's timer (`Wait::on_runtime`), so those that assert exact elapsed time on
-tokio's paused clock are unchanged, and bind a held wait where a test orders a wake. The labels are shared by every
-stream of a node, so a scenario that moves the clock on one of them while several streams are open moves all of them.
+sleeps for a duration. Each loop instance (the stream of one call, one Session) asks its `Wait` for a wait of its
+own, named by the call or Session id (`Wait::for_instance`); the composition root binds that wait to the node's local
+clock and announces it under the label of the loop and the id (`keepalive:<call id>`, `session-claim:<session id>`,
+`attachment-poll:<call id>`), registered while the instance lives and gone when it ends, so a scenario orders a clock
+move on one instance being asleep, or on every live instance of a kind being asleep. A sleep fixes its instant when it
+is made, not when it is first polled. The edge keeps one sleep alive across the iterations of a loop and arms it again
+when it fires, so the cadence is the interval counted from the tick, as the interval it replaces was; the poll sleep is
+asked afresh on each iteration, as before. The edge's own tests bind every wait to the runtime's timer
+(`Wait::on_runtime`), which also fixes its instant when the sleep is made, so those that assert exact elapsed time on
+tokio's paused clock are unchanged, and bind a held wait where a test orders a wake.
 No other timer of `ostrel-edge-grpc`'s production code is on the runtime: the token and expiry checks read the
 injected wall clock, and a per-rpc I/O bound guarding a peer does not exist in the crate.
 
@@ -67,3 +70,29 @@ pass (`HANDLING_WINDOW`, measured on the monotonic clock), which a branch rewrit
 clock's refresh cadence and its failed-read delay, which bound the real-time drift between the node's clock and the
 Backend's, so a cadence counted on the clock being corrected never fires while that clock stands still, which is when
 the drift cannot be seen. The timers ADR 0176 leaves on the runtime for good are unchanged.
+
+## Consequences
+
+A scenario on a manual clock that needs a pass of a reaper, a sweeper or a stream's loop makes a counted move of the
+clock, ordered on the loop being asleep: each move injects exactly the wait it names, which every instant the scenario
+asserts on must account for. A barrier costs the clock time it moves (two moves of the longest wait for the reaper and
+sweeper barriers); a scenario whose arithmetic reads the clock subtracts it. No helper moves the clock a number of
+times that follows real-time scheduling. A stream or Session that ends leaves nothing behind in the announced loops,
+and a node on the system clock announces and registers nothing.
+
+The streams' loops no longer count from the first time they are polled, so the claim cadence of a Session under a slow
+handler is the longer of the interval and the handling, as the timer it replaces gave. Waits still on the runtime's
+timer are the ones listed above; a scenario that depends on one stays on real time.
+
+The announcement is a test seam behind `test-clock`: a build without it only awaits the wait. The end-to-end scenario
+of a call that starts waiting after a registration's notification is gated on the keepalive of the earlier call's
+stream and not on the notification (see `docs/DEFERRED.md`).
+
+## Alternatives considered
+
+- One label per kind of loop, shared by every instance. Rejected: the asleep flag of the label is the last writer's,
+  so a barrier can stall a correct build or open while the loop that matters is awake.
+- A helper that moves the clock each time a loop re-arms until a condition ends. Rejected: the clock time it injects
+  follows real-time scheduling.
+- A sleep whose instant is read at its first poll. Rejected: the cadence becomes the interval plus the handling time,
+  and the first keepalive counts from the first select, not from the start of the stream.
