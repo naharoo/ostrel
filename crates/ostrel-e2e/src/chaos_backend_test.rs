@@ -614,7 +614,7 @@ async fn a_node_subscription_reports_none_of_the_notifications_it_drops() {
 }
 
 #[tokio::test]
-async fn a_node_subscription_reports_what_it_delivers_in_order_and_another_subscription_reports_nothing()
+async fn every_subscription_reports_what_it_delivers_in_the_order_it_is_read()
  {
     let interference = Arc::new(Scripted::default());
     let backend = ChaosBackend::new(
@@ -656,6 +656,6 @@ async fn a_node_subscription_reports_what_it_delivers_in_order_and_another_subsc
     );
     assert_eq!(
         *interference.reached.lock().expect("not poisoned"),
-        vec![stop_notice(first), stop_notice(second)]
+        vec![stop_notice(first), stop_notice(second), changed(first)]
     );
 }

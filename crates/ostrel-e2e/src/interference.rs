@@ -309,6 +309,13 @@ impl Interventions {
         self.arm(launch, "report CancelAttempt")
     }
 
+    /// Has the node of the launch `launch` say `reached ContractsChanged <seq>` for each change of the contracts
+    /// that reaches any of its subscribers: a notification published after others on one pub/sub connection is
+    /// reached only after the hub has read the others, which is how a scenario learns that it has.
+    pub fn report_contracts_changed(&self, launch: &str) -> std::io::Result<()> {
+        self.arm(launch, "report ContractsChanged")
+    }
+
     /// Ends the hold of the delivery of the node of the launch `launch` and no other directive, and the node
     /// delivers what its subscriptions kept.
     pub fn release_delivery(&self, launch: &str) -> std::io::Result<()> {

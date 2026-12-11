@@ -14,6 +14,13 @@ pub fn payload(call_id: &str, reason: &str) -> String {
     .to_string()
 }
 
+/// The notification payload of a change of the contracts at `seq`, which a node's registry reads again and which
+/// no subscription held by an interference keeps back.
+#[must_use]
+pub fn contracts_changed(seq: u64) -> String {
+    String::new()
+}
+
 #[cfg(test)]
 #[path = "stop_notice_test.rs"]
 mod stop_notice_test;

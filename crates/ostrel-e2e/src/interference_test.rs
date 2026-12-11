@@ -554,3 +554,23 @@ fn releasing_the_delivery_ends_that_hold_alone_and_keeps_every_other_directive()
         1
     );
 }
+
+#[test]
+fn a_reported_change_of_the_contracts_names_its_sequence_when_a_subscriber_is_given_it() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    scenario
+        .report_contracts_changed(LAUNCH)
+        .expect("the directive is armed");
+
+    node.reached(&Event::ContractsChanged {
+        seq: ostrel_backend::types::Seq::from(41),
+    });
+    node.reached(&call_changed());
+
+    assert_eq!(
+        scenario.acknowledged(LAUNCH).expect("the node said"),
+        vec!["reached ContractsChanged 41".to_owned()]
+    );
+}

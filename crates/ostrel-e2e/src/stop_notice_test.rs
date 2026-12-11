@@ -16,3 +16,13 @@ fn a_stop_notice_is_a_json_object_of_text_fields_tagged_by_its_event() {
         })
     );
 }
+
+#[test]
+fn a_change_of_the_contracts_is_a_json_object_of_text_fields_tagged_by_its_event() {
+    let parsed: serde_json::Value = serde_json::from_str(&contracts_changed(7)).expect("JSON");
+
+    assert_eq!(
+        parsed,
+        serde_json::json!({ "event": "ContractsChanged", "seq": "7" })
+    );
+}
