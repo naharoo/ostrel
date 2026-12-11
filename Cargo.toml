@@ -1,6 +1,27 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "xtask"]
+# Every member but `ostrel-e2e` and `ostrel-bench`: those two turn `test-clock` on in their normal
+# dependencies, and a build that names no package must not unify it into the `ostrel` binary.
+default-members = [
+    "crates/ostrel",
+    "crates/ostrel-auth",
+    "crates/ostrel-backend",
+    "crates/ostrel-backend-memory",
+    "crates/ostrel-backend-redis",
+    "crates/ostrel-codegen",
+    "crates/ostrel-config",
+    "crates/ostrel-control",
+    "crates/ostrel-core",
+    "crates/ostrel-crypto",
+    "crates/ostrel-edge-grpc",
+    "crates/ostrel-edge-http",
+    "crates/ostrel-proto",
+    "crates/ostrel-registry",
+    "crates/ostrel-sdk",
+    "crates/ostrel-testkit",
+    "xtask",
+]
 
 [workspace.package]
 version = "0.1.0"
