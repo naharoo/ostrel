@@ -107,35 +107,6 @@ pub(crate) async fn cluster_serving_broadcast_with(
     Ok(cluster)
 }
 
-/// Waits until the Backend lists every one of `groups` among the members of `op`, which a Broadcast reads once
-/// when it is dispatched and cannot tell from a group that serves nothing.
-pub(crate) async fn until_groups_serve(
-    cluster: &Cluster,
-    op: &str,
-    groups: &[&str],
-) -> Result<(), Box<dyn Error>> {
-    let mut wanted: Vec<String> = groups.iter().map(|group| (*group).to_owned()).collect();
-    wanted.sort();
-    let seen = std::sync::Mutex::new(String::new());
-    let registered = ostrel_e2e::wait::until("the groups registering", GRACE, || async {
-        let listed = cluster.redis.registered_groups(op).await;
-        if let Ok(mut last) = seen.lock() {
-            *last = format!("{listed:?}");
-        }
-        (listed.ok()? == wanted).then_some(())
-    })
-    .await;
-    if let Err(stalled) = registered {
-        let last = seen
-            .lock()
-            .map_or_else(|_poisoned| String::new(), |last| last.clone());
-        return Err(
-            format!("{stalled}; the Backend lists {last}, and {wanted:?} was wanted").into(),
-        );
-    }
-    Ok(())
-}
-
 /// An `Orders/Move` call that behaves as `behaviour` says.
 pub(crate) fn move_call(
     behaviour: &Behaviour,
@@ -270,6 +241,26 @@ pub(crate) async fn accepted(client: &Client, call: Call) -> Result<CallHandle, 
     }
 }
 
+/// That the responder `call` can only reach has claimed, executed and answered it, ending it `OK`: its
+/// registration has made its first claim, its credit came back, and the node's wake of waiting calls that the
+/// registration asked for has been served. A scenario that reads an absence on that responder (a call it
+/// never started, a call still in backoff) reads it after this, because a registration being ready says only
+/// that the Backend holds it. `call` must be one no other live responder serves, and its order must not be
+/// one the scenario counts.
+pub(crate) async fn until_the_responder_served(
+    client: &Client,
+    call: Call,
+) -> Result<(), Box<dyn Error>> {
+    let handle = accepted(client, call).await?;
+    let completion = bounded("the serving call ending", GRACE, handle.result()).await?;
+    match completion {
+        Completion::Response(_) => Ok(()),
+        other @ (Completion::Declared(_) | Completion::Failed(_)) => {
+            Err(format!("the serving call was expected to answer, and ended {other:?}").into())
+        }
+    }
+}
+
 /// The number of the invoice a call ended with, or the error saying how it ended instead.
 pub(crate) fn invoice_of(completion: Completion) -> Result<String, Box<dyn Error>> {
     match completion {
@@ -327,7 +318,7 @@ pub(crate) async fn busy_responder_cluster() -> Result<Busy, Box<dyn Error>> {
     .await?;
     let responder = cluster.responder(1, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Hang.order_id("occupying");
     let occupying = accepted(&caller, issue_call(&order, LONG_CALL)?).await?;
     responder

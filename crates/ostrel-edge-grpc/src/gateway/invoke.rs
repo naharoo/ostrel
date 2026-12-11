@@ -105,7 +105,7 @@ async fn converse(
     let party = authenticated.caller();
     let context = CallLogContext::of(admitted.call_id)
         .op(&admitted.op)
-        .caller(&party.client.id, &party.tenant)
+        .caller(party)
         .trace(&trace);
     accepted_call::serve(
         service,

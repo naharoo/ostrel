@@ -31,7 +31,7 @@ async fn shipping_cluster() -> Result<Shipping, Box<dyn std::error::Error>> {
     let cluster = cluster_serving_shipping(3).await?;
     let responder = cluster.shipping_responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     Ok(Shipping {
         cluster,
         responder,

@@ -1,5 +1,6 @@
 use ostrel_proto::canonical_descriptor_set::canonicalize;
 use ostrel_proto::identifiers::OpId;
+use prost::Message as _;
 use prost_types::FileDescriptorSet;
 
 use super::*;

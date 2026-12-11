@@ -20,6 +20,7 @@ use crate::support::{
     LONG_CALL, TOKENS_OUT_OF_REACH_OF_THE_CLOCK, Test, accepted, attach_header_frame, cluster_with,
     final_of, issue_call, options, outcome_of, recorded, triple,
 };
+use ostrel_e2e::wait::GRACE;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_finished_call_is_read_and_attached_to_until_its_retention_has_passed_and_is_unknown_to_both_after()
@@ -40,9 +41,9 @@ async fn a_finished_call_is_read_and_attached_to_until_its_retention_has_passed_
         ..options(2)
     })
     .await?;
-    let _responder = cluster.responder(1, "warehouse", 2)?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let handle = accepted(&caller, issue_call("o-retained", LONG_CALL)?).await?;
     let call_id = handle.call_id();
     handle.result().await;

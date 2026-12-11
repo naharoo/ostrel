@@ -180,7 +180,7 @@ async fn the_counters_of_a_known_workload_add_up_to_its_calls_across_the_nodes_a
         cluster.client(2).await?,
     ];
     let mut responder = cluster.responder(1, "warehouse", 4)?;
-    cluster.until_serving(&callers[0]).await?;
+    responder.until_ready(GRACE).await?;
     let before = counted(&cluster).await?;
 
     for caller in &callers[..2] {
@@ -269,9 +269,9 @@ async fn no_secret_token_key_or_payload_a_workload_used_appears_in_any_log_of_an
         ..options(2)
     })
     .await?;
-    let _responder = cluster.responder(1, "warehouse", 2)?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client_as(0, "e2e-marked").await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let payload = "payload-marker-5b1e8c0a93d2447f";
     caller.call(issue_call(payload, LONG_CALL)?).await;
     let token = cluster

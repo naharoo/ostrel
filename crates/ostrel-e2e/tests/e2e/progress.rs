@@ -244,7 +244,7 @@ async fn a_silent_attempt_the_policy_retries_is_retried_after_the_backoff_and_th
     let cluster = cluster_with(cluster_options).await?;
     let stalled = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    stalled.until_ready(GRACE).await?;
     let order = Behaviour::AfterCancelledOnFirstAttempt("never".to_owned()).order_id("silent");
     let started = format!("started {order}");
     let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
@@ -431,7 +431,7 @@ async fn a_responder_that_reports_progress_is_not_stopped_though_it_outlives_the
     let cluster = cluster_with(asking_for_progress()).await?;
     let mut responder = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = reporting_when_released().order_id("reporting");
     let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
@@ -477,7 +477,7 @@ async fn a_responder_that_reports_no_progress_is_stopped_and_its_call_ends_progr
     let cluster = cluster_with(asking_for_progress()).await?;
     let mut responder = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::AfterCancelled("never".to_owned()).order_id("silent");
     let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
@@ -733,12 +733,8 @@ async fn a_caller_that_does_not_list_progress_is_sent_none_while_one_that_lists_
 #[tokio::test(flavor = "multi_thread")]
 async fn a_caller_that_lists_progress_is_sent_the_reports_of_two_groups_of_a_broadcast_in_the_order_they_were_made()
 -> Test {
-    let (cluster, mut responders) = cluster_of_groups_with(
-        asking_for_progress_on(3),
-        &["east", "north"],
-        Notices::ANNOUNCE,
-    )
-    .await?;
+    let (cluster, mut responders) =
+        cluster_of_groups_with(asking_for_progress_on(3), &["east", "north"]).await?;
     let notice = Behaviour::by_group(
         "progress-of-two-groups",
         &[
@@ -788,7 +784,7 @@ async fn a_generated_client_is_handed_the_reports_of_its_handler_in_the_order_th
     let cluster = cluster_with(asking_for_progress()).await?;
     let mut responder = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::ReportsTwice {
         first: "first".to_owned(),
         second: "second".to_owned(),

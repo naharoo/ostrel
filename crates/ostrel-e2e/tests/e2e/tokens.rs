@@ -218,7 +218,7 @@ async fn a_responder_whose_clock_sees_its_token_due_renews_it_through_the_sessio
     let relay = FrameRelay::start(vec![cluster.data_address(1)]).await?;
     let mut responder = cluster.responder_through(&relay.endpoint(), 1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
 
     for renewal in 1..=2 {
         responder.advance_clock(RENEWAL_DUE).await?;

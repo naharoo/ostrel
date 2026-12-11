@@ -71,7 +71,7 @@ async fn an_attempt_that_outlives_its_timeout_is_told_to_stop_and_ends_its_call_
     let cluster = cluster_with(timing_out_after_six_minutes(1, one_attempt())).await?;
     let mut responder = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::AfterCancelled("never".to_owned()).order_id("no-retry");
     let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
@@ -122,7 +122,7 @@ async fn an_attempt_that_outlives_its_timeout_is_retried_after_the_backoff_and_t
     let cluster = cluster_with(timing_out_after_six_minutes(1, retry_policy())).await?;
     let stalled = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    stalled.until_ready(GRACE).await?;
     let order = Behaviour::AfterCancelledOnFirstAttempt("never".to_owned()).order_id("retried");
     let started = format!("started {order}");
     let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
@@ -174,7 +174,7 @@ async fn a_stopping_attempt_that_answers_ok_before_its_retry_is_dispatched_wins_
     let cluster = cluster_with(timing_out_after_six_minutes(1, retry_policy())).await?;
     let mut responder = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::AfterCancelled("held".to_owned()).order_id("first-wins");
     let started = format!("started {order}");
     let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
@@ -220,8 +220,7 @@ async fn a_caller_is_not_answered_the_timeout_of_a_stopping_attempt_and_a_cancel
 -> Test {
     let cluster = cluster_with(timing_out_after_six_minutes(1, one_attempt())).await?;
     let responder = cluster.responder(0, "warehouse", 1)?;
-    let sdk = cluster.client(0).await?;
-    cluster.until_serving(&sdk).await?;
+    responder.until_ready(GRACE).await?;
     let raw = cluster.raw_client(0).await?;
     let order = Behaviour::AfterCancelled("never".to_owned()).order_id("outlived");
     let mut call = raw.invoke();
@@ -296,7 +295,6 @@ async fn a_stopping_attempt_whose_responder_is_killed_ends_only_itself_and_the_c
         .session_serving_besides(Orders::CREATE, "warehouse", &[&first_session])
         .await?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("killed");
     let started = format!("started {order}");
     let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;

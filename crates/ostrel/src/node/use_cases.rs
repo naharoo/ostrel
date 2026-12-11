@@ -8,7 +8,6 @@ use std::time::SystemTime;
 
 use ostrel_auth::client::ClientAuth;
 use ostrel_core::admission::AdmissionPipeline;
-use ostrel_core::admission::rejection::Rejection;
 use ostrel_core::attachments::Attachments;
 use ostrel_core::cancellation::Cancellations;
 use ostrel_core::responders::session_token::SessionToken;
@@ -146,17 +145,7 @@ pub fn responder_use_cases(
         authenticate: Arc::new(move |token| {
             let auth = Arc::clone(&authenticating);
             let now = Arc::clone(&authenticating_now);
-            Box::pin(async move {
-                let authenticated = match token {
-                    Some(token) => auth
-                        .validate_access_token(&token, now())
-                        .map_err(Rejection::ClientTokenInvalid)?,
-                    None => auth
-                        .tokenless_client(now())
-                        .ok_or(Rejection::ClientTokenMissing)?,
-                };
-                Ok(SessionToken::new(&authenticated))
-            })
+            Box::pin(async move { SessionToken::authenticate(token.as_deref(), &auth, now()) })
         }),
         instance: naming_instances(),
         renew_token: Arc::new(move |held, renewing_token| {

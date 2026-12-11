@@ -11,8 +11,8 @@ use ostrel_backend::types::{
     BranchRecord, CallFilter, CallSelector, CallState, CallSummary, CancelRequest, CancelResult,
     Capabilities, Channel, ClaimContinuation, ClaimId, ClaimRequest, Claimed, CollectRule,
     Completion, Cursor, DedupRecordState, DedupSpec, DispatchSpec, Event, ExpiryKind,
-    ExpirySubject, GroupInfo, Invocation, LeaseState, Made, NewCall, Next, NodeInfo, Page, Paged,
-    QuotaCheck, RegFilter, RegRenewal, Registration, Resolve, ResolveReason, ResolveTarget,
+    ExpirySubject, GroupInfo, Invocation, LeaseState, LedTo, Made, NewCall, Next, NodeInfo, Page,
+    Paged, QuotaCheck, RegFilter, RegRenewal, Registration, Resolve, ResolveReason, ResolveTarget,
     RevisionNumber, RevisionWrite, Seq, SessionId, StateFilter, StreamItem, StreamRef, SweepKind,
     Target, Transition, WrappedDek, quota_key_hash,
 };
@@ -6897,4 +6897,106 @@ mod reselection {
             "{answer:?}"
         );
     }
+}
+
+fn retry_named(outcome: Outcome, retry_at: Ts) -> LedTo {
+    LedTo::Retry {
+        outcome,
+        attempt: AttemptNumber::try_from(2).unwrap(),
+        at: retry_at,
+    }
+}
+
+#[tokio::test]
+async fn the_fake_names_the_retry_a_branch_backs_off_for_when_its_result_asks_for_one() {
+    let fleet = claimed_broadcast(|_policy| {}).await;
+    let retry_at = Ts::try_from(backend_now().unix_micros() + 5_000_000).unwrap();
+
+    let ended = fleet
+        .backend
+        .complete(
+            &fleet.attempt(&eu(), 1),
+            AttemptResult::Failed {
+                detail: String::new(),
+                detail_code: String::new(),
+            },
+            Next::RetryAt(retry_at),
+        )
+        .await
+        .unwrap();
+
+    let Completion::Accepted { moved, .. } = ended else {
+        panic!("the result is accepted: {ended:?}");
+    };
+    assert_eq!(
+        moved.call.led_to,
+        retry_named(
+            Outcome {
+                code: OutcomeCode::ResponderFailed.into(),
+                executed: Executed::Unknown.into(),
+                ..Outcome::default()
+            },
+            retry_at
+        )
+    );
+}
+
+#[tokio::test]
+async fn the_fake_names_the_retry_a_branch_backs_off_for_when_its_lease_is_lost() {
+    let fleet = claimed_broadcast(|_policy| {}).await;
+    fleet.clock.advance(BRANCH_LEASE).unwrap();
+    let retry_at = Ts::try_from(backend_now().unix_micros() + 5_000_000).unwrap();
+
+    let lost = fleet
+        .backend
+        .resolve(lost_lease(
+            &fleet.attempt(&eu(), 1),
+            Next::RetryAt(retry_at),
+        ))
+        .await
+        .unwrap();
+
+    let Transition::Applied(moved) = lost else {
+        panic!("the loss is applied: {lost:?}");
+    };
+    assert_eq!(
+        moved.call.led_to,
+        retry_named(
+            Outcome {
+                code: OutcomeCode::ResponderLost.into(),
+                ..Outcome::default()
+            },
+            retry_at
+        )
+    );
+}
+
+#[tokio::test]
+async fn the_fake_names_the_retry_a_branch_backs_off_for_when_its_attempt_is_stopped_for_it() {
+    let fleet = claimed_broadcast(|policy| policy.attempt_timeout_ms = Some(10_000)).await;
+    fleet.clock.advance(Duration::from_secs(10)).unwrap();
+    let retry_at = Ts::try_from(backend_now().unix_micros() + 20_000_000).unwrap();
+
+    let stopped = fleet
+        .backend
+        .resolve(attempt_timed_out(
+            &fleet.attempt(&eu(), 1),
+            Next::StopAndRetryAt(retry_at),
+        ))
+        .await
+        .unwrap();
+
+    let Transition::Applied(moved) = stopped else {
+        panic!("the stop is applied: {stopped:?}");
+    };
+    assert_eq!(
+        moved.call.led_to,
+        retry_named(
+            Outcome {
+                code: OutcomeCode::DeadlineExceeded.into(),
+                ..Outcome::default()
+            },
+            retry_at
+        )
+    );
 }

@@ -86,7 +86,34 @@ pub enum ContractRefused {
     NoControl,
 }
 
-/// What a contract run answers: the line a machine reads, and the warnings a person should see.
+/// What a cluster, or the config alone, made of a contract it accepted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContractAcceptance {
+    pub content_hash: String,
+    /// The revision a push wrote; a check writes none.
+    pub revision: Option<u64>,
+    pub diff_summary: String,
+    pub warnings: Vec<String>,
+}
+
+impl ContractAcceptance {
+    /// What the command line prints of it.
+    pub fn into_answer(self) -> ContractAnswer {
+        let Self {
+            content_hash,
+            revision,
+            diff_summary,
+            warnings,
+        } = self;
+        let line = match revision {
+            Some(revision) => format!("revision {revision} ({content_hash}): {diff_summary}"),
+            None => format!("{content_hash}: {diff_summary}"),
+        };
+        ContractAnswer { line, warnings }
+    }
+}
+
+/// What a subcommand prints: the line a machine reads, and the warnings a person should see.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContractAnswer {
     pub line: String,
@@ -173,23 +200,21 @@ fn upload(package: &str, descriptor_set: &Bytes, mode: PushMode) -> Value {
 ///
 /// Only an `ok` answer with a success status and a content hash is an acceptance; anything else that
 /// reports no problem is not understood, whatever it claims.
-fn accepted(status: u16, answered: &Value) -> Result<ContractAnswer, ContractRefused> {
+fn accepted(status: u16, answered: &Value) -> Result<ContractAcceptance, ContractRefused> {
     let ok = answered.get("ok").and_then(Value::as_bool);
     let hash = answered
         .get("content_hash")
         .and_then(Value::as_str)
         .filter(|hash| !hash.is_empty());
     if let (Some(true), true, Some(hash)) = (ok, (200..300).contains(&status), hash) {
-        let summary = answered
-            .get("diff_summary")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let line = match answered.get("revision").and_then(Value::as_u64) {
-            Some(revision) => format!("revision {revision} ({hash}): {summary}"),
-            None => format!("{hash}: {summary}"),
-        };
-        return Ok(ContractAnswer {
-            line,
+        return Ok(ContractAcceptance {
+            content_hash: hash.to_owned(),
+            revision: answered.get("revision").and_then(Value::as_u64),
+            diff_summary: answered
+                .get("diff_summary")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
             warnings: warnings_of(answered),
         });
     }
@@ -252,7 +277,7 @@ pub async fn offline(
     package: &str,
     descriptor_set: &Bytes,
     secrets: &SecretSource<'_>,
-) -> Result<ContractAnswer, ContractRefused> {
+) -> Result<ContractAcceptance, ContractRefused> {
     let checked = config_check::checked(config, Secrets::Skip, secrets)?;
     let rules = Arc::new(ContractRules::new(
         checked.policy,
@@ -280,12 +305,10 @@ pub async fn offline(
             },
         )
         .await?;
-    Ok(ContractAnswer {
-        line: format!(
-            "{}: {}",
-            report.content_hash.as_str(),
-            report.change_summary()
-        ),
+    Ok(ContractAcceptance {
+        content_hash: report.content_hash.as_str().to_owned(),
+        revision: None,
+        diff_summary: report.change_summary(),
         warnings: report
             .warning_problems()
             .iter()
@@ -312,7 +335,7 @@ pub async fn through_control(
     descriptor_set: &Bytes,
     mode: PushMode,
     token: &str,
-) -> Result<ContractAnswer, ContractRefused> {
+) -> Result<ContractAcceptance, ContractRefused> {
     let endpoint_url = format!("{}{}", url.trim_end_matches('/'), endpoint.path());
     let answered = reqwest::Client::new()
         .post(&endpoint_url)

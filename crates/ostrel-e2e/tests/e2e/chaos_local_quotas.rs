@@ -128,8 +128,7 @@ async fn play_concurrency(schedule: Schedule) -> Test {
     .await?;
     let mut responder = cluster.responder(schedule.survivor(), "warehouse", 16)?;
     let callers = live_callers(&cluster, schedule).await?;
-    let probe = callers.first().ok_or("no caller")?.clone();
-    cluster.until_serving(&probe).await?;
+    responder.until_ready(GRACE).await?;
     if schedule.when == When::BeforeTheStorm {
         kill_node(&mut cluster, schedule.victim).await?;
     }
@@ -247,10 +246,9 @@ async fn play_rate(schedule: Schedule, burst: usize) -> Test {
         ConfigOptions::default(),
     ))
     .await?;
-    let _responder = cluster.responder(schedule.survivor(), "warehouse", 16)?;
+    let responder = cluster.responder(schedule.survivor(), "warehouse", 16)?;
     let callers = live_callers(&cluster, schedule).await?;
-    let probe = callers.first().ok_or("no caller")?.clone();
-    cluster.until_serving(&probe).await?;
+    responder.until_ready(GRACE).await?;
     if schedule.when == When::BeforeTheStorm {
         kill_node(&mut cluster, schedule.victim).await?;
     }

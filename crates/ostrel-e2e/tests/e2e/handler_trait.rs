@@ -46,7 +46,7 @@ async fn a_retryable_declared_error_is_retried_and_the_call_ends_with_the_later_
     let cluster = cluster_with(retrying(3, retry_policy())).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::RetryableOnFirstAttempt.order_id("retry");
     let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
@@ -84,7 +84,7 @@ async fn a_declared_error_that_is_not_retryable_is_final_at_once_and_its_message
     let cluster = cluster_with(retrying(3, retry_policy())).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Refuse.order_id("refused");
     let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
@@ -108,9 +108,9 @@ async fn a_declared_error_that_is_not_retryable_is_final_at_once_and_its_message
 #[tokio::test(flavor = "multi_thread")]
 async fn a_generated_client_reads_a_final_declared_errors_message_flag_and_execution() -> Test {
     let cluster = cluster_serving_contracts(3).await?;
-    let _responder = cluster.responder(1, "warehouse", 2)?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Refuse.order_id("generated-final");
 
     let result = OrdersClient::new(&caller)
@@ -151,7 +151,7 @@ async fn a_generated_client_reads_a_retryable_declared_error_that_became_final_a
     let cluster = cluster_serving_shipping(3).await?;
     let responder = cluster.shipping_responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let parcel = Behaviour::RetryableDeclaredError.order_id("generated-retryable");
 
     let result = ShipmentsClient::new(&caller)
@@ -197,7 +197,7 @@ async fn a_handler_that_returns_its_cancellation_after_a_cancel_ends_the_call_ca
     let cluster = cluster_with(only_a_result_completes_a_call()).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::ReturnCancelled.order_id("cancelled");
     let handle = accepted(&caller, create_call(&order, LONG_CALL)?).await?;
     let call_id = handle.call_id();
@@ -242,7 +242,7 @@ async fn a_cancellation_returned_by_the_second_attempt_of_a_redelivered_call_end
     let cluster = cluster_with(with_tokens_out_of_reach_of_the_clock(on_a_manual_clock(1))).await?;
     let mut lost = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    lost.until_ready(GRACE).await?;
     let order = Behaviour::ReturnCancelled.order_id("redelivered-cancelled");
     let started = format!("started {order}");
     let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
@@ -323,7 +323,7 @@ async fn a_cancellation_a_handler_returns_though_nothing_cancelled_the_call_is_a
     let cluster = cluster_serving_contracts(3).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::CancelsUnasked.order_id("unasked");
     let handle = accepted(&caller, create_call(&order, LONG_CALL)?).await?;
     let call_id = handle.call_id();
@@ -367,7 +367,7 @@ async fn a_cancellation_returned_after_the_responders_own_stop_is_held_until_the
     let cluster = cluster_with(timing_out).await?;
     let responder = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::ReturnCancelled.order_id("own-stop");
     let started = format!("started {order}");
     let handle = accepted(&caller, order_call(Orders::AMEND, &order, LONGEST_CALL)?).await?;
@@ -422,7 +422,7 @@ async fn a_retryable_declared_error_of_an_op_that_retries_on_nothing_else_is_ret
     let cluster = cluster_with(retrying(3, retry_policy())).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::RetryableOnFirstAttempt.order_id("restock");
     let handle = accepted(&caller, order_call(Orders::RESTOCK, &order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
@@ -460,7 +460,7 @@ async fn a_retryable_declared_error_of_an_op_that_does_not_retry_on_it_is_final_
     let cluster = cluster_with(retrying(3, retry_policy())).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::RetryableOnFirstAttempt.order_id("amend");
     let first = accepted(&caller, order_call(Orders::AMEND, &order, LONGEST_CALL)?).await?;
     let first_id = first.call_id();
@@ -495,7 +495,7 @@ async fn a_cancellation_nobody_asked_for_is_a_failed_attempt_that_a_policy_retry
     let cluster = cluster_with(retrying(3, two_attempts)).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::CancelsUnasked.order_id("unasked-amend");
     let started = format!("started {order}");
     let handle = accepted(&caller, order_call(Orders::AMEND, &order, LONGEST_CALL)?).await?;
@@ -580,7 +580,7 @@ async fn a_handler_reads_its_attempt_deadline_and_the_errors_its_op_declares() -
     .await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::ReadContext.order_id("context");
     let handle = accepted(&caller, create_call(&order, LONG_CALL)?).await?;
 
@@ -597,7 +597,7 @@ async fn a_handler_of_an_op_with_no_attempt_timeout_reads_no_attempt_deadline() 
     let cluster = cluster_with(options(3)).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::ReadContext.order_id("untimed");
     let handle = accepted(&caller, create_call(&order, LONG_CALL)?).await?;
 
@@ -615,7 +615,7 @@ async fn an_op_keyed_by_an_integer_field_accepts_key_zero_and_deduplicates_two_c
     let cluster = cluster_serving_contracts(3).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let orders = OrdersClient::new(&caller);
 
     let first = orders.track(pb::TrackRequest { sequence: 0 }).await;
@@ -659,9 +659,9 @@ const SENT_AND_UNSERVED: (OutcomeCode, RejectReason, Executed) = (
 #[tokio::test(flavor = "multi_thread")]
 async fn a_generated_client_refuses_an_absent_key_of_every_shape_and_sends_a_present_one() -> Test {
     let cluster = cluster_serving_contracts(3).await?;
-    let _responder = cluster.responder(1, "warehouse", 2)?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let ledger = LedgerClient::new(&caller);
     let timeout = LONG_CALL;
 

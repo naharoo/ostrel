@@ -47,7 +47,7 @@ fn announce(notice: &str) -> Result<Call, Box<dyn Error>> {
 /// Runs the Broadcast the notice scripts to its end, read by its first caller, and reads what the cluster
 /// recorded of it.
 async fn finished_broadcast(notice: &str) -> Result<Finished, Box<dyn Error>> {
-    let (cluster, responders) = cluster_of_groups(&GROUPS, Notices::ANNOUNCE).await?;
+    let (cluster, responders) = cluster_of_groups(&GROUPS).await?;
     let caller = cluster.client(0).await?;
     let joining = cluster.client(1).await?;
     let handle = caller.start_broadcast(announce(notice)?).await?;
@@ -226,10 +226,10 @@ async fn a_finished_broadcast_with_a_failed_branch_is_attached_to_and_answers_th
 #[tokio::test(flavor = "multi_thread")]
 async fn a_finished_call_of_one_responder_is_attached_to_and_answers_its_outcome() -> Test {
     let cluster = cluster_serving_contracts(3).await?;
-    let _responder = cluster.responder(1, "warehouse", 2)?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
     let joining = cluster.client(2).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Answer.order_id("finished-unicast");
     let handle = accepted(&caller, issue_call(&order, LONG_CALL)?).await?;
     let call_id = handle.call_id();

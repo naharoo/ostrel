@@ -7,6 +7,7 @@ use ostrel_e2e::config_options::{ConfigOptions, KeyStatus, SigningKey};
 use ostrel_e2e::node_config::Extra;
 use ostrel_e2e::proxy::Proxy;
 use ostrel_e2e::raw_client::{RawClient, RawError};
+use ostrel_e2e::wait::GRACE;
 use ostrel_e2e::warehouse::invoice_number;
 use ostrel_proto::ostrel::gateway::v1::GetCallRequest;
 use serde_json::Value;
@@ -62,9 +63,8 @@ async fn tokens_signed_by_the_old_key_verify_on_every_node_through_both_rolling_
     .await?;
     let callers = Proxy::start(vec![cluster.data_address(0)]).await?;
     let responders = Proxy::start(vec![cluster.data_address(2)]).await?;
-    let _responder = cluster.responder_at(&responders.endpoint(), "warehouse", 4)?;
-    let caller = cluster.client_of(&callers.endpoint()).await?;
-    cluster.until_serving(&caller).await?;
+    let responder = cluster.responder_at(&responders.endpoint(), "warehouse", 4)?;
+    responder.until_ready(GRACE).await?;
     let old_token = cluster.raw_client(0).await?.token().to_owned();
     let promoted = [
         old.with_status(KeyStatus::VerifyOnly),

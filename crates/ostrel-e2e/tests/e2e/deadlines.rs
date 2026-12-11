@@ -67,7 +67,7 @@ async fn a_result_that_arrives_just_before_the_deadline_ends_the_call_ok_and_the
     let cluster = cluster_with(on_a_manual_clock(3, Duration::from_hours(3))).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("before");
     let handle = accepted(&caller, issue_call(&order, CALL_TIMEOUT)?).await?;
     let call_id = handle.call_id();
@@ -101,7 +101,7 @@ async fn a_result_that_arrives_after_the_deadline_is_recorded_as_the_outcome_and
     let cluster = cluster_with(on_a_manual_clock(3, Duration::from_hours(3))).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("after");
     let handle = accepted(&caller, issue_call(&order, CALL_TIMEOUT)?).await?;
     let call_id = handle.call_id();
@@ -145,7 +145,7 @@ async fn a_party_that_attached_with_a_shorter_deadline_gets_deadline_exceeded_wh
     let cluster = cluster_with(on_a_manual_clock(3, Duration::from_hours(3))).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("joined");
     let handle = accepted(&caller, issue_call(&order, CALL_TIMEOUT)?).await?;
     let call_id = handle.call_id();
@@ -191,7 +191,7 @@ async fn a_party_that_attached_with_a_deadline_after_the_calls_keeps_waiting_and
     let cluster = cluster_with(on_a_manual_clock(3, Duration::from_hours(3))).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("outliving");
     let handle = accepted(&caller, issue_call(&order, CALL_TIMEOUT)?).await?;
     let call_id = handle.call_id();
@@ -243,7 +243,7 @@ async fn a_call_whose_handler_holds_for_thirty_minutes_of_cluster_time_ends_ok_w
     let through_relay = FrameRelay::start(vec![cluster.data_address(1)]).await?;
     let mut responder = cluster.responder_through(&through_relay.endpoint(), 1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("half-an-hour");
     let handle = accepted(&caller, issue_call(&order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
@@ -297,7 +297,7 @@ async fn the_deadline_reaches_the_handler_on_another_node_long_before_its_next_h
     let cluster = cluster_with(on_a_manual_clock_with_rare_heartbeats(3)).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::AfterCancelled("never".to_owned()).order_id("deadline-fast-path");
     let handle = accepted(&caller, issue_call(&order, CALL_TIMEOUT)?).await?;
     let call_id = handle.call_id();
@@ -347,7 +347,7 @@ async fn a_deadline_that_passes_while_the_responder_has_no_session_reaches_its_h
     let through_relay = FrameRelay::start(vec![cluster.data_address(1)]).await?;
     let mut responder = cluster.responder_through(&through_relay.endpoint(), 1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::AfterCancelled("never".to_owned()).order_id("between-sessions");
     let handle = accepted(&caller, issue_call(&order, CALL_TIMEOUT)?).await?;
     responder
@@ -395,7 +395,7 @@ async fn a_responder_whose_wall_clock_is_an_hour_ahead_serves_a_call_to_its_end(
     let cluster = cluster_with(on_a_manual_clock(3, Duration::from_hours(3))).await?;
     let mut responder = cluster.responder_clock_ahead(1, "warehouse", 2, AN_HOUR)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::GateUnlessStopped("held".to_owned()).order_id("hour-ahead");
     let handle = accepted(&caller, issue_call(&order, CALL_TIMEOUT)?).await?;
     let call_id = handle.call_id();
@@ -437,7 +437,7 @@ async fn a_responder_whose_wall_clock_is_an_hour_behind_has_its_handler_stopped_
     let cluster = cluster_with(on_a_manual_clock(3, Duration::from_hours(3))).await?;
     let mut responder = cluster.responder_clock_behind(1, "warehouse", 2, AN_HOUR)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::AfterCancelled("never".to_owned()).order_id("hour-behind");
     let handle = accepted(&caller, issue_call(&order, A_FEW_SECONDS)?).await?;
     responder

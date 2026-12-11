@@ -12,7 +12,9 @@ use crate::cli::{
     CONTROL_TOKEN_VAR, Cli, Command, ConfigCommand, ContractArgs, ContractCommand, SecretCommand,
 };
 use crate::config_check::{self, BackendReach, ConfigProblems, Secrets};
-use crate::contract::{self, ContractAnswer, ContractEndpoint, ContractRefused};
+use crate::contract::{
+    self, ContractAcceptance, ContractAnswer, ContractEndpoint, ContractRefused,
+};
 use crate::io::Io;
 use crate::node::DecorateBackend;
 use crate::{keygen, secret_hash, version};
@@ -113,7 +115,8 @@ async fn contracted(
     let descriptor_set = contract::descriptor_set(&contract.files, &contract.proto_paths)?;
     if contract.offline {
         return contract::offline(&cli.config, &contract.package, &descriptor_set, &io.secrets)
-            .await;
+            .await
+            .map(ContractAcceptance::into_answer);
     }
     let url = contract::control_url(contract)?;
     let token = (io.secrets.env_var)(CONTROL_TOKEN_VAR)
@@ -130,6 +133,7 @@ async fn contracted(
         &token,
     )
     .await
+    .map(ContractAcceptance::into_answer)
 }
 
 pub async fn run(cli: &Cli, io: &mut Io<'_>) -> Exit {

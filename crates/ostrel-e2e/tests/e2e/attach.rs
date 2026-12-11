@@ -49,7 +49,7 @@ async fn a_client_that_did_not_make_the_call_cannot_attach_to_it_nor_read_it_and
     .await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let owner = cluster.client(0).await?;
-    cluster.until_serving(&owner).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("attach-rule");
     let handle = accepted(&owner, issue_call(&order, LONG_CALL)?).await?;
     let call_id = handle.call_id();
@@ -118,7 +118,7 @@ async fn the_client_that_made_a_call_attaches_to_it_from_any_node_and_is_answere
     let cluster = cluster_serving_contracts(3).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let owner = cluster.client(0).await?;
-    cluster.until_serving(&owner).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("owner-attach");
     let handle = accepted(&owner, issue_call(&order, LONG_CALL)?).await?;
     let call_id = handle.call_id();
@@ -225,7 +225,7 @@ async fn get_call_reads_each_way_a_call_can_end_with_the_outcome_it_ended_with()
     final_of(&mut nobody).await?;
     let responder = cluster.responder(1, "warehouse", 3)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let answered = accepted(&caller, issue_call("answered", LONG_CALL)?).await?;
     let answered_id = answered.call_id();
     answered.result().await;
@@ -320,7 +320,7 @@ async fn a_listener_that_hides_an_op_neither_reads_nor_attaches_to_its_call_and_
     let (cluster, hiding) = cluster_with_a_listener_that_hides_every_op().await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let owner = cluster.client(0).await?;
-    cluster.until_serving(&owner).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("hidden".to_owned()).order_id("hidden-attach");
     let handle = accepted(&owner, issue_call(&order, LONG_CALL)?).await?;
     let call_id = handle.call_id();
@@ -393,9 +393,9 @@ async fn a_listener_that_hides_an_op_neither_reads_nor_attaches_to_its_call_and_
 async fn a_listener_that_hides_an_op_still_neither_reads_attaches_to_nor_cancels_its_call_after_the_call_ended_ok()
 -> Test {
     let (cluster, hiding) = cluster_with_a_listener_that_hides_every_op().await?;
-    let _responder = cluster.responder(1, "warehouse", 2)?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
     let owner = cluster.client(0).await?;
-    cluster.until_serving(&owner).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Answer.order_id("hidden-finished");
     let handle = accepted(&owner, issue_call(&order, LONG_CALL)?).await?;
     let call_id = handle.call_id();

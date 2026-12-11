@@ -996,8 +996,10 @@ impl Cluster {
         }
     }
 
-    /// Waits until a responder serves the orders contract, which a call of an op nobody serves cannot tell
-    /// from a responder that has not registered yet: it asks the cheapest op until it is answered, and then
+    /// Waits until a responder that already reported itself ready serves again through the nodes as they are now,
+    /// as after a node died or restarted and the responder resumed or reopened its Session: the ready signal is
+    /// spent once, so only the node's own view shows it. A call of an op nobody serves cannot tell it from a
+    /// responder that has not registered yet: it asks the cheapest op until it is answered, and then
     /// until the Backend lists a credit for the op again, as [`Cluster::until_credits_advertised`] says.
     pub async fn until_serving(&self, client: &Client) -> Result<(), ClusterError> {
         let probe = billing::IssueRequest {

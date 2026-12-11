@@ -28,7 +28,7 @@ use crate::chaos_support::{seed_case, seeded_schedule, until_completed};
 use crate::support::{
     BROADCAST_FINAL_BOUND, LONGEST_CALL, Test, accepted_frame, branch_frames_of,
     broadcast_final_after, broadcast_final_of, broadcast_final_within,
-    cluster_serving_broadcast_with, on_a_manual_clock, triple, until_groups_serve,
+    cluster_serving_broadcast_with, on_a_manual_clock, triple,
     with_tokens_out_of_reach_of_the_clock,
 };
 
@@ -285,14 +285,15 @@ fn options() -> ostrel_e2e::cluster::ClusterOptions {
 /// A cluster with one responder in each group, each reaching it through the node the schedule says.
 async fn serving_groups(
     schedule: Schedule,
-    op: &str,
 ) -> Result<(Cluster, Vec<ResponderProcess>), Box<dyn std::error::Error>> {
     let cluster = cluster_serving_broadcast_with(options()).await?;
     let mut responders = Vec::new();
     for (group, name) in GROUPS.iter().enumerate() {
         responders.push(cluster.broadcast_responder(schedule.node_of_group(group), name, 2)?);
     }
-    until_groups_serve(&cluster, op, &GROUPS).await?;
+    for responder in &responders {
+        responder.until_ready(GRACE).await?;
+    }
     Ok((cluster, responders))
 }
 
@@ -365,7 +366,7 @@ async fn the_final(
 }
 
 async fn play(schedule: Schedule, plan: Plan) -> Test {
-    let (cluster, mut responders) = serving_groups(schedule, plan.op).await?;
+    let (cluster, mut responders) = serving_groups(schedule).await?;
     let [killed_script, first_script, second_script] = &plan.scripts;
     let notice = Behaviour::by_group(
         "collect",
@@ -482,7 +483,7 @@ async fn redelivered(case: usize) -> Test {
 }
 
 async fn play_redelivery(schedule: Schedule) -> Test {
-    let (cluster, mut responders) = serving_groups(schedule, Notices::REPLICATE).await?;
+    let (cluster, mut responders) = serving_groups(schedule).await?;
     let notice = Behaviour::by_group(
         "collect-redelivered",
         &[(group_name(schedule.killed), &held(Role::Killed))],
@@ -568,7 +569,7 @@ async fn a_broadcast_nothing_decides_fails_the_wait_for_its_final_frame_at_the_b
 -> Test {
     let schedule = schedule_of(&mut Chaos::seeded(COLLECT_SEEDS[0]));
     let plan = all();
-    let (cluster, responders) = serving_groups(schedule, plan.op).await?;
+    let (cluster, responders) = serving_groups(schedule).await?;
     let [killed_script, first_script, second_script] = &plan.scripts;
     let notice = Behaviour::by_group(
         "collect-undecided",

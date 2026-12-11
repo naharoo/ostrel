@@ -31,7 +31,7 @@ async fn a_call_reaches_its_responder_without_waiting_for_the_dispatch_grace() -
     let cluster = cluster_with(watchdog_far_away(3)).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
 
     let handle = accepted(&caller, issue_call("o-at-once", LONG_CALL)?).await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;

@@ -28,7 +28,7 @@ async fn a_call_whose_admitting_node_dies_right_after_accepting_it_runs_once_and
     let in_front_of_caller = Proxy::start(vec![cluster.data_address(0)]).await?;
     let responder = cluster.responder(1, "warehouse", 4)?;
     let caller = cluster.client_of(&in_front_of_caller.endpoint()).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let handle = accepted(&caller, issue_call("o-after-accept", LONG_CALL)?).await?;
 
     cluster.nodes[0].kill().await?;
@@ -56,7 +56,7 @@ async fn a_call_queued_on_a_node_that_dies_is_claimed_once_the_responder_has_a_c
     let in_front_of_caller = Proxy::start(vec![cluster.data_address(0)]).await?;
     let mut responder = cluster.responder(1, "warehouse", 1)?;
     let caller = cluster.client_of(&in_front_of_caller.endpoint()).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let occupying = Behaviour::Gate("credit".to_owned()).order_id("occupying");
     let occupied = accepted(&caller, issue_call(&occupying, LONG_CALL)?).await?;
     responder
@@ -86,7 +86,7 @@ async fn three_nodes_reaping_one_lost_responder_make_one_transition_between_them
     let cluster = cluster_with(on_a_manual_clock(3)).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Hang.order_id("o-reaped");
     let handle = accepted(&caller, issue_call(&order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
@@ -173,7 +173,7 @@ async fn a_reaper_claim_whose_answer_was_lost_is_repeated_and_ends_the_call_with
         .collect();
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Hang.order_id("o-claim-lost");
     let handle = accepted(&caller, issue_call(&order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();

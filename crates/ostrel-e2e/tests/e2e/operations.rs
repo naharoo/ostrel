@@ -33,7 +33,7 @@ async fn sigint_drains_a_node_as_sigterm_does_and_its_caller_moves_to_another_no
     let in_front_of_caller = Proxy::start(vec![cluster.data_address(0)]).await?;
     let mut responder = cluster.responder(1, "warehouse", 4)?;
     let caller = cluster.client_of(&in_front_of_caller.endpoint()).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("o-sigint");
     let handle = accepted(&caller, issue_call(&order, LONG_CALL_TIMEOUT)?).await?;
     responder
@@ -114,7 +114,7 @@ async fn a_call_survives_a_redis_that_stops_answering_for_less_than_a_lease_and_
     let cluster = cluster_with(through_relays()).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("o-paused");
     let handle = accepted(&caller, issue_call(&order, LONG_CALL_TIMEOUT)?).await?;
     let call_id = handle.call_id();
@@ -242,7 +242,7 @@ async fn a_redis_that_stops_answering_for_longer_than_a_lease_takes_every_nodes_
     let cluster = cluster_with(through_relays_on_a_manual_clock()).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let lease_ttl = cluster.timing().lease_ttl;
     let leased_until = cluster
         .redis
@@ -283,7 +283,7 @@ async fn an_at_most_once_call_whose_responder_lives_through_an_outage_longer_tha
     let cluster = cluster_with(through_relays_on_a_manual_clock()).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("o-outage-amo");
     let handle = accepted(&caller, issue_call(&order, LONG_CALL_TIMEOUT)?).await?;
     responder
@@ -314,7 +314,7 @@ async fn an_at_least_once_call_whose_responder_lives_through_an_outage_longer_th
     let cluster = cluster_with(through_relays_on_a_manual_clock()).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("o-outage-alo");
     let handle = accepted(&caller, create_call(&order, LONG_CALL_TIMEOUT)?).await?;
     let started = format!("started {order}");

@@ -4,7 +4,9 @@ use ostrel_auth::client::AccessTokenError;
 use ostrel_proto::identifiers::Ts;
 
 use super::*;
-use crate::test_support::{LOCAL_START_MICROS, access_token, client_auth, system_time};
+use crate::test_support::{
+    LOCAL_START_MICROS, access_token, client_auth, open_client_auth, system_time,
+};
 
 /// The fifteen minutes an access token of the test cluster lives.
 const TOKEN_TTL: Duration = Duration::from_mins(15);
@@ -131,5 +133,46 @@ fn an_expired_token_is_refused_before_the_renewing_one_is_read() {
     assert_eq!(
         token.renew("not-a-token", &auth, expires_at),
         Err(Unauthenticated::TokenExpired { expires_at })
+    );
+}
+
+#[test]
+fn a_hello_with_a_valid_token_authenticates_as_its_client() {
+    let token = access_token("orders-app", issued_at());
+
+    let session = SessionToken::authenticate(Some(&token), &client_auth(), issued_at());
+
+    assert_eq!(
+        session.map(|token| (token.client().id.clone(), token.expires_at())),
+        Ok(("orders-app".to_owned(), issued_at() + TOKEN_TTL))
+    );
+}
+
+#[test]
+fn a_hello_with_a_token_no_client_issued_is_refused_with_the_reason() {
+    let auth = client_auth();
+    let reason = auth
+        .validate_access_token("not-a-token", issued_at())
+        .expect_err("the token is not valid");
+
+    let session = SessionToken::authenticate(Some("not-a-token"), &auth, issued_at());
+
+    assert_eq!(session, Err(Rejection::ClientTokenInvalid(reason)));
+}
+
+#[test]
+fn a_hello_without_a_token_is_refused_where_the_cluster_authenticates_clients() {
+    let session = SessionToken::authenticate(None, &client_auth(), issued_at());
+
+    assert_eq!(session, Err(Rejection::ClientTokenMissing));
+}
+
+#[test]
+fn a_hello_without_a_token_is_the_client_dev_where_the_cluster_is_open() {
+    let session = SessionToken::authenticate(None, &open_client_auth(), issued_at());
+
+    assert_eq!(
+        session.map(|token| token.client().id.clone()),
+        Ok("dev".to_owned())
     );
 }

@@ -21,8 +21,7 @@ async fn a_call_the_node_refused_a_stream_for_ends_ok_on_a_fresh_connection_and_
     })
     .await?;
     let responder = cluster.responder(0, "warehouse", 2)?;
-    let direct = cluster.client(0).await?;
-    cluster.until_serving(&direct).await?;
+    responder.until_ready(GRACE).await?;
     let relay = Proxy::start(vec![cluster.data_address(0)]).await?;
     let caller = cluster.client_through(&relay.endpoint(), 0).await?;
     let first = Behaviour::Answer.order_id("refused-1");

@@ -55,9 +55,9 @@ fn cancel_of(call_id: CallId, reason: &str) -> CancelRequest {
 async fn cancelling_a_call_that_ended_ok_reports_its_outcome_and_its_result_and_changes_nothing()
 -> Test {
     let cluster = cluster_serving_contracts(3).await?;
-    let _responder = cluster.responder(1, "warehouse", 2)?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let handle = accepted(&caller, issue_call("finished", LONG_CALL)?).await?;
     let call_id = handle.call_id();
     assert_eq!(
@@ -169,7 +169,7 @@ async fn a_client_the_cancel_rule_does_not_name_is_told_the_call_is_unknown_and_
     .await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let owner = cluster.client(0).await?;
-    cluster.until_serving(&owner).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("foreign");
     let handle = accepted(&owner, issue_call(&order, LONG_CALL)?).await?;
     let call_id = handle.call_id();
@@ -250,7 +250,7 @@ async fn a_cancel_of_the_default_rule_by_another_client_is_refused_and_the_owner
     .await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let owner = cluster.client(0).await?;
-    cluster.until_serving(&owner).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("default-rule");
     let handle = accepted(&owner, issue_call(&order, LONG_CALL)?).await?;
     let call_id = handle.call_id();
@@ -286,7 +286,7 @@ async fn a_reason_longer_than_two_hundred_fifty_six_characters_is_refused_invali
     let cluster = cluster_serving_contracts(2).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("reason-limit");
     let handle = accepted(&caller, issue_call(&order, LONG_CALL)?).await?;
     let call_id = handle.call_id();
@@ -318,8 +318,7 @@ async fn a_reason_longer_than_two_hundred_fifty_six_characters_is_refused_invali
 async fn a_cancel_on_the_callers_stream_and_a_cancel_rpc_end_the_call_alike() -> Test {
     let cluster = cluster_serving_contracts(3).await?;
     let mut responder = cluster.responder(1, "warehouse", 3)?;
-    let sdk = cluster.client(0).await?;
-    cluster.until_serving(&sdk).await?;
+    responder.until_ready(GRACE).await?;
     let raw = cluster.raw_client(2).await?;
     let in_stream = Behaviour::AfterCancelled("never".to_owned()).order_id("in-stream");
     let standalone = Behaviour::AfterCancelled("never".to_owned()).order_id("standalone");
@@ -441,8 +440,7 @@ async fn a_cancel_sent_to_one_node_reaches_the_handler_on_another_node_long_befo
 -> Test {
     let cluster = cluster_with(with_rare_heartbeats(3)).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
-    let sdk = cluster.client(0).await?;
-    cluster.until_serving(&sdk).await?;
+    responder.until_ready(GRACE).await?;
     let raw = cluster.raw_client(2).await?;
     let order = Behaviour::AfterCancelled("never".to_owned()).order_id("fast-path");
     let mut call = raw.invoke();
@@ -564,8 +562,7 @@ async fn a_cancel_by_key_cannot_name_another_scopes_call_and_that_call_runs_to_i
     })
     .await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
-    let sdk = cluster.client(0).await?;
-    cluster.until_serving(&sdk).await?;
+    responder.until_ready(GRACE).await?;
     let mine = cluster.raw_client(0).await?;
     let theirs = cluster.raw_client_as(1, OTHER_CLIENT).await?;
     let order = Behaviour::Gate("scoped".to_owned()).order_id("other-scope");
@@ -689,7 +686,7 @@ async fn the_sdk_cannot_cancel_by_key_the_call_of_another_client_and_that_call_r
     .await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let mine = cluster.client(0).await?;
-    cluster.until_serving(&mine).await?;
+    responder.until_ready(GRACE).await?;
     let theirs = cluster.client_as(1, OTHER_CLIENT).await?;
     let order = Behaviour::Gate("scoped".to_owned()).order_id("sdk-other-scope");
     let running = accepted(&theirs, create_call(&order, LONG_CALL)?).await?;
@@ -732,8 +729,7 @@ async fn a_listener_that_hides_an_op_neither_cancels_its_call_by_key_nor_by_id_a
 -> Test {
     let (cluster, hiding) = cluster_with_a_listener_that_hides_every_op().await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
-    let sdk = cluster.client(0).await?;
-    cluster.until_serving(&sdk).await?;
+    responder.until_ready(GRACE).await?;
     let serving = cluster.raw_client(0).await?;
     let hides = cluster.raw_client(hiding).await?;
     let order = Behaviour::Gate("hidden".to_owned()).order_id("hidden-cancel");

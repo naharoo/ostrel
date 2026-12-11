@@ -34,7 +34,7 @@ async fn a_responder_with_two_credits_is_given_two_invocations_at_once_and_the_t
     .await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let orders: Vec<String> = ["first", "second", "third"]
         .into_iter()
         .map(|tag| Behaviour::Gate(format!("gate-{tag}")).order_id(tag))
@@ -107,7 +107,7 @@ async fn a_result_whose_acknowledgement_was_lost_is_not_sent_again_on_the_sessio
     let relay = FrameRelay::start(vec![cluster.data_address(1)]).await?;
     let responder = cluster.responder_through(&relay.endpoint(), 1, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let results_before = relay.count(Rpc::Session, Direction::ToNode, "Result")?;
     relay.swallow_next(Rpc::Session, Direction::ToClient, "ResultAck")?;
     let order = Behaviour::Answer.order_id("lost-ack");

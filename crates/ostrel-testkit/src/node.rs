@@ -11,7 +11,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use bytes::Bytes;
-use ostrel::contract::{ContractEndpoint, ContractRefused, through_control};
+use ostrel::contract::{ContractAcceptance, ContractEndpoint, ContractRefused, through_control};
 use ostrel::dev::settings::DevSettings;
 use ostrel::node::StartupAbort;
 use ostrel::node::embedding::{BoundPorts, Embedding, dev_embedded};
@@ -108,6 +108,16 @@ impl Node {
         clock: Arc<dyn Clock>,
     ) -> Result<Self, StartError> {
         let (embedding, bound) = Embedding::on(clock);
+        Self::start_embedded(settings, embedding, bound).await
+    }
+
+    /// A node on `settings` that runs as `embedding` says: on its clock, drawing from its draws and with its
+    /// Backend decorated. `bound` is the receiver [`Embedding::on`] returned with it.
+    pub async fn start_embedded(
+        settings: DevSettings,
+        embedding: Embedding,
+        bound: oneshot::Receiver<BoundPorts>,
+    ) -> Result<Self, StartError> {
         let (stop, stopped) = oneshot::channel::<()>();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -161,7 +171,7 @@ impl Node {
         &self,
         package: &str,
         descriptor_set: &'static [u8],
-    ) -> Result<String, PushError> {
+    ) -> Result<ContractAcceptance, PushError> {
         self.through_control(ContractEndpoint::Push, package, descriptor_set)
             .await
     }
@@ -171,7 +181,7 @@ impl Node {
         endpoint: ContractEndpoint,
         package: &str,
         descriptor_set: &'static [u8],
-    ) -> Result<String, PushError> {
+    ) -> Result<ContractAcceptance, PushError> {
         let control = self.control();
         let answered = within(
             "the contract push",
@@ -186,7 +196,7 @@ impl Node {
             ),
         )
         .await?;
-        Ok(answered?.line)
+        Ok(answered?)
     }
 
     /// A client of the node, authenticated as `testkit`.
@@ -324,8 +334,18 @@ pub enum StopError {
 }
 
 impl Responder {
-    /// Runs `serve`, which the test built through `Client::serve`, on a task of its own.
-    pub fn start(mut serve: Serve) -> Self {
+    /// Runs `serve`, which the test built through `Client::serve`, on a task of its own, and answers once the
+    /// node holds every registration of it, or fails with the reason the responder ended first, such as the
+    /// node's refusal.
+    pub async fn start(serve: Serve) -> Result<Self, StopError> {
+        let mut responder = Self::spawn(serve);
+        responder.until_ready().await?;
+        Ok(responder)
+    }
+
+    /// Runs `serve` on a task of its own without waiting for it: for a test that watches a responder end or
+    /// fail, or that waits for it itself.
+    pub fn spawn(mut serve: Serve) -> Self {
         let ready = serve.ready();
         let (stop, stopped) = oneshot::channel::<()>();
         let task = tokio::spawn(serve.run_until(async move {
@@ -373,3 +393,7 @@ impl Responder {
 #[cfg(test)]
 #[path = "node_test.rs"]
 mod node_test;
+
+#[cfg(test)]
+#[path = "node_draws_test.rs"]
+mod node_draws_test;

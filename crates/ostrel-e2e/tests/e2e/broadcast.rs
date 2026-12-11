@@ -40,7 +40,6 @@ use crate::support::{
     LONG_CALL, PAST_THE_AVOIDING, Test, accepted_frame, assert_frames_are_the_branches_of,
     broadcast_final_of, cancel_frame, cluster_serving_broadcast_with, cluster_serving_contracts,
     options, outcome_of, recorded, retry_policy, retrying, summed, triple, until_attempts_ended,
-    until_groups_serve,
 };
 use crate::waiting::until_in;
 
@@ -131,22 +130,22 @@ pub(crate) type Responders = Vec<ResponderProcess>;
 pub(crate) async fn cluster_of_groups_with(
     options: ClusterOptions,
     groups: &[&str],
-    op: &str,
 ) -> Result<(Cluster, Responders), Box<dyn Error>> {
     let cluster = cluster_serving_broadcast_with(options).await?;
     let mut responders = Vec::new();
     for (index, group) in groups.iter().enumerate() {
         responders.push(cluster.broadcast_responder(index + 1, group, 2)?);
     }
-    until_groups_serve(&cluster, op, groups).await?;
+    for responder in &responders {
+        responder.until_ready(GRACE).await?;
+    }
     Ok((cluster, responders))
 }
 
 pub(crate) async fn cluster_of_groups(
     groups: &[&str],
-    op: &str,
 ) -> Result<(Cluster, Responders), Box<dyn Error>> {
-    cluster_of_groups_with(options(groups.len() + 1), groups, op).await
+    cluster_of_groups_with(options(groups.len() + 1), groups).await
 }
 
 /// Waits until the handler of every responder has started on `notice`, so that no branch is queued when the
@@ -189,8 +188,7 @@ fn sorted(mut branches: Vec<Seen>) -> Vec<Seen> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_all_broadcast_whose_every_branch_answers_ends_ok_with_one_branch_per_group() -> Test {
-    let (cluster, responders) =
-        cluster_of_groups(&["east", "north", "south"], Notices::ANNOUNCE).await?;
+    let (cluster, responders) = cluster_of_groups(&["east", "north", "south"]).await?;
     let notice = Behaviour::Answer.order_id("all-answer");
 
     let mut call = raw_notice(&cluster, Notices::ANNOUNCE, &notice, CALL_TIMEOUT).await?;
@@ -229,8 +227,7 @@ async fn an_all_broadcast_whose_every_branch_answers_ends_ok_with_one_branch_per
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_all_broadcast_with_a_failing_branch_ends_incomplete_and_names_every_branch() -> Test {
-    let (cluster, _responders) =
-        cluster_of_groups(&["east", "north", "south"], Notices::ANNOUNCE).await?;
+    let (cluster, _responders) = cluster_of_groups(&["east", "north", "south"]).await?;
     let notice = Behaviour::by_group(
         "all-fails",
         &[("south", &Behaviour::Panic("south-broke".to_owned()))],
@@ -266,8 +263,7 @@ async fn an_all_broadcast_with_a_failing_branch_ends_incomplete_and_names_every_
 #[tokio::test(flavor = "multi_thread")]
 async fn a_first_ok_broadcast_ends_ok_at_the_first_answer_and_cancels_the_branches_still_running()
 -> Test {
-    let (cluster, mut responders) =
-        cluster_of_groups(&["east", "north", "south"], Notices::PROBE).await?;
+    let (cluster, mut responders) = cluster_of_groups(&["east", "north", "south"]).await?;
     let notice = Behaviour::by_group(
         "first-ok",
         &[
@@ -328,8 +324,7 @@ async fn a_first_ok_broadcast_ends_ok_at_the_first_answer_and_cancels_the_branch
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_quorum_broadcast_ends_ok_when_two_branches_answered_and_cancels_the_third() -> Test {
-    let (cluster, mut responders) =
-        cluster_of_groups(&["east", "north", "south"], Notices::CONFIRM).await?;
+    let (cluster, mut responders) = cluster_of_groups(&["east", "north", "south"]).await?;
     let notice = Behaviour::by_group(
         "quorum",
         &[
@@ -379,8 +374,7 @@ async fn a_quorum_broadcast_ends_ok_when_two_branches_answered_and_cancels_the_t
 #[tokio::test(flavor = "multi_thread")]
 async fn a_quorum_that_can_no_longer_be_reached_ends_incomplete_before_the_last_branch_answers()
 -> Test {
-    let (cluster, mut responders) =
-        cluster_of_groups(&["east", "north", "south"], Notices::CONFIRM).await?;
+    let (cluster, mut responders) = cluster_of_groups(&["east", "north", "south"]).await?;
     let notice = Behaviour::by_group(
         "quorum-lost",
         &[
@@ -453,8 +447,7 @@ async fn a_quorum_that_can_no_longer_be_reached_ends_incomplete_before_the_last_
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cancel_of_a_broadcast_reaches_every_branch() -> Test {
-    let (cluster, mut responders) =
-        cluster_of_groups(&["east", "north", "south"], Notices::ANNOUNCE).await?;
+    let (cluster, mut responders) = cluster_of_groups(&["east", "north", "south"]).await?;
     let notice = Behaviour::AfterCancelled("held".to_owned()).order_id("cancelled");
     let mut call = raw_notice(&cluster, Notices::ANNOUNCE, &notice, CALL_TIMEOUT).await?;
     for responder in &responders {
@@ -498,8 +491,7 @@ async fn a_cancel_of_a_broadcast_reaches_every_branch_long_before_the_next_heart
         },
         ..options(groups.len() + 1)
     };
-    let (cluster, mut responders) =
-        cluster_of_groups_with(rare_heartbeats, &groups, Notices::ANNOUNCE).await?;
+    let (cluster, mut responders) = cluster_of_groups_with(rare_heartbeats, &groups).await?;
     let notice = Behaviour::AfterCancelled("held".to_owned()).order_id("cancelled-at-once");
     let mut call = raw_notice(&cluster, Notices::ANNOUNCE, &notice, CALL_TIMEOUT).await?;
     for responder in &responders {
@@ -572,7 +564,7 @@ fn on_a_manual_clock(nodes: usize) -> ClusterOptions {
 async fn a_broadcast_at_its_deadline_with_a_branch_still_running_ends_incomplete_never_deadline_exceeded()
 -> Test {
     let (cluster, responders) =
-        cluster_of_groups_with(on_a_manual_clock(3), &["east", "north"], Notices::ANNOUNCE).await?;
+        cluster_of_groups_with(on_a_manual_clock(3), &["east", "north"]).await?;
     let notice = Behaviour::by_group("deadline", &[("north", &Behaviour::Hang)]);
     let mut call = raw_notice(
         &cluster,
@@ -623,8 +615,7 @@ const LONGEST_CALL: Duration = Duration::from_mins(31);
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_duplicate_of_a_running_broadcast_attaches_and_gets_the_same_final() -> Test {
-    let (cluster, mut responders) =
-        cluster_of_groups(&["east", "north"], Notices::REPLICATE).await?;
+    let (cluster, mut responders) = cluster_of_groups(&["east", "north"]).await?;
     let notice = Behaviour::Gate("held".to_owned()).order_id("duplicate");
     let mut original = raw_notice(&cluster, Notices::REPLICATE, &notice, CALL_TIMEOUT).await?;
     until_started(&responders, &notice).await?;
@@ -697,12 +688,8 @@ const TO_THE_UPPER_BOUND: Duration = Duration::from_secs(330);
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_branch_that_fails_retries_alone_and_the_other_branches_run_once() -> Test {
-    let (cluster, responders) = cluster_of_groups_with(
-        retrying(4, retry_policy()),
-        &["east", "north", "south"],
-        Notices::REPLICATE,
-    )
-    .await?;
+    let (cluster, responders) =
+        cluster_of_groups_with(retrying(4, retry_policy()), &["east", "north", "south"]).await?;
     let notice = Behaviour::by_group(
         "retry-alone",
         &[(
@@ -772,7 +759,9 @@ async fn a_branch_whose_responder_is_killed_is_redelivered_alone_and_the_other_b
     let east = cluster.broadcast_responder(1, "east", 2)?;
     let north = cluster.broadcast_responder(2, "north", 2)?;
     let mut lost = cluster.broadcast_responder(3, "south", 2)?;
-    until_groups_serve(&cluster, Notices::REPLICATE, &["east", "north", "south"]).await?;
+    for responder in [&east, &north, &lost] {
+        responder.until_ready(GRACE).await?;
+    }
     let notice = Behaviour::by_group(
         "redelivered",
         &[("south", &Behaviour::Gate("south-held".to_owned()))],
@@ -870,7 +859,7 @@ async fn a_broadcast_that_waits_takes_the_group_that_registers_during_the_wait_a
     east.event("the branch starting", &format!("started {notice}"), GRACE)
         .await?;
     let late = cluster.broadcast_responder(2, "north", 2)?;
-    until_groups_serve(&cluster, Notices::ANNOUNCE, &["east", "north"]).await?;
+    late.until_ready(GRACE).await?;
     east.release("held").await?;
     let done = broadcast_final_of(&mut call.stream).await?;
 
@@ -917,8 +906,7 @@ async fn a_broadcast_no_group_registers_for_ends_no_responders_at_the_end_of_its
 #[tokio::test(flavor = "multi_thread")]
 async fn a_duplicate_of_an_incomplete_broadcast_gets_the_cached_decided_result_and_runs_nothing()
 -> Test {
-    let (cluster, responders) =
-        cluster_of_groups(&["east", "north", "south"], Notices::REPLICATE).await?;
+    let (cluster, responders) = cluster_of_groups(&["east", "north", "south"]).await?;
     let notice = Behaviour::by_group(
         "dedup-incomplete",
         &[("south", &Behaviour::Panic("south-broke".to_owned()))],
@@ -947,8 +935,7 @@ async fn a_duplicate_of_an_incomplete_broadcast_gets_the_cached_decided_result_a
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_record_of_a_cancelled_broadcast_is_released_so_the_same_key_runs_anew() -> Test {
-    let (cluster, mut responders) =
-        cluster_of_groups(&["east", "north"], Notices::REPLICATE).await?;
+    let (cluster, mut responders) = cluster_of_groups(&["east", "north"]).await?;
     let notice = Behaviour::AfterCancelled("held".to_owned()).order_id("dedup-cancelled");
     let started = format!("started {notice}");
     let mut original = raw_notice(&cluster, Notices::REPLICATE, &notice, CALL_TIMEOUT).await?;
@@ -1005,12 +992,8 @@ fn one_slot_for(op: &str, nodes: usize) -> ClusterOptions {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_broadcast_holds_one_concurrency_slot_until_its_last_branch_ended() -> Test {
-    let (cluster, mut responders) = cluster_of_groups_with(
-        one_slot_for("Announce", 4),
-        &["east", "north", "south"],
-        Notices::ANNOUNCE,
-    )
-    .await?;
+    let (cluster, mut responders) =
+        cluster_of_groups_with(one_slot_for("Announce", 4), &["east", "north", "south"]).await?;
     let holder = Behaviour::AfterCancelled("held".to_owned()).order_id("slot-holder");
     let mut first = raw_notice(&cluster, Notices::ANNOUNCE, &holder, CALL_TIMEOUT).await?;
     until_started(&responders, &holder).await?;
@@ -1054,8 +1037,7 @@ async fn a_broadcast_holds_one_concurrency_slot_until_its_last_branch_ended() ->
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_branch_that_answers_ok_after_the_decision_changes_nothing_the_caller_reads() -> Test {
-    let (cluster, mut responders) =
-        cluster_of_groups(&["east", "north", "south"], Notices::PROBE).await?;
+    let (cluster, mut responders) = cluster_of_groups(&["east", "north", "south"]).await?;
     let notice = Behaviour::by_group(
         "late-ok",
         &[
@@ -1143,7 +1125,20 @@ async fn a_broadcast_that_found_no_group_and_backs_off_takes_the_group_registere
     .await?;
     until_in(&cluster, 0, call.call_id, WireState::Backoff).await?;
     let east = cluster.broadcast_responder(1, "east", 2)?;
-    until_groups_serve(&cluster, Notices::REMIND, &["east"]).await?;
+    east.until_ready(GRACE).await?;
+    let mut served_first = raw_notice(
+        &cluster,
+        Notices::REMIND,
+        &Behaviour::Answer.order_id("remind-served-first"),
+        LONGEST_CALL_ON_THE_CLOCK,
+    )
+    .await?;
+    bounded(
+        "the serving Broadcast ending",
+        GRACE,
+        broadcast_final_of(&mut served_first.stream),
+    )
+    .await??;
 
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
@@ -1253,7 +1248,7 @@ async fn admits(cluster: &Cluster) -> Result<f64, Box<dyn Error>> {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_broadcast_throttled_at_admission_is_waited_out_and_runs_every_branch_once() -> Test {
     let (cluster, mut responders) =
-        cluster_of_groups_with(throttling_alerts(3), &["east", "north"], Notices::ALERT).await?;
+        cluster_of_groups_with(throttling_alerts(3), &["east", "north"]).await?;
     let held = Behaviour::Gate("held".to_owned());
     let holder = held.order_id("holder");
     let waiter = Behaviour::Answer.order_id("waiter");
@@ -1401,8 +1396,7 @@ fn two_held(tag: &str) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_caller_of_a_broadcast_is_sent_a_branch_frame_as_each_branch_ends_before_the_one_that_ends_it()
 -> Test {
-    let (cluster, mut responders) =
-        cluster_of_groups(&["east", "north", "south"], Notices::ANNOUNCE).await?;
+    let (cluster, mut responders) = cluster_of_groups(&["east", "north", "south"]).await?;
     let notice = two_held("branch-frames");
 
     let mut call = raw_notice(&cluster, Notices::ANNOUNCE, &notice, CALL_TIMEOUT).await?;
@@ -1448,8 +1442,7 @@ async fn a_caller_of_a_broadcast_is_sent_a_branch_frame_as_each_branch_ends_befo
 #[tokio::test(flavor = "multi_thread")]
 async fn a_caller_attached_to_a_broadcast_in_flight_is_sent_the_branch_that_ended_and_then_the_rest()
 -> Test {
-    let (cluster, mut responders) =
-        cluster_of_groups(&["east", "north", "south"], Notices::ANNOUNCE).await?;
+    let (cluster, mut responders) = cluster_of_groups(&["east", "north", "south"]).await?;
     let notice = two_held("branch-frames-attached");
     let mut call = raw_notice(&cluster, Notices::ANNOUNCE, &notice, CALL_TIMEOUT).await?;
     let east = next_branch(&mut call.stream).await?;
@@ -1490,8 +1483,7 @@ async fn a_caller_attached_to_a_broadcast_in_flight_is_sent_the_branch_that_ende
 #[tokio::test(flavor = "multi_thread")]
 async fn a_caller_that_does_not_list_broadcast_is_sent_the_final_frame_alone_with_every_branch()
 -> Test {
-    let (cluster, mut responders) =
-        cluster_of_groups(&["east", "north"], Notices::ANNOUNCE).await?;
+    let (cluster, mut responders) = cluster_of_groups(&["east", "north"]).await?;
     let notice = Behaviour::by_group(
         "branch-frames-declined",
         &[("north", &Behaviour::Gate("north-held".to_owned()))],
@@ -1533,8 +1525,7 @@ async fn a_caller_that_does_not_list_broadcast_is_sent_the_final_frame_alone_wit
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_branch_that_failed_is_sent_with_its_failure_and_no_response() -> Test {
-    let (cluster, mut responders) =
-        cluster_of_groups(&["east", "south", "west"], Notices::ANNOUNCE).await?;
+    let (cluster, mut responders) = cluster_of_groups(&["east", "south", "west"]).await?;
     let notice = Behaviour::by_group(
         "branch-frames-failed",
         &[
@@ -1587,12 +1578,8 @@ async fn a_branch_that_failed_is_sent_with_its_failure_and_no_response() -> Test
 #[tokio::test(flavor = "multi_thread")]
 async fn a_branch_that_retries_is_sent_once_at_its_end_and_not_for_the_attempt_that_failed() -> Test
 {
-    let (cluster, mut responders) = cluster_of_groups_with(
-        retrying(4, retry_policy()),
-        &["east", "south", "west"],
-        Notices::REPLICATE,
-    )
-    .await?;
+    let (cluster, mut responders) =
+        cluster_of_groups_with(retrying(4, retry_policy()), &["east", "south", "west"]).await?;
     let notice = Behaviour::by_group(
         "branch-frames-retry",
         &[
@@ -1674,8 +1661,7 @@ fn cancelled_by_the_collect(group: &str) -> Seen {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_first_ok_broadcast_sends_the_deciding_branch_and_the_ones_it_cancelled_as_frames_before_the_final()
 -> Test {
-    let (cluster, mut responders) =
-        cluster_of_groups(&["east", "north", "south"], Notices::PROBE).await?;
+    let (cluster, mut responders) = cluster_of_groups(&["east", "north", "south"]).await?;
     let notice = first_ok_notice("first-ok-frames");
 
     let mut call = raw_notice(&cluster, Notices::PROBE, &notice, CALL_TIMEOUT).await?;
@@ -1716,8 +1702,7 @@ async fn a_first_ok_broadcast_sends_the_deciding_branch_and_the_ones_it_cancelle
 #[tokio::test(flavor = "multi_thread")]
 async fn a_caller_that_attaches_after_the_decision_is_sent_every_branch_and_then_the_final() -> Test
 {
-    let (cluster, mut responders) =
-        cluster_of_groups(&["east", "north", "south"], Notices::PROBE).await?;
+    let (cluster, mut responders) = cluster_of_groups(&["east", "north", "south"]).await?;
     let notice = first_ok_notice("first-ok-attached-after");
     let mut call = raw_notice(&cluster, Notices::PROBE, &notice, CALL_TIMEOUT).await?;
     until_started(&responders, &notice).await?;
@@ -1762,7 +1747,9 @@ async fn cluster_of_groups_serving_notices(
     for (index, group) in groups.iter().enumerate() {
         responders.push(cluster.notices_responder(index + 1, group, 2)?);
     }
-    until_groups_serve(&cluster, OrdersNotices::ANNOUNCE, groups).await?;
+    for responder in &responders {
+        responder.until_ready(GRACE).await?;
+    }
     Ok((cluster, responders))
 }
 

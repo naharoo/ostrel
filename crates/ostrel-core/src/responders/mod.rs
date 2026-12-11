@@ -397,6 +397,7 @@ impl<'a> ResponderSessions<'a> {
             GroupDraw::UNIFORM,
         )
         .backing_off_by(self.backoff)
+        .drawing_span_ids_by(self.span_ids)
         .arming_retries_on(self.retries.clone());
         for op in ops {
             if let Err(error) = dispatcher.dispatch_waiting(op).await {

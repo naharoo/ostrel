@@ -10,9 +10,7 @@ use ostrel_sdk::Completion;
 use ostrel_testkit::example_contract::Orders;
 
 use crate::quotas::{quota_options, rate_quota, slots_quota};
-use crate::support::{
-    LEASE_TTL, LONGEST_CALL, Test, accepted, cluster_with, move_call, options, until_groups_serve,
-};
+use crate::support::{LEASE_TTL, LONGEST_CALL, Test, accepted, cluster_with, move_call, options};
 
 const CALLS: usize = 8;
 
@@ -39,7 +37,7 @@ fn unquoted() -> ClusterOptions {
 async fn every_call_reaches_a_live_responder(cluster_options: ClusterOptions) -> Test {
     let cluster = cluster_with(cluster_options).await?;
     let mut killed = cluster.responder(0, "warehouse", 1)?;
-    until_groups_serve(&cluster, Orders::MOVE, &["warehouse"]).await?;
+    killed.until_ready(GRACE).await?;
     let caller = cluster.client(0).await?;
     let gate = Behaviour::Gate("never-released".to_owned());
     let _held = accepted(&caller, move_call(&gate, "dead-holder", LONGEST_CALL)?).await?;

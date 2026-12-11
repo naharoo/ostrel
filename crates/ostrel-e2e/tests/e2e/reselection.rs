@@ -13,8 +13,7 @@ use ostrel_sdk::Completion;
 use ostrel_testkit::example_contract::Orders;
 
 use crate::support::{
-    LEASE_TTL, LONGEST_CALL, Test, accepted, cluster_with, move_call, options, outcome_of,
-    recorded, until_groups_serve,
+    LEASE_TTL, LONGEST_CALL, Test, accepted, cluster_with, move_call, options, outcome_of, recorded,
 };
 
 /// Short enough that the heartbeat after the claim of the first call tells the Backend its Responder has no
@@ -76,7 +75,7 @@ async fn a_call_queued_in_a_group_whose_responder_died_in_its_lease_ends_ok_in_t
     .await?;
     let caller = cluster.client(0).await?;
     let mut live = cluster.responder(0, "live", 1)?;
-    until_groups_serve(&cluster, Orders::MOVE, &["live"]).await?;
+    live.until_ready(GRACE).await?;
     let gate = Behaviour::Gate("live-held".to_owned());
     let held_order = gate.order_id("holder");
     let _held = accepted(&caller, move_call(&gate, "holder", LONGEST_CALL)?).await?;
@@ -87,7 +86,7 @@ async fn a_call_queued_in_a_group_whose_responder_died_in_its_lease_ends_ok_in_t
     )
     .await?;
     let mut doomed = cluster.responder(0, "doomed", 2)?;
-    until_groups_serve(&cluster, Orders::MOVE, &["doomed", "live"]).await?;
+    doomed.until_ready(GRACE).await?;
     until_credits_are(
         &cluster,
         &[0, 2],

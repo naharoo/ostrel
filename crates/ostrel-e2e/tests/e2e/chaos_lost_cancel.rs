@@ -24,7 +24,7 @@ use crate::chaos_support::{seed_case, seeded_schedule, until_completed};
 use crate::support::{
     LONGEST_CALL, Test, accepted, accepted_frame, broadcast_final_of, cancel_frame,
     cluster_serving_broadcast_with, cluster_with, create_call, on_a_manual_clock, triple,
-    until_groups_serve, with_tokens_out_of_reach_of_the_clock,
+    with_tokens_out_of_reach_of_the_clock,
 };
 
 const NODES: usize = 4;
@@ -100,7 +100,7 @@ async fn unicast(schedule: Schedule) -> Test {
     let interventions = Interventions::in_dir(cluster.dir().to_path_buf());
     let mut responder = cluster.responder(schedule.dropping_node, "warehouse", 4)?;
     let caller = cluster.client(schedule.caller_node).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::AfterCancelled("held".to_owned()).order_id("lost-cancel");
     let first = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
     let call_id = first.call_id();
@@ -151,7 +151,9 @@ async fn broadcast(schedule: Schedule) -> Test {
         let node = (schedule.dropping_node + group) % NODES;
         responders.push(cluster.broadcast_responder(node, name, 2)?);
     }
-    until_groups_serve(&cluster, Notices::ANNOUNCE, &GROUPS).await?;
+    for responder in &responders {
+        responder.until_ready(GRACE).await?;
+    }
     let notice = Behaviour::AfterCancelled("held".to_owned()).order_id("lost-cancel");
     let client = cluster.raw_client(schedule.caller_node).await?;
     let mut stream = client.invoke();

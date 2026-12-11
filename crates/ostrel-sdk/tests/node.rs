@@ -96,14 +96,14 @@ async fn a_generated_call_reaches_the_handler_served_on_a_node_with_a_manual_clo
     let client = node.client().await?;
     let calls = CallLog::new();
     let handlers = Warehouse(calls.clone()).handlers()?;
-    let mut responder = Responder::start(
+    let responder = Responder::start(
         client
             .serve(handlers)
             .only(&[Orders::CANCEL, Orders::MOVE])
             .group("warehouse")
             .capacity(1),
-    );
-    responder.until_ready().await?;
+    )
+    .await?;
 
     let request = pb::CancelOrderRequest {
         order_id: "o-1".to_owned(),

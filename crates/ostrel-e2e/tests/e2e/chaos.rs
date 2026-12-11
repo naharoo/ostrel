@@ -19,7 +19,7 @@ async fn the_nodes_of_both_the_caller_and_the_responder_die_and_a_third_node_car
     let in_front_of_responder = Proxy::start(vec![cluster.data_address(1)]).await?;
     let mut responder = cluster.responder_at(&in_front_of_responder.endpoint(), "warehouse", 4)?;
     let caller = cluster.client_of(&in_front_of_caller.endpoint()).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("o-chaos-1");
     let handle = accepted(&caller, issue_call(&order, LONG_CALL_TIMEOUT)?).await?;
     responder
@@ -45,7 +45,7 @@ async fn a_responder_that_resumed_on_another_node_is_given_the_calls_made_after_
     let in_front_of_responder = Proxy::start(vec![cluster.data_address(1)]).await?;
     let responder = cluster.responder_at(&in_front_of_responder.endpoint(), "warehouse", 4)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
 
     cluster.nodes[1].kill().await?;
     in_front_of_responder.point_at(vec![cluster.data_address(2)]);
@@ -270,7 +270,7 @@ mod no_call_is_lost {
             let responder =
                 cluster.responder_at(&responder_front.endpoint(), "warehouse", credits)?;
             let caller = cluster.client_of(&caller_front.endpoint()).await?;
-            cluster.until_serving(&caller).await?;
+            responder.until_ready(GRACE).await?;
             Ok(Self {
                 schedule,
                 cluster,
@@ -763,7 +763,7 @@ mod no_second_execution {
             Proxy::start(vec![cluster.data_address(schedule.responder_node())]).await?;
         let responder = cluster.responder_at(&responder_front.endpoint(), "warehouse", 4)?;
         let caller = cluster.client_of(&caller_front.endpoint()).await?;
-        cluster.until_serving(&caller).await?;
+        responder.until_ready(GRACE).await?;
         let duplicator = cluster.client_of(&duplicate_front.endpoint()).await?;
         let behaviour = match schedule.point {
             Point::CancelledAndIgnored => Behaviour::AfterCancelled("held".to_owned()),
@@ -1090,7 +1090,7 @@ mod no_second_execution {
         let mut responder = cluster.responder((schedule.first_node + 1) % NODES, "warehouse", 4)?;
         let caller = cluster.client(schedule.first_node).await?;
         let duplicator = cluster.client(schedule.duplicate_node).await?;
-        cluster.until_serving(&caller).await?;
+        responder.until_ready(GRACE).await?;
         let order = Behaviour::AfterCancelled("held".to_owned()).order_id("graced");
         let started = format!("started {order}");
         let call = || create_call(&order, LONGEST_CALL);
@@ -1557,8 +1557,7 @@ mod exact_quotas {
         for node in 0..NODES {
             everyone.push(cluster.client(node).await?);
         }
-        let probe = everyone.first().ok_or("no caller")?.clone();
-        cluster.until_serving(&probe).await?;
+        responder.until_ready(GRACE).await?;
         let (known, held_by_the_victim, held_tags) =
             admit_in_order(&cluster, schedule, &everyone, &responder).await?;
         if schedule.when == When::Before {
@@ -1647,10 +1646,9 @@ mod exact_quotas {
         );
         options.extra.interference = true;
         let mut cluster = cluster_with(options).await?;
-        let _responder = cluster.responder(survivor_of(schedule.victim), "warehouse", 16)?;
+        let responder = cluster.responder(survivor_of(schedule.victim), "warehouse", 16)?;
         let callers = live_callers(&cluster, schedule).await?;
-        let probe = callers.first().ok_or("no caller")?.clone();
-        cluster.until_serving(&probe).await?;
+        responder.until_ready(GRACE).await?;
         if schedule.when == When::Before {
             kill_node(&mut cluster, schedule.victim).await?;
         }
