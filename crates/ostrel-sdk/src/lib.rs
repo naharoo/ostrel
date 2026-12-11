@@ -46,6 +46,7 @@ mod resubmission;
 mod rpc_code;
 mod runtime_range;
 pub mod snapshot;
+pub mod time;
 pub mod token;
 mod transport;
 
@@ -84,6 +85,7 @@ pub use crate::responder::serve::{Ready, Serve, ServeError};
 pub use crate::rpc_code::RpcCode;
 pub use crate::runtime_range::require_runtime;
 pub use crate::snapshot::{CallSnapshot, CallState};
+pub use crate::time::{Elapsed, Moment, Sleep, Time, TimeSource};
 pub use crate::token::TokenError;
 pub use crate::transport::ConnectError;
 pub use futures_core::Stream;
@@ -95,5 +97,7 @@ pub use ostrel_proto::identifiers;
 /// The checked literals a generated stub builds its op ids with.
 pub use ostrel_proto::{content_hash, op_id};
 
+#[cfg(test)]
+mod manual_time;
 #[cfg(test)]
 mod test_support;

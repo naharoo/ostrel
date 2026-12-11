@@ -1,0 +1,106 @@
+use super::*;
+
+use std::pin::pin;
+
+const WAIT: &str = "sdk-test-wait";
+const OTHER: &str = "sdk-test-other";
+
+fn secs(seconds: u64) -> Duration {
+    Duration::from_secs(seconds)
+}
+
+fn is_ready<F: Future<Output = ()>>(future: &mut Pin<&mut F>) -> bool {
+    matches!(
+        future.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+        Poll::Ready(())
+    )
+}
+
+#[test]
+fn a_timer_is_asleep_only_once_it_is_polled_and_until_the_clock_reaches_it() {
+    let manual = ManualTime::new();
+    let time = manual.time();
+    let mut sleep = time.sleep(WAIT, secs(3));
+    let mut sleep = pin!(sleep.as_mut());
+    assert_eq!(manual.asleep(WAIT), 0);
+    assert!(!is_ready(&mut sleep));
+    assert_eq!(manual.asleep(WAIT), 1);
+    assert_eq!(manual.asleep(OTHER), 0);
+    manual.advance(secs(2));
+    assert!(!is_ready(&mut sleep));
+    assert_eq!(manual.asleep(WAIT), 1);
+    manual.advance(secs(1));
+    assert!(is_ready(&mut sleep));
+    assert_eq!(manual.asleep(WAIT), 0);
+}
+
+#[test]
+fn a_timer_that_is_dropped_is_no_longer_asleep() {
+    let manual = ManualTime::new();
+    let time = manual.time();
+    {
+        let mut sleep = time.sleep(WAIT, secs(3));
+        let mut sleep = pin!(sleep.as_mut());
+        assert!(!is_ready(&mut sleep));
+        assert_eq!(manual.asleep(WAIT), 1);
+    }
+    assert_eq!(manual.asleep(WAIT), 0);
+}
+
+#[test]
+fn the_moments_timers_are_due_at_are_listed_earliest_first_by_name() {
+    let manual = ManualTime::new();
+    let time = manual.time();
+    let mut late = time.sleep(WAIT, secs(9));
+    let mut early = time.sleep(WAIT, secs(2));
+    let mut elsewhere = time.sleep(OTHER, secs(1));
+    let (mut late, mut early, mut elsewhere) =
+        (pin!(late.as_mut()), pin!(early.as_mut()), pin!(elsewhere.as_mut()));
+    assert!(!is_ready(&mut late));
+    assert!(!is_ready(&mut early));
+    assert!(!is_ready(&mut elsewhere));
+    assert_eq!(
+        manual.due(WAIT),
+        vec![Moment::after_start(secs(2)), Moment::after_start(secs(9))]
+    );
+    assert_eq!(manual.due(OTHER), vec![Moment::after_start(secs(1))]);
+}
+
+#[test]
+fn an_advance_wakes_only_the_timers_it_reaches() {
+    let manual = ManualTime::new();
+    let time = manual.time();
+    let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    struct Counting(Arc<std::sync::atomic::AtomicUsize>);
+    impl std::task::Wake for Counting {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let waker = Waker::from(Arc::new(Counting(Arc::clone(&woken))));
+    let mut context = Context::from_waker(&waker);
+    let mut near = time.sleep(WAIT, secs(1));
+    let mut far = time.sleep(WAIT, secs(5));
+    assert!(near.as_mut().poll(&mut context).is_pending());
+    assert!(far.as_mut().poll(&mut context).is_pending());
+    manual.advance(secs(2));
+    assert_eq!(woken.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn until_asleep_completes_once_the_count_of_timers_named_is_exactly_the_one_asked_for() {
+    let manual = ManualTime::new();
+    let time = manual.time();
+    let mut first = time.sleep(WAIT, secs(3));
+    let mut second = time.sleep(WAIT, secs(4));
+    let first_polled = is_ready(&mut pin!(first.as_mut()));
+    assert!(!first_polled);
+    tokio::select! {
+        biased;
+        () = manual.until_asleep(WAIT, 1) => {}
+        () = std::future::pending::<()>() => {}
+    }
+    let mut second = pin!(second.as_mut());
+    assert!(!is_ready(&mut second));
+    manual.until_asleep(WAIT, 2).await;
+}
