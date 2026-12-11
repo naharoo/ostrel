@@ -8,7 +8,11 @@ use std::process::Command;
 use std::{
     io::{BufRead as _, BufReader},
     process::Stdio,
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::Duration,
 };
 
@@ -75,6 +79,27 @@ fn a_profiling_build_writes_the_file_the_variable_names_when_the_command_ends() 
     Ok(())
 }
 
+/// A node process that is killed when the test ends, however it ends, unless its exit was seen.
+#[cfg(feature = "profiling")]
+struct RunningNode {
+    pid: u32,
+    exited: Arc<AtomicBool>,
+}
+
+#[cfg(feature = "profiling")]
+impl Drop for RunningNode {
+    fn drop(&mut self) {
+        if !self.exited.load(Ordering::SeqCst) {
+            drop(
+                Command::new("kill")
+                    .arg("-KILL")
+                    .arg(self.pid.to_string())
+                    .status(),
+            );
+        }
+    }
+}
+
 #[cfg(feature = "profiling")]
 #[test]
 fn a_dev_node_stopped_with_sigterm_exits_zero_and_leaves_its_profile_as_folded_stacks() -> Ok {
@@ -83,7 +108,7 @@ fn a_dev_node_stopped_with_sigterm_exits_zero_and_leaves_its_profile_as_folded_s
     let config = directory.join("dev.yaml");
     std::fs::write(&config, DEV_CONFIG)?;
     let profile = directory.join("node.folded");
-    let mut node = Command::new(OSTREL)
+    let mut child = Command::new(OSTREL)
         .arg("--config")
         .arg(&config)
         .arg("dev")
@@ -92,8 +117,12 @@ fn a_dev_node_stopped_with_sigterm_exits_zero_and_leaves_its_profile_as_folded_s
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
-    let pid = node.id();
-    let stdout = node
+    let exited = Arc::new(AtomicBool::new(false));
+    let node = RunningNode {
+        pid: child.id(),
+        exited: Arc::clone(&exited),
+    };
+    let stdout = child
         .stdout
         .take()
         .ok_or("the node has no standard output")?;
@@ -105,42 +134,31 @@ fn a_dev_node_stopped_with_sigterm_exits_zero_and_leaves_its_profile_as_folded_s
             }
         }
     });
+    let (ended, exit) = mpsc::channel();
+    let _waiter = std::thread::spawn(move || {
+        let waited = child.wait();
+        exited.store(true, Ordering::SeqCst);
+        drop(ended.send(waited));
+    });
     let mut printed = Vec::new();
     loop {
         match lines.recv_timeout(BOUND) {
             Ok(line) if line.contains("this node is ready") => break,
             Ok(line) => printed.push(line),
             Err(stalled) => {
-                drop(
-                    Command::new("kill")
-                        .arg("-KILL")
-                        .arg(pid.to_string())
-                        .status(),
-                );
                 return Err(format!("the node was not ready ({stalled}): {printed:#?}").into());
             }
         }
     }
-    let (exited, exit) = mpsc::channel();
-    let _waiter = std::thread::spawn(move || drop(exited.send(node.wait())));
 
     let sent = Command::new("kill")
         .arg("-TERM")
-        .arg(pid.to_string())
+        .arg(node.pid.to_string())
         .status()?;
-    assert!(sent.success(), "kill -TERM {pid} failed");
-    let status = match exit.recv_timeout(BOUND) {
-        Ok(waited) => waited?,
-        Err(stalled) => {
-            drop(
-                Command::new("kill")
-                    .arg("-KILL")
-                    .arg(pid.to_string())
-                    .status(),
-            );
-            return Err(format!("the node did not exit after SIGTERM ({stalled})").into());
-        }
-    };
+    assert!(sent.success(), "kill -TERM {} failed", node.pid);
+    let status = exit
+        .recv_timeout(BOUND)
+        .map_err(|stalled| format!("the node did not exit after SIGTERM ({stalled})"))??;
 
     assert_eq!(status.code(), Some(0), "{status:?}");
     let text = std::fs::read_to_string(&profile)?;

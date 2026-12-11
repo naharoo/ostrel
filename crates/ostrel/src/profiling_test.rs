@@ -173,37 +173,6 @@ mod sampling {
         assert_ne!(counter, 0);
     }
 
-    /// A fixed amount of copying, a few seconds of CPU: with libc blocked almost every sample of it is dropped, so
-    /// no count of samples can be waited for.
-    #[inline(never)]
-    fn copy_a_fixed_amount(profiler: &Profiler) -> String {
-        let from = vec![7u8; 1 << 20];
-        let mut to = vec![0u8; 1 << 20];
-        for _ in 0..100_000 {
-            to.copy_from_slice(std::hint::black_box(&from));
-            std::hint::black_box(&mut to);
-        }
-        profiler.folded().unwrap()
-    }
-
-    /// A sample whose leaf is libc names no frame of its own (libc's copy routine has no symbol the profiler
-    /// resolves), so the frame under `copy_from_slice` is the profiler's own handler.
-    fn is_a_sample_inside_a_copy(line: &str) -> bool {
-        const COPYING: &str =
-            "ostrel::profiling::profiling_test::sampling::copy_until_a_sample_is_inside_libc";
-        let stack = line.rsplit_once(' ').map_or("", |(stack, _)| stack);
-        let frames: Vec<&str> = stack.split(';').collect();
-        frames
-            .iter()
-            .position(|frame| *frame == COPYING)
-            .is_some_and(|at| {
-                frames.get(at + 1) == Some(&"<[u8]>::copy_from_slice")
-                    && frames
-                        .get(at + 2)
-                        .is_some_and(|below| below.starts_with("<pprof::backtrace"))
-            })
-    }
-
     const COPYING: &str = "ostrel::profiling::profiling_test::sampling::copy_for_samples";
     const COPYING_FIXED: &str = "ostrel::profiling::profiling_test::sampling::copy_a_fixed_amount";
 
@@ -233,6 +202,19 @@ mod sampling {
                 "{own} samples of {wanted} within two minutes of CPU"
             );
         }
+    }
+
+    /// A fixed amount of copying, a few seconds of CPU: with libc blocked almost every sample of it is dropped, so
+    /// no count of samples can be waited for.
+    #[inline(never)]
+    fn copy_a_fixed_amount(profiler: &Profiler) -> String {
+        let from = vec![7u8; 1 << 20];
+        let mut to = vec![0u8; 1 << 20];
+        for _ in 0..100_000 {
+            to.copy_from_slice(std::hint::black_box(&from));
+            std::hint::black_box(&mut to);
+        }
+        profiler.folded().unwrap()
     }
 
     /// A sample whose leaf is libc names no frame of its own (libc's copy routine has no symbol the profiler
