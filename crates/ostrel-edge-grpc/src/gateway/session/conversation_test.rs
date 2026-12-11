@@ -3425,3 +3425,57 @@ async fn a_result_is_booked_in_the_session_before_its_acknowledgement_is_written
     );
     session.hang_up();
 }
+
+/// One round of a step that ended and a frame that was read both being ready when the loop goes back to its wait:
+/// the loop is held inside the write of an acknowledgement that nothing reads, the claim in flight is let go, a
+/// `ReAuth` is sent, and the frames are then read. The frames of the Session in the order they were written.
+async fn frames_when_a_step_and_a_frame_are_ready_together() -> Vec<Option<Server>> {
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    for _ in 0..=FRAME_BUFFER {
+        node.will_complete(Ok(()));
+    }
+    node.will_claim(Ok(vec![claimed(attempt.clone())]))
+        .will_renew_token(Ok(session_token()));
+    let claims = node.will_hold_the_claims();
+    let mut session = registered_session(&node).await;
+    session.send(grant(1)).await;
+    node.until_claims(1).await;
+    for _ in 0..=FRAME_BUFFER {
+        session
+            .send(session_frame_of_result(
+                &attempt_of(CallId::generate()),
+                b"done".to_vec(),
+            ))
+            .await;
+    }
+    until_the_session_waits().await;
+    claims.open_one();
+    until_the_session_waits().await;
+    session
+        .send(session_frame(Client::Reauth(ReAuth {
+            access_token: "the-marker".to_owned(),
+        })))
+        .await;
+
+    let mut frames = Vec::new();
+    for _ in 0..FRAME_BUFFER + 3 {
+        frames.push(session.next_frame().await.frame);
+    }
+    frames.split_off(FRAME_BUFFER + 1)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_step_that_ended_is_booked_before_a_frame_that_is_ready_with_it_is_read() {
+    for round in 0..24 {
+        let after_the_acknowledgements = frames_when_a_step_and_a_frame_are_ready_together().await;
+
+        assert!(
+            matches!(
+                after_the_acknowledgements.as_slice(),
+                [Some(Server::Invocation(_)), Some(Server::ReauthOk(_))]
+            ),
+            "round {round}: the claim that ended is written before the answer to the frame read after it, not {after_the_acknowledgements:?}"
+        );
+    }
+}
