@@ -671,9 +671,18 @@ impl Cluster {
 
     /// Replaces the node at `index`, which was killed, by one started on the options of the cluster.
     pub async fn restart_killed_node(&mut self, index: usize) -> Result<(), ClusterError> {
-        Err(ClusterError::Io(std::io::Error::other(format!(
-            "restarting node {index} is not built"
-        ))))
+        let node = self.nodes.get_mut(index).ok_or_else(|| {
+            ClusterError::Io(std::io::Error::other(format!(
+                "the cluster has no node {index}"
+            )))
+        })?;
+        if node.pid().is_some() {
+            return Err(ClusterError::Io(std::io::Error::other(format!(
+                "node {index} is not killed, so it is not restarted"
+            ))));
+        }
+        *node = Node::start(&self.launch, self.redis.url()).await?;
+        Ok(())
     }
 
     /// Replaces the node at `index` with one started on `signing_keys`, as a rolling restart onto a new key set
