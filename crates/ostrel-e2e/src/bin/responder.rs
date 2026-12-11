@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime};
 
 use ostrel_e2e::file_time::FileTime;
 use ostrel_e2e::gates::Gates;
-use ostrel_e2e::responder_args::{ManualClock, ResponderArgs};
+use ostrel_e2e::responder_args::{FollowedClock, ResponderArgs};
 use ostrel_e2e::responder_process::{NOT_READY_PREFIX, READY_LINE};
 use ostrel_e2e::shared_clock::{FileClock, serve_probe};
 use ostrel_e2e::warehouse::Warehouse;
@@ -43,7 +43,7 @@ fn main() -> ExitCode {
 
 async fn run(
     args: ResponderArgs,
-    manual_clock: Option<ManualClock>,
+    manual_clock: Option<FollowedClock>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let ahead = Arc::new(AtomicI64::new(args.clock_ahead_ms));
     let client = connected(&args, manual_clock.as_ref(), &ahead).await?;
@@ -128,7 +128,7 @@ async fn run(
 /// The client of the responder: on the manual clock it follows, or on the runtime's clock skewed by `ahead`.
 async fn connected(
     args: &ResponderArgs,
-    manual_clock: Option<&ManualClock>,
+    manual_clock: Option<&FollowedClock>,
     ahead: &Arc<AtomicI64>,
 ) -> Result<Client, Box<dyn std::error::Error>> {
     let endpoint: Endpoint = args.endpoint.parse()?;
@@ -145,21 +145,17 @@ async fn connected(
         },
     )
     .with_token_endpoint(token_endpoint);
-    Ok(match manual_clock {
-        Some(manual) => Client::connect_with_time(&config, following(manual)?).await?,
-        None => {
-            Client::connect_with_clock(
-                &config,
-                Arc::new(move || skewed(SystemTime::now(), clock.load(Ordering::SeqCst))),
-            )
-            .await?
-        }
-    })
+    let time = match manual_clock {
+        Some(manual) => following(manual)?,
+        None => Time::runtime()
+            .with_wall(move || skewed(SystemTime::now(), clock.load(Ordering::SeqCst))),
+    };
+    Ok(Client::connect_with_time(&config, time).await?)
 }
 
 /// The time of the cluster's manual clock, which the process follows as a node does: it serves the probe a scenario
 /// asks for the loops its timers are asleep in and tells of every move.
-fn following(manual: &ManualClock) -> Result<Time, Box<dyn std::error::Error>> {
+fn following(manual: &FollowedClock) -> Result<Time, Box<dyn std::error::Error>> {
     let path = std::path::PathBuf::from(&manual.file);
     let clock = Arc::new(FileClock::new(path.clone())?);
     let served = serve_probe(path, &manual.token, Arc::clone(&clock), Arc::new(|| {}))?;

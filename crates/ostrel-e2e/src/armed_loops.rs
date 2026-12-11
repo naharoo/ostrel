@@ -10,6 +10,7 @@
 use std::collections::BTreeMap;
 
 use ostrel_core::armed_waits::{Armed, Slot};
+use ostrel_sdk::Wait;
 
 /// Why a published file cannot be read.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -151,12 +152,12 @@ impl WaitSeen {
 }
 
 /// The tally an SDK source keeps of the waits of the name `wait` that began, and of those that ended.
-pub fn wait_tally(wait: &str, what: &str) -> String {
+pub fn wait_tally(wait: Wait, what: &str) -> String {
     format!("{wait}:{what}")
 }
 
 /// What the timer of the SDK named `wait` has done in the process that gave `answer`.
-pub fn wait_seen(answer: &Answer, wait: &str) -> WaitSeen {
+pub fn wait_seen(answer: &Answer, wait: Wait) -> WaitSeen {
     let tally = |what: &str| {
         answer
             .tallies
@@ -170,7 +171,7 @@ pub fn wait_seen(answer: &Answer, wait: &str) -> WaitSeen {
         asleep: answer
             .loops
             .iter()
-            .filter(|(slot, armed)| slot.label == wait && armed.asleep)
+            .filter(|(slot, armed)| slot.label == wait.as_str() && armed.asleep)
             .count(),
     }
 }

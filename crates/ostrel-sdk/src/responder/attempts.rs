@@ -130,21 +130,14 @@ async fn run_until_deadline(
 }
 
 impl Attempts {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(time: Time) -> Self {
         Self {
             running: HashMap::new(),
             tasks: JoinSet::new(),
             by_task: HashMap::new(),
             progress_wake: Arc::new(Notify::new()),
-            time: Time::runtime(),
+            time,
         }
-    }
-
-    /// These attempts with their timers on `time`.
-    #[must_use]
-    pub(crate) fn timed(mut self, time: Time) -> Self {
-        self.time = time;
-        self
     }
 
     /// What wakes the session when an attempt has progress to send.

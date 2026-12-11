@@ -246,8 +246,11 @@ impl Serve {
                 return Err(error);
             }
         };
-        let mut shutdown = Shutdown::new(shutdown, registrations.longest_drain_timeout())
-            .timed(gateway.time().clone());
+        let mut shutdown = Shutdown::new(
+            shutdown,
+            registrations.longest_drain_timeout(),
+            gateway.time().clone(),
+        );
         let mut responder = Responder::new(Arc::clone(&gateway), registrations, ready);
         let ended = drive(&gateway, &mut responder, &mut shutdown).await;
         responder.not_ready(&ended);

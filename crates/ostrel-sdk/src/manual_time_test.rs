@@ -2,8 +2,8 @@ use super::*;
 
 use std::pin::pin;
 
-const WAIT: &str = "sdk-test-wait";
-const OTHER: &str = "sdk-test-other";
+const WAIT: Wait = Wait::named("sdk-test-wait");
+const OTHER: Wait = Wait::named("sdk-test-other");
 
 fn secs(seconds: u64) -> Duration {
     Duration::from_secs(seconds)

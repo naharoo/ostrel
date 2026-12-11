@@ -264,7 +264,7 @@ fn a_notices_flag_that_is_neither_true_nor_false_is_refused() {
 
 #[test]
 fn the_manual_clock_a_responder_follows_reads_back_from_the_command_line() {
-    let clock = ManualClock {
+    let clock = FollowedClock {
         file: "/tmp/cluster/clock-offset".to_owned(),
         token: "launch-1".to_owned(),
     };
@@ -307,7 +307,7 @@ fn a_clock_file_without_a_token_to_acknowledge_under_is_refused_and_so_is_a_toke
 fn a_command_line_that_names_a_manual_clock_is_no_line_of_a_responder_on_the_runtimes_clock() {
     let mut line = args().to_args();
     line.extend(
-        ManualClock {
+        FollowedClock {
             file: "/tmp/clock-offset".to_owned(),
             token: "launch-1".to_owned(),
         }

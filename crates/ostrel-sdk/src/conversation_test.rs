@@ -31,7 +31,7 @@ async fn read_within_the_silence(conversation: &mut Conversation) -> Result<Read
 
 fn reading(frames: ServerFrames) -> Conversation {
     let (detach, _signals) = channel(1);
-    Conversation::new(frames, detach)
+    Conversation::new(frames, detach, Time::runtime())
 }
 
 #[tokio::test(start_paused = true)]
@@ -359,7 +359,7 @@ async fn a_failed_call_completes_the_stream_it_was_read_on() -> Result<(), Ended
 #[tokio::test(start_paused = true)]
 async fn detaching_tells_the_gateway_the_caller_stops_waiting() {
     let (detach, mut signals) = channel(1);
-    let conversation = Conversation::new(carrying(Vec::new()), detach);
+    let conversation = Conversation::new(carrying(Vec::new()), detach, Time::runtime());
 
     conversation.detach().await;
 
@@ -507,7 +507,8 @@ mod on_a_time_source {
     async fn a_stream_that_carries_no_frame_is_broken_exactly_when_the_source_reaches_three_default_keepalive_intervals()
      {
         let manual = ManualTime::new();
-        let mut conversation = reading(then_silent(Vec::new())).timed(manual.time());
+        let (detach, _signals) = channel(1);
+        let mut conversation = Conversation::new(then_silent(Vec::new()), detach, manual.time());
         let mut read = pin!(conversation.read());
         manual
             .driven_until_asleep(&mut read, waits::KEEPALIVE_SILENCE, 1)
@@ -537,11 +538,15 @@ mod on_a_time_source {
             seconds: 1,
             nanos: 0,
         };
-        let mut conversation = reading(then_silent(vec![
-            accepted_every(call_id(), at(1_800_000_030), one_second),
-            keepalive(),
-        ]))
-        .timed(manual.time());
+        let (detach, _signals) = channel(1);
+        let mut conversation = Conversation::new(
+            then_silent(vec![
+                accepted_every(call_id(), at(1_800_000_030), one_second),
+                keepalive(),
+            ]),
+            detach,
+            manual.time(),
+        );
         assert!(matches!(conversation.read().await, Ok(Read::Accepted(_))));
         manual.advance(Duration::from_millis(2_500));
         let mut read = pin!(conversation.read());
@@ -561,7 +566,7 @@ mod on_a_time_source {
      {
         let manual = ManualTime::new();
         let (detach, mut signals) = channel(1);
-        let conversation = Conversation::new(then_silent(Vec::new()), detach).timed(manual.time());
+        let conversation = Conversation::new(then_silent(Vec::new()), detach, manual.time());
         let mut detaching = pin!(conversation.detach());
         manual
             .driven_until_asleep(&mut detaching, waits::DETACH_GRACE, 1)

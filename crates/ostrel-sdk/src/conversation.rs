@@ -92,20 +92,13 @@ fn broken_by(status: &Status) -> StreamBroken {
 }
 
 impl Conversation {
-    pub(crate) fn new(frames: ServerFrames, detach: Sender<()>) -> Self {
+    pub(crate) fn new(frames: ServerFrames, detach: Sender<()>, time: Time) -> Self {
         Self {
             frames,
             detach,
             keepalive_interval: KEEPALIVE_INTERVAL,
-            time: Time::runtime(),
+            time,
         }
-    }
-
-    /// This conversation with its timers on `time`.
-    #[must_use]
-    pub(crate) fn timed(mut self, time: Time) -> Self {
-        self.time = time;
-        self
     }
 
     /// The next frame a request-response caller acts on. A keepalive is read and dropped: it says only that

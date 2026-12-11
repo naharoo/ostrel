@@ -92,7 +92,8 @@ impl Connection {
 
     /// The rpcs of the Gateway service over this connection. Each carries the caller's access token, the sdk
     /// it comes from and the optional features it uses, which a gateway listener asks of every rpc.
-    pub(crate) fn rpcs(self) -> GatewayRpcs {
+    pub(crate) fn rpcs(self, time: &Time) -> GatewayRpcs {
+        let (invoke_time, attach_time) = (time.clone(), time.clone());
         let invoking = self.shared.clone();
         let attaching = self.shared.clone();
         let cancelling = self.shared.clone();
@@ -101,6 +102,7 @@ impl Connection {
         let endpoint = self.endpoint;
         GatewayRpcs {
             invoke: Arc::new(move |header, token, following, link| {
+                let time = invoke_time.clone();
                 let shared = invoking.clone();
                 let endpoint = endpoint.clone();
                 Box::pin(async move {
@@ -117,10 +119,15 @@ impl Connection {
                     let answer = client
                         .invoke(identified(frames, &token, capabilities_of(following))?)
                         .await?;
-                    Ok(Conversation::new(Box::pin(answer.into_inner()), detach))
+                    Ok(Conversation::new(
+                        Box::pin(answer.into_inner()),
+                        detach,
+                        time,
+                    ))
                 })
             }),
             attach: Arc::new(move |header: AttachHeader, token, following| {
+                let time = attach_time.clone();
                 let mut client = GatewayClient::new(attaching.clone());
                 Box::pin(async move {
                     let (detach, signals) = channel(DETACHES);
@@ -132,7 +139,11 @@ impl Connection {
                     let answer = client
                         .attach(identified(frames, &token, capabilities_of(following))?)
                         .await?;
-                    Ok(Conversation::new(Box::pin(answer.into_inner()), detach))
+                    Ok(Conversation::new(
+                        Box::pin(answer.into_inner()),
+                        detach,
+                        time,
+                    ))
                 })
             }),
             cancel: Arc::new(move |request: CancelRequest, token| {

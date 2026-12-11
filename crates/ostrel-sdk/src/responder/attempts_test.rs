@@ -55,7 +55,7 @@ async fn nothing_finishes(attempts: &mut Attempts) {
 
 #[tokio::test(start_paused = true)]
 async fn an_attempt_whose_handler_answers_has_its_response_to_report_once() {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     started(&mut attempts, CALL, 1, echoing(CREATE));
 
     let finished = attempts.finish_next().await;
@@ -74,7 +74,7 @@ async fn an_attempt_whose_handler_answers_has_its_response_to_report_once() {
 
 #[tokio::test(start_paused = true)]
 async fn an_attempt_is_not_started_twice() {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     started(&mut attempts, CALL, 1, echoing(CREATE));
 
     let error = attempts
@@ -96,7 +96,7 @@ async fn an_attempt_is_not_started_twice() {
 
 #[tokio::test(start_paused = true)]
 async fn waiting_for_an_attempt_to_finish_waits_while_none_runs() {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
 
     tokio::select! {
         finished = attempts.finish_next() => panic!("nothing runs, yet {finished:?} finished"),
@@ -107,7 +107,7 @@ async fn waiting_for_an_attempt_to_finish_waits_while_none_runs() {
 #[tokio::test(start_paused = true)]
 async fn a_panic_is_reported_as_a_failure_and_what_it_said_stays_in_the_log() {
     let (logs, _logging) = captured();
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     started(
         &mut attempts,
         CALL,
@@ -138,7 +138,7 @@ async fn a_panic_is_reported_as_a_failure_and_what_it_said_stays_in_the_log() {
 async fn an_error_the_op_does_not_declare_is_reported_as_a_failure_and_what_it_said_stays_in_the_log()
  {
     let (logs, _logging) = captured();
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     started(
         &mut attempts,
         CALL,
@@ -166,7 +166,7 @@ async fn an_error_the_op_does_not_declare_is_reported_as_a_failure_and_what_it_s
 
 #[tokio::test(start_paused = true)]
 async fn an_attempt_no_handler_can_run_is_reported_as_the_failure_it_is() {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
 
     attempts
         .report_unrunnable(attempt(CALL, 1), Failed::NoHandler)
@@ -181,7 +181,7 @@ async fn an_attempt_no_handler_can_run_is_reported_as_the_failure_it_is() {
 
 #[tokio::test(start_paused = true)]
 async fn an_unrunnable_attempt_that_is_already_known_is_refused() {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     started(&mut attempts, CALL, 1, echoing(CREATE));
 
     let error = attempts
@@ -198,7 +198,7 @@ async fn an_unrunnable_attempt_that_is_already_known_is_refused() {
 
 #[tokio::test(start_paused = true)]
 async fn an_accepted_result_ends_the_attempt() {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     started(&mut attempts, CALL, 1, echoing(CREATE));
     attempts.finish_next().await;
     due(&mut attempts);
@@ -211,7 +211,7 @@ async fn an_accepted_result_ends_the_attempt() {
 
 #[tokio::test(start_paused = true)]
 async fn a_result_the_node_refuses_for_good_ends_the_attempt_all_the_same() {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     started(&mut attempts, CALL, 1, echoing(CREATE));
     attempts.finish_next().await;
     due(&mut attempts);
@@ -224,7 +224,7 @@ async fn a_result_the_node_refuses_for_good_ends_the_attempt_all_the_same() {
 
 #[tokio::test(start_paused = true)]
 async fn a_result_the_node_asks_for_again_is_due_again_at_the_next_beat_and_not_before() {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     started(&mut attempts, CALL, 1, echoing(CREATE));
     attempts.finish_next().await;
     due(&mut attempts);
@@ -246,7 +246,7 @@ async fn a_result_the_node_asks_for_again_is_due_again_at_the_next_beat_and_not_
 
 #[tokio::test(start_paused = true)]
 async fn a_result_nobody_acknowledged_yet_is_not_sent_again_at_a_beat() {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     started(&mut attempts, CALL, 1, echoing(CREATE));
     attempts.finish_next().await;
     due(&mut attempts);
@@ -259,7 +259,7 @@ async fn a_result_nobody_acknowledged_yet_is_not_sent_again_at_a_beat() {
 #[tokio::test(start_paused = true)]
 async fn every_result_not_yet_accepted_is_due_again_on_a_new_session_and_a_running_attempt_is_not()
 {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     started(&mut attempts, CALL, 1, echoing(CREATE));
     attempts.finish_next().await;
     due(&mut attempts);
@@ -279,7 +279,7 @@ async fn every_result_not_yet_accepted_is_due_again_on_a_new_session_and_a_runni
 
 #[tokio::test(start_paused = true)]
 async fn an_acknowledgement_of_an_attempt_nobody_runs_is_unknown() {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
 
     assert_eq!(
         attempts.acknowledged(&attempt(CALL, 1), Ack::ACCEPTED),
@@ -290,7 +290,7 @@ async fn an_acknowledgement_of_an_attempt_nobody_runs_is_unknown() {
 #[tokio::test(start_paused = true)]
 async fn an_acknowledgement_of_an_attempt_that_still_runs_is_unknown_too() {
     let release = Arc::new(Notify::new());
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     started(&mut attempts, CALL, 1, waiting_for(&release));
 
     assert_eq!(
@@ -302,7 +302,7 @@ async fn an_acknowledgement_of_an_attempt_that_still_runs_is_unknown_too() {
 
 #[tokio::test(start_paused = true)]
 async fn an_attempt_the_node_says_is_gone_stops_its_handler_and_drops_the_result() {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     started(&mut attempts, CALL, 1, answering_why_it_was_stopped());
 
     attempts.gone(&attempt(CALL, 1));
@@ -314,7 +314,7 @@ async fn an_attempt_the_node_says_is_gone_stops_its_handler_and_drops_the_result
 
 #[tokio::test(start_paused = true)]
 async fn the_handler_of_an_attempt_that_is_gone_is_told_why_it_was_stopped() {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     let sees = Arc::new(Mutex::new(None));
     let cell = Arc::clone(&sees);
     started(
@@ -342,7 +342,7 @@ async fn the_handler_of_an_attempt_that_is_gone_is_told_why_it_was_stopped() {
 
 #[tokio::test(start_paused = true)]
 async fn an_attempt_that_is_gone_after_its_result_was_sent_is_forgotten_at_once() {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     started(&mut attempts, CALL, 1, echoing(CREATE));
     attempts.finish_next().await;
     due(&mut attempts);
@@ -357,7 +357,7 @@ async fn an_attempt_that_is_gone_after_its_result_was_sent_is_forgotten_at_once(
 
 #[tokio::test(start_paused = true)]
 async fn an_attempt_that_is_gone_before_its_result_was_sent_is_forgotten_at_once_too() {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     started(&mut attempts, CALL, 1, echoing(CREATE));
     attempts.finish_next().await;
 
@@ -369,7 +369,7 @@ async fn an_attempt_that_is_gone_before_its_result_was_sent_is_forgotten_at_once
 
 #[tokio::test(start_paused = true)]
 async fn a_gone_attempt_nobody_runs_is_ignored() {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
 
     attempts.gone(&attempt(CALL, 1));
 
@@ -378,7 +378,7 @@ async fn a_gone_attempt_nobody_runs_is_ignored() {
 
 #[tokio::test(start_paused = true)]
 async fn a_stop_tells_the_handler_why_and_the_first_reason_is_the_one_it_keeps() {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     started(&mut attempts, CALL, 1, answering_why_it_was_stopped());
 
     attempts.stop(
@@ -401,7 +401,7 @@ async fn a_stop_tells_the_handler_why_and_the_first_reason_is_the_one_it_keeps()
 
 #[tokio::test(start_paused = true)]
 async fn a_stop_of_an_attempt_nobody_runs_is_ignored() {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
 
     attempts.stop(&attempt(CALL, 1), Cancelled::DeadlinePassed);
 
@@ -411,7 +411,7 @@ async fn a_stop_of_an_attempt_nobody_runs_is_ignored() {
 #[tokio::test(start_paused = true)]
 async fn the_attempts_in_flight_are_the_running_ones_and_those_whose_result_nobody_accepted_yet() {
     let release = Arc::new(Notify::new());
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     started(&mut attempts, OTHER_CALL, 2, waiting_for(&release));
     started(&mut attempts, CALL, 1, echoing(CREATE));
     attempts.finish_next().await;
@@ -427,7 +427,7 @@ async fn the_attempts_in_flight_are_the_running_ones_and_those_whose_result_nobo
 
 #[tokio::test(start_paused = true)]
 async fn a_handler_is_told_its_deadline_passed_when_it_does_and_not_before() {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     let stopped = Arc::new(AtomicBool::new(false));
     let seen = Arc::clone(&stopped);
     started(
@@ -476,7 +476,7 @@ fn returning_when_its_time_left_runs_out() -> Handler {
 #[tokio::test(start_paused = true)]
 async fn a_handler_that_returns_at_the_instant_its_time_left_runs_out_has_returned_and_is_not_stopped()
  {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     let numbers = 1..=64_u32;
     for number in numbers.clone() {
         started(
@@ -508,7 +508,7 @@ async fn a_handler_that_returns_at_the_instant_its_time_left_runs_out_has_return
 
 #[tokio::test(start_paused = true)]
 async fn a_handler_started_after_its_deadline_is_told_so_at_once() {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     let mut late = invoked(CALL, 1);
     late.details.deadline = at(NOW - 1);
     late.time_left = Some(Duration::ZERO);
@@ -538,7 +538,7 @@ fn returning_its_cancellation_when_stopped() -> Handler {
 #[tokio::test(start_paused = true)]
 async fn a_cancellation_returned_after_the_node_cancelled_the_attempt_is_reported_as_the_cancel_ack()
  {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     started(
         &mut attempts,
         CALL,
@@ -563,7 +563,7 @@ async fn a_cancellation_returned_after_the_node_cancelled_the_attempt_is_reporte
 
 #[tokio::test(start_paused = true)]
 async fn a_cancellation_returned_by_a_handler_started_after_its_deadline_is_held_not_reported() {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     let mut late = invoked(CALL, 1);
     late.details.deadline = at(NOW - 1);
     late.time_left = Some(Duration::ZERO);
@@ -579,7 +579,7 @@ async fn a_cancellation_returned_by_a_handler_started_after_its_deadline_is_held
 
 #[tokio::test(start_paused = true)]
 async fn a_cancel_the_node_asked_for_is_acknowledged_whichever_stop_came_first() {
-    let mut cancelled_first = Attempts::new();
+    let mut cancelled_first = Attempts::new(Time::runtime());
     started(
         &mut cancelled_first,
         CALL,
@@ -596,7 +596,7 @@ async fn a_cancel_the_node_asked_for_is_acknowledged_whichever_stop_came_first()
     cancelled_first.finish_next().await;
 
     let release = Arc::new(Notify::new());
-    let mut timed_out_first = Attempts::new();
+    let mut timed_out_first = Attempts::new(Time::runtime());
     started(
         &mut timed_out_first,
         CALL,
@@ -625,7 +625,7 @@ async fn a_cancel_the_node_asked_for_is_acknowledged_whichever_stop_came_first()
 
 #[tokio::test(start_paused = true)]
 async fn a_cancellation_returned_though_nothing_stopped_the_attempt_is_reported_as_it_is() {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     started(
         &mut attempts,
         CALL,
@@ -643,7 +643,7 @@ async fn a_cancellation_returned_though_nothing_stopped_the_attempt_is_reported_
 
 #[tokio::test(start_paused = true)]
 async fn an_error_returned_after_the_deadline_stop_is_still_reported() {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     let reply = DeclaredReply::new("acme.orders.v1.InsufficientStock", Vec::new());
     let returned = reply.clone();
     started(
@@ -671,7 +671,7 @@ async fn an_error_returned_after_the_deadline_stop_is_still_reported() {
 #[tokio::test(start_paused = true)]
 async fn the_attempts_still_running_when_the_drain_timeout_passes_are_stopped_and_reported_as_failed()
  {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     let held = attempt_with_a_context(&mut attempts, CALL).await;
     started(&mut attempts, OTHER_CALL, 1, echoing(CREATE));
     attempts.finish_next().await;
@@ -699,7 +699,7 @@ async fn the_attempts_still_running_when_the_drain_timeout_passes_are_stopped_an
 
 #[tokio::test(start_paused = true)]
 async fn what_the_handlers_aborted_by_a_drain_leave_behind_is_not_a_result() {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     let release = Arc::new(Notify::new());
     started(&mut attempts, CALL, 1, waiting_for(&release));
     attempts.stop_for_drain(|_| true);
@@ -714,7 +714,7 @@ async fn what_the_handlers_aborted_by_a_drain_leave_behind_is_not_a_result() {
 #[tokio::test(start_paused = true)]
 async fn a_handler_that_finishes_after_its_attempt_was_reported_stopped_for_the_drain_sends_nothing_more()
  {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     started(&mut attempts, CALL, 1, echoing(CREATE));
     sleep(Duration::from_millis(1)).await;
     attempts
@@ -769,7 +769,7 @@ fn reporting(held: &Arc<Mutex<Option<Ctx>>>, percent: u8, message: &str) {
 
 #[tokio::test(start_paused = true)]
 async fn the_first_progress_of_an_attempt_is_due_at_once() {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     let held = attempt_with_a_context(&mut attempts, CALL).await;
 
     reporting(&held, 10, "one");
@@ -789,7 +789,7 @@ async fn the_first_progress_of_an_attempt_is_due_at_once() {
 #[tokio::test(start_paused = true)]
 async fn progress_within_a_second_of_the_last_is_held_until_the_second_has_passed_and_the_latest_wins()
  {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     let held = attempt_with_a_context(&mut attempts, CALL).await;
     reporting(&held, 10, "one");
     let first = attempts.time.now();
@@ -816,7 +816,7 @@ async fn progress_within_a_second_of_the_last_is_held_until_the_second_has_passe
 
 #[tokio::test(start_paused = true)]
 async fn each_attempt_is_coalesced_on_its_own() {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     let one = attempt_with_a_context(&mut attempts, CALL).await;
     let other = attempt_with_a_context(&mut attempts, OTHER_CALL).await;
     reporting(&one, 10, "one");
@@ -833,7 +833,7 @@ async fn each_attempt_is_coalesced_on_its_own() {
 
 #[tokio::test(start_paused = true)]
 async fn the_progress_of_an_attempt_that_ended_is_not_reported() {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     let held = attempt_with_a_context(&mut attempts, CALL).await;
     reporting(&held, 10, "one");
 
@@ -845,7 +845,7 @@ async fn the_progress_of_an_attempt_that_ended_is_not_reported() {
 
 #[tokio::test(start_paused = true)]
 async fn an_attempt_no_handler_could_run_is_forgotten_at_once_when_the_node_says_it_is_gone() {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     attempts
         .report_unrunnable(attempt(CALL, 1), Failed::NoHandler)
         .expect("a new attempt");
@@ -858,7 +858,7 @@ async fn an_attempt_no_handler_could_run_is_forgotten_at_once_when_the_node_says
 
 #[tokio::test(start_paused = true)]
 async fn a_handler_that_finished_before_the_drain_timeout_keeps_the_result_it_answered() {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     started(&mut attempts, CALL, 1, echoing(CREATE));
     sleep(Duration::from_millis(1)).await;
 
@@ -888,7 +888,7 @@ fn returning_its_cancellation_once_released(release: &Arc<Notify>) -> Handler {
 
 /// An attempt whose handler returned its cancellation after the deadline the SDK itself noticed.
 async fn held_after_its_deadline() -> Attempts {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     started(
         &mut attempts,
         CALL,
@@ -961,7 +961,7 @@ async fn a_held_cancellation_is_acknowledged_like_any_cancel_ack_and_frees_its_s
 async fn a_node_cancel_that_arrives_after_the_sdks_deadline_stop_but_before_the_handler_returns_is_acknowledged()
  {
     let release = Arc::new(Notify::new());
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     started(
         &mut attempts,
         CALL,
@@ -1006,7 +1006,7 @@ async fn stopped_after_each(
     left: Option<Duration>,
     spans: &[Duration],
 ) -> Vec<bool> {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     let stopped = Arc::new(AtomicBool::new(false));
     let seen = Arc::clone(&stopped);
     let mut invoked = invoked(CALL, 1);
@@ -1086,7 +1086,7 @@ async fn answering_whether_stopped_on_its_first_poll(
     deadline: SystemTime,
     left: Option<Duration>,
 ) -> (Attempts, AttemptRef) {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     let mut invoked = invoked(CALL, 1);
     invoked.details.deadline = deadline;
     invoked.time_left = left;
@@ -1131,7 +1131,7 @@ async fn a_handler_given_a_time_left_is_not_stopped_before_its_first_poll() {
 #[tokio::test(start_paused = true)]
 async fn a_handler_given_no_time_left_is_never_stopped_by_the_responder_whatever_its_wall_clock_says()
  {
-    let mut attempts = Attempts::new();
+    let mut attempts = Attempts::new(Time::runtime());
     let release = Arc::new(Notify::new());
     let mut invoked = invoked(CALL, 1);
     invoked.details.deadline = at(NOW - 3_600);

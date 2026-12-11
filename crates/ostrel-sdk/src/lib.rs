@@ -63,7 +63,7 @@ pub use crate::config::{
     Credentials, Endpoint, EndpointError, Settings, UnknownAuthMethod,
 };
 pub use crate::conversation::{AcceptedCall, ProgressReport};
-pub use crate::gateway::{RpcFailed, WallClock};
+pub use crate::gateway::RpcFailed;
 pub use crate::handle::{
     BranchResult, BranchStream, BroadcastHandle, CallHandle, CancelError, Collected,
     ProgressObserver,
@@ -85,7 +85,7 @@ pub use crate::responder::serve::{Ready, Serve, ServeError};
 pub use crate::rpc_code::RpcCode;
 pub use crate::runtime_range::require_runtime;
 pub use crate::snapshot::{CallSnapshot, CallState};
-pub use crate::time::{Elapsed, Moment, Sleep, Time, TimeSource};
+pub use crate::time::{Moment, Sleep, Time, TimeSource, Wait};
 pub use crate::token::TokenError;
 pub use crate::transport::ConnectError;
 pub use futures_core::Stream;

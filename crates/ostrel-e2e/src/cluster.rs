@@ -11,7 +11,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use ostrel_backend::types::{ExpiryKind, SweepKind};
 use ostrel_sdk::{
     Call, Client, ClientError, ClientId, ClientSecret, Completion, Config, Credentials, Endpoint,
-    Time,
+    Time, Wait,
 };
 use ostrel_testkit::billing_contract::{Invoices, pb as billing};
 use ostrel_testkit::example_contract::{DESCRIPTOR_SET, PACKAGE};
@@ -37,7 +37,7 @@ use crate::raw_client::{RawClient, RawError};
 use crate::reaper_passes::{longest_reaper_wait, longest_sweeper_wait, passes_over, sweeps_over};
 use crate::redis::{Limits, Redis, RedisUnavailable, Server};
 use crate::registration_credits::{renewed, served};
-use crate::responder_args::{ManualClock, ResponderArgs};
+use crate::responder_args::{FollowedClock, ResponderArgs};
 use crate::responder_process::ResponderProcess;
 use crate::session_fence::{Dead, Ended, LiveSession, Surviving, the_one_live_session};
 use crate::shared_clock::{
@@ -249,7 +249,9 @@ impl Cluster {
     }
 
     /// Moves the clock by `by` and answers with the offset it reached, without waiting for any node to read it:
-    /// a node whose Backend command is held cannot.
+    /// a node whose Backend command is held cannot. The clocks of the callers made on the manual clock move
+    /// before it answers, and it waits for each responder that follows the manual clock, and is still there, to
+    /// acknowledge the move.
     pub async fn move_clock(&self, by: Duration) -> Result<Duration, ClusterError> {
         let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
         clock.advance(by)?;
@@ -257,9 +259,21 @@ impl Cluster {
         for caller in lock(&self.callers).iter() {
             caller.adopt(moved_to).map_err(ClockFileError::from)?;
         }
-        for launch in lock(&self.responders).iter() {
-            // A responder that ended refuses: there is no one to tell, and no one whose answer a move waits for.
-            drop(clock.nudge(launch));
+        let followed = lock(&self.responders).clone();
+        for launch in &followed {
+            let launch = launch.as_str();
+            // A responder that ended refuses the nudge: there is no one left to wait for.
+            until(
+                "a responder reading the moved clock",
+                GRACE,
+                || async move {
+                    let read = clock
+                        .acknowledged(launch)
+                        .is_some_and(|read| read >= moved_to);
+                    (read || clock.nudge(launch).is_err()).then_some(())
+                },
+            )
+            .await?;
         }
         for node in self.nodes.iter().filter(|node| node.pid().is_some()) {
             clock
@@ -273,25 +287,9 @@ impl Cluster {
         Ok(clock.offset()?)
     }
 
-    /// Answers once every running node, and every responder that follows the manual clock and is still there, has
-    /// read the clock at `reached` or later.
+    /// Answers once every running node has read the clock at `reached` or later.
     pub async fn until_every_node_read_clock(&self, reached: Duration) -> Result<(), ClusterError> {
         let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
-        let launches = lock(&self.responders).clone();
-        for launch in &launches {
-            let launch = launch.as_str();
-            until(
-                "a responder reading the advanced clock",
-                GRACE,
-                || async move {
-                    let read = clock
-                        .acknowledged(launch)
-                        .is_some_and(|read| read >= reached);
-                    (read || clock.nudge(launch).is_err()).then_some(())
-                },
-            )
-            .await?;
-        }
         for node in &self.nodes {
             until("a node reading the advanced clock", GRACE, || async move {
                 match node.pid() {
@@ -570,7 +568,7 @@ impl Cluster {
 
     /// Answers once exactly `count` timers of the SDK named `wait` (see `ostrel_sdk::time::waits`) are asleep in
     /// this process, the callers made by [`Cluster::client_on_the_manual_clock`] among them.
-    pub async fn until_sdk_asleep(&self, wait: &str, count: usize) -> Result<(), ClusterError> {
+    pub async fn until_sdk_asleep(&self, wait: Wait, count: usize) -> Result<(), ClusterError> {
         Ok(until(
             "the SDK's timers asleep on their waits",
             GRACE,
@@ -580,7 +578,7 @@ impl Cluster {
     }
 
     /// What the timer of the SDK named `wait` has done in this process.
-    pub fn sdk_wait(wait: &str) -> WaitSeen {
+    pub fn sdk_wait(wait: Wait) -> WaitSeen {
         wait_seen(
             &Answer {
                 loops: ostrel_core::armed_waits::Waits::process().snapshot(),
@@ -593,7 +591,7 @@ impl Cluster {
     /// Answers once a wait of the SDK's timer `wait` began in this process and either is asleep or ran to its end:
     /// the state in which a scenario that has moved the clock knows the timer was reached, and whether its own
     /// next move has to carry it further.
-    pub async fn until_sdk_wait_settled(&self, wait: &str) -> Result<WaitSeen, ClusterError> {
+    pub async fn until_sdk_wait_settled(&self, wait: Wait) -> Result<WaitSeen, ClusterError> {
         Ok(until(
             "a timer of the SDK having begun its wait",
             GRACE,
@@ -607,7 +605,7 @@ impl Cluster {
     pub async fn until_responder_wait_settled(
         &self,
         responder: &ResponderProcess,
-        wait: &str,
+        wait: Wait,
     ) -> Result<WaitSeen, ClusterError> {
         let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
         let launch = responder.clock_token().ok_or(ClusterError::NoManualClock)?;
@@ -622,11 +620,25 @@ impl Cluster {
         .await?)
     }
 
+    /// What the timer named `wait` has done in the responder process `responder`, by asking it now.
+    pub async fn responder_wait(
+        &self,
+        responder: &ResponderProcess,
+        wait: Wait,
+    ) -> Result<WaitSeen, ClusterError> {
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        let launch = responder.clock_token().ok_or(ClusterError::NoManualClock)?;
+        Ok(wait_seen(
+            &clock.answer_off_the_runtime(launch).await?,
+            wait,
+        ))
+    }
+
     /// Whether exactly `count` timers of the SDK named `wait` are asleep in this process now.
-    pub fn sdk_asleep(wait: &str, count: usize) -> bool {
+    pub fn sdk_asleep(wait: Wait, count: usize) -> bool {
         exactly_asleep_after(
             &ostrel_core::armed_waits::Waits::process().snapshot(),
-            wait,
+            wait.as_str(),
             count,
             &BTreeMap::new(),
         )
@@ -638,7 +650,7 @@ impl Cluster {
     pub async fn until_responder_asleep(
         &self,
         responder: &ResponderProcess,
-        wait: &str,
+        wait: Wait,
         count: usize,
     ) -> Result<(), ClusterError> {
         Ok(until(
@@ -659,13 +671,13 @@ impl Cluster {
     pub async fn responder_asleep(
         &self,
         responder: &ResponderProcess,
-        wait: &str,
+        wait: Wait,
         count: usize,
     ) -> Result<bool, ClusterError> {
         let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
         let launch = responder.clock_token().ok_or(ClusterError::NoManualClock)?;
         let answer = clock.answer_off_the_runtime(launch).await?;
-        Ok(exactly_asleep_after(&answer.loops, wait, count, &BTreeMap::new()).is_some())
+        Ok(exactly_asleep_after(&answer.loops, wait.as_str(), count, &BTreeMap::new()).is_some())
     }
 
     /// Starts a responder process of the group `group` that reaches the cluster through `node` and whose timers
@@ -699,7 +711,7 @@ impl Cluster {
         let launch = format!("responder-{}", uuid::Uuid::now_v7().simple());
         let mut args = Self::responder_args(endpoint, group, capacity, false);
         args.token_endpoint = Some(format!("{token_server}/oauth2/token"));
-        let clock = ManualClock {
+        let clock = FollowedClock {
             file: file.path().display().to_string(),
             token: launch.clone(),
         };

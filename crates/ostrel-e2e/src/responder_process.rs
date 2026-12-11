@@ -10,7 +10,7 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::Mutex;
 
 use crate::node::{ExitError, Logs};
-use crate::responder_args::{ManualClock, ResponderArgs};
+use crate::responder_args::{FollowedClock, ResponderArgs};
 use crate::wait::{GRACE, Stalled, bounded, until};
 
 /// What a scenario asked of a responder's log that it did not show.
@@ -79,7 +79,7 @@ impl ResponderProcess {
     pub fn start_following(
         binary: &Path,
         args: &ResponderArgs,
-        clock: &ManualClock,
+        clock: &FollowedClock,
     ) -> std::io::Result<Self> {
         let mut command = Command::new(binary);
         command.args(args.to_args()).args(clock.to_args());

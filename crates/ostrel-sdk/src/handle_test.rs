@@ -23,6 +23,7 @@ use crate::test_support::{
     branch_result, call_stream, carrying, decided, failed, keepalive, logging, moved, no_assertion,
     progress, progress_of, responded, then_silent, within_real_time,
 };
+use crate::time::Time;
 use crate::token::{ClientTokens, EndpointAnswer, TokenError, TokenSource};
 
 const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
@@ -51,6 +52,7 @@ fn tokens() -> ClientTokens {
                 })
             }),
         },
+        &Time::runtime(),
     )
 }
 
@@ -66,6 +68,7 @@ fn no_tokens() -> ClientTokens {
                 Box::pin(async { Err(TokenError::UnexpectedStatus { status: 503 }) })
             }),
         },
+        &Time::runtime(),
     )
 }
 
@@ -88,7 +91,7 @@ fn gateway(
         fake.rpcs(),
         tokens,
         backoff,
-        Arc::new(|| at(NOW)),
+        Time::runtime().with_wall(|| at(NOW)),
     ))
 }
 
@@ -102,7 +105,7 @@ fn waiting_on(gateway: Arc<Gateway>, frames: ServerFrames) -> (CallHandle, Recei
     let handle = CallHandle::accepted(
         gateway,
         accepted_call(call_id(), at(DEADLINE)),
-        Conversation::new(frames, detach),
+        Conversation::new(frames, detach, Time::runtime()),
     );
     (handle, signals)
 }
@@ -279,7 +282,7 @@ async fn a_call_whose_deadline_has_passed_never_re_attaches() {
         fake.rpcs(),
         tokens(),
         no_wait(),
-        Arc::new(|| at(DEADLINE)),
+        Time::runtime().with_wall(|| at(DEADLINE)),
     ));
     let (handle, _signals) = waiting_on(gateway, carrying(Vec::new()));
 
@@ -1525,7 +1528,7 @@ mod on_a_time_source {
     use crate::time::{Moment, Time, waits};
 
     fn gateway_on(fake: &Arc<FakeGateway>, backoff: ReconnectBackoff, time: Time) -> Arc<Gateway> {
-        Arc::new(Gateway::new(fake.rpcs(), tokens(), backoff, Arc::new(|| at(NOW))).with_time(time))
+        Arc::new(Gateway::new(fake.rpcs(), tokens(), backoff, time))
     }
 
     fn after(wait: Duration) -> ReconnectBackoff {

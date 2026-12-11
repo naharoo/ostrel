@@ -1,5 +1,7 @@
 use super::*;
 
+use ostrel_sdk::Wait;
+
 fn loops(held: &[(&str, u64, bool)]) -> BTreeMap<Slot, Armed> {
     held.iter()
         .map(|(label, generation, asleep)| {
@@ -549,6 +551,8 @@ fn the_wakes_are_settled_once_the_served_and_the_dropped_reach_the_requested() {
     assert!(!wakes_settled(&Answer::default(), 1));
 }
 
+const REATTACH: Wait = Wait::named("sdk-reattach-backoff");
+
 fn answered(tallies: &[(&str, u64)], loops: BTreeMap<Slot, Armed>) -> Answer {
     Answer {
         loops,
@@ -561,7 +565,7 @@ fn answered(tallies: &[(&str, u64)], loops: BTreeMap<Slot, Armed>) -> Answer {
 
 #[test]
 fn a_timer_of_the_sdk_that_never_began_a_wait_has_seen_nothing_and_is_not_settled() {
-    let seen = wait_seen(&Answer::default(), "sdk-reattach-backoff");
+    let seen = wait_seen(&Answer::default(), REATTACH);
 
     assert_eq!(
         seen,
@@ -585,7 +589,7 @@ fn a_wait_that_began_and_is_asleep_is_settled_whatever_ended_before_it() {
         loops(&[("sdk-reattach-backoff", 4, true), ("sdk-other", 1, true)]),
     );
 
-    let seen = wait_seen(&answer, "sdk-reattach-backoff");
+    let seen = wait_seen(&answer, REATTACH);
 
     assert_eq!(
         seen,
@@ -611,8 +615,8 @@ fn a_wait_that_began_and_ended_without_ever_sleeping_is_settled_and_one_still_to
     let begun_and_not_asleep_yet =
         answered(&[("sdk-reattach-backoff:started", 1)], BTreeMap::new());
 
-    assert!(wait_seen(&ran_to_its_end, "sdk-reattach-backoff").settled());
-    assert!(!wait_seen(&begun_and_not_asleep_yet, "sdk-reattach-backoff").settled());
+    assert!(wait_seen(&ran_to_its_end, REATTACH).settled());
+    assert!(!wait_seen(&begun_and_not_asleep_yet, REATTACH).settled());
 }
 
 #[test]
@@ -622,5 +626,5 @@ fn a_wait_that_began_and_whose_loop_reads_awake_is_not_settled_until_it_ended() 
         loops(&[("sdk-reattach-backoff", 2, false)]),
     );
 
-    assert!(!wait_seen(&woken_and_not_ended, "sdk-reattach-backoff").settled());
+    assert!(!wait_seen(&woken_and_not_ended, REATTACH).settled());
 }

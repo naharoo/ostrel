@@ -3809,7 +3809,9 @@ mod on_a_time_source {
             serving_on(&node, handlers(vec![gated(&gate)]), manual.time()).drain_timeout(secs(60)),
         );
         let mut session = node.session().await;
-        session.established_with(welcome_with_lease(secs(3_600))).await;
+        session
+            .established_with(welcome_with_lease(secs(3_600)))
+            .await;
         session.send(invocation(CALL, 1, CREATE, b"one")).await;
         settled().await;
         node.hangs();
@@ -3849,7 +3851,7 @@ mod on_a_time_source {
 
     #[tokio::test(start_paused = true)]
     async fn a_reconnect_backoff_is_cut_to_the_deadline_of_a_responder_that_shut_down_and_it_returns_there()
-    {
+     {
         let manual = ManualTime::new();
         let node = FakeNode::new();
         let gate = Arc::new(Semaphore::new(0));
@@ -3858,7 +3860,9 @@ mod on_a_time_source {
                 .drain_timeout(Duration::from_millis(50)),
         );
         let mut session = node.session().await;
-        session.established_with(welcome_with_lease(secs(3_600))).await;
+        session
+            .established_with(welcome_with_lease(secs(3_600)))
+            .await;
         session.send(invocation(CALL, 1, CREATE, b"one")).await;
         settled().await;
         node.refuses(Status::unavailable("restarting"));
@@ -3912,7 +3916,11 @@ mod on_a_time_source {
 
         manual.advance(Duration::from_millis(100).saturating_sub(Duration::from_nanos(1)));
         settled().await;
-        assert_eq!(node.tokens().len(), 1, "no second open one nanosecond early");
+        assert_eq!(
+            node.tokens().len(),
+            1,
+            "no second open one nanosecond early"
+        );
         manual.advance(Duration::from_nanos(1));
         let mut session = within_real_time("a session", node.session()).await;
 

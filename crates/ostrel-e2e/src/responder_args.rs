@@ -48,12 +48,12 @@ pub struct ResponderArgs {
 /// The manual clock of a cluster, as a responder process follows it: the offset file its timers read instead of
 /// the runtime's clock, and the name under which the process acknowledges each move.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ManualClock {
+pub struct FollowedClock {
     pub file: String,
     pub token: String,
 }
 
-impl ManualClock {
+impl FollowedClock {
     /// The command line that [`ResponderArgs::parse_following`] reads back into this clock.
     pub fn to_args(&self) -> Vec<String> {
         vec![
@@ -77,7 +77,7 @@ impl ResponderArgs {
     /// The arguments of a responder and the manual clock it follows, if the command line names one.
     pub fn parse_following(
         args: impl IntoIterator<Item = String>,
-    ) -> Result<(Self, Option<ManualClock>), ArgsError> {
+    ) -> Result<(Self, Option<FollowedClock>), ArgsError> {
         let mut endpoint = None;
         let mut client_id = None;
         let mut secret = None;
@@ -120,7 +120,7 @@ impl ResponderArgs {
             }
         }
         let clock = match (clock_file, clock_token) {
-            (Some(file), Some(token)) => Some(ManualClock { file, token }),
+            (Some(file), Some(token)) => Some(FollowedClock { file, token }),
             (None, None) => None,
             (Some(_), None) => return Err(ArgsError::Missing("--clock-token")),
             (None, Some(_)) => return Err(ArgsError::Missing("--clock-file")),

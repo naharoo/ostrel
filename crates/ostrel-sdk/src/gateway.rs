@@ -24,7 +24,7 @@ use crate::time::Time;
 use crate::token::{AccessToken, ClientTokens, TokenError};
 
 /// Reads the current time; `SystemTime::now` in production.
-pub type WallClock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
+pub(crate) type WallClock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
 
 /// One rpc on the gateway, as the call lifecycle asks for it.
 pub(crate) type Rpc<Request, Answer> = Arc<
@@ -155,22 +155,15 @@ impl Gateway {
         rpcs: GatewayRpcs,
         tokens: ClientTokens,
         backoff: ReconnectBackoff,
-        now: WallClock,
+        time: Time,
     ) -> Self {
         Self {
             rpcs,
             tokens,
             backoff,
-            time: Time::runtime().with_wall(now),
+            time,
             renewing: Mutex::new(()),
         }
-    }
-
-    /// This gateway reading `time` in place of the runtime's clock: every timer of what is made from it too.
-    #[must_use]
-    pub(crate) fn with_time(mut self, time: Time) -> Self {
-        self.time = time;
-        self
     }
 
     pub(crate) fn time(&self) -> &Time {
@@ -204,7 +197,7 @@ impl Gateway {
         let first = self
             .invoke_on(header.clone(), following, Link::Shared, &mut renewed)
             .await;
-        let opened = match first {
+        match first {
             Err(Attempt::Refused(status)) if proves_never_written(&status) => {
                 match Self::with_time_left(
                     header,
@@ -218,8 +211,7 @@ impl Gateway {
                 }
             }
             other => other.map_err(Attempt::failed),
-        };
-        opened.map(|conversation| conversation.timed(self.time.clone()))
+        }
     }
 
     async fn invoke_on(
@@ -258,7 +250,6 @@ impl Gateway {
     ) -> Result<Conversation, RpcFailed> {
         self.authenticated(|token| (self.rpcs.attach)(header.clone(), token, following))
             .await
-            .map(|conversation| conversation.timed(self.time.clone()))
     }
 
     /// Opens the `Session` of a responder with its `Hello`, which a node reads before it answers the rpc.

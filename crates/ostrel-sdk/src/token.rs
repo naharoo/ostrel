@@ -241,28 +241,14 @@ struct HeldToken {
 }
 
 impl ClientTokens {
-    pub fn new(credentials: Credentials, source: TokenSource) -> Self {
-        Self::on(credentials, source, RenewalClock::counted(&Time::runtime()))
-    }
-
-    /// Tokens that are renewed by `now` instead of the runtime's clock, so that a scenario decides when a
-    /// token is due.
-    pub fn with_clock(credentials: Credentials, source: TokenSource, now: WallClock) -> Self {
-        Self::on(credentials, source, RenewalClock::Given(now))
-    }
-
-    /// Tokens that are renewed by `time`: by the wall reading it was given, and otherwise by the wall time it
-    /// read now plus what its monotonic reading counts from now, which no step of the wall clock moves.
-    #[must_use]
-    pub(crate) fn with_time(mut self, time: &Time) -> Self {
-        self.clock = match time.given_wall() {
+    /// The tokens of a client whose renewal is measured by `time`: by the wall reading it was given, and otherwise
+    /// by the wall time it reads now plus what its monotonic reading counts from now, which no step of the wall
+    /// clock moves.
+    pub fn new(credentials: Credentials, source: TokenSource, time: &Time) -> Self {
+        let clock = match time.given_wall() {
             Some(wall) => RenewalClock::Given(Arc::clone(wall)),
             None => RenewalClock::counted(time),
         };
-        self
-    }
-
-    fn on(credentials: Credentials, source: TokenSource, clock: RenewalClock) -> Self {
         Self {
             credentials,
             source,

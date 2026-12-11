@@ -21,6 +21,7 @@ use tonic::{Code, Status};
 use crate::codes::{Executed, OutcomeCode};
 use crate::conversation::{AcceptedCall, Conversation, ServerFrames};
 use crate::gateway::{Following, GatewayRpcs, Link, Opening, Rpc};
+use crate::time::Time;
 use crate::token::{AccessToken, ReadFile};
 
 /// The failure bound of a wait in a paused-time test: generous, and measured on real time outside the paused
@@ -332,7 +333,7 @@ impl FakeGateway {
         };
         let (detach, signals) = channel(1);
         locked(&self.detachments).push(signals);
-        Ok(Conversation::new(frames, detach))
+        Ok(Conversation::new(frames, detach, Time::runtime()))
     }
 
     fn status(&self) -> Result<CallStatus, Status> {

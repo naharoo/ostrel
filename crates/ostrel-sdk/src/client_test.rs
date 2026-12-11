@@ -63,9 +63,9 @@ fn client(fake: &Arc<FakeGateway>, tokens: TokenSource) -> Client {
     };
     Client::over(Arc::new(Gateway::new(
         fake.rpcs(),
-        ClientTokens::new(credentials, tokens),
+        ClientTokens::new(credentials, tokens, &Time::runtime()),
         ReconnectBackoff::drawn_by(Arc::new(|_window| Duration::ZERO)),
-        Arc::new(|| at(NOW)),
+        Time::runtime().with_wall(|| at(NOW)),
     )))
 }
 
@@ -899,9 +899,9 @@ fn client_with_tokens_waiting(
     let started = Instant::now();
     Client::over(Arc::new(Gateway::new(
         fake.rpcs(),
-        ClientTokens::new(credentials, tokens),
+        ClientTokens::new(credentials, tokens, &Time::runtime()),
         ReconnectBackoff::drawn_by(Arc::new(move |_window| wait)),
-        Arc::new(move || at(NOW) + started.elapsed()),
+        Time::runtime().with_wall(move || at(NOW) + started.elapsed()),
     )))
 }
 
@@ -2229,15 +2229,12 @@ mod on_a_time_source {
             client_id: "legacy-batch".parse::<ClientId>().expect("a client id"),
             secret: ClientSecret::try_from("s3cr3t".to_owned()).expect("a secret"),
         };
-        Client::over(Arc::new(
-            Gateway::new(
-                fake.rpcs(),
-                ClientTokens::new(credentials, issuing()),
-                ReconnectBackoff::drawn_by(Arc::new(move |_window| wait)),
-                Arc::new(|| at(NOW)),
-            )
-            .with_time(time),
-        ))
+        Client::over(Arc::new(Gateway::new(
+            fake.rpcs(),
+            ClientTokens::new(credentials, issuing(), &time),
+            ReconnectBackoff::drawn_by(Arc::new(move |_window| wait)),
+            time,
+        )))
     }
 
     fn accepted_after_a_break() -> Vec<Answer> {

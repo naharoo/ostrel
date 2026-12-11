@@ -534,9 +534,9 @@ pub(crate) fn client_of(node: &Arc<FakeNode>, tokens: TokenSource) -> Client {
     };
     Client::over(Arc::new(Gateway::new(
         node.rpcs(),
-        ClientTokens::new(credentials, tokens),
+        ClientTokens::new(credentials, tokens, &Time::runtime()),
         ReconnectBackoff::drawn_by(Arc::new(|window| window)),
-        Arc::new(|| at(NOW)),
+        Time::runtime().with_wall(|| at(NOW)),
     )))
 }
 
@@ -546,15 +546,12 @@ pub(crate) fn client_on(node: &Arc<FakeNode>, tokens: TokenSource, time: Time) -
         client_id: "billing-worker".parse::<ClientId>().expect("a client id"),
         secret: ClientSecret::try_from("s3cr3t".to_owned()).expect("a secret"),
     };
-    Client::over(Arc::new(
-        Gateway::new(
-            node.rpcs(),
-            ClientTokens::new(credentials, tokens).with_time(&time),
-            ReconnectBackoff::drawn_by(Arc::new(|window| window)),
-            Arc::new(|| at(NOW)),
-        )
-        .with_time(time),
-    ))
+    Client::over(Arc::new(Gateway::new(
+        node.rpcs(),
+        ClientTokens::new(credentials, tokens, &time),
+        ReconnectBackoff::drawn_by(Arc::new(|window| window)),
+        time,
+    )))
 }
 
 /// [`serving`] on a client whose timers read `time`.

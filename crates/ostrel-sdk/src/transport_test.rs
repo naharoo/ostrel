@@ -352,7 +352,7 @@ async fn connected(address: SocketAddr) -> GatewayRpcs {
     Connection::to(&endpoint, None)
         .await
         .expect("a lazy connection needs no node yet")
-        .rpcs()
+        .rpcs(&Time::runtime())
 }
 
 /// An address that refuses every connection for as long as the returned socket lives: it is bound, so no
@@ -907,9 +907,9 @@ async fn client_of(address: SocketAddr) -> Client {
     };
     Client::over(Arc::new(crate::gateway::Gateway::new(
         connected(address).await,
-        ClientTokens::new(credentials, tokens),
+        ClientTokens::new(credentials, tokens, &Time::runtime()),
         crate::backoff::ReconnectBackoff::drawn_by(Arc::new(|_window| Duration::ZERO)),
-        Arc::new(std::time::SystemTime::now),
+        Time::runtime(),
     )))
 }
 

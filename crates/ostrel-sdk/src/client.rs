@@ -4,7 +4,7 @@
 use std::fmt;
 use std::num::NonZeroU32;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use ostrel_proto::identifiers::{CallId, OpId};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -16,7 +16,7 @@ use crate::backoff::ReconnectBackoff;
 use crate::call::{Call, CallTimeout, CancelReason};
 use crate::config::{Config, ConfigError};
 use crate::conversation::{Conversation, Ended, ProgressReport, Read};
-use crate::gateway::{Following, Gateway, RpcFailed, WallClock};
+use crate::gateway::{Following, Gateway, RpcFailed};
 use crate::handle::whole_microseconds;
 use crate::handle::{BroadcastHandle, CallHandle, Collected, decided};
 use crate::outcome::{
@@ -157,13 +157,6 @@ impl Client {
         Self::connect_with_time(config, Time::runtime()).await
     }
 
-    /// The client [`Client::connect`] makes, which measures every deadline against `now` instead of the system
-    /// clock, and renews its access tokens by it too: a scenario that runs a responder whose clock differs from
-    /// its nodes' says so here.
-    pub async fn connect_with_clock(config: &Config, now: WallClock) -> Result<Self, ClientError> {
-        Self::connect_with_time(config, Time::runtime().with_wall(now)).await
-    }
-
     /// The client [`Client::connect`] makes, whose every timer, the waits of its calls and of the Responders
     /// made from it, the renewal of its tokens and the deadlines it measures read `time` instead of the
     /// runtime's clock.
@@ -172,16 +165,13 @@ impl Client {
             Connection::to(&config.endpoint, config.certificate_authority.as_deref()).await?;
         let credentials = config.credentials.clone();
         let source = crate::transport::token_source_on(&config.token_endpoint, time.clone());
-        let tokens = ClientTokens::new(credentials, source).with_time(&time);
-        let client = Self::over(Arc::new(
-            Gateway::new(
-                connection.rpcs(),
-                tokens,
-                ReconnectBackoff::uniform(),
-                Arc::new(SystemTime::now),
-            )
-            .with_time(time),
-        ));
+        let tokens = ClientTokens::new(credentials, source, &time);
+        let client = Self::over(Arc::new(Gateway::new(
+            connection.rpcs(&time),
+            tokens,
+            ReconnectBackoff::uniform(),
+            time,
+        )));
         client.gateway.authenticate().await?;
         Ok(client)
     }

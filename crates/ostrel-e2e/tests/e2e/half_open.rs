@@ -4,10 +4,12 @@
 //! The link is held, not swallowed: a held chunk waits in order and is delivered when the scenario releases it,
 //! so the HTTP/2 framing of the connection stays whole and what the SDK does next is the SDK's own doing.
 
+use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::frame_relay::{Direction, FrameRelay, Rpc};
 use ostrel_e2e::proxy::Proxy;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
+use ostrel_sdk::backoff::ReconnectBackoff;
 use ostrel_sdk::time::waits;
 use std::time::Duration;
 
@@ -16,8 +18,9 @@ use crate::support::{
     with_tokens_out_of_reach_of_the_clock,
 };
 
-/// What the SDK's reconnect and re-attach wait before they try again at most: the first window of its backoff.
-const FIRST_BACKOFF_WINDOW: Duration = Duration::from_millis(100);
+/// The longest the SDK's reconnect and re-attach wait before the first try again: the first window of its
+/// backoff, whatever the draw below it.
+const FIRST_BACKOFF_WINDOW: Duration = ReconnectBackoff::FIRST_WINDOW;
 
 fn manual_clock_cluster() -> ostrel_e2e::cluster::ClusterOptions {
     with_tokens_out_of_reach_of_the_clock(on_a_manual_clock(1))
@@ -44,6 +47,8 @@ async fn a_caller_whose_link_goes_silent_re_attaches_when_the_clock_passes_its_k
         .until_sdk_asleep(waits::KEEPALIVE_SILENCE, 1)
         .await?;
     assert_eq!(relay.count(Rpc::Attach, Direction::ToNode, "Header")?, 0);
+    assert_eq!(Cluster::sdk_wait(waits::KEEPALIVE_SILENCE).ended, 0);
+    assert_eq!(Cluster::sdk_wait(waits::REATTACH_BACKOFF).started, 0);
 
     link.hold().await;
     cluster
@@ -52,6 +57,11 @@ async fn a_caller_whose_link_goes_silent_re_attaches_when_the_clock_passes_its_k
     let backoff = cluster
         .until_sdk_wait_settled(waits::REATTACH_BACKOFF)
         .await?;
+    assert_eq!(
+        Cluster::sdk_wait(waits::KEEPALIVE_SILENCE).ended,
+        1,
+        "the stream was ended by the silence timer running out, and by nothing else"
+    );
     link.release();
     if backoff.asleep > 0 {
         cluster.advance_clock(FIRST_BACKOFF_WINDOW).await?;
@@ -101,12 +111,34 @@ async fn a_responder_whose_link_goes_silent_ends_its_session_when_the_clock_pass
         .until_responder_asleep(&responder, waits::SESSION_HEARTBEAT, 1)
         .await?;
     assert_eq!(relay.count(Rpc::Session, Direction::ToNode, "Hello")?, 1);
+    assert_eq!(
+        cluster
+            .responder_wait(&responder, waits::SESSION_HEARTBEAT)
+            .await?
+            .ended,
+        0
+    );
+    assert_eq!(
+        cluster
+            .responder_wait(&responder, waits::RECONNECT_BACKOFF)
+            .await?
+            .started,
+        0
+    );
 
     link.hold().await;
     cluster.advance_clock(LEASE_TTL).await?;
     let backoff = cluster
         .until_responder_wait_settled(&responder, waits::RECONNECT_BACKOFF)
         .await?;
+    assert_eq!(
+        cluster
+            .responder_wait(&responder, waits::SESSION_HEARTBEAT)
+            .await?
+            .ended,
+        1,
+        "the Session was ended by the heartbeat that read the silence against the lease, once"
+    );
     link.release();
     if backoff.asleep > 0 {
         cluster.advance_clock(FIRST_BACKOFF_WINDOW).await?;

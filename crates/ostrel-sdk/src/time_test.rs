@@ -5,7 +5,7 @@ use std::task::{Context, Poll, Waker};
 
 use crate::manual_time::ManualTime;
 
-const WAIT: &str = "sdk-test-wait";
+const WAIT: Wait = Wait::named("sdk-test-wait");
 
 fn is_ready<F: Future>(future: &mut Pin<&mut F>) -> bool {
     matches!(
@@ -95,7 +95,7 @@ fn the_wall_time_is_the_given_reading_and_else_the_one_of_the_source() {
         manual.time().wall(),
         SystemTime::UNIX_EPOCH + secs(1_800_000_000)
     );
-    let overridden = manual.time().with_wall(Arc::new(move || given));
+    let overridden = manual.time().with_wall(move || given);
     assert_eq!(overridden.wall(), given);
     assert!(overridden.given_wall().is_some());
     assert!(manual.time().given_wall().is_none());
@@ -189,7 +189,8 @@ async fn an_interval_that_is_dropped_before_its_tick_keeps_its_next_moment() {
 }
 
 #[tokio::test]
-async fn an_interval_woken_within_the_skew_a_runtime_allows_keeps_its_schedule_and_does_not_drift() {
+async fn an_interval_woken_within_the_skew_a_runtime_allows_keeps_its_schedule_and_does_not_drift()
+{
     let manual = ManualTime::new();
     let time = manual.time();
     let mut interval = time.interval_at(WAIT, time.now() + secs(10), secs(10));
@@ -224,7 +225,8 @@ async fn an_interval_woken_later_than_the_skew_waits_a_whole_period_from_the_lat
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_interval_on_the_runtime_clock_woken_a_little_late_ticks_again_a_period_after_the_due_moment() {
+async fn an_interval_on_the_runtime_clock_woken_a_little_late_ticks_again_a_period_after_the_due_moment()
+ {
     let time = Time::runtime();
     let mut interval = time.interval_at(WAIT, time.now() + secs(10), secs(10));
     tokio::time::advance(secs(10) + Duration::from_millis(3)).await;
@@ -234,5 +236,8 @@ async fn an_interval_on_the_runtime_clock_woken_a_little_late_ticks_again_a_peri
 
     let tick = interval.tick();
     let mut tick = pin!(tick);
-    assert!(is_ready(&mut tick), "the second tick is due at twenty seconds");
+    assert!(
+        is_ready(&mut tick),
+        "the second tick is due at twenty seconds"
+    );
 }

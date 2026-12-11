@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use ostrel_backend::Clock;
 use ostrel_core::armed_waits::{instance, tally};
-use ostrel_sdk::{Moment, Sleep, TimeSource};
+use ostrel_sdk::{Moment, Sleep, TimeSource, Wait};
 
 use crate::armed_loops::{ENDED, STARTED, wait_tally};
 use crate::shared_clock::FileClock;
@@ -35,7 +35,7 @@ impl TimeSource for FileTime {
         SystemTime::UNIX_EPOCH + Duration::from_micros(micros)
     }
 
-    fn sleep_until(&self, until: Moment, wait: &'static str) -> Sleep {
+    fn sleep_until(&self, wait: Wait, until: Moment) -> Sleep {
         let clock = Arc::clone(&self.clock);
         Box::pin(async move {
             tally(&wait_tally(wait, STARTED));

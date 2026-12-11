@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use tokio::sync::Notify;
 
-use crate::time::{Moment, Sleep, Time, TimeSource};
+use crate::time::{Moment, Sleep, Time, TimeSource, Wait};
 
 /// The wall time a [`ManualTime`] starts at.
 const WALL_START: Duration = Duration::from_hours(500_000);
@@ -17,7 +17,7 @@ const WALL_START: Duration = Duration::from_hours(500_000);
 struct Sleeper {
     id: u64,
     until: Moment,
-    wait: &'static str,
+    wait: Wait,
     waker: Waker,
 }
 
@@ -72,18 +72,18 @@ impl ManualTime {
             let mut state = self.state();
             state.now = state.now.saturating_add(by);
             let now = Moment::after_start(state.now);
-            state
-                .asleep
-                .iter()
-                .filter(|sleeper| sleeper.until <= now)
-                .map(|sleeper| sleeper.waker.clone())
-                .collect()
+            let (reached, later): (Vec<_>, Vec<_>) = std::mem::take(&mut state.asleep)
+                .into_iter()
+                .partition(|sleeper| sleeper.until <= now);
+            state.asleep = later;
+            reached.into_iter().map(|sleeper| sleeper.waker).collect()
         };
+        self.shared.changed.notify_waiters();
         due.into_iter().for_each(Waker::wake);
     }
 
     /// How many timers named `wait` are asleep: polled, registered, and not yet reached by the clock.
-    pub(crate) fn asleep(&self, wait: &str) -> usize {
+    pub(crate) fn asleep(&self, wait: Wait) -> usize {
         self.state()
             .asleep
             .iter()
@@ -92,7 +92,7 @@ impl ManualTime {
     }
 
     /// The moments the timers named `wait` that are asleep end at, earliest first.
-    pub(crate) fn due(&self, wait: &str) -> Vec<Moment> {
+    pub(crate) fn due(&self, wait: Wait) -> Vec<Moment> {
         let mut due: Vec<Moment> = self
             .state()
             .asleep
@@ -104,8 +104,21 @@ impl ManualTime {
         due
     }
 
+    /// Completes once the timers named `wait` that are asleep are due exactly at `moments`, earliest first.
+    pub(crate) async fn until_due(&self, wait: Wait, moments: &[Moment]) {
+        loop {
+            let changed = self.shared.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.due(wait) == moments {
+                return;
+            }
+            changed.await;
+        }
+    }
+
     /// Completes once exactly `count` timers named `wait` are asleep.
-    pub(crate) async fn until_asleep(&self, wait: &str, count: usize) {
+    pub(crate) async fn until_asleep(&self, wait: Wait, count: usize) {
         loop {
             let changed = self.shared.changed.notified();
             tokio::pin!(changed);
@@ -129,7 +142,7 @@ impl ManualTime {
     pub(crate) async fn driven_until_asleep<F: Future>(
         &self,
         work: &mut Pin<&mut F>,
-        wait: &str,
+        wait: Wait,
         count: usize,
     ) {
         crate::test_support::within_real_time(
@@ -157,7 +170,7 @@ impl TimeSource for ManualTime {
         SystemTime::UNIX_EPOCH + WALL_START + self.state().now
     }
 
-    fn sleep_until(&self, until: Moment, wait: &'static str) -> Sleep {
+    fn sleep_until(&self, wait: Wait, until: Moment) -> Sleep {
         Box::pin(Sleeping {
             time: self.clone(),
             until,
@@ -170,7 +183,7 @@ impl TimeSource for ManualTime {
 struct Sleeping {
     time: ManualTime,
     until: Moment,
-    wait: &'static str,
+    wait: Wait,
     id: Option<u64>,
 }
 

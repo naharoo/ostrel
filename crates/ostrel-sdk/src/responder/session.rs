@@ -63,20 +63,14 @@ impl Shutdown {
     pub(crate) fn new(
         signal: impl Future<Output = ()> + Send + 'static,
         drain_timeout: Duration,
+        time: Time,
     ) -> Self {
         Self {
             signal: Some(Box::pin(signal)),
             requested_at: None,
             drain_timeout,
-            time: Time::runtime(),
+            time,
         }
-    }
-
-    /// This shutdown reading `time`, which its drain timeout is counted on.
-    #[must_use]
-    pub(crate) fn timed(mut self, time: Time) -> Self {
-        self.time = time;
-        self
     }
 
     /// When the shutdown was requested, which each registration's drain timeout counts from.
@@ -282,7 +276,7 @@ impl Responder {
         ready: Option<ReadySender>,
     ) -> Self {
         Self {
-            attempts: Attempts::new().timed(gateway.time().clone()),
+            attempts: Attempts::new(gateway.time().clone()),
             gateway,
             registrations,
             previous: None,
