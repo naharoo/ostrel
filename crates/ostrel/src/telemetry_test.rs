@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use ostrel_config::{MetricsConfig, OtlpConfig, OtlpProtocol};
 use ostrel_auth::cel::{Attributes, ClientIdentity};
+use ostrel_config::{MetricsConfig, OtlpConfig, OtlpProtocol};
 use ostrel_core::admission::caller::Caller;
 use ostrel_core::call_log::{CallLogContext, record_outcome};
 use ostrel_proto::identifiers::{AttemptNumber, CallId, GroupName, OpId};

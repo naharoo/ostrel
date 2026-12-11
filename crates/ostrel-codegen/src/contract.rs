@@ -16,8 +16,8 @@ use ostrel_proto::ostrel::{
 };
 use prost_reflect::prost::DecodeError;
 use prost_reflect::{
-    DescriptorPool, FieldDescriptor, FileDescriptor, Kind,
-    MessageDescriptor, MethodDescriptor, ServiceDescriptor,
+    DescriptorPool, FieldDescriptor, FileDescriptor, Kind, MessageDescriptor, MethodDescriptor,
+    ServiceDescriptor,
 };
 
 use crate::request::Request;
@@ -422,10 +422,11 @@ fn service_of(
     service: &ServiceDescriptor,
     package: &ContractPackage,
 ) -> Result<Service, ContractError> {
-    let defaults = read_service_defaults(service).map_err(|source| ContractError::ServiceDefaults {
-        service: service.full_name().to_owned(),
-        source,
-    })?;
+    let defaults =
+        read_service_defaults(service).map_err(|source| ContractError::ServiceDefaults {
+            service: service.full_name().to_owned(),
+            source,
+        })?;
     Ok(Service {
         name: service.name().to_owned(),
         ops: service

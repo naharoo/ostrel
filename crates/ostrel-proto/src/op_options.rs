@@ -40,9 +40,7 @@ pub fn read_service_defaults(service: &ServiceDescriptor) -> Result<OpOptions, D
 /// The fields of `method`'s `(ostrel.op)` that Ostrel's `ostrel/options.proto` does not declare, each written as
 /// the option path of the message holding it followed by its field number (`retry.9`, or `99` at the top), in the
 /// order they appear; empty when it sets none.
-pub fn unknown_op_option_fields(
-    method: &MethodDescriptor,
-) -> Result<Vec<String>, DecodeError> {
+pub fn unknown_op_option_fields(method: &MethodDescriptor) -> Result<Vec<String>, DecodeError> {
     unknown_fields(
         &method.options(),
         &OSTREL_OPTIONS.method_options,

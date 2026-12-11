@@ -145,9 +145,7 @@ pub fn responder_use_cases(
         authenticate: Arc::new(move |token| {
             let auth = Arc::clone(&authenticating);
             let now = Arc::clone(&authenticating_now);
-            Box::pin(async move {
-                SessionToken::authenticate(token.as_deref(), &auth, now())
-            })
+            Box::pin(async move { SessionToken::authenticate(token.as_deref(), &auth, now()) })
         }),
         instance: naming_instances(),
         renew_token: Arc::new(move |held, renewing_token| {

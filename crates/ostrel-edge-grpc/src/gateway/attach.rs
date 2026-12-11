@@ -157,11 +157,7 @@ async fn wait(
                 (branches, progress),
                 sink,
             )
-            .instrument(
-                CallLogContext::of(call_id)
-                    .caller(&party)
-                    .span(),
-            )
+            .instrument(CallLogContext::of(call_id).caller(&party).span())
             .await;
         }
         Err(refused) => sink.end_with(final_outcome(refused.outcome(), &[])).await,

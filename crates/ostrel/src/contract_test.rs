@@ -145,8 +145,10 @@ fn a_cluster_that_accepted_the_contract_answers_what_it_made_of_it() {
 
     assert_eq!(
         accepted(200, &answered).map_err(|refusal| refusal.to_string()),
-        Ok(ContractAnswer {
-            line: "revision 3 (sha256:abc): 1 op added".to_owned(),
+        Ok(ContractAcceptance {
+            content_hash: "sha256:abc".to_owned(),
+            revision: Some(3),
+            diff_summary: "1 op added".to_owned(),
             warnings: vec![],
         })
     );
@@ -164,8 +166,10 @@ fn a_cluster_that_only_checked_the_contract_names_no_revision() {
 
     assert_eq!(
         accepted(200, &answered).map_err(|refusal| refusal.to_string()),
-        Ok(ContractAnswer {
-            line: "sha256:abc: no change".to_owned(),
+        Ok(ContractAcceptance {
+            content_hash: "sha256:abc".to_owned(),
+            revision: None,
+            diff_summary: "no change".to_owned(),
             warnings: vec![],
         })
     );
@@ -290,8 +294,10 @@ fn the_warnings_of_an_accepted_contract_are_answered_one_per_line_apart_from_the
 
     assert_eq!(
         accepted(200, &answered).map_err(|refusal| refusal.to_string()),
-        Ok(ContractAnswer {
-            line: "sha256:abc: first revision".to_owned(),
+        Ok(ContractAcceptance {
+            content_hash: "sha256:abc".to_owned(),
+            revision: None,
+            diff_summary: "first revision".to_owned(),
             warnings: vec![
                 "warning: acme.orders.v1.Orders/Create#ostrel.op.max_redeliveries: REDELIVERIES_ALO_ONLY: ignored".to_owned(),
                 "warning: acme.orders.v1.M.id: string.prefix: ignored".to_owned(),
@@ -415,7 +421,11 @@ async fn the_warnings_of_an_offline_check_are_answered_apart_from_its_summary() 
             "warning: acme.warned.v1.Orders/Create#ostrel.op.max_redeliveries: REDELIVERIES_ALO_ONLY: `max_redeliveries` is ignored with `AT_MOST_ONCE` delivery".to_owned()
         ]
     );
-    assert!(answered.line.starts_with("sha256:"), "{}", answered.line);
+    assert!(
+        answered.content_hash.starts_with("sha256:"),
+        "{}",
+        answered.content_hash
+    );
 }
 
 #[test]
@@ -447,10 +457,11 @@ async fn an_offline_check_validates_the_contract_against_the_config_alone() {
     .expect("the fixture's contract holds");
 
     assert!(
-        checked.line.starts_with("sha256:"),
+        checked.content_hash.starts_with("sha256:"),
         "{} names the content hash the registry gave it",
-        checked.line
+        checked.content_hash
     );
+    assert_eq!(checked.revision, None);
     assert_eq!(checked.warnings, Vec::<String>::new());
 }
 
@@ -498,4 +509,40 @@ fn nothing() -> SecretSource<'static> {
         env_var: &|_| None,
         read_file: &|_| Err(io::Error::from(io::ErrorKind::NotFound)),
     }
+}
+
+#[test]
+fn an_acceptance_that_wrote_a_revision_is_printed_with_its_number() {
+    let acceptance = ContractAcceptance {
+        content_hash: "sha256:abc".to_owned(),
+        revision: Some(3),
+        diff_summary: "1 op added".to_owned(),
+        warnings: vec!["warning: a: B: c".to_owned()],
+    };
+
+    assert_eq!(
+        acceptance.into_answer(),
+        ContractAnswer {
+            line: "revision 3 (sha256:abc): 1 op added".to_owned(),
+            warnings: vec!["warning: a: B: c".to_owned()],
+        }
+    );
+}
+
+#[test]
+fn an_acceptance_that_only_checked_is_printed_with_its_hash_alone() {
+    let acceptance = ContractAcceptance {
+        content_hash: "sha256:abc".to_owned(),
+        revision: None,
+        diff_summary: "no change".to_owned(),
+        warnings: vec![],
+    };
+
+    assert_eq!(
+        acceptance.into_answer(),
+        ContractAnswer {
+            line: "sha256:abc: no change".to_owned(),
+            warnings: vec![],
+        }
+    );
 }

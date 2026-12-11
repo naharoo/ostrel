@@ -524,9 +524,14 @@ async fn pushing_the_example_contract_answers_its_first_revision() -> TestResult
     let pushed = node.push(PACKAGE, DESCRIPTOR_SET).await?;
 
     assert_eq!(
-        pushed,
-        format!("revision 1 ({CONTENT_HASH}): first revision")
+        (
+            pushed.revision,
+            pushed.content_hash.as_str(),
+            pushed.diff_summary.as_str()
+        ),
+        (Some(1), CONTENT_HASH, "first revision")
     );
+    assert_eq!(pushed.warnings, Vec::<String>::new());
     node.shutdown().await?;
     Ok(())
 }

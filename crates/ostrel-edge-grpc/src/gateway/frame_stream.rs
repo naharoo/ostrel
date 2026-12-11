@@ -49,8 +49,15 @@ impl<T> FrameSink<T> {
     /// Writes the frame `make` returns, building it only once the stream has room for it, so that what the
     /// frame says about the instant it is written is true of that instant. `make` returning nothing writes
     /// nothing.
-    pub async fn send_with(&self, make: impl FnOnce() -> Option<T>) -> Result<(), StreamReaderGone> {
-        let room = self.frames.reserve().await.map_err(|_gone| StreamReaderGone)?;
+    pub async fn send_with(
+        &self,
+        make: impl FnOnce() -> Option<T>,
+    ) -> Result<(), StreamReaderGone> {
+        let room = self
+            .frames
+            .reserve()
+            .await
+            .map_err(|_gone| StreamReaderGone)?;
         if let Some(frame) = make() {
             room.send(Ok(frame));
         }
