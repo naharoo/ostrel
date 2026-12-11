@@ -23,6 +23,7 @@ fn no_arguments_run_everything_on_both_backends_with_the_binaries_beside_the_har
             watch_connections: 20,
             runs: 5,
             connections: 20_000,
+            responders: 1,
         }
     );
 }
@@ -50,6 +51,8 @@ fn every_flag_sets_its_option() {
         "3",
         "--connections",
         "400",
+        "--responders",
+        "4",
     ])
     .unwrap();
 
@@ -65,6 +68,7 @@ fn every_flag_sets_its_option() {
             watch_connections: 1,
             runs: 3,
             connections: 400,
+            responders: 4,
         }
     );
 }
@@ -206,4 +210,31 @@ fn a_connections_count_of_zero_is_refused_with_its_message() {
         error.to_string(),
         "`--connections` is zero: the benchmark that opens connections needs at least one"
     );
+}
+
+#[test]
+fn a_responder_count_that_is_not_a_number_is_refused() {
+    assert_eq!(
+        parse(&["--responders", "some"]),
+        Err(ArgsError::NotANumber {
+            flag: "--responders",
+            value: "some".to_owned()
+        })
+    );
+}
+
+#[test]
+fn a_responder_count_of_zero_is_refused_with_its_message() {
+    let error = parse(&["--responders", "0"]).unwrap_err();
+
+    assert_eq!(error, ArgsError::NoResponders);
+    assert_eq!(
+        error.to_string(),
+        "`--responders` is zero: a call needs a Responder to serve it"
+    );
+}
+
+#[test]
+fn one_responder_is_a_count() {
+    assert_eq!(parse(&["--responders", "1"]).unwrap().responders, 1);
 }
