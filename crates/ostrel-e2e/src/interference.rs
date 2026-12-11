@@ -10,6 +10,10 @@
 //! or `held <method>`. A scenario waits on that line, so that "the notification was lost" is a condition it
 //! observed and never a guess. While a directive stands it applies to every notification of the kind, not to the
 //! n-th: which of several notifications arrives first at a node is not an order a scenario can fix.
+//! `hold notifications` holds the consumer of every subscription of the node: each takes one notification out,
+//! says `held notifications` and delivers nothing until the file is removed, so the notifications after it pile
+//! up in the subscription's inbox; and `report CancelAttempt` says `reached CancelAttempt <call id>` for each stop
+//! notice a subscriber is given, in the order it is given.
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -162,7 +166,7 @@ impl FileInterference {
             .filter(|line| {
                 let (verb, what) = line.split_once(' ').unwrap_or((line, ""));
                 assert!(
-                    matches!(verb, "drop" | "hold" | "hold-next") && !what.is_empty(),
+                    matches!(verb, "drop" | "hold" | "hold-next" | "report") && !what.is_empty(),
                     "the chaos arm file holds `{line}`, which is no directive"
                 );
                 verb == directive && what == subject
@@ -205,8 +209,20 @@ impl Interference for FileInterference {
         let dropped = self.armed("drop", kind);
         if dropped {
             self.acknowledge("dropped", kind);
+        } else if let Event::CancelAttempt { attempt, .. } = event
+            && self.armed("report", kind)
+        {
+            self.acknowledge("reached", &format!("{kind} {}", attempt.call_id));
         }
         !dropped
+    }
+
+    fn holds_delivery(&self) -> bool {
+        self.armed("hold", "notifications")
+    }
+
+    fn held_delivery(&self) {
+        self.acknowledge("held", "notifications");
     }
 
     fn holds(&self, method: &'static str) -> bool {
@@ -261,15 +277,13 @@ impl Interventions {
     /// and delivers nothing until [`Self::disarm`], so that the notifications after it pile up in the inbox. The
     /// node says `held notifications` when a subscription holds one back.
     pub fn hold_delivery(&self, launch: &str) -> std::io::Result<()> {
-        let _stub = launch;
-        Ok(())
+        self.arm(launch, "hold notifications")
     }
 
     /// Has the node of the launch `launch` say `reached CancelAttempt <call id>` for each stop notice that
     /// reaches its subscribers.
     pub fn report_cancels(&self, launch: &str) -> std::io::Result<()> {
-        let _stub = launch;
-        Ok(())
+        self.arm(launch, "report CancelAttempt")
     }
 
     /// A method the Backend does not have would be armed and never applied, so it is refused.

@@ -45,7 +45,11 @@ fn relay(cluster: &Cluster) -> Result<&Proxy, String> {
 
 async fn node_channels_subscribed(cluster: &Cluster, wanted: usize) -> Test {
     until("the node channels subscribed", GRACE, || async {
-        let listed = cluster.redis.subscribed_channels(NODE_CHANNELS).await.ok()?;
+        let listed = cluster
+            .redis
+            .subscribed_channels(NODE_CHANNELS)
+            .await
+            .ok()?;
         (listed.len() == wanted).then_some(())
     })
     .await?;

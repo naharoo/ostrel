@@ -451,7 +451,8 @@ fn holding_the_delivery_of_one_node_holds_no_other_nodes() {
 }
 
 #[test]
-fn a_reported_kind_names_the_call_of_each_notification_that_reaches_the_node_and_still_delivers_it() {
+fn a_reported_kind_names_the_call_of_each_notification_that_reaches_the_node_and_still_delivers_it()
+{
     let dir = Dir::new();
     let scenario = Interventions::in_dir(dir.0.clone());
     let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
