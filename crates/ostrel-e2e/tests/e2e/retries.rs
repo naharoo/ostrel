@@ -106,7 +106,7 @@ async fn a_retry_after_no_responders_waits_for_the_lower_bound_of_its_backoff_an
     let call_id = handle.call_id();
     until_in(&cluster, call_id, WireState::Backoff).await?;
     let responder = cluster.responder(1, "warehouse", 1)?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     assert_eq!(
         state_of(&cluster, call_id).await?,
         WireState::Backoff,
@@ -146,8 +146,7 @@ async fn a_calls_failure_after_the_attempts_its_caller_allows_is_the_last_outcom
     ))
     .await?;
     let responder = cluster.responder(0, "warehouse", 1)?;
-    let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Panic("always".to_owned()).order_id("budget");
     let started = format!("started {order}");
     let mut call = raw_create(&cluster, &order, 2, LONGEST_CALL).await?;
@@ -248,7 +247,7 @@ async fn a_retry_in_a_group_of_two_responders_runs_on_the_responder_that_did_not
     let cluster = cluster_with(retrying(1, retry_policy())).await?;
     let failing = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    failing.until_ready(GRACE).await?;
     let order = Behaviour::PanicOnFirstAttempt("first".to_owned()).order_id("elsewhere");
     let started = format!("started {order}");
     let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
@@ -288,7 +287,7 @@ async fn a_retry_that_prefers_another_responder_runs_on_the_only_one_and_is_not_
     let cluster = cluster_with(retrying(1, retry_policy())).await?;
     let responder = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::PanicOnFirstAttempt("only".to_owned()).order_id("alone");
     let started = format!("started {order}");
     let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
@@ -342,7 +341,7 @@ async fn a_retry_is_dispatched_at_its_instant_plus_the_grace_though_the_reaper_w
     let call_id = handle.call_id();
     until_in(&cluster, call_id, WireState::Backoff).await?;
     let responder = cluster.responder(0, "warehouse", 1)?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     cluster.until_credits_advertised(Orders::CREATE, 1).await?;
     cluster
         .until_every_instance_asleep(0, ostrel_core::armed_waits::RETRY_TIMER_KIND)

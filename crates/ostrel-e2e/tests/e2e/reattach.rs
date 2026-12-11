@@ -47,8 +47,7 @@ async fn create_that_lost_its_first_accepted(
     let relay = FrameRelay::start(vec![cluster.data_address(0)]).await?;
     let cutter = Proxy::start(vec![relay.address()]).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
-    let direct = cluster.client(2).await?;
-    cluster.until_serving(&direct).await?;
+    responder.until_ready(GRACE).await?;
     let caller = cluster.client_through(&cutter.endpoint(), 2).await?;
     relay.swallow_next(Rpc::Invoke, Direction::ToClient, "Accepted")?;
 
@@ -182,8 +181,7 @@ async fn failure_of_a_call_never_submitted_again(
     let relay = FrameRelay::start(vec![cluster.data_address(0)]).await?;
     let cutter = Proxy::start(vec![relay.address()]).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
-    let direct = cluster.client(2).await?;
-    cluster.until_serving(&direct).await?;
+    responder.until_ready(GRACE).await?;
     let caller = cluster.client_through(&cutter.endpoint(), 2).await?;
     relay.swallow_next(Rpc::Invoke, Direction::ToClient, "Accepted")?;
 
@@ -240,8 +238,7 @@ async fn when_the_sdk_loses_its_connection_to_a_node_it_attaches_once_and_still_
     let relay = FrameRelay::start(vec![cluster.data_address(0)]).await?;
     let cutter = Proxy::start(vec![relay.address()]).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
-    let direct = cluster.client(2).await?;
-    cluster.until_serving(&direct).await?;
+    responder.until_ready(GRACE).await?;
     let caller = cluster.client_through(&cutter.endpoint(), 0).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("reattach");
     let handle = accepted(&caller, issue_call(&order, LONG_CALL)?).await?;
@@ -279,8 +276,7 @@ async fn a_call_whose_connection_broke_before_accepted_is_never_submitted_again_
     let relay = FrameRelay::start(vec![cluster.data_address(0)]).await?;
     let cutter = Proxy::start(vec![relay.address()]).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
-    let direct = cluster.client(2).await?;
-    cluster.until_serving(&direct).await?;
+    responder.until_ready(GRACE).await?;
     let caller = cluster.client_through(&cutter.endpoint(), 0).await?;
     relay.swallow_next(Rpc::Invoke, Direction::ToClient, "Accepted")?;
     // Held, so that the call cannot end before the cut: an answer that reached the caller before its
@@ -430,7 +426,7 @@ async fn a_node_rejects_a_named_key_for_an_op_that_has_no_key_source_and_runs_no
     let cluster = cluster_serving_contracts(3).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let behaviour = Behaviour::Answer;
     let order = behaviour.order_id("named-key-rejected");
 
@@ -469,8 +465,7 @@ async fn the_node_announces_its_configured_keepalive_interval_in_the_accepted_fr
     let relay = FrameRelay::start(vec![cluster.data_address(0)]).await?;
     let cutter = Proxy::start(vec![relay.address()]).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
-    let direct = cluster.client(2).await?;
-    cluster.until_serving(&direct).await?;
+    responder.until_ready(GRACE).await?;
     let caller = cluster.client_through(&cutter.endpoint(), 2).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("keepalive-interval");
     let handle = accepted(&caller, issue_call(&order, LONG_CALL)?).await?;

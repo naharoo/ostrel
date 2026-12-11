@@ -34,7 +34,7 @@ async fn a_draining_node_stops_being_ready_and_moves_its_caller_to_another_node_
     let in_front_of_caller = Proxy::start(vec![cluster.data_address(0)]).await?;
     let mut responder = cluster.responder(1, "warehouse", 4)?;
     let caller = cluster.client_of(&in_front_of_caller.endpoint()).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("o-drain-1");
     let handle = accepted(&caller, issue_call(&order, LONG_CALL_TIMEOUT)?).await?;
     responder
@@ -66,7 +66,7 @@ async fn a_responder_follows_the_go_away_of_a_draining_node_and_its_attempt_ends
     let in_front_of_responder = Proxy::start(vec![cluster.data_address(1)]).await?;
     let mut responder = cluster.responder_at(&in_front_of_responder.endpoint(), "warehouse", 4)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("o-drain-2");
     let handle = accepted(&caller, issue_call(&order, LONG_CALL_TIMEOUT)?).await?;
     responder
@@ -94,7 +94,7 @@ async fn a_call_in_flight_is_unaffected_by_the_drain_of_a_node_that_holds_neithe
     let mut cluster = cluster_serving_contracts(3).await?;
     let mut responder = cluster.responder(1, "warehouse", 4)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("o-drain-3");
     let handle = accepted(&caller, issue_call(&order, LONG_CALL_TIMEOUT)?).await?;
     responder
@@ -419,8 +419,7 @@ async fn call_in_flight_when_its_connection_is_cut(
     order: &str,
 ) -> Result<CutInFlight, Box<dyn std::error::Error>> {
     let responder = cluster.responder(1, "warehouse", 4)?;
-    let direct = cluster.client(2).await?;
-    cluster.until_serving(&direct).await?;
+    responder.until_ready(GRACE).await?;
     let token = cluster.raw_client(0).await?.token().to_owned();
     let (mut caller, call_id) = caller_that_ignores_the_shutdown(
         cluster.data_address(0),

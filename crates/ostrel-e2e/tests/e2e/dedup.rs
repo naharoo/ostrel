@@ -124,7 +124,7 @@ async fn two_identical_calls_from_two_nodes_run_once_and_both_get_the_result() -
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let first_caller = cluster.client(0).await?;
     let second_caller = cluster.client(2).await?;
-    cluster.until_serving(&first_caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("both".to_owned()).order_id("twice");
 
     let first = accepted(&first_caller, create_call(&order, "A-1")?).await?;
@@ -152,8 +152,7 @@ async fn a_duplicate_is_accepted_as_an_attachment_to_the_first_call_and_a_fresh_
 {
     let cluster = cluster_with(options(2)).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
-    let sdk = cluster.client(0).await?;
-    cluster.until_serving(&sdk).await?;
+    responder.until_ready(GRACE).await?;
     let raw = cluster.raw_client(0).await?;
     let order = Behaviour::Gate("attach".to_owned()).order_id("frames");
     let mut first = raw.invoke();
@@ -219,7 +218,7 @@ async fn another_request_under_the_same_key_ends_idempotency_conflict_naming_the
     let cluster = cluster_with(options(2)).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let sdk = cluster.client(0).await?;
-    cluster.until_serving(&sdk).await?;
+    responder.until_ready(GRACE).await?;
     let raw = cluster.raw_client(1).await?;
     let order = Behaviour::Gate("conflict".to_owned()).order_id("held");
     let first = accepted(&sdk, create_call(&order, "A-1")?).await?;
@@ -263,7 +262,7 @@ async fn a_duplicate_after_completion_gets_the_cached_result_and_runs_nothing() 
     let cluster = cluster_with(options(2)).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Answer.order_id("cached");
     let first = accepted(&caller, create_call(&order, "A-1")?).await?;
     let first_id = first.call_id();
@@ -299,7 +298,7 @@ async fn a_duplicate_of_a_result_over_the_cache_limit_ends_result_expired_with_t
     .await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Answer.order_id("large");
     let first = accepted(&caller, create_call(&order, "A-1")?).await?;
     let first_result = bounded("the first call ending", GRACE, first.result()).await?;
@@ -333,7 +332,7 @@ async fn a_duplicate_a_minute_before_the_end_of_the_dedup_window_still_gets_the_
     let cluster = cluster_with(manual_clock(2, ConfigOptions::default())).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Answer.order_id("inside-window");
     let first = accepted(&caller, create_call(&order, "A-1")?).await?;
     let first_id = first.call_id();
@@ -361,7 +360,7 @@ async fn a_duplicate_after_the_dedup_window_runs_anew() -> Test {
     let cluster = cluster_with(manual_clock(2, ConfigOptions::default())).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Answer.order_id("window");
     let first = accepted(&caller, create_call(&order, "A-1")?).await?;
     let first_id = first.call_id();
@@ -390,7 +389,7 @@ async fn a_call_that_failed_releases_its_key_so_the_same_key_runs_again() -> Tes
     let cluster = cluster_with(options(2)).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Panic("released".to_owned()).order_id("failing");
 
     let first = accepted(&caller, create_call(&order, "A-1")?).await?;
@@ -427,7 +426,7 @@ async fn a_call_nothing_executed_releases_its_key_so_the_same_key_runs_once_a_re
     let first_result = failed(bounded("the first call ending", GRACE, first.result()).await?)?;
 
     let responder = cluster.responder(1, "warehouse", 2)?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let second = accepted(&caller, create_call(&order, "A-1")?).await?;
     let second_id = second.call_id();
     let second_result = bounded("the second call ending", GRACE, second.result()).await?;
@@ -454,8 +453,7 @@ async fn a_call_nothing_executed_releases_its_key_so_the_same_key_runs_once_a_re
 async fn a_duplicate_of_a_call_that_is_stopping_attaches_and_starts_no_second_execution() -> Test {
     let cluster = cluster_with(options(3)).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
-    let sdk = cluster.client(0).await?;
-    cluster.until_serving(&sdk).await?;
+    responder.until_ready(GRACE).await?;
     let raw = cluster.raw_client(2).await?;
     let order = Behaviour::AfterCancelled("stopped".to_owned()).order_id("stopping");
     let mut first = raw.invoke();
@@ -517,7 +515,7 @@ async fn a_handler_that_ignores_a_cancel_and_answers_ok_is_what_every_later_read
     let cluster = cluster_with(options(3)).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let sdk = cluster.client(0).await?;
-    cluster.until_serving(&sdk).await?;
+    responder.until_ready(GRACE).await?;
     let raw = cluster.raw_client(2).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("ignored-cancel");
     let mut first = raw.invoke();
@@ -593,7 +591,7 @@ async fn two_clients_that_send_the_same_key_hold_it_apart_and_both_run() -> Test
     let responder = cluster.responder(1, "warehouse", 2)?;
     let mine = cluster.client(0).await?;
     let theirs = cluster.client_as(1, OTHER_CLIENT).await?;
-    cluster.until_serving(&mine).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Answer.order_id("scoped");
 
     let first = accepted(&mine, create_call(&order, "A-1")?).await?;
@@ -643,7 +641,7 @@ async fn two_clients_that_share_a_dedup_scope_attach_to_one_call_conflict_on_it_
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let mine = cluster.client(0).await?;
     let theirs = cluster.client_as(1, OTHER_CLIENT).await?;
-    cluster.until_serving(&mine).await?;
+    responder.until_ready(GRACE).await?;
     let their_raw = cluster.raw_client_as(1, OTHER_CLIENT).await?;
     let order = Behaviour::Gate("shared".to_owned()).order_id("scope");
     let first = accepted(&mine, create_call(&order, "A-1")?).await?;
@@ -709,7 +707,7 @@ async fn an_attached_duplicate_whose_own_deadline_passes_ends_deadline_exceeded_
     let cluster = cluster_with(long_calls_on_a_manual_clock(2)).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("running-on".to_owned()).order_id("deadline");
     let first = accepted(&caller, create_call_within(&order, "A-1", HOUR)?).await?;
     let first_id = first.call_id();
@@ -766,7 +764,7 @@ async fn a_duplicate_of_a_call_waiting_in_backoff_attaches_and_the_call_is_retri
     let duplicate_id = duplicate.call_id();
     let calls_after = written(&cluster).await?.call_keys;
     let responder = cluster.responder(1, "warehouse", 1)?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     cluster.advance_clock(FIRST_BACKOFF).await?;
     let first_result = bounded("the first call ending", GRACE, first.result()).await?;
     let duplicate_result = bounded("the duplicate ending", GRACE, duplicate.result()).await?;
@@ -791,7 +789,7 @@ async fn duplicates_sent_at_the_same_moment_from_two_nodes_run_once_and_share_on
     let mut responder = cluster.responder(1, "warehouse", 8)?;
     let from_first = cluster.client(0).await?;
     let from_second = cluster.client(2).await?;
-    cluster.until_serving(&from_first).await?;
+    responder.until_ready(GRACE).await?;
     let orders: Vec<String> = (0..CONCURRENT_PAIRS)
         .map(|pair| Behaviour::Gate("pairs".to_owned()).order_id(&format!("pair-{pair}")))
         .collect();
@@ -863,8 +861,7 @@ async fn a_duplicate_of_a_call_is_told_the_revision_and_policy_the_call_was_admi
 -> Test {
     let cluster = cluster_with(manual_clock(2, ConfigOptions::default())).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
-    let sdk = cluster.client(0).await?;
-    cluster.until_serving(&sdk).await?;
+    responder.until_ready(GRACE).await?;
     let raw = cluster.raw_client(0).await?;
     let held = Behaviour::Gate("revised".to_owned()).order_id("held");
     let fresh_order = Behaviour::Answer.order_id("fresh");

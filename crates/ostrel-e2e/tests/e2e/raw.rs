@@ -27,8 +27,7 @@ async fn a_well_formed_raw_call_is_served_by_a_warehouse_responder_and_ends_ok_w
 -> Test {
     let cluster = cluster_serving_contracts(2).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
-    let sdk = cluster.client(0).await?;
-    cluster.until_serving(&sdk).await?;
+    responder.until_ready(GRACE).await?;
     let raw = cluster.raw_client(0).await?;
     let mut call = raw.invoke();
 

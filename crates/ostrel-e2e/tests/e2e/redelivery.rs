@@ -29,7 +29,7 @@ async fn a_killed_responders_at_least_once_call_is_redelivered_at_once_and_ends_
     let cluster = cluster_with(with_tokens_out_of_reach_of_the_clock(on_a_manual_clock(1))).await?;
     let mut lost = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    lost.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("redelivered");
     let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
@@ -86,7 +86,7 @@ async fn a_frame_the_relay_held_when_its_responder_was_killed_never_reaches_the_
     let front = Proxy::start(vec![cluster.data_address(0)]).await?;
     let mut lost = cluster.responder_at(&front.endpoint(), "warehouse", 1)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    lost.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("late-frame");
     let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
     let started = format!("started {order}");
@@ -135,7 +135,7 @@ async fn a_call_whose_redeliveries_are_used_up_waits_in_backoff_before_its_next_
     let cluster = cluster_with(retrying(3, retry_policy())).await?;
     let mut first = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    first.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("exhausted");
     let started = format!("started {order}");
     let handle = accepted(&caller, create_call(&order, LONGEST_CALL / 12 * 11)?).await?;
@@ -166,7 +166,7 @@ async fn a_call_whose_redeliveries_are_used_up_waits_in_backoff_before_its_next_
         .await?;
     until_backing_off(&cluster, call_id).await?;
     let mut third = cluster.responder(2, "warehouse", 1)?;
-    cluster.until_serving(&caller).await?;
+    third.until_ready(GRACE).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     let waiting = recorded(&cluster, 0, call_id).await?;
     let started_while_waiting = third.settled_count(&started).await?;

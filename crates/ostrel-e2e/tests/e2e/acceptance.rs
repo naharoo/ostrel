@@ -31,7 +31,7 @@ async fn a_caller_on_one_node_reaches_a_responder_on_another_node_through_redis(
     let cluster = cluster_serving_contracts(3).await?;
     let responder = cluster.responder(1, "warehouse", 4)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
 
     let completion = caller.call(issue_call("o-1", CALL_TIMEOUT)?).await;
 
@@ -48,7 +48,7 @@ async fn a_call_whose_node_was_killed_still_delivers_its_result_by_attaching_thr
     let in_front_of_caller = Proxy::start(vec![cluster.data_address(0)]).await?;
     let mut responder = cluster.responder(1, "warehouse", 4)?;
     let caller = cluster.client_of(&in_front_of_caller.endpoint()).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("o-2");
     let handle = accepted(&caller, issue_call(&order, LONG_CALL_TIMEOUT)?).await?;
     responder
@@ -72,7 +72,7 @@ async fn a_responder_whose_node_was_killed_resumes_on_another_node_and_delivers_
     let in_front_of_responder = Proxy::start(vec![cluster.data_address(1)]).await?;
     let mut responder = cluster.responder_at(&in_front_of_responder.endpoint(), "warehouse", 4)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("o-3");
     let handle = accepted(&caller, issue_call(&order, LONG_CALL_TIMEOUT)?).await?;
     responder
@@ -98,7 +98,7 @@ async fn a_killed_responder_process_ends_its_call_responder_lost_within_a_lease_
     .await?;
     let mut responder = cluster.responder(1, "warehouse", 4)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Hang.order_id("o-4");
     let handle = accepted(&caller, issue_call(&order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
@@ -141,7 +141,7 @@ async fn a_killed_responder_process_ends_its_call_responder_lost_within_a_lease_
         (OutcomeCode::ResponderLost, Executed::Unknown, "")
     );
     let replacement = cluster.responder(2, "warehouse", 4)?;
-    cluster.until_serving(&caller).await?;
+    replacement.until_ready(GRACE).await?;
     replacement.exactly(&format!("started {order}"), 0).await?;
     Ok(())
 }
@@ -159,7 +159,7 @@ async fn a_call_cancelled_before_a_responder_claims_it_ends_cancelled_with_execu
     .await?;
     let responder = cluster.responder(1, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let occupying = Behaviour::Hang.order_id("occupying");
     let _occupied = accepted(&caller, issue_call(&occupying, LONG_CALL_TIMEOUT)?).await?;
     responder
@@ -201,8 +201,7 @@ async fn a_push_that_breaks_the_contract_is_rejected_and_the_pushed_revision_kee
 -> Test {
     let cluster = cluster_serving_contracts(3).await?;
     let _responder = cluster.responder(1, "warehouse", 4)?;
-    let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    _responder.until_ready(GRACE).await?;
     let mut breaking = billing_descriptor_set()?;
     billing_file(&mut breaking)?
         .message_type
@@ -261,7 +260,7 @@ async fn a_move_call_is_scripted_by_its_order_id() -> Test {
     let cluster = cluster_serving_contracts(1).await?;
     let _responder = cluster.responder(0, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    _responder.until_ready(GRACE).await?;
 
     let completion = caller
         .call(move_call(&Behaviour::Answer, "o-8", CALL_TIMEOUT)?)

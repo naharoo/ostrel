@@ -3,8 +3,7 @@
 //! locally holds its share of it and only that. The cluster's quotas are written in its config, on the manual
 //! clock of the nodes, so that every `retry_after` is exact.
 //!
-//! The ops are `Orders/Move`, which no contract gives a retry or a key (the probe of `until_serving` calls
-//! `Invoices/Issue`, which a quota there would starve), and `Orders/Create`, which keys its calls by `order_id`.
+//! The ops are `Orders/Move`, which no contract gives a retry or a key, and `Orders/Create`, which keys its calls by `order_id`.
 
 use std::time::Duration;
 
@@ -176,7 +175,7 @@ async fn a_burst_across_two_nodes_admits_exactly_the_budget_is_throttled_with_a_
     .await?;
     let _responder = cluster.responder(0, "warehouse", 8)?;
     let (first, second) = (cluster.client(0).await?, cluster.client(1).await?);
-    cluster.until_serving(&first).await?;
+    _responder.until_ready(GRACE).await?;
     let baseline = written_with_every_call_counted(&cluster).await?;
 
     let burst = tokio::join!(
@@ -243,7 +242,7 @@ async fn two_clients_are_held_to_one_quota_by_their_own_keys_and_spend_none_of_e
     let _responder = cluster.responder(0, "warehouse", 4)?;
     let mine = cluster.client(0).await?;
     let theirs = cluster.client_as(1, OTHER_CLIENT).await?;
-    cluster.until_serving(&mine).await?;
+    _responder.until_ready(GRACE).await?;
 
     let answers = [
         ended(&mine, moved("k0")?, WHOLE).await?,
@@ -270,7 +269,7 @@ async fn a_retry_after_that_is_honoured_is_admitted_and_before_it_is_over_the_ca
     .await?;
     let _responder = cluster.responder(0, "warehouse", 4)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    _responder.until_ready(GRACE).await?;
     let first = ended(&caller, moved("h0")?, WHOLE).await?;
     let spent = ended(&caller, moved("h1")?, WHOLE).await?;
 
@@ -342,7 +341,7 @@ async fn a_policy_that_retries_throttled_waits_the_throttle_out_at_admission_and
     .await?;
     let mut responder = cluster.responder(0, "warehouse", 4)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let held = Behaviour::Gate("held".to_owned());
     let holding = accepted(&caller, move_call(&held, "holder", CALL_TIMEOUT)?).await?;
     responder
@@ -388,7 +387,7 @@ async fn a_policy_that_retries_throttled_waits_a_rate_quota_out_by_the_clock_and
     let cluster = cluster_with(options).await?;
     let _responder = cluster.responder(0, "warehouse", 4)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    _responder.until_ready(GRACE).await?;
     let first = caller.call(moved("first")?).await;
     let tries_before = admit_tries(&cluster).await?;
 
@@ -441,7 +440,7 @@ async fn an_op_that_lists_throttled_and_allows_one_attempt_is_not_retried_at_adm
     .await?;
     let mut responder = cluster.responder(0, "warehouse", 4)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let held = Behaviour::Gate("held".to_owned());
     let holding = accepted(&caller, move_call(&held, "holder", CALL_TIMEOUT)?).await?;
     responder
@@ -484,7 +483,7 @@ async fn a_policy_that_retries_throttled_ends_the_call_throttled_by_its_deadline
     .await?;
     let mut responder = cluster.responder(0, "warehouse", 4)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let held = Behaviour::Gate("held".to_owned());
     let holding = accepted(&caller, move_call(&held, "holder", CALL_TIMEOUT)?).await?;
     responder
@@ -536,7 +535,7 @@ async fn a_concurrency_slot_outlives_its_admitting_node_that_the_cluster_forgot_
     let mut responder = cluster.responder(1, "warehouse", 4)?;
     let first = cluster.client(0).await?;
     let survivor = cluster.client(1).await?;
-    cluster.until_serving(&survivor).await?;
+    responder.until_ready(GRACE).await?;
     let held = Behaviour::Gate("held".to_owned());
     let order = held.order_id("slot");
     let handle = accepted(&first, move_call(&held, "slot", CALL_TIMEOUT)?).await?;
@@ -584,7 +583,7 @@ async fn a_dedup_attach_is_not_throttled_by_concurrency_where_another_call_is() 
     .await?;
     let mut responder = cluster.responder(0, "warehouse", 4)?;
     let (first, second) = (cluster.client(0).await?, cluster.client(1).await?);
-    cluster.until_serving(&first).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("keyed");
     let original = accepted(&first, create_call(&order, CALL_TIMEOUT)?).await?;
     responder
@@ -627,7 +626,7 @@ async fn a_dedup_attach_is_not_throttled_by_a_full_local_share_where_another_cal
     .await?;
     let mut responder = cluster.responder(0, "warehouse", 4)?;
     let first = cluster.client(0).await?;
-    cluster.until_serving(&first).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("keyed");
     let original = accepted(&first, create_call(&order, CALL_TIMEOUT)?).await?;
     responder
@@ -670,7 +669,7 @@ async fn a_dedup_attach_spends_the_rate_of_its_key_and_the_next_new_call_is_thro
     .await?;
     let mut responder = cluster.responder(0, "warehouse", 4)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("rate");
     let original = accepted(&caller, create_call(&order, CALL_TIMEOUT)?).await?;
     responder
@@ -704,7 +703,7 @@ async fn a_local_quota_holds_each_node_to_its_share_of_the_budget_and_the_cluste
     .await?;
     let _responder = cluster.responder(0, "warehouse", 8)?;
     let (first, second) = (cluster.client(0).await?, cluster.client(1).await?);
-    cluster.until_serving(&first).await?;
+    _responder.until_ready(GRACE).await?;
     let baseline = written(&cluster).await?;
 
     let mut on_first = Vec::new();
@@ -736,7 +735,7 @@ async fn the_housekeeping_sweep_deletes_a_spent_rate_key_and_leaves_one_that_can
     .await?;
     let _responder = cluster.responder(0, "warehouse", 4)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    _responder.until_ready(GRACE).await?;
     ended(&caller, moved("s0")?, WHOLE).await?;
     let held = cluster.redis.keys("*quota:rate:*").await?;
 
@@ -794,7 +793,7 @@ async fn two_ops_with_a_quota_of_one_name_and_two_limits_are_counted_apart() -> 
     let cluster = cluster_serving_shipping_with(op_quota_options(1)).await?;
     let mut responder = cluster.shipping_responder(0, "warehouse", 16)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let mut dispatching = hold_parcels(&caller, &responder, "d", 3, dispatch_call).await?;
 
     let dispatch_over_its_limit =
@@ -826,7 +825,7 @@ async fn a_local_concurrency_quota_holds_each_node_to_its_share_and_no_more() ->
     .await?;
     let mut responder = cluster.responder(0, "warehouse", 8)?;
     let (first, second) = (cluster.client(0).await?, cluster.client(1).await?);
-    cluster.until_serving(&first).await?;
+    responder.until_ready(GRACE).await?;
     let held = Behaviour::Gate("held".to_owned());
     let mut holding = Vec::new();
     for (client, tag, count) in [(&first, "first", 2), (&second, "second", 2)] {
@@ -872,7 +871,7 @@ async fn a_local_concurrency_quota_refuses_a_nodes_third_call_while_the_cluster_
     .await?;
     let mut responder = cluster.responder(0, "warehouse", 8)?;
     let (first, second) = (cluster.client(0).await?, cluster.client(1).await?);
-    cluster.until_serving(&first).await?;
+    responder.until_ready(GRACE).await?;
     let held = Behaviour::Gate("held".to_owned());
     let mut holding = Vec::new();
     for number in 0..2 {

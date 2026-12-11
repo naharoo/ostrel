@@ -17,7 +17,7 @@ async fn a_handler_that_ends_with_an_undeclared_error_ends_responder_failed_with
     let cluster = cluster_serving_contracts(3).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::FailsUndeclared.order_id("storage-marker-no-caller-may-read");
     let handle = accepted(&caller, issue_call(&order, LONG_CALL)?).await?;
     let call_id = handle.call_id();

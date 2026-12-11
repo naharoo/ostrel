@@ -162,7 +162,7 @@ async fn a_workload_with_known_numbers_is_counted_exactly_by_every_counter_over_
     let cluster = crate::support::cluster_with(options).await?;
     let mut responder = cluster.responder(0, GROUP, 8)?;
     let (first, second) = (cluster.client(0).await?, cluster.client(1).await?);
-    cluster.until_serving(&first).await?;
+    responder.until_ready(GRACE).await?;
     written_with_every_call_counted(&cluster).await?;
     let baseline = counted(&cluster).await?;
 

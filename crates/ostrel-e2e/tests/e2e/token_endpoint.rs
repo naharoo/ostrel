@@ -83,8 +83,7 @@ async fn a_node_that_ends_a_renewed_session_unauthenticated_a_second_time_ends_t
     let cluster = cluster_with(short_lived_tokens_on_a_manual_clock(2)?).await?;
     let relay = FrameRelay::start(vec![cluster.data_address(1)]).await?;
     let mut responder = cluster.responder_through(&relay.endpoint(), 1, "warehouse", 2)?;
-    let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
 
     for _renewal in 0..RENEWALS_SWALLOWED {
         relay.swallow_next(Rpc::Session, Direction::ToNode, "Reauth")?;

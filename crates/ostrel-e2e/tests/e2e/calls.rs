@@ -84,7 +84,7 @@ async fn a_call_whose_deadline_passes_while_it_is_queued_ends_deadline_exceeded_
     .await?;
     let responder = cluster.responder(1, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let occupying = Behaviour::Hang.order_id("occupying");
     let _occupied = accepted(&caller, issue_call(&occupying, CALL_TIMEOUT)?).await?;
     responder
@@ -141,7 +141,7 @@ async fn a_caller_waiting_on_a_call_whose_handler_outlives_the_deadline_is_answe
     let cluster = cluster_with(ClusterOptions { timing, ..manual }).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Hang.order_id("slow");
     let handle = accepted(&caller, issue_call(&order, DEADLINE_ON_THE_MANUAL_CLOCK)?).await?;
     let call_id = handle.call_id();
@@ -192,8 +192,7 @@ async fn a_call_whose_caller_detached_is_ended_deadline_exceeded_by_the_reaper_o
     };
     let cluster = cluster_with(ClusterOptions { timing, ..manual }).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
-    let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Hang.order_id("left");
     let mut header = call_header(
         Invoices::ISSUE,
@@ -245,7 +244,7 @@ async fn a_cancelled_running_call_ends_cancelled_with_executed_unknown_and_its_h
     let cluster = cluster_serving_contracts(3).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::AfterCancelled("answer".to_owned()).order_id("cancel-me");
     let handle = accepted(&caller, issue_call(&order, CALL_TIMEOUT)?).await?;
     responder
@@ -283,7 +282,7 @@ async fn a_call_that_ended_ok_is_read_back_whole_by_get_call_and_a_cancel_change
     let cluster = cluster_serving_contracts(3).await?;
     let _responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    _responder.until_ready(GRACE).await?;
     let handle = accepted(&caller, issue_call("done", CALL_TIMEOUT)?).await?;
     let call_id = handle.call_id();
     assert_eq!(invoice_of(handle.result().await)?, invoice_number("done"));
@@ -314,7 +313,7 @@ async fn a_caller_that_detached_finds_the_result_by_attaching_through_another_no
     let cluster = cluster_serving_contracts(3).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("detached");
     let handle = accepted(&caller, issue_call(&order, CALL_TIMEOUT)?).await?;
     let call_id = handle.call_id();
@@ -345,7 +344,7 @@ async fn an_attach_expecting_another_op_than_the_calls_is_refused_while_the_call
     let cluster = cluster_serving_contracts(2).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let gate = Behaviour::Gate("held".to_owned());
     let handle = accepted(&caller, move_call(&gate, "mixed-up", CALL_TIMEOUT)?).await?;
     let call_id = handle.call_id();
@@ -428,7 +427,7 @@ async fn one_responder_session_serves_two_contracts_and_each_call_reaches_the_ha
     let cluster = cluster_serving_contracts(3).await?;
     let mut responder = cluster.responder(1, "warehouse", 4)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let gate = Behaviour::Gate("both".to_owned());
     let orders_order = gate.order_id("orders");
     let billing_order = gate.order_id("billing");

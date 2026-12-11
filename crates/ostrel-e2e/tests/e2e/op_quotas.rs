@@ -49,7 +49,7 @@ async fn an_ops_own_rate_quota_admits_its_burst_throttles_the_next_call_and_admi
     let cluster = cluster_serving_shipping_with(op_quota_options(1)).await?;
     let _responder = cluster.shipping_responder(0, "warehouse", 4)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    _responder.until_ready(GRACE).await?;
     let shipments = ShipmentsClient::new(&caller);
     let baseline = written_with_every_call_counted(&cluster).await?;
     let tries_before = admit_tries(&cluster).await?;
@@ -114,7 +114,7 @@ async fn an_ops_own_local_concurrency_quota_holds_each_node_to_its_share_and_a_s
     let cluster = cluster_serving_shipping_with(op_quota_options(2)).await?;
     let mut responder = cluster.shipping_responder(0, "warehouse", 8)?;
     let (first, second) = (cluster.client(0).await?, cluster.client(1).await?);
-    cluster.until_serving(&first).await?;
+    responder.until_ready(GRACE).await?;
     let holding = hold_parcels(&first, &responder, "held", 2, sort_call).await?;
 
     let third_on_the_same_node = sorted(&first, "third").await?;

@@ -92,7 +92,7 @@ async fn a_call_that_was_admitted_counts_in_the_probe_that_shows_the_rejected_on
     let cluster = cluster_serving_contracts(2).await?;
     let _responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    _responder.until_ready(GRACE).await?;
     let before = written(&cluster).await?;
 
     let completion = caller.call(issue_call("o-1", CALL_TIMEOUT)?).await;

@@ -56,8 +56,7 @@ async fn a_party_of_the_calls_scope_that_the_cancel_rule_does_not_name_cannot_ca
     })
     .await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
-    let sdk = cluster.client(0).await?;
-    cluster.until_serving(&sdk).await?;
+    responder.until_ready(GRACE).await?;
     let owner = cluster.raw_client(0).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("keyed-foreign");
     let mut running = owner.invoke();

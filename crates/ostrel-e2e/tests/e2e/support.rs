@@ -107,35 +107,6 @@ pub(crate) async fn cluster_serving_broadcast_with(
     Ok(cluster)
 }
 
-/// Waits until the Backend lists every one of `groups` among the members of `op`, which a Broadcast reads once
-/// when it is dispatched and cannot tell from a group that serves nothing.
-pub(crate) async fn until_groups_serve(
-    cluster: &Cluster,
-    op: &str,
-    groups: &[&str],
-) -> Result<(), Box<dyn Error>> {
-    let mut wanted: Vec<String> = groups.iter().map(|group| (*group).to_owned()).collect();
-    wanted.sort();
-    let seen = std::sync::Mutex::new(String::new());
-    let registered = ostrel_e2e::wait::until("the groups registering", GRACE, || async {
-        let listed = cluster.redis.registered_groups(op).await;
-        if let Ok(mut last) = seen.lock() {
-            *last = format!("{listed:?}");
-        }
-        (listed.ok()? == wanted).then_some(())
-    })
-    .await;
-    if let Err(stalled) = registered {
-        let last = seen
-            .lock()
-            .map_or_else(|_poisoned| String::new(), |last| last.clone());
-        return Err(
-            format!("{stalled}; the Backend lists {last}, and {wanted:?} was wanted").into(),
-        );
-    }
-    Ok(())
-}
-
 /// An `Orders/Move` call that behaves as `behaviour` says.
 pub(crate) fn move_call(
     behaviour: &Behaviour,
@@ -327,7 +298,7 @@ pub(crate) async fn busy_responder_cluster() -> Result<Busy, Box<dyn Error>> {
     .await?;
     let responder = cluster.responder(1, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Hang.order_id("occupying");
     let occupying = accepted(&caller, issue_call(&order, LONG_CALL)?).await?;
     responder

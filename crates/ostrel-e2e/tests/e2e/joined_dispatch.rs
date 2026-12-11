@@ -81,7 +81,7 @@ fn unicast_to_east(options: &mut OpOptions) {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_duplicate_joins_a_broadcast_as_a_broadcast_though_the_op_became_a_unicast_call() -> Test
 {
-    let (cluster, mut responders) = cluster_of_groups(&GROUPS, Notices::REPLICATE).await?;
+    let (cluster, mut responders) = cluster_of_groups(&GROUPS).await?;
     let unicast =
         Contract::of(DESCRIPTOR_SET)?.with_op_options("Notices", "Replicate", unicast_to_east)?;
     let notice = Behaviour::Gate("held".to_owned()).order_id("joined-broadcast");
