@@ -344,6 +344,9 @@ async fn a_retry_is_dispatched_at_its_instant_plus_the_grace_though_the_reaper_w
     let responder = cluster.responder(0, "warehouse", 1)?;
     cluster.until_serving(&caller).await?;
     cluster.until_credits_advertised(Orders::CREATE, 1).await?;
+    cluster
+        .until_every_instance_asleep(0, ostrel_core::armed_waits::RETRY_TIMER_KIND)
+        .await?;
 
     cluster
         .advance_clock(FIRST_BACKOFF + RETRY_TIMER_GRACE)

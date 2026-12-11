@@ -6,7 +6,7 @@ use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::types::{
     CallSelector, CallState, CancelRequest, ClaimId, Expired, ExpiryId, ExpirySubject, NodeInfo,
 };
-use ostrel_backend::{Clock, ManualClock};
+use ostrel_backend::Clock;
 use ostrel_config::HousekeepingConfig;
 use ostrel_proto::identifiers::{Branch, CallId, NodeId, Ts};
 use ostrel_proto::ostrel::RetryOn;
