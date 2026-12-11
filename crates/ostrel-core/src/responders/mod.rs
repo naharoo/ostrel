@@ -26,7 +26,9 @@ use std::time::Duration;
 use ostrel_auth::authz::AuthzDefaultRules;
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Backend;
-use ostrel_backend::types::{AttemptProgress, Claimed, Registration, expires_at};
+use ostrel_backend::types::{
+    AttemptProgress, ClaimRequest, Claimed, RegRenewal, Registration, expires_at,
+};
 use ostrel_config::{CapsConfig, HousekeepingConfig, RespondersConfig};
 use ostrel_proto::identifiers::{AttemptRef, GroupName, NodeId, OpId, RegId, Ts};
 use ostrel_registry::latest_revisions::LatestRevisions;
@@ -133,6 +135,39 @@ pub struct ResumeRequest {
 pub struct Resumed {
     pub registrations: Vec<Result<Registered, RegisterRefused>>,
     pub attempts: Vec<(AttemptRef, AttemptState)>,
+}
+
+/// A claim the Session decided on, which the Backend is yet to be asked.
+#[derive(Debug, Clone)]
+pub struct BegunClaim {
+    pub reg_id: RegId,
+    pub session_id: SessionId,
+    pub pending: PendingClaim,
+    /// The node's monotonic reading when the claim began, from which the replay window of its answer runs.
+    pub began: Duration,
+}
+
+/// What the renewal of a Session's leases and one pass of its heartbeat ask the Backend.
+#[derive(Debug, Clone)]
+pub struct BegunHeartbeat {
+    pub session_id: SessionId,
+    pub renewals: Vec<RegRenewal>,
+    /// The entries of the pass: each attempt reported, with the progress it is to be sent with.
+    pub sent: Vec<AttemptHeartbeat>,
+}
+
+/// What the Backend answered a heartbeat, each part on its own: the renewal and the pass fail apart.
+#[derive(Debug)]
+pub struct AskedHeartbeat {
+    pub leases: Result<Vec<(RegId, LeaseState)>, BackendError>,
+    pub states: Result<Vec<(AttemptRef, AttemptState)>, BackendError>,
+}
+
+/// What a heartbeat answers its Responder once both parts were booked.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Heartbeated {
+    pub leases: Vec<(RegId, LeaseState)>,
+    pub states: Vec<(AttemptRef, AttemptState)>,
 }
 
 /// How many registrations' wake requests wait for the loop that serves them before further ones are left to the
@@ -487,23 +522,74 @@ impl<'a> ResponderSessions<'a> {
         held: &mut SessionRegistrations,
     ) -> Result<Vec<(RegId, LeaseState)>, BackendError> {
         let renewals = held.renewals();
+        let answered = self.ask_to_renew(&instance.session_id, &renewals).await;
+        Self::book_renewal(held, answered)
+    }
+
+    async fn ask_to_renew(
+        &self,
+        session_id: &SessionId,
+        renewals: &[RegRenewal],
+    ) -> Result<Vec<(RegId, LeaseState)>, BackendError> {
         if renewals.is_empty() {
             return Ok(Vec::new());
         }
-        let leases = self
+        Ok(self
             .backend
-            .renew(&instance.session_id, &renewals)
+            .renew(session_id, renewals)
             .await?
             .into_iter()
-            .zip(&renewals)
+            .zip(renewals)
             .map(|(lease, renewal)| (renewal.reg_id, lease))
-            .collect::<Vec<_>>();
+            .collect())
+    }
+
+    fn book_renewal(
+        held: &mut SessionRegistrations,
+        answered: Result<Vec<(RegId, LeaseState)>, BackendError>,
+    ) -> Result<Vec<(RegId, LeaseState)>, BackendError> {
+        let leases = answered?;
         for (reg_id, lease) in &leases {
             if matches!(lease, LeaseState::Gone) {
                 let _released = held.release(reg_id);
             }
         }
         Ok(leases)
+    }
+
+    /// What a heartbeat of the Session asks the Backend, read from the registrations in one turn: the credits each
+    /// advertises and the entries of the pass, which take the unanswered reports of the pass before it.
+    pub fn begin_heartbeat(
+        instance: &ResponderInstance,
+        held: &mut SessionRegistrations,
+        reported: &[AttemptHeartbeat],
+    ) -> BegunHeartbeat {
+        BegunHeartbeat {
+            session_id: instance.session_id.clone(),
+            renewals: held.renewals(),
+            sent: Self::begin_progress(held, reported),
+        }
+    }
+
+    /// Asks the Backend to renew the leases and to take the pass: the two answers are kept apart, because a
+    /// failure of one is not a failure of the other.
+    pub async fn ask_heartbeat(&self, begun: &BegunHeartbeat) -> AskedHeartbeat {
+        AskedHeartbeat {
+            leases: self.ask_to_renew(&begun.session_id, &begun.renewals).await,
+            states: self.ask_progress(&begun.session_id, &begun.sent).await,
+        }
+    }
+
+    /// Books both answers of a heartbeat in the registrations. Each is booked whether or not the other failed; the
+    /// heartbeat has an answer for its Responder only when both did.
+    pub fn finish_heartbeat(
+        held: &mut SessionRegistrations,
+        begun: &BegunHeartbeat,
+        asked: AskedHeartbeat,
+    ) -> Result<Heartbeated, BackendError> {
+        let leases = Self::book_renewal(held, asked.leases);
+        let states = Self::book_progress(held, &begun.sent, asked.states);
+        leases.and_then(|leases| states.map(|states| Heartbeated { leases, states }))
     }
 
     /// Renews the attempt leases of the attempts a resume reports, re-homing each to this Session and node.
@@ -532,33 +618,61 @@ impl<'a> ResponderSessions<'a> {
         held: &mut SessionRegistrations,
         reported: &[AttemptHeartbeat],
     ) -> Result<Vec<(AttemptRef, AttemptState)>, BackendError> {
+        let sent = Self::begin_progress(held, reported);
+        let answered = self.ask_progress(&instance.session_id, &sent).await;
+        Self::book_progress(held, &sent, answered)
+    }
+
+    fn begin_progress(
+        held: &mut SessionRegistrations,
+        reported: &[AttemptHeartbeat],
+    ) -> Vec<AttemptHeartbeat> {
         if reported.is_empty() {
+            return Vec::new();
+        }
+        held.entries_of_pass(reported)
+    }
+
+    async fn ask_progress(
+        &self,
+        session_id: &SessionId,
+        sent: &[AttemptHeartbeat],
+    ) -> Result<Vec<(AttemptRef, AttemptState)>, BackendError> {
+        if sent.is_empty() {
             return Ok(Vec::new());
         }
-        let sent = held.entries_of_pass(reported);
-        let attempts: Vec<&AttemptRef> = sent.iter().map(|entry| &entry.attempt).collect();
         let entries: Vec<AttemptProgress> = sent
             .iter()
             .map(|entry| AttemptProgress {
                 attempt_ref: entry.attempt.clone(),
-                session_id: instance.session_id.clone(),
+                session_id: session_id.clone(),
                 node_id: self.node_id,
                 lease_ttl: self.lease_ttl(),
                 progress: entry.progress.as_ref().map(ProgressReport::reported),
             })
             .collect();
-        let answered = match self.backend.progress(&entries).await {
-            Ok(answered) => answered,
+        Ok(self
+            .backend
+            .progress(&entries)
+            .await?
+            .into_iter()
+            .zip(sent)
+            .map(|(state, entry)| (entry.attempt.clone(), state))
+            .collect())
+    }
+
+    fn book_progress(
+        held: &mut SessionRegistrations,
+        sent: &[AttemptHeartbeat],
+        answered: Result<Vec<(AttemptRef, AttemptState)>, BackendError>,
+    ) -> Result<Vec<(AttemptRef, AttemptState)>, BackendError> {
+        let states = match answered {
+            Ok(states) => states,
             Err(error) => {
-                held.keep_unanswered_reports(&sent);
+                held.keep_unanswered_reports(sent);
                 return Err(error);
             }
         };
-        let states: Vec<(AttemptRef, AttemptState)> = answered
-            .into_iter()
-            .zip(attempts)
-            .map(|(state, attempt)| (attempt.clone(), state))
-            .collect();
         for (attempt, state) in &states {
             if matches!(state, AttemptState::Gone) {
                 held.ended(attempt);
@@ -638,6 +752,18 @@ impl<'a> ResponderSessions<'a> {
         reg_id: &RegId,
     ) -> Result<Vec<Invocation>, RegistrationError> {
         let now = self.clock.local().monotonic_now();
+        Self::give_up_stale_claims(instance, held, now);
+        held.claim_began(reg_id);
+        let (claimed, outcome) = self.claim_turn(instance, held, reg_id).await;
+        held.claim_ended(reg_id, outcome);
+        claimed
+    }
+
+    fn give_up_stale_claims(
+        instance: &ResponderInstance,
+        held: &mut SessionRegistrations,
+        now: Duration,
+    ) {
         for given_up in held.give_up_stale_claims(&instance.session_id, now) {
             tracing::error!(
                 claim_id = %given_up.claim_id,
@@ -645,10 +771,6 @@ impl<'a> ResponderSessions<'a> {
                 "a claim whose answer stayed unknown past its replay window was given up; the attempts it may have taken end with their leases"
             );
         }
-        held.claim_began(reg_id);
-        let (claimed, outcome) = self.claim_turn(instance, held, reg_id).await;
-        held.claim_ended(reg_id, outcome);
-        claimed
     }
 
     /// The claims of one turn of a registration and what they came to for the registrations that may be woken
@@ -692,9 +814,22 @@ impl<'a> ResponderSessions<'a> {
                 }
             }
         }
-        let outcome = if !invocations.is_empty() {
+        let outcome = Self::turn_outcome(held, reg_id, &invocations, made, failed, passed_over);
+        (Ok(invocations), outcome)
+    }
+
+    /// What a turn of claims came to for the registrations that may be woken next.
+    fn turn_outcome(
+        held: &SessionRegistrations,
+        reg_id: &RegId,
+        invocations: &[Invocation],
+        made: u32,
+        failed: bool,
+        passed_over: bool,
+    ) -> ClaimOutcome {
+        if !invocations.is_empty() {
             let mut taken: Vec<OpId> = Vec::new();
-            for invocation in &invocations {
+            for invocation in invocations {
                 if !taken.contains(&invocation.op) {
                     taken.push(invocation.op.clone());
                 }
@@ -710,8 +845,7 @@ impl<'a> ResponderSessions<'a> {
             ClaimOutcome::PassedOver
         } else {
             ClaimOutcome::TookNothing
-        };
-        (Ok(invocations), outcome)
+        }
     }
 
     /// One claim call and what the registration records of its answer; `None` for the repeat of a claim whose
@@ -723,24 +857,103 @@ impl<'a> ResponderSessions<'a> {
         reg_id: &RegId,
         pending: PendingClaim,
     ) -> Result<Option<Claimed>, RegistrationError> {
-        let now = self.clock.local().monotonic_now();
-        let answered = self
-            .backend
-            .claim_invocations(ostrel_backend::types::ClaimRequest {
-                claim_id: pending.claim_id,
+        let begun = BegunClaim {
+            reg_id: *reg_id,
+            session_id: instance.session_id.clone(),
+            pending,
+            began: self.clock.local().monotonic_now(),
+        };
+        let answered = self.ask_claim(&begun).await;
+        Self::book_claim(held, &begun, answered)
+    }
+
+    /// The next claim of a registration, decided in one turn: the claims whose replay window passed are given up, the
+    /// registration is marked as claiming, and the claim it makes is read from its credits. Nothing when it has
+    /// no credit and no claim to repeat. Every claim begun is ended by [`finish_claim`](Self::finish_claim), and
+    /// one that is nothing to ask ends here.
+    pub fn begin_claim(
+        &self,
+        instance: &ResponderInstance,
+        held: &mut SessionRegistrations,
+        reg_id: &RegId,
+    ) -> Result<Option<BegunClaim>, RegistrationError> {
+        let began = self.clock.local().monotonic_now();
+        Self::give_up_stale_claims(instance, held, began);
+        held.claim_began(reg_id);
+        match held.pending_claim(&instance.session_id, reg_id) {
+            Ok(Some(pending)) => Ok(Some(BegunClaim {
                 reg_id: *reg_id,
                 session_id: instance.session_id.clone(),
+                pending,
+                began,
+            })),
+            Ok(None) => {
+                held.claim_ended(reg_id, ClaimOutcome::NotMade);
+                Ok(None)
+            }
+            Err(unknown) => {
+                held.claim_ended(reg_id, ClaimOutcome::NotMade);
+                Err(RegistrationError::UnknownRegistration(unknown))
+            }
+        }
+    }
+
+    /// Asks the Backend for the claim, and reads nothing of the Session.
+    pub async fn ask_claim(&self, begun: &BegunClaim) -> Result<Claimed, BackendError> {
+        self.backend
+            .claim_invocations(ClaimRequest {
+                claim_id: begun.pending.claim_id.clone(),
+                reg_id: begun.reg_id,
+                session_id: begun.session_id.clone(),
                 node_id: self.node_id,
-                max: pending.max.get(),
+                max: begun.pending.max.get(),
                 lease_ttl: self.lease_ttl(),
-                continuation: pending.continuation.clone(),
+                continuation: begun.pending.continuation.clone(),
             })
-            .await;
+            .await
+    }
+
+    /// Books what a claim the Backend answered took, and ends the claim the registration began. The invocations it
+    /// answers are the ones to deliver.
+    pub fn finish_claim(
+        held: &mut SessionRegistrations,
+        begun: &BegunClaim,
+        answered: Result<Claimed, BackendError>,
+    ) -> Result<Vec<Invocation>, RegistrationError> {
+        let reg_id = &begun.reg_id;
+        let (answer, outcome) = match Self::book_claim(held, begun, answered) {
+            Ok(Some(claimed)) => {
+                let outcome = Self::turn_outcome(
+                    held,
+                    reg_id,
+                    &claimed.invocations,
+                    1,
+                    false,
+                    claimed.passed_over,
+                );
+                (Ok(claimed.invocations), outcome)
+            }
+            Ok(None) => (
+                Ok(Vec::new()),
+                Self::turn_outcome(held, reg_id, &[], 1, true, false),
+            ),
+            Err(error) => (Err(error), ClaimOutcome::Failed),
+        };
+        held.claim_ended(reg_id, outcome);
+        answer
+    }
+
+    fn book_claim(
+        held: &mut SessionRegistrations,
+        begun: &BegunClaim,
+        answered: Result<Claimed, BackendError>,
+    ) -> Result<Option<Claimed>, RegistrationError> {
+        let reg_id = &begun.reg_id;
         let claimed = match answered {
             Ok(claimed) => claimed,
             Err(error) => {
                 let repeated = held
-                    .claim_failed(reg_id, &error, now, pending.continuation)
+                    .claim_failed(reg_id, &error, begun.began, begun.pending.continuation.clone())
                     .map_err(RegistrationError::UnknownRegistration)?;
                 if repeated {
                     tracing::debug!(reason = %error, %reg_id, "the repeat of a claim whose answer is unknown failed again");
@@ -777,23 +990,44 @@ impl<'a> ResponderSessions<'a> {
         attempt: &AttemptRef,
         reported: ReportedResult,
     ) -> Result<(), ResultRefused> {
-        let recorded = complete_attempt(
+        let recorded = self
+            .record_result(&instance.session_id, attempt, reported)
+            .await;
+        Self::book_result(held, attempt, &recorded);
+        recorded
+    }
+
+    /// Records a result in the Backend, and reads nothing of the Session.
+    pub async fn record_result(
+        &self,
+        session_id: &SessionId,
+        attempt: &AttemptRef,
+        reported: ReportedResult,
+    ) -> Result<(), ResultRefused> {
+        complete_attempt(
             self.backend,
             self.latest,
-            &instance.session_id,
+            session_id,
             attempt,
             reported,
             &self.backoff,
             &self.retries,
         )
-        .await;
+        .await
+    }
+
+    /// Frees the capacity of an attempt whose result the Backend answered as it does an attempt that is over.
+    pub fn book_result(
+        held: &mut SessionRegistrations,
+        attempt: &AttemptRef,
+        recorded: &Result<(), ResultRefused>,
+    ) {
         if matches!(
             recorded,
             Ok(()) | Err(ResultRefused::UnknownAttempt | ResultRefused::AlreadyCompleted)
         ) {
             held.ended(attempt);
         }
-        recorded
     }
 
     fn rules(&self) -> RegistrationRules<'_> {

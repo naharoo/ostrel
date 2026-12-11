@@ -5460,7 +5460,7 @@ async fn registered_behind(junk: usize, credits: u32) -> (Fixture, SessionRegist
     (fixture, held, registered.reg_id)
 }
 
-fn claim_requests(fixture: &Fixture) -> Vec<ostrel_backend::types::ClaimRequest> {
+fn claim_requests(fixture: &Fixture) -> Vec<ClaimRequest> {
     fixture
         .backend
         .take_calls()
@@ -5767,7 +5767,7 @@ async fn a_chain_of_two_claims() -> (Fixture, SessionRegistrations, RegId, CallI
 }
 
 /// The claim requests the Backend received, in order.
-fn claim_requests_of(fixture: &Fixture) -> Vec<ostrel_backend::types::ClaimRequest> {
+fn claim_requests_of(fixture: &Fixture) -> Vec<ClaimRequest> {
     fixture
         .backend
         .take_calls()
