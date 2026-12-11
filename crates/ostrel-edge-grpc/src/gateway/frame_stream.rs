@@ -14,10 +14,10 @@ pub(crate) const FRAME_BUFFER: usize = 8;
 /// The frames the client of a call stream sends, as the conversation reads them.
 pub type ClientFrames<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
 
-/// The caller stopped reading its call stream, so nothing more reaches it.
+/// The side that reads a call stream, a caller or a responder, stopped reading it, so nothing more reaches it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("the caller is no longer reading its call stream")]
-pub struct CallerGone;
+#[error("the other side is no longer reading the call stream")]
+pub struct StreamReaderGone;
 
 /// Where a conversation writes the frames of its call stream.
 pub struct FrameSink<T> {
@@ -39,18 +39,18 @@ pub fn frame_channel<T>() -> (FrameSink<T>, FrameStream<T>) {
 
 impl<T> FrameSink<T> {
     /// Writes one frame, waiting while the caller is behind.
-    pub async fn send(&self, frame: T) -> Result<(), CallerGone> {
+    pub async fn send(&self, frame: T) -> Result<(), StreamReaderGone> {
         self.frames
             .send(Ok(frame))
             .await
-            .map_err(|_gone| CallerGone)
+            .map_err(|_gone| StreamReaderGone)
     }
 
     /// Writes the frame `make` returns, building it only once the stream has room for it, so that what the
     /// frame says about the instant it is written is true of that instant. `make` returning nothing writes
     /// nothing.
-    pub async fn send_with(&self, make: impl FnOnce() -> Option<T>) -> Result<(), CallerGone> {
-        let room = self.frames.reserve().await.map_err(|_gone| CallerGone)?;
+    pub async fn send_with(&self, make: impl FnOnce() -> Option<T>) -> Result<(), StreamReaderGone> {
+        let room = self.frames.reserve().await.map_err(|_gone| StreamReaderGone)?;
         if let Some(frame) = make() {
             room.send(Ok(frame));
         }

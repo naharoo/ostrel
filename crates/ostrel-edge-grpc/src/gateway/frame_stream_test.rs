@@ -71,7 +71,7 @@ async fn a_caller_that_stopped_reading_is_gone() {
     let (sink, stream) = frame_channel::<InvokeServerFrame>();
     drop(stream);
 
-    assert_eq!(sink.send(keepalive()).await, Err(CallerGone));
+    assert_eq!(sink.send(keepalive()).await, Err(StreamReaderGone));
 }
 
 #[tokio::test]
@@ -185,5 +185,5 @@ async fn a_frame_sent_with_a_maker_to_a_caller_that_is_gone_is_never_made() {
         })
         .await;
 
-    assert_eq!((sent, made.get()), (Err(CallerGone), false));
+    assert_eq!((sent, made.get()), (Err(StreamReaderGone), false));
 }
