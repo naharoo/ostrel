@@ -3479,3 +3479,54 @@ async fn a_step_that_ended_is_booked_before_a_frame_that_is_ready_with_it_is_rea
         );
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_kept_for_the_claims_in_flight_is_told_once_after_they_are_booked_and_then_dropped()
+{
+    let node = FakeNode::new();
+    let foreign = attempt_of(CallId::generate());
+    node.will_register(Ok(registration()))
+        .will_register(Ok(billing_registered()));
+    let mut session = open_session(&node, hello(), &[]).await;
+    session.welcome().await;
+    session
+        .send(session_frame(Client::Register(register())))
+        .await;
+    session
+        .send(session_frame(Client::Register(billing_register())))
+        .await;
+    session.next_frame().await;
+    session.next_frame().await;
+    let claims = node.will_hold_the_claims();
+    session.send(grant_of(&reg_id(), 1)).await;
+    session.send(grant_of(&billing_reg_id(), 1)).await;
+    node.until_claims(2).await;
+
+    node.stop_notices().publish(stop_notice(&foreign, "CANCEL"));
+    until_the_session_waits().await;
+    claims.open_one();
+    until_the_session_waits().await;
+    assert_eq!(
+        node.asked().stopped,
+        vec![foreign.clone()],
+        "one claim is booked and the other still in flight: the notice waits for it"
+    );
+    claims.open_one();
+    until_the_session_waits().await;
+
+    assert_eq!(
+        node.asked().stopped,
+        vec![foreign.clone(), foreign],
+        "told once more after the claims that were in flight when it arrived were booked, and then dropped"
+    );
+    session.send(grant_of(&reg_id(), 1)).await;
+    until_the_session_waits().await;
+    claims.open_one();
+    until_the_session_waits().await;
+    assert_eq!(
+        node.asked().stopped.len(),
+        2,
+        "a later claim replays nothing"
+    );
+    session.hang_up();
+}
