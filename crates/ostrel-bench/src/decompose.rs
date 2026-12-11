@@ -12,6 +12,7 @@ use ostrel_bench::decomposition::{
     parse_redis_clients, parse_redis_cpu, parse_redis_reads, reads_line, section_of, thread_report,
     threads_of, ticks_per_second,
 };
+use ostrel_bench::method_costs::{method_costs, method_lines};
 use ostrel_e2e::warehouse::Behaviour;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
@@ -30,6 +31,7 @@ struct Reading {
     commands: CommandStats,
     reads: u64,
     clients: u64,
+    metrics: String,
     done: Instant,
 }
 
@@ -50,6 +52,7 @@ async fn read(rig: &Rig, pid: u32) -> Result<Reading, BenchError> {
     let reads = parse_redis_reads(&section("Stats")?)?;
     let clients = parse_redis_clients(&section("Clients")?)?;
     let (node, threads) = node_reading(pid)?;
+    let metrics = rig.node_metrics().await?.unwrap_or_default();
     Ok(Reading {
         node,
         threads,
@@ -57,6 +60,7 @@ async fn read(rig: &Rig, pid: u32) -> Result<Reading, BenchError> {
         commands,
         reads,
         clients,
+        metrics,
         done: Instant::now(),
     })
 }
@@ -111,6 +115,10 @@ async fn window(rig: &Rig, in_flight: usize, calls: usize) -> Result<Vec<String>
         .ok_or("the reads of Redis went back: it restarted")?;
     lines.push(reads_line(reads, window.calls)?);
     lines.push(clients_line(after.clients));
+    lines.extend(method_lines(
+        &method_costs(&before.metrics, &after.metrics),
+        window.calls,
+    ));
     lines.extend(thread_report(&threads, window.calls, wall)?);
     lines.push(format!(
         "the window runs from the end of the first reading to the end of the second, which took {:.1} ms and is inside it",

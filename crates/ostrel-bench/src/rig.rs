@@ -228,6 +228,14 @@ impl Rig {
         }
     }
 
+    /// The text of the node's `/metrics`, for a rig on Redis.
+    pub(crate) async fn node_metrics(&self) -> Result<Option<String>, BenchError> {
+        match &self.node {
+            Node::Cluster(cluster) => Ok(Some(cluster.node(0).metrics().await?)),
+            Node::Dev(_) => Ok(None),
+        }
+    }
+
     /// The command counters of the Redis, for a rig on Redis.
     pub(crate) async fn redis_command_stats(&self) -> Result<Option<CommandStats>, BenchError> {
         match &self.node {
