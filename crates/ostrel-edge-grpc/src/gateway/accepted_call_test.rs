@@ -206,7 +206,7 @@ async fn the_keepalive_and_the_reads_of_a_call_stream_wait_as_instances_named_by
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_call_stream_whose_watch_is_open_holds_an_instance_named_by_the_call() {
+async fn a_call_stream_whose_watch_holds_a_subscription_holds_an_instance_named_by_the_call() {
     let call_id = CallId::generate();
     let reads = HandedWait::new();
     let watches = HandedWait::new();
@@ -216,6 +216,7 @@ async fn a_call_stream_whose_watch_is_open_holds_an_instance_named_by_the_call()
         ..Waits::on_runtime()
     });
     node.will_keep_waiting(Duration::from_secs(1), 100);
+    let _changes = node.will_watch(call_id);
 
     let _call = serve_call(&node, call_id);
     reads.asked_at_least(1).await;
