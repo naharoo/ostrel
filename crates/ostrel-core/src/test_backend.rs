@@ -3024,8 +3024,15 @@ fn resolve_branch(state: &mut FakeState, named: &NamedBranch, next: &Next, now: 
         return Transition::Stale;
     }
     let ended = branch.current_attempt;
+    let mut led_to = LedTo::Nothing;
     if let Next::RetryAt(retry_at) = next {
         back_off_branch(state, named.call_id, &named.group, *retry_at);
+        led_to = LedTo::Retry {
+            outcome: named.outcome.clone(),
+            attempt: AttemptNumber::try_from(ended.get() + 1)
+                .expect("the number after an attempt is not zero"),
+            at: *retry_at,
+        };
     } else {
         let outcome = Outcome {
             executed: Executed::No.into(),
@@ -3045,7 +3052,9 @@ fn resolve_branch(state: &mut FakeState, named: &NamedBranch, next: &Next, now: 
         .expect("the call was just read");
     let left = stored.state;
     stored.state = derived_state(&stored.branches, left);
-    Transition::Applied(moved(left, stored.state, None))
+    let mut branch_moved = moved(left, stored.state, None);
+    branch_moved.call.led_to = led_to;
+    Transition::Applied(branch_moved)
 }
 
 /// `resolve` with `RetryAt` of a call that has claimed no attempt, or of its queued invocation that expired: the
