@@ -23,15 +23,15 @@ use tokio::io::{AsyncBufReadExt as _, BufReader};
 use tokio::signal::unix::{SignalKind, signal};
 
 fn main() -> ExitCode {
-    let args = match ResponderArgs::parse(std::env::args().skip(1)) {
-        Ok(args) => args,
+    let (args, manual_clock) = match ResponderArgs::parse_following(std::env::args().skip(1)) {
+        Ok(parsed) => parsed,
         Err(unusable) => return failed(&unusable),
     };
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,
         Err(unbuildable) => return failed(&unbuildable),
     };
-    let ended = runtime.block_on(run(args));
+    let ended = runtime.block_on(run(args, manual_clock));
     // A task waiting on standard input would hold a shutdown that waits for it, and a test that has not closed
     // the input would wait for a process that has nothing left to do.
     runtime.shutdown_background();
@@ -41,33 +41,12 @@ fn main() -> ExitCode {
     }
 }
 
-async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
-    let endpoint: Endpoint = args.endpoint.parse()?;
-    let token_endpoint = match &args.token_endpoint {
-        Some(token_endpoint) => token_endpoint.parse()?,
-        None => endpoint.serving_tokens(),
-    };
+async fn run(
+    args: ResponderArgs,
+    manual_clock: Option<ManualClock>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let ahead = Arc::new(AtomicI64::new(args.clock_ahead_ms));
-    let clock = Arc::clone(&ahead);
-    let config = Config::new(
-        endpoint,
-        Credentials::ClientSecret {
-            client_id: args.client_id.parse()?,
-            secret: args.secret.clone().try_into()?,
-        },
-    )
-    .with_token_endpoint(token_endpoint);
-    let client = match &args.manual_clock {
-        // Kept for the whole process: the probe answers until the process is gone.
-        Some(manual) => Client::connect_with_time(&config, following(manual)?).await?,
-        None => {
-            Client::connect_with_clock(
-                &config,
-                Arc::new(move || skewed(SystemTime::now(), clock.load(Ordering::SeqCst))),
-            )
-            .await?
-        }
-    };
+    let client = connected(&args, manual_clock.as_ref(), &ahead).await?;
     let gates = Gates::default();
     let warehouse = warehouse_in(&args.group, &gates, args.second_group.is_some());
     tokio::spawn(reading_commands(gates.clone(), ahead));
@@ -144,6 +123,38 @@ async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
     announcing.await?;
     served?;
     Ok(())
+}
+
+/// The client of the responder: on the manual clock it follows, or on the runtime's clock skewed by `ahead`.
+async fn connected(
+    args: &ResponderArgs,
+    manual_clock: Option<&ManualClock>,
+    ahead: &Arc<AtomicI64>,
+) -> Result<Client, Box<dyn std::error::Error>> {
+    let endpoint: Endpoint = args.endpoint.parse()?;
+    let token_endpoint = match &args.token_endpoint {
+        Some(token_endpoint) => token_endpoint.parse()?,
+        None => endpoint.serving_tokens(),
+    };
+    let clock = Arc::clone(ahead);
+    let config = Config::new(
+        endpoint,
+        Credentials::ClientSecret {
+            client_id: args.client_id.parse()?,
+            secret: args.secret.clone().try_into()?,
+        },
+    )
+    .with_token_endpoint(token_endpoint);
+    Ok(match manual_clock {
+        Some(manual) => Client::connect_with_time(&config, following(manual)?).await?,
+        None => {
+            Client::connect_with_clock(
+                &config,
+                Arc::new(move || skewed(SystemTime::now(), clock.load(Ordering::SeqCst))),
+            )
+            .await?
+        }
+    })
 }
 
 /// The time of the cluster's manual clock, which the process follows as a node does: it serves the probe a scenario

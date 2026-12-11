@@ -73,7 +73,7 @@ async fn a_runtime_wait_ends_exactly_when_the_runtime_clock_reaches_its_moment()
     let mut sleep = time.sleep(WAIT, secs(10));
     let mut sleep = pin!(sleep.as_mut());
     assert!(!is_ready(&mut sleep));
-    tokio::time::advance(secs(10) - Duration::from_nanos(1)).await;
+    tokio::time::advance(secs(10).saturating_sub(Duration::from_nanos(1))).await;
     assert!(!is_ready(&mut sleep));
     tokio::time::advance(Duration::from_nanos(1)).await;
     assert!(is_ready(&mut sleep));
@@ -109,7 +109,7 @@ async fn a_timeout_gives_up_exactly_when_its_limit_has_been_reached_and_not_befo
     let mut waiting = pin!(waiting);
     assert!(!is_ready(&mut waiting));
     assert_eq!(manual.asleep(WAIT), 1);
-    manual.advance(secs(5) - Duration::from_nanos(1));
+    manual.advance(secs(5).saturating_sub(Duration::from_nanos(1)));
     assert!(!is_ready(&mut waiting));
     manual.advance(Duration::from_nanos(1));
     assert_eq!(waiting.as_mut().await, Err(Elapsed));

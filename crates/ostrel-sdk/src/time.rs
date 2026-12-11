@@ -238,7 +238,7 @@ impl Interval {
 
 /// How far ahead a wait is that no instant is as far ahead as: about thirty years, the horizon of tokio's own
 /// timers.
-const FAR_FUTURE: Duration = Duration::from_secs(86_400 * 365 * 30);
+const FAR_FUTURE: Duration = Duration::from_hours(262_800);
 
 /// The runtime's clock as a source.
 struct Runtime {

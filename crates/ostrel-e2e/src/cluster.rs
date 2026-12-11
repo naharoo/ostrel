@@ -699,11 +699,11 @@ impl Cluster {
         let launch = format!("responder-{}", uuid::Uuid::now_v7().simple());
         let mut args = Self::responder_args(endpoint, group, capacity, false);
         args.token_endpoint = Some(format!("{token_server}/oauth2/token"));
-        args.manual_clock = Some(ManualClock {
+        let clock = ManualClock {
             file: file.path().display().to_string(),
             token: launch.clone(),
-        });
-        let process = ResponderProcess::start(&self.responder_binary, &args)?;
+        };
+        let process = ResponderProcess::start_following(&self.responder_binary, &args, &clock)?;
         lock(&self.responders).push(launch);
         Ok(process)
     }
@@ -1531,7 +1531,6 @@ impl Cluster {
             clock_ahead_ms: 0,
             second_group: None,
             group_label_key: None,
-            manual_clock: None,
         }
     }
 

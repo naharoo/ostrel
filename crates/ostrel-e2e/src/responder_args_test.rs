@@ -15,7 +15,6 @@ fn args() -> ResponderArgs {
         clock_ahead_ms: 0,
         second_group: None,
         group_label_key: None,
-        manual_clock: None,
     }
 }
 
@@ -64,7 +63,6 @@ fn a_clock_that_runs_behind_reads_back_from_the_command_line_as_a_negative_offse
 fn registrations_labelled_by_their_group_read_back_from_the_command_line() {
     let labelled = ResponderArgs {
         group_label_key: Some("zone".to_owned()),
-        manual_clock: None,
         ..args()
     };
 
@@ -266,15 +264,17 @@ fn a_notices_flag_that_is_neither_true_nor_false_is_refused() {
 
 #[test]
 fn the_manual_clock_a_responder_follows_reads_back_from_the_command_line() {
-    let following = ResponderArgs {
-        manual_clock: Some(ManualClock {
-            file: "/tmp/cluster/clock-offset".to_owned(),
-            token: "launch-1".to_owned(),
-        }),
-        ..args()
+    let clock = ManualClock {
+        file: "/tmp/cluster/clock-offset".to_owned(),
+        token: "launch-1".to_owned(),
     };
+    let mut line = args().to_args();
+    line.extend(clock.to_args());
 
-    assert_eq!(ResponderArgs::parse(following.to_args()), Ok(following));
+    assert_eq!(
+        ResponderArgs::parse_following(line),
+        Ok((args(), Some(clock)))
+    );
 }
 
 #[test]
@@ -283,6 +283,7 @@ fn a_responder_follows_no_manual_clock_when_the_command_line_names_none() {
 
     assert!(!line.contains(&"--clock-file".to_owned()));
     assert!(!line.contains(&"--clock-token".to_owned()));
+    assert_eq!(ResponderArgs::parse_following(line), Ok((args(), None)));
 }
 
 #[test]
@@ -293,11 +294,28 @@ fn a_clock_file_without_a_token_to_acknowledge_under_is_refused_and_so_is_a_toke
     without_file.extend(["--clock-token".to_owned(), "launch-1".to_owned()]);
 
     assert_eq!(
-        ResponderArgs::parse(without_token),
+        ResponderArgs::parse_following(without_token),
         Err(ArgsError::Missing("--clock-token"))
     );
     assert_eq!(
-        ResponderArgs::parse(without_file),
+        ResponderArgs::parse_following(without_file),
         Err(ArgsError::Missing("--clock-file"))
+    );
+}
+
+#[test]
+fn a_command_line_that_names_a_manual_clock_is_no_line_of_a_responder_on_the_runtimes_clock() {
+    let mut line = args().to_args();
+    line.extend(
+        ManualClock {
+            file: "/tmp/clock-offset".to_owned(),
+            token: "launch-1".to_owned(),
+        }
+        .to_args(),
+    );
+
+    assert_eq!(
+        ResponderArgs::parse(line),
+        Err(ArgsError::Unknown("--clock-file".to_owned()))
     );
 }

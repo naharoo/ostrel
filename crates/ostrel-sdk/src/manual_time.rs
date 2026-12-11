@@ -12,7 +12,7 @@ use tokio::sync::Notify;
 use crate::time::{Moment, Sleep, Time, TimeSource};
 
 /// The wall time a [`ManualTime`] starts at.
-const WALL_START: Duration = Duration::from_secs(1_800_000_000);
+const WALL_START: Duration = Duration::from_hours(500_000);
 
 struct Sleeper {
     id: u64,

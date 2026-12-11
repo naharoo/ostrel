@@ -2266,7 +2266,7 @@ mod on_a_time_source {
         );
         assert_eq!(fake.headers().len(), 1);
 
-        manual.advance(BACKOFF - Duration::from_nanos(1));
+        manual.advance(BACKOFF.saturating_sub(Duration::from_nanos(1)));
         assert!(poll_now(&mut starting).is_pending());
         assert_eq!(
             fake.headers().len(),
@@ -2294,7 +2294,7 @@ mod on_a_time_source {
         let closes = Moment::START + Duration::from_secs(60);
         assert_eq!(manual.due(waits::RESUBMISSION_WINDOW), vec![closes]);
 
-        manual.advance(Duration::from_secs(60) - Duration::from_nanos(1));
+        manual.advance(Duration::from_secs(60).saturating_sub(Duration::from_nanos(1)));
         assert!(poll_now(&mut starting).is_pending());
         manual.advance(Duration::from_nanos(1));
 
@@ -2331,7 +2331,11 @@ mod on_a_time_source {
             "the second submission is bounded by what is left of the timeout, which ends ten seconds after the first began"
         );
 
-        manual.advance(Duration::from_secs(10) - BACKOFF - Duration::from_nanos(1));
+        manual.advance(
+            Duration::from_secs(10)
+                .saturating_sub(BACKOFF)
+                .saturating_sub(Duration::from_nanos(1)),
+        );
         assert!(poll_now(&mut starting).is_pending());
         manual.advance(Duration::from_nanos(1));
 

@@ -68,7 +68,7 @@ fn a_wait_is_announced_asleep_under_its_name_until_the_clock_reaches_it_and_not_
     assert_eq!(poll(&mut sleep), Poll::Pending);
     assert_eq!(asleep(), 1);
     clock
-        .adopt(secs(10) - Duration::from_micros(1))
+        .adopt(secs(10).saturating_sub(Duration::from_micros(1)))
         .expect("a move");
     assert_eq!(poll(&mut sleep), Poll::Pending);
     assert_eq!(asleep(), 1);

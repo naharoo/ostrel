@@ -761,7 +761,7 @@ mod on_a_time_source {
         let tokens = tokens(client_secret_credentials(), &endpoint).with_time(&manual.time());
 
         assert_eq!(tokens.token().await?.expose(), "at-1");
-        manual.advance(Duration::from_secs(600) - Duration::from_nanos(1));
+        manual.advance(Duration::from_secs(600).saturating_sub(Duration::from_nanos(1)));
         assert_eq!(
             tokens.token().await?.expose(),
             "at-1",

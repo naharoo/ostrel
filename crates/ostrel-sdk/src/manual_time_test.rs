@@ -71,17 +71,19 @@ fn the_moments_timers_are_due_at_are_listed_earliest_first_by_name() {
     assert_eq!(manual.due(OTHER), vec![Moment::after_start(secs(1))]);
 }
 
+struct Counting(Arc<std::sync::atomic::AtomicUsize>);
+
+impl std::task::Wake for Counting {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 #[test]
 fn an_advance_wakes_only_the_timers_it_reaches() {
     let manual = ManualTime::new();
     let time = manual.time();
     let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    struct Counting(Arc<std::sync::atomic::AtomicUsize>);
-    impl std::task::Wake for Counting {
-        fn wake(self: Arc<Self>) {
-            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        }
-    }
     let waker = Waker::from(Arc::new(Counting(Arc::clone(&woken))));
     let mut context = Context::from_waker(&waker);
     let mut near = time.sleep(WAIT, secs(1));

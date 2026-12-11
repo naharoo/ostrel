@@ -3539,7 +3539,7 @@ mod on_a_time_source {
             vec![Moment::START + HEARTBEAT_INTERVAL]
         );
 
-        manual.advance(HEARTBEAT_INTERVAL - Duration::from_nanos(1));
+        manual.advance(HEARTBEAT_INTERVAL.saturating_sub(Duration::from_nanos(1)));
         settled().await;
         assert_eq!(session.written(), Vec::new(), "not before the interval");
         manual.advance(Duration::from_nanos(1));
@@ -3676,7 +3676,7 @@ mod on_a_time_source {
             vec![Moment::START + secs(30)]
         );
 
-        manual.advance(secs(30) - Duration::from_nanos(1));
+        manual.advance(secs(30).saturating_sub(Duration::from_nanos(1)));
         settled().await;
         assert!(
             session
@@ -3730,7 +3730,7 @@ mod on_a_time_source {
             vec![Moment::START + secs(1)]
         );
 
-        manual.advance(secs(1) - Duration::from_nanos(1));
+        manual.advance(secs(1).saturating_sub(Duration::from_nanos(1)));
         settled().await;
         assert_eq!(session.written(), Vec::new(), "not before the gap");
         manual.advance(Duration::from_nanos(1));
@@ -3772,7 +3772,7 @@ mod on_a_time_source {
             manual.due(waits::SESSION_DRAIN),
             vec![Moment::START + secs(60)]
         );
-        manual.advance(secs(60) - Duration::from_nanos(1));
+        manual.advance(secs(60).saturating_sub(Duration::from_nanos(1)));
         settled().await;
         assert!(
             session
@@ -3815,7 +3815,7 @@ mod on_a_time_source {
             vec![Moment::START + secs(2)]
         );
 
-        manual.advance(secs(2) - Duration::from_nanos(1));
+        manual.advance(secs(2).saturating_sub(Duration::from_nanos(1)));
         settled().await;
         assert!(running.is_serving());
         manual.advance(Duration::from_nanos(1));

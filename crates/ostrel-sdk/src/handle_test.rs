@@ -1551,7 +1551,7 @@ mod on_a_time_source {
         );
         assert_eq!(fake.attachments().len(), 0);
 
-        manual.advance(Duration::from_millis(100) - Duration::from_nanos(1));
+        manual.advance(Duration::from_millis(100).saturating_sub(Duration::from_nanos(1)));
         assert!(poll_now(&mut result).is_pending());
         assert_eq!(
             fake.attachments().len(),
@@ -1582,7 +1582,7 @@ mod on_a_time_source {
             vec![Moment::START + Duration::from_secs(30)]
         );
 
-        manual.advance(Duration::from_secs(30) - Duration::from_nanos(1));
+        manual.advance(Duration::from_secs(30).saturating_sub(Duration::from_nanos(1)));
         assert!(poll_now(&mut result).is_pending());
         manual.advance(Duration::from_nanos(1));
 

@@ -1408,7 +1408,7 @@ mod on_a_time_source {
             vec![Moment::START + TOKEN_REQUEST_TIMEOUT]
         );
 
-        manual.advance(TOKEN_REQUEST_TIMEOUT - Duration::from_nanos(1));
+        manual.advance(TOKEN_REQUEST_TIMEOUT.saturating_sub(Duration::from_nanos(1)));
         assert!(poll_now(&mut asking).is_pending());
         manual.advance(Duration::from_nanos(1));
 

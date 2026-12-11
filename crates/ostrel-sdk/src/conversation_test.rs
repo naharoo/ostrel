@@ -518,7 +518,7 @@ mod on_a_time_source {
             vec![Moment::START + silence]
         );
 
-        manual.advance(silence - Duration::from_nanos(1));
+        manual.advance(silence.saturating_sub(Duration::from_nanos(1)));
         assert_eq!(poll_now(&mut read), Poll::Pending);
         manual.advance(Duration::from_nanos(1));
 
@@ -572,7 +572,7 @@ mod on_a_time_source {
             vec![Moment::START + DETACH_GRACE]
         );
 
-        manual.advance(DETACH_GRACE - Duration::from_nanos(1));
+        manual.advance(DETACH_GRACE.saturating_sub(Duration::from_nanos(1)));
         assert_eq!(poll_now(&mut detaching), Poll::Pending);
         manual.advance(Duration::from_nanos(1));
 
