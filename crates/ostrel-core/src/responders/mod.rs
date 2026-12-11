@@ -154,13 +154,12 @@ impl WakeRequests {
     /// waits for the served and the dropped to reach what it read as requested is not satisfied by a request
     /// that was queued first and counted after. A request the full queue refuses is counted as dropped.
     fn ask(&self, ops: Vec<OpId>) {
-        self.ask_with(ops, |ops| self.0.try_send(ops));
+        Self::ask_with(ops, |ops| self.0.try_send(ops));
     }
 
     /// [`ask`](Self::ask) with the step that queues the request given, so that a test sees what is counted when
     /// the request reaches the queue.
     fn ask_with<E: std::fmt::Display>(
-        &self,
         ops: Vec<OpId>,
         queue: impl FnOnce(Vec<OpId>) -> Result<(), E>,
     ) {
