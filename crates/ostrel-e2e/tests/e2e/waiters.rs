@@ -246,7 +246,7 @@ async fn a_call_that_starts_waiting_after_the_notification_of_a_registration_is_
     let registering = relay(&cluster, 1)?;
     registering.hold_from_redis_command(is_the_wake_listing);
     let caller = cluster.client(0).await?;
-    let handled_before = cluster.membership_handled(0, Orders::MOVE)?;
+    let handled_before = cluster.membership_handled(0, Orders::MOVE).await?;
     assert_eq!(
         handled_before, 0,
         "no responder of the op registered before the scenario"

@@ -19,8 +19,8 @@ pub enum ProbeError {
     Unreadable(#[from] Unreadable),
 }
 
-/// How long an ask waits for the answer of a node: the failure bound of a wait on a node that does not answer.
-const ANSWER_BOUND: Duration = Duration::from_secs(30);
+/// How long an ask waits for the answer of a node: no longer than the wait of a scenario that asks.
+const ANSWER_BOUND: Duration = crate::wait::GRACE;
 
 const LOOPS: &str = "loops";
 const ADVANCE: &str = "advance";

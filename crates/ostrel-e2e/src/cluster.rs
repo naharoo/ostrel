@@ -517,7 +517,7 @@ impl Cluster {
         let token = self.node(node).launch_token();
         Ok(
             until("a node's loop asleep on its wait", GRACE, || async move {
-                asleep_after(&clock.answer(token).ok()?.loops, label, after)
+                asleep_after(&clock.answer_off_the_runtime(token).await.ok()?.loops, label, after)
             })
             .await?,
         )
@@ -541,7 +541,7 @@ impl Cluster {
                 "every instance of a node's loop asleep on its wait",
                 GRACE,
                 || async move {
-                    every_instance_asleep_after(&clock.answer(token).ok()?.loops, kind, after)
+                    every_instance_asleep_after(&clock.answer_off_the_runtime(token).await.ok()?.loops, kind, after)
                 },
             )
             .await?,
@@ -562,7 +562,7 @@ impl Cluster {
         Ok(until(
             "an instance of a node's loop that was not there before, asleep on its wait",
             GRACE,
-            || async move { fresh_instances_asleep(&clock.answer(token).ok()?.loops, kind, known) },
+            || async move { fresh_instances_asleep(&clock.answer_off_the_runtime(token).await.ok()?.loops, kind, known) },
         )
         .await?)
     }
@@ -584,7 +584,7 @@ impl Cluster {
             "the wanted number of instances of a node's loop asleep on its wait",
             GRACE,
             || async move {
-                exactly_asleep_after(&clock.answer(token).ok()?.loops, label, count, after)
+                exactly_asleep_after(&clock.answer_off_the_runtime(token).await.ok()?.loops, label, count, after)
             },
         )
         .await?)
@@ -615,7 +615,7 @@ impl Cluster {
             "the wanted number of instances live on a node",
             GRACE,
             || async move {
-                exactly_present(&clock.answer(token).ok()?.loops, label, count).then_some(())
+                exactly_present(&clock.answer_off_the_runtime(token).await.ok()?.loops, label, count).then_some(())
             },
         )
         .await?)
@@ -639,7 +639,7 @@ impl Cluster {
                     if node.pid().is_none() {
                         continue;
                     }
-                    let loops = clock.answer(node.launch_token()).ok()?.loops;
+                    let loops = clock.answer_off_the_runtime(node.launch_token()).await.ok()?.loops;
                     live += instances_all_asleep(&loops, kind)?;
                 }
                 (live > 0).then_some(())
@@ -651,9 +651,11 @@ impl Cluster {
 
     /// The count of the tally `name` of `node` now: the node is asked, and answers from what it counted after it
     /// read the ask, so a step that was finished before this call is in it.
-    pub fn tally(&self, node: usize, name: &str) -> Result<u64, ClusterError> {
+    pub async fn tally(&self, node: usize, name: &str) -> Result<u64, ClusterError> {
         let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
-        let answer = clock.answer(self.node(node).launch_token())?;
+        let answer = clock
+            .answer_off_the_runtime(self.node(node).launch_token())
+            .await?;
         Ok(answer.tallies.get(name).copied().unwrap_or(0))
     }
 
@@ -668,7 +670,7 @@ impl Cluster {
         let token = self.node(node).launch_token();
         Ok(
             until("a node's tally reaching its count", GRACE, || async move {
-                tally_at_least(&clock.answer(token).ok()?, name, count).then_some(())
+                tally_at_least(&clock.answer_off_the_runtime(token).await.ok()?, name, count).then_some(())
             })
             .await?,
         )
@@ -680,22 +682,22 @@ impl Cluster {
     /// cannot reach the count by a request that was queued first and counted after; a request counted after this
     /// call is not waited for.
     pub async fn until_wakes_served(&self, node: usize) -> Result<(), ClusterError> {
-        let requested = self.tally(node, ostrel_core::armed_waits::WAKES_REQUESTED)?;
+        let requested = self.tally(node, ostrel_core::armed_waits::WAKES_REQUESTED).await?;
         let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
         let token = self.node(node).launch_token();
         Ok(until(
             "the wake loop of a node serving the requests counted",
             GRACE,
             || async move {
-                wakes_settled(&clock.answer(token).ok()?, requested).then_some(())
+                wakes_settled(&clock.answer_off_the_runtime(token).await.ok()?, requested).then_some(())
             },
         )
         .await?)
     }
 
     /// The number of membership notifications of `op` that the waiters of `node` finished handling.
-    pub fn membership_handled(&self, node: usize, op: &str) -> Result<u64, ClusterError> {
-        self.tally(node, &membership_handled_name(op))
+    pub async fn membership_handled(&self, node: usize, op: &str) -> Result<u64, ClusterError> {
+        self.tally(node, &membership_handled_name(op)).await
     }
 
     /// Answers once the waiters of `node` finished handling `count` membership notifications of `op` in all.
@@ -774,7 +776,7 @@ impl Cluster {
                     if node.pid().is_none() {
                         return Some(None);
                     }
-                    asleep_after(&clock.answer(token).ok()?.loops, label, *after).map(Some)
+                    asleep_after(&clock.answer_off_the_runtime(token).await.ok()?.loops, label, *after).map(Some)
                 })
                 .await?,
             );

@@ -113,6 +113,15 @@ impl ClockFile {
         Ok(probe::ask(port, token)?)
     }
 
+    /// As [`ClockFile::answer`], on a thread of the blocking pool, so that an ask of a node that does not answer
+    /// holds no worker of the runtime that a wait on it is running on.
+    pub async fn answer_off_the_runtime(&self, token: &str) -> Result<Answer, ClockFileError> {
+        let (file, token) = (self.clone(), token.to_owned());
+        tokio::task::spawn_blocking(move || file.answer(&token))
+            .await
+            .map_err(|error| ClockFileError::Io(error.to_string()))?
+    }
+
     /// Tells the node of the launch `token`, if its probe is up, that the offset file changed. A node whose probe
     /// is not up yet reads the file itself once it is.
     pub fn nudge(&self, token: &str) -> Result<(), ClockFileError> {
