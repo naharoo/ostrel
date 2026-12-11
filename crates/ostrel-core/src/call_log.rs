@@ -5,6 +5,7 @@ use ostrel_proto::ostrel::gateway::v1::{OutcomeCode, TraceContext};
 use tracing::Span;
 use tracing::field::{Empty, display};
 
+use crate::admission::caller::Caller;
 use crate::trace_context::TraceId;
 
 /// The name of the span that carries the call context. Only the fields of spans of this name reach a log
@@ -60,9 +61,9 @@ impl CallLogContext {
     }
 
     #[must_use]
-    pub fn caller(mut self, client_id: &str, tenant: &str) -> Self {
-        self.client_id = Some(client_id.to_owned());
-        self.tenant = Some(tenant.to_owned());
+    pub fn caller(mut self, caller: &Caller) -> Self {
+        self.client_id = Some(caller.client.id.clone());
+        self.tenant = Some(caller.tenant.clone());
         self
     }
 

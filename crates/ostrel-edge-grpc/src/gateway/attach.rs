@@ -159,7 +159,7 @@ async fn wait(
             )
             .instrument(
                 CallLogContext::of(call_id)
-                    .caller(&party.client.id, &party.tenant)
+                    .caller(&party)
                     .span(),
             )
             .await;

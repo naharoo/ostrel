@@ -7,6 +7,7 @@ use tracing_subscriber::layer::{Context, SubscriberExt as _};
 use tracing_subscriber::{Layer, Registry};
 
 use super::*;
+use crate::test_support::caller;
 
 const TRACEPARENT: &str = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
 
@@ -145,7 +146,7 @@ fn a_full_context_records_every_field_it_knows() {
     let seen = seen_span(|| {
         CallLogContext::of(id)
             .op(&op())
-            .caller("orders-app", "acme")
+            .caller(&caller("orders-app", "acme"))
             .trace(&trace(TRACEPARENT))
             .group(&group())
             .attempt(attempt)
@@ -173,7 +174,7 @@ fn a_full_context_records_every_field_it_knows() {
 fn a_call_of_no_tenant_records_the_empty_tenant_rather_than_none() {
     let seen = seen_span(|| {
         CallLogContext::of(call_id())
-            .caller("orders-app", "")
+            .caller(&caller("orders-app", ""))
             .span()
     });
 
@@ -223,7 +224,7 @@ fn no_value_is_ever_recorded_under_a_name_outside_the_standard_fields() {
     let seen = seen_span(|| {
         let span = CallLogContext::of(call_id())
             .op(&op())
-            .caller("orders-app", "acme")
+            .caller(&caller("orders-app", "acme"))
             .trace(&trace(TRACEPARENT))
             .group(&group())
             .attempt(AttemptNumber::FIRST)
