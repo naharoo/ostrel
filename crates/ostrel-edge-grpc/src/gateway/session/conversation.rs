@@ -294,8 +294,6 @@ impl Stance {
     fn claims(&self) -> Claims {
         if self.ending.is_some() {
             Claims::None
-        } else if self.draining {
-            Claims::RepeatsOnly
         } else {
             Claims::Any
         }

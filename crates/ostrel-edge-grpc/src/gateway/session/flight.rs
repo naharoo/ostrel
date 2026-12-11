@@ -25,8 +25,6 @@ pub(crate) const STEPS_IN_FLIGHT: usize = 16;
 pub(crate) enum Claims {
     /// Every claim that is wanted.
     Any,
-    /// Only the repeat of a claim whose answer is unknown, as a responder that drains asks.
-    RepeatsOnly,
     /// None: the Session is ending, and writes what is in flight.
     None,
 }
@@ -242,11 +240,6 @@ impl Flight {
         for reg_id in std::mem::take(&mut self.wanted) {
             if self.claiming.contains(&reg_id) || !self.has_room_for_a_step() {
                 self.wanted.insert(reg_id);
-                continue;
-            }
-            if claims == Claims::RepeatsOnly
-                && !session.registrations.unanswered_claims().contains(&reg_id)
-            {
                 continue;
             }
             match (service.responders.begin_claim)(session, reg_id) {
