@@ -968,6 +968,53 @@ async fn the_hub_that_serves_arms_a_timer_on_its_clock_for_a_held_wake_and_passe
     assert_eq!((first, second), (ids(&[R1]), ids(&[R2])));
 }
 
+#[cfg(feature = "test-clock")]
+#[tokio::test(start_paused = true)]
+async fn the_hub_announces_the_wait_for_a_held_wake_while_it_sleeps_and_not_after_it_passed_the_wake_on()
+ {
+    use crate::armed_waits::{Armed, QUEUE_WAKE_HOLD_LABEL, Waits};
+
+    let announced = || Waits::process().snapshot().get(QUEUE_WAKE_HOLD_LABEL).copied();
+    let mut node = Node::new();
+    node.register(R1, "eu", &[CREATE], true).await;
+    node.register(R2, "eu", &[CREATE], true).await;
+    let serving = tokio::spawn({
+        let wakes = Arc::clone(&node.wakes);
+        let backend = Arc::clone(&node.backend);
+        async move { wakes.serve(&*backend).await }
+    });
+    node.enqueue(CREATE, queue("eu"));
+    let mut yields = 0;
+    while node.clock.sleepers() == 0 {
+        yields += 1;
+        assert!(yields < 1000, "the hub never waited on its clock");
+        tokio::task::yield_now().await;
+    }
+    let asleep = announced();
+    node.clock.advance(HOLD).expect("test time stays in range");
+    while node.woken().is_empty() {
+        yields += 1;
+        assert!(yields < 2000, "the hub never passed the held wake on");
+        tokio::task::yield_now().await;
+    }
+    let after = announced();
+    serving.abort();
+
+    assert_eq!(
+        (asleep, after),
+        (
+            Some(Armed {
+                generation: 1,
+                asleep: true
+            }),
+            Some(Armed {
+                generation: 1,
+                asleep: false
+            })
+        )
+    );
+}
+
 /// A failure bound on paused time: only reached by a wait that never ends.
 const BOUND: std::time::Duration = std::time::Duration::from_secs(60);
 

@@ -61,6 +61,13 @@ pub const NODE_LEASE_HEARTBEAT_LABEL: &str = "node-lease-heartbeat";
 /// The label of the loop that probes the Backend to keep the readiness of the node current.
 pub const BACKEND_PROBE_LABEL: &str = "backend-probe";
 
+/// The label of the loop that passes on a wake a registration did not begin to claim within the hold.
+pub const QUEUE_WAKE_HOLD_LABEL: &str = "queue-wake-hold";
+
+/// The kind of the loops that time one retry each: an instance is `retry-timer:<call id>/<branch>#<n>`, `n`
+/// the number of the arming, so a timer that a later arming replaced cannot take its replacement's entry away.
+pub const RETRY_TIMER_KIND: &str = "retry-timer";
+
 /// The label of the loops that send an open call stream its `Keepalive` frames.
 pub const KEEPALIVE_LABEL: &str = "keepalive";
 

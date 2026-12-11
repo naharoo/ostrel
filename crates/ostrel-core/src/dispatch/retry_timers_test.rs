@@ -1108,3 +1108,150 @@ mod arming_by_a_dispatch {
         assert_eq!(queue.armed_so_far(), Vec::new());
     }
 }
+
+#[cfg(feature = "test-clock")]
+mod announced {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::armed_waits::{Armed, RETRY_TIMER_KIND, Waits};
+
+    fn instances_of(node: &Node) -> BTreeMap<String, Armed> {
+        let prefix = format!("{RETRY_TIMER_KIND}:{}/", node.fixture.call_id);
+        Waits::process()
+            .snapshot()
+            .into_iter()
+            .filter(|(label, _armed)| label.starts_with(&prefix))
+            .collect()
+    }
+
+    fn label_of(node: &Node, arming: u64) -> String {
+        format!(
+            "{RETRY_TIMER_KIND}:{}/{}#{arming}",
+            node.fixture.call_id,
+            Branch::Unicast
+        )
+    }
+
+    /// Yields until the timers of the call are exactly `wanted`, and fails with what they were when they never
+    /// are.
+    async fn until_instances(node: &Node, wanted: &BTreeMap<String, Armed>) {
+        for _ in 0..YIELDS_BEFORE_GIVING_UP {
+            if instances_of(node) == *wanted {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            instances_of(node),
+            *wanted,
+            "the timers announced never became what the scenario waited for"
+        );
+    }
+
+    fn one(label: String, armed: Armed) -> BTreeMap<String, Armed> {
+        BTreeMap::from([(label, armed)])
+    }
+
+    #[tokio::test]
+    async fn a_timer_waiting_for_its_instant_is_announced_asleep_under_the_label_of_its_call_and_branch()
+     {
+        let node = Node::backing_off().await;
+        let (timers, queue) = retry_timers();
+
+        node.timed(queue, async {
+            timers.arm(node.armed());
+            until_instances(
+                &node,
+                &one(
+                    label_of(&node, 1),
+                    Armed {
+                        generation: 1,
+                        asleep: true,
+                    },
+                ),
+            )
+            .await;
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_timer_that_fired_leaves_no_entry_behind() {
+        let node = Node::backing_off().await;
+        let due = node.retry_at();
+        let (timers, queue) = retry_timers();
+
+        node.timed(queue, async {
+            timers.arm(node.armed());
+            until_instances(
+                &node,
+                &one(
+                    label_of(&node, 1),
+                    Armed {
+                        generation: 1,
+                        asleep: true,
+                    },
+                ),
+            )
+            .await;
+            node.advance_to(fires_at(due));
+            assert!(node.until_state(CallState::Queued).await);
+            until_instances(&node, &BTreeMap::new()).await;
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn arming_a_branch_again_leaves_the_entry_of_the_later_timer_and_not_the_earlier_one() {
+        let node = Node::backing_off().await;
+        let (timers, queue) = retry_timers();
+
+        node.timed(queue, async {
+            timers.arm(node.armed());
+            timers.arm(node.armed());
+            until_instances(
+                &node,
+                &one(
+                    label_of(&node, 2),
+                    Armed {
+                        generation: 1,
+                        asleep: true,
+                    },
+                ),
+            )
+            .await;
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_node_that_stops_its_timers_leaves_no_entry_of_a_timer_that_still_slept() {
+        let node = Node::backing_off().await;
+        let (timers, queue) = retry_timers();
+
+        let live = node
+            .timed(queue, async {
+                timers.arm(node.armed());
+                until_instances(
+                    &node,
+                    &one(
+                        label_of(&node, 1),
+                        Armed {
+                            generation: 1,
+                            asleep: true,
+                        },
+                    ),
+                )
+                .await;
+                instances_of(&node).len()
+            })
+            .await;
+
+        assert_eq!(
+            (live, instances_of(&node)),
+            (1, BTreeMap::new()),
+            "one timer slept while the node served, and none is announced once it stopped"
+        );
+    }
+}
