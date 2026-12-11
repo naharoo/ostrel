@@ -2,9 +2,10 @@
 //!
 //! A scenario moves the clock of a node to make a loop pass, and must move it while that loop sleeps on its
 //! wait: a loop that reads the clock after the move sets its next wait beyond it, and nothing moves the clock
-//! again. The node publishes, per loop, how often it went to sleep (its generation) and whether it sleeps now;
-//! the file is written after each move is adopted and before it is acknowledged, so a scenario that has seen a
-//! move acknowledged reads every loop the move woke as awake, whether or not the loop has run again.
+//! again. The node answers an ask with, per loop, how often it went to sleep (its generation) and whether it
+//! sleeps now, and with the tallies of the steps it counted; the answer is taken after the ask, and a move is
+//! acknowledged after the clock noted the wake of the loops it reached, so a scenario that has seen a move
+//! acknowledged reads every loop the move woke as awake, whether or not the loop has run again.
 
 use std::collections::BTreeMap;
 
@@ -63,6 +64,79 @@ fn decoded(line: &str) -> Option<(Slot, Armed)> {
         },
         Armed { generation, asleep },
     ))
+}
+
+/// What a node answers to an ask: the loops it announces and the tallies of the steps it counted.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Answer {
+    pub loops: BTreeMap<Slot, Armed>,
+    pub tallies: BTreeMap<String, u64>,
+}
+
+/// The text a node answers with: the lines of [`encode`], a line `# <count> <name>` for each tally and a last line
+/// `end`, which tells a whole answer from one the connection cut short.
+pub fn encode_answer(answer: &Answer) -> String {
+    let tallies = answer
+        .tallies
+        .iter()
+        .map(|(name, count)| format!("# {count} {name}\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    format!("{}{tallies}{END}\n", encode(&answer.loops))
+}
+
+/// The line that ends an answer.
+const END: &str = "end";
+
+/// The answer a text holds. A text that does not end with the last line is unreadable with no line.
+pub fn decode_answer(text: &str) -> Result<Answer, Unreadable> {
+    let mut answer = Answer::default();
+    let mut lines = text.lines();
+    loop {
+        let Some(line) = lines.next() else {
+            return Err(Unreadable {
+                line: String::new(),
+            });
+        };
+        if line == END {
+            return match lines.next() {
+                None => Ok(answer),
+                Some(after) => Err(Unreadable {
+                    line: after.to_owned(),
+                }),
+            };
+        }
+        if line.starts_with('#') {
+            let (name, count) = tallied(line).ok_or_else(|| Unreadable {
+                line: line.to_owned(),
+            })?;
+            answer.tallies.insert(name, count);
+        } else {
+            let (slot, armed) = decoded(line).ok_or_else(|| Unreadable {
+                line: line.to_owned(),
+            })?;
+            answer.loops.insert(slot, armed);
+        }
+    }
+}
+
+fn tallied(line: &str) -> Option<(String, u64)> {
+    let rest = line.strip_prefix("# ")?;
+    let (count, name) = rest.split_once(' ')?;
+    let name = Some(name).filter(|name| !name.is_empty())?;
+    Some((name.to_owned(), count.parse().ok()?))
+}
+
+/// Whether the tally `name` of `answer` reached `count`; a tally nothing counted is zero.
+pub fn tally_at_least(answer: &Answer, name: &str, count: u64) -> bool {
+    answer.tallies.get(name).copied().unwrap_or(0) >= count
+}
+
+/// Whether the wake loop served or dropped, in all, at least `requested` of the requests registrations counted.
+pub fn wakes_settled(answer: &Answer, requested: u64) -> bool {
+    let tally = |name| answer.tallies.get(name).copied().unwrap_or(0);
+    tally(ostrel_core::armed_waits::WAKES_SERVED) + tally(ostrel_core::armed_waits::WAKES_DROPPED)
+        >= requested
 }
 
 /// The generation the loop `label` sleeps at, if it sleeps: when it has several live instances, if every one

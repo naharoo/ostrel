@@ -25,6 +25,9 @@ use ostrel_proto::identifiers::{
 };
 use ostrel_proto::ostrel::gateway::v1::BranchResult;
 
+/// How often a paused call looks whether its pause ended.
+const PAUSE_LOOK: Duration = Duration::from_millis(5);
+
 /// What happens to the traffic between a node and its Backend.
 pub trait Interference: Send + Sync {
     /// Whether a notification that reached the node goes on to the parties waiting for it. Notifications are
@@ -48,6 +51,17 @@ pub trait Interference: Send + Sync {
     /// answers. Every method of the port is asked about, once for each call: a node whose call is held is then
     /// killed by the scenario, as a node dies mid-step, or the scenario goes on with the calls that follow.
     fn holds(&self, method: &'static str) -> bool;
+
+    /// The name of the pause that holds this call of `method`, if one does: a paused call goes on to the Backend
+    /// once [`Self::still_paused`] says its pause ended, where a held call never does.
+    fn pauses(&self, _method: &'static str) -> Option<String> {
+        None
+    }
+
+    /// Whether the pause `pause` still holds its call.
+    fn still_paused(&self, _pause: &str) -> bool {
+        false
+    }
 
     /// Whether the gate on the reaper claims of `kind` stands: the answer of the first claim of an id that
     /// returns entries is lost, and the repeats of that id never reach the Backend, until the scenario opens
@@ -76,9 +90,18 @@ impl ChaosBackend {
     }
 
     /// Never returns while the interference holds the calls of `method`.
+    ///
+    /// A call the interference pauses goes on once its pause ended; the file the pause lives in is looked at every
+    /// [`PAUSE_LOOK`], which decides how soon the call notices the end of its pause and never what happens before
+    /// it, since the pause ends when the scenario says so.
     async fn gate(&self, method: &'static str) {
         if self.interference.holds(method) {
             std::future::pending::<()>().await;
+        }
+        if let Some(pause) = self.interference.pauses(method) {
+            while self.interference.still_paused(&pause) {
+                tokio::time::sleep(PAUSE_LOOK).await;
+            }
         }
     }
 

@@ -32,6 +32,56 @@ fn slot(label: &str, id: u64) -> Slot {
 }
 
 #[test]
+fn a_tally_starts_at_nothing_and_each_step_adds_one() {
+    let waits = Waits::new();
+    assert_eq!(waits.tallies(), BTreeMap::new());
+
+    waits.tally("wakes-served");
+    waits.tally("wakes-served");
+    waits.tally("wakes-requested");
+
+    assert_eq!(
+        waits.tallies(),
+        BTreeMap::from([
+            ("wakes-requested".to_owned(), 1),
+            ("wakes-served".to_owned(), 2)
+        ])
+    );
+}
+
+#[test]
+fn tallies_of_two_sets_are_separate() {
+    let first = Waits::new();
+    let second = Waits::new();
+
+    first.tally("step");
+
+    assert_eq!(second.tallies(), BTreeMap::new());
+}
+
+#[test]
+fn the_tallies_of_the_process_are_counted_by_the_free_function() {
+    let name = "armed_waits_test_process_tally";
+
+    tally(&name);
+    tally(&name);
+
+    assert_eq!(Waits::process().tallies().get(name), Some(&2));
+}
+
+#[test]
+fn a_tally_is_not_a_loop_and_an_ended_instance_leaves_it_alone() {
+    let waits = Waits::new();
+    let instance = waits.instance("keepalive:c");
+    waits.tally("step");
+
+    drop(instance);
+
+    assert_eq!(waits.snapshot(), BTreeMap::new());
+    assert_eq!(waits.tallies(), BTreeMap::from([("step".to_owned(), 1)]));
+}
+
+#[test]
 fn a_wait_nobody_polled_is_not_announced() {
     let waits = Waits::new();
     let clock = clock();

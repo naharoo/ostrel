@@ -19,7 +19,7 @@ use tokio::process::Command;
 
 use crate::armed_loops::{
     asleep_after, every_instance_asleep_after, exactly_asleep_after, exactly_present,
-    fresh_instances_asleep, instances_all_asleep,
+    fresh_instances_asleep, instances_all_asleep, tally_at_least, wakes_settled,
 };
 use crate::config_options::{ADMIN_SUBJECT, OptionsError, SigningKey};
 use crate::issuer::{Issuer, IssuerError};
@@ -222,7 +222,7 @@ impl Cluster {
     /// deadline of a call it admits among them, are in the new time as well. A node that exited is not waited
     /// for; one that starts later reads the moved clock as it starts. The Backend's own expiries follow at once.
     pub async fn advance_clock(&self, by: Duration) -> Result<(), ClusterError> {
-        let reached = self.move_clock(by)?;
+        let reached = self.move_clock(by).await?;
         self.until_every_node_read_clock(reached).await
     }
 
@@ -240,9 +240,18 @@ impl Cluster {
 
     /// Moves the clock by `by` and answers with the offset it reached, without waiting for any node to read it:
     /// a node whose Backend command is held cannot.
-    pub fn move_clock(&self, by: Duration) -> Result<Duration, ClusterError> {
+    pub async fn move_clock(&self, by: Duration) -> Result<Duration, ClusterError> {
         let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
         clock.advance(by)?;
+        for node in self.nodes.iter().filter(|node| node.pid().is_some()) {
+            clock
+                .nudge_a_node_that_may_be_ending(
+                    node.launch_token(),
+                    || node.pid().is_none(),
+                    GRACE,
+                )
+                .await?;
+        }
         Ok(clock.offset()?)
     }
 
@@ -514,7 +523,11 @@ impl Cluster {
         let token = self.node(node).launch_token();
         Ok(
             until("a node's loop asleep on its wait", GRACE, || async move {
-                asleep_after(&clock.loops(token).ok()?, label, after)
+                asleep_after(
+                    &clock.answer_off_the_runtime(token).await.ok()?.loops,
+                    label,
+                    after,
+                )
             })
             .await?,
         )
@@ -536,7 +549,13 @@ impl Cluster {
         Ok(until(
             "every instance of a node's loop asleep on its wait",
             GRACE,
-            || async move { every_instance_asleep_after(&clock.loops(token).ok()?, kind, after) },
+            || async move {
+                every_instance_asleep_after(
+                    &clock.answer_off_the_runtime(token).await.ok()?.loops,
+                    kind,
+                    after,
+                )
+            },
         )
         .await?)
     }
@@ -555,7 +574,13 @@ impl Cluster {
         Ok(until(
             "an instance of a node's loop that was not there before, asleep on its wait",
             GRACE,
-            || async move { fresh_instances_asleep(&clock.loops(token).ok()?, kind, known) },
+            || async move {
+                fresh_instances_asleep(
+                    &clock.answer_off_the_runtime(token).await.ok()?.loops,
+                    kind,
+                    known,
+                )
+            },
         )
         .await?)
     }
@@ -576,7 +601,14 @@ impl Cluster {
         Ok(until(
             "the wanted number of instances of a node's loop asleep on its wait",
             GRACE,
-            || async move { exactly_asleep_after(&clock.loops(token).ok()?, label, count, after) },
+            || async move {
+                exactly_asleep_after(
+                    &clock.answer_off_the_runtime(token).await.ok()?.loops,
+                    label,
+                    count,
+                    after,
+                )
+            },
         )
         .await?)
     }
@@ -606,7 +638,12 @@ impl Cluster {
             "the wanted number of instances live on a node",
             GRACE,
             || async move {
-                exactly_present(&clock.loops(token).ok()?, label, count).then_some(())
+                exactly_present(
+                    &clock.answer_off_the_runtime(token).await.ok()?.loops,
+                    label,
+                    count,
+                )
+                .then_some(())
             },
         )
         .await?)
@@ -630,7 +667,11 @@ impl Cluster {
                     if node.pid().is_none() {
                         continue;
                     }
-                    let loops = clock.loops(node.launch_token()).ok()?;
+                    let loops = clock
+                        .answer_off_the_runtime(node.launch_token())
+                        .await
+                        .ok()?
+                        .loops;
                     live += instances_all_asleep(&loops, kind)?;
                 }
                 (live > 0).then_some(())
@@ -638,6 +679,77 @@ impl Cluster {
         )
         .await?;
         Ok(())
+    }
+
+    /// The count of the tally `name` of `node` now: the node is asked, and answers from what it counted after it
+    /// read the ask, so a step that was finished before this call is in it.
+    pub async fn tally(&self, node: usize, name: &str) -> Result<u64, ClusterError> {
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        let answer = clock
+            .answer_off_the_runtime(self.node(node).launch_token())
+            .await?;
+        Ok(answer.tallies.get(name).copied().unwrap_or(0))
+    }
+
+    /// Answers once the tally `name` of `node` reached `count`.
+    pub async fn until_tally_at_least(
+        &self,
+        node: usize,
+        name: &str,
+        count: u64,
+    ) -> Result<(), ClusterError> {
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        let token = self.node(node).launch_token();
+        Ok(
+            until("a node's tally reaching its count", GRACE, || async move {
+                tally_at_least(
+                    &clock.answer_off_the_runtime(token).await.ok()?,
+                    name,
+                    count,
+                )
+                .then_some(())
+            })
+            .await?,
+        )
+    }
+
+    /// Answers once the wake loop of `node` served or dropped every wake request a registration counted before this
+    /// call. A registration counts its request before it queues it and queues it before it is answered, so a
+    /// scenario that has seen its responder registered on `node` has a request counted, and the served and dropped
+    /// cannot reach the count by a request that was queued first and counted after; a request counted after this
+    /// call is not waited for. A request counted after this read and refused by a full queue counts as settled
+    /// without having been served, so the guarantee holds while the queue of the node is not full.
+    pub async fn until_wakes_served(&self, node: usize) -> Result<(), ClusterError> {
+        let requested = self
+            .tally(node, ostrel_core::armed_waits::WAKES_REQUESTED)
+            .await?;
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        let token = self.node(node).launch_token();
+        Ok(until(
+            "the wake loop of a node serving the requests counted",
+            GRACE,
+            || async move {
+                wakes_settled(&clock.answer_off_the_runtime(token).await.ok()?, requested)
+                    .then_some(())
+            },
+        )
+        .await?)
+    }
+
+    /// The number of membership notifications of `op` that the waiters of `node` finished handling.
+    pub async fn membership_handled(&self, node: usize, op: &str) -> Result<u64, ClusterError> {
+        self.tally(node, &membership_handled_name(op)).await
+    }
+
+    /// Answers once the waiters of `node` finished handling `count` membership notifications of `op` in all.
+    pub async fn until_membership_handled(
+        &self,
+        node: usize,
+        op: &str,
+        count: u64,
+    ) -> Result<(), ClusterError> {
+        self.until_tally_at_least(node, &membership_handled_name(op), count)
+            .await
     }
 
     /// As [`Cluster::until_every_instance_asleep_after`] for the first move: every live instance sleeps.
@@ -705,7 +817,12 @@ impl Cluster {
                     if node.pid().is_none() {
                         return Some(None);
                     }
-                    asleep_after(&clock.loops(token).ok()?, label, *after).map(Some)
+                    asleep_after(
+                        &clock.answer_off_the_runtime(token).await.ok()?.loops,
+                        label,
+                        *after,
+                    )
+                    .map(Some)
                 })
                 .await?,
             );
@@ -1488,4 +1605,8 @@ async fn passes_of(
         Err(_unreachable) if node.pid().is_none() => Ok(None),
         Err(unreachable) => Err(ClusterError::from(unreachable)),
     }
+}
+
+fn membership_handled_name(op: &str) -> String {
+    ostrel_core::armed_waits::instance_label(ostrel_core::armed_waits::MEMBERSHIP_HANDLED_KIND, &op)
 }

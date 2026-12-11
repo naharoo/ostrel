@@ -243,16 +243,56 @@ pub(crate) async fn accepted(client: &Client, call: Call) -> Result<CallHandle, 
     }
 }
 
-/// That the responder `call` can only reach has claimed, executed and answered it, ending it `OK`: its
-/// registration has made its first claim and its credit came back. It does not say that the node's wake of
-/// waiting calls, which the registration asks for and a separate task serves, has run: a scenario that reads an
-/// absence behind it proves what the Backend refuses (a retry dispatched before it is due is answered stale),
-/// not that the wake left a backing-off call alone. `call` must be one no other live responder serves, and its
-/// order must not be one the scenario counts.
+/// The dispatches `node` has asked its Backend for so far, which a scenario reads before it starts the responder
+/// whose registration wakes the calls waiting for it, to read after the wake that the wake asked for none.
+pub(crate) async fn dispatches_of(cluster: &Cluster, node: usize) -> Result<f64, Box<dyn Error>> {
+    let dispatches = per_node(
+        cluster,
+        "ostrel_backend_requests_seconds_count",
+        &[("method", "dispatch")],
+    )
+    .await?;
+    dispatches
+        .get(node)
+        .map(|count| count + 0.0)
+        .ok_or_else(|| format!("the cluster has no node {node}").into())
+}
+
+/// That the wake of the calls waiting for the ops of a responder registered on `node` was served and left the
+/// calls it found alone: the registration counted its wake request before it was answered, so the wake of `node`
+/// is waited for (a request still in flight cannot satisfy that wait), and the dispatches `node` asked of its
+/// Backend since `dispatches_before` are then none. A wake that listed a call in `BACKOFF` would ask the Backend
+/// to dispatch it, which the Backend refuses as stale and a scenario that reads only the call cannot tell from a
+/// wake that did nothing; the count of the requests is what a correct wake leaves unchanged, provided the
+/// scenario's clock stands still, so that no timer or reaper dispatches in between.
+pub(crate) async fn until_the_wake_left_the_calls_alone(
+    cluster: &Cluster,
+    node: usize,
+    dispatches_before: f64,
+) -> Result<(), Box<dyn Error>> {
+    cluster.until_wakes_served(node).await?;
+    let dispatches_after = dispatches_of(cluster, node).await?;
+    if (dispatches_after - dispatches_before).abs() > f64::EPSILON {
+        return Err(format!(
+            "the wake of node {node} asked its Backend to dispatch calls although none waited for a responder: its Backend dispatches went from {dispatches_before} to {dispatches_after}"
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// That the wake of the calls waiting for the ops of a responder registered on `node` was served and left them
+/// alone ([`until_the_wake_left_the_calls_alone`]), and that the responder `call` can only reach has then claimed,
+/// executed and answered it, ending it `OK`. `call` must be one no other live responder serves, and its order
+/// must not be one the scenario counts.
 pub(crate) async fn until_the_responder_served(
+    cluster: &Cluster,
+    node: usize,
+    dispatches_before: f64,
     client: &Client,
     call: Call,
 ) -> Result<(), Box<dyn Error>> {
+    until_the_wake_left_the_calls_alone(cluster, node, dispatches_before).await?;
     let handle = accepted(client, call).await?;
     let completion = bounded("the serving call ending", GRACE, handle.result()).await?;
     match completion {

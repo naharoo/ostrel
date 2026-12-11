@@ -3129,6 +3129,230 @@ async fn the_wake_loop_goes_on_serving_requests_after_the_first() {
     });
 }
 
+#[cfg(feature = "test-clock")]
+mod wake_observed {
+    use super::*;
+    use crate::armed_waits::{
+        WAKE_LOOP_LABEL, WAKES_DROPPED, WAKES_REQUESTED, WAKES_SERVED, Waits,
+    };
+
+    fn tally(name: &str) -> u64 {
+        Waits::process().tallies().get(name).copied().unwrap_or(0)
+    }
+
+    fn wake_loop_asleep() -> Option<bool> {
+        Waits::process()
+            .snapshot()
+            .iter()
+            .find(|(slot, _armed)| slot.label == WAKE_LOOP_LABEL)
+            .map(|(_slot, armed)| armed.asleep)
+    }
+
+    #[tokio::test]
+    async fn a_registration_counts_the_wake_it_asked_for_once_it_was_queued() {
+        let fixture = fixture().await;
+        with_sessions!(&fixture, |sessions| {
+            let (requests, _queue) = wake_channel();
+            let sessions = sessions.waking_waiting_calls(&config().housekeeping, requests);
+            let before = tally(WAKES_REQUESTED);
+            let mut held = SessionRegistrations::default();
+
+            sessions
+                .register(&fixture.instance, &mut held, request(&[CREATE]))
+                .await
+                .expect("the registration is accepted");
+
+            assert_eq!(tally(WAKES_REQUESTED), before + 1);
+        });
+    }
+
+    #[tokio::test]
+    async fn a_wake_request_the_full_queue_refused_is_counted_as_requested_and_as_dropped() {
+        let fixture = fixture().await;
+        with_sessions!(&fixture, |sessions| {
+            let (requests, _queue) = wake_channel();
+            let sessions = sessions.waking_waiting_calls(&config().housekeeping, requests);
+            let requested_before = tally(WAKES_REQUESTED);
+            let dropped_before = tally(WAKES_DROPPED);
+            for _ in 0..=WAKE_QUEUE_LEN {
+                let mut held = SessionRegistrations::default();
+                sessions
+                    .register(&fixture.instance, &mut held, request(&[CREATE]))
+                    .await
+                    .expect("the registration is accepted");
+            }
+
+            assert_eq!(
+                tally(WAKES_REQUESTED),
+                requested_before + u64::try_from(WAKE_QUEUE_LEN).unwrap() + 1
+            );
+            assert_eq!(tally(WAKES_DROPPED), dropped_before + 1);
+        });
+    }
+
+    #[tokio::test]
+    async fn a_request_still_in_flight_is_counted_before_it_is_queued() {
+        let (_requests, mut queue) = wake_channel();
+        let before = tally(WAKES_REQUESTED);
+
+        WakeRequests::count_request();
+
+        assert_eq!(tally(WAKES_REQUESTED), before + 1);
+        assert!(
+            matches!(queue.0.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+            "counting a request queues nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_request_is_already_counted_when_it_reaches_the_queue() {
+        let before = tally(WAKES_REQUESTED);
+        let mut counted_at_the_queue = None;
+
+        WakeRequests::ask_with(vec![op(CREATE)], |_ops| {
+            counted_at_the_queue = Some(tally(WAKES_REQUESTED) - before);
+            Ok::<(), String>(())
+        });
+
+        assert_eq!(counted_at_the_queue, Some(1));
+        assert_eq!(tally(WAKES_REQUESTED) - before, 1, "counted once");
+    }
+
+    #[tokio::test]
+    async fn a_request_the_queue_refuses_is_already_counted_at_the_queue_and_counted_as_dropped() {
+        let (requested_before, dropped_before) = (tally(WAKES_REQUESTED), tally(WAKES_DROPPED));
+        let mut counted_at_the_queue = None;
+
+        WakeRequests::ask_with(vec![op(CREATE)], |_ops| {
+            counted_at_the_queue = Some(tally(WAKES_REQUESTED) - requested_before);
+            Err("the queue is full")
+        });
+
+        assert_eq!(counted_at_the_queue, Some(1));
+        assert_eq!(
+            (
+                tally(WAKES_REQUESTED) - requested_before,
+                tally(WAKES_DROPPED) - dropped_before
+            ),
+            (1, 1)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_request_in_flight_keeps_the_served_and_dropped_below_the_requested() {
+        let fixture = fixture().await;
+        with_sessions!(&fixture, |sessions| {
+            let (requests, mut queue) = wake_channel();
+            let sessions = sessions.waking_waiting_calls(&config().housekeeping, requests.clone());
+            let requested_before = tally(WAKES_REQUESTED);
+            let settled_before = tally(WAKES_SERVED) + tally(WAKES_DROPPED);
+            WakeRequests::count_request();
+            let mut held = SessionRegistrations::default();
+            sessions
+                .register(&fixture.instance, &mut held, request(&[CREATE]))
+                .await
+                .expect("the registration is accepted");
+
+            assert_eq!(sessions.serve_queued_wakes(&mut queue).await, 1);
+            let while_in_flight = (
+                tally(WAKES_REQUESTED) - requested_before,
+                tally(WAKES_SERVED) + tally(WAKES_DROPPED) - settled_before,
+            );
+            requests
+                .0
+                .try_send(vec![op(CREATE)])
+                .expect("the queue has room");
+            assert_eq!(sessions.serve_queued_wakes(&mut queue).await, 1);
+
+            assert_eq!(
+                while_in_flight,
+                (2, 1),
+                "the registration was answered and its request served while the other is in flight"
+            );
+            assert_eq!(
+                (
+                    tally(WAKES_REQUESTED) - requested_before,
+                    tally(WAKES_SERVED) + tally(WAKES_DROPPED) - settled_before
+                ),
+                (2, 2),
+                "the request in flight is settled once it was queued and served"
+            );
+        });
+    }
+
+    #[tokio::test]
+    async fn the_wake_loop_sleeps_while_no_request_waits_and_counts_each_one_it_served() {
+        let fixture = fixture().await;
+        with_sessions!(&fixture, |sessions| {
+            let (requests, queue) = wake_channel();
+            let sessions = sessions.waking_waiting_calls(&config().housekeeping, requests.clone());
+            let served_before = tally(WAKES_SERVED);
+            requests
+                .0
+                .send(vec![op(CREATE)])
+                .await
+                .expect("the queue is open");
+            requests
+                .0
+                .send(vec![op(LOOKUP)])
+                .await
+                .expect("the queue is open");
+            let mut serving = std::pin::pin!(sessions.serve_wakes(queue));
+
+            for _ in 0..YIELDS_BEFORE_GIVING_UP {
+                if tally(WAKES_SERVED) >= served_before + 2 && wake_loop_asleep() == Some(true) {
+                    break;
+                }
+                tokio::select! {
+                    biased;
+                    () = &mut serving => panic!("the wake loop ended"),
+                    () = tokio::task::yield_now() => {}
+                }
+            }
+
+            assert_eq!(tally(WAKES_SERVED), served_before + 2);
+            assert_eq!(wake_loop_asleep(), Some(true));
+        });
+    }
+
+    #[tokio::test]
+    async fn the_wake_loop_is_awake_while_it_serves_a_request() {
+        let fixture = fixture().await;
+        with_sessions!(&fixture, |sessions| {
+            let (requests, queue) = wake_channel();
+            let sessions = sessions.waking_waiting_calls(&config().housekeeping, requests.clone());
+            let mut serving = std::pin::pin!(sessions.serve_wakes(queue));
+            for _ in 0..YIELDS_BEFORE_GIVING_UP {
+                if wake_loop_asleep() == Some(true) {
+                    break;
+                }
+                tokio::select! {
+                    biased;
+                    () = &mut serving => panic!("the wake loop ended"),
+                    () = tokio::task::yield_now() => {}
+                }
+            }
+            assert_eq!(
+                wake_loop_asleep(),
+                Some(true),
+                "it waits for the first request"
+            );
+
+            requests
+                .0
+                .send(vec![op(CREATE)])
+                .await
+                .expect("the queue is open");
+
+            assert_eq!(
+                wake_loop_asleep(),
+                Some(false),
+                "a request in the queue has woken it, though it has not run yet"
+            );
+        });
+    }
+}
+
 fn stopped(running: &Running) -> crate::stop_notices::StopNotice {
     crate::stop_notices::StopNotice {
         attempt: running.attempt.clone(),

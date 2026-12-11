@@ -4,14 +4,16 @@
 //! moves the time of all nodes, and the time the Backend takes from them, by the same amount. Each node process
 //! takes the move up by itself. Whether time passes by itself between moves depends on how the file was made.
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ostrel_backend::{Clock, ManualClock, SystemClock};
-use ostrel_core::armed_waits::{Armed, Slot, Waits};
+use ostrel_core::armed_waits::Waits;
 use ostrel_proto::identifiers::Ts;
+
+use crate::armed_loops::Answer;
+use crate::probe;
 
 /// The environment variable that names the offset file a node reads its clock from.
 pub const CLOCK_FILE_VAR: &str = "OSTREL_E2E_CLOCK_FILE";
@@ -32,6 +34,10 @@ pub enum ClockFileError {
     Overflow,
     #[error("the clock cannot be moved: {0}")]
     Move(#[from] ostrel_backend::ManualClockError),
+    #[error("the launch {token} has no probe to ask")]
+    NoProbe { token: String },
+    #[error("the probe of the node failed: {0}")]
+    Probe(#[from] probe::ProbeError),
 }
 
 /// The offset file, as the scenario that moves the clock sees it.
@@ -79,28 +85,75 @@ impl ClockFile {
         Some(Duration::from_micros(micros))
     }
 
-    /// Publishes the loops of the launch `token` that sleep on their waits, whole, replacing what it published
-    /// before.
-    pub fn publish_loops(
-        &self,
-        token: &str,
-        loops: &BTreeMap<Slot, Armed>,
-    ) -> Result<(), ClockFileError> {
-        write_text(&self.loops_path(token), &crate::armed_loops::encode(loops))
+    /// Records the port the probe of the launch `token` listens on, whole.
+    pub fn write_probe_port(&self, token: &str, port: u16) -> Result<(), ClockFileError> {
+        write_text(&self.probe_path(token), &port.to_string())
     }
 
-    /// The loops the launch `token` last published; none if it published none.
-    pub fn loops(&self, token: &str) -> Result<BTreeMap<Slot, Armed>, ClockFileError> {
-        match std::fs::read_to_string(self.loops_path(token)) {
-            Ok(content) => crate::armed_loops::decode(&content)
+    /// The port the probe of the launch `token` listens on, if it recorded one.
+    pub fn probe_port(&self, token: &str) -> Result<Option<u16>, ClockFileError> {
+        match std::fs::read_to_string(self.probe_path(token)) {
+            Ok(content) => content
+                .trim()
+                .parse()
+                .map(Some)
                 .map_err(|_unreadable| ClockFileError::Unreadable { content }),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(ClockFileError::Io(error.to_string())),
         }
     }
 
-    fn loops_path(&self, token: &str) -> PathBuf {
-        self.path.with_file_name(format!("{LOOPS_PREFIX}{token}"))
+    /// Asks the node of the launch `token` for its loops and tallies; the answer is taken after the ask.
+    pub fn answer(&self, token: &str) -> Result<Answer, ClockFileError> {
+        let port = self
+            .probe_port(token)?
+            .ok_or_else(|| ClockFileError::NoProbe {
+                token: token.to_owned(),
+            })?;
+        Ok(probe::ask(port, token)?)
+    }
+
+    /// As [`ClockFile::answer`], on a thread of the blocking pool, so that an ask of a node that does not answer
+    /// holds no worker of the runtime that a wait on it is running on.
+    pub async fn answer_off_the_runtime(&self, token: &str) -> Result<Answer, ClockFileError> {
+        let (file, token) = (self.clone(), token.to_owned());
+        tokio::task::spawn_blocking(move || file.answer(&token))
+            .await
+            .map_err(|error| ClockFileError::Io(error.to_string()))?
+    }
+
+    /// Tells the node of the launch `token`, if its probe is up, that the offset file changed. A node whose probe
+    /// is not up yet reads the file itself once it is.
+    pub fn nudge(&self, token: &str) -> Result<(), ClockFileError> {
+        match self.probe_port(token)? {
+            Some(port) => Ok(probe::nudge(port)?),
+            None => Ok(()),
+        }
+    }
+
+    /// As [`ClockFile::nudge`], except that a refusal means the node may be ending, since a probe closes before
+    /// its process is gone: it waits, for at most `within`, for `has_exited` to say the process is gone, and
+    /// fails with the refusal only if the process is still there after that.
+    pub async fn nudge_a_node_that_may_be_ending(
+        &self,
+        token: &str,
+        has_exited: impl Fn() -> bool,
+        within: Duration,
+    ) -> Result<(), ClockFileError> {
+        match self.nudge(token) {
+            Err(refused @ ClockFileError::Probe(probe::ProbeError::Io(_))) => crate::wait::until(
+                "the node ending after its probe refused",
+                within,
+                || async { has_exited().then_some(()) },
+            )
+            .await
+            .map_err(|_stalled| refused),
+            reached => reached,
+        }
+    }
+
+    fn probe_path(&self, token: &str) -> PathBuf {
+        self.path.with_file_name(format!("{PROBE_PREFIX}{token}"))
     }
 
     fn acknowledgement_path(&self, token: &str) -> PathBuf {
@@ -158,81 +211,56 @@ fn made_at(path: &std::path::Path) -> Option<Ts> {
 /// The start of the name of the file in which a node process says it has read an advance.
 const ACKNOWLEDGEMENT_PREFIX: &str = "clock-ack-";
 
-/// The start of the name of the file in which a node process publishes the loops that sleep on their waits.
-const LOOPS_PREFIX: &str = "clock-loops-";
+/// The start of the name of the file in which a node process records the port of its probe.
+const PROBE_PREFIX: &str = "clock-probe-";
 
-/// How often the node process looks at the offset file for an advance.
-const LOOK_INTERVAL: Duration = Duration::from_millis(5);
-
-/// Carries every move of the offset file into this process, and says so in the acknowledgement file of the
-/// process once it has. The loops that sleep on their waits are published before the acknowledgement, so that a
-/// scenario that read the acknowledgement reads the loops the move woke as awake, and by a thread of their own
-/// whenever they change: a node whose clock cannot be refreshed, because its Backend is held, still publishes
-/// the loop that went to sleep again. Run by the end-to-end node binary, which is the only process that reads a manual clock.
+/// Starts the probe of this process, which the scenario asks for the loops and tallies of the node and tells that
+/// the offset file moved. A message `advance` carries the move into the clock, waits for every clock of the
+/// process to read Backend time again, and says so in the acknowledgement file of the process; the loops the move
+/// woke read as awake before the acknowledgement, since the clock noted the wake when it adopted the offset. An
+/// ask is answered from the loops and tallies read after the ask. Run by the end-to-end node binary, which is the
+/// only process that reads a manual clock.
+///
+/// The port is recorded before the offset file is read once more, so that a move made before the record is read
+/// by the process and a move made after it is messaged.
 ///
 /// The node's local clock is the same clock as the time its scripts hand the Backend, so one move of it is one
-/// move of both. The node clocks are then asked to read Backend time again, and the move is acknowledged once
-/// every one of them has.
+/// move of both.
 ///
 /// A file the process cannot read, or a move it cannot carry into its clock, ends the process: a node that
 /// went on with a clock that stopped following the scenario would fail the scenario in some other way.
-pub fn follow_advances(path: PathBuf, token: String, clock: Arc<FileClock>) {
+pub fn serve_probe(
+    path: PathBuf,
+    token: &str,
+    clock: Arc<FileClock>,
+) -> Result<probe::Served, ClockFileError> {
     let file = ClockFile::at(path);
-    let published = Arc::new(Mutex::new(None));
-    {
-        let (file, token, published) = (file.clone(), token.clone(), Arc::clone(&published));
-        std::thread::spawn(move || {
-            loop {
-                publish_under(&file, &token, &published).unwrap_or_else(|error| stop(&error));
-                std::thread::sleep(LOOK_INTERVAL);
-            }
-        });
-    }
-    std::thread::spawn(move || {
-        let mut seen = None;
-        loop {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")
+        .map_err(|error| ClockFileError::Io(error.to_string()))?;
+    let seen = Arc::new(Mutex::new(None));
+    let advance: Arc<dyn Fn() + Send + Sync> = {
+        let (file, token) = (file.clone(), token.to_owned());
+        Arc::new(move || {
+            let mut seen = seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             step(&file, &clock, &token, &mut seen, || {
-                let request = ostrel_core::node_clock::forced_refresh::request();
-                while ostrel_core::node_clock::forced_refresh::refreshed() < request {
-                    std::thread::sleep(LOOK_INTERVAL);
-                }
-                publish_under(&file, &token, &published).unwrap_or_else(|error| stop(&error));
+                ostrel_core::node_clock::forced_refresh::wait_refreshed(
+                    ostrel_core::node_clock::forced_refresh::request(),
+                );
             })
             .unwrap_or_else(|error| stop(&error));
-            std::thread::sleep(LOOK_INTERVAL);
-        }
+        })
+    };
+    let source: Arc<dyn Fn() -> Answer + Send + Sync> = Arc::new(|| Answer {
+        loops: Waits::process().snapshot(),
+        tallies: Waits::process().tallies(),
     });
-}
-
-type Published = Mutex<Option<BTreeMap<Slot, Armed>>>;
-
-/// Publishes the loops of the process unless they are what was published, with the record of it locked, so that
-/// a publication made after another is of loops read after it.
-fn publish_under(
-    file: &ClockFile,
-    token: &str,
-    published: &Published,
-) -> Result<(), ClockFileError> {
-    let mut published = published
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    publish_when_changed(file, token, Waits::process(), &mut published)
-}
-
-/// Publishes the loops of `waits` under `token` unless they are what `published` holds.
-fn publish_when_changed(
-    file: &ClockFile,
-    token: &str,
-    waits: &Waits,
-    published: &mut Option<BTreeMap<Slot, Armed>>,
-) -> Result<(), ClockFileError> {
-    let loops = waits.snapshot();
-    if published.as_ref() == Some(&loops) {
-        return Ok(());
-    }
-    file.publish_loops(token, &loops)?;
-    *published = Some(loops);
-    Ok(())
+    let served = probe::serve(&listener, token, source, Arc::clone(&advance))
+        .map_err(|error| ClockFileError::Io(error.to_string()))?;
+    file.write_probe_port(token, served.port())?;
+    std::thread::spawn(move || advance());
+    Ok(served)
 }
 
 /// One look at the offset file: a new offset is carried into the clock, `until_refreshed` returns once the
@@ -288,7 +316,7 @@ fn parse(content: &str) -> Option<i64> {
 /// The time a node process reads: the time the file was made plus the offset the process has adopted, which
 /// never goes back. It is the node's own local time and the time its scripts hand the Backend, and it stands
 /// still between the moves of the file and moves only when the process adopts an offset, so a sleeper on it ends
-/// when an adoption reaches its instant. See [`follow_advances`].
+/// when an adoption reaches its instant. See [`serve_probe`].
 #[derive(Debug)]
 pub struct FileClock {
     start: Ts,

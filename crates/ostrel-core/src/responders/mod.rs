@@ -148,6 +148,33 @@ pub const CLAIM_CHAIN_BOUND: u32 = 4;
 #[derive(Debug, Clone)]
 pub struct WakeRequests(mpsc::Sender<Vec<OpId>>);
 
+impl WakeRequests {
+    /// Counts the request, then queues it, so that a request is in the tally of the requested no later than it
+    /// is in the queue: the wake loop can never have served more requests than were counted, and a reader that
+    /// waits for the served and the dropped to reach what it read as requested is not satisfied by a request
+    /// that was queued first and counted after. A request the full queue refuses is counted as dropped.
+    fn ask(&self, ops: Vec<OpId>) {
+        Self::ask_with(ops, |ops| self.0.try_send(ops));
+    }
+
+    /// [`ask`](Self::ask) with the step that queues the request given, so that a test sees what is counted when
+    /// the request reaches the queue.
+    fn ask_with<E: std::fmt::Display>(
+        ops: Vec<OpId>,
+        queue: impl FnOnce(Vec<OpId>) -> Result<(), E>,
+    ) {
+        Self::count_request();
+        if let Err(error) = queue(ops) {
+            crate::armed_waits::tally(&crate::armed_waits::WAKES_DROPPED);
+            tracing::warn!(%error, "the calls waiting for a registered op were not asked to be dispatched; their reaper does");
+        }
+    }
+
+    fn count_request() {
+        crate::armed_waits::tally(&crate::armed_waits::WAKES_REQUESTED);
+    }
+}
+
 /// The wake requests of the registrations a node accepted, which one loop serves beside the Sessions.
 #[derive(Debug)]
 pub struct WakeQueue(mpsc::Receiver<Vec<OpId>>);
@@ -279,7 +306,7 @@ impl<'a> ResponderSessions<'a> {
     pub(crate) async fn serve_queued_wakes(&self, queue: &mut WakeQueue) -> usize {
         let mut served = 0;
         while let Ok(ops) = queue.0.try_recv() {
-            self.wake_waiting_calls(&ops).await;
+            self.serve_wake(&ops).await;
             served += 1;
         }
         served
@@ -287,9 +314,17 @@ impl<'a> ResponderSessions<'a> {
 
     /// Serves the wake requests of `queue` one after the other, for as long as a registration can ask.
     pub async fn serve_wakes(&self, mut queue: WakeQueue) {
-        while let Some(ops) = queue.0.recv().await {
-            self.wake_waiting_calls(&ops).await;
+        while let Some(ops) =
+            crate::armed_waits::announced(&crate::armed_waits::WAKE_LOOP_LABEL, queue.0.recv())
+                .await
+        {
+            self.serve_wake(&ops).await;
         }
+    }
+
+    async fn serve_wake(&self, ops: &[OpId]) {
+        self.wake_waiting_calls(ops).await;
+        crate::armed_waits::tally(&crate::armed_waits::WAKES_SERVED);
     }
 
     /// The leases and heartbeat cadence the node expects of every Session it opens.
@@ -380,9 +415,7 @@ impl<'a> ResponderSessions<'a> {
         let Some(waking) = &self.waking else {
             return;
         };
-        if let Err(error) = waking.requests.0.try_send(ops.to_vec()) {
-            tracing::warn!(%error, "the calls waiting for a registered op were not asked to be dispatched; their reaper does");
-        }
+        waking.requests.ask(ops.to_vec());
     }
 
     /// Dispatches the calls waiting for `ops`. A call it fails to dispatch stays waiting for the `Wait` reaper.

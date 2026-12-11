@@ -23,6 +23,7 @@ pub mod node;
 pub mod node_config;
 pub mod node_records;
 pub mod ports;
+pub mod probe;
 pub mod proxy;
 pub mod raw_client;
 pub mod reaper_passes;
