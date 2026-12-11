@@ -31,6 +31,8 @@ pub(crate) struct Tap {
     changed: tokio::sync::Notify,
     pub(crate) admitted: Mutex<Vec<SpanId>>,
     pub(crate) dispatched: Mutex<Vec<Target>>,
+    /// The calls the Backend holds waiting for a Responder, noted once it has made them wait.
+    pub(crate) waiting: Mutex<Vec<CallId>>,
     pub(crate) completed: Mutex<Vec<(AttemptRef, Next)>>,
     pub(crate) resolved: Mutex<Vec<Resolve>>,
     pub(crate) reports: Mutex<Vec<ReportId>>,
@@ -148,7 +150,10 @@ impl Backend for TappedBackend {
     }
 
     async fn wait(&self, call: &CallId, until: Ts, recheck_at: Option<Ts>) -> Result<Transition> {
-        self.inner.wait(call, until, recheck_at).await
+        let transition = self.inner.wait(call, until, recheck_at).await?;
+        recorded(&self.tap.waiting).push(*call);
+        self.tap.changed.notify_waiters();
+        Ok(transition)
     }
 
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {

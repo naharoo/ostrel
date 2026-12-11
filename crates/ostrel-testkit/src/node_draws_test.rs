@@ -75,6 +75,12 @@ struct Drawing {
 
 impl Drawing {
     async fn start() -> Result<Self, Box<dyn Error>> {
+        Self::start_with(|_settings| Ok(())).await
+    }
+
+    async fn start_with(
+        adjust: impl FnOnce(&mut DevSettings) -> TestResult,
+    ) -> Result<Self, Box<dyn Error>> {
         let clock = Arc::new(ManualClock::new(SystemClock.now()));
         let tap = Arc::new(Tap::default());
         let (embedding, bound) = Embedding::on(Arc::clone(&clock) as Arc<dyn Clock>);
@@ -92,6 +98,7 @@ impl Drawing {
         retry.backoff.multiplier = Some(2.0);
         retry.backoff.max = Some("1m".parse()?);
         retry.backoff.jitter = Some(Jitter::Equal);
+        adjust(&mut settings)?;
         let node = Node::start_embedded(settings, embedding, bound).await?;
         node.push(PACKAGE, DESCRIPTOR_SET).await?;
         Ok(Self { node, tap, clock })
@@ -472,6 +479,77 @@ async fn the_retry_admission_schedules_for_a_call_no_responder_took_is_dispatche
     assert_eq!(
         first.next,
         Next::RetryAt(due_after_the_drawn_delay(asked_at)?)
+    );
+    let (_responder_client, responder) = drawing
+        .responder(self_warehouse(&drawing, Create::Answers))
+        .await?;
+
+    drawing
+        .clock
+        .advance(DRAWN_DELAY + TIMER_GRACE)
+        .expect("the clock moves forward");
+    let dispatched = within(
+        "the node dispatching the retry",
+        PATIENCE,
+        drawing.tap.until(|tap| {
+            let dispatched = tap.dispatched.lock().unwrap();
+            (!dispatched.is_empty()).then(|| dispatched.iter().map(span_of).collect::<Vec<_>>())
+        }),
+    )
+    .await?;
+
+    assert_eq!(dispatched, vec![Some(SpanId::from_nonzero(drawn_id()))]);
+    call.abort();
+    responder.stop().await?;
+    drawing.node.shutdown().await?;
+    Ok(())
+}
+
+/// How long the reaper interval of the node is, and so how far the clock moves for a reaper to pass.
+const REAPER_INTERVAL: Duration = Duration::from_hours(1);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_retry_a_reaper_schedules_for_a_call_whose_wait_ended_is_dispatched_by_the_nodes_timer_at_its_instant()
+-> TestResult {
+    let drawing = Drawing::start_with(|settings| {
+        let policy = &mut settings.config.defaults.op_policy;
+        policy.timeout = Some("3h".parse()?);
+        policy.wait_for_responder = Some("10s".parse()?);
+        policy.idempotency.window = Some("4h".parse()?);
+        Ok(())
+    })
+    .await?;
+    let client = drawing.node.client().await?;
+    let call = tokio::spawn(
+        OrdersClient::new(&client)
+            .create(create_request())
+            .into_future(),
+    );
+    within(
+        "the Backend holding the call waiting",
+        PATIENCE,
+        drawing
+            .tap
+            .until(|tap| (!tap.waiting.lock().unwrap().is_empty()).then_some(())),
+    )
+    .await?;
+
+    drawing
+        .clock
+        .advance(REAPER_INTERVAL + TIMER_GRACE)
+        .expect("the clock moves forward");
+    let ended = within(
+        "the node ending the wait",
+        PATIENCE,
+        drawing
+            .tap
+            .until(|tap| tap.resolved.lock().unwrap().first().cloned()),
+    )
+    .await?;
+    let ended_at = drawing.clock.now();
+    assert_eq!(
+        ended.next,
+        Next::RetryAt(due_after_the_drawn_delay(ended_at)?)
     );
     let (_responder_client, responder) = drawing
         .responder(self_warehouse(&drawing, Create::Answers))
