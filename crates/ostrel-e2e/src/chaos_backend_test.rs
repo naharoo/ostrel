@@ -6,10 +6,10 @@ use ostrel_backend::types::{
 };
 use std::time::Duration;
 
-use ostrel_backend::types::{ClaimId, ExpiryKind, NodeInfo};
+use ostrel_backend::types::{ClaimId, ExpiryKind, NodeInfo, Seq};
 use ostrel_backend::{Backend, BackendError, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
-use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, GroupName, NodeId, Ts};
+use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, NodeId, Ts};
 
 use super::*;
 
@@ -18,7 +18,11 @@ use super::*;
 #[derive(Default)]
 struct Scripted {
     drops_call_changed: bool,
+    drops_cancels: bool,
     holds_everything: bool,
+    holds_delivery: std::sync::atomic::AtomicBool,
+    said_delivery_held: std::sync::atomic::AtomicUsize,
+    reached: Mutex<Vec<Event>>,
     asked_to_hold: Mutex<Vec<&'static str>>,
     /// The kind whose claims the gate holds while it stands.
     gated_claims: Mutex<Option<ExpiryKind>>,
@@ -27,7 +31,9 @@ struct Scripted {
 
 impl Interference for Scripted {
     fn delivers(&self, event: &Event) -> bool {
-        !(self.drops_call_changed && matches!(event, Event::CallChanged { .. }))
+        let dropped = (self.drops_call_changed && matches!(event, Event::CallChanged { .. }))
+            || (self.drops_cancels && matches!(event, Event::CancelAttempt { .. }));
+        !dropped
     }
 
     fn holds(&self, method: &'static str) -> bool {
@@ -36,6 +42,23 @@ impl Interference for Scripted {
             .expect("the list is not poisoned")
             .push(method);
         self.holds_everything
+    }
+
+    fn holds_delivery(&self) -> bool {
+        self.holds_delivery
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn held_delivery(&self) {
+        self.said_delivery_held
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn reached(&self, event: &Event) {
+        self.reached
+            .lock()
+            .expect("not poisoned")
+            .push(event.clone());
     }
 
     fn holds_claims(&self, kind: ExpiryKind) -> bool {
@@ -162,17 +185,67 @@ async fn a_dispatch_the_interference_does_not_hold_answers_as_the_backend_does()
     assert_eq!(format!("{answered:?}"), format!("{bare:?}"));
 }
 
+/// Calls `$call` on a decorator whose interference holds everything and asserts that it never answers and that
+/// the interference was asked about exactly the method `$method`.
+macro_rules! assert_held {
+    ($method:literal, |$backend:ident| $call:expr) => {{
+        let scripted = Arc::new(Scripted {
+            holds_everything: true,
+            ..Scripted::default()
+        });
+        let $backend = ChaosBackend::new(
+            Box::new(memory()),
+            Arc::clone(&scripted) as Arc<dyn Interference>,
+        );
+        assert!(
+            crate::interference::HOLDABLE_METHODS.contains(&$method),
+            "`{}` is no method a scenario can hold",
+            $method
+        );
+        assert!(
+            $call.now_or_never().is_none(),
+            "the held call of `{}` answered",
+            $method
+        );
+        assert_eq!(
+            *scripted
+                .asked_to_hold
+                .lock()
+                .expect("the list is not poisoned"),
+            vec![$method],
+            "the methods the interference was asked about"
+        );
+    }};
+}
+
 #[tokio::test]
-async fn only_a_dispatch_and_a_reaper_claim_are_ever_asked_about_so_every_other_call_goes_through_whatever_is_held()
- {
-    let scripted = Arc::new(Scripted {
-        holds_everything: true,
-        ..Scripted::default()
-    });
-    let backend = ChaosBackend::new(
-        Box::new(memory()),
-        Arc::clone(&scripted) as Arc<dyn Interference>,
-    );
+async fn a_call_of_any_backend_method_the_interference_holds_never_answers() {
+    let call_id = CallId::generate();
+    let stream = StreamRef {
+        call_id,
+        direction: StreamDirection::Down,
+    };
+
+    assert_held!("now", |backend| backend.now());
+    assert_held!("layout_version", |backend| backend.layout_version());
+    assert_held!("nodes", |backend| backend.nodes());
+    assert_held!("node_leave", |backend| backend
+        .node_leave(&NodeId::generate()));
+    assert_held!("contracts", |backend| backend.contracts(Seq::ZERO));
+    assert_held!("call", |backend| backend.call(&call_id));
+    assert_held!("result", |backend| backend.result(&call_id));
+    assert_held!("branch_results", |backend| backend
+        .branch_results(&call_id, &BTreeSet::new()));
+    assert_held!("stream_state", |backend| backend.stream_state(&stream));
+    assert_held!("read", |backend| backend.read(&stream, 0, 1));
+    assert_held!("grant", |backend| backend.grant(&stream, 1, 1));
+    assert_held!("dispatch", |backend| backend
+        .dispatch(&call_id, dispatch_spec()));
+}
+
+#[tokio::test]
+async fn a_call_the_interference_does_not_hold_answers_as_the_backend_does_whatever_else_is_held() {
+    let backend = ChaosBackend::new(Box::new(memory()), Arc::new(Scripted::default()));
 
     let now = backend.now().now_or_never().expect("now answered at once");
     let layout = backend
@@ -182,12 +255,55 @@ async fn only_a_dispatch_and_a_reaper_claim_are_ever_asked_about_so_every_other_
 
     assert!(now.is_ok(), "{now:?}");
     assert!(layout.is_ok(), "{layout:?}");
+}
+
+/// Holds the first call of the method it is asked about and lets every later one pass.
+#[derive(Default)]
+struct HoldsTheFirstCall {
+    asked: Mutex<usize>,
+}
+
+impl Interference for HoldsTheFirstCall {
+    fn delivers(&self, _event: &Event) -> bool {
+        true
+    }
+
+    fn holds(&self, _method: &'static str) -> bool {
+        let mut asked = self.asked.lock().expect("not poisoned");
+        *asked += 1;
+        *asked == 1
+    }
+
+    fn holds_claims(&self, _kind: ExpiryKind) -> bool {
+        false
+    }
+
+    fn lost_claim(&self, _kind: ExpiryKind, _entries: usize) {}
+}
+
+#[tokio::test]
+async fn a_call_held_does_not_hold_the_call_of_the_same_method_that_comes_after_it() {
+    let backend = ChaosBackend::new(Box::new(memory()), Arc::new(HoldsTheFirstCall::default()));
+    let held_call = CallId::generate();
+    let passing_call = CallId::generate();
+
+    let mut held = Box::pin(backend.call(&held_call));
     assert!(
-        scripted
-            .asked_to_hold
-            .lock()
-            .expect("the list is not poisoned")
-            .is_empty()
+        held.as_mut().now_or_never().is_none(),
+        "the first call was held"
+    );
+    let passed = backend
+        .call(&passing_call)
+        .now_or_never()
+        .expect("the second call of the method answered at once");
+
+    assert!(
+        matches!(passed, Ok(None)),
+        "the Backend knows no such call: {passed:?}"
+    );
+    assert!(
+        held.as_mut().now_or_never().is_none(),
+        "the held call is still held"
     );
 }
 
@@ -356,5 +472,189 @@ fn a_chaos_backend_reports_the_capabilities_of_the_backend_it_wraps() {
     assert_eq!(
         format!("{:?}", backend.capabilities()),
         format!("{:?}", memory().capabilities())
+    );
+}
+
+const FAILURE_BOUND: Duration = Duration::from_secs(10);
+
+fn stop_notice(call_id: CallId) -> Event {
+    Event::CancelAttempt {
+        attempt: AttemptRef {
+            call_id,
+            branch: Branch::Unicast,
+            attempt: AttemptNumber::FIRST,
+        },
+        reason: "no longer wanted".to_owned(),
+    }
+}
+
+fn holding_delivery() -> Arc<Scripted> {
+    let interference = Arc::new(Scripted::default());
+    interference
+        .holds_delivery
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    interference
+}
+
+fn release(interference: &Scripted) {
+    interference
+        .holds_delivery
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn said_held(interference: &Scripted) -> usize {
+    interference
+        .said_delivery_held
+        .load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[tokio::test]
+async fn a_held_node_subscription_delivers_none_until_it_is_released_and_then_all_in_order() {
+    let interference = holding_delivery();
+    let backend = ChaosBackend::new(
+        Box::new(memory()),
+        Arc::clone(&interference) as Arc<dyn Interference>,
+    );
+    let node = NodeId::generate();
+    let calls = [CallId::generate(), CallId::generate(), CallId::generate()];
+    let mut events = backend
+        .subscribe(&[Channel::Node(node)])
+        .await
+        .expect("the subscription opens");
+    for call in calls {
+        backend
+            .notify(Channel::Node(node), stop_notice(call))
+            .await
+            .expect("the notification is published");
+    }
+
+    assert_eq!(events.next().now_or_never(), None);
+    assert_eq!(said_held(&interference), 1);
+    release(&interference);
+
+    for call in calls {
+        let delivered = tokio::time::timeout(FAILURE_BOUND, events.next())
+            .await
+            .expect("the released delivery answers");
+        assert_eq!(delivered, Some(stop_notice(call)));
+    }
+}
+
+#[tokio::test]
+async fn a_subscription_of_anything_but_a_node_channel_is_never_held() {
+    let interference = holding_delivery();
+    let backend = ChaosBackend::new(
+        Box::new(memory()),
+        Arc::clone(&interference) as Arc<dyn Interference>,
+    );
+    let call_id = CallId::generate();
+    let mut events = backend
+        .subscribe(&[Channel::Call(call_id)])
+        .await
+        .expect("the subscription opens");
+    backend
+        .notify(Channel::Call(call_id), changed(call_id))
+        .await
+        .expect("the notification is published");
+
+    assert_eq!(events.next().now_or_never(), Some(Some(changed(call_id))));
+    assert_eq!(said_held(&interference), 0);
+}
+
+#[tokio::test]
+async fn a_node_subscription_that_is_not_held_delivers_at_once_and_says_nothing() {
+    let interference = Arc::new(Scripted::default());
+    let backend = ChaosBackend::new(
+        Box::new(memory()),
+        Arc::clone(&interference) as Arc<dyn Interference>,
+    );
+    let node = NodeId::generate();
+    let call = CallId::generate();
+    let mut events = backend
+        .subscribe(&[Channel::Node(node)])
+        .await
+        .expect("the subscription opens");
+    backend
+        .notify(Channel::Node(node), stop_notice(call))
+        .await
+        .expect("the notification is published");
+
+    assert_eq!(events.next().now_or_never(), Some(Some(stop_notice(call))));
+    assert_eq!(said_held(&interference), 0);
+}
+
+#[tokio::test]
+async fn a_node_subscription_reports_none_of_the_notifications_it_drops() {
+    let interference = Arc::new(Scripted {
+        drops_cancels: true,
+        ..Scripted::default()
+    });
+    let backend = ChaosBackend::new(
+        Box::new(memory()),
+        Arc::clone(&interference) as Arc<dyn Interference>,
+    );
+    let node = NodeId::generate();
+    let mut events = backend
+        .subscribe(&[Channel::Node(node)])
+        .await
+        .expect("the subscription opens");
+    backend
+        .notify(Channel::Node(node), stop_notice(CallId::generate()))
+        .await
+        .expect("the notification is published");
+
+    assert_eq!(events.next().now_or_never(), None);
+    assert!(
+        interference
+            .reached
+            .lock()
+            .expect("not poisoned")
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn every_subscription_reports_what_it_delivers_in_the_order_it_is_read() {
+    let interference = Arc::new(Scripted::default());
+    let backend = ChaosBackend::new(
+        Box::new(memory()),
+        Arc::clone(&interference) as Arc<dyn Interference>,
+    );
+    let node = NodeId::generate();
+    let (first, second) = (CallId::generate(), CallId::generate());
+    let mut on_the_node = backend
+        .subscribe(&[Channel::Node(node)])
+        .await
+        .expect("the subscription opens");
+    let mut on_the_call = backend
+        .subscribe(&[Channel::Call(first)])
+        .await
+        .expect("the subscription opens");
+    for call in [first, second] {
+        backend
+            .notify(Channel::Node(node), stop_notice(call))
+            .await
+            .expect("the notification is published");
+    }
+    backend
+        .notify(Channel::Call(first), changed(first))
+        .await
+        .expect("the notification is published");
+
+    assert_eq!(
+        on_the_node.next().now_or_never(),
+        Some(Some(stop_notice(first)))
+    );
+    assert_eq!(
+        on_the_node.next().now_or_never(),
+        Some(Some(stop_notice(second)))
+    );
+    assert_eq!(
+        on_the_call.next().now_or_never(),
+        Some(Some(changed(first)))
+    );
+    assert_eq!(
+        *interference.reached.lock().expect("not poisoned"),
+        vec![stop_notice(first), stop_notice(second), changed(first)]
     );
 }

@@ -45,16 +45,16 @@ use crate::waiting::until_in;
 
 const CALL_TIMEOUT: Duration = ostrel_e2e::wait::CALL_TIMEOUT_NO_DELAY_REACHES;
 
-struct RawCall {
+pub(crate) struct RawCall {
     _client: RawClient,
-    stream: RawStream<InvokeClientFrame, InvokeServerFrame>,
-    call_id: CallId,
-    attached: bool,
+    pub(crate) stream: RawStream<InvokeClientFrame, InvokeServerFrame>,
+    pub(crate) call_id: CallId,
+    pub(crate) attached: bool,
 }
 
 /// Sends a Broadcast of `op` with the notice `notice_id` the way a raw caller does, and answers once the node
 /// accepted it.
-async fn raw_notice(
+pub(crate) async fn raw_notice(
     cluster: &Cluster,
     op: &str,
     notice_id: &str,
@@ -105,7 +105,7 @@ pub(crate) fn notice_header(
 
 /// The group, the code, what was executed, the detail code and the attempts of each branch, in the order of the
 /// dispatch.
-fn branches_of(branches: &[BranchResult]) -> Result<Vec<Seen>, Box<dyn Error>> {
+pub(crate) fn branches_of(branches: &[BranchResult]) -> Result<Vec<Seen>, Box<dyn Error>> {
     branches
         .iter()
         .map(|branch| {
@@ -163,9 +163,9 @@ pub(crate) async fn until_started(
 }
 
 /// What a branch is worth in an assertion: its group, code, what was executed, detail code and attempts.
-type Seen = (String, WireCode, WireExecuted, String, u32);
+pub(crate) type Seen = (String, WireCode, WireExecuted, String, u32);
 
-fn seen(
+pub(crate) fn seen(
     group: &str,
     code: WireCode,
     executed: WireExecuted,
@@ -181,7 +181,7 @@ fn seen(
     )
 }
 
-fn sorted(mut branches: Vec<Seen>) -> Vec<Seen> {
+pub(crate) fn sorted(mut branches: Vec<Seen>) -> Vec<Seen> {
     branches.sort();
     branches
 }
@@ -541,7 +541,7 @@ async fn a_broadcast_nobody_serves_ends_no_responders_with_nothing_executed() ->
     Ok(())
 }
 
-fn on_a_manual_clock(nodes: usize) -> ClusterOptions {
+pub(crate) fn on_a_manual_clock(nodes: usize) -> ClusterOptions {
     ClusterOptions {
         extra: Extra {
             options: ConfigOptions {
@@ -610,7 +610,7 @@ async fn a_broadcast_at_its_deadline_with_a_branch_still_running_ends_incomplete
 }
 
 /// What the manual clock allows a call and what a call of these scenarios is given.
-const CALL_TIMEOUT_ON_THE_CLOCK: Duration = Duration::from_mins(20);
+pub(crate) const CALL_TIMEOUT_ON_THE_CLOCK: Duration = Duration::from_mins(20);
 const LONGEST_CALL: Duration = Duration::from_mins(31);
 
 #[tokio::test(flavor = "multi_thread")]
@@ -645,7 +645,7 @@ async fn a_duplicate_of_a_running_broadcast_attaches_and_gets_the_same_final() -
 }
 
 /// The record of the branch of `group` of `call_id` in the Redis of the cluster.
-async fn branch_record(
+pub(crate) async fn branch_record(
     cluster: &Cluster,
     call_id: CallId,
     group: &str,

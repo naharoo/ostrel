@@ -392,6 +392,66 @@ fn the_committed_seeds_kill_each_node_before_and_after_the_storm_in_every_combin
     }
 }
 
+/// A node that restarts has no memory of the slots its previous process held, and counts the dead process's
+/// record beside its own, so it reads three live nodes at least: its share is two again, and the cluster holds
+/// two more calls than the limit says, which is the looseness of the local mode.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restarted_node_admits_its_share_again_whatever_its_previous_process_still_holds() -> Test
+{
+    const RESTARTED: usize = 1;
+    let mut cluster = cluster_with(quota_options(
+        2,
+        &local_slots(SLOTS)?,
+        ConfigOptions::default(),
+    ))
+    .await?;
+    let mut responder = cluster.responder(0, "warehouse", 16)?;
+    responder.until_ready(GRACE).await?;
+
+    let before = cluster.client(RESTARTED).await?;
+    let held = (0..SLOTS)
+        .map(|number| held_call(&format!("before-{number}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let answers = storm(std::slice::from_ref(&before), held).await?;
+    let admitted_before = answers
+        .iter()
+        .filter(|(_, answer)| matches!(answer, Answer::Admitted(_)))
+        .count();
+    assert_eq!(
+        admitted_before, SLOTS_PER_NODE,
+        "the calls the node admitted before it died"
+    );
+
+    kill_node(&mut cluster, RESTARTED).await?;
+    cluster.restart_killed_node(RESTARTED).await?;
+    let after = cluster.client(RESTARTED).await?;
+    let held = (0..SLOTS)
+        .map(|number| held_call(&format!("after-{number}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let answers = storm(std::slice::from_ref(&after), held).await?;
+    let mut admitted = 0_usize;
+    let mut refused = Vec::new();
+    for (_, answer) in answers {
+        match answer {
+            Answer::Admitted(_) => admitted += 1,
+            Answer::Refused(refusal) => refused.push(read(refusal, Duration::ZERO)),
+            Answer::Unexpected(seen) => return Err(seen.into()),
+        }
+    }
+
+    assert_eq!(
+        admitted, SLOTS_PER_NODE,
+        "the calls the restarted node admitted"
+    );
+    assert_eq!(
+        refused,
+        vec![throttled(Wait::Zero); SLOTS - SLOTS_PER_NODE],
+        "the calls the restarted node refused"
+    );
+    responder.release("held").await?;
+    Ok(())
+}
+
 const _: () =
     assert!(SLOTS.div_ceil(NODES) == SLOTS_PER_NODE && SLOTS.div_ceil(NODES - 1) == SLOTS_PER_NODE);
 const _: () = assert!(BURST / NODES == 1 && SMALL_BURST < NODES);

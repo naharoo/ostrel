@@ -4,7 +4,9 @@
 use std::error::Error;
 
 use ostrel_e2e::descriptors::Contract;
+use ostrel_e2e::interference::Interventions;
 use ostrel_e2e::raw_client::{RawClient, RawStream};
+use ostrel_e2e::wait::GRACE;
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
@@ -13,8 +15,8 @@ use ostrel_proto::ostrel::gateway::v1::{
 use ostrel_proto::ostrel::{Dispatch, GroupSelection, OpOptions, group_selection};
 use ostrel_testkit::broadcast_contract::{DESCRIPTOR_SET, Notices, PACKAGE};
 
-use crate::broadcast::{cluster_of_groups, notice_header, until_started};
-use crate::support::{Test, accepted_frame, broadcast_final_of, triple};
+use crate::broadcast::{cluster_of_groups, cluster_of_groups_with, notice_header, until_started};
+use crate::support::{Test, accepted_frame, broadcast_final_of, final_of, options, triple};
 
 const GROUPS: [&str; 2] = ["east", "north"];
 
@@ -117,5 +119,61 @@ async fn a_duplicate_joins_a_broadcast_as_a_broadcast_though_the_op_became_a_uni
     for responder in &responders {
         responder.exactly(&format!("started {notice}"), 1).await?;
     }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_duplicate_joins_a_unicast_call_as_a_unicast_call_though_the_op_became_a_broadcast()
+-> Test {
+    let mut with_interference = options(GROUPS.len() + 1);
+    with_interference.extra.interference = true;
+    let (cluster, mut responders) = cluster_of_groups_with(with_interference, &GROUPS).await?;
+    let interventions = Interventions::in_dir(cluster.dir().to_path_buf());
+    let launch = cluster
+        .nodes
+        .first()
+        .ok_or("the cluster has no node")?
+        .launch_token()
+        .to_owned();
+    let unicast =
+        Contract::of(DESCRIPTOR_SET)?.with_op_options("Notices", "Replicate", unicast_to_east)?;
+    forced_everywhere(&cluster, &unicast).await?;
+    let notice = Behaviour::Gate("held".to_owned()).order_id("joined-unicast");
+    let mut first = admitted(&cluster, &notice).await?;
+    responders[0]
+        .event("the call starting", &format!("started {notice}"), GRACE)
+        .await?;
+
+    forced_everywhere(&cluster, &Contract::of(DESCRIPTOR_SET)?).await?;
+    interventions.hold(&launch, "branch_results")?;
+    let mut second = admitted(&cluster, &notice).await?;
+    responders[0].release("held").await?;
+    let first_final = final_of(&mut first.stream).await?;
+    let second_final = final_of(&mut second.stream).await?;
+
+    assert_eq!(
+        (first.attached, second.attached, second.call_id),
+        (false, true, first.call_id)
+    );
+    assert_eq!(second_final, first_final);
+    let outcome = first_final.outcome.as_ref().ok_or("no outcome")?;
+    assert_eq!(triple(outcome).0, WireCode::Ok, "{outcome:?}");
+    assert_eq!(
+        first_final.branches,
+        Vec::new(),
+        "a unicast call has no branch"
+    );
+    responders[0]
+        .exactly(&format!("started {notice}"), 1)
+        .await?;
+    responders[1]
+        .exactly(&format!("started {notice}"), 0)
+        .await?;
+
+    let broadcast = Behaviour::Answer.order_id("read-as-a-broadcast");
+    let _read = admitted(&cluster, &broadcast).await?;
+    interventions
+        .until_acknowledged(&launch, "held branch_results")
+        .await?;
     Ok(())
 }

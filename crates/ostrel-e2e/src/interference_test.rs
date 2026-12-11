@@ -142,20 +142,137 @@ fn a_gate_that_is_opened_holds_no_reaper_claim_any_more() {
 }
 
 #[test]
-fn a_method_the_backend_never_holds_is_refused_loudly_and_arms_nothing() {
+fn any_method_of_the_backend_can_be_held_and_no_other_method_with_it() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    scenario.hold(LAUNCH, "admit").expect("armed");
+
+    assert!(node.holds("admit"));
+    assert!(!node.holds("dispatch"));
+    assert_eq!(scenario.acknowledged(LAUNCH).expect("said"), ["held admit"]);
+}
+
+#[test]
+fn a_method_the_backend_does_not_have_is_refused_loudly_and_arms_nothing() {
     let dir = Dir::new();
     let scenario = Interventions::in_dir(dir.0.clone());
 
     let refused = scenario
-        .hold(LAUNCH, "admit")
+        .hold(LAUNCH, "frobnicate")
         .expect_err("a hold the node would never apply is refused");
 
     assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
     assert_eq!(
         refused.to_string(),
-        "the node holds no call of the Backend method `admit`; only `dispatch` can be held"
+        "the Backend has no method `frobnicate`, so the node can hold no call of it"
     );
-    assert!(!FileInterference::of_launch(dir.0.clone(), LAUNCH).holds("admit"));
+    assert!(!FileInterference::of_launch(dir.0.clone(), LAUNCH).holds("frobnicate"));
+}
+
+#[test]
+fn a_hold_of_the_next_call_holds_the_first_call_of_the_method_and_lets_every_later_call_pass() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    std::fs::write(arm_file(&dir.0, LAUNCH), "hold-next admit 1\n").expect("armed");
+
+    assert!(!node.holds("dispatch"), "another method is not held");
+    assert!(node.holds("admit"), "the first call is held");
+    assert!(!node.holds("admit"), "the second call passes");
+    assert!(!node.holds("admit"), "the third call passes");
+    assert_eq!(
+        scenario.acknowledged(LAUNCH).expect("said"),
+        ["held admit 1"]
+    );
+}
+
+#[test]
+fn a_scenario_arms_a_hold_of_the_next_call_once_for_each_call_and_is_refused_a_method_the_backend_does_not_have()
+ {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    scenario.hold_next(LAUNCH, "call").expect("armed");
+    scenario.hold_next(LAUNCH, "call").expect("armed again");
+
+    let refused = scenario
+        .hold_next(LAUNCH, "frobnicate")
+        .expect_err("refused");
+
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(
+        std::fs::read_to_string(arm_file(&dir.0, LAUNCH)).expect("the arm file"),
+        "hold-next call 1\nhold-next call 2\n"
+    );
+    assert!(node.holds("call"));
+    assert!(node.holds("call"));
+    assert!(!node.holds("call"));
+}
+
+#[test]
+fn a_hold_of_the_next_call_armed_again_after_a_disarm_holds_the_next_call_and_says_so_under_its_own_number()
+ {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    scenario.hold_next(LAUNCH, "admit").expect("armed");
+    assert!(node.holds("admit"), "the first arming holds its call");
+    scenario.disarm(LAUNCH).expect("disarmed");
+    scenario.hold_next(LAUNCH, "admit").expect("armed again");
+
+    assert!(node.holds("admit"), "the second arming holds its call");
+    assert!(!node.holds("admit"), "the call after it passes");
+    assert_eq!(
+        scenario.acknowledged(LAUNCH).expect("said"),
+        ["held admit 1", "held admit 2"]
+    );
+}
+
+#[test]
+fn a_hold_of_the_next_call_names_the_line_the_node_says_when_it_holds_it() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+
+    let first = scenario.hold_next(LAUNCH, "admit").expect("armed");
+    scenario.disarm(LAUNCH).expect("disarmed");
+    let second = scenario.hold_next(LAUNCH, "admit").expect("armed again");
+
+    assert_eq!(
+        (first.as_str(), second.as_str()),
+        ("held admit 1", "held admit 2")
+    );
+}
+
+#[test]
+fn two_holds_of_the_next_call_hold_the_first_two_calls() {
+    let dir = Dir::new();
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    std::fs::write(
+        arm_file(&dir.0, LAUNCH),
+        "hold-next admit 1\nhold-next admit 2\n",
+    )
+    .expect("armed");
+
+    assert!(node.holds("admit"));
+    assert!(node.holds("admit"));
+    assert!(!node.holds("admit"));
+}
+
+#[test]
+fn a_hold_of_the_next_call_is_not_used_up_by_a_standing_hold_of_another_method() {
+    let dir = Dir::new();
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    std::fs::write(
+        arm_file(&dir.0, LAUNCH),
+        "hold dispatch\nhold-next admit 1\n",
+    )
+    .expect("armed");
+
+    assert!(node.holds("dispatch"));
+    assert!(node.holds("dispatch"));
+    assert!(node.holds("admit"));
+    assert!(!node.holds("admit"));
 }
 
 #[test]
@@ -329,4 +446,131 @@ fn a_node_told_a_directory_and_no_launch_token_is_refused_and_one_told_no_direct
     assert!(decorator_of(directory.clone(), Some(String::new())).is_err());
     assert!(decorator_of(directory, Some(LAUNCH.to_owned())).is_ok());
     assert!(decorator_of(None, None).is_ok());
+}
+
+fn cancel_of(call_id: CallId) -> Event {
+    Event::CancelAttempt {
+        attempt: ostrel_proto::identifiers::AttemptRef {
+            call_id,
+            branch: ostrel_proto::identifiers::Branch::Unicast,
+            attempt: ostrel_proto::identifiers::AttemptNumber::FIRST,
+        },
+        reason: "no longer wanted".to_owned(),
+    }
+}
+
+#[test]
+fn a_node_holds_the_delivery_of_notifications_only_once_the_scenario_armed_it_and_says_so() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    assert!(!node.holds_delivery());
+
+    scenario
+        .hold_delivery(LAUNCH)
+        .expect("the directive is armed");
+    node.held_delivery();
+
+    assert!(node.holds_delivery());
+    assert_eq!(
+        scenario.acknowledged(LAUNCH).expect("the node said"),
+        vec!["held notifications".to_owned()]
+    );
+}
+
+#[test]
+fn holding_the_delivery_of_one_node_holds_no_other_nodes() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let other = FileInterference::of_launch(dir.0.clone(), OTHER_LAUNCH);
+
+    scenario
+        .hold_delivery(LAUNCH)
+        .expect("the directive is armed");
+
+    assert!(!other.holds_delivery());
+}
+
+#[test]
+fn a_reported_kind_names_the_call_of_each_notification_a_subscriber_is_given() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    let (first, second) = (CallId::generate(), CallId::generate());
+    scenario
+        .report_cancels(LAUNCH)
+        .expect("the directive is armed");
+
+    node.reached(&cancel_of(first));
+    node.reached(&call_changed());
+    node.reached(&cancel_of(second));
+
+    assert_eq!(
+        scenario.acknowledged(LAUNCH).expect("the node said"),
+        vec![
+            format!("reached CancelAttempt {first}"),
+            format!("reached CancelAttempt {second}")
+        ]
+    );
+}
+
+#[test]
+fn a_kind_that_is_not_reported_says_nothing_when_a_subscriber_is_given_it() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+
+    node.reached(&cancel_of(CallId::generate()));
+
+    assert_eq!(
+        scenario.acknowledged(LAUNCH).expect("nothing was said"),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn releasing_the_delivery_ends_that_hold_alone_and_keeps_every_other_directive() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    scenario.hold_delivery(LAUNCH).expect("armed");
+    scenario.report_cancels(LAUNCH).expect("armed");
+    scenario.hold(LAUNCH, "dispatch").expect("armed");
+
+    scenario
+        .release_delivery(LAUNCH)
+        .expect("the delivery is released");
+
+    assert!(!node.holds_delivery());
+    assert!(node.holds("dispatch"));
+    node.reached(&cancel_of(CallId::generate()));
+    assert_eq!(
+        scenario
+            .acknowledged(LAUNCH)
+            .expect("the node said")
+            .iter()
+            .filter(|line| line.starts_with("reached CancelAttempt "))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_reported_change_of_the_contracts_names_its_sequence_when_a_subscriber_is_given_it() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    scenario
+        .report_contracts_changed(LAUNCH)
+        .expect("the directive is armed");
+
+    node.reached(&Event::ContractsChanged {
+        seq: ostrel_backend::types::Seq::from(41),
+    });
+    node.reached(&call_changed());
+
+    assert_eq!(
+        scenario.acknowledged(LAUNCH).expect("the node said"),
+        vec!["reached ContractsChanged 41".to_owned()]
+    );
 }

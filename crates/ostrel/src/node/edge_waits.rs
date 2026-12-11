@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use ostrel_backend::{Clock, instant_after};
 use ostrel_core::armed_waits::{
-    ATTACHMENT_POLL_LABEL, Instance, KEEPALIVE_LABEL, SESSION_CLAIM_LABEL, instance, instance_label,
+    ATTACHMENT_POLL_LABEL, CALL_WATCH_LABEL, Instance, KEEPALIVE_LABEL, SESSION_CLAIM_LABEL,
+    instance, instance_label,
 };
 use ostrel_core::node_clock::NodeClock;
 use ostrel_edge_grpc::gateway::waits::{Wait, Waits};
@@ -18,6 +19,7 @@ pub fn edge_waits(clock: &'static NodeClock) -> Waits {
         keepalive: of_instances(clock, KEEPALIVE_LABEL),
         claim: of_instances(clock, SESSION_CLAIM_LABEL),
         attachment_poll: of_instances(clock, ATTACHMENT_POLL_LABEL),
+        call_watch: of_instances(clock, CALL_WATCH_LABEL),
     }
 }
 

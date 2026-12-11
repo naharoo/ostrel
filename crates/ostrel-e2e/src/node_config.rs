@@ -215,6 +215,7 @@ housekeeping:
             jwks = self.control_jwks_uri,
         );
         yaml.push_str(&self.extra.options.defaults_section());
+        yaml.push_str(&self.extra.options.caps_section());
         for line in self.extra.auth_lines.iter().chain(&self.extra.sections) {
             yaml.push_str(line);
             yaml.push('\n');
