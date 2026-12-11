@@ -622,14 +622,15 @@ async fn housekeeping_loops(loops: Loops<'_>) {
         Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM)
             .backing_off_by(draws.backoff)
             .drawing_span_ids_by(draws.span_ids)
-            .arming_retries_on(retry_timers),
+            .arming_retries_on(retry_timers.clone()),
         &config.housekeeping,
         IntervalJitter::UNIFORM,
     )
     .measured_by(metrics);
     let timing_retries = Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM)
         .backing_off_by(draws.backoff)
-        .drawing_span_ids_by(draws.span_ids);
+        .drawing_span_ids_by(draws.span_ids)
+        .arming_retries_on(retry_timers);
     let sweepers = Sweepers::new(
         backend,
         clock.local(),
