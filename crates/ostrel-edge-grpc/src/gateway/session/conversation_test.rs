@@ -2951,11 +2951,12 @@ async fn drained_follows_the_acknowledgement_of_a_result_that_was_being_recorded
 }
 
 #[tokio::test(start_paused = true)]
-async fn no_more_results_are_recorded_at_once_than_a_session_may_have_steps_in_flight() {
+async fn no_more_frames_are_read_than_a_session_may_have_steps_in_flight() {
     let node = FakeNode::new();
     for _ in 0..=STEPS_IN_FLIGHT {
         node.will_complete(Ok(()));
     }
+    node.will_renew_token(Ok(session_token()));
     let completions = node.will_hold_the_completions();
     let mut session = registered_session(&node).await;
     for sent in 0..=STEPS_IN_FLIGHT {
@@ -2969,18 +2970,39 @@ async fn no_more_results_are_recorded_at_once_than_a_session_may_have_steps_in_f
         .await
         .unwrap_or_else(|_| panic!("the Session read only {sent} of the reports sent to it"));
     }
+    session
+        .send(session_frame(Client::Reauth(ReAuth {
+            access_token: "the-marker".to_owned(),
+        })))
+        .await;
     until_results_are_being_recorded(&node, STEPS_IN_FLIGHT).await;
     until_the_session_waits().await;
     assert_eq!(
         node.asked().completed.len(),
         STEPS_IN_FLIGHT,
-        "the report beyond the bound is not read while every step is held"
+        "the report beyond the bound is not begun while every step is held"
     );
 
     completions.open_one();
-
+    assert!(matches!(
+        session.next_frame().await.frame,
+        Some(Server::ResultAck(_))
+    ));
     until_results_are_being_recorded(&node, STEPS_IN_FLIGHT + 1).await;
-    session.hang_up();
+    completions.open_one();
+
+    assert!(matches!(
+        session.next_frame().await.frame,
+        Some(Server::ResultAck(_))
+    ));
+    assert_eq!(
+        session.next_frame().await.frame,
+        Some(Server::ReauthOk(ReAuthOk {
+            expires_at: Some(Timestamp::from(session_token().expires_at())),
+        })),
+        "the marker behind the reports is read only once two steps ended: while every step was held no frame was read"
+    );
+    assert_eq!(node.asked().token_renewals, vec!["the-marker".to_owned()]);
 }
 
 #[tokio::test(start_paused = true)]

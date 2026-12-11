@@ -74,15 +74,25 @@ async fn a_report_waits_for_the_earlier_report_of_its_attempt_and_the_others_go_
             .iter()
             .map(|(attempt, _result)| attempt.clone())
             .collect::<Vec<_>>(),
-        vec![first.clone(), other],
+        vec![first.clone(), other.clone()],
         "the second report of the first attempt waits; the other attempt's goes on"
     );
-    completions.open_one();
-    completions.open_one();
-    let Some(Ok(Done::Report(ended, recorded))) = flight.next_ended().await else {
-        panic!("a recording ended");
-    };
-    assert_eq!((ended, recorded), (first.clone(), Ok(())));
+    let mut ended = Vec::new();
+    for _ in 0..2 {
+        completions.open_one();
+        let Some(Ok(Done::Report(attempt, recorded))) = flight.next_ended().await else {
+            panic!("a recording ended");
+        };
+        assert_eq!(recorded, Ok(()));
+        ended.push(attempt);
+    }
+    ended.sort_by_key(|attempt| attempt.call_id.to_string());
+    let mut expected = vec![first.clone(), other.clone()];
+    expected.sort_by_key(|attempt| attempt.call_id.to_string());
+    assert_eq!(
+        ended, expected,
+        "the two recordings in flight end, whichever first"
+    );
     flight.start_due(&service, &mut session, Claims::Any);
     tokio::time::sleep(Duration::from_nanos(1)).await;
     assert_eq!(
