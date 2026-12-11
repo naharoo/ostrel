@@ -541,6 +541,19 @@ impl Cluster {
         Ok(asleep)
     }
 
+    /// Moves the clock by `by` as [`Cluster::advance_clock`] does, once the reaper of `kind` of every running node
+    /// sleeps: a reaper applies what a move brings due only when the move reaches it asleep, and a move that lands
+    /// while it is inside a pass is one it misses.
+    pub async fn advance_clock_once_reapers_sleep(
+        &self,
+        kind: ExpiryKind,
+        by: Duration,
+    ) -> Result<(), ClusterError> {
+        self.until_every_node_asleep(&ostrel_core::armed_waits::reaper_label(kind).to_string())
+            .await?;
+        self.advance_clock(by).await
+    }
+
     /// Moves the clock by the longest wait of a reaper of `kind` and answers once the reaper of every running
     /// node has passed, handled what it claimed and read the clock again: a reaper is moved while it sleeps,
     /// never while it is inside a pass, and a move that reaches it is the one its pass follows. Every pass

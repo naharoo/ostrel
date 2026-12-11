@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use ostrel_backend::types::ExpiryKind;
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::responder_process::ResponderProcess;
 use ostrel_e2e::wait::{GRACE, until};
@@ -88,7 +89,10 @@ async fn an_all_broadcast_with_a_group_dead_ends_incomplete_at_its_deadline_with
     }
 
     cluster
-        .advance_clock(CALL_TIMEOUT_ON_THE_CLOCK + PAST_THE_DEADLINE)
+        .advance_clock_once_reapers_sleep(
+            ExpiryKind::CallDeadline,
+            CALL_TIMEOUT_ON_THE_CLOCK + PAST_THE_DEADLINE,
+        )
         .await?;
     let done = broadcast_final_of(&mut call.stream).await?;
 
@@ -152,7 +156,10 @@ async fn a_first_ok_broadcast_with_a_group_dead_and_no_branch_ok_ends_incomplete
     until_branch_completed(&cluster, call.call_id, "east").await?;
 
     cluster
-        .advance_clock(CALL_TIMEOUT_ON_THE_CLOCK + PAST_THE_DEADLINE)
+        .advance_clock_once_reapers_sleep(
+            ExpiryKind::CallDeadline,
+            CALL_TIMEOUT_ON_THE_CLOCK + PAST_THE_DEADLINE,
+        )
         .await?;
     let done = broadcast_final_of(&mut call.stream).await?;
 
@@ -226,7 +233,10 @@ async fn a_quorum_broadcast_one_answer_short_with_a_group_dead_ends_incomplete_a
     until_branch_completed(&cluster, call.call_id, "east").await?;
 
     cluster
-        .advance_clock(CALL_TIMEOUT_ON_THE_CLOCK + PAST_THE_DEADLINE)
+        .advance_clock_once_reapers_sleep(
+            ExpiryKind::CallDeadline,
+            CALL_TIMEOUT_ON_THE_CLOCK + PAST_THE_DEADLINE,
+        )
         .await?;
     let done = broadcast_final_of(&mut call.stream).await?;
 
