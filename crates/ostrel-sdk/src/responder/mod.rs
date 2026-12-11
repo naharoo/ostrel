@@ -10,7 +10,7 @@ pub mod registration;
 mod registrations;
 mod reported;
 pub mod serve;
-mod session;
+pub(crate) mod session;
 
 #[cfg(test)]
 pub(crate) mod test_support;

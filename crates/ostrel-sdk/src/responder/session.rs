@@ -192,7 +192,7 @@ async fn next_frame(incoming: &mut SessionFrames) -> Result<wire::SessionServerF
 /// and the transport dropped what the responder writes; the status the node ended it with is then already
 /// queued on the incoming half, behind the frames the responder had not read. Only a stream that ended with no
 /// status, or still waits for one, is a closed one.
-fn told_by_the_node(incoming: &mut SessionFrames) -> Broken {
+pub(crate) fn told_by_the_node(incoming: &mut SessionFrames) -> Broken {
     let mut context = Context::from_waker(Waker::noop());
     loop {
         match incoming.as_mut().poll_next(&mut context) {

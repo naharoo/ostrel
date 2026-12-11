@@ -66,7 +66,7 @@ struct FakeNode {
     detached: Sender<()>,
     cancels: Cancels,
     refusing_invoke: Option<tonic::Code>,
-    ending_session_with: Option<Status>,
+    ending_session_with: Option<(Status, Mutex<Option<tokio::sync::oneshot::Receiver<()>>>)>,
 }
 
 impl FakeNode {
@@ -96,11 +96,12 @@ impl FakeNode {
         node
     }
 
-    /// A node that ends every `Session` with `status` after its `Welcome`.
-    fn ending_every_session_with(status: Status) -> Self {
+    /// A node that ends its `Session` with `status` after its `Welcome`, once the returned sender is used.
+    fn ending_a_session_with(status: Status) -> (Self, tokio::sync::oneshot::Sender<()>) {
         let (mut node, _detaches) = Self::new();
-        node.ending_session_with = Some(status);
-        node
+        let (release, released) = tokio::sync::oneshot::channel();
+        node.ending_session_with = Some((status, Mutex::new(Some(released))));
+        (node, release)
     }
 
     fn remember(&self, received: Received) {
@@ -249,7 +250,16 @@ impl Gateway for FakeNode {
                 })),
             }]
             .into(),
-            then: self.ending_session_with.clone(),
+            then: self.ending_session_with.as_ref().map(|(status, released)| {
+                (
+                    status.clone(),
+                    released
+                        .lock()
+                        .expect("the test's own gate")
+                        .take()
+                        .expect("one session is opened"),
+                )
+            }),
         })))
     }
 }
@@ -273,18 +283,26 @@ fn answering(frames: Vec<invoke_server_frame::Frame>) -> Answering {
 
 struct AnsweringSession {
     frames: VecDeque<SessionServerFrame>,
-    then: Option<Status>,
+    then: Option<(Status, tokio::sync::oneshot::Receiver<()>)>,
 }
 
 impl Stream for AnsweringSession {
     type Item = Result<SessionServerFrame, Status>;
 
-    fn poll_next(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+    fn poll_next(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let answering = self.get_mut();
-        Poll::Ready(match answering.frames.pop_front() {
-            Some(frame) => Some(Ok(frame)),
-            None => answering.then.take().map(Err),
-        })
+        if let Some(frame) = answering.frames.pop_front() {
+            return Poll::Ready(Some(Ok(frame)));
+        }
+        let Some((_status, released)) = answering.then.as_mut() else {
+            return Poll::Ready(None);
+        };
+        match Pin::new(released).poll(context) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(_released_or_gone) => {
+                Poll::Ready(answering.then.take().map(|(status, _gate)| Err(status)))
+            }
+        }
     }
 }
 
@@ -535,40 +553,23 @@ async fn a_session_carries_the_responder_s_hello_the_token_and_the_capabilities_
     );
 }
 
-/// What one poll of the incoming half, with a waker that wakes nothing, finds: the read a responder makes when a
-/// write found its Session closed.
-fn read_once(
-    incoming: &mut crate::gateway::SessionFrames,
-) -> Poll<Option<Result<SessionServerFrame, Status>>> {
-    incoming
-        .as_mut()
-        .poll_next(&mut Context::from_waker(std::task::Waker::noop()))
-}
-
 #[tokio::test(flavor = "multi_thread")]
-async fn the_status_a_node_ended_a_session_with_is_found_by_a_read_that_waits_for_nothing_once_the_write_half_closed()
- {
+async fn a_session_the_node_ended_with_a_status_is_told_by_the_node_once_the_write_half_closed() {
     let status = Status::failed_precondition("the node ended this session");
-    let (node, _detaches) = (FakeNode::ending_every_session_with(status.clone()), ());
+    let (node, release) = FakeNode::ending_a_session_with(status);
     let (_received, address) = served(node).await;
     let rpcs = connected(address).await;
     let mut session = (rpcs.session)(crate::responder::frames::hello(None), token())
         .await
         .expect("the node accepts the session");
 
-    crate::test_support::within_real_time(
-        "the write half of the session to close",
-        session.outgoing.closed(),
+    let welcome = crate::test_support::within_real_time(
+        "the Welcome",
+        std::future::poll_fn(|context| session.incoming.as_mut().poll_next(context)),
     )
-    .await;
-
-    let found = read_once(&mut session.incoming);
-    let welcome = match found {
-        Poll::Ready(Some(Ok(frame))) => frame,
-        other @ (Poll::Ready(_) | Poll::Pending) => {
-            panic!("the read found {other:?}, not the Welcome the node wrote first")
-        }
-    };
+    .await
+    .expect("the node answers")
+    .expect("with a frame");
     assert_eq!(
         welcome.frame,
         Some(session_server_frame::Frame::Welcome(Welcome {
@@ -576,20 +577,27 @@ async fn the_status_a_node_ended_a_session_with_is_found_by_a_read_that_waits_fo
             ..Welcome::default()
         }))
     );
-    match read_once(&mut session.incoming) {
-        Poll::Ready(Some(Err(found))) => {
-            assert_eq!(
-                (found.code(), found.message()),
-                (
-                    tonic::Code::FailedPrecondition,
-                    "the node ended this session"
-                )
-            );
+    assert_eq!(
+        crate::responder::session::told_by_the_node(&mut session.incoming),
+        crate::responder::session::Broken::Closed,
+        "a node that has not ended the session has told nothing"
+    );
+    assert!(!session.outgoing.is_closed());
+
+    release.send(()).expect("the node still holds the gate");
+    crate::test_support::within_real_time(
+        "the write half of the session to close",
+        session.outgoing.closed(),
+    )
+    .await;
+
+    assert_eq!(
+        crate::responder::session::told_by_the_node(&mut session.incoming),
+        crate::responder::session::Broken::Rpc {
+            code: RpcCode::FailedPrecondition,
+            message: "the node ended this session".to_owned()
         }
-        other @ (Poll::Ready(_) | Poll::Pending) => {
-            panic!("the read found {other:?}, not the status the node ended with")
-        }
-    }
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
