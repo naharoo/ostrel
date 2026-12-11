@@ -15,7 +15,10 @@
 //! `hold notifications` holds the consumer of the subscription of the node's own channel: it says
 //! `held notifications` and reads nothing until the directive is released, so the notifications pile up in the
 //! subscription's inbox; and `report CancelAttempt` says `reached CancelAttempt <call id>` for each stop notice
-//! that subscription delivers, in the order it delivers them.
+//! a subscription delivers, `report ContractsChanged` says `reached ContractsChanged <seq>` for each change of
+//! the contracts, in the order a subscription delivers them. The node reads its Backend notifications from one
+//! pub/sub connection, in publish order, so a change of the contracts published after other notices is reached
+//! only once the hub has taken the others in.
 
 use std::collections::BTreeSet;
 use std::io::Write as _;
@@ -233,6 +236,11 @@ impl Interference for FileInterference {
             && self.armed("report", "CancelAttempt")
         {
             self.acknowledge("reached", &format!("CancelAttempt {}", attempt.call_id));
+        }
+        if let Event::ContractsChanged { seq } = event
+            && self.armed("report", "ContractsChanged")
+        {
+            self.acknowledge("reached", &format!("ContractsChanged {seq}"));
         }
     }
 

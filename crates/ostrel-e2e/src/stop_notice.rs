@@ -18,7 +18,11 @@ pub fn payload(call_id: &str, reason: &str) -> String {
 /// no subscription held by an interference keeps back.
 #[must_use]
 pub fn contracts_changed(seq: u64) -> String {
-    String::new()
+    serde_json::json!({
+        "event": "ContractsChanged",
+        "seq": seq.to_string(),
+    })
+    .to_string()
 }
 
 #[cfg(test)]

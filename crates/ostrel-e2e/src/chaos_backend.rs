@@ -41,7 +41,7 @@ pub trait Interference: Send + Sync {
     /// Says that a subscription holds its delivery back.
     fn held_delivery(&self) {}
 
-    /// Says that a subscription of a node channel is given `event`.
+    /// Says that a subscription is given `event`.
     fn reached(&self, _event: &Event) {}
 
     /// Whether the call of Backend method `method` is held before it reaches the Backend, so that it never
@@ -91,9 +91,9 @@ impl ChaosBackend {
 /// noticed, never what is delivered.
 const HELD_LOOKS_AGAIN: Duration = Duration::from_millis(20);
 
-/// A subscription without the notifications the interference drops. The subscription of nothing but a node channel,
-/// the one a node reads the stop notices of its Sessions from, can also have its delivery held, and reports what
-/// it delivers.
+/// A subscription without the notifications the interference drops, which reports what it delivers. The subscription
+/// of nothing but a node channel, the one a node reads the stop notices of its Sessions from, can also have its
+/// delivery held.
 struct Filtered {
     events: EventStream,
     interference: Arc<dyn Interference>,
@@ -150,9 +150,7 @@ impl Stream for Filtered {
             match self.events.as_mut().poll_next(cx) {
                 Poll::Ready(Some(event)) if !self.interference.delivers(&event) => {}
                 Poll::Ready(Some(event)) => {
-                    if self.of_a_node_channel {
-                        self.interference.reached(&event);
-                    }
+                    self.interference.reached(&event);
                     return Poll::Ready(Some(event));
                 }
                 polled @ (Poll::Ready(None) | Poll::Pending) => return polled,
