@@ -567,3 +567,59 @@ fn an_open_auth_admits_a_caller_without_a_token_as_the_client_dev() {
 fn a_registered_auth_admits_no_caller_without_a_token() {
     assert_eq!(client_auth_with(clients()).tokenless_client(at(NOW)), None);
 }
+
+/// The wall time a step back of the host's clock leaves, a hundred seconds before `NOW`.
+const STEPPED_BACK: u64 = NOW - 100;
+
+#[tokio::test]
+async fn a_token_requests_limits_are_decided_at_the_time_it_is_given_for_them_whatever_the_wall_time_says()
+ {
+    let auth = client_auth_with(clients());
+    let limits = one_per_second();
+    let request = secret_request("legacy-batch", "s3cr3t");
+    auth.issue_token_on(&request, &limits, at(NOW), at(10))
+        .await
+        .unwrap();
+
+    let refused = auth
+        .issue_token_on(
+            &request,
+            &limits,
+            at(STEPPED_BACK),
+            at(10) + Duration::from_millis(500),
+        )
+        .await
+        .unwrap_err();
+    let admitted = auth
+        .issue_token_on(&request, &limits, at(STEPPED_BACK), at(11))
+        .await;
+
+    assert_eq!(
+        refused,
+        TokenEndpointError::RateLimited(RateLimited {
+            retry_after: Duration::from_millis(500)
+        })
+    );
+    assert!(admitted.is_ok(), "{admitted:?}");
+}
+
+#[tokio::test]
+async fn the_time_a_token_is_issued_at_is_the_wall_time_not_the_time_of_the_limits() {
+    let auth = client_auth_with(clients());
+    let limits = one_per_second();
+
+    let issued = auth
+        .issue_token_on(
+            &secret_request("legacy-batch", "s3cr3t"),
+            &limits,
+            at(NOW),
+            at(10),
+        )
+        .await
+        .unwrap();
+
+    assert!(
+        auth.validate_access_token(issued.token.expose(), at(NOW))
+            .is_ok()
+    );
+}

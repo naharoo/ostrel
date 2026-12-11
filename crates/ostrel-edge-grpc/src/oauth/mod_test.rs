@@ -39,16 +39,24 @@ impl Node {
     }
 
     fn trusting(trusted_proxies: TrustedProxies) -> Self {
+        Self::limited_by(trusted_proxies, |routes| routes)
+    }
+
+    /// A node whose routes are given `limit` to decide their limits on a clock of their own.
+    fn limited_by(
+        trusted_proxies: TrustedProxies,
+        limit: impl FnOnce(OAuthRoutes) -> OAuthRoutes,
+    ) -> Self {
         let client_auth = Arc::new(client_auth());
         let clock = Arc::new(Mutex::new(at(NOW)));
         let reading = Arc::clone(&clock);
-        let routes = OAuthRoutes::new(
+        let routes = limit(OAuthRoutes::new(
             Arc::clone(&client_auth),
             Arc::new(TokenEndpointLimits::default()),
             &AuthorizationServerMetadata::from_config(&client_auth_config()),
             trusted_proxies,
             Arc::new(move || *reading.lock().unwrap()),
-        );
+        ));
         Self {
             router: routes.into_router(),
             client_auth,
@@ -565,6 +573,31 @@ async fn a_malformed_forwarded_header_from_a_trusted_peer_counts_against_the_pee
     );
     assert_eq!(
         node.send(forwarded("10.0.0.7"), LOOPBACK).await.status,
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[tokio::test]
+async fn the_limits_refill_on_the_clock_they_are_given_when_the_wall_clock_steps_back() {
+    let limiter_clock = Arc::new(Mutex::new(at(NOW)));
+    let reading = Arc::clone(&limiter_clock);
+    let node = Node::limited_by(TrustedProxies::default(), |routes| {
+        routes.limited_at(Arc::new(move || *reading.lock().unwrap()))
+    });
+    for attempt in 0..40 {
+        let answer = node.post_form("", source(1)).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "attempt {attempt}");
+    }
+    assert_eq!(
+        node.post_form("", source(1)).await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+
+    *node.clock.lock().unwrap() = at(NOW - 3600);
+    *limiter_clock.lock().unwrap() += Duration::from_millis(50);
+
+    assert_eq!(
+        node.post_form("", source(1)).await.status,
         StatusCode::BAD_REQUEST
     );
 }

@@ -654,6 +654,7 @@ impl<'a> ResponderSessions<'a> {
                 Err(error) if made == 1 => return (Err(error), ClaimOutcome::Failed),
                 Err(error) => {
                     tracing::warn!(reason = %error, %reg_id, "a claim made again after one that stopped at the bound failed; what the earlier claims took is delivered");
+                    failed = true;
                     break;
                 }
             }

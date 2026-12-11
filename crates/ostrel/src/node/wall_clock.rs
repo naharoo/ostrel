@@ -14,6 +14,12 @@ pub(super) fn wall_clock(clock: &'static NodeClock) -> Arc<dyn Fn() -> SystemTim
     Arc::new(move || system_time(clock.local_wall_now()))
 }
 
+/// The reading the token endpoint's limits are decided on: the node's monotonic reading, which is only ever
+/// compared with itself, so a step of the host's wall clock neither stops a spent bucket from refilling nor refills it.
+pub(super) fn steady_clock(clock: &'static NodeClock) -> Arc<dyn Fn() -> SystemTime + Send + Sync> {
+    Arc::new(move || SystemTime::UNIX_EPOCH + clock.local().monotonic_now())
+}
+
 /// The time a background warm-up of key sets reads and waits on: the node's clock, so that a clock a test moves
 /// moves its retries.
 pub(super) fn warmup_clock(clock: &'static NodeClock) -> WarmupClock {

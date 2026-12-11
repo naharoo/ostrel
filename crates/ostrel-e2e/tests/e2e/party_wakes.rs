@@ -47,10 +47,12 @@ async fn cancelled_through_the_responders_node(
     Ok(())
 }
 
-/// Waits until the node of the parties holds the open watch of the call for both of its parties. A party opens its
-/// watch within a bound of real time and polls instead where the Backend does not answer in it: a party whose watch
-/// did not open is never marked, so the wait fails here, saying how many were, and the scenario never goes on to
-/// wait for a notification that no longer comes.
+/// Waits until the node of the parties holds the open watch of the call for both of its parties. A party is marked
+/// exactly while its watch holds a live subscription. A party opens its watch within a bound of real time
+/// (`CallWatch::OPEN_BOUND`) and polls instead where the Backend does not subscribe it in that time, or refuses:
+/// such a party is never marked, and the mark of one whose subscription ended is dropped, so the wait fails here
+/// saying how many parties were marked, and the scenario never goes on to wait for a notification that no longer
+/// comes. There is no retry: a party that did not get its subscription fails the scenario, truthfully.
 async fn until_both_parties_watch(cluster: &ostrel_e2e::cluster::Cluster, call_id: &str) -> Test {
     cluster
         .until_exactly_instances_live(

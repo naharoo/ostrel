@@ -68,7 +68,7 @@ use self::serving::{
 use self::start::Start;
 pub use self::startup::StartStep;
 use self::startup::{Checkpoints, Started, Taken, ended};
-use self::wall_clock::{wall_clock, warmup_clock};
+use self::wall_clock::{steady_clock, wall_clock, warmup_clock};
 use crate::backend::BackendOpenError;
 use crate::cli::Cli;
 use crate::config_check::ConfigProblems;
@@ -622,14 +622,15 @@ async fn housekeeping_loops(loops: Loops<'_>) {
         Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM)
             .backing_off_by(draws.backoff)
             .drawing_span_ids_by(draws.span_ids)
-            .arming_retries_on(retry_timers),
+            .arming_retries_on(retry_timers.clone()),
         &config.housekeeping,
         IntervalJitter::UNIFORM,
     )
     .measured_by(metrics);
     let timing_retries = Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM)
         .backing_off_by(draws.backoff)
-        .drawing_span_ids_by(draws.span_ids);
+        .drawing_span_ids_by(draws.span_ids)
+        .arming_retries_on(retry_timers);
     let sweepers = Sweepers::new(
         backend,
         clock.local(),
@@ -733,6 +734,7 @@ fn data_listener(
             TrustedProxies::new(listener.trusted_proxies.clone()),
             wall_clock(clock),
         )
+        .limited_at(steady_clock(clock))
         .into_router(),
     )
 }

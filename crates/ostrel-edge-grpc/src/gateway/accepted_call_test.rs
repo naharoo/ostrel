@@ -206,16 +206,17 @@ async fn the_keepalive_and_the_reads_of_a_call_stream_wait_as_instances_named_by
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_call_stream_whose_watch_is_open_holds_an_instance_named_by_the_call() {
+async fn a_call_stream_whose_watch_holds_a_subscription_holds_an_instance_named_by_the_call() {
     let call_id = CallId::generate();
     let reads = HandedWait::new();
     let watches = HandedWait::new();
     let node = FakeNode::new().waiting_on(Waits {
         attachment_poll: reads.wait(),
-        call_watch: watches.wait(),
+        call_watch: Some(watches.wait()),
         ..Waits::on_runtime()
     });
     node.will_keep_waiting(Duration::from_secs(1), 100);
+    let _changes = node.will_watch(call_id);
 
     let _call = serve_call(&node, call_id);
     reads.asked_at_least(1).await;
@@ -224,11 +225,53 @@ async fn a_call_stream_whose_watch_is_open_holds_an_instance_named_by_the_call()
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_call_stream_whose_watch_found_no_subscription_holds_no_instance_of_an_open_watch() {
+    let call_id = CallId::generate();
+    let reads = HandedWait::new();
+    let watches = HandedWait::new();
+    let node = FakeNode::new().waiting_on(Waits {
+        attachment_poll: reads.wait(),
+        call_watch: Some(watches.wait()),
+        ..Waits::on_runtime()
+    });
+    node.will_keep_waiting(Duration::from_secs(1), 100);
+
+    let _call = serve_call(&node, call_id);
+    reads.asked_at_least(1).await;
+
+    assert_eq!(watches.instances(), Vec::<String>::new());
+    assert_eq!(watches.held_instances(), Vec::<String>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_stream_whose_subscription_ended_no_longer_holds_its_instance_of_an_open_watch() {
+    let call_id = CallId::generate();
+    let reads = HandedWait::new();
+    let watches = HandedWait::new();
+    let node = FakeNode::new().waiting_on(Waits {
+        attachment_poll: reads.wait(),
+        call_watch: Some(watches.wait()),
+        ..Waits::on_runtime()
+    });
+    node.will_keep_waiting(Duration::from_secs(1), 100);
+    let changes = node.will_watch(call_id);
+
+    let _call = serve_call(&node, call_id);
+    reads.asked_at_least(1).await;
+    assert_eq!(watches.held_instances(), vec![call_id.to_string()]);
+    drop(changes);
+    watches.until_no_instance_holds_its_wait().await;
+
+    assert_eq!(watches.instances(), vec![call_id.to_string()]);
+    assert_eq!(watches.held_instances(), Vec::<String>::new());
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_call_stream_answered_by_its_first_read_never_holds_an_instance_of_an_open_watch() {
     let call_id = CallId::generate();
     let watches = HandedWait::new();
     let node = FakeNode::new().waiting_on(Waits {
-        call_watch: watches.wait(),
+        call_watch: Some(watches.wait()),
         ..Waits::on_runtime()
     });
     node.will_poll(Ok(Waiting::Answered(Finished {

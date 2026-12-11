@@ -65,11 +65,15 @@ pub(crate) async fn serve<F>(
         given: Given::of(branches),
         feed: Feed::of(progress),
     };
-    let Some(mut watch) = open_watch_while_reading(service, &attachment, &mut sent, sink).await
-    else {
+    let Some(watch) = open_watch_while_reading(service, &attachment, &mut sent, sink).await else {
         return;
     };
-    let _watch_is_open = service.waits.call_watch.for_instance(attachment.call_id());
+    let mut watch = match &service.waits.call_watch {
+        Some(call_watch) => {
+            watch.marked_while_subscribed(|| call_watch.for_instance(attachment.call_id()))
+        }
+        None => watch,
+    };
     loop {
         let after = match read(service, &attachment, &mut sent, sink).await {
             Read::Answered => return,

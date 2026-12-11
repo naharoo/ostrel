@@ -19,6 +19,24 @@ pub(crate) struct HandedWait {
     instances: Arc<Mutex<Vec<String>>>,
     asked: Arc<Mutex<Vec<Asked>>>,
     count: Arc<watch::Sender<usize>>,
+    held: Arc<watch::Sender<Vec<String>>>,
+}
+
+/// The wait of one instance, which is held for as long as the instance holds its wait: dropping the last
+/// clone of the wait drops this, which takes the instance off the held ones.
+struct Held {
+    held: Arc<watch::Sender<Vec<String>>>,
+    id: String,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.held.send_modify(|ids| {
+            if let Some(at) = ids.iter().position(|id| *id == self.id) {
+                ids.remove(at);
+            }
+        });
+    }
 }
 
 impl HandedWait {
@@ -27,20 +45,42 @@ impl HandedWait {
             instances: Arc::default(),
             asked: Arc::default(),
             count: Arc::new(watch::channel(0).0),
+            held: Arc::new(watch::channel(Vec::new()).0),
         }
     }
 
     /// The wait to hand to the code under test. Each sleep it is asked for lasts until [`Self::end`].
     pub(crate) fn wait(&self) -> Wait {
         let handed = self.clone();
-        self.sleeping().with_instances(move |id| {
+        self.sleeping(()).with_instances(move |id| {
             handed
                 .instances
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .push(id);
-            handed.sleeping()
+                .push(id.clone());
+            handed.held.send_modify(|held| held.push(id.clone()));
+            handed.sleeping(Held {
+                held: Arc::clone(&handed.held),
+                id,
+            })
         })
+    }
+
+    /// The ids of the loop instances that still hold the wait they asked for, in the order they asked.
+    pub(crate) fn held_instances(&self) -> Vec<String> {
+        self.held.borrow().clone()
+    }
+
+    /// Answers once no instance holds the wait it asked for, which is when every wait handed to an instance
+    /// has been dropped.
+    pub(crate) async fn until_no_instance_holds_its_wait(&self) {
+        let mut held = self.held.subscribe();
+        within_real_time(
+            "the instances of the code under test dropping the waits they were handed",
+            held.wait_for(Vec::is_empty),
+        )
+        .await
+        .expect("the handed wait holds its sender");
     }
 
     /// The ids of the loop instances that asked for a wait of their own, in the order they asked.
@@ -51,9 +91,10 @@ impl HandedWait {
             .clone()
     }
 
-    fn sleeping(&self) -> Wait {
+    fn sleeping(&self, hold: impl Send + Sync + 'static) -> Wait {
         let handed = self.clone();
         Wait::new(move |after| {
+            let _held = &hold;
             let (ends, ended) = oneshot::channel();
             handed.asked().push(Asked {
                 after,

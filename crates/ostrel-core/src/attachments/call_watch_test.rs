@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use ostrel_backend::types::{CallState, Channel, Event};
@@ -156,4 +157,108 @@ async fn a_subscription_answered_just_inside_the_bound_is_a_watch_that_resolves(
         .unwrap();
 
     assert!(!is_pending(&mut watch).await);
+}
+
+/// How many holders a mark has besides the test: the watch that holds it, or none.
+fn holders_of(mark: &Arc<()>) -> usize {
+    Arc::strong_count(mark) - 1
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_watch_with_a_subscription_holds_its_mark_until_it_is_dropped() {
+    let backend = FakeBackend::new(backend_clock());
+    let mark = Arc::new(());
+
+    let watch = CallWatch::open(&backend, CallId::generate())
+        .await
+        .marked_while_subscribed(|| Arc::clone(&mark));
+
+    assert!(watch.is_subscribed());
+    assert_eq!(holders_of(&mark), 1);
+    drop(watch);
+    assert_eq!(holders_of(&mark), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_watch_the_backend_refused_holds_no_mark() {
+    let backend = FakeBackend::new(backend_clock());
+    backend.fail(FailingMethod::Subscribe, 1);
+    let mark = Arc::new(());
+
+    let watch = CallWatch::open(&backend, CallId::generate())
+        .await
+        .marked_while_subscribed(|| Arc::clone(&mark));
+
+    assert!(!watch.is_subscribed());
+    assert_eq!(holders_of(&mark), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_watch_the_backend_did_not_open_in_time_holds_no_mark() {
+    let backend = FakeBackend::new(backend_clock());
+    let _held = backend.hold_next_subscribe();
+    let mark = Arc::new(());
+
+    let watch = CallWatch::open(&backend, CallId::generate())
+        .await
+        .marked_while_subscribed(|| Arc::clone(&mark));
+
+    assert!(!watch.is_subscribed());
+    assert_eq!(holders_of(&mark), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unwatched_call_holds_no_mark() {
+    let mark = Arc::new(());
+
+    let watch =
+        CallWatch::unwatched(CallId::generate()).marked_while_subscribed(|| Arc::clone(&mark));
+
+    assert!(!watch.is_subscribed());
+    assert_eq!(holders_of(&mark), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_watch_whose_subscription_ended_drops_its_mark_when_it_finds_out() {
+    let backend = FakeBackend::new(backend_clock());
+    let mark = Arc::new(());
+    let mut watch = CallWatch::open(&backend, CallId::generate())
+        .await
+        .marked_while_subscribed(|| Arc::clone(&mark));
+
+    backend.end_subscriptions();
+    assert!(is_pending(&mut watch).await);
+
+    assert!(!watch.is_subscribed());
+    assert_eq!(holders_of(&mark), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_change_of_the_call_does_not_end_the_hold_of_the_mark() {
+    let backend = FakeBackend::new(backend_clock());
+    let call_id = CallId::generate();
+    let mark = Arc::new(());
+    let mut watch = CallWatch::open(&backend, call_id)
+        .await
+        .marked_while_subscribed(|| Arc::clone(&mark));
+    backend
+        .notify(Channel::Call(call_id), changed(call_id))
+        .await
+        .unwrap();
+
+    assert!(!is_pending(&mut watch).await);
+
+    assert!(watch.is_subscribed());
+    assert_eq!(holders_of(&mark), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_watch_without_a_subscription_never_asks_for_its_mark() {
+    let asked = std::sync::atomic::AtomicBool::new(false);
+
+    let _watch = CallWatch::unwatched(CallId::generate()).marked_while_subscribed(|| {
+        asked.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+
+    assert!(!asked.load(std::sync::atomic::Ordering::SeqCst));
 }

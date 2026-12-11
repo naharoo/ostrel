@@ -379,6 +379,72 @@ async fn a_retry_is_dispatched_at_its_instant_plus_the_grace_though_the_reaper_w
     Ok(())
 }
 
+/// The first retry is dispatched by the node's timer and ends before any responder claims it, which schedules
+/// the second retry: the reaper is an hour away, so only a timer armed by the first retry's own dispatch can
+/// dispatch the second.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_the_timer_dispatched_that_ended_before_a_claim_is_itself_dispatched_by_the_timer()
+-> Test {
+    let cluster = cluster_with(ClusterOptions {
+        timing: Timing {
+            reaper_interval: A_REAPER_INTERVAL_OUT_OF_REACH,
+            ..Timing::default()
+        },
+        ..retrying(
+            1,
+            RetrySpec {
+                jitter: Jitter::None,
+                multiplier: 1,
+                ..retry_policy()
+            },
+        )
+    })
+    .await?;
+    let caller = cluster.client(0).await?;
+    let order = Behaviour::Answer.order_id("timer-twice");
+    let started = format!("started {order}");
+    let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
+    let call_id = handle.call_id();
+    until_in(&cluster, call_id, WireState::Backoff).await?;
+    let first_timer = cluster
+        .until_every_instance_asleep(0, ostrel_core::armed_waits::RETRY_TIMER_KIND)
+        .await?;
+
+    cluster
+        .advance_clock(FIRST_BACKOFF + RETRY_TIMER_GRACE)
+        .await?;
+    cluster
+        .until_every_instance_asleep_after(
+            0,
+            ostrel_core::armed_waits::RETRY_TIMER_KIND,
+            &first_timer,
+        )
+        .await?;
+    let responder = cluster.responder(0, "warehouse", 1)?;
+    responder.until_ready(GRACE).await?;
+    cluster.until_credits_advertised(Orders::CREATE, 1).await?;
+    cluster
+        .advance_clock(FIRST_BACKOFF + RETRY_TIMER_GRACE)
+        .await?;
+    let completion = bounded(
+        "the call ending at the second retry's instant plus the grace",
+        GRACE,
+        handle.result(),
+    )
+    .await?;
+
+    assert!(
+        matches!(completion, Completion::Response(_)),
+        "{completion:?}"
+    );
+    let status = recorded(&cluster, 0, call_id).await?;
+    let ended = outcome_of(&status)?;
+    assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
+    assert_eq!(ended.attempts, 3);
+    responder.exactly(&started, 1).await?;
+    Ok(())
+}
+
 /// Far beyond what any scenario waits, so that only a notification can bring a registration to a queued call.
 const POLL_FAR_AWAY: Duration = Duration::from_mins(10);
 

@@ -65,6 +65,19 @@ fn armed_by_move(call_id: CallId, branch: Branch, moved: &Moved) -> Option<Armed
     })
 }
 
+/// The name of the instance a retry's timer announces, made only where instances are announced.
+struct TimerLabel<'a>(&'a ArmedRetry);
+
+impl std::fmt::Display for TimerLabel<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "{RETRY_TIMER_KIND}:{}/{}",
+            self.0.call_id, self.0.branch
+        )
+    }
+}
+
 /// What the transitions of a node hand to its retry timers.
 #[derive(Clone)]
 pub struct RetryTimers {
@@ -174,10 +187,7 @@ impl Dispatcher<'_> {
     /// Waits for the retry's instant, then dispatches it. A failure is the reaper's to finish. The timer is
     /// announced as an instance for as long as it lives, named by its call and its branch.
     async fn fire(&self, retry: ArmedRetry) {
-        let announcing = instance(&format!(
-            "{RETRY_TIMER_KIND}:{}/{}",
-            retry.call_id, retry.branch
-        ));
+        let announcing = instance(&TimerLabel(&retry));
         let wakes_at = Ts::try_from(
             retry
                 .at

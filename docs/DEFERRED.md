@@ -54,6 +54,7 @@ Cheap now and breaking afterwards, because each changes a public type that users
 | `log_payloads` | DEBUG payload logging of [§28.2](spec/28-observability.md). |
 | `deploy/examples/` manifests | The spec marks the location `[SD]`. Nothing yet needs them. |
 | One task per reaper and sweeper kind | `Reapers` and `Sweepers` are neither `Send` nor `Sync`, because their function fields are not, so a node interleaves them on one task although [ADR 0077](adr/0077-core-reapers-sweepers-and-the-node-lease.md) describes one task per kind. A blocking section in any of them stops all of them. |
+| A build check that the shipped `ostrel` binary has the `test-clock` feature off | `ostrel-e2e` depends on `ostrel-core` with `test-clock` in its normal dependencies, and `Cargo.toml` has no `default-members`, so a root `cargo build --release` unifies the feature into the `ostrel` binary it builds: that binary then keeps the set of announced loops, names every loop instance and marks every open watch, and a build that must ship carries that cost without anyone having asked for it. Today nothing in `justfile` or `.github/workflows` builds a release artefact (there is no Dockerfile), so no shipped binary is affected; [`TESTING.md`](TESTING.md) says the shipped binary is built with `-p ostrel`. What is missing is a check at release time that the binary has the feature off (a build of `-p ostrel` alone, or a test that the binary announces no instance), which belongs to the release pipeline. |
 
 ## M7: security and the UI
 
