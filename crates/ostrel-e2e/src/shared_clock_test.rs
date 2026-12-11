@@ -528,7 +528,7 @@ mod probe_of_a_launch {
             let steps = Arc::clone(&steps);
             Arc::new(move || tallied(steps.load(Ordering::SeqCst)))
         };
-        let probe = serve(&listener, source, Arc::new(|| {})).expect("the probe serves");
+        let probe = serve(&listener, "launch-a", source, Arc::new(|| {})).expect("the probe serves");
         file.write_probe_port("launch-a", probe.port())
             .expect("the port is recorded");
         steps.store(4, Ordering::SeqCst);
@@ -550,7 +550,7 @@ mod probe_of_a_launch {
                 .send(())
                 .expect("the test listens");
         });
-        let probe = serve(&listener, Arc::new(Answer::default), advance).expect("the probe serves");
+        let probe = serve(&listener, "launch-a", Arc::new(Answer::default), advance).expect("the probe serves");
         file.write_probe_port("launch-a", probe.port())
             .expect("the port is recorded");
 
@@ -559,5 +559,46 @@ mod probe_of_a_launch {
         running
             .recv_timeout(Duration::from_secs(30))
             .expect("the advance ran");
+    }
+    #[test]
+    fn an_ask_of_a_launch_whose_recorded_port_another_launch_answers_on_is_refused() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path).expect("the file is made");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
+        let probe = serve(&listener, "launch-b", Arc::new(Answer::default), Arc::new(|| {}))
+            .expect("the probe serves");
+        file.write_probe_port("launch-a", probe.port())
+            .expect("the port of the other launch is recorded under the dead one");
+
+        assert_eq!(
+            file.answer("launch-a"),
+            Err(ClockFileError::Probe(crate::probe::ProbeError::Refused(
+                "loops launch-a".to_owned()
+            )))
+        );
+    }
+
+    fn refusing_port() -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
+        let port = listener.local_addr().expect("an address").port();
+        drop(listener);
+        port
+    }
+
+    #[test]
+    fn a_nudge_of_a_node_that_is_gone_is_nothing_to_do_and_of_one_that_still_runs_is_a_failure() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path).expect("the file is made");
+        file.write_probe_port("launch-a", refusing_port())
+            .expect("the port is recorded");
+
+        let gone = file.nudge_a_node_that_may_exit("launch-a", || false);
+        let running = file.nudge_a_node_that_may_exit("launch-a", || true);
+
+        assert_eq!(gone, Ok(()));
+        assert!(
+            matches!(running, Err(ClockFileError::Probe(crate::probe::ProbeError::Io(_)))),
+            "{running:?}"
+        );
     }
 }

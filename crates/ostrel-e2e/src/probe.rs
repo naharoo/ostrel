@@ -51,9 +51,11 @@ impl Drop for Served {
 /// `accept` and one thread serves each connection, so that an `advance` that waits holds no ask back.
 pub fn serve(
     listener: &TcpListener,
+    token: &str,
     source: Arc<dyn Fn() -> Answer + Send + Sync>,
     advance: Arc<dyn Fn() + Send + Sync>,
 ) -> std::io::Result<Served> {
+    let _ = token;
     let listener = listener.try_clone()?;
     let port = listener.local_addr()?.port();
     let stopped = Arc::new(AtomicBool::new(false));
@@ -97,7 +99,8 @@ fn serve_connection(
 }
 
 /// Asks the probe at `port` for the loops and the tallies of its node.
-pub fn ask(port: u16) -> Result<Answer, ProbeError> {
+pub fn ask(port: u16, token: &str) -> Result<Answer, ProbeError> {
+    let _ = token;
     let mut stream = connect(port)?;
     stream
         .set_read_timeout(Some(ANSWER_BOUND))

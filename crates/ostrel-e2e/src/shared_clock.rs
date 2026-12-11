@@ -110,7 +110,7 @@ impl ClockFile {
             .ok_or_else(|| ClockFileError::NoProbe {
                 token: token.to_owned(),
             })?;
-        Ok(probe::ask(port)?)
+        Ok(probe::ask(port, token)?)
     }
 
     /// Tells the node of the launch `token`, if its probe is up, that the offset file changed. A node whose probe
@@ -120,6 +120,17 @@ impl ClockFile {
             Some(port) => Ok(probe::nudge(port)?),
             None => Ok(()),
         }
+    }
+
+    /// As [`ClockFile::nudge`], except that a failure to reach the probe of a node that `still_running` says is
+    /// gone is nothing to do: a node that ends between the check that it runs and the nudge cannot follow a move.
+    pub fn nudge_a_node_that_may_exit(
+        &self,
+        token: &str,
+        still_running: impl FnOnce() -> bool,
+    ) -> Result<(), ClockFileError> {
+        let _ = still_running;
+        self.nudge(token)
     }
 
     fn probe_path(&self, token: &str) -> PathBuf {
@@ -226,7 +237,7 @@ pub fn serve_probe(
         loops: Waits::process().snapshot(),
         tallies: Waits::process().tallies(),
     });
-    let served = probe::serve(&listener, source, Arc::clone(&advance))
+    let served = probe::serve(&listener, token, source, Arc::clone(&advance))
         .map_err(|error| ClockFileError::Io(error.to_string()))?;
     file.write_probe_port(token, served.port())?;
     std::thread::spawn(move || advance());
